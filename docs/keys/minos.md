@@ -181,22 +181,48 @@ is not empty, so a single file saved there used to keep the drive off for good. 
 program that is writing a file there goes on writing that file. When the start fails, `minos-cloud put-back` puts everything back
 where it was saved.
 
-**Proton Drive's start with uploads waiting.** rclone's full cache keeps every upload that was not finished and does it again at the
-next start. That is not safe with rclone 1.76.1: a new file that waited in its cache can be shown empty after the start, and a line
-added to it then replaces the whole file in the cloud. It also looks each one up before the mount is announced as ready, which with
-hundreds of files outlasted systemd's start limit. So `park-uploads` sets every waiting upload aside at each start, by a rename (the
-data file is moved, the cache record dropped). A file of which only parts are on this computer stays with rclone, which fetches the
-rest before it uploads it: sent as it is, it would put zeros over the good copy. When the drive stops in the very moment of a save,
-or crashes, rclone's record is from before that save, and it would fetch the old text over the new one. Such a file is set aside too.
-Nothing says whether all of it was saved, so it replaces nothing in the cloud and goes in beside what is there.
+**Proton Drive's start with uploads waiting.** rclone's full cache keeps every upload that was not finished and goes on with it at the
+next start, so the drive shows the last save from its first moment. But rclone would put it over whatever the cloud has by then. So
+`park-uploads` first asks the cloud about each one: does it still have exactly the file that the save was made from (rclone's record
+names it), and nothing for a new file? Then the upload stays with rclone. Every other one is set aside by a rename (the data file is
+moved, the cache record dropped), and goes in beside what the cloud has.
 
-**Where they wait.** In `~/.local/share/minos/proton-waiting`, which cleaning tools leave alone and backups keep. Nothing is ever
-copied to be set aside: when `~/ProtonDrive` or `~/.cache` is on another disk, what comes from there waits on that disk, in
-`.ProtonDrive waiting` beside the drive's folder or in `~/.cache/minos-proton-waiting`. An earlier version kept uploads in
-`~/.cache/minos-parked-uploads`; the next start moves what is there.
+- **Who asks.** An rclone of its own (`rclone rcd`), with a control connection in the runtime folder that only this account can open.
+  It ends before the mount starts, so the account is never used by two at once. It uses the saved session, as the mount does after it,
+  and rclone writes a renewed one into its settings at once. By rclone's code such a sign-in is six short questions to Proton. A new
+  file is one more. For a change of a file that the cloud has, rclone lets Proton list the folder it is in, which takes longer the more
+  files are there. Four files are asked about at a time. When nothing waits, nobody asks.
+- **A folder of that name.** Where the cloud has no such file, `park-uploads` also asks whether it has a folder there, for half a
+  minute at the most. When another computer made one, the file is set aside and goes in beside it. Otherwise rclone would try to upload
+  it at every start, and the drive could not show what is in the folder.
+- **No answer.** Without a network, or when the sign-in fails or takes more than a minute, nothing is touched and the start fails, as
+  rclone's own start would: systemd tries again after 30 seconds, three times in all. (rclone drops the saved session when it finds no
+  network, with or without this, and signs in with the password the next time.) The questions about the files may take a minute too.
+  What the cloud has not told by then is set aside.
+- **Many new files.** rclone looks up every upload in its cache, one after the other, before the drive is on. So only the newest 50 new
+  files stay with it. (All of them are asked about, in that minute: rclone's record does not tell a new file from one that a program
+  saved by renaming it over the old one.) Changes of files that the cloud has stay however many they are, and the unit gives a start
+  ten minutes.
+- **A file of which only parts are on this computer** stays while the cloud has the file with the other parts, which rclone fetches
+  before it uploads it, and also when the cloud does not answer for it. (When another computer has replaced the file by then, the parts
+  come from that one, and the cloud gets a mixture of the two.) Without those parts it cannot go in: it is set aside, and the
+  notification says so.
+- **When the drive stops in the very moment of a save**, or crashes, rclone's record is from before that save. Nothing says whether all
+  of it was saved, so the file replaces nothing and goes in beside what is there.
+- **Opened once.** rclone 1.76.1 shows a file that it kept from its last run with the old length once it is uploaded, a new one as
+  empty, and a line added to it then cuts the file. When the file was opened once through the drive before its upload, that is right.
+  `resume-uploads` does it as soon as the drive is on, for the uploads that stayed and no others, and after each upload it has the
+  drive look again. The uploads wait for it: 5 seconds as always, and longer when the cloud answered slowly. A file that is saved in
+  the drive waits as long then, until the next start. The small ones go up first, so that no letter waits behind the films.
 
-**How they get into the drive.** Once the drive is on, `minos-cloud resume-uploads` sends them straight into the cloud. It does not
-copy them into the mounted folder: it asks the rclone that runs the mount, by its control connection
+**Where they wait.** What is set aside is in `~/.local/share/minos/proton-waiting`, which cleaning tools leave alone and backups keep.
+Nothing is ever copied to be set aside: when `~/ProtonDrive` or `~/.cache` is on another disk, what comes from there waits on that
+disk, in `.ProtonDrive waiting` beside the drive's folder or in `~/.cache/minos-proton-waiting`. An earlier version kept uploads in
+`~/.cache/minos-parked-uploads`; the next start moves what is there. An upload that stays with rclone is in `~/.cache/rclone` until the
+cloud has it, as every save in the drive is: a tool that empties `~/.cache` before that takes it along.
+
+**How they get into the drive.** Once the drive is on, `minos-cloud resume-uploads` sends what was set aside straight into the cloud. It
+does not copy the files into the mounted folder: it asks the rclone that runs the mount, by its control connection
 (`$XDG_RUNTIME_DIR/rclone-proton.sock`), so there is one sign-in and one program. Four files go at a time, the big ones last. The
 mounted folder shows each one as soon as it is in the cloud; until then it shows what the cloud has, the older version or nothing.
 
@@ -208,15 +234,10 @@ mounted folder shows each one as soon as it is in the cloud; until then it shows
   one by now, or the file was saved in the drive meanwhile or is open there for writing, it goes in beside it as "name (conflict from
   2026-12-08 13.21).ext" (its own time, UTC). So does a file saved while the drive was off when the drive has a different one of that
   name. When the cloud has the same file already, nothing is added.
-- **What it cannot tell.** rclone's record does not say what a change was made from when the file was new or was saved as most
-  programs do, renamed over the old one. Then the upload replaces the file that the cloud has at the first look, if that is not
-  newer. So a file that somebody puts there under the same name before that look, on another computer or by moving it inside the
-  drive, is replaced when its date is older. Proton keeps it among the earlier versions of the file. A program that has the old
-  version open and saves later replaces the new one, as it would after a change on any other computer. A file deleted from the drive
-  before its waiting change is in comes back.
 - **An error is no answer.** While the cloud says nothing, nothing is decided: the file waits and is asked for again.
-- **Several waiting saves of one file** go in one after the other, the oldest first, so the last one stays and the older ones are
-  earlier versions of it. They are no conflict copies.
+- **Several waiting saves of one file** go in one after the other, the oldest first. One that was made from the save before it replaces
+  that one, which is an earlier version of the file then. Where nothing says so, the last save keeps the name, and the older one goes
+  in beside it. Which was last is told by when it was saved here, whatever date the file has.
 - **These notes** are an extended attribute of the waiting file (`user.minos.waiting`). One counts only for the path it was written
   for. On a disk that keeps none, uploads replace nothing.
 - **A file that does not go in does not stop the others.** After five failures in a row there is a pause of 30 seconds, then longer and
@@ -230,12 +251,37 @@ mounted folder shows each one as soon as it is in the cloud; until then it shows
 
 While a file waits, it has the mark of one that is being uploaded in the list, and its drive's row counts it.
 
+**What it cannot tell.**
+
+- rclone's record does not say what a save was made from when the file was new or was saved as most programs do, renamed over the old
+  one. Then it replaces the file that the cloud has when that one's date is older than the save. So a file that somebody put there
+  under the same name meanwhile, on another computer or by moving it inside the drive, is replaced when it has an older date. Proton
+  keeps it among the earlier versions of the file. When its date is newer, because the clock of the other computer is ahead, the save
+  goes in beside it.
+- Dates are compared in whole seconds. In a cloud without checksums (Proton has them), a change that keeps the length and the date is
+  not seen.
+- The cloud is asked about the uploads that stay with rclone right before the drive goes on, and not again before each one goes up. What
+  another computer saves in such a file from then until its upload is replaced, and nobody is told. That is a few seconds as a rule.
+  It is longer when many or big files wait, and while the cloud refuses uploads. The same goes for every save in the drive. Proton
+  keeps what was replaced among the earlier versions of the file.
+- A program that has the old version open and saves later replaces the new one, as it would after a change on any other computer. A
+  file deleted from the drive before its waiting change is in comes back.
+- In the first tenth of a second after the drive is on, a waiting file can still be shown with its old length. A new file that a
+  program keeps open while it is uploaded is shown right only when the drive has looked again, a few seconds after the upload, and so
+  is every new file when Minos cannot reach the control connection.
+- rclone 1.76.1 can bring the old text back when a file is opened in the very moment in which a program renames the new one over it, or
+  gives it another name, whoever opens it. Minos opens each upload that stayed once, right after the drive is on. Without that, a line
+  that a program adds after the upload would cut the file.
+- When the computer loses power, or rclone is killed, while rclone writes its record of a file, the record can be cut off. rclone
+  throws away what has none. A whole file is set aside before that and goes in beside what is there; one with parts missing cannot be
+  told from a film that was only watched, and is lost.
+
 Code: `src/held.rs` and `src/bin/minos-cloud.rs`, tested with a stand-in for rclone's control connection (`tests/rclone`):
 `cargo test held`, `cargo test --test proton_folder`.
 
 **Drafts Proton refuses.** An upload that was cut off leaves a draft on Proton, and the next upload of that file is refused ("a
 draft exists") unless rclone's `protondrive` remote sets `replace_existing_draft = true`; without it the file waited in the
-cache, was parked and resumed at every start. Minos's sign-in writes it into the `proton` remote, and the mount's unit runs
+cache at every start. Minos's sign-in writes it into the `proton` remote, and the mount's unit runs
 `minos-cloud proton-defaults` before rclone, which adds it to a `proton` remote made earlier that lacks it (a value already
 there, an encrypted config or no remote are left alone; nothing from the file is printed). Code: `ensure_replace_draft_at` in
 `src/cloud.rs`, tested with a made-up config.

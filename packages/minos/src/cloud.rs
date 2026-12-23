@@ -238,13 +238,18 @@ pub struct QueueItem {
     pub id: u64,
     /// Path inside the mount, e.g. "Documents/a.txt".
     pub name: String,
+    pub size: u64,
     pub tries: u64,
     pub uploading: bool,
 }
 
 pub fn parse_queue(json: &str) -> Vec<QueueItem> {
-    let v: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
-    v.get("queue")
+    queue_items(&serde_json::from_str(json).unwrap_or_default())
+}
+
+pub fn queue_items(answer: &serde_json::Value) -> Vec<QueueItem> {
+    answer
+        .get("queue")
         .and_then(|q| q.as_array())
         .map(|a| {
             a.iter()
@@ -252,6 +257,7 @@ pub fn parse_queue(json: &str) -> Vec<QueueItem> {
                     Some(QueueItem {
                         id: i.get("id")?.as_u64()?,
                         name: i.get("name")?.as_str()?.to_string(),
+                        size: i.get("size").and_then(|s| s.as_u64()).unwrap_or(0),
                         tries: i.get("tries").and_then(|t| t.as_u64()).unwrap_or(0),
                         uploading: i.get("uploading").and_then(|t| t.as_bool()).unwrap_or(false),
                     })
@@ -271,7 +277,7 @@ pub fn queue_state(i: &QueueItem) -> Avail {
 }
 
 /// The mount's control socket (the unit starts rclone with `--rc --rc-addr unix://$XDG_RUNTIME_DIR/rclone-proton.sock`).
-fn rc_socket() -> Option<PathBuf> {
+pub fn rc_socket() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("MINOS_RCLONE_SOCKET") {
         if !p.is_empty() {
             return Some(PathBuf::from(p));
@@ -285,7 +291,8 @@ pub fn rc(cmd: &str, with: &[(&str, &OsStr)], limit: std::time::Duration) -> Res
     rc_at(&rc_socket().ok_or("no runtime folder")?, cmd, with, limit)
 }
 
-fn rc_at(socket: &Path, cmd: &str, with: &[(&str, &OsStr)], limit: std::time::Duration) -> Result<String, String> {
+/// The same of the rclone that has this socket.
+pub fn rc_at(socket: &Path, cmd: &str, with: &[(&str, &OsStr)], limit: std::time::Duration) -> Result<String, String> {
     use std::io::{Read, Write};
     // as a form: a file's name goes as it is, also one that is no text and has no place in JSON
     let coded = |v: &OsStr| v.as_bytes().iter().map(|b| format!("%{b:02X}")).collect::<String>();
@@ -917,7 +924,7 @@ pub fn save_proton_signin(user: &str, password: &str, mailbox: &str, twofa: &str
 }
 
 /// rclone's `protondrive` setting that lets an upload replace the draft an earlier, cut-off upload of the same file left on Proton.
-/// Without it Proton refuses the upload ("a draft exists"), and the file waits in the cache, is parked and resumed at every start.
+/// Without it Proton refuses the upload ("a draft exists"), and the file waits in the cache at every start.
 const REPLACE_DRAFT: (&str, &str) = ("replace_existing_draft", "true");
 
 /// Whether the section of `remote` in rclone's config text sets `key` (to anything).
@@ -1156,7 +1163,7 @@ mod tests {
         let q = parse_queue(
             r#"{"queue":[{"name":"a.txt","id":1,"size":3,"expiry":57.9,"tries":0,"delay":60,"uploading":false},{"name":"d/b.txt","id":2,"size":2,"expiry":107.9,"tries":1,"delay":120,"uploading":false},{"name":"c","id":3,"tries":2,"uploading":true}]}"#,
         );
-        assert_eq!(q.len(), 3);
+        assert_eq!(q.iter().map(|i| i.size).collect::<Vec<_>>(), [3, 2, 0]);
         assert_eq!(queue_state(&q[0]), Avail::Syncing);
         assert_eq!(queue_state(&q[1]), Avail::Failed);
         assert_eq!(queue_state(&q[2]), Avail::Syncing);

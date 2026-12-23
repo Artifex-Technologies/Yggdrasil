@@ -180,8 +180,9 @@ Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. F
 `~/ProtonDrive` belongs to that service. Whether the drive is on is read from the mount table (`fuse.rclone`, source `proton:`),
 never from files in the folder: what a program saves there while it is off goes into the drive at the next start, and waits
 in `~/.local/share/minos/proton-waiting` until the cloud has it (or in `.ProtonDrive waiting` beside the folder, or in
-`~/.cache/minos-proton-waiting`, when one of those is on another disk). Minos sends it by the control connection of the service's
-rclone, `$XDG_RUNTIME_DIR/rclone-proton.sock`. How: [keys/minos.md](keys/minos.md).
+`~/.cache/minos-proton-waiting`, when one of those is on another disk). There waits too what the cloud has something against of the
+uploads in rclone's cache; the others stay in the cache. Minos sends what waits by the control connection of the service's rclone,
+`$XDG_RUNTIME_DIR/rclone-proton.sock`. How: [keys/minos.md](keys/minos.md).
 Used by: Minos, Settings.
 
 ### File tags (`user.xdg.tags`, `~/.local/share/yggdrasil/tags`)

@@ -3,7 +3,8 @@
 //! service, rclone configuration or cache is touched, everything is in a temporary folder.
 //!
 //! The stand-in rclone refuses a folder that is not empty, as the real one does, and "mounts" by putting the drive's files into
-//! the folder and a line into the copy of the mount table that MINOS_MOUNTINFO names. Its control connection is answered here.
+//! the folder and a line into the copy of the mount table that MINOS_MOUNTINFO names. Its control connection is answered here, and so
+//! is that of the rclone that asks the cloud before the mount.
 
 #[path = "rclone/mod.rs"]
 mod rclone;
@@ -18,12 +19,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use minos_core::fmt::datetime;
+use minos_core::fmt::{datetime, seconds};
 use rclone::Rclone;
 
 const RCLONE: &str = r#"#!/bin/bash
 case "$1" in
+  rcd)
+    echo $$ > "$STANDIN/asking"
+    ln -s "$STANDIN/cloud.sock" "${5#unix://}"
+    exec sleep 60
+    ;;
   mount)
+    echo "$RCLONE_VFS_WRITE_BACK $RCLONE_VFS_HANDLE_CACHING" > "$STANDIN/settings"
+    [ -e "$STANDIN/asking" ] && kill -0 "$(cat "$STANDIN/asking")" && { echo "Fatal error: two at once" >&2; exit 1; }
     [ -e "$STANDIN/no-login" ] && { echo "Fatal error: couldn't connect: login failed" >&2; exit 1; }
     # what a program saves while rclone signs in
     [ -e "$STANDIN/late" ] && mv "$STANDIN/late" "$3/late.txt"
@@ -48,8 +56,8 @@ const NOTIFY: &str = r#"#!/bin/bash
 { for a in "$@"; do printf '[%s]' "$a"; done; echo; } >> "$STANDIN/told"
 "#;
 
-/// Answers one question to rclone's control connection.
-fn answer(mut s: UnixStream, rclone: &mut Rclone) {
+/// Answers one question to rclone's control connection, and returns what was asked for.
+fn answer(mut s: UnixStream, rclone: &mut Rclone) -> String {
     let mut asked = vec![];
     let (head, form) = loop {
         let mut part = [0; 4096];
@@ -73,7 +81,10 @@ fn answer(mut s: UnixStream, rclone: &mut Rclone) {
         Ok(v) => write!(s, "HTTP/1.0 200 OK\r\n\r\n{v}"),
         Err(e) => write!(s, "HTTP/1.0 500 Internal Server Error\r\n\r\n{}", serde_json::json!({ "error": e })),
     };
+    call.to_string()
 }
+
+const CACHE: &str = ".cache/rclone";
 
 struct World {
     dir: PathBuf,
@@ -92,6 +103,14 @@ impl World {
         fs::write(dir.join("mountinfo"), "").unwrap();
         let w = World { dir };
         w.remote(true);
+        let (socket, no_login) = (UnixListener::bind(w.standin("cloud.sock")).unwrap(), w.standin("no-login"));
+        let mut rclone = Rclone::new(&w.standin("drive"), &w.folder());
+        std::thread::spawn(move || {
+            for s in socket.incoming() {
+                rclone.down = no_login.exists().then_some("couldn't connect: login failed");
+                answer(s.unwrap(), &mut rclone);
+            }
+        });
         w
     }
 
@@ -119,14 +138,20 @@ impl World {
         fs::write(p, text).unwrap();
     }
 
-    /// A change that rclone did not upload before it ended, as its cache keeps it.
-    fn unsent(&self, rel: &str, text: &str) {
-        let record = format!(r#"{{"Size":{0},"Rs":[{{"Pos":0,"Size":{0}}}],"Fingerprint":"","Dirty":true}}"#, text.len());
+    /// A change to a file of the drive that had the text `from`. rclone did not upload it before it ended, and its cache keeps it.
+    fn unsent(&self, rel: &str, from: &str, text: &str) {
+        let from = format!("{},1970-01-01 00:00:00 +0000 UTC", from.len());
+        let record = format!(r#"{{"Size":{0},"Rs":[{{"Pos":0,"Size":{0}}}],"Fingerprint":"{from}","Dirty":true}}"#, text.len());
         for (part, text) in [("vfs", text), ("vfsMeta", record.as_str())] {
-            let p = self.home().join(".cache/rclone").join(part).join("proton").join(rel);
+            let p = self.home().join(CACHE).join(part).join("proton").join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, text).unwrap();
         }
+    }
+
+    /// What rclone's cache holds: the files and their records.
+    fn cached(&self) -> Vec<String> {
+        tree(&self.home().join(CACHE))
     }
 
     fn on_the_drive(&self, rel: &str, text: &str) {
@@ -144,9 +169,12 @@ impl World {
     /// Runs the unit's lines of one kind in order; false when one without a leading "-" failed.
     fn lines(&self, kind: &str) -> bool {
         let unit = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("data/proton-drive.service")).unwrap();
+        let unit = unit.replace("%h", &self.home().to_string_lossy()).replace("%t", &self.dir.join("run").to_string_lossy());
         for line in unit.lines().filter_map(|l| l.strip_prefix(kind)?.strip_prefix('=')) {
             let (may_fail, line) = line.strip_prefix('-').map_or((false, line), |l| (true, l));
-            let line = line.replace("%h", &self.home().to_string_lossy()).replace("%t", &self.dir.join("run").to_string_lossy());
+            // read anew for each command
+            let env = unit.lines().find_map(|l| l.strip_prefix("EnvironmentFile=-")).and_then(|p| fs::read_to_string(p).ok());
+            let always = unit.lines().filter_map(|l| l.strip_prefix("Environment="));
             let mut words = line.split_whitespace();
             let prog = Path::new(words.next().unwrap());
             let bin = match prog.file_name().unwrap().to_str().unwrap() {
@@ -162,6 +190,7 @@ impl World {
                 .env("PATH", format!("{}:/usr/bin:/bin", self.dir.join("bin").display()))
                 .env("STANDIN", self.dir.join("standin"))
                 .env("MINOS_MOUNTINFO", self.dir.join("mountinfo"))
+                .envs(always.chain(env.iter().flat_map(|e| e.lines())).filter_map(|l| l.split_once('=')))
                 .stdin(std::process::Stdio::null())
                 .status()
                 .unwrap()
@@ -180,7 +209,16 @@ impl World {
             // until the next start, which removes the socket
             let socket = UnixListener::bind(self.dir.join("run/rclone-proton.sock")).unwrap();
             let mut rclone = Rclone::new(&self.standin("drive"), &self.folder());
-            std::thread::spawn(move || socket.incoming().for_each(|s| answer(s.unwrap(), &mut rclone)));
+            rclone.queue = self.cached().iter().filter_map(|f| f.strip_prefix("vfs/proton/")).map(String::from).collect();
+            let asked = self.standin("asked");
+            std::thread::spawn(move || {
+                for s in socket.incoming() {
+                    let call = answer(s.unwrap(), &mut rclone);
+                    if let Ok(mut f) = fs::File::options().create(true).append(true).open(&asked) {
+                        let _ = writeln!(f, "{call}");
+                    }
+                }
+            });
             self.lines("ExecStartPost");
         } else {
             self.lines("ExecStopPost");
@@ -312,19 +350,68 @@ fn a_file_saved_during_a_start_goes_in_with_the_next_one() {
 }
 
 #[test]
-fn an_upload_that_rclone_did_not_finish_goes_in_and_the_folder_shows_it() {
-    let w = World::new("unsent");
+fn an_upload_that_rclone_did_not_finish_stays_with_it_when_the_cloud_still_has_what_was_changed() {
+    let w = World::new("stays");
     w.on_the_drive("Docs/report.txt", "the old report");
-    // one is enough: rclone may lose it when it finds it at a start
-    w.unsent("Docs/report.txt", "the new report");
-    assert!(w.start());
+    w.unsent("Docs/report.txt", "the old report", "the new report");
+    assert!(w.start(), "the rclone that asked the cloud has ended before the mount starts");
+    assert_eq!(w.cached(), ["vfs/proton/Docs/report.txt", "vfsMeta/proton/Docs/report.txt"]);
+    assert_eq!(fs::read_to_string(w.standin("settings")).unwrap(), "5s 0\n", "none goes up before the drive is on");
+    assert!(fs::symlink_metadata(w.dir.join("run/rclone-proton-ahead.sock")).is_err(), "nothing is left of the one that asked");
+    // though nothing else waits, somebody looks after it: rclone would show it with its old length once it is up
     let t = Instant::now();
-    while !w.has("Docs/report.txt", "the new report") {
-        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", tree(&w.dir));
+    while !fs::read_to_string(w.standin("asked")).unwrap_or_default().contains("vfs/queue-set-expiry") {
+        assert!(t.elapsed() < Duration::from_secs(20), "nobody opens it");
         std::thread::sleep(Duration::from_millis(50));
     }
-    w.nothing_aside();
     w.told(0);
+    w.stop();
+    // nothing waits any more: nobody is asked, and the drive uploads as it always does
+    fs::remove_dir_all(w.home().join(CACHE)).unwrap();
+    fs::remove_file(w.standin("asking")).unwrap();
+    assert!(w.start());
+    assert!(!w.standin("asking").exists());
+    assert_eq!(fs::read_to_string(w.standin("settings")).unwrap(), " 0\n");
+}
+
+/// Each of the unit's commands gets this time. When it is over while many uploads wait on a bad line, the drive never comes on.
+#[test]
+fn the_unit_gives_a_slow_start_its_time() {
+    let unit = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("data/proton-drive.service")).unwrap();
+    let time = unit.lines().find_map(|l| l.strip_prefix("TimeoutStartSec=")?.strip_suffix("min")?.parse::<u32>().ok());
+    assert!(time.is_some_and(|min| min >= 10), "{time:?}");
+}
+
+#[test]
+fn an_upload_that_rclone_did_not_finish_goes_in_beside_what_another_computer_saved() {
+    let w = World::new("beside");
+    w.on_the_drive("Docs/report.txt", "the report of another computer");
+    w.unsent("Docs/report.txt", "the old report", "the new report");
+    assert!(w.start());
+    assert!(w.told(1)[0].contains(r#"1 file got "conflict" in the name"#));
+    assert!(w.has("Docs/report.txt", "the report of another computer"));
+    let beside: Vec<String> = tree(&w.folder()).into_iter().filter(|n| n.contains("(conflict from ")).collect();
+    assert!(beside.len() == 1 && w.has(&beside[0], "the new report"), "{beside:?}");
+    w.nothing_aside();
+}
+
+#[test]
+fn while_the_cloud_cannot_be_asked_the_uploads_stay_as_they_are_and_the_drive_off() {
+    let w = World::new("no-answer");
+    w.on_the_drive("Docs/report.txt", "the report of another computer");
+    w.unsent("Docs/report.txt", "the old report", "the new report");
+    w.save("Docs/note.txt", "saved while the drive was off");
+    fs::write(w.standin("no-login"), "").unwrap();
+    let before = tree(&w.home());
+    for _ in 0..2 {
+        assert!(!w.start());
+        assert_eq!(tree(&w.home()), before);
+        assert!(!w.standin("settings").exists(), "rclone would upload it over the other one");
+    }
+    fs::remove_file(w.standin("no-login")).unwrap();
+    assert!(w.start());
+    w.nothing_aside();
+    assert!(w.has("Docs/report.txt", "the report of another computer") && w.has("Docs/note.txt", "saved while the drive was off"));
 }
 
 #[test]
