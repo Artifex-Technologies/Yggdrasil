@@ -17,6 +17,9 @@ fn start(c: &mut Command) -> Child {
     c.spawn().expect("the program starts")
 }
 
+/// What the operating system leaves when this computer may not start again.
+const NOTE: &str = r#"{"command":"run0 labyrinth-package-hold repair","packages":["linux"],"text":"The last update did not finish what linux starts with.","title":"This computer may not start again"}"#;
+
 struct World {
     dir: PathBuf,
 }
@@ -49,7 +52,10 @@ impl World {
                 "#!/bin/sh\nprintf '%s %s\\n' \"$*\" \"$(grep -c 'start yggdrasil-session.target' {l}/systemctl)\" >> {l}/ygg-theme\n"
             ),
         );
-        w.tool("fake-power", &note("power"));
+        // the restart is refused while log/holds lists something; logind lists what stands there
+        w.tool("fake-power", &format!("{}[ ! -s {l}/holds ]\n", note("power")));
+        // (nothing while log/silent is there: a logind that hangs)
+        w.tool("busctl", &format!("#!/bin/sh\n[ -e {l}/silent ] && exec sleep 60\ncat {l}/holds 2>/dev/null || echo 'a(ssssuu) 0'\n"));
         w.tool("fake-panel", "#!/bin/sh\n");
         // systemd-cat -t TAG [PROGRAM ARGS...]: noted, then the program runs (its exit status is systemd-cat's)
         w.tool(
@@ -89,6 +95,11 @@ impl World {
 
     /// The session, run to its end: its exit code.
     fn run(&self, extra: &[(&str, &Path)]) -> i32 {
+        self.run_shown(extra).0
+    }
+
+    /// The same, with what it wrote on the screen (the console the compositor has given back).
+    fn run_shown(&self, extra: &[(&str, &Path)]) -> (i32, String) {
         let b = |n: &str| self.dir.join("bin").join(n);
         let mut c = Command::new(env!("CARGO_BIN_EXE_yggdrasil-compositor-session"));
         c.env_clear()
@@ -97,11 +108,26 @@ impl World {
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
             .env("YGGDRASIL_COMPOSITOR", b("fake-compositor"))
             .env("YGGDRASIL_SYSTEMCTL", b("fake-power"))
-            .env("YGGDRASIL_OWN_PANEL", self.dir.join("no-own-panel"));
+            .env("YGGDRASIL_OWN_PANEL", self.dir.join("no-own-panel"))
+            .env("YGGDRASIL_HOLD_PROGRESS", self.dir.join("log/state.json"))
+            .env("YGGDRASIL_HOLD_NOTE", self.dir.join("log/note.json"))
+            .stdout(std::process::Stdio::piped());
         for (k, v) in extra {
             c.env(k, v);
         }
-        start(&mut c).wait().expect("the session runs").code().unwrap_or(-1)
+        let o = start(&mut c).wait_with_output().expect("the session runs");
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    /// Something holds the shutdown from now on.
+    fn holds(&self, who: &str, uid: u32) {
+        let hold = format!("a(ssssuu) 1 \"shutdown:sleep\" \"{who}\" \"Busy\" \"block\" {uid} 4711\n");
+        std::fs::write(self.dir.join("log/holds"), hold).unwrap();
+    }
+
+    /// The lines of the journal that hold `word`.
+    fn journal(&self, word: &str) -> Vec<String> {
+        self.log("systemd-cat").into_iter().filter(|l| l.contains(word)).collect()
     }
 
     fn log(&self, name: &str) -> Vec<String> {
@@ -163,6 +189,267 @@ fn restart_from_the_session_happens_once_it_has_ended_and_an_old_note_is_no_orde
     std::fs::write(w.dir.join("run/yggdrasil-after-session"), "poweroff").unwrap();
     assert_eq!(w.run(&[]), 0);
     assert!(w.log("power").is_empty(), "{:?}", w.log("power"));
+}
+
+/// An update that began after the log-out looked: logind refuses the restart, and the session has ended already. It is waited
+/// for (with it the login session goes on, and an update that was started in it), and then the computer restarts.
+#[test]
+fn a_restart_that_an_update_holds_up_happens_when_the_update_is_done() {
+    let w = World::new("held");
+    w.plan(0, Some("reboot\n"));
+    w.holds("Software update", 0);
+    std::fs::write(w.dir.join("log/state.json"), r#"{"packages":290,"done":61}"#).unwrap();
+    let holds = w.dir.join("log/holds");
+    let done = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::fs::remove_file(holds).unwrap();
+    });
+    let (code, shown) = w.run_shown(&[]);
+    done.join().unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(w.log("power"), ["reboot", "reboot"], "refused, waited for without asking again and again, and then done");
+    assert_eq!(w.journal("waits"), ["-t yggdrasil-compositor-session echo reboot waits: Programs are being updated. 61 of 290 are done."]);
+    assert!(shown.contains("Programs are being updated. 61 of 290 are done. The computer restarts when it is done."), "{shown}");
+}
+
+/// logind says nothing for a while in the middle of the update (it hangs, or the disk is too busy for busctl), or what comes is cut
+/// off. This program holds the login session the update may run in, so it neither ends nor says that the update did, and in the end
+/// it says how to get on.
+#[test]
+fn a_logind_that_falls_silent_does_not_end_the_wait_for_an_update() {
+    for odd in [None, Some("a(ssssuu) 1 \"shutdown:sleep\" \"Software up")] {
+        let w = World::new(if odd.is_some() { "odd" } else { "silent" });
+        w.plan(0, Some("reboot\n"));
+        w.holds("Software update", 0);
+        let log = w.dir.join("log");
+        let done = std::thread::spawn(move || {
+            let secs = |n| std::thread::sleep(std::time::Duration::from_secs(n));
+            secs(3);
+            match odd {
+                Some(text) => std::fs::write(log.join("holds"), text).unwrap(),
+                None => std::fs::write(log.join("silent"), "").unwrap(),
+            }
+            secs(12);
+            std::fs::remove_file(log.join("holds")).unwrap();
+            let _ = std::fs::remove_file(log.join("silent"));
+        });
+        let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("5"))]);
+        done.join().unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(w.log("power"), ["reboot", "reboot"], "{shown}");
+        assert!(w.journal("given up").is_empty() && !shown.contains("stays on"), "{shown}");
+        assert_eq!(shown.matches("hold the power button until the computer is off.").count(), 1, "{shown}");
+    }
+}
+
+/// An update is cut short, and at the next look its repair (or simply the next transaction) holds: that one is waited for too.
+#[test]
+fn a_repair_that_begins_at_once_is_waited_for() {
+    let w = World::new("further");
+    let log = w.dir.join("log");
+    let l = log.display();
+    w.plan(0, Some("reboot\n"));
+    w.holds("Software update", 0);
+    std::fs::write(log.join("next"), NOTE).unwrap();
+    // held, held, nothing and the note is there, held
+    w.tool(
+        "busctl",
+        &format!(
+            "#!/bin/sh\necho >> {l}/looks\ncase $(wc -l < {l}/looks) in\n3) mv {l}/next {l}/note.json; echo 'a(ssssuu) 0' ;;\n\
+             *) cat {l}/holds 2>/dev/null || echo 'a(ssssuu) 0' ;;\nesac\n"
+        ),
+    );
+    let done = std::thread::spawn(move || {
+        let looks = || std::fs::read_to_string(log.join("looks")).unwrap_or_default().lines().count();
+        for _ in 0..300 {
+            if looks() >= 5 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::fs::remove_file(log.join("note.json")).unwrap();
+        std::fs::remove_file(log.join("holds")).unwrap();
+    });
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
+    done.join().unwrap();
+    assert_eq!((code, w.log("power").len()), (0, 2), "{:?} {shown}", w.journal("given up"));
+    assert!(!shown.contains("may not start again"), "{shown}");
+}
+
+/// Something was waited for, and when the restart is tried again it is refused and logind hangs: an update that has just begun, or
+/// anything else. The time for a logind that does not answer begins with its last answer, however long the wait was before that,
+/// and after an update nothing is tried before it answers.
+#[test]
+fn a_logind_that_hangs_when_the_restart_is_tried_again_has_its_time_from_then_on() {
+    for (name, uid, tries) in [("Software update", 0, 3..=3), ("Minos", 1000, 3..=5)] {
+        let w = World::new(&format!("again-{uid}"));
+        let log = w.dir.join("log");
+        let l = log.display();
+        w.plan(0, Some("reboot\n"));
+        w.holds(name, uid);
+        w.tool(
+            "fake-power",
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> {l}/power\n[ $(wc -l < {l}/power) != 2 ] || : > {l}/silent\n\
+                 [ ! -e {l}/holds ] && [ ! -e {l}/silent ]\n"
+            ),
+        );
+        let done = std::thread::spawn(move || {
+            let secs = |n| std::thread::sleep(std::time::Duration::from_secs(n));
+            secs(4);
+            std::fs::remove_file(log.join("holds")).unwrap();
+            for _ in 0..300 {
+                if log.join("silent").exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            secs(5);
+            let _ = std::fs::remove_file(log.join("silent"));
+        });
+        let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("7"))]);
+        done.join().unwrap();
+        assert_eq!(code, 0);
+        assert!(w.journal("given up").is_empty(), "{:?} {shown}", w.journal("given up"));
+        assert!(tries.contains(&w.log("power").len()), "{name}: {:?}", w.log("power"));
+    }
+}
+
+/// One that never answered has not said that anything holds: it is tried again for a time, and then said.
+#[test]
+fn a_logind_that_never_answers_is_not_waited_for_without_end() {
+    let w = World::new("silent-from-the-start");
+    w.plan(0, Some("poweroff\n"));
+    std::fs::write(w.dir.join("log/silent"), "").unwrap();
+    w.tool("fake-power", &format!("#!/bin/sh\necho x >> {}/power\nexit 1\n", w.dir.join("log").display()));
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("6"))]);
+    assert_eq!(code, 0);
+    assert!((2..=4).contains(&w.log("power").len()), "{:?}", w.log("power"));
+    assert!(shown.contains("The system does not answer. Trying again."), "{shown}");
+    assert!(shown.contains("The system does not answer. The computer stays on."), "{shown}");
+}
+
+/// The note is there when the hold goes: the computer stays on, and the console says what the note says and how to repair it, the
+/// command on a line of its own. It asks nothing, since nobody may be there to answer.
+#[test]
+fn an_update_that_broke_off_is_not_followed_by_a_restart() {
+    let w = World::new("broke-off");
+    w.plan(0, Some("reboot\n"));
+    w.holds("Software update", 0);
+    std::fs::write(w.dir.join("log/note.json"), NOTE).unwrap();
+    let holds = w.dir.join("log/holds");
+    let done = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::fs::remove_file(holds).unwrap();
+    });
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
+    done.join().unwrap();
+    assert_eq!((code, w.log("power").len()), (0, 1), "{shown}");
+    assert!(shown.contains("Programs are being updated. The computer restarts when it is done."), "{shown}");
+    let words = "This computer may not start again. The last update did not finish what linux starts with.";
+    assert!(
+        shown.contains(&format!(
+            "{words}\nTo repair it, run this in a terminal:\n\n    run0 labyrinth-package-hold repair\n\nThe computer stays on."
+        )),
+        "{shown}"
+    );
+    let given_up = format!("reboot given up: {words} To repair it, run this in a terminal: run0 labyrinth-package-hold repair");
+    assert_eq!(w.journal(&given_up).len(), 1, "{:?}", w.log("systemd-cat"));
+}
+
+/// The same while logind says nothing: a note that has come since the restart was chosen ends the tries.
+#[test]
+fn a_note_that_comes_while_logind_is_silent_is_not_followed_by_a_restart() {
+    let w = World::new("broke-off-silent");
+    w.plan(0, Some("reboot\n"));
+    let log = w.dir.join("log");
+    std::fs::write(log.join("silent"), "").unwrap();
+    // refused until the note is there, as by a logind that is back then
+    w.tool("fake-power", &format!("#!/bin/sh\necho x >> {l}/power\n[ -e {l}/note.json ] && : > {l}/done\n", l = log.display()));
+    let done = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::fs::write(log.join("new"), NOTE).unwrap();
+        std::fs::rename(log.join("new"), log.join("note.json")).unwrap();
+    });
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("20"))]);
+    done.join().unwrap();
+    assert_eq!(code, 0);
+    assert!(!w.dir.join("log/done").exists(), "restarted in spite of the note: {shown}");
+    assert!(shown.contains("The system does not answer. Trying again.") && shown.contains("may not start again"), "{shown}");
+}
+
+/// Restart anyway was chosen where it could be asked, before the session ended: nothing refuses it, and it is not asked again.
+#[test]
+fn a_restart_chosen_in_spite_of_the_note_happens() {
+    let w = World::new("in-spite");
+    w.plan(0, Some("reboot\n"));
+    std::fs::write(w.dir.join("log/note.json"), NOTE).unwrap();
+    let (code, shown) = w.run_shown(&[]);
+    assert_eq!((code, w.log("power").len()), (0, 1));
+    assert!(!shown.contains("may not start again"), "{shown}");
+}
+
+/// The same when another program holds it up for a moment, or the first try fails: the note has been answered.
+#[test]
+fn a_restart_chosen_in_spite_of_the_note_happens_after_a_short_hold_too() {
+    let w = World::new("in-spite-held");
+    w.plan(0, Some("reboot\n"));
+    std::fs::write(w.dir.join("log/note.json"), NOTE).unwrap();
+    w.holds("Backup", 0);
+    let holds = w.dir.join("log/holds");
+    let done = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::fs::remove_file(holds).unwrap();
+    });
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("60"))]);
+    done.join().unwrap();
+    assert_eq!((code, w.log("power").len()), (0, 2), "{shown}");
+    assert!(shown.contains("Backup keeps the computer on") && !shown.contains("may not start again"), "{shown}");
+
+    let w = World::new("in-spite-refused");
+    w.plan(0, Some("reboot\n"));
+    std::fs::write(w.dir.join("log/note.json"), NOTE).unwrap();
+    let l = w.dir.join("log");
+    w.tool("fake-power", &format!("#!/bin/sh\necho x >> {l}/power\n[ $(wc -l < {l}/power) -gt 1 ]\n", l = l.display()));
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("3"))]);
+    assert_eq!((code, w.log("power").len()), (0, 2), "{shown}");
+    assert!(!shown.contains("The computer stays on"), "{shown}");
+}
+
+/// An update that began since then may have written it anew, with the same words.
+#[test]
+fn a_note_that_was_answered_counts_again_after_another_update() {
+    let w = World::new("in-spite-update");
+    w.plan(0, Some("reboot\n"));
+    std::fs::write(w.dir.join("log/note.json"), NOTE).unwrap();
+    w.holds("Software update", 0);
+    let holds = w.dir.join("log/holds");
+    let done = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::fs::remove_file(holds).unwrap();
+    });
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
+    done.join().unwrap();
+    assert_eq!((code, w.log("power").len()), (0, 1), "{shown}");
+    assert!(shown.contains("may not start again") && shown.contains("The computer stays on."), "{shown}");
+}
+
+#[test]
+fn another_programs_hold_and_a_refusal_without_one_are_not_waited_for_without_end() {
+    let w = World::new("held-for-good");
+    w.plan(0, Some("poweroff\n"));
+    w.holds("Mi\\033[2Jnos", 1000);
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("4"))]);
+    assert_eq!((code, w.log("power").len()), (0, 1));
+    assert_eq!(w.journal("poweroff waits: Mi [2Jnos keeps the computer on: \"Busy\".").len(), 1, "{:?}", w.log("systemd-cat"));
+    assert_eq!(w.journal("poweroff given up").len(), 1);
+    assert!(shown.contains("The computer shuts down when it is done.") && !shown.contains("\u{1b}[2J"), "{shown}");
+    // refused, and nothing that logind names holds it (polkit, or no logind at all): a few tries, then a line
+    let w = World::new("refused");
+    w.plan(0, Some("poweroff\n"));
+    w.tool("fake-power", &format!("#!/bin/sh\necho x >> {}/power\nexit 1\n", w.dir.join("log").display()));
+    assert_eq!(w.run(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]), 0);
+    assert_eq!((w.log("power").len(), w.journal("poweroff given up").len()), (3, 1), "{:?}", w.log("systemd-cat"));
 }
 
 #[test]

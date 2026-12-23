@@ -8,6 +8,9 @@
 //! that last worked (safe.rs). Its log: the user journal, `journalctl --user -t yggdrasil-compositor-session -t
 //! yggdrasil-compositor`.
 //!
+//! logind refuses that restart while a program holds it, which yggdrasil-logout looks for before it ends the session; one that
+//! began since is waited for here (`power`).
+//!
 //! For a test from inside another desktop: YGGDRASIL_COMPOSITOR (a stand-in for the compositor), YGGDRASIL_SYSTEMCTL (a stand-in for the system's `systemctl reboot|poweroff`),
 //! YGGDRASIL_OWN_PANEL (this session's own panel build) and YGGDRASIL_SESSION_TEST=1 (the user manager is left alone: the
 //! session's units are not stopped at the end).
@@ -23,10 +26,14 @@
 //! It replaces the shell script of the same name (packages/compositor/session), with the same steps in the same order.
 //! `--check` lists what it would set and start and starts nothing.
 
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use yggdrasil_conf::hold::{self, Answer, Hold, What};
 
 const ME: &str = "yggdrasil-compositor-session";
 const NVIDIA: &str = "/proc/driver/nvidia/version";
@@ -257,6 +264,124 @@ pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str) -> S
     out
 }
 
+/// How often the end of a hold is looked for.
+const LOOK: Duration = Duration::from_secs(2);
+
+/// The one way on that needs nothing of a system that has stopped answering. (Whether another console can be signed in to then, or
+/// Ctrl+Alt+Del does anything, depends on what broke.)
+const NO_ANSWER: &str = "The system has stopped answering: if it stays so and the update is surely over by now, \
+    hold the power button until the computer is off.";
+
+/// Restarts or shuts down (`what`), now that the session has ended. When a hold that came in between refuses it, nobody may stand
+/// at a login screen without a word, with the computer still on: this waits, says so on the console the compositor has given back
+/// and in the journal (`say`), and tries again when nothing holds any more. The login session lasts as long as this program, and
+/// with it an update that was started in it. An update is waited for to its end (its hold goes with its process), which only a
+/// clear answer of logind's tells; any other program for ten minutes, and as long for logind to answer, from its last answer on
+/// (systemd starts one that hangs again before that). YGGDRASIL_HOLD_PATIENCE: that time in seconds, for a test.
+///
+/// An update that left something to repair ends it: the computer stays on, and the console says why and how to repair it. Nobody
+/// may be there to answer a question. (A note that is there from the start is none of that: yggdrasil-logout has asked about it.)
+pub fn power(what: &str, say: fn(&str)) {
+    say(&format!("{what}, now that the session has ended"));
+    let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
+    let patience = Duration::from_secs(var("YGGDRASIL_HOLD_PATIENCE").and_then(|s| s.to_str()?.parse().ok()).unwrap_or(600));
+    // one line on the console, written over the last when it says something new
+    let mut last = String::new();
+    let mut show = |line: String| {
+        if line != last {
+            print!("\r\x1b[K{line}");
+            let _ = std::io::stdout().flush();
+            last = line;
+        }
+    };
+    // when logind last answered
+    let heard = Cell::new(Instant::now());
+    // the note that yggdrasil-logout has asked about, until an update may have written it anew
+    let answered = RefCell::new(hold::note());
+    let look = || {
+        let answer = hold::ask(What::Shutdown);
+        if answer != Answer::Silent {
+            heard.set(Instant::now());
+        }
+        match &answer {
+            Answer::Held(h) if h[0].update => *answered.borrow_mut() = None,
+            Answer::Broken(note) if answered.borrow().as_ref() == Some(note) => return Answer::Free,
+            _ => {}
+        }
+        answer
+    };
+    // what was waited for before the restart was tried again, when that was an update
+    let mut before = None::<Vec<Hold>>;
+    let mut refused = 0;
+    let end = 'refused: loop {
+        if Command::new(&systemctl).arg(what).status().is_ok_and(|s| s.success()) {
+            return;
+        }
+        let mut held = match (look(), before.take()) {
+            // (refused after an update, and no word why: the next transaction may have begun)
+            (Answer::Held(h), _) | (Answer::Silent, Some(h)) => h,
+            (Answer::Silent, _) if heard.get().elapsed() < patience => {
+                show(format!("{} Trying again.", Answer::Silent.why()));
+                std::thread::sleep(LOOK);
+                match hold::note() {
+                    Some(note) if answered.borrow().as_ref() != Some(&note) => break Answer::Broken(note),
+                    _ => continue,
+                }
+            }
+            (Answer::Free, _) if refused < 2 => {
+                refused += 1;
+                std::thread::sleep(LOOK);
+                continue;
+            }
+            // the update has ended since then; its repair may begin at once
+            (Answer::Broken(note), _) => {
+                std::thread::sleep(LOOK);
+                match look() {
+                    Answer::Held(h) => h,
+                    Answer::Free => continue,
+                    _ => break Answer::Broken(note),
+                }
+            }
+            (answer, _) => break answer,
+        };
+        say(&format!("{what} waits: {}", hold::says(&held)));
+        // since when only other programs than an update hold
+        let mut other = Instant::now();
+        // the looks one after the other at which nothing held
+        let mut quiet = 0;
+        // (an update may be several transactions, with a moment between them in which nothing holds, and a repair is one more)
+        while quiet < 2 {
+            let mut line = format!("{} {}", hold::says(&held), hold::when_done(what, held.len() > 1));
+            if held[0].update {
+                other = Instant::now();
+                if heard.get().elapsed() > patience {
+                    line = format!("{line}\n{NO_ANSWER}");
+                }
+            } else if other.elapsed() > patience {
+                break 'refused Answer::Held(held);
+            }
+            show(line);
+            std::thread::sleep(LOOK);
+            match look() {
+                Answer::Held(h) => (held, quiet) = (h, 0),
+                Answer::Broken(note) if quiet > 0 => break 'refused Answer::Broken(note),
+                Answer::Free | Answer::Broken(_) => quiet += 1,
+                // nothing is known now: what was seen last still counts
+                Answer::Silent => quiet = 0,
+            }
+        }
+        before = Some(held).filter(|h| h[0].update);
+    };
+    say(&format!("{what} given up: {}", end.why()));
+    let why = match &end {
+        Answer::Broken(note) => format!("{}\n", note.lines()),
+        end => format!("{} ", end.why()),
+    };
+    show(format!("{why}The computer stays on.\n"));
+    // the login screen takes the console next: time to read it
+    std::thread::sleep(patience.min(Duration::from_secs(20)));
+}
+
 /// The session: the compositor with its autostart, then what comes after it.
 pub fn main() -> ! {
     let asked = std::env::args().nth(1);
@@ -339,9 +464,7 @@ pub fn main() -> ! {
         let _ = std::fs::remove_file(&after_file);
     }
     if let After::Systemctl(what) = after(asked.as_deref()) {
-        say(&format!("{what}, now that the session has ended"));
-        let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
-        let _ = Command::new(systemctl).arg(what).status();
+        power(what, say);
     }
     std::process::exit(0)
 }

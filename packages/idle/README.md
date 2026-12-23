@@ -6,6 +6,18 @@ Settings > Power writes that file; the program picks up changes without a restar
 A program that shows a video holds all of it off (a logind lock on `idle`); music in Yggdrasil's player only holds off
 sleep, so the screen still goes dark and locks.
 
+## When something holds the sleep
+
+While programs are updated, or another program holds sleep, logind refuses to suspend or hibernate. Then the computer stays
+awake, locked as the sleep would have locked it, and the sleep is tried again every minute until it goes or somebody is back.
+idle.log says it once. A closed lid does the same (`src/lid.rs`). A film is something else: it holds the screen and the lock too,
+and a sleep it held back is not made up for when it ends, since somebody is likely still there.
+
+While the last update left something to repair (docs/PANEL.md, "A restart while programs are updated"), the computer only
+suspends where it would hibernate, since a hibernated one has to start again; idle.log says so. A closed lid's
+suspend-then-hibernate is a plain suspend then: a laptop that stays closed for long can run its battery empty that way. When it
+wakes with the battery at 5 % or less, or gets there before it slept, it hibernates all the same.
+
 ## The lock screen
 
 In Yggdrasil's own session it answers logind's requests to lock (Super+L, `loginctl lock-session`, its own idle timer, and the
