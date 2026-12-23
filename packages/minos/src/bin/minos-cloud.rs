@@ -4,10 +4,9 @@
 //!   minos-cloud links
 //!   minos-cloud verify [NAME]                  exit 0 only if every file was matched by hash
 //!   minos-cloud unlink NAME
-//!   minos-cloud park-uploads [N]               before Proton Drive's mount: set aside what was saved in ~/ProtonDrive while the drive
-//!                                              was off, and the uploads waiting in rclone's cache when there are more than N (default
-//!                                              50) or when they wait outside it already
-//!   minos-cloud resume-uploads                 once it is mounted: put all that was set aside into the drive
+//!   minos-cloud park-uploads                   before Proton Drive's mount: set aside what was saved in ~/ProtonDrive while the drive
+//!                                              was off, and the uploads waiting in rclone's cache
+//!   minos-cloud resume-uploads                 once it is mounted: send all that was set aside into the drive
 //!   minos-cloud put-back                       after it ended: remove a mount that rclone left dead, and after a start that failed put
 //!                                              what was saved in ~/ProtonDrive back there
 //!   minos-cloud proton-defaults                add replace_existing_draft = true to rclone's `proton` remote when it is missing
@@ -28,21 +27,19 @@ fn unit_command(args: &[&str]) -> Option<ExitCode> {
     let (folder, cache) = (dirs::home_dir()?.join("ProtonDrive"), cloud::cache_root()?);
     let waiting = held::waiting_places(&folder);
     match args {
-        ["park-uploads", rest @ ..] => {
+        ["park-uploads"] => {
             // mounted already: nothing is in the way, and rclone has its cache in use
             if places::mounted_at(&places::mountinfo(), &folder).is_some() {
                 return Some(ExitCode::SUCCESS);
             }
-            let limit = rest.first().and_then(|n| n.parse().ok()).unwrap_or(held::PARK_ABOVE);
             let (data, meta) = (cache.join("vfs").join("proton"), cache.join("vfsMeta").join("proton"));
-            let place = waiting.first()?;
             // without the remote the folder is somebody's synced copy, which another program keeps
             let taken = if cloud::proton_configured() { held::take_folder(&folder, &waiting).map(usize::from) } else { Ok(0) };
             let mut code = ExitCode::SUCCESS;
             for (what, done) in [
                 ("files saved in the folder while the drive was off", taken),
-                ("waiting uploads", held::park(&data, &meta, &waiting, limit)),
-                ("uploads parked by an earlier version", held::move_old(&cache.with_file_name("minos-parked-uploads"), place)),
+                ("waiting uploads", held::park(&data, &meta, &waiting)),
+                ("uploads parked by an earlier version", held::move_old(&cache.with_file_name("minos-parked-uploads"), &waiting)),
             ] {
                 match done {
                     Ok(0) => {}
@@ -68,13 +65,13 @@ fn unit_command(args: &[&str]) -> Option<ExitCode> {
             Some(match std::process::Command::new(exe).arg("resume-uploads-run").stdin(std::process::Stdio::null()).spawn() {
                 Ok(_) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("cannot start putting the waiting files into the drive: {e}");
+                    eprintln!("cannot start sending the waiting files into the drive: {e}");
                     ExitCode::from(1)
                 }
             })
         }
         ["resume-uploads-run"] => {
-            held::bring_in(&waiting, &held::ProtonDrive { folder, cache });
+            held::bring_in(&waiting, &held::ProtonDrive { folder });
             Some(ExitCode::SUCCESS)
         }
         _ => None,
@@ -178,7 +175,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: minos-cloud link NAME LOCAL REMOTE | links | verify [NAME] | unlink NAME | park-uploads [N] | resume-uploads | put-back | proton-defaults"
+                "usage: minos-cloud link NAME LOCAL REMOTE | links | verify [NAME] | unlink NAME | park-uploads | resume-uploads | put-back | proton-defaults"
             );
             ExitCode::from(2)
         }

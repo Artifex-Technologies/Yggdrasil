@@ -5,12 +5,14 @@
 //! hashes anything itself. Verification is read-only.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::later;
+use crate::{held, later};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -278,26 +280,36 @@ fn rc_socket() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var("XDG_RUNTIME_DIR").ok()?).join("rclone-proton.sock"))
 }
 
-fn rc_call(cmd: &str, body: &str) -> Option<String> {
-    rc_call_at(&rc_socket()?, cmd, body)
+/// Asks the mount's rclone something. An error is what it said, or why there was no answer within `limit`.
+pub fn rc(cmd: &str, with: &[(&str, &OsStr)], limit: std::time::Duration) -> Result<String, String> {
+    rc_at(&rc_socket().ok_or("no runtime folder")?, cmd, with, limit)
 }
 
-fn rc_call_at(socket: &Path, cmd: &str, body: &str) -> Option<String> {
+fn rc_at(socket: &Path, cmd: &str, with: &[(&str, &OsStr)], limit: std::time::Duration) -> Result<String, String> {
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-    let mut s = UnixStream::connect(socket).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
-    s.set_write_timeout(Some(Duration::from_secs(3))).ok()?;
+    // as a form: a file's name goes as it is, also one that is no text and has no place in JSON
+    let coded = |v: &OsStr| v.as_bytes().iter().map(|b| format!("%{b:02X}")).collect::<String>();
+    let form = with.iter().map(|(name, value)| format!("{name}={}", coded(value))).collect::<Vec<_>>().join("&");
     // 1.0, because rclone cuts a longer answer (a queue of some 20 files) into chunks for 1.1, with their lengths in between
-    let req = format!("POST /{cmd} HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-    s.write_all(req.as_bytes()).ok()?;
+    let head = format!("POST /{cmd} HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}", form.len());
     let mut out = String::new();
-    s.read_to_string(&mut out).ok()?;
-    let status_ok = out.split(' ').nth(1) == Some("200");
-    let body = out.split_once("\r\n\r\n")?.1;
-    status_ok.then(|| body.to_string())
+    let asked = std::os::unix::net::UnixStream::connect(socket).and_then(|mut s| {
+        s.set_read_timeout(Some(limit))?;
+        s.set_write_timeout(Some(limit))?;
+        s.write_all(format!("{head}\r\n\r\n{form}").as_bytes())?;
+        s.read_to_string(&mut out)
+    });
+    asked.map_err(|e| format!("no answer from rclone: {e}"))?;
+    let (head, body) = out.split_once("\r\n\r\n").ok_or("no answer from rclone")?;
+    if head.split(' ').nth(1) == Some("200") {
+        return Ok(body.to_string());
+    }
+    let said = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| Some(v.get("error")?.as_str()?.to_string()));
+    Err(said.unwrap_or_else(|| "rclone does not say why".into()))
 }
+
+/// How long the window waits for rclone's answer.
+const RC_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The upload queue as rclone told it last, how long that took, and the question that is on its way.
 struct Asked {
@@ -338,7 +350,7 @@ fn queue() -> Option<Vec<QueueItem>> {
 
 /// The upload queue as it is now; None as for `queue`.
 pub fn upload_queue() -> Option<Vec<QueueItem>> {
-    rc_call("vfs/queue", "{}").map(|b| parse_queue(&b))
+    rc("vfs/queue", &[], RC_LIMIT).ok().map(|b| parse_queue(&b))
 }
 
 /// Ask rclone to retry a failed upload now (for a folder: every one inside it). Returns how many were retried.
@@ -352,8 +364,9 @@ pub fn retry_sync(drive_root: &Path, path: &Path) -> Result<usize, String> {
         return Err("nothing is waiting to upload there any more".into());
     }
     for item in &items {
-        rc_call("vfs/queue-set-expiry", &format!(r#"{{"id":{},"expiry":0}}"#, item.id))
-            .ok_or_else(|| "rclone did not accept the retry".to_string())?;
+        let id = item.id.to_string();
+        rc("vfs/queue-set-expiry", &[("id", OsStr::new(&id)), ("expiry", OsStr::new("0"))], RC_LIMIT)
+            .map_err(|_| "rclone did not accept the retry".to_string())?;
         if let Ok(mut r) = RETRYING.lock() {
             r.get_or_insert_with(Default::default).insert(item.name.clone(), (std::time::Instant::now(), item.tries));
         }
@@ -520,7 +533,7 @@ pub fn folder_availability(drive_root: &Path, dir: &Path) -> Option<Avail> {
         Some(Some((_, a))) => {
             let a = *a;
             map.insert(dir.to_path_buf(), None);
-            spawn_folder_check(rel.to_path_buf(), dir.to_path_buf());
+            spawn_folder_check(drive_root.to_path_buf(), rel.to_path_buf());
             return a; // the old answer until the new one is there
         }
         None => {}
@@ -530,16 +543,18 @@ pub fn folder_availability(drive_root: &Path, dir: &Path) -> Option<Avail> {
     }
     map.insert(dir.to_path_buf(), None);
     drop(g);
-    spawn_folder_check(rel.to_path_buf(), dir.to_path_buf());
+    spawn_folder_check(drive_root.to_path_buf(), rel.to_path_buf());
     None
 }
 
-fn spawn_folder_check(rel: PathBuf, dir: PathBuf) {
+fn spawn_folder_check(drive_root: PathBuf, rel: PathBuf) {
     std::thread::spawn(move || {
-        let cached = cache_root().map(|c| cached_files(&c.join("vfs").join("proton").join(&rel))).unwrap_or(0);
-        let a = Some(folder_state(downloaded().get(dir.to_string_lossy().as_ref()).copied(), cached));
+        let dir = drive_root.join(&rel);
+        let cached = || cache_root().map(|c| cached_files(&c.join("vfs").join("proton").join(&rel))).unwrap_or(0);
+        let waits = held::waits(&held::waiting_places(&drive_root), &rel);
+        let a = if waits { Avail::Syncing } else { folder_state(downloaded().get(dir.to_string_lossy().as_ref()).copied(), cached()) };
         if let Ok(mut g) = FOLDERS.lock() {
-            g.get_or_insert_with(Default::default).insert(dir, Some((std::time::Instant::now(), a)));
+            g.get_or_insert_with(Default::default).insert(dir, Some((std::time::Instant::now(), Some(a))));
         }
     });
 }
@@ -641,7 +656,8 @@ pub fn availability(drive_root: &Path, path: &Path, size: u64) -> Option<Avail> 
             return Some(*a);
         }
     }
-    let mut a = cached_state(rel, size);
+    // what waits outside rclone's cache (held.rs) is not uploaded either
+    let mut a = if held::waits(&held::waiting_places(drive_root), rel) { Avail::Syncing } else { cached_state(rel, size) };
     if let Some(item) = queue().and_then(|q| q.into_iter().find(|i| Path::new(&i.name) == rel)) {
         a = queue_state_now(&item);
     }
@@ -951,9 +967,6 @@ pub fn connect_proton(user: &str, password: &str, mailbox: &str, twofa: &str) ->
     let mounted = start_proton_mount().and_then(|_| wait_mounted(20).then_some(()).ok_or_else(String::new));
     forget_twofa();
     mounted.map_err(|_| {
-        if let Some(m) = slow_start_message(proton_waiting_uploads(), proton_service_active()) {
-            return m;
-        }
         // a refused sign-in must not be retried by the service: repeated failed sign-ins can lock a Proton account for a while
         stop_proton_mount();
         "Proton did not accept that sign-in (check the password and the two-factor code, which lasts about 30 seconds)".to_string()
@@ -993,31 +1006,6 @@ pub fn proton_username() -> String {
         .unwrap_or_default()
 }
 
-/// Why a mount that did not appear in time is not a lapsed sign-in: rclone is still looking up the uploads it kept from the last run.
-/// `waiting` is how many its cache holds, `active` whether the service is still starting or running.
-pub fn slow_start_message(waiting: usize, active: bool) -> Option<String> {
-    (active && waiting > crate::held::PARK_ABOVE).then(|| {
-        format!(
-            "Proton Drive is still working through {waiting} uploads that were waiting; the folder appears when that is done. Nothing was lost."
-        )
-    })
-}
-
-/// How many uploads rclone looks up before the mount is ready. What was set aside (held.rs) is none of them: counted here, a crowd
-/// of it hid a lapsed sign-in for good, since Minos then never asked for a new one.
-pub fn proton_waiting_uploads() -> usize {
-    cache_root().map_or(0, |c| crate::held::waiting_count(&c.join("vfsMeta").join("proton")))
-}
-
-/// Whether the mount service is starting or running.
-pub fn proton_service_active() -> bool {
-    Command::new("systemctl")
-        .args(["--user", "is-active", "proton-drive"])
-        .output()
-        .map(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "active" | "activating"))
-        .unwrap_or(false)
-}
-
 /// Waits for the Proton Drive folder to be a mount (the service can start and then fail at its login): whether it became one.
 pub fn wait_mounted(seconds: u64) -> bool {
     let Some(home) = dirs::home_dir() else { return false };
@@ -1049,13 +1037,6 @@ pub fn start_proton_mount() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_slow_start_names_the_waiting_uploads_not_the_sign_in() {
-        assert!(slow_start_message(1150, true).unwrap().contains("1150 uploads"));
-        assert_eq!(slow_start_message(1150, false), None, "a service that stopped is a failed start");
-        assert_eq!(slow_start_message(3, true), None, "a few uploads never delay a start");
-    }
-
     #[test]
     fn a_remote_is_found_by_its_section_only() {
         let conf = "[GoogleDrive]\ntype = drive\n\n[proton]\ntype = protondrive\nusername = someone\n";
@@ -1202,8 +1183,37 @@ mod tests {
                 write!(s, "HTTP/1.0 200 OK\r\n\r\n{queue}")
             };
         });
-        assert_eq!(rc_call_at(&at, "vfs/queue", "{}").map(|b| parse_queue(&b).len()), Some(50));
+        assert_eq!(rc_at(&at, "vfs/queue", &[], RC_LIMIT).map(|b| parse_queue(&b).len()), Ok(50));
         thread.join().unwrap();
+        let _ = std::fs::remove_file(&at);
+    }
+
+    #[test]
+    fn rclone_gets_a_name_as_it_is_and_what_it_says_is_told() {
+        use std::io::{Read, Write};
+        let at = std::env::temp_dir().join(format!("minos-rc-say-{}", std::process::id()));
+        let _ = std::fs::remove_file(&at);
+        assert!(rc_at(&at, "vfs/queue", &[], RC_LIMIT).unwrap_err().starts_with("no answer from rclone: "), "an older unit has no socket");
+        let server = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        let thread = std::thread::spawn(move || {
+            [
+                "HTTP/1.0 500 Internal Server Error\r\n\r\n{\"error\":\"directory not found\",\"status\":500}",
+                "HTTP/1.0 502 Bad\r\n\r\nhm",
+                "",
+            ]
+            .map(|answer| {
+                let (mut s, mut asked) = (server.accept().unwrap().0, [0; 1000]);
+                let n = s.read(&mut asked).unwrap();
+                s.write_all(answer.as_bytes()).unwrap();
+                String::from_utf8_lossy(&asked[..n]).into_owned()
+            })
+        });
+        // a name with a line break, the signs of a form, and a byte that is no text
+        let with = [("remote", OsStr::from_bytes(b"a&b=c\n\xff")), ("fs", OsStr::new("proton:"))];
+        let said = [(); 3].map(|()| rc_at(&at, "operations/list", &with, RC_LIMIT).unwrap_err());
+        assert_eq!(said, ["directory not found", "rclone does not say why", "no answer from rclone"]);
+        let asked = thread.join().unwrap();
+        assert!(asked[0].ends_with("\r\n\r\nremote=%61%26%62%3D%63%0A%FF&fs=%70%72%6F%74%6F%6E%3A"), "{}", asked[0]);
         let _ = std::fs::remove_file(&at);
     }
 
