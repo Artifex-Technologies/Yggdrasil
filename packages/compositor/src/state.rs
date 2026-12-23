@@ -395,7 +395,7 @@ pub struct App {
     decorated: Vec<WlSurface>,
     decorate_all: bool,
     bar_hover: Option<(WlSurface, Hit)>,
-    last_click: Option<(std::time::Instant, WlSurface)>,
+    last_click: Option<(Duration, WlSurface)>,
     pub _decoration_state: XdgDecorationState,
     /// Windows, most recently used first (for the switcher).
     focus_order: Vec<WlSurface>,
@@ -460,6 +460,8 @@ pub struct App {
     pub x11_reader: Option<crate::x11asked::Reader>,
     /// the X11 window last marked active (_NET_ACTIVE_WINDOW), while one has the keyboard
     pub x11_active: Option<u32>,
+    /// the stretched X11 window the pointer was in when XWayland last heard where it is (xwayland.rs, `x11_pointer_check`)
+    pub x11_pointer: Option<crate::xwayland::Stretched>,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     pub overlays: Vec<X11Surface>,
     /// the control socket's `frame-times NAME` streams: who watches which screen's flips (frametimes.rs)
@@ -893,7 +895,11 @@ impl WaylandFocus for PtrFocus {
 
 impl PointerTarget<App> for PtrFocus {
     fn enter(&self, seat: &Seat<App>, data: &mut App, event: &MotionEvent) {
-        PointerTarget::enter(self.surface(), seat, data, event)
+        match self {
+            PtrFocus::Wl(s) => PointerTarget::enter(s, seat, data, event),
+            // (Smithay puts right where XWayland thinks the pointer comes into a game it stretches)
+            PtrFocus::X11(x, _) => PointerTarget::enter(x, seat, data, event),
+        }
     }
     fn motion(&self, seat: &Seat<App>, data: &mut App, event: &MotionEvent) {
         PointerTarget::motion(self.surface(), seat, data, event)
@@ -1311,6 +1317,7 @@ impl App {
             gtk_ini_stamp: None,
             x11_reader: None,
             x11_active: None,
+            x11_pointer: None,
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(dh),
             overlays: vec![],
             frame_times: Default::default(),
@@ -1414,12 +1421,15 @@ impl App {
             return;
         }
         let surface = surface_of(window);
-        // (an X11 window that asks before XWayland has made its surface has no place worth remembering yet)
+        let now = Rectangle::new(self.space.element_location(window).unwrap_or_default(), window_size(window));
         if let Some(s) = &surface {
             if !self.saved.iter().any(|(x, _)| x == s) {
-                let loc = self.space.element_location(window).unwrap_or_default();
-                self.saved.push((s.clone(), Rectangle::new(loc, window_size(window))));
+                self.saved.push((s.clone(), now));
             }
+        } else {
+            // an X11 window that asks before XWayland has made its surface: its place is kept with it until then (adopt)
+            let place = window.user_data().get_or_insert(|| crate::xwayland::PlaceBefore(std::cell::Cell::new(None)));
+            place.0.set(place.0.get().or(Some(now)));
         }
         // a full screen window has no bar; any other keeps its own (state/bar.rs)
         set_bar_height(window, self.wanted_bar(window, state == xdg_toplevel::State::Fullscreen));
@@ -3185,9 +3195,10 @@ impl App {
                 self.set_maximized(&surface, on);
             }
             Hit::Drag => {
+                let now = self.clock.now();
                 let double =
-                    matches!(&self.last_click, Some((t, s)) if s == &surface && t.elapsed() < std::time::Duration::from_millis(400));
-                self.last_click = Some((std::time::Instant::now(), surface.clone()));
+                    matches!(&self.last_click, Some((t, s)) if s == &surface && now.saturating_sub(*t) < Duration::from_millis(400));
+                self.last_click = Some((now, surface.clone()));
                 if double {
                     let on = !self.has_state(&surface, xdg_toplevel::State::Maximized);
                     self.set_maximized(&surface, on);
@@ -3857,7 +3868,7 @@ impl App {
         let mut screens = self.pointer_screens(self.pointer_location);
         let hover = self.bar_hover.clone();
         self.pointer_motion_seen();
-        self.motion(pos, time);
+        self.motion(pos, time, true);
         let wide = self.pointer.is_grabbed()
             || self.pointer_drag.is_some()
             || self.finger_drag.is_some()
@@ -3939,10 +3950,40 @@ impl App {
     /// The pointer put somewhere by the compositor (its screen went): not input, the idle time and a resting pointer stay.
     pub fn pointer_moved_to(&mut self, pos: Point<f64, Logical>) {
         self.wake();
-        self.motion(pos, InputTime::now());
+        self.motion(pos, InputTime::now(), true);
     }
 
-    fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
+    /// XWayland hears again where the resting pointer is, when it stretches the X11 window under it from now on, no longer or
+    /// from another resolution (YGG-481). It keeps the pointer where it was on the X screen: that is another place of the game's
+    /// picture, or outside of the game's window, and a press went to another program's window behind it. Looked at after every
+    /// pass and before a press; nothing is sent while no window under the pointer is or was stretched. A game that has locked the
+    /// pointer reads its movements alone, and a place would be one: it is told when the lock ends.
+    pub fn x11_pointer_check(&mut self) {
+        if self.xwm.is_none() {
+            return;
+        }
+        let under = self.target_under(self.pointer_location);
+        if self.x11_pointer_in(under.as_ref().map(|(f, _)| f)) == self.x11_pointer || self.pointer_held() == Some("locked") {
+            return;
+        }
+        self.wake();
+        self.motion(self.pointer_location, InputTime::now(), false);
+        self.constraint_check();
+    }
+
+    /// The stretched X11 window that hears the pointer when it is over `under`: with a button held, the one it was pressed on
+    /// (also once it is no longer stretched, or gone: what is under the pointer then hears of it after the button).
+    fn x11_pointer_in(&self, under: Option<&PtrFocus>) -> Option<crate::xwayland::Stretched> {
+        use crate::xwayland::Stretched;
+        if self.pointer.is_grabbed() {
+            self.pointer.current_focus().map(|f| Stretched::of(&f)).filter(|s| s.is_stretched() || self.x11_pointer.is_some())
+        } else {
+            under.map(Stretched::of).filter(Stretched::is_stretched)
+        }
+    }
+
+    /// The pointer is at `pos`: it `moved` there, or what is under it changed.
+    fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime, moved: bool) {
         let pointer = self.pointer.clone();
         let from = self.output_at(self.pointer_location);
         self.pointer_location = pos;
@@ -3966,7 +4007,14 @@ impl App {
         }
         let under = self.target_under(pos);
         let on_program = under.is_some();
+        self.x11_pointer = self.x11_pointer_in(under.as_ref().map(|(f, _)| f));
+        let again = if moved { None } else { under.clone() };
         pointer.motion(self, under, &MotionEvent { location: pos, serial, time });
+        if again.is_some() {
+            // with a movement of nothing, or XWayland makes one of the place for games that read the mouse itself (raw motion)
+            let none = Point::from((0.0, 0.0));
+            pointer.relative_motion(self, again, &RelativeMotionEvent { delta: none, delta_unaccel: none, time });
+        }
         // after the motion, as Smithay gives the pointer the default look when it leaves a program
         if self.pointer_drag.is_none() {
             // a window being resized, or one of the compositor's resize grips: the arrows for that edge; over no program (the
@@ -3992,6 +4040,7 @@ impl App {
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             eprintln!("button at {:?}, over {:?}", self.pointer_location, self.surface_under(self.pointer_location).map(|x| x.0.id()));
         }
+        self.x11_pointer_check();
         let pointer = self.pointer.clone();
         let serial = SERIAL_COUNTER.next_serial();
         if state == ButtonState::Pressed {

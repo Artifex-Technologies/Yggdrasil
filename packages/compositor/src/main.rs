@@ -463,6 +463,7 @@ fn run_nested(
             app.foreign_refresh();
             app.workspaces_refresh();
             app.popups.cleanup();
+            app.x11_pointer_check();
             let _ = dh2.flush_clients();
         }
         WinitEvent::CloseRequested => app.quit(),

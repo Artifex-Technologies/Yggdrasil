@@ -245,12 +245,13 @@ fn a_maximized_window_dragged_by_the_compositors_grip_goes_back_to_its_size() {
         comp.must("click");
     };
     close_shows(&comp, (small.0 + small.2 - MARGIN_X - 14, small.1 + PILL_H / 2), "the controls");
-    // two clicks maximize
+    // two clicks maximize; the clock stands still between them, however busy the computer is
+    comp.must("clock stop");
     click(grip(small));
     click(grip(small));
     assert_eq!(settle(&mut c), max, "a double click maximizes");
     close_shows(&comp, (max.0 + max.2 - MARGIN_X - 14, max.1 + PILL_H / 2), "the controls again");
-    std::thread::sleep(Duration::from_millis(450));
+    comp.must("clock +450");
     // a click, long after the last: nothing; the second, moving 2 pixels while down, restores as a double click
     let g = grip(max);
     click(g);
@@ -260,7 +261,7 @@ fn a_maximized_window_dragged_by_the_compositors_grip_goes_back_to_its_size() {
     comp.must("release");
     assert_eq!(settle(&mut c), small, "a double click restores it where it was");
     // maximized once more and dragged
-    std::thread::sleep(Duration::from_millis(450));
+    comp.must("clock +450");
     w.toplevel.set_maximized();
     assert_eq!(settle(&mut c), max);
     comp.must(&format!("pointer {} {}", g.0, g.1));

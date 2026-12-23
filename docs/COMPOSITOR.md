@@ -572,12 +572,60 @@ takes both at once; a screen's new mode, or a screen turned on, still gives XWay
 tells every client that first); told the screen's own, Xwayland 26.1 made a 1920x1200 X screen around the 1536x960 one and
 offered 2048x1152 and 1920x1200 (YGG-478). `tests/x11.rs` checks both ways (the X screen, the resolution RandR prefers and
 the largest it offers, Xft.dpi; at the start and while the scale, the mode and `stretch` change); I ran it under Xwayland
-24.1.15 and 26.1.0. XWayland starts when the first X11 program connects
+24.1.15 and 26.1.0.
+
+**A game that picks another resolution** than the screen's (through RandR, as SDL, GLFW and SFML do) and goes full screen fills
+the screen (since 2026-12-22, YGG-481). XWayland does not switch the screen: it names the resolution in a property of that
+program's windows (`_XWAYLAND_RANDR_EMU_MONITOR_RECTS`) and stretches a window that sits at the screen's corner and is exactly as
+big as the resolution. So the X11 window manager in our Smithay fork (below) gives a full screen X window that size, in X pixels
+as XWayland wrote it (at 150 % 1024 of them would come back from logical pixels as 1025, which XWayland would not stretch). For
+the compositor the window is as big as the screen all the while: listed, clicked and copied so, and back at its own place and size
+after full screen. Before, the X window was as big as the screen as well, and a game drew in its corner, or all of the screen's
+pixels whatever was picked. The picture fills the screen whatever its shape: 4:3 on a wide screen is drawn wider, without bars. A
+resolution larger than the screen (the screen's mode, its scale or `stretch` changed after the game picked it) is shrunk to it the
+same way. It follows the next resolution the game picks, the screen's own again, and what XWayland does not tell a second time:
+the screen's scale, mode or `stretch` changed meanwhile, the screen turned, another one beside it made wider, its own unplugged.
+A program that picked nothing is left alone. Any program can write that property on its own window; what XWayland would not write
+(another type or length, no size, one larger than an X11 window can be (32767), a place that is no screen's corner) is ignored. A
+menu the game opens as a window of its own is not stretched with it: it is drawn, and clicked, at its place on the X screen.
+
+The game hears the pointer and a finger at its own resolution's places. XWayland works that out only when the pointer moves: a
+press right as the pointer came in, or with a pointer that rested while the game became full screen or picked another resolution,
+went by the old place, to whatever X11 window lay there behind the game. So our fork sends the place once more as a move when the
+pointer comes in, and the compositor sends it again whenever the stretch of the window under the pointer begins, ends or changes
+(the game closed or minimized too), once XWayland works with the new one: sent earlier, it would be taken unstretched. The game
+hears that as a move to where the pointer is, with no movement of the mouse beside it (XInput 2's raw motion: 0, 0), so a camera
+does not jump, and nothing while it holds the pointer locked. `tests/x11.rs` has twelve tests of all this, at 100 to 200 %, on two
+screens and on a turned one, with a program that asks as those toolkits do; in the headless compositor I also ran a program on
+SDL3, one on GLFW, and Extreme Tux Racer at 800x600 on a 1280x800 screen. Not tried with a Windows game (Wine, Proton) or on the
+hardware backend. Known limitations: a game that asks for full screen first, picks the resolution after, and makes its window anew
+at the size it is told in between runs at the screen's own resolution (Extreme Tux Racer on SFML 3.1 does when it starts with a
+smaller one from its settings; picked in its menu it works); and in a game whose resolution is larger than the X screen the
+pointer reaches only as far as the X screen is large, not the right and lower edge of the game's picture (XWayland keeps it
+there).
+
+XWayland starts when the first X11 program connects
 : the X11 display is bound when the compositor starts, so DISPLAY is known at once (`DISPLAY=:n` is printed
 and given to the programs it starts), and nothing of XWayland runs until a program connects to it; then XWayland starts on
 those sockets and accepts the program once its window manager is ready, so even a window mapped at once is managed
 (`tests/x11.rs`). This needs a change to Smithay (`X11Sockets` and `XWayland::spawn_with_sockets`: the sockets bound apart
-from starting XWayland), carried in our Smithay fork (below). An X11 program's own icon (`_NET_WM_ICON`) shows in the
+from starting XWayland), carried in our Smithay fork (below).
+
+**Who may connect to XWayland:** my own account and, since 2026-12-22, root (YGG-223); XWayland refuses every other account's
+programs. Root is let in by name, as `xhost +si:localuser:root` does, for programs that are started as root with a password:
+pkexec clears the environment and, of what leads to a display, hands on DISPLAY and XAUTHORITY only, and only when the program's
+polkit action says so (`org.freedesktop.policykit.exec.allow_gui`; GameConqueror's does). DISPLAY is all such a program needs, since XWayland goes by
+the account and no cookie is used. This gives root nothing new: it can read and change everything in my session anyway. A
+Wayland program run as root still finds no display. The compositor says it on an X11 connection of its own that XWayland takes
+before its window manager's and before any program's (`-initfd`, a socket only the two of them have), so it holds for the first
+program too; if that fails, XWayland and its window manager start all the same and the log says why. On the same connection the
+input focus is taken off whatever is under the pointer, where the X server puts it at its start: the first program was told that
+this ended as if it had lost the focus itself, and a full screen GLFW program that was the first X11 program minimized itself as
+it opened. `tests/x11.rs` checks XWayland's list, root's program let in as the first one and another account's refused (as root or
+with subordinate accounts, else skipped), and the first program's focus. GameConqueror itself, run as root in a container with
+only the variables pkexec leaves, shows its window; not tried through pkexec and its password box.
+
+An X11 program's own icon (`_NET_WM_ICON`) shows in the
 dock when no desktop entry matches its window (a Windows program through Wine, say): the compositor keeps the
 best size of it as a PNG for each window class in the runtime folder's `yggdrasil-window-icons` (read on a thread of its own
 when the window shows, and again when its title changes), and the panel looks there for an icon its theme does not have and
@@ -670,7 +718,7 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
 packages/compositor/Cargo.toml): Smithay's main branch (followed; at 907cdaa7, merged in)
-with twenty-two commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
+with twenty-three commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
 after setting the primary screen: "Tried by hand", above); clamp a layer surface's size at i32::MAX and `_GTK_FRAME_EXTENTS`
@@ -688,7 +736,9 @@ then never sent that window's picture (a menu that never drew in `tests/x11.rs`,
 commits of an X11 window (`_XWAYLAND_ALLOW_COMMITS`) while the window manager resizes its frame and then the window itself:
 before, when a program had picked a smaller resolution than the screen's, which XWayland emulates by stretching the window,
 and its window was then made smaller, XWayland could show the already smaller frame as if it still had the old size, a protocol
-error that disconnected it and closed every X11 program (`tests/x11.rs`). The rest of
+error that disconnected it and closed every X11 program (`tests/x11.rs`); and give a full screen X11 window the size of the
+resolution its program picked, which XWayland needs to stretch it, tell XWayland the pointer's place in it right as the pointer
+comes in, and tell the compositor when XWayland works with a new stretch (all above; `tests/x11.rs`). The rest of
 what our fork of Smithay 0.7 carried is Smithay main's own: a new X11 window's first place and size at fractional scales; the
 session lock's checks (a program refused as a second locker can neither unlock the session nor show its lock screen in place
 of the real one, which would get the password; the compositor keeps its own check of which lock's surfaces it shows:

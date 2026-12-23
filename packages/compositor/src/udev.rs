@@ -2232,6 +2232,7 @@ fn after_frame(app: &mut App) {
     app.foreign_refresh();
     app.workspaces_refresh();
     app.popups.cleanup();
+    app.x11_pointer_check();
     let _ = app.display_handle.flush_clients();
 }
 

@@ -1982,11 +1982,33 @@ fn xwayland_stays_when_a_window_of_a_picked_resolution_is_resized() {
     // stretched to the whole screen: XWayland emulates the resolution, so what follows is tried with it
     let stretched = |c: &Compositor| c.screenshot("HEADLESS-1").count((2500, 1400, 20, 20), (255, 0, 0)) == 400;
     comp.wait(10, "the window stretched to the screen", stretched);
-    // XWayland as on a loaded machine: other programs keep it busy, drawing, and it has the processor only for moments. It then
-    // stops between two requests of one program (the window manager's too) and shows the windows as they are at that moment.
+    while_xwayland_is_slow(xwayland, &display, || {
+        // made smaller, made narrower and taller, and moved to the corner as it is made smaller
+        let places =
+            [(0, 0, 1880, 1040), (0, 0, 1920, 1080), (0, 0, 1880, 1200), (60, 60, 1920, 1080), (0, 0, 1880, 1040), (0, 0, 1920, 1080)];
+        for round in 0..25 {
+            for (x, y, w, h) in places {
+                place(x, y, w, h);
+                // a frame's time and more: XWayland shows its windows once the compositor has drawn the last picture
+                std::thread::sleep(Duration::from_millis(20));
+                assert!(
+                    xwayland_of(&comp) == Some(xwayland) && conn.get_input_focus().unwrap().reply().is_ok(),
+                    "XWayland was disconnected in round {round}, by the window placed at {x},{y} {w}x{h}: {}",
+                    comp.log_tail(5)
+                );
+            }
+        }
+    });
+    comp.wait(10, "the window stretched to the screen still", stretched);
+}
+
+/// `then` with XWayland as on a loaded machine: other programs keep it busy, drawing, and it has the processor only for moments. It
+/// then stops between two requests of one program (the window manager's too), shows the windows as they are at that moment and
+/// hears of the pointer in the middle of a change.
+fn while_xwayland_is_slow(xwayland: u32, display: &str, then: impl FnOnce()) {
     let busy: Vec<_> = (0..2)
         .map(|_| {
-            let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+            let (conn, screen) = x11rb::connect(Some(display)).expect("connect to XWayland");
             let screen = conn.setup().roots[screen].clone();
             let (pixmap, gc) = (conn.generate_id().unwrap(), conn.generate_id().unwrap());
             conn.create_pixmap(screen.root_depth, pixmap, screen.root, 1000, 1000).unwrap();
@@ -2021,21 +2043,1177 @@ fn xwayland_stays_when_a_window_of_a_picked_resolution_is_resized() {
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
-        // made smaller, made narrower and taller, and moved to the corner as it is made smaller
-        let places =
-            [(0, 0, 1880, 1040), (0, 0, 1920, 1080), (0, 0, 1880, 1200), (60, 60, 1920, 1080), (0, 0, 1880, 1040), (0, 0, 1920, 1080)];
-        for round in 0..25 {
-            for (x, y, w, h) in places {
-                place(x, y, w, h);
-                // a frame's time and more: XWayland shows its windows once the compositor has drawn the last picture
-                std::thread::sleep(Duration::from_millis(20));
-                assert!(
-                    xwayland_of(&comp) == Some(xwayland) && conn.get_input_focus().unwrap().reply().is_ok(),
-                    "XWayland was disconnected in round {round}, by the window placed at {x},{y} {w}x{h}: {}",
-                    comp.log_tail(5)
-                );
+        then();
+    });
+}
+
+/// A game as SDL, GLFW and SFML make one: on a connection of its own, a window without decorations (Motif) that picks a
+/// screen's resolution with RandR (XWayland leaves the screen as it is and emulates the resolution for this program alone) and
+/// asks for full screen with _NET_WM_STATE. Its picture is as big as the resolution it draws at: grey, and in each corner a
+/// quarter of its width and height red, green, blue and yellow.
+struct Game {
+    conn: x11rb::rust_connection::RustConnection,
+    root: u32,
+    win: u32,
+    gc: u32,
+    class: String,
+}
+
+type Rect = (i32, i32, i32, i32);
+
+/// What a program hears of the pointer: where it is in its window, and the mouse's own movements (`reads_the_mouse`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Heard {
+    Moved(i32, i32),
+    Pressed(i32, i32),
+    Mouse(i32, i32),
+}
+
+const CORNERS: [u32; 4] = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00];
+const GREY: u32 = 0x808080;
+
+impl Game {
+    /// Its window, not shown yet.
+    fn new(display: &str, class: &str, size: (u16, u16)) -> Game {
+        let (conn, screen) = x11rb::connect(Some(display)).expect("connect to XWayland");
+        let (root, gc) = (conn.setup().roots[screen].root, conn.generate_id().unwrap());
+        conn.create_gc(gc, root, &Default::default()).unwrap();
+        let mut game = Game { conn, root, win: 0, gc, class: class.into() };
+        game.new_window(size);
+        game
+    }
+
+    /// Another window in the place of the one it had, not shown yet.
+    fn new_window(&mut self, size: (u16, u16)) {
+        let conn = &self.conn;
+        if self.win != 0 {
+            conn.destroy_window(self.win).unwrap();
+        }
+        let win = conn.generate_id().unwrap();
+        let aux = CreateWindowAux::new()
+            .background_pixel(GREY)
+            .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::ENTER_WINDOW | EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS);
+        conn.create_window(0, win, self.root, 0, 0, size.0, size.1, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+        let named = format!("{0}\0{0}\0", self.class);
+        conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, named.as_bytes()).unwrap();
+        let motif = self.atom("_MOTIF_WM_HINTS");
+        conn.change_property32(PropMode::REPLACE, win, motif, motif, &[2, 0, 0, 0, 0]).unwrap();
+        self.win = win;
+    }
+
+    /// The same, on the screen.
+    fn open(comp: &Compositor, display: &str, class: &str, size: (u16, u16)) -> Game {
+        let game = Game::new(display, class, size);
+        game.map();
+        comp.wait(10, "the game's window", |c| in_front(c, class, (0x80, 0x80, 0x80)));
+        game
+    }
+
+    fn map(&self) {
+        self.conn.map_window(self.win).unwrap();
+        self.conn.flush().unwrap();
+    }
+
+    fn atom(&self, name: &str) -> u32 {
+        self.conn.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom
+    }
+
+    /// Picks a resolution for a screen, as the toolkits do: everything else about it stays.
+    fn pick(&self, output: &str, size: (u16, u16)) {
+        let res = self.conn.randr_get_screen_resources_current(self.root).unwrap().reply().unwrap();
+        let named = |o: &u32| {
+            let i = self.conn.randr_get_output_info(*o, res.config_timestamp).unwrap().reply().unwrap();
+            (i.name == output.as_bytes()).then_some((i.crtc, i.modes))
+        };
+        let (crtc, modes) = res.outputs.iter().find_map(named).unwrap_or_else(|| panic!("no {output} for X11 programs"));
+        let mode = res.modes.iter().find(|m| modes.contains(&m.id) && (m.width, m.height) == size);
+        let mode = mode.unwrap_or_else(|| panic!("{size:?} not offered on {output}")).id;
+        let c = self.conn.randr_get_crtc_info(crtc, res.config_timestamp).unwrap().reply().unwrap();
+        let r = self.conn.randr_set_crtc_config(crtc, 0, res.config_timestamp, c.x, c.y, mode, c.rotation, &c.outputs).unwrap().reply();
+        assert_eq!(r.unwrap().status, x11rb::protocol::randr::SetConfig::SUCCESS, "{size:?} picked");
+    }
+
+    /// Asks for full screen, or to leave it (a _NET_WM_STATE message to the root).
+    fn full_screen(&self, on: bool) {
+        let state = [on as u32, self.atom("_NET_WM_STATE_FULLSCREEN"), 0, 1, 0];
+        let ev = x11rb::protocol::xproto::ClientMessageEvent::new(32, self.win, self.atom("_NET_WM_STATE"), state);
+        self.conn.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev).unwrap();
+        self.conn.flush().unwrap();
+    }
+
+    /// Where the X server has its window, and how big.
+    fn x_window(&self) -> Rect {
+        let at = self.conn.translate_coordinates(self.win, self.root, 0, 0).unwrap().reply().unwrap();
+        let size = self.conn.get_geometry(self.win).unwrap().reply().unwrap();
+        (at.dst_x as i32, at.dst_y as i32, size.width as i32, size.height as i32)
+    }
+
+    /// What the window manager told it since the last call: every place and size (the ConfigureNotify events it sends itself).
+    fn told(&self) -> Vec<Rect> {
+        let mut told = vec![];
+        while let Some(e) = self.conn.poll_for_event().unwrap() {
+            if let x11rb::protocol::Event::ConfigureNotify(c) = e {
+                if c.window == self.win && c.response_type & 0x80 != 0 {
+                    told.push((c.x as i32, c.y as i32, c.width as i32, c.height as i32));
+                }
             }
         }
+        told
+    }
+
+    /// Draws its picture for a resolution.
+    fn draw(&self, (w, h): (i32, i32)) {
+        let (cw, ch) = (w / 4, h / 4);
+        let fill = |rgb: u32, (x, y, w, h): Rect| {
+            let r = Rectangle { x: x as i16, y: y as i16, width: w as u16, height: h as u16 };
+            self.conn.change_gc(self.gc, &x11rb::protocol::xproto::ChangeGCAux::new().foreground(rgb)).unwrap();
+            self.conn.poly_fill_rectangle(self.win, self.gc, &[r]).unwrap();
+        };
+        fill(GREY, (0, 0, w, h));
+        for (rgb, at) in CORNERS.into_iter().zip([(0, 0), (w - cw, 0), (0, h - ch), (w - cw, h - ch)]) {
+            fill(rgb, (at.0, at.1, cw, ch));
+        }
+        self.conn.flush().unwrap();
+    }
+
+    /// Soon its window is listed at `at`, full screen or not, with its X window at `x`.
+    fn settles(&self, comp: &Compositor, what: &str, full: bool, at: Rect, x: Rect) {
+        let start = Instant::now();
+        loop {
+            let (listed, now) = (comp.window(&self.class), self.x_window());
+            if listed.as_ref().is_some_and(|w| w.has("fullscreen") == full && w.rect() == at) && now == x {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{what}: the X window at {now:?} (wanted {x:?}), listed {listed:?} (wanted {at:?})\n{}",
+                comp.log_tail(20)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Soon the game is full screen as it should be: its window over the whole of `screen` (listed at `at`), its X window at
+    /// `x`, and its picture, drawn at `x`'s size, on all of the screen.
+    fn covers(&self, comp: &Compositor, what: &str, (screen, at): (&str, Rect), x: Rect) {
+        let start = Instant::now();
+        loop {
+            self.settles(comp, what, true, at, x);
+            self.draw((x.2, x.3));
+            let Err(wrong) = whole_picture(&comp.screenshot(screen), (x.2, x.3)) else { return };
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}: {wrong}\n{}", comp.log_tail(20));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The pointer moved into each corner of the screen (`at`) and three quarters across it, and pressed there; on the first
+    /// screen a finger put down there too: the game hears it at that place of its own picture (its X window at `x`).
+    fn hears(&self, comp: &Compositor, what: &str, at: Rect, x: Rect) {
+        // once the window manager has told it nothing for a while: XWayland does not stretch it for the moment that it is told
+        while {
+            std::thread::sleep(Duration::from_millis(100));
+            !self.told().is_empty()
+        } {}
+        // (the last place on the screen, in the 256ths Wayland counts in)
+        let far = |n: i32| n as f64 - 1.0 / 256.0;
+        let spots = [(0.0, 0.0), (far(at.2), 0.0), (0.0, far(at.3)), (far(at.2), far(at.3)), (0.75 * at.2 as f64, 0.75 * at.3 as f64)];
+        for ((px, py), finger) in spots.into_iter().flat_map(|p| [(p, false), (p, true)]) {
+            if finger && (at.0, at.1) != (0, 0) {
+                continue;
+            }
+            comp.must(&format!("pointer {} {}", at.0 + at.2 / 2, at.1 + at.3 / 2));
+            self.told();
+            let place = format!("{} {}", at.0 as f64 + px, at.1 as f64 + py);
+            if finger {
+                comp.must(&format!("touch-down 0 {place}"));
+                // (a real finger's shortest tap; XWayland drops its very first one when it is over at once)
+                std::thread::sleep(Duration::from_millis(20));
+                comp.must("touch-up 0");
+            } else {
+                comp.must(&format!("pointer {place}"));
+                comp.must("click");
+            }
+            let want = ((px * x.2 as f64 / at.2 as f64) as i32, (py * x.3 as f64 / at.3 as f64) as i32);
+            let (start, mut moved) = (Instant::now(), None);
+            let pressed = loop {
+                match self.conn.poll_for_event().unwrap() {
+                    Some(x11rb::protocol::Event::MotionNotify(m)) => moved = Some((m.event_x as i32, m.event_y as i32)),
+                    Some(x11rb::protocol::Event::ButtonPress(b)) => break b,
+                    Some(_) => {}
+                    None => {
+                        assert!(start.elapsed() < Duration::from_secs(5), "{what}: no press at {px},{py}\n{}", comp.log_tail(20));
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            };
+            let heard = (pressed.event_x as i32, pressed.event_y as i32);
+            // (XWayland cuts fractions off, a finger's twice: a pixel or two less, never one outside of the picture)
+            let less = if finger { 2 } else { 1 };
+            let near = |is: i32, want: i32, size: i32| (want - less..=want).contains(&is) && (0..size).contains(&is);
+            assert!(
+                near(heard.0, want.0, x.2) && near(heard.1, want.1, x.3) && moved == Some(heard),
+                "{what}: pressed at {heard:?}, moved to {moved:?}, wanted {want:?} ({px},{py} on the screen, a finger: {finger})"
+            );
+            let root = (pressed.root_x as i32, pressed.root_y as i32);
+            assert_eq!(root, (x.0 + heard.0, x.1 + heard.1), "{what}: on the X screen");
+        }
+    }
+
+    /// From now on it hears the mouse's own movements too, as a game that turns its camera by them (XInput 2's raw motion).
+    fn reads_the_mouse(&self) {
+        use x11rb::protocol::xinput::{ConnectionExt as _, EventMask, XIEventMask};
+        self.conn.xinput_xi_query_version(2, 2).unwrap().reply().unwrap();
+        // (1: every pointer)
+        let mask = EventMask { deviceid: 1, mask: vec![XIEventMask::RAW_MOTION] };
+        self.conn.xinput_xi_select_events(self.root, &[mask]).unwrap().check().unwrap();
+    }
+
+    /// The next it heard of the pointer, if anything (of the mouse, a movement of nothing is none).
+    fn heard(&self) -> Option<Heard> {
+        std::iter::from_fn(|| self.conn.poll_for_event().unwrap()).find_map(|e| match e {
+            x11rb::protocol::Event::MotionNotify(m) => Some(Heard::Moved(m.event_x.into(), m.event_y.into())),
+            // (it comes in when its window comes under the pointer, too)
+            x11rb::protocol::Event::EnterNotify(e) => Some(Heard::Moved(e.event_x.into(), e.event_y.into())),
+            x11rb::protocol::Event::ButtonPress(b) => Some(Heard::Pressed(b.event_x.into(), b.event_y.into())),
+            x11rb::protocol::Event::XinputRawMotion(r) => {
+                let by = |n: usize| r.axisvalues.get(n).map_or(0, |v| v.integral);
+                Some(Heard::Mouse(by(0), by(1))).filter(|h| *h != Heard::Mouse(0, 0))
+            }
+            _ => None,
+        })
+    }
+
+    /// Soon it hears this of the pointer, and no movement of the mouse that was none.
+    fn will_hear(&self, comp: &Compositor, what: &str, want: Heard) {
+        let (start, mut heard) = (Instant::now(), vec![]);
+        while heard.last() != Some(&want) {
+            let moved = heard.iter().any(|h| matches!(h, Heard::Mouse(..)));
+            let late = start.elapsed() > Duration::from_secs(5);
+            assert!(!moved && !late, "{what}: {want:?} wanted, heard {heard:?}\n{}", comp.log_tail(20));
+            match self.heard() {
+                Some(h) => heard.push(h),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    /// The pointer rests: soon the program hears where in its window that is, and a press right after is its own, at that place;
+    /// `other` hears neither.
+    fn rests_at(&self, comp: &Compositor, what: &str, (x, y): (i32, i32), other: &Game) {
+        self.will_hear(comp, what, Heard::Moved(x, y));
+        while other.heard().is_some() {}
+        comp.must("click");
+        self.will_hear(comp, what, Heard::Pressed(x, y));
+        assert_eq!(other.heard(), None, "{what}: heard by {}", other.class);
+    }
+
+    /// Asks for full screen before it is shown, and is shown.
+    fn map_full_screen(&self) {
+        let (state, full) = (self.atom("_NET_WM_STATE"), self.atom("_NET_WM_STATE_FULLSCREEN"));
+        self.conn.change_property32(PropMode::REPLACE, self.win, state, AtomEnum::ATOM, &[full]).unwrap();
+        self.map();
+    }
+}
+
+/// Whether a game's picture (`Game::draw`) of this size covers all of a screenshot: every pixel of its corners and of the grey
+/// between them, but for the few where two colours meet (a stretched picture is smooth there). Else the first that is wrong.
+/// The screenshot of a screen turned a quarter (`transform NAME 1`) is on its side: the panel's own.
+fn whole_picture(shot: &Picture, (w, h): (i32, i32)) -> Result<(), String> {
+    let turned = (shot.w > shot.h) != (w > h);
+    let (sw, sh) = if turned { (shot.h as i32, shot.w as i32) } else { (shot.w as i32, shot.h as i32) };
+    let at = |x: i32, y: i32| if turned { shot.at(y as usize, (sw - 1 - x) as usize) } else { shot.at(x as usize, y as usize) };
+    let rgb = |c: u32| ((c >> 16) as u8, (c >> 8) as u8, c as u8);
+    // where the corners end, and the pixels left out on each side of that: one of the picture's
+    let (cw, ch) = ((w / 4) as f64 * sw as f64 / w as f64, (h / 4) as f64 * sh as f64 / h as f64);
+    let (mx, my) = (1 + (sw as f64 / w as f64).ceil() as i32, 1 + (sh as f64 / h as f64).ceil() as i32);
+    let (cw, ch) = (cw.round() as i32, ch.round() as i32);
+    let (iw, ih) = (cw - mx, ch - my);
+    let parts = [
+        ("top left", CORNERS[0], (0, 0, iw, ih)),
+        ("top right", CORNERS[1], (sw - iw, 0, iw, ih)),
+        ("bottom left", CORNERS[2], (0, sh - ih, iw, ih)),
+        ("bottom right", CORNERS[3], (sw - iw, sh - ih, iw, ih)),
+        ("the middle, top to bottom", GREY, (cw + mx, 0, sw - 2 * (cw + mx), sh)),
+        ("the middle, side to side", GREY, (0, ch + my, sw, sh - 2 * (ch + my))),
+    ];
+    for (part, colour, r) in parts {
+        for (x, y) in (r.1..r.1 + r.3).flat_map(|y| (r.0..r.0 + r.2).map(move |x| (x, y))) {
+            let (is, want) = (at(x, y), rgb(colour));
+            // (pixman draws the outermost pixels of a stretched picture darker, OpenGL ES does not)
+            let edge = x == 0 || y == 0 || x == sw - 1 || y == sh - 1;
+            let ok = |is: u8, want: u8| is == want || edge && is < want && is >= want / 4;
+            if !(ok(is.0, want.0) && ok(is.1, want.1) && ok(is.2, want.2)) {
+                return Err(format!("{part} ({colour:06x}) is {is:02x?} at {x},{y} of the screen's picture"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// YGG-481: a game that picks a smaller resolution than the screen's and goes full screen. XWayland emulates the resolution by
+/// stretching a window of exactly its size at the screen's corner, so that is what the X window has to be, while the window
+/// covers the whole screen. Before, the X window was as big as the screen, and the game drew in its corner. The resolution
+/// picked before full screen and after, changed and set back while full screen, and the window back at its own place and size
+/// after it, the resolution still picked or set back before; a program that picked none is as big as the screen all along.
+#[test]
+fn a_full_screen_game_is_stretched_from_the_resolution_it_picked() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "a full screen game at a resolution it picked");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let at = (0, 0, 1280, 800);
+    let screen = ("HEADLESS-1", at);
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    comp.must(&format!("place {} 200 100 640 400", client_of(&comp, "Game")));
+    let window = (200, 100, 640, 400);
+    game.settles(&comp, "a window", false, window, window);
+    // the resolution first, full screen after
+    game.pick("HEADLESS-1", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "640x400 picked, then full screen", screen, (0, 0, 640, 400));
+    game.hears(&comp, "at 640x400", at, (0, 0, 640, 400));
+    // its copy (the dock's preview) is that picture too, as big as the screen
+    let mut dock = comp.connect();
+    let _list = dock.toplevel_list();
+    let listed = dock.listed("Game").expect("the game is listed");
+    let (i, session) = dock.capture_window(&listed.handle);
+    assert_eq!(dock.state.caps[i].size, Some((1280, 800)), "the size of the game's copy");
+    let f = dock.begin_copy(i, &session, (1280, 800), 0);
+    let (copy, _) = dock.end_copy(f, 5.0).expect("the game's copy");
+    assert_eq!(whole_picture(&copy, (640, 400)), Ok(()), "the game's copy");
+    // another one while full screen, also of another shape, and the screen's own again
+    for size in [(1024, 576), (800, 600), (640, 400), (1280, 800), (1024, 768)] {
+        let x = (0, 0, size.0 as i32, size.1 as i32);
+        game.pick("HEADLESS-1", size);
+        game.covers(&comp, &format!("{size:?} picked while full screen"), screen, x);
+        game.hears(&comp, &format!("at {size:?}"), at, x);
+    }
+    // it leaves full screen, its resolution still picked
+    game.full_screen(false);
+    game.settles(&comp, "left full screen with the resolution picked", false, window, window);
+    // full screen again at once; the resolution set back first, then full screen left (SDL and GLFW do it so)
+    game.full_screen(true);
+    game.covers(&comp, "full screen again", screen, (0, 0, 1024, 768));
+    game.pick("HEADLESS-1", (1280, 800));
+    game.full_screen(false);
+    game.settles(&comp, "the resolution set back, then full screen left", false, window, window);
+    // full screen first, the resolution after
+    game.full_screen(true);
+    game.covers(&comp, "full screen at the screen's own resolution", screen, at);
+    game.pick("HEADLESS-1", (640, 400));
+    game.covers(&comp, "full screen, then 640x400 picked", screen, (0, 0, 640, 400));
+    // another program meanwhile, which picked nothing
+    let other = Game::open(&comp, &display, "Other", (640, 480));
+    other.full_screen(true);
+    other.covers(&comp, "a program that picked nothing", screen, at);
+    other.hears(&comp, "a program that picked nothing", at, at);
+    drop(other);
+    comp.wait(10, "the other program gone", |c| c.window("Other").is_none());
+    game.covers(&comp, "the game after the other program", screen, (0, 0, 640, 400));
+}
+
+/// The resolution picked, and full screen asked for (_NET_WM_STATE), before the window is first shown, as SDL and Wine do it: the
+/// game is told only the resolution's size, never first the screen's, whether it made its window before it picked (XWayland lists
+/// the resolution on the window at once) or after (only while the window is being shown). A request of its own for another place
+/// and size while full screen is answered with what it has.
+#[test]
+fn a_full_screen_game_is_told_only_the_resolution_it_picked() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a game full screen from the start");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let (screen, x) = (("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 640, 400));
+    for (class, window_first) in [("WindowFirst", true), ("ModeFirst", false)] {
+        let mut game = Game::new(&display, class, (640, 400));
+        game.pick("HEADLESS-1", (640, 400));
+        if !window_first {
+            game.new_window((640, 400));
+        }
+        game.map_full_screen();
+        game.covers(&comp, class, screen, x);
+        let told = game.told();
+        assert!(!told.is_empty() && told.iter().all(|r| *r == x), "{class}: told {told:?} from the start");
+        for ask in [(0, 0, 1280, 800), (50, 40, 800, 600), (0, 0, 640, 400)] {
+            let aux = ConfigureWindowAux::new().x(ask.0).y(ask.1).width(ask.2 as u32).height(ask.3 as u32);
+            game.conn.configure_window(game.win, &aux).unwrap();
+            game.conn.flush().unwrap();
+            let start = Instant::now();
+            let mut told = vec![];
+            while told.is_empty() {
+                assert!(start.elapsed() < Duration::from_secs(5), "{class}: no answer to its request for {ask:?}");
+                std::thread::sleep(Duration::from_millis(20));
+                told = game.told();
+            }
+            assert!(told.iter().all(|r| *r == x), "{class}: told {told:?} for its request for {ask:?}");
+            game.covers(&comp, &format!("{class} after its request for {ask:?}"), screen, x);
+        }
+    }
+}
+
+/// A game that asks for full screen in the moment it shows its window, before XWayland has made the window's surface (SDL's do, by
+/// the machine's load): leaving full screen, its resolution still picked, it goes back to its own place and size as any other. A
+/// window's old place is kept by its surface, which it did not have yet, so it stayed as big as the screen.
+#[test]
+fn a_full_screen_game_that_asked_as_it_was_shown_goes_back_to_its_own_size() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a game full screen as it is shown");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let game = Game::new(&display, "Game", (640, 400));
+    game.pick("HEADLESS-1", (640, 400));
+    let state = [1, game.atom("_NET_WM_STATE_FULLSCREEN"), 0, 1, 0];
+    let ev = x11rb::protocol::xproto::ClientMessageEvent::new(32, game.win, game.atom("_NET_WM_STATE"), state);
+    // in one go: the window manager has both before XWayland can make the surface
+    game.conn.map_window(game.win).unwrap();
+    game.conn.send_event(false, game.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev).unwrap();
+    game.conn.flush().unwrap();
+    game.covers(&comp, "asked as it was shown", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 640, 400));
+    game.full_screen(false);
+    game.settles(&comp, "left full screen", false, (60, 60, 640, 400), (60, 60, 640, 400));
+}
+
+/// A game that is shown full screen and asks for its own size in the same moment, before XWayland has made the window's surface: it
+/// is full screen all the same, over the whole screen at each resolution it picks, and goes back to its own size after. It was taken
+/// at that size, a full screen window as big as an ordinary one, since what places a window was looked up by its surface.
+#[test]
+fn a_full_screen_game_that_asks_for_a_size_as_it_is_shown_stays_full_screen() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a game that asks for a size as it is shown");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let game = Game::new(&display, "Game", (640, 400));
+    // in one go: the window manager has both before XWayland can make the surface
+    let (state, full) = (game.atom("_NET_WM_STATE"), game.atom("_NET_WM_STATE_FULLSCREEN"));
+    game.conn.change_property32(PropMode::REPLACE, game.win, state, AtomEnum::ATOM, &[full]).unwrap();
+    game.conn.map_window(game.win).unwrap();
+    game.conn.configure_window(game.win, &ConfigureWindowAux::new().width(640).height(400)).unwrap();
+    game.conn.flush().unwrap();
+    let screen = ("HEADLESS-1", (0, 0, 1280, 800));
+    game.covers(&comp, "shown full screen, asking for 640x400", screen, (0, 0, 1280, 800));
+    for size in [(640, 400), (1024, 768), (1280, 800)] {
+        game.pick("HEADLESS-1", size);
+        game.covers(&comp, &format!("{size:?} picked"), screen, (0, 0, size.0 as i32, size.1 as i32));
+    }
+    game.full_screen(false);
+    game.settles(&comp, "left full screen", false, (60, 60, 640, 400), (60, 60, 640, 400));
+}
+
+/// The pointer comes into a stretched game in one step and is pressed there, as by a tap on a remote screen: the game hears it at
+/// that place of its picture. XWayland reckons with the stretching when the pointer moves, not when it comes in, and took it for
+/// further right and down on the X screen: the press went to another program's window that was there, behind the game.
+#[test]
+fn a_press_as_the_pointer_comes_into_a_stretched_game_is_the_games() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a press as the pointer comes into a stretched game");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let behind = Game::open(&comp, &display, "Behind", (300, 200));
+    comp.must(&format!("place {} 900 500 300 200", client_of(&comp, "Behind")));
+    behind.settles(&comp, "the window behind", false, (900, 500, 300, 200), (900, 500, 300, 200));
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.pick("HEADLESS-1", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "full screen", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 640, 400));
+    comp.must("pointer 1000 600");
+    comp.must("click");
+    let press = |g: &Game| {
+        std::iter::from_fn(|| g.conn.poll_for_event().unwrap()).find_map(|e| match e {
+            x11rb::protocol::Event::ButtonPress(b) => Some((b.event_x, b.event_y)),
+            _ => None,
+        })
+    };
+    let start = Instant::now();
+    let heard = loop {
+        assert_eq!(press(&behind), None, "the window behind the game was pressed");
+        if let Some(at) = press(&game) {
+            break at;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "the game heard no press\n{}", comp.log_tail(20));
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(heard, (500, 300), "where the game heard it");
+}
+
+/// The pointer rests, on the button of a launcher that started the game say, while the game becomes stretched, picks another
+/// resolution or ends: whoever has the pointer then hears where it is, and a press is its own. XWayland changes where in the game
+/// a place of the screen is, but leaves the pointer where it was on the X screen: that was outside of the game's smaller window,
+/// so a second click pressed the launcher's button again, behind the game.
+#[test]
+fn a_press_with_a_resting_pointer_is_the_stretched_games() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "a resting pointer as a game is stretched");
+    let (comp, display) = with_xwayland_env(&["--size", "1280x800"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let launcher = Game::open(&comp, &display, "Launcher", (1000, 700));
+    comp.must(&format!("place {} 100 50 1000 700", client_of(&comp, "Launcher")));
+    launcher.settles(&comp, "the launcher", false, (100, 50, 1000, 700), (100, 50, 1000, 700));
+    comp.must("pointer 900 600");
+    launcher.rests_at(&comp, "the launcher", (800, 550), &launcher);
+    launcher.reads_the_mouse();
+
+    // of a pointer that rests a program that picked nothing hears no more than before: no movement, whatever its window does
+    let plain = Game::open(&comp, &display, "Plain", (640, 400));
+    let (id, at) = (client_of(&comp, "Plain"), (0, 0, 1280, 800));
+    for full in [true, false, true] {
+        plain.full_screen(full);
+        comp.wait(10, "full screen or not", |c| c.window("Plain").is_some_and(|w| w.has("fullscreen") == full));
+    }
+    plain.covers(&comp, "a program that picked nothing", ("HEADLESS-1", at), at);
+    comp.must(&format!("minimize {id}"));
+    comp.must(&format!("activate {id}"));
+    plain.covers(&comp, "minimized and back", ("HEADLESS-1", at), at);
+    for program in [&plain, &launcher] {
+        let moved = std::iter::from_fn(|| program.conn.poll_for_event().unwrap())
+            .find(|e| matches!(e, x11rb::protocol::Event::MotionNotify(_) | x11rb::protocol::Event::XinputRawMotion(_)));
+        assert!(moved.is_none(), "{} heard the pointer move: {moved:?}", program.class);
+    }
+    drop(plain);
+    comp.wait(10, "the program gone", |c| c.window("Plain").is_none());
+
+    // the resolution first, and shown full screen; the game killed
+    let game = Game::new(&display, "Game", (640, 400));
+    game.reads_the_mouse();
+    game.pick("HEADLESS-1", (640, 400));
+    game.map_full_screen();
+    game.rests_at(&comp, "640x400 picked, shown full screen", (450, 300), &launcher);
+    drop(game);
+    launcher.rests_at(&comp, "the game killed", (800, 550), &launcher);
+
+    // shown, then the resolution and full screen; its window closed
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.pick("HEADLESS-1", (640, 400));
+    game.full_screen(true);
+    game.rests_at(&comp, "640x400 picked, then full screen", (450, 300), &launcher);
+    game.conn.destroy_window(game.win).unwrap();
+    game.conn.flush().unwrap();
+    launcher.rests_at(&comp, "the game closed", (800, 550), &game);
+    drop(game);
+
+    // an old game's window, which the window manager leaves alone (override-redirect): XWayland stretches it by itself
+    let game = Game::new(&display, "Old", (640, 400));
+    let alone = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().override_redirect(1);
+    game.conn.change_window_attributes(game.win, &alone).unwrap();
+    game.pick("HEADLESS-1", (640, 400));
+    game.map();
+    game.rests_at(&comp, "a window left alone", (450, 300), &launcher);
+    drop(game);
+    launcher.rests_at(&comp, "it is gone", (800, 550), &launcher);
+
+    // full screen, then the resolution, and others while the pointer goes on resting: also before the game draws anything at the
+    // new one (it loads), when nothing of it has reached the screen (the X server paints no background here)
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "full screen", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 1280, 800));
+    let none = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE);
+    game.conn.change_window_attributes(game.win, &none).unwrap();
+    for (size, at) in [((640, 400), (450, 300)), ((800, 600), (562, 450)), ((1280, 800), (900, 600)), ((640, 400), (450, 300))] {
+        game.pick("HEADLESS-1", size);
+        game.rests_at(&comp, &format!("full screen, then {size:?} picked"), at, &launcher);
+    }
+    // and a press right as XWayland is at the new one, before a picture of it: a screen that is off asks for the next picture
+    // only once a second
+    let notified = |c: &Compositor| c.log.lock().unwrap().iter().filter(|l| l.contains(" is at 0,0 ")).count();
+    comp.must("power HEADLESS-1 off");
+    for (size, at) in [((800, 600), (562, 450)), ((1280, 800), (900, 600)), ((640, 400), (450, 300))] {
+        let before = notified(&comp);
+        game.draw((size.0.into(), size.1.into()));
+        game.pick("HEADLESS-1", size);
+        comp.wait(10, "XWayland at the new resolution", |c| notified(c) > before);
+        comp.must("click");
+        game.will_hear(&comp, &format!("{size:?} picked, no picture of it yet"), Heard::Pressed(at.0, at.1));
+        // (it may hear the pointer over it for the moment until then)
+        let pressed = std::iter::from_fn(|| launcher.heard()).any(|h| matches!(h, Heard::Pressed(..)));
+        assert!(!pressed, "{size:?} picked, no picture of it yet: heard by the launcher");
+    }
+    comp.must("power HEADLESS-1 on");
+    game.draw((640, 400));
+    // full screen left and entered, minimized and back
+    let id = client_of(&comp, "Game");
+    comp.wait(10, "the game's place kept", |c| c.window("Game").is_some_and(|w| w.has("fullscreen")));
+    game.full_screen(false);
+    launcher.rests_at(&comp, "full screen left", (800, 550), &game);
+    comp.must(&format!("activate {id}"));
+    game.full_screen(true);
+    game.rests_at(&comp, "full screen again", (450, 300), &launcher);
+    comp.must(&format!("minimize {id}"));
+    launcher.rests_at(&comp, "the game minimized", (800, 550), &game);
+    comp.must(&format!("activate {id}"));
+    game.rests_at(&comp, "the game brought back", (450, 300), &launcher);
+    // XWayland hears it only once it stretches the game from the new resolution, however long it takes to get there
+    while_xwayland_is_slow(xwayland_of(&comp).expect("an Xwayland"), &display, || {
+        for (size, at) in [((800, 600), (562, 450)), ((640, 400), (450, 300))].repeat(15) {
+            game.pick("HEADLESS-1", size);
+            game.will_hear(&comp, &format!("{size:?} picked, XWayland slow"), Heard::Moved(at.0, at.1));
+        }
     });
-    comp.wait(10, "the window stretched to the screen still", stretched);
+}
+
+/// The same while the game has the pointer: with a button held on it, confined to its window (a strategy game), and locked (a
+/// first person game), when it hears the pointer's movements alone: no place is one of them, until the lock ends.
+#[test]
+fn a_pointer_a_game_has_follows_its_resolution_without_a_jump() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::xproto::{CreateGCAux, GrabMode, GrabStatus};
+    let _l = limit(120, "a pointer a game has as its resolution changes");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let launcher = Game::open(&comp, &display, "Launcher", (1000, 700));
+    comp.must(&format!("place {} 100 50 1000 700", client_of(&comp, "Launcher")));
+    launcher.settles(&comp, "the launcher", false, (100, 50, 1000, 700), (100, 50, 1000, 700));
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.pick("HEADLESS-1", (640, 400));
+    game.full_screen(true);
+    let screen = ("HEADLESS-1", (0, 0, 1280, 800));
+    game.covers(&comp, "full screen", screen, (0, 0, 640, 400));
+    comp.must("pointer 900 600");
+    game.rests_at(&comp, "at 640x400", (450, 300), &launcher);
+    game.reads_the_mouse();
+    launcher.reads_the_mouse();
+
+    // a button held
+    comp.must("press");
+    game.will_hear(&comp, "pressed", Heard::Pressed(450, 300));
+    game.pick("HEADLESS-1", (800, 600));
+    game.will_hear(&comp, "800x600 picked with a button held", Heard::Moved(562, 450));
+    comp.must("release");
+    game.covers(&comp, "at 800x600", screen, (0, 0, 800, 600));
+
+    // confined
+    let held = |cursor: u32| {
+        let events = EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS;
+        let (now, on) = (GrabMode::ASYNC, x11rb::CURRENT_TIME);
+        let r = game.conn.grab_pointer(true, game.win, events, now, now, game.win, cursor, on).unwrap().reply().unwrap();
+        assert_eq!(r.status, GrabStatus::SUCCESS, "the pointer grabbed");
+    };
+    let is = |how: &str| comp.wait(5, how, |c| c.must("pointer-held") == [how]);
+    held(x11rb::NONE);
+    is("confined");
+    game.pick("HEADLESS-1", (640, 400));
+    game.will_hear(&comp, "640x400 picked, the pointer confined", Heard::Moved(450, 300));
+    game.covers(&comp, "at 640x400", screen, (0, 0, 640, 400));
+
+    // locked: no pointer shown, and confined
+    let (dot, cursor) = (game.conn.generate_id().unwrap(), game.conn.generate_id().unwrap());
+    let gc = game.conn.generate_id().unwrap();
+    game.conn.create_pixmap(1, dot, game.root, 1, 1).unwrap();
+    game.conn.create_gc(gc, dot, &CreateGCAux::new().foreground(0)).unwrap();
+    game.conn.poly_fill_rectangle(dot, gc, &[Rectangle { x: 0, y: 0, width: 1, height: 1 }]).unwrap();
+    game.conn.create_cursor(cursor, dot, dot, 0, 0, 0, 0, 0, 0, 0, 0).unwrap();
+    held(cursor);
+    is("locked");
+    let place = || {
+        let p = game.conn.query_pointer(game.win).unwrap().reply().unwrap();
+        (p.win_x as i32, p.win_y as i32)
+    };
+    while game.heard().is_some() {}
+    assert_eq!(place(), (450, 300), "where the lock keeps it");
+    game.pick("HEADLESS-1", (800, 600));
+    game.covers(&comp, "800x600 picked, the pointer locked", screen, (0, 0, 800, 600));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!((game.heard(), place()), (None, (450, 300)), "the pointer moved as 800x600 was picked, though locked");
+    // (16 of the screen are 10 of the game)
+    comp.must("pointer-move 16 0");
+    game.will_hear(&comp, "the mouse moved, the pointer locked", Heard::Mouse(10, 0));
+    assert_eq!(place(), (460, 300), "moved by the mouse alone");
+    while game.heard().is_some() {}
+    game.conn.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+    game.conn.flush().unwrap();
+    is("free");
+    game.rests_at(&comp, "the lock ended", (460, 300), &launcher);
+
+    // a button held on the game as it is minimized, and as it ends: once it is let go the window behind the game has the pointer,
+    // a Wayland program's here (736,400 on the screen, by where the lock left the pointer)
+    use wayland_client::Proxy;
+    let mut behind = comp.connect();
+    let w = behind.window("behind", "Behind");
+    behind.draw(&w, (600, 400), 0xff00ff00);
+    let _input = behind.input();
+    comp.wait(10, "the Wayland window", |c| c.window("behind").is_some());
+    comp.must(&format!("place {} 600 300 600 400", client_of(&comp, "behind")));
+    for ends in [false, true] {
+        let id = client_of(&comp, "Game");
+        comp.must(&format!("activate {id}"));
+        game.rests_at(&comp, "the game in front again", (460, 300), &launcher);
+        comp.must("press");
+        game.will_hear(&comp, "pressed", Heard::Pressed(460, 300));
+        if ends {
+            game.conn.destroy_window(game.win).unwrap();
+            game.conn.flush().unwrap();
+            comp.wait(10, "the game gone", |c| c.window("Game").is_none());
+        } else {
+            comp.must(&format!("minimize {id}"));
+        }
+        comp.must("release");
+        behind.until("the pointer in the window behind", |s| s.pointer_on == Some(w.surface.id()) && s.pointer_at == (136.0, 100.0));
+        behind.state.buttons.clear();
+        comp.must("click");
+        behind.until("a press of its own", |s| !s.buttons.is_empty());
+    }
+}
+
+/// What the compositor is told of a stretched game's window is where it is shown, over the whole screen, whatever is done to its
+/// X window: that has the size of the game's resolution, and is moved a pixel aside and back for XWayland to look at it again.
+#[test]
+fn the_compositor_hears_only_of_the_whole_screen_for_a_stretched_game() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "what is told of a stretched game");
+    let (comp, display) = with_xwayland_env(&["--size", "1280x800"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let game = Game::new(&display, "Game", (640, 400));
+    game.map_full_screen();
+    let (screen, at) = ("HEADLESS-1", (0, 0, 1280, 800));
+    game.covers(&comp, "full screen", (screen, at), at);
+    let of_game = |l: &String| l.strip_prefix("x11: window ")?.split_once(" is at ").map(|(_, at)| at.to_string());
+    let told = |comp: &Compositor| comp.log.lock().unwrap().iter().filter_map(of_game).collect::<Vec<_>>();
+    let before = told(&comp).len();
+    for size in [(640, 400), (800, 600)] {
+        game.pick(screen, size);
+        game.covers(&comp, "a resolution picked", (screen, at), (0, 0, size.0 as i32, size.1 as i32));
+    }
+    comp.wait(10, "the compositor told", |c| told(c).len() >= before + 2);
+    let told = told(&comp).split_off(before);
+    assert!(told.iter().all(|at| at == "0,0 1280x800"), "told of the game: {told:?}");
+}
+
+/// The screen changes under a game at a resolution it picked: its scale (X11 programs draw at it), `stretch` in xwayland.conf,
+/// its own resolution, and turned. The X window keeps exactly the size of the game's resolution, in X pixels (1024 of them are
+/// 683 of the desktop's at 150 %, and those are 1025), and its picture covers the screen as it is now: XWayland went on
+/// stretching it to the size the screen had, since it does not look at its windows when a screen changes.
+#[test]
+fn a_full_screen_game_covers_its_screen_as_that_changes() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(180, "a full screen game on a changing screen");
+    let (comp, display) = with_xwayland_on(&["--size", "1400x1050"], |_| {});
+    let game = Game::open(&comp, &display, "Game", (1024, 768));
+    let covers = |what: &str, (w, h): (i32, i32), (xw, xh): (i32, i32)| {
+        game.covers(&comp, what, ("HEADLESS-1", (0, 0, w, h)), (0, 0, xw, xh));
+        game.hears(&comp, what, (0, 0, w, h), (0, 0, xw, xh));
+    };
+    game.pick("HEADLESS-1", (1024, 768));
+    game.full_screen(true);
+    covers("at 100 %", (1400, 1050), (1024, 768));
+    for (scale, size) in [("1.25", (1120, 840)), ("1.5", (933, 700)), ("1.75", (800, 600)), ("2", (700, 525))] {
+        comp.must(&format!("scale HEADLESS-1 {scale}"));
+        covers(&format!("the screen's scale now {scale}"), size, (1024, 768));
+        game.pick("HEADLESS-1", (1280, 720));
+        covers(&format!("1280x720 picked at scale {scale}"), size, (1280, 720));
+        game.pick("HEADLESS-1", (1024, 768));
+    }
+    // 1280 pixels are 731 of the desktop's at 175 %, and those 1279: a resolution as wide as the screen is a pixel wider than
+    // its window
+    comp.must("scale HEADLESS-1 1.75");
+    comp.must("resize HEADLESS-1 1280x800");
+    game.pick("HEADLESS-1", (1280, 720));
+    game.settles(&comp, "1280x720 at 175 % on a 1280x800 screen", true, (0, 0, 731, 457), (0, 0, 1280, 720));
+    // stretched by the compositor: X11 programs draw at scale 1, the X screen is 1120x840
+    game.pick("HEADLESS-1", (1024, 768));
+    comp.must("resize HEADLESS-1 1400x1050");
+    comp.must("scale HEADLESS-1 1.25");
+    let conf = comp.dir.join("home/.config/yggdrasil/xwayland.conf");
+    for (stretch, picked) in [(true, (800, 600)), (false, (1280, 720))] {
+        std::fs::write(&conf, format!("stretch = {stretch}\n")).unwrap();
+        let start = Instant::now();
+        while x11_told(&game.conn, game.root).2 != (if stretch { (1120, 840) } else { (1400, 1050) }) {
+            assert!(start.elapsed() < Duration::from_secs(10), "stretch = {stretch} not followed");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        covers(&format!("stretch now {stretch}"), (1120, 840), (1024, 768));
+        game.pick("HEADLESS-1", picked);
+        covers(&format!("{picked:?} picked with stretch {stretch}"), (1120, 840), (picked.0 as i32, picked.1 as i32));
+        game.pick("HEADLESS-1", (1024, 768));
+    }
+    // the screen's own resolution, and turned a quarter: the X window is the game's resolution on its side, as XWayland wants it
+    comp.must("scale HEADLESS-1 1");
+    comp.must("resize HEADLESS-1 1920x1080");
+    covers("the screen now 1920x1080", (1920, 1080), (1024, 768));
+    comp.must("transform HEADLESS-1 1");
+    covers("the screen turned", (1080, 1920), (768, 1024));
+    game.pick("HEADLESS-1", (800, 600));
+    covers("800x600 picked on a turned screen", (1080, 1920), (600, 800));
+    comp.must("transform HEADLESS-1 0");
+    covers("the screen turned back", (1920, 1080), (800, 600));
+    // a resolution larger than the screen becomes, by its scale (with `stretch` X11 programs have fewer pixels then) and by its own:
+    // the picture is scaled down
+    std::fs::write(&conf, "stretch = true\n").unwrap();
+    game.pick("HEADLESS-1", (1680, 1050));
+    covers("1680x1050 picked", (1920, 1080), (1680, 1050));
+    for (what, change, (w, h)) in [
+        ("on a screen of 1280x720 for X11 programs", ["scale HEADLESS-1 1.5"].as_slice(), (1280, 720)),
+        ("on a 1280x800 screen", &["scale HEADLESS-1 1", "resize HEADLESS-1 1280x800"], (1280, 800)),
+    ] {
+        for c in change {
+            comp.must(c);
+        }
+        game.covers(&comp, what, ("HEADLESS-1", (0, 0, w, h)), (0, 0, 1680, 1050));
+        // (not at its far corner: the X server keeps the pointer on its own screen, which is smaller than the game's picture)
+        comp.must(&format!("pointer 10 {}", h / 2));
+        comp.must(&format!("pointer {} {}", w / 2, h / 2));
+        game.will_hear(&comp, what, Heard::Moved(840, 525));
+    }
+}
+
+/// Two screens: the game is stretched on the one it picked a resolution for, at that screen's corner, and covers the other at
+/// that one's own size. The corner moves on the X screen (the other screen gets wider; at a new scale X11 programs draw larger),
+/// XWayland goes on naming the old one: the game stays stretched. Its screen unplugged, it covers the one that is left; one
+/// plugged in again is a new screen, for which nothing is picked yet.
+#[test]
+fn a_full_screen_game_is_stretched_on_the_screen_it_picked_a_resolution_for() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(180, "a full screen game on the second of two screens");
+    let (comp, display) = with_xwayland_on(&["--outputs", "2", "--size", "1280x800"], |_| {});
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    // full screen on the screen its window is on; `size`: the X window's
+    let covers = |what: &str, screen: &str, at: Rect, x: Rect| {
+        game.covers(&comp, what, (screen, at), x);
+        game.hears(&comp, what, at, x);
+    };
+    let full_on = |x: i32| {
+        game.full_screen(false);
+        comp.wait(10, "a window again", |c| c.window("Game").is_some_and(|w| !w.has("fullscreen")));
+        comp.must(&format!("place {} {x} 100 640 400", client_of(&comp, "Game")));
+        game.full_screen(true);
+    };
+    game.pick("HEADLESS-2", (640, 400));
+    full_on(200);
+    covers("on the first, 640x400 picked for the second", "HEADLESS-1", (0, 0, 1280, 800), (0, 0, 1280, 800));
+    full_on(1500);
+    covers("on the second, 640x400 picked for it", "HEADLESS-2", (1280, 0, 1280, 800), (1280, 0, 640, 400));
+    game.pick("HEADLESS-1", (800, 600));
+    game.pick("HEADLESS-2", (1280, 800));
+    covers("on the second, 800x600 picked for the first", "HEADLESS-2", (1280, 0, 1280, 800), (1280, 0, 1280, 800));
+    game.pick("HEADLESS-2", (1024, 768));
+    covers("on the second, one picked for each", "HEADLESS-2", (1280, 0, 1280, 800), (1280, 0, 1024, 768));
+    // the first screen wider, the second further right
+    comp.must("resize HEADLESS-1 1920x1080");
+    covers("the first screen wider", "HEADLESS-2", (1920, 0, 1280, 800), (1920, 0, 1024, 768));
+    // X11 programs draw at the larger of the two scales: the second's corner is at 1920 * 1.5 for them
+    comp.must("scale HEADLESS-2 1.5");
+    covers("the second at 150 %", "HEADLESS-2", (1920, 0, 853, 533), (2880, 0, 1024, 768));
+    // and at 853 * 1.5, half a pixel too few
+    comp.must("resize HEADLESS-1 1280x800");
+    comp.must("scale HEADLESS-1 1.5");
+    covers("both at 150 %", "HEADLESS-2", (853, 0, 853, 533), (1280, 0, 1024, 768));
+    comp.must("scale HEADLESS-1 1");
+    comp.must("scale HEADLESS-2 1");
+    covers("both as before", "HEADLESS-2", (1280, 0, 1280, 800), (1280, 0, 1024, 768));
+    // unplugged: on the first, at the resolution picked for that one; plugged in again
+    comp.must("remove-output HEADLESS-2");
+    covers("the second unplugged", "HEADLESS-1", (0, 0, 1280, 800), (0, 0, 800, 600));
+    comp.must("add-output 1280x800 HEADLESS-2");
+    full_on(1500);
+    covers("the second plugged in again", "HEADLESS-2", (1280, 0, 1280, 800), (1280, 0, 1280, 800));
+    game.pick("HEADLESS-2", (640, 400));
+    covers("640x400 picked for it again", "HEADLESS-2", (1280, 0, 1280, 800), (1280, 0, 640, 400));
+}
+
+/// A game at a resolution it picked, minimized and brought back, behind another window with Alt+Tab and in front again, on a
+/// workspace that is left and shown again, the screen's scale and resolution changed while it is out of sight: it covers the
+/// screen each time it shows. Then it ends as a program that is killed does, its resolution still picked: nothing of that is
+/// left for the other programs, nor for the game started again.
+#[test]
+fn a_full_screen_game_covers_the_screen_when_it_comes_back() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "a full screen game out of sight and back");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let other = Game::open(&comp, &display, "Other", (300, 200));
+    let of_other = comp.window("Other").unwrap().rect();
+    let mut game = Game::open(&comp, &display, "Game", (640, 400));
+    let id = client_of(&comp, "Game");
+    let (at, x) = ((0, 0, 1280, 800), (0, 0, 640, 400));
+    game.pick("HEADLESS-1", (640, 400));
+    game.full_screen(true);
+    let back = |what: &str| {
+        game.covers(&comp, what, ("HEADLESS-1", at), x);
+        game.hears(&comp, what, at, x);
+    };
+    back("full screen");
+    comp.must(&format!("minimize {id}"));
+    comp.wait(10, "the game minimized", |c| c.window("Game").is_some_and(|w| w.has("minimized")));
+    comp.must(&format!("activate {id}"));
+    back("minimized and back");
+    comp.must("key alt+Tab");
+    comp.wait(10, "the other window in front", |c| c.window("Other").is_some_and(|w| w.has("active")));
+    comp.must("key alt+Tab");
+    comp.wait(10, "the game in front", |c| c.window("Game").is_some_and(|w| w.has("active")));
+    back("Alt+Tab to the other window and back");
+    comp.must("workspace 2");
+    comp.must("workspace 1");
+    back("another workspace and back");
+    // out of sight while the screen changes: its picture covers the screen as it is then (what is listed of it: the old size,
+    // as for any full screen window)
+    let picture = |what: &str| {
+        let start = Instant::now();
+        loop {
+            game.draw((640, 400));
+            let Err(wrong) = whole_picture(&comp.screenshot("HEADLESS-1"), (640, 400)) else { break };
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}: {wrong}; X window {:?}", game.x_window());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(game.x_window(), x, "{what}");
+    };
+    comp.must("workspace 2");
+    comp.must("scale HEADLESS-1 1.25");
+    comp.must("workspace 1");
+    picture("the scale changed while it was on another workspace");
+    comp.must(&format!("minimize {id}"));
+    comp.must("resize HEADLESS-1 1920x1080");
+    comp.must(&format!("activate {id}"));
+    picture("the screen's resolution changed while it was minimized");
+    comp.must("scale HEADLESS-1 1");
+    comp.must("resize HEADLESS-1 1280x800");
+    // killed: its connection to the X server ends, its resolution not set back
+    drop(game);
+    comp.wait(10, "the game gone", |c| c.window("Game").is_none());
+    other.settles(&comp, "the other window after it", false, of_other, of_other);
+    other.full_screen(true);
+    other.covers(&comp, "the other program full screen", ("HEADLESS-1", at), at);
+    drop(other);
+    game = Game::open(&comp, &display, "Game", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "the game started again", ("HEADLESS-1", at), at);
+}
+
+/// XWayland names a program's picked resolutions in a property of its windows (_XWAYLAND_RANDR_EMU_MONITOR_RECTS), and any program
+/// can write that on its own: too few or too many values, of another type or format, thousands of them, no size, a size beyond
+/// any window's, another place. None of that is believed: a full screen window stays as big as the screen, the compositor and
+/// XWayland run on, and a window that is not full screen keeps its size with values that would do.
+#[test]
+fn picked_resolutions_a_program_makes_up_are_ignored() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "picked resolutions a program makes up");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    let (at, rects) = ((0, 0, 1280, 800), game.atom("_XWAYLAND_RANDR_EMU_MONITOR_RECTS"));
+    // soon after the property changed, the window manager has answered everything asked of it before
+    let settled = |what: &str, full: bool, at: Rect| {
+        game.full_screen(full);
+        game.told();
+        game.conn.configure_window(game.win, &ConfigureWindowAux::new().width(at.2 as u32)).unwrap();
+        game.conn.flush().unwrap();
+        let start = Instant::now();
+        let mut told = vec![];
+        while told.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}: no answer from the window manager\n{}", comp.log_tail(20));
+            std::thread::sleep(Duration::from_millis(5));
+            told = game.told();
+        }
+        assert!(told.iter().all(|t| *t == at), "{what}: told {told:?}");
+        game.settles(&comp, what, full, at, at);
+    };
+    let write = |kind: AtomEnum, values: &[u32]| {
+        game.conn.change_property32(PropMode::REPLACE, game.win, rects, kind, values).unwrap();
+    };
+    // at the screen's corner, but not full screen
+    comp.must(&format!("place {} 0 0 640 400", client_of(&comp, "Game")));
+    write(AtomEnum::CARDINAL, &[0, 0, 320, 200]);
+    settled("not full screen, 320x200 written", false, (0, 0, 640, 400));
+    write(AtomEnum::CARDINAL, &[]);
+    settled("full screen, nothing written", true, at);
+    for values in [
+        &[0, 0, 640][..],
+        &[0, 0, 640, 400, 0],
+        &[0, 0, 0, 0],
+        &[0, 0, 640, 0],
+        &[0, 0, 0, 400],
+        &[0, 0, 32768, 400],
+        &[0, 0, 640, 32768],
+        &[0, 0, 65535, 65535],
+        &[0, 0, 65536 + 640, 65536 + 400],
+        &[0, 0, i32::MAX as u32, i32::MAX as u32],
+        &[0, 0, u32::MAX, u32::MAX],
+        &[10, 10, 640, 400],
+        &[u32::MAX, u32::MAX, 640, 400],
+        &[0, 0, 640, 400].repeat(17),
+        &[0, 0, 640, 400].repeat(10000),
+    ] {
+        write(AtomEnum::CARDINAL, values);
+        let some = &values[..values.len().min(8)];
+        settled(&format!("{} values written: {some:?}", values.len()), true, at);
+    }
+    write(AtomEnum::ATOM, &[0, 0, 640, 400]);
+    settled("atoms written", true, at);
+    let bytes: Vec<u8> = [0u32, 0, 640, 400].iter().flat_map(|v| v.to_ne_bytes()).collect();
+    game.conn.change_property8(PropMode::REPLACE, game.win, rects, AtomEnum::CARDINAL, &bytes).unwrap();
+    settled("bytes written", true, at);
+    let shorts = [0, 0, 640, 400];
+    game.conn.change_property16(PropMode::REPLACE, game.win, rects, AtomEnum::CARDINAL, &shorts).unwrap();
+    settled("16 bit values written", true, at);
+    // and what XWayland would write is believed, whoever wrote it: also a size larger than the screen, up to a window's largest
+    for (w, h) in [(640, 400), (1400, 1050), (32767, 1)] {
+        write(AtomEnum::CARDINAL, &[0, 0, w, h]);
+        game.conn.flush().unwrap();
+        game.settles(&comp, &format!("{w}x{h} written"), true, at, (0, 0, w as i32, h as i32));
+    }
+    assert_eq!(xwayland_of(&comp), Some(xwayland), "the same XWayland all along");
+}
+
+/// YGG-223: XWayland's list of who may connect, as the first X11 program finds it: this account, and root for programs started
+/// as root with a password (pkexec), nobody else; and the list counts (access control is on).
+#[test]
+fn xwayland_lets_in_this_account_and_root_from_the_first_program_on() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::xproto::{AccessControl, Family};
+    let _l = limit(60, "who may connect to XWayland");
+    let (comp, display) = with_xwayland();
+    let (conn, _) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let list = conn.list_hosts().unwrap().reply().unwrap();
+    assert_eq!(list.mode, AccessControl::ENABLE);
+    let mut hosts = vec![];
+    for h in &list.hosts {
+        assert_eq!(h.family, Family::SERVER_INTERPRETED);
+        hosts.push(String::from_utf8_lossy(&h.address).trim_end_matches('\0').to_string());
+    }
+    hosts.sort();
+    let me = std::process::Command::new("id").arg("-un").output().unwrap();
+    let me = String::from_utf8(me.stdout).unwrap().trim().to_string();
+    let mut wanted = [format!("localuser\0{me}"), "localuser\0root".into()];
+    wanted.sort();
+    assert_eq!(hosts, wanted, "{}", comp.log_tail(20));
+}
+
+/// A connection to the X display from another account: a process of that account connects the socket, which is what the X
+/// server goes by, and it is used here. (The abstract socket, as programs try it first: the file one is this account's.)
+fn connect_as(uid: u32, display: &str) -> Result<x11rb::rust_connection::RustConnection, x11rb::errors::ConnectError> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    use x11rb::rust_connection::{DefaultStream, RustConnection};
+    // SAFETY: a new socket, owned from here on
+    let socket = unsafe { OwnedFd::from_raw_fd(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0)) };
+    // SAFETY: all zeros is an empty address
+    let mut to: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    to.sun_family = libc::AF_UNIX as _;
+    let name = format!("\0/tmp/.X11-unix/X{}", display.trim_start_matches(':'));
+    for (to, from) in to.sun_path.iter_mut().zip(name.bytes()) {
+        *to = from as _;
+    }
+    let (fd, len) = (socket.as_raw_fd(), std::mem::offset_of!(libc::sockaddr_un, sun_path) + name.len());
+    let mut child = std::process::Command::new("true");
+    // SAFETY: connect is async-signal-safe
+    unsafe {
+        child.uid(uid).pre_exec(move || match libc::connect(fd, (&raw const to).cast(), len as _) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        })
+    };
+    assert!(child.status().unwrap_or_else(|e| panic!("connect as account {uid}: {e}")).success());
+    RustConnection::connect_to_stream(DefaultStream::from_unix_stream(socket.into()).unwrap().0, 0)
+}
+
+/// YGG-223: a program of root's is let in and shows its window, also when it is the first X11 program, and another account's is
+/// refused. The test runs itself again where it may be other accounts: as an account of its own when it is root (CI), else in a
+/// user namespace with the accounts /etc/subuid gives this one. The compositor and XWayland run there too, not as root.
+#[test]
+fn a_program_of_roots_is_let_in_and_another_accounts_refused() {
+    const INSIDE: &str = "YGGDRASIL_TEST_OTHER_ACCOUNTS";
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "root's programs and another account's");
+    // SAFETY: getuid cannot fail
+    let me = unsafe { libc::getuid() };
+    if std::env::var_os(INSIDE).is_none() {
+        let again = |args: &[&str]| {
+            let (program, how) = match me {
+                0 => {
+                    ("setpriv", &["--reuid=nobody", "--regid=nobody", "--clear-groups", "--inh-caps=+setuid", "--ambient-caps=+setuid"][..])
+                }
+                _ => ("unshare", &["--map-current-user", "--map-auto", "--keep-caps"][..]),
+            };
+            let mut cmd = std::process::Command::new(program);
+            cmd.args(how).arg(std::env::current_exe().unwrap()).args(args).env(INSIDE, "1").output()
+        };
+        if !again(&["--list"]).is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: no other accounts to be (newuidmap and /etc/subuid, or root)");
+            return;
+        }
+        let ran = again(&["--exact", "a_program_of_roots_is_let_in_and_another_accounts_refused", "--nocapture"]).unwrap();
+        assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+        return;
+    }
+    let (comp, display) = with_xwayland();
+    let conn = connect_as(0, &display).unwrap_or_else(|e| panic!("root's program is refused: {e}\n{}", comp.log_tail(20)));
+    match connect_as(1, &display) {
+        Err(x11rb::errors::ConnectError::SetupFailed(_)) => {}
+        Err(e) => panic!("another account's program: {e}"),
+        Ok(_) => panic!("another account's program is let in"),
+    }
+    connect_as(me, &display).expect("this account's program is let in");
+    let win = conn.generate_id().unwrap();
+    let root = conn.setup().roots[0].root;
+    conn.create_window(0, win, root, 0, 0, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"root\0test.root\0").unwrap();
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    comp.wait(10, "the window of root's program", |c| c.window("test.root").is_some_and(|w| w.size == (300, 200)));
+}
+
+/// The first X11 program is given the keyboard without being told before that it lost it (YGG-223's round): GLFW takes any lost
+/// focus of a full screen window for one, and minimized it as it opened. The X server starts with the focus on what is under
+/// the pointer, and told the first window the end of that.
+#[test]
+fn the_first_x11_program_is_given_the_keyboard_without_losing_it_first() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::{xproto::NotifyDetail, Event};
+    let _l = limit(60, "the first X11 program's focus");
+    let (comp, display) = with_xwayland();
+    comp.must("pointer 320 240");
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    let atom = |n: &[u8]| conn.intern_atom(false, n).unwrap().reply().unwrap().atom;
+    let win = conn.generate_id().unwrap();
+    let hears = CreateWindowAux::new().event_mask(EventMask::FOCUS_CHANGE);
+    conn.create_window(0, win, root, 0, 0, 640, 480, 0, WindowClass::INPUT_OUTPUT, 0, &hears).unwrap();
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"first\0First\0").unwrap();
+    let full = atom(b"_NET_WM_STATE_FULLSCREEN");
+    conn.change_property32(PropMode::REPLACE, win, atom(b"_NET_WM_STATE"), AtomEnum::ATOM, &[full]).unwrap();
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    comp.wait(10, "the window has the keyboard", |c| c.focus().contains("First"));
+    let start = Instant::now();
+    let mut told = vec![];
+    while !told.contains(&"in") {
+        assert!(start.elapsed() < Duration::from_secs(10), "the focus: {told:?}");
+        match conn.poll_for_event().unwrap() {
+            Some(Event::FocusIn(_)) => told.push("in"),
+            Some(Event::FocusOut(e)) => told.push(if e.detail == NotifyDetail::POINTER { "out, of the pointer's window" } else { "out" }),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert_eq!(told, ["in"]);
 }
