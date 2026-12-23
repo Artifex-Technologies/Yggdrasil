@@ -418,6 +418,8 @@ fn over_page<T>(ui: &mut egui::Ui, edges: f32, add: impl FnOnce(&mut egui::Ui) -
     if last + 1 < now {
         area = area.vertical_scroll_offset(0.0);
     }
+    // (its bar stands beside what is in it, not on the ends of the lines)
+    ui.spacing_mut().scroll.floating_allocated_width = 10.0;
     area.show(ui, add).inner
 }
 

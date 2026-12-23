@@ -2362,10 +2362,12 @@ impl App {
                     }
                 },
             );
-            let preview = format!("/usr/share/plymouth/themes/{anim}/preview.png");
-            if std::path::Path::new(&preview).is_file() {
+            let preview = std::path::Path::new("/usr/share/plymouth/themes").join(&anim).join("preview.png");
+            if preview.is_file() {
                 ui.add_space(6.0);
-                ui.add(egui::Image::new(format!("file://{preview}")).fit_to_exact_size(vec2(320.0, 180.0)).corner_radius(8));
+                let width = ui.available_width().min(320.0);
+                let picture = egui::Image::new(format!("file://{}", preview.display()));
+                ui.add(picture.fit_to_exact_size(vec2(width, width * 9.0 / 16.0)).corner_radius(8));
             }
             ui.add_space(6.0);
             ui::beside(ui, |ui| {

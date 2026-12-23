@@ -114,7 +114,7 @@ pub struct Panel {
     rclone: bool,
     loaded: Instant,
     loading: bool,
-    busy: Option<String>,
+    pub busy: Option<String>,
     status: Result<String, String>,
     add: Option<AddForm>,
     confirm_remove: Option<Drive>,
@@ -334,7 +334,7 @@ impl Panel {
 
         ui.add_space(10.0);
         if self.add.is_none() {
-            ui.horizontal(|ui| {
+            ui::beside(ui, |ui| {
                 ui.add_space(4.0);
                 if ui::action(ui, pal, "Add a cloud drive").clicked() {
                     self.add = Some(AddForm {

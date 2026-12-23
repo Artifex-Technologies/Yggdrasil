@@ -315,7 +315,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.label(RichText::new(yggdrasil_ui::lookalike::visible(&a.name)).size(20.0).strong());
                 if !a.comment.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(&a.comment).size(12.0).color(pal.dim)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&a.comment).size(12.0).color(pal.dim)).wrap());
                 }
             });
         });

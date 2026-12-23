@@ -284,6 +284,12 @@ impl Rig {
         looks.map(|look| std::fs::File::create_new(laid_out.join(look.finish().to_string())).is_ok()).contains(&true)
     }
 
+    /// What is drawn, and the names of all there is, also of what is scrolled out of sight.
+    fn shows(&mut self) -> (Vec<Layer>, Vec<String>) {
+        let names = self.look().things.into_iter().map(|(_, t)| t.name).collect();
+        (self.drawn.clone(), names)
+    }
+
     /// Presses the control named `name`, as a screen reader does (it may be scrolled out of sight). False when there is none.
     fn press(&mut self, name: &str) -> bool {
         let (mut there, things) = self.leads();
@@ -434,6 +440,13 @@ impl Rig {
         let paints = paints(shapes);
         let solid: Vec<(usize, Rect)> =
             paints.iter().enumerate().filter(|(_, p)| p.solid).map(|(n, p)| (n, p.rect.intersect(p.clip))).collect();
+        for (_, t) in things.iter_mut().filter(|(_, t)| t.under.is_none() && t.shown.is_positive()) {
+            // (what is painted after the last of what is painted in it)
+            let own = paints.iter().rposition(|p| t.rect.expand(3.0).contains_rect(p.rect));
+            if own.is_some_and(|own| solid.iter().any(|(m, r)| *m > own && r.contains_rect(t.shown))) {
+                t.under = Some("lies under something painted".to_string());
+            }
+        }
         let controls: Vec<(Rect, Rect, String)> =
             things.iter().filter(|(_, t)| t.clicks).map(|(_, t)| (t.rect, t.shown, t.name.clone())).collect();
         let mut texts = vec![];
@@ -656,14 +669,11 @@ impl Thing {
 
 /// Whether the upper end of what is at `y` is in the view of `inside` or below that, and whether the lower end is in it or above.
 fn ends(inside: &[Part], y: egui::Rangef) -> (bool, bool) {
-    match inside.iter().rposition(|p| !p.shown.is_positive()) {
-        // a part that is out of sight has all that is in it with it
-        Some(n) => {
-            let (part, view) = (inside[n].shown, inside[n + 1].shown);
-            (part.bottom() > view.bottom() - SLACK, part.top() < view.top() + SLACK)
-        }
-        None => (y.min > inside[0].shown.top() - SLACK, y.max < inside[0].shown.bottom() + SLACK),
+    // what is in a part that is out of sight went by unseen
+    if inside.iter().any(|p| !p.shown.is_positive()) {
+        return (false, false);
     }
+    (y.min > inside[0].shown.top() - SLACK, y.max < inside[0].shown.bottom() + SLACK)
 }
 
 impl Met {
@@ -881,12 +891,12 @@ impl Place {
 fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
     fn press(rig: &mut Rig, names: &[&str]) {
         for name in names {
-            let before = rig.drawn.clone();
+            let before = rig.shows();
             if !rig.press(name) {
                 let there: Vec<String> = rig.look().things.into_iter().filter(|(_, t)| t.clicks).map(|(_, t)| t.name).collect();
                 panic!("there is no \"{name}\" to press on {:?}: {there:?}", rig.app.path());
             }
-            assert!(rig.drawn != before, "nothing came of pressing \"{name}\" on {:?}", rig.app.path());
+            assert!(rig.shows() != before, "nothing came of pressing \"{name}\" on {:?}", rig.app.path());
         }
     }
     fn check_said(rig: &mut Rig, said: Result<crate::wifihealth::Report, String>) {
@@ -953,7 +963,95 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             r.app.distress = crate::distress::State::demo(true);
             r.app.sec_sub = crate::SecSub::Distress;
         }),
+        ("system", Page::Security, "distress, not on yet", "Turn on the distress password?", |r| {
+            r.app.distress = crate::distress::State::demo(false);
+            r.app.sec_sub = crate::SecSub::Distress;
+            // (off, and on again)
+            press(r, &["Use a distress password", "Use a distress password"]);
+        }),
+        ("system", Page::Security, "files that are held", "Win.Trojan.Example-9954321-0", |r| {
+            let held = crate::security::Quarantined {
+                id: "1".into(),
+                original: "/home/example/Downloads/an-invoice-with-a-long-name-2026-12.pdf.exe".into(),
+                signature: "Win.Trojan.Example-9954321-0".into(),
+                when: "2026-12-20 14:12".into(),
+            };
+            r.app.data.security = Some(crate::security::Overview { has_quarantine: true, quarantine: vec![held], ..monitor() });
+            r.app.sec_sub = crate::SecSub::Monitor;
+        }),
         ("system", Page::Assistant, "with settings", "Hear the voice", |r| r.app.data.assistant = Some(controls())),
+        ("system", Page::Apps, "an app that says what it is", "Records, edits and exports music", |r| {
+            let apps = r.app.data.installed.as_mut().unwrap();
+            apps.iter_mut().for_each(|a| a.comment = "Records, edits and exports music in as many tracks as your computer can play".into());
+            press(r, &["Example Studio"]);
+        }),
+        ("system", Page::CloudStorage, "a drive that is being unmounted", "Unmounting Proton Drive", |r| {
+            r.app.cloud_panel.as_mut().unwrap().busy = Some("Unmounting Proton Drive".into());
+        }),
+        ("system", Page::Bluetooth, "Forget?", "Forget “Example Headphones”?", |r| press(r, &["Example Headphones details", "Forget"])),
+        ("system", Page::Bluetooth, "a new controller", "8BitDo", |r| r.app.pad_add = Some(Some(gamepads::Model::EightBitDo))),
+        ("system", Page::Vpn, "OpenVPN", "Import", |r| press(r, &["Add VPN Configuration…", "OpenVPN"])),
+        ("system", Page::Vpn, "IKEv2", "Server", |r| {
+            r.app.data.vpn.as_mut().unwrap().ikev2 = true;
+            press(r, &["Add VPN Configuration…", "IKEv2"]);
+        }),
+        ("system", Page::Appearance, "quiet hours", "From", |r| press(r, &["Notifications", "Quiet hours"])),
+        ("system", Page::Printers, "what waits, and a printer that was found", "Office_Printer_Second_Floor-1482", |r| {
+            let printers = r.app.data.printers.as_mut().unwrap();
+            printers.jobs = vec![crate::printers::Job {
+                id: "Office_Printer_Second_Floor-1482".into(),
+                printer: "Office_Printer_Second_Floor".into(),
+                owner: "example".into(),
+                size: "1048576".into(),
+            }];
+            let at = "ipp://Example%20OfficeJet%20Pro%209010%20series%20%5B5A0010%5D._ipp._tcp.local/";
+            printers.found = vec![("Example OfficeJet Pro 9010 series [5A0010]".into(), at.into())];
+        }),
+        ("system", Page::Restore, "not allowed", "Allow", |r| r.app.data.restore = Some(crate::restore::State::NoPermission)),
+        ("system", Page::Users, "a password that was refused", "the current password is not right", |r| {
+            press(r, &["Change…"]);
+            (r.app.pw_cur, r.app.pw_new, r.app.pw_confirm) = ("a".into(), "abcdefgh".into(), "abcdefgi".into());
+            let why = "The password was not changed: the current password is not right, or the new one is too simple";
+            r.app.pw_msg = Some((why.into(), false));
+        }),
+        ("system", Page::Users, "a new account, filled in wrong", "Account name", |r| {
+            press(r, &["Add account…"]);
+            let form = &mut r.app.acct_form;
+            (form.login, form.pw, form.pw2) = ("Bad Name".into(), "abc".into(), "abd".into());
+        }),
+        ("system", Page::Users, "a fingerprint reader", "Synaptics Sensors", |r| {
+            r.app.data.fingerprint = Some(crate::laptop_ui::Fingerprint {
+                reader: "Synaptics Sensors".into(),
+                fingers: vec!["right-index-finger".into()],
+                sudo: false,
+                secure_boot: true,
+                keys_enrolled: Some(true),
+                encrypted: true,
+            });
+        }),
+        ("parts", Page::Appearance, "a boot screen with its picture", "Your picture", |r| {
+            press(r, &["Boot screen"]);
+            // (the picture lies in a folder of its own, as the operating system's does)
+            let folder = PathBuf::from(std::env::var_os("HOME").unwrap()).join("animation");
+            std::fs::create_dir_all(&folder).unwrap();
+            image::RgbImage::from_pixel(320, 180, image::Rgb([90, 60, 140])).save(folder.join("preview.png")).unwrap();
+            let info = serde_json::json!({"ready": true, "choice": "animation", "animation": folder});
+            r.app.boot_info = Some((Instant::now() + Duration::from_secs(3600), info));
+        }),
+        ("firmware", Page::General, "an update under way", "45%", |r| {
+            press(r, &["Software Update", "Firmware"]);
+            let name = "Thunderbolt Controller in the Example Dock TB4 with Power Delivery";
+            r.app.firmware.job = Some(crate::firmware::Job::Update("x".into(), name.into()));
+            r.app.firmware.progress = Some(("Restarting device…".into(), Some(45.0)));
+        }),
+        ("firmware", Page::General, "an update that failed", "Plug the computer in and try again", |r| {
+            press(r, &["Software Update", "Firmware", "Update"]);
+            let why = "The update could not be installed: the battery is under 30 %. Plug the computer in and try again.";
+            r.app.firmware.outcome = Some((why.into(), true));
+        }),
+        ("holds", Page::Security, "holds, not on yet", "Turn on remote-access holds?", |r| {
+            r.app.holds_panel.as_mut().unwrap().confirming = true;
+        }),
         ("parts", Page::Users, "another account", "Can sign in", |r| press(r, &["Casey Example with a Rather Long Name"])),
         ("parts", Page::Users, "an account that is kept", "Kept by the operating system", |r| press(r, &["Backup Helper"])),
         ("wifi", Page::Network, "a password", "Connect to “Harbor Lights 7”", |r| press(r, &["Harbor Lights 7"])),
@@ -980,6 +1078,11 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             asked.v6.method = crate::netconf::IpMethod::Manual;
             asked.proxy = crate::netconf::ProxyMode::Manual;
         }),
+        ("wifi", Page::Network, "an automatic proxy", "Automatic", |r| {
+            press(r, &["Lantern Hall details", "Delete", "Custom", "Manual"]);
+            r.app.net_draft.as_mut().unwrap().proxy = crate::netconf::ProxyMode::Auto;
+        }),
+        ("wifi", Page::Network, "several connections, their limits", "Done", |r| press(r, &["Several connections at once", "Limits"])),
         ("wifi", Page::Network, "what a check found", "What was found", |r| check_said(r, crate::wifihealth::parse(CHECK))),
         ("wifi", Page::Network, "a check that failed", "Heimdall could not run the check.", |r| {
             check_said(r, Err("Heimdall could not run the check.".into()));
@@ -1443,7 +1546,8 @@ fn what_cannot_be_seen_or_pressed_is_found() {
         let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
         painter.text(at, Align2::LEFT_TOP, "planted words\nthat go on", FontId::default(), Color32::WHITE);
     }
-    let ctx = context();
+    // (egui's own font: the test goes the same on every computer)
+    let ctx = egui::Context::default();
     let size = vec2(600.0, 300.0);
     let page = |plant: Plant| {
         let draw = move |_: &mut App, ui: &mut Ui| {
@@ -1478,9 +1582,8 @@ fn what_cannot_be_seen_or_pressed_is_found() {
             ScrollArea::vertical().max_height(90.0).show(ui, |ui| (0..40).for_each(|n| drop(ui.button(format!("in the list {n}")))));
         }),
         ("a list that makes only the rows in view", |ui| {
-            let height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
-            ScrollArea::vertical().max_height(90.0).show_rows(ui, height, 90, |ui, rows| {
-                rows.for_each(|n| drop(ui.button(format!("in the list {n}"))));
+            ScrollArea::vertical().max_height(90.0).show_rows(ui, 24.0, 90, |ui, rows| {
+                rows.for_each(|n| drop(ui.add_sized(vec2(120.0, 24.0), Button::new(format!("in the list {n}")))));
             });
         }),
         ("a list under the window's edge, and the row in it that has the keyboard also out of sight, with a clock", |ui| {
@@ -1532,91 +1635,107 @@ fn what_cannot_be_seen_or_pressed_is_found() {
         .drop_without_applying_deltas();
     rig.frame(vec![wheel(egui::TouchPhase::End, 0.0)]).drop_without_applying_deltas();
     assert_eq!(rig.reach(None).0, Faults::new(), "a page that stands at its end");
-    let plants: &[(&str, Plant)] = &[
-        ("a slider without a name", |ui| drop(ui.add(Slider::new(&mut 1.0, 0.0..=5.0)))),
-        ("a slider without a name or a number", |ui| drop(ui.add(Slider::new(&mut 1.0, 0.0..=5.0).show_value(false)))),
-        ("a number without a name", |ui| drop(ui.add(egui::DragValue::new(&mut 1.0).suffix(" planted")))),
-        ("a drop-down without a name", |ui| {
+    let plants: &[(&str, &str, Plant)] = &[
+        ("a slider without a name", "has no name", |ui| drop(ui.add(Slider::new(&mut 1.0, 0.0..=5.0)))),
+        ("a slider without a name or a number", "has no name", |ui| drop(ui.add(Slider::new(&mut 1.0, 0.0..=5.0).show_value(false)))),
+        ("a number without a name", "has no name", |ui| drop(ui.add(egui::DragValue::new(&mut 1.0).suffix(" planted")))),
+        ("a drop-down without a name", "has no name", |ui| {
             ComboBox::from_id_salt("a").selected_text("planted").show_ui(ui, |ui| ui.button("one"));
         }),
-        ("a check box without a name", |ui| drop(ui.checkbox(&mut true, ""))),
-        ("a text box without a name", |ui| drop(ui.text_edit_singleline(&mut String::new()))),
-        ("a text box without a name, filled in", |ui| drop(ui.text_edit_singleline(&mut "planted".to_string()))),
-        ("a text box with an example", |ui| drop(ui.add(TextEdit::singleline(&mut String::new()).hint_text("planted")))),
-        ("a switch without a name", |ui| drop(crate::ui::switch(ui, &yggdrasil_ui::theme::palette(true), &mut true))),
-        ("an icon without a name that is dragged", |ui| _ = place(ui, vec2(20.0, 20.0), Sense::drag(), None)),
-        ("a button without height", |ui| _ = place(ui, vec2(100.0, 0.0), Sense::click(), Some(Role::Button))),
-        ("a button one point high", |ui| _ = place(ui, vec2(100.0, 1.0), Sense::click(), Some(Role::Button))),
-        ("a button under a painted panel", |ui| {
+        ("a check box without a name", "has no name", |ui| drop(ui.checkbox(&mut true, ""))),
+        ("a text box without a name", "has no name", |ui| drop(ui.text_edit_singleline(&mut String::new()))),
+        ("a text box without a name, filled in", "has no name", |ui| drop(ui.text_edit_singleline(&mut "planted".to_string()))),
+        ("a text box with an example", "has no name", |ui| drop(ui.add(TextEdit::singleline(&mut String::new()).hint_text("planted")))),
+        ("a switch without a name", "has no name", |ui| drop(crate::ui::switch(ui, &yggdrasil_ui::theme::palette(true), &mut true))),
+        ("an icon without a name that is dragged", "has no name", |ui| _ = place(ui, vec2(20.0, 20.0), Sense::drag(), None)),
+        ("a button without height", "is too small to press", |ui| _ = place(ui, vec2(100.0, 0.0), Sense::click(), Some(Role::Button))),
+        ("a button one point high", "is too small to press", |ui| _ = place(ui, vec2(100.0, 1.0), Sense::click(), Some(Role::Button))),
+        ("a button under a painted panel", "lies under something painted", |ui| {
             let r = ui.button("planted").rect;
             ui.painter().rect_filled(r.expand(5.0), 0.0, Color32::RED);
         }),
-        ("a button half under another", |ui| {
+        ("a switch under a painted panel", "lies under something painted", |ui| {
+            let mut on = true;
+            let r = ui.name_inputs("planted", |ui| crate::ui::switch(ui, &yggdrasil_ui::theme::palette(true), &mut on)).rect;
+            ui.painter().rect_filled(r.expand(5.0), 0.0, Color32::RED);
+        }),
+        ("a slider under a painted panel", "lies under something painted", |ui| {
+            let mut n = 1.0;
+            let r = ui.name_inputs("planted", |ui| ui.add(Slider::new(&mut n, 0.0..=5.0).show_value(false))).rect;
+            ui.painter().rect_filled(r.expand(5.0), 0.0, Color32::RED);
+        }),
+        ("a button half under another", "lies under \"over it\"", |ui| {
             let r = ui.button("planted").rect;
             at(ui, r.center_top(), vec2(90.0, 20.0), "over it");
         }),
-        ("words that end on a switch", |ui| {
-            let r = place(ui, vec2(40.0, 20.0), Sense::hover(), None);
+        ("words that end on a switch", "is half on \"a switch\"", |ui| {
+            let r = place(ui, vec2(40.0, 50.0), Sense::hover(), None);
             let mut on = true;
             let mut switch = ui.new_child(egui::UiBuilder::new().max_rect(r.translate(vec2(60.0, 0.0))));
             switch.name_inputs("a switch", |ui| crate::ui::switch(ui, &yggdrasil_ui::theme::palette(true), &mut on));
             words(ui, Rect::EVERYTHING, r.min);
         }),
-        ("words cut below by a fixed row", |ui| {
+        ("words cut below by a fixed row", "is cut off above or below", |ui| {
             let r = place(ui, vec2(200.0, 12.0), Sense::hover(), None);
             words(ui, r, r.min);
         }),
-        ("words of a button cut below", |ui| {
+        ("words of a button cut below", "is cut off above or below", |ui| {
             let r = place(ui, vec2(200.0, 12.0), Sense::click(), Some(Role::Button));
             words(ui, r, r.min);
         }),
-        ("words of a button cut at its right", |ui| {
+        ("words of a button cut at its right", "is cut off at the side", |ui| {
             let r = place(ui, vec2(50.0, 40.0), Sense::click(), Some(Role::Button));
             words(ui, r, r.min);
         }),
-        ("words out of their button", |ui| {
+        ("words out of their button", "is half on", |ui| {
             let r = place(ui, vec2(50.0, 40.0), Sense::click(), Some(Role::Button));
             words(ui, Rect::EVERYTHING, r.min);
         }),
-        ("words cut short with dots", |ui| {
+        ("words cut short with dots", "is cut short with dots", |ui| {
             ui.scope(|ui| {
                 ui.set_max_width(60.0);
                 ui.add(Label::new("planted words that go on and on").truncate());
             });
         }),
-        ("a picture that goes out at the right", |ui| {
+        ("a picture that goes out at the right", "is cut off at the side", |ui| {
             let r = Rect::from_min_size(ui.max_rect().right_top() + vec2(-10.0, 40.0), vec2(60.0, 20.0));
             ui.painter().rect_filled(r, 0.0, Color32::RED);
         }),
-        ("a picture cut below by a fixed box", |ui| {
+        ("a picture cut below by a fixed box", "is cut off above or below", |ui| {
             let r = place(ui, vec2(200.0, 40.0), Sense::hover(), None);
             ui.painter_at(r).rect_filled(Rect::from_min_size(r.min, vec2(60.0, 80.0)), 0.0, Color32::RED);
         }),
-        ("a list that does not scroll", |ui| {
+        ("a list that does not scroll", "cannot be scrolled to", |ui| {
             let list = ScrollArea::vertical().max_height(80.0).scroll_source(egui::scroll_area::ScrollSource::NONE);
             list.show(ui, |ui| (0..20).for_each(|n| drop(ui.button(format!("planted {n}")))));
         }),
-        ("a box that cuts off the last of its buttons", |ui| {
+        ("a box that cuts off the last of its buttons", "cannot be scrolled to", |ui| {
             let r = place(ui, vec2(200.0, 60.0), Sense::hover(), None);
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(r));
             inside.set_clip_rect(r.intersect(ui.clip_rect()));
             (0..6).for_each(|n| drop(inside.button(format!("planted {n}"))));
         }),
-        ("a menu higher than the window", |ui| {
+        ("a box that cuts off the last of its buttons in a low window", "cannot be scrolled to", |ui| {
+            let r = place(ui, vec2(200.0, (ui.ctx().content_rect().height() / 3.0).min(400.0)), Sense::hover(), None);
+            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            inside.set_clip_rect(r.intersect(ui.clip_rect()));
+            (0..8).for_each(|n| drop(inside.button(format!("planted {n}"))));
+        }),
+        ("a menu higher than the window", "cannot be scrolled to", |ui| {
             crate::ui::menu(ui, "a menu", "a menu".into(), |ui| (0..30).for_each(|n| drop(ui.button(format!("planted {n}")))));
         }),
-        ("a drop-down whose list is too wide", |ui| {
+        ("a drop-down whose list is too wide", "is cut off at the side", |ui| {
             ComboBox::from_label("a list").selected_text("a").show_ui(ui, |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.selectable_label(false, "planted ".repeat(30))
             });
         }),
-        ("a page cut under a question", |ui| {
+        ("a page cut under a question", "is cut off at the side", |ui| {
             let r = Rect::from_min_size(ui.max_rect().right_top() + vec2(20.0, 40.0), vec2(60.0, 20.0));
             at(ui, r.min, r.size(), "planted");
             crate::ui::dialog("Question").show(ui.ctx(), |ui| drop(ui.label("words")));
         }),
-        ("a question too wide under another", |ui| {
+        ("a question too wide under another", "is cut off at the side", |ui| {
             crate::ui::dialog("Planted").show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| (0..12).for_each(|n| drop(ui.button(format!("planted {n}")))));
             });
@@ -1624,10 +1743,10 @@ fn what_cannot_be_seen_or_pressed_is_found() {
         }),
     ];
     let mut missed = vec![];
-    for (what, plant) in plants {
+    for (what, how, plant) in plants {
         let faults = faults(*plant);
-        if faults.is_empty() {
-            missed.push(*what);
+        if !faults.iter().any(|(_, fault)| fault.starts_with(how)) {
+            missed.push(format!("{what} ({how}): {faults:?}"));
         }
     }
     assert!(missed.is_empty(), "not found: {}", missed.join(", "));
