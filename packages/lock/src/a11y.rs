@@ -1,8 +1,8 @@
 //! The lock screen for screen readers (YGG-27): it draws its own pixels, so a reader knows nothing of it unless it is described.
 //! An AT-SPI tree through AccessKit, as the panel has (packages/panel/src/a11y.rs): the window ("Screen locked"), the password
 //! field (its role and whose password it is; never what was typed, nor how many characters), and a log of what the lock says,
-//! read out by the reader as it comes: "Screen locked. Enter your password", "Wrong password". While a reader listens (it has
-//! asked for the tree), each announcement also plays a short sound.
+//! read out by the reader as it comes: "Screen locked. Enter your password", "Checking" when a password's check takes long,
+//! "Wrong password". While a reader listens (it has asked for the tree), each announcement also plays a short sound.
 //!
 //! The login screen (yggdrasil-greeter) uses the same tree with its own window name ("Sign in") and its power buttons
 //! (YGG-34): each a button with its label ("Shut down", or the question it asks), the reader's focus on the one the keyboard
@@ -50,6 +50,8 @@ const KEEP: usize = 3;
 #[allow(dead_code)] // the lock's (the login screen says other things)
 pub const LOCKED: &str = "Screen locked. Enter your password";
 pub const WRONG: &str = "Wrong password";
+#[allow(dead_code)] // the lock's: on its screen too
+pub const CHECKING: &str = "Checking";
 
 /// What the tree shows: the window's name, whose password the field asks for, the buttons (the login screen's power
 /// buttons) and which of them has the keyboard focus (None: the field).

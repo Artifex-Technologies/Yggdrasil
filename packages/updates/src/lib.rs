@@ -38,9 +38,16 @@
 //! runtime folder of the user's alone, root, a `yggdrasil-updates` folder of another user's, a list that cannot be linked
 //! in, as in a full runtime folder) has the check read pacman's own databases and say that (Asked::Not); a link or a file in the place of
 //! `yggdrasil-updates` is removed and the folder made. Either way the download sizes are asked.
+//!
+//! What `pacman -Qu` does not tell, `lists` reads in the same lists: the packages that take the place of an old one, updates
+//! like any other, and what is installed from outside the repositories, which cannot be told while a repository has no list.
 
 pub mod history;
+pub mod joined;
+mod lists;
 pub mod pause;
+
+pub use lists::{foreign, lists_missing};
 
 use std::ffi::OsString;
 use std::fs::{File, TryLockError};
@@ -52,7 +59,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 /// One package that can be updated.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Update {
     pub name: String,
     pub old: String,
@@ -63,6 +70,21 @@ pub struct Update {
     /// for); filled by `check_repos(true)`.
     pub size: u64,
     pub repo: String,
+    /// The installed packages it replaces ("Saga" for the old Notes): they go and it comes. `old` is then the version of it that
+    /// is installed, or of the first of them.
+    pub replaces: Vec<String>,
+}
+
+impl Update {
+    /// What the pages say of it beside its name: "1.0-1 -> 1.1-1, replaces notes".
+    pub fn change(&self) -> String {
+        let versions = format!("{} -> {}", self.old, self.new);
+        match &self.replaces[..] {
+            [] => versions,
+            [one] => format!("{versions}, replaces {one}"),
+            [first @ .., last] => format!("{versions}, replaces {} and {last}", first.join(", ")),
+        }
+    }
 }
 
 /// Whether a check asked the update servers, and why its list is not theirs when it is not (YGG-497).
@@ -104,13 +126,19 @@ pub struct Check {
     /// database's (the system's lists, or those an earlier check fetched after them), or, without it, pacman's own databases'
     /// last refresh.
     pub asked: Asked,
+    /// The installed packages no repository has, by the same lists; None when a repository has no list, so that it cannot be
+    /// told.
+    pub foreign: Option<Vec<String>>,
+    /// The arguments that have pacman (and yay) read those lists; none: they are pacman's own.
+    pub on: Vec<OsString>,
 }
 
-/// `pacman -Qu` (and `yay -Qua`) lines: "name old -> new", anything after them ignored ("[ignored]"); other lines are skipped,
-/// and so is a line whose name or versions hold anything a package's name and versions never have (plain_update), so what a
+/// `pacman -Qu` (and `yay -Qua`) lines: "name old -> new"; other lines are skipped, and so are one that ends in "[ignored]"
+/// (pacman.conf ignores the package, so no update takes it; the word is only so in the C locale) and one whose name or versions hold anything a package's name and versions never have (plain_update), so what a
 /// package list says can never bring shell syntax, a path or an option to the pages and the files that show the updates.
 pub fn parse_updates(text: &str, aur: bool) -> Vec<Update> {
     text.lines()
+        .filter(|l| !l.ends_with("[ignored]"))
         .filter_map(|l| {
             let mut it = l.split_whitespace();
             let (name, old, arrow, new) = (it.next()?, it.next()?, it.next()?, it.next()?);
@@ -121,6 +149,7 @@ pub fn parse_updates(text: &str, aur: bool) -> Vec<Update> {
                 aur,
                 size: 0,
                 repo: String::new(),
+                replaces: vec![],
             })
         })
         .collect()
@@ -446,6 +475,7 @@ pub fn check_repos(size: bool) -> Check {
         wait: LOCK_WAIT,
         fakeroot: "fakeroot",
         pacman: "pacman",
+        pacman_conf: "pacman-conf",
     };
     check(&setup, size)
 }
@@ -465,6 +495,8 @@ struct Setup<'a> {
     /// The programs run: `pacman`, under `fakeroot` for the refresh.
     fakeroot: &'a str,
     pacman: &'a str,
+    /// What reads pacman.conf (lists.rs).
+    pacman_conf: &'a str,
 }
 
 /// Whether a failed `pacman -Sy` (its messages untranslated) failed at a server: "error: failed retrieving file 'core.db' from
@@ -506,17 +538,25 @@ fn check(setup: &Setup, size: bool) -> Check {
         None => Asked::Not,
     };
     let ask = |what: &[&str]| {
-        let out = Command::new(setup.pacman).args(what).args(&on_db).stderr(Stdio::null()).output();
+        let out = Command::new(setup.pacman).args(what).args(&on_db).env("LC_ALL", "C").stderr(Stdio::null()).output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
     };
-    let mut updates = parse_updates(&ask(&["-Qu"]), false);
+    let on = private.as_ref().map(|(_, folder)| folder.as_path());
+    let (newer, lists) = std::thread::scope(|s| {
+        let lists = s.spawn(|| lists::Lists::read(setup.pacman_conf, on));
+        (ask(&["-Qu"]), lists.join().ok().flatten())
+    });
+    let mut updates = parse_updates(&newer, false);
+    if let Some(lists) = &lists {
+        lists.add_replacing(&mut updates);
+    }
     let download = if size && !updates.is_empty() {
         add_sizes(&mut updates, &parse_download(&ask(&["-Sup", "--print-format", "%n %r %s"])))
     } else {
         0
     };
     updates.sort_by(|a, b| a.name.cmp(&b.name));
-    Check { updates, download, asked }
+    Check { updates, download, asked, foreign: lists.and_then(|l| l.foreign()), on: on_db }
 }
 
 #[cfg(test)]
@@ -539,9 +579,8 @@ mod tests {
     #[test]
     fn update_lines_are_read() {
         let u = parse_updates("krita 5.3.4-1 -> 5.3.5-1\nvivaldi 7.0-1 -> 7.1-1 [ignored]\nnoise\nx 1 2 3\n", false);
-        assert_eq!(u.len(), 2);
+        assert_eq!(u.len(), 1, "what pacman.conf ignores is not waiting: {u:?}");
         assert_eq!((u[0].name.as_str(), u[0].old.as_str(), u[0].new.as_str(), u[0].aur), ("krita", "5.3.4-1", "5.3.5-1", false));
-        assert_eq!(u[1].new, "7.1-1");
         assert!(parse_updates("a 1 -> 2", true)[0].aur);
     }
 
@@ -1086,16 +1125,19 @@ echo "$*" >> "$d/ran"
 case "$1" in
 -Sy) [ ! -e "$d/fail" ] || { cat "$d/fail" >&2; exit 1; } ;;
 -Qu) echo 'krita 5.3.4-1 -> 5.3.5-1' ;;
--Sup) echo 'krita extra 1234' ;;
+-Sup) echo 'krita extra 1234'; echo 'saga-git os 319' ;;
 esac
 "#;
+
+    /// A stand-in pacman-conf: the real one for a conf given to it, and the file `system-conf` beside it for the system's.
+    const PACMAN_CONF: &str = "#!/bin/sh\n[ -z \"$1\" ] || exec pacman-conf \"$@\"\ncat \"$(dirname \"$0\")/system-conf\"\n";
 
     /// A stand-in fakeroot: it writes "fakeroot" in `ran` beside it and runs what follows its `--`.
     const FAKEROOT: &str = "#!/bin/sh\necho fakeroot >> \"$(dirname \"$0\")/ran\"\nshift\nexec \"$@\"\n";
 
-    /// The stand-ins FAKEROOT and PACMAN made in the folder `bin`, by their paths. Each is written by another program, so no
+    /// The stand-ins FAKEROOT, PACMAN and PACMAN_CONF made in the folder `bin`, by their paths. Each is written by another program, so no
     /// thread here holds it open for writing (ETXTBSY when it is run).
-    fn stand_ins(bin: &Path) -> (String, String) {
+    fn stand_ins(bin: &Path) -> (String, String, String) {
         std::fs::create_dir_all(bin).unwrap();
         let make = |name: &str, script: &str| {
             let (text, path) = (bin.join(format!("{name}.txt")), bin.join(name));
@@ -1103,7 +1145,7 @@ esac
             assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(&path).status().unwrap().success());
             path.to_str().unwrap().to_string()
         };
-        (make("fakeroot", FAKEROOT), make("pacman", PACMAN))
+        (make("fakeroot", FAKEROOT), make("pacman", PACMAN), make("pacman-conf", PACMAN_CONF))
     }
 
     /// The lines the stand-ins wrote in the file `name` in `bin` since it was last taken.
@@ -1125,10 +1167,11 @@ esac
         let private = run.join(PRIVATE);
         std::fs::create_dir_all(&private).unwrap();
         std::fs::write(private.join("pacman.conf"), "[options]\nXferCommand = /planted %u %o\n[core]").unwrap();
-        let (fakeroot, pacman) = stand_ins(&bin);
+        let (fakeroot, pacman, pacman_conf) = stand_ins(&bin);
         let conf = unsigned_conf("[options]\nSigLevel = Required\nDownloadUser = alpm\n[core]\nInclude = /etc/pacman.d/x");
         let (runtime, wait) = (Some(run.as_path()), FREE);
-        let setup = Setup { runtime, system: &system, conf: &conf, wait, fakeroot: &fakeroot, pacman: &pacman };
+        let (fakeroot, pacman, pacman_conf) = (fakeroot.as_str(), pacman.as_str(), pacman_conf.as_str());
+        let setup = Setup { runtime, system: &system, conf: &conf, wait, fakeroot, pacman, pacman_conf };
         let on = format!("--config {} --dbpath {}", private.join("pacman.conf").display(), private.join("db").display());
         let ran = [
             "fakeroot".to_string(),
@@ -1147,7 +1190,7 @@ esac
                 std::fs::write(bin.join("fail"), words).unwrap();
             }
             let c = check(&setup, true);
-            assert_eq!((c.asked, c.download), (asked, 1_234), "{fails:?}");
+            assert_eq!((c.asked, c.download), (asked, 1_553), "{fails:?}");
             assert_eq!(taken(&bin, "ran"), ran);
             assert_eq!(taken(&bin, "confs"), vec![conf.replace('\n', "|"); 3], "the private conf, given to every pacman");
             assert_eq!(linked(&private.join("db/sync"), "core.db"), Some(system.join("sync/core.db")));
@@ -1171,13 +1214,14 @@ esac
         let (system, run, bin) = (d.join("system"), d.join("run"), d.join("bin"));
         made_system(&system, &[("core.db", "the system's core", 1_000)]);
         let private = run.join(PRIVATE);
-        let (fakeroot, pacman) = stand_ins(&bin);
+        let (fakeroot, pacman, pacman_conf) = stand_ins(&bin);
         let (runtime, wait) = (Some(run.as_path()), FREE);
-        let setup = Setup { runtime, system: &system, conf: "[core]", wait, fakeroot: &fakeroot, pacman: &pacman };
+        let (fakeroot, pacman, pacman_conf) = (fakeroot.as_str(), pacman.as_str(), pacman_conf.as_str());
+        let setup = Setup { runtime, system: &system, conf: "[core]", wait, fakeroot, pacman, pacman_conf };
         // why the check did not ask the servers, and how pacman was run
         let read = |setup: Setup| {
             let c = check(&setup, true);
-            assert_eq!(c.download, 1_234);
+            assert_eq!(c.download, 1_553);
             assert_eq!(c.updates.len(), 1);
             assert_eq!((c.updates[0].name.as_str(), c.updates[0].size, c.updates[0].repo.as_str()), ("krita", 1_234, "extra"));
             (c.asked, taken(&bin, "ran"))
@@ -1201,6 +1245,40 @@ esac
         std::fs::create_dir_all(private.join("db/sync/core.db.part/in-the-way")).unwrap();
         assert_eq!(read(setup), own, "a list that cannot be linked in: pacman's own");
         assert!(private.join("db/sync/core.db.part/in-the-way").is_dir());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// YGG-542: a check also names what a repository's package replaces, with its size and repository as any update, and tells
+    /// what is foreign, both by the lists it has just refreshed: the private ones, and pacman's own without them. With a
+    /// repository that has no list nothing is said to be foreign.
+    #[test]
+    fn a_check_names_what_is_replaced_and_what_is_foreign() {
+        use lists::tests::{have, list};
+        let d = folder("lists");
+        let (system, run, bin) = (d.join("system"), d.join("run"), d.join("bin"));
+        have(&system, &[("krita", "5.3.4-1", &[]), ("notes", "1.0-1", &[]), ("by-hand", "1-1", &[])]);
+        list(&system, "os", &[("saga-git", "1.1-1", &["REPLACES notes"])]);
+        list(&system, "extra", &[("krita", "5.3.5-1", &[])]);
+        std::fs::create_dir_all(&run).unwrap();
+        let (fakeroot, pacman, pacman_conf) = stand_ins(&bin);
+        let (fakeroot, pacman, pacman_conf) = (fakeroot.as_str(), pacman.as_str(), pacman_conf.as_str());
+        let repos = "[os]\nUsage = All\n[extra]\nUsage = All\n";
+        std::fs::write(bin.join("system-conf"), format!("[options]\nDBPath = {}/\n{repos}", system.display())).unwrap();
+        let conf = format!("[options]\n{repos}");
+        let setup = Setup { runtime: Some(&run), system: &system, conf: &conf, wait: FREE, fakeroot, pacman, pacman_conf };
+        for runtime in [setup.runtime, None] {
+            let c = check(&Setup { runtime, ..setup }, true);
+            let said: Vec<_> = c.updates.iter().map(|u| (u.name.as_str(), u.change(), u.repo.as_str(), u.size)).collect();
+            let saga = ("saga-git", "1.0-1 -> 1.1-1, replaces notes".to_string(), "os", 319);
+            assert_eq!(said, [("krita", "5.3.4-1 -> 5.3.5-1".into(), "extra", 1_234), saga]);
+            assert_eq!(c.foreign.as_deref(), Some(&["by-hand".to_string(), "notes".into()][..]));
+            assert_eq!(c.on.len(), if runtime.is_some() { 4 } else { 0 });
+        }
+        std::fs::remove_file(system.join("sync/extra.db")).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let c = check(&setup, false);
+        assert_eq!((c.updates.len(), c.foreign), (2, None), "extra has no list");
         let _ = std::fs::remove_dir_all(&d);
     }
 

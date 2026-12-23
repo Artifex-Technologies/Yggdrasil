@@ -11,8 +11,13 @@ use std::path::Path;
 pub const FILE: &str = "yggdrasil-installer.lock";
 
 /// The lock, held as long as this value (and so this process) lives.
-pub struct Held {
-    _file: File,
+pub struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // not only closed: a program that is being started at this moment has the open file too
+        let _ = self.0.unlock();
+    }
 }
 
 pub enum Taken {
@@ -29,7 +34,7 @@ pub fn take(dir: &Path) -> std::io::Result<Taken> {
         Ok(()) => {
             file.set_len(0)?;
             file.write_all(format!("{}\n", std::process::id()).as_bytes())?;
-            Ok(Taken::Ours(Held { _file: file }))
+            Ok(Taken::Ours(Held(file)))
         }
         Err(TryLockError::WouldBlock) => {
             let mut text = String::new();

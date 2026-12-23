@@ -17,8 +17,8 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
   the x puts it away but keeps it in the list.
 - **Security alerts** (Heimdall's, or any security monitor's: the OS's `security` integration, docs/INTEGRATIONS.md) arrive as
   notifications under its name (from its local API's `GET /v1/alerts/wait`, [PANEL.md](PANEL.md); warnings and critical by default).
-  A blocked app that connected opens its page in Settings > Apps when clicked. What is already in Heimdall's list when the
-  panel starts is not announced.
+  A blocked app that connected opens its page in Settings > Apps when clicked. Of what is already in Heimdall's list when I sign
+  in, only critical alerts I was not told of yet pop up, once ("Critical alerts from before the sign-in", below).
 - **Clear all** (and a small x on a group or a notification when the pointer is on it).
 
 ## Where it shows (Settings > Appearance > Notifications)
@@ -125,12 +125,43 @@ and Storage itself for another drive; a click on the notification does the same.
   (`a_nearly_full_drive_is_told_once_and_its_button_opens_storage` in `packages/compositor/tests/apps.rs`): the pop-up at
   sign-in, its button, and no pop-up at the next sign-in.
 
+## Critical alerts from before the sign-in
+A critical alert raised while this account was not signed in pops up at the next sign-in (YGG-536): one as itself, with "raised
+earlier" in its title; several as one, "3 critical alerts, raised earlier", which opens Settings > Security > Heimdall. Warnings and
+the rest stay in Heimdall's list there, as before.
+- **Once.** The panel keeps which critical alerts this account knows in `~/.local/state/yggdrasil/security-alerts.json` (hashes, no
+  words of theirs). A restart of the panel or the compositor, or the next sign-in, does not announce them again. An alert is
+  written down there only after the notification list has kept it: when the panel ends in between, it is announced again.
+- **A new alert is never silent because its words are known.** Heimdall raises some alerts again each time it starts: those about
+  something that is still there (an installed remote-access tool, a hidden process). They say since when (`fields.since`,
+  Heimdall's docs/CONTRACTS.md), so one I was told of stays silent, by whatever clock, while I am signed in and at the next
+  sign-in. Every other critical alert is known by its words and its time: a watched file that changes twice pops up twice. A
+  Heimdall from before 2026-12-23 does not say since when, and what is still there then pops up again after it restarted: once
+  too often is less harm than never. Warnings are known by their words, as before, until the panel ends.
+- **Many at once:** at most five notifications come from one reading, critical ones first. With more than five critical ones, the fifth
+  is "3 more critical alerts" and opens the same page. None is taken as known that no notification told of.
+- **The very first start** (no file yet) announces nothing: what is there then is taken as known. So does switching the pop-ups on
+  after they were off since the sign-in.
+- **Settled ones stay silent** at the sign-in: an alert that is no longer in Heimdall's list, and one about a file that Heimdall held
+  and I decided about since (`GET /v1/quarantine`): given back (`released`), or confirmed as malware after the alert (`immune`). A
+  later alert about that malware pops up: it is back. So does one about a file that still waits for me (`held`, `suspect`), or that
+  ClamAV knows (`reference`): Heimdall can write that by itself, so I may not have looked. Heimdall has no "done" for its other
+  alerts.
+- **The file itself** is read only when it is a plain file of at most 64 KB; a link, a pipe or a damaged file in its place counts as
+  nothing known, so all is announced once more.
+- Heimdall keeps its list in memory (the last 500 alerts). What it raised before the computer or Heimdall itself was restarted is
+  not in it any more, so it cannot pop up afterwards; it is in Heimdall's log.
+- Tested in `packages/panel/src/notify.rs` with made-up alerts, and on the headless compositor with a stand-in for Heimdall's API
+  (`critical_alerts_from_before_the_sign_in_pop_up_once` in `packages/compositor/tests/apps.rs`).
+
 ## Known limitations
 - A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
   shows no reply field, as it shows no buttons either.
 - A question's pop-up goes after 7 s as any other does (it stays while the pointer is on it), and the kept list has no buttons, so
   it can be answered only while the pop-up is there.
-- Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.
+- A warning from an earlier session can show again when Heimdall restarts and raises it once more while I am signed in.
+- A program that runs as me can write or delete the file of the known alerts, and so keep an alert from before the sign-in silent (not
+  one that comes while I am signed in, which it cannot name in advance). It is in Settings > Security > Heimdall all the same.
 - A notification sent while I am signed in on a text console alone (no desktop session) is neither shown nor kept: the panel,
   which keeps them, runs only in a graphical session.
 - A drive on USB that never leaves the computer (a backup disk) is not looked at: it cannot be told from a stick.

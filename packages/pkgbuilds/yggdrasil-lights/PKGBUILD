@@ -30,13 +30,15 @@ check() {
 
 package() {
   install -Dm755 "$srcdir/target/release/yggdrasil-lights" "$pkgdir/usr/bin/yggdrasil-lights"
-  # started with the session; it waits on the session bus and the settings folder and looks at nothing meanwhile
+  # started with the session; it waits on the session bus and the settings folder and looks at nothing meanwhile. Only in
+  # Yggdrasil's: an update brings this package to computers with another desktop too, where nobody chose these lights
   install -Dm644 /dev/stdin "$pkgdir/etc/xdg/autostart/yggdrasil-lights.desktop" <<'EOT'
 [Desktop Entry]
 Type=Application
 Name=Yggdrasil lighting
 Comment=Keyboard and mouse lights show what Settings > Peripherals > Lighting chose
 Exec=/usr/bin/yggdrasil-lights watch
+OnlyShowIn=Yggdrasil;
 NoDisplay=true
 EOT
 }

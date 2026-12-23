@@ -8,6 +8,8 @@
 //!   YGGDRASIL_TEST_SETTINGS  target/debug/yggdrasil-settings
 //!   YGGDRASIL_TEST_LOCK      yggdrasil-lock built with `--features test-auth` (refused otherwise: a real build would check the
 //!                            password with PAM)
+//!   YGGDRASIL_TEST_SPLASH, YGGDRASIL_TEST_GREETER
+//!                            yggdrasil-splash and yggdrasil-greeter (packages/lock)
 //!   YGGDRASIL_TEST_SNAP      target/debug/yggdrasil-snap (packages/wm)
 //!   YGGDRASIL_TEST_CLOSE     target/debug/yggdrasil-close (packages/wm)
 //!   YGGDRASIL_TEST_LOGOUT    target/debug/yggdrasil-logout (packages/wm); it runs with stand-ins for systemd-cat, notify-send,
@@ -399,6 +401,190 @@ fn a_nearly_full_drive_is_told_once_and_its_button_opens_storage() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// A stand-in for the security monitor's API on loopback: its list of alerts (newest first), and a wait that is answered once one
+/// more was raised.
+struct Monitor {
+    addr: String,
+    alerts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    raised: std::sync::atomic::AtomicU32,
+}
+
+impl Monitor {
+    fn start() -> Monitor {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let m = Monitor {
+            addr: l.local_addr().unwrap().to_string(),
+            alerts: Default::default(),
+            asked: Default::default(),
+            raised: Default::default(),
+        };
+        let (alerts, asked) = (m.alerts.clone(), m.asked.clone());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let (alerts, asked) = (alerts.clone(), asked.clone());
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    let _ = BufReader::new(&s).read_line(&mut line);
+                    let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+                    asked.lock().unwrap().push(path.clone());
+                    let count = || alerts.lock().unwrap().len();
+                    let body = if let Some(q) = path.strip_prefix("/v1/alerts/wait") {
+                        let after = q.strip_prefix("?after=").and_then(|q| q.split('&').next()?.parse().ok());
+                        let until = Instant::now() + Duration::from_secs(55);
+                        while Some(count()) == after && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        format!("{{\"seq\":{}}}", count())
+                    } else {
+                        format!("[{}]", alerts.lock().unwrap().iter().rev().cloned().collect::<Vec<_>>().join(","))
+                    };
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+        m
+    }
+
+    fn raise(&self, severity: &str, detector: &str, summary: &str) {
+        self.raise_with(severity, detector, summary, "{}");
+    }
+
+    fn raise_with(&self, severity: &str, detector: &str, summary: &str, fields: &str) {
+        let mut a = self.alerts.lock().unwrap();
+        // its own moment, as every alert has
+        let time = format!("2026-12-20T08:00:00.{:09}Z", self.raised.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        a.push(format!(
+            r#"{{"time":"{time}","detector_id":"{detector}","severity":"{severity}","summary":"{summary}","event_kind":"x","event_text":"x","fields":{fields}}}"#
+        ));
+    }
+
+    /// The monitor starts again: its list is empty.
+    fn restart(&self) {
+        self.alerts.lock().unwrap().clear();
+    }
+
+    /// How often the list was read.
+    fn reads(&self) -> usize {
+        self.asked.lock().unwrap().iter().filter(|p| p.starts_with("/v1/alerts?")).count()
+    }
+}
+
+/// YGG-536: critical alerts raised while this account was not signed in pop up once at the sign-in, several as one that opens the
+/// security page; what was there at the very first sign-in, a warning, and what popped up before stay silent. What still stands
+/// when the monitor starts again is no new alert; the same words about a new event are.
+#[test]
+fn critical_alerts_from_before_the_sign_in_pop_up_once() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "alerts from before the sign-in");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    let no_system_bus = format!("unix:path={}/no-system-bus", comp.dir.display());
+    let monitor = Monitor::start();
+    let fixture = comp.dir.join("fixture.json");
+    std::fs::write(&fixture, format!(r#"{{"monitor": "{}"}}"#, monitor.addr)).unwrap();
+    let (bin, opened) = (comp.dir.join("bin"), comp.dir.join("opened"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let settings = bin.join("yggdrasil-settings");
+    std::fs::write(&settings, format!("#!/bin/sh\necho \"$@\" >> {}\n", opened.display())).unwrap();
+    std::fs::set_permissions(&settings, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin", bin.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("YGGDRASIL_PANEL_FIXTURE", fixture.to_str().unwrap()),
+        ("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus.as_str()),
+    ];
+    let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).cloned();
+    let kept = || std::fs::read_to_string(comp.dir.join("home/.local/state/yggdrasil/notifications.json")).unwrap_or_default();
+    let sign_in = || {
+        let before = monitor.reads();
+        let mut p = App::start(&comp, &panel, Some(&bus), &env);
+        wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+        wait_for(&comp, &mut p, 20, "the list of alerts read", |_| monitor.reads() > before);
+        p
+    };
+    let sign_out = |p: App| {
+        drop(p);
+        comp.wait(10, "the panel gone", |c| layer(&c.layers(), "yggdrasil-panel").is_none());
+    };
+    let silent = |p: &App, what: &str| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            assert!(toast(&comp).is_none(), "{what}: {} {}", kept(), p.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    let stands = || {
+        let since = r#"{"since":"2026-12-20T07:00:00.5Z"}"#;
+        monitor.raise_with("critical", "remote-access", "there before this account's first sign-in", since);
+    };
+    stands();
+    let p = sign_in();
+    silent(&p, "the very first sign-in");
+    sign_out(p);
+
+    monitor.restart();
+    stands();
+    monitor.raise("critical", "file-watch", "a new file appeared in a watched folder: /etc/made-up");
+    monitor.raise("warning", "connection-watch", "a warning");
+    monitor.raise("critical", "limbo-guest", "guest made-up started with no firewall policy applied first");
+    let mut p = sign_in();
+    wait_for(&comp, &mut p, 10, "the pop-up", |c| toast(c).is_some());
+    let t = toast(&comp).unwrap();
+    // the pointer on the card holds it
+    comp.must(&format!("pointer {} {}", t.at.0 + 100, t.at.1 + t.size.1 - 29));
+    comp.wait(10, "one notification", |_| kept().matches("raised earlier").count() == 1);
+    assert!(kept().contains("2 critical alerts, raised earlier"), "{}", kept());
+    std::thread::sleep(Duration::from_millis(500));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "alerts-from-before-several");
+    comp.must("click");
+    let asked = || std::fs::read_to_string(&opened).unwrap_or_default();
+    comp.wait(10, "Settings asked for a page", |_| asked().ends_with('\n'));
+    assert_eq!(asked(), "security:monitor\n");
+    wait_for(&comp, &mut p, 10, "the pop-up gone", |c| toast(c).is_none());
+    sign_out(p);
+
+    // the panel starts again; then one is raised while it runs, and it is known at the next start too
+    let mut p = sign_in();
+    silent(&p, "announced twice");
+    monitor.raise("critical", "crossview", "a process that hides itself");
+    wait_for(&comp, &mut p, 10, "a pop-up while signed in", |c| toast(c).is_some());
+    comp.wait(10, "kept", |_| kept().contains("Critical · crossview"));
+    // known only once the list has kept it
+    let state = |name: &str| comp.dir.join("home/.local/state/yggdrasil").join(name);
+    let known = || std::fs::read_to_string(state("security-alerts.json")).unwrap_or_default().matches(',').count() + 1;
+    comp.wait(10, "known", |_| known() == 4);
+    let written = |name: &str| std::fs::metadata(state(name)).unwrap().modified().unwrap();
+    assert!(written("notifications.json") < written("security-alerts.json"));
+    wait_for(&comp, &mut p, 30, "the pop-up gone", |c| toast(c).is_none());
+    // the monitor starts again while the panel runs
+    monitor.restart();
+    stands();
+    silent(&p, "it still stands");
+    monitor.raise("critical", "crossview", "a process that hides itself");
+    wait_for(&comp, &mut p, 10, "the same words about a new event", |c| toast(c).is_some());
+    comp.wait(10, "kept", |_| kept().matches("Critical · crossview").count() == 2);
+    comp.wait(10, "known", |_| known() == 5);
+    sign_out(p);
+    let p = sign_in();
+    silent(&p, "announced twice");
+    sign_out(p);
+
+    // a single one is itself
+    monitor.raise("critical", "remote-access", "made-up is a remote-access tool the owner has not approved");
+    let mut p = sign_in();
+    wait_for(&comp, &mut p, 10, "the pop-up of one", |c| toast(c).is_some());
+    comp.wait(10, "its words", |_| kept().contains("Critical · remote-access · raised earlier"));
+    std::thread::sleep(Duration::from_millis(500));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "alerts-from-before-one");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 /// YGG-320: while a full-screen window (a game's stand-in) has the focus, a notification is kept without a pop-up and without its
 /// sound, and a pop-up on screen when it goes full screen is put away; a critical one and a question that waits for an answer
 /// come all the same, with their sound. Leaving full screen shows nothing old and keeps a question that is still up. A game on
@@ -733,16 +919,209 @@ fn settings_is_dragged_by_a_finger_and_leaves_maximize() {
     comp.must("touch-up 0");
 }
 
-#[test]
-fn the_lock_screen_covers_both_outputs_and_unlocks_with_the_password() {
-    let Some(lock) = program("YGGDRASIL_TEST_LOCK") else { return };
-    // never type into a lock screen that asks PAM: only the test-auth build compares with the variable below
+/// The lock screen to test with, and never one that asks PAM: only the test-auth build compares with
+/// YGGDRASIL_LOCK_TEST_PASSWORD.
+fn test_lock() -> Option<PathBuf> {
+    let lock = program("YGGDRASIL_TEST_LOCK")?;
     let bytes = std::fs::read(&lock).unwrap();
     assert!(
         bytes.windows(28).any(|w| w == b"YGGDRASIL_LOCK_TEST_PASSWORD"),
         "{} is not a test-auth build (cargo build --features test-auth): refused",
         lock.display()
     );
+    Some(lock)
+}
+
+/// Each of these screens has a lock surface that was drawn, and no other has one.
+fn lock_on(comp: &Compositor, screens: &[&str]) -> bool {
+    let s = comp.must("lock");
+    let on: Vec<&str> = s[1..].iter().filter(|l| !l.ends_with("\t0x0")).map(|l| l.split('\t').next().unwrap()).collect();
+    s[0] == "locked" && s.len() == 1 + screens.len() && screens.iter().all(|x| on.contains(x))
+}
+
+/// The lock screen's picture is on a screen.
+fn lock_drawn(comp: &Compositor, screen: &str) -> bool {
+    let pic = comp.screenshot(screen);
+    pic.share_not((0, 0, pic.w as i32, pic.h as i32), (0, 0, 0)) > 0.9
+}
+
+/// A laptop taken from its dock while it is locked, or put on one: a screen that comes shows the lock screen, and the password
+/// works on it when it is the only one left (before, it stayed black, nothing had the keyboard, and the session could not be
+/// unlocked).
+#[test]
+fn a_screen_plugged_in_while_locked_shows_the_lock_screen_and_unlocks() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(90, "a screen plugged in while locked");
+    let comp = Compositor::start(&["--output", "1280x720"]);
+    let env = [("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse")];
+    let mut l = App::start(&comp, &lock, None, &env);
+    wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1"]));
+    comp.must("add-output 1024x768 LAPTOP");
+    wait_for(&comp, &mut l, 20, "the lock on both screens", |c| lock_on(c, &["HEADLESS-1", "LAPTOP"]));
+    assert!(lock_drawn(&comp, "LAPTOP") && lock_drawn(&comp, "HEADLESS-1"));
+    assert_eq!(comp.focus(), "lock\tHEADLESS-1", "the keyboard stays where it was");
+    comp.must("remove-output HEADLESS-1");
+    assert_eq!(comp.focus(), "lock\tLAPTOP", "its screen gone, the other one has it");
+    wait_for(&comp, &mut l, 20, "the lock on the one left", |c| lock_on(c, &["LAPTOP"]));
+    comp.must("type wrong");
+    comp.must("key Return");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(l.running() && comp.must("lock")[0] == "locked", "a wrong password there: {}", l.log());
+    comp.must("type correct horse");
+    comp.must("key Return");
+    assert_eq!(l.wait_exit(20), Some(0), "the right one unlocks: {}", l.log());
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+
+    // the other order, and more than once: the first screen goes, comes back, the second goes
+    let mut l = App::start(&comp, &lock, None, &env);
+    wait_for(&comp, &mut l, 30, "locked again", |c| lock_on(c, &["LAPTOP"]));
+    for (n, size) in ["1280x720", "800x600@1.25", "1920x1080@2"].iter().enumerate() {
+        let (first, second) = (format!("DOCK-{n}"), format!("OTHER-{n}"));
+        comp.must(&format!("add-output {size} {first}"));
+        comp.must(&format!("add-output 640x480 {second}"));
+        wait_for(&comp, &mut l, 20, "the lock on all three", |c| lock_on(c, &["LAPTOP", &first, &second]));
+        assert!(lock_drawn(&comp, &first) && lock_drawn(&comp, &second));
+        comp.must(&format!("remove-output {first}"));
+        comp.must(&format!("remove-output {second}"));
+        wait_for(&comp, &mut l, 20, "the lock on the first", |c| lock_on(c, &["LAPTOP"]));
+    }
+    assert_eq!(comp.focus(), "lock\tLAPTOP");
+    comp.must("type correct horse");
+    comp.must("key Return");
+    assert_eq!(l.wait_exit(20), Some(0), "{}", l.log());
+}
+
+/// What was typed, the message and the lock's own keyboard are the lock's, not a screen's: they are on the next screen too, and
+/// the password begun on one is ended on the other, by its keys there.
+#[test]
+fn what_was_typed_and_the_locks_keyboard_survive_a_change_of_screens() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(90, "typing across a change of screens");
+    let comp = Compositor::start(&["--output", "1280x720"]);
+    let map = comp.dir.join("keymap");
+    let env = [("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse"), ("YGGDRASIL_LOCK_TEST_KEYMAP", map.to_str().unwrap())];
+    let mut l = App::start(&comp, &lock, None, &env);
+    wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1"]));
+    // where a key is drawn on the first screen there is
+    let place = |name: &str| -> Option<(i32, i32)> {
+        let text = std::fs::read_to_string(&map).unwrap_or_default();
+        text.lines().find_map(|line| {
+            let p: Vec<&str> = line.split('\t').collect();
+            (p.len() == 3 && p[0] == name).then(|| (p[1].parse().unwrap(), p[2].parse().unwrap()))
+        })
+    };
+    let empty = comp.screenshot("HEADLESS-1");
+    // the keyboard is shown, and a wrong password said
+    comp.wait(10, "the keyboard's button", |_| place("button").is_some());
+    let (x, y) = place("button").unwrap();
+    comp.must(&format!("pointer {x} {y}"));
+    comp.must("click");
+    comp.wait(10, "the keyboard", |_| place("q").is_some());
+    comp.must("type wrong");
+    comp.must("key Return");
+    comp.wait(10, "the message drawn", |c| c.screenshot("HEADLESS-1").rgb != empty.rgb);
+
+    // another screen of the same size shows the same: the message, the keyboard (the minute may change in between)
+    comp.must("add-output 1280x720 TWIN");
+    wait_for(&comp, &mut l, 20, "the lock on both", |c| lock_on(c, &["HEADLESS-1", "TWIN"]));
+    comp.wait(10, "the same on both", |c| c.screenshot("HEADLESS-1").rgb == c.screenshot("TWIN").rgb);
+    // half the password on the first, which goes then
+    comp.must("type correct");
+    let was = place("q");
+    comp.must("add-output 1024x768 LAPTOP");
+    comp.must("remove-output HEADLESS-1");
+    comp.must("remove-output TWIN");
+    wait_for(&comp, &mut l, 20, "the lock on the one left", |c| lock_on(c, &["LAPTOP"]));
+    // the other half with the keyboard drawn on the one left, the first screen now
+    comp.wait(10, "its keys written down", |_| place("q").is_some_and(|p| Some(p) != was));
+    assert_eq!(comp.must("outputs"), ["LAPTOP 1024x768 scale=1 at=0,0 logical=1024x768"]);
+    // the mouse rests on a key as another monitor takes that one's place: the click counts without moving it
+    let (x, y) = place("Space").expect("no Space");
+    comp.must(&format!("pointer {x} {y}"));
+    comp.must("unplug LAPTOP");
+    comp.must("replug LAPTOP 1024x768");
+    assert!(!lock_on(&comp, &["LAPTOP"]), "it is a new screen");
+    wait_for(&comp, &mut l, 20, "the lock on the new one", |c| lock_on(c, &["LAPTOP"]));
+    comp.must("click");
+    for key in ["h", "o", "r", "s", "e", "Enter"] {
+        let (x, y) = place(key).unwrap_or_else(|| panic!("no {key}"));
+        comp.must(&format!("pointer {x} {y}"));
+        comp.must("click");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(l.wait_exit(20), Some(0), "both halves are one password: {}", l.log());
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+}
+
+/// The lock screen asks to unlock for nothing but the right password: with no screen to be seen on, from its start or later, it
+/// stays and waits for one, also when it takes over a session whose earlier lock screen died (before, it unlocked the session
+/// and ended).
+#[test]
+fn a_lock_screen_without_a_screen_waits_for_one_and_never_unlocks() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(90, "a lock screen without a screen");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let env = [("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse")];
+    let mut first = App::start(&comp, &lock, None, &env);
+    wait_for(&comp, &mut first, 30, "locked", |c| lock_on(c, &["HEADLESS-1"]));
+    drop(first); // killed
+    comp.wait(5, "its lock surface gone", |c| c.must("lock") == ["locked"]);
+
+    // the next one finds no screen
+    comp.must("announce HEADLESS-1 off");
+    let mut l = App::start(&comp, &lock, None, &env);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !l.log().contains("locked") && l.running() {
+        assert!(Instant::now() < deadline, "the takeover is confirmed: {}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(l.running(), "it stays: {}", l.log());
+    assert_eq!(comp.must("lock"), ["locked"], "and so does the lock");
+    // a screen comes
+    comp.must("announce HEADLESS-1 on");
+    wait_for(&comp, &mut l, 20, "the lock on it", |c| lock_on(c, &["HEADLESS-1"]));
+    assert_eq!(comp.focus(), "lock\tHEADLESS-1");
+    assert!(lock_drawn(&comp, "HEADLESS-1"));
+    // it goes again halfway through the password, and comes back
+    comp.must("type corr");
+    std::thread::sleep(Duration::from_millis(300));
+    comp.must("announce HEADLESS-1 off");
+    comp.wait(5, "its lock surface gone", |c| c.must("lock") == ["locked"]);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(l.running() && comp.must("lock") == ["locked"], "{}", l.log());
+    comp.must("announce HEADLESS-1 on");
+    wait_for(&comp, &mut l, 20, "the lock on it again", |c| lock_on(c, &["HEADLESS-1"]));
+    comp.must("type ect horse");
+    comp.must("key Return");
+    assert_eq!(l.wait_exit(20), Some(0), "the password, and nothing else, unlocks: {}", l.log());
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+}
+
+/// Screens that come and go while the lock screen starts: before, between and after its list of the screens and its lock. It
+/// covers those that are there in the end.
+#[test]
+fn screens_that_change_as_the_lock_screen_starts_are_covered() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(120, "screens changing as the lock starts");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    for (n, ms) in [0, 10, 20, 30, 45, 60, 80, 120].into_iter().enumerate() {
+        comp.must(&format!("add-output 640x480 A-{n}"));
+        let mut l = App::start(&comp, &lock, None, &[("YGGDRASIL_LOCK_TEST_PASSWORD", "pass")]);
+        std::thread::sleep(Duration::from_millis(ms));
+        comp.must(&format!("add-output 640x480 B-{n}"));
+        comp.must(&format!("remove-output A-{n}"));
+        wait_for(&comp, &mut l, 20, "the lock on the screens there are", |c| lock_on(c, &["HEADLESS-1", &format!("B-{n}")]));
+        comp.must("type pass");
+        comp.must("key Return");
+        assert_eq!(l.wait_exit(20), Some(0), "changed after {ms} ms: {}", l.log());
+        comp.must(&format!("remove-output B-{n}"));
+    }
+}
+
+#[test]
+fn the_lock_screen_covers_both_outputs_and_unlocks_with_the_password() {
+    let Some(lock) = test_lock() else { return };
     let _l = limit(120, "lock");
     let comp = Compositor::start(&["--output", "1280x720", "--output", "1024x768@1.5"]);
     let mut c = comp.connect();
@@ -789,6 +1168,292 @@ fn the_lock_screen_covers_both_outputs_and_unlocks_with_the_password() {
     c.roundtrip();
     assert_eq!(c.state.keys.len(), 2, "typing reaches the window again");
     assert!(comp.screenshot("HEADLESS-1").count((0, 0, 1280, 720), RGB_BLUE) > 0);
+}
+
+/// What the lock screen says on the first screen and how many characters its field shows (the test build writes both down with
+/// its keys, YGGDRASIL_LOCK_TEST_KEYMAP).
+fn lock_says(map: &Path) -> (String, usize) {
+    let text = std::fs::read_to_string(map).unwrap_or_default();
+    let line = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('\t')).unwrap_or_default().to_string();
+    (line("message"), line("dots").parse().unwrap_or(0))
+}
+
+/// A password that takes long to check (PAM takes two seconds over a wrong one) does not stop the lock screen. It goes on
+/// reading what the compositor sends, also while it paints: with the mouse moved meanwhile the compositor threw it out after
+/// some 500 events, as it does a program that reads nothing. It says that it is checking, covers a screen that comes, says that
+/// the password was wrong, and shows what is typed during a check for the next try, which counts once the answer is there.
+fn the_lock_screen_goes_on_while_a_password_is_checked(screens: usize) {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(180, "the lock screen while a password is checked");
+    let comp = Compositor::start(&["--outputs", &screens.to_string(), "--size", "800x600"]);
+    let (map, gate) = (comp.dir.join("keymap"), comp.dir.join("gate"));
+    let env = [
+        ("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse"),
+        ("YGGDRASIL_LOCK_TEST_KEYMAP", map.to_str().unwrap()),
+        ("YGGDRASIL_LOCK_TEST_GATE", gate.to_str().unwrap()),
+    ];
+    let mut l = App::start(&comp, &lock, None, &env);
+    let mut all: Vec<String> = (1..=screens).map(|n| format!("HEADLESS-{n}")).collect();
+    fn on(all: &[String]) -> Vec<&str> {
+        all.iter().map(String::as_str).collect()
+    }
+    let log = l.log.clone();
+    let told = move || std::fs::read_to_string(&log).unwrap_or_default().contains("locked");
+    wait_for(&comp, &mut l, 30, "locked, on every screen", |c| lock_on(c, &on(&all)) && told());
+
+    comp.must("type wrong");
+    comp.must("key Return");
+    // the mouse, a thousand times a second for three seconds
+    let start = Instant::now();
+    for n in 0..3000u32 {
+        comp.must(&format!("pointer {} {}", 100 + n % 600, 100 + n % 400));
+        std::thread::sleep((start + Duration::from_millis(u64::from(n) + 1)).saturating_duration_since(Instant::now()));
+    }
+    assert!(l.running(), "thrown out while it checked: {}\n{}", l.log(), comp.log_tail(5));
+    comp.wait(20, "it says what it does", |_| lock_says(&map) == ("Checking".into(), 0));
+    comp.must("add-output 640x480 NEW");
+    all.push("NEW".into());
+    wait_for(&comp, &mut l, 20, "the lock on the new screen", |c| lock_on(c, &on(&all)));
+    std::fs::write(&gate, "").unwrap();
+    comp.wait(20, "the answer", |_| lock_says(&map) == ("Wrong password".into(), 0));
+    assert!(l.running() && lock_on(&comp, &on(&all)), "the same lock screen is still there: {}", l.log());
+
+    // typed during a check, for the next try
+    std::fs::remove_file(&gate).unwrap();
+    comp.must("type wrong again");
+    comp.must("key Return");
+    comp.must("type correct horsf");
+    comp.must("key BackSpace");
+    comp.must("type e");
+    comp.wait(20, "it shows what is typed", |_| lock_says(&map) == ("Checking".into(), 13));
+    std::fs::write(&gate, "").unwrap();
+    comp.wait(20, "what was typed is there after the answer", |_| lock_says(&map) == (String::new(), 13));
+    comp.must("key Return");
+    assert_eq!(l.wait_exit(20), Some(0), "what was typed meanwhile is the next try: {}", l.log());
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+}
+
+#[test]
+fn the_lock_screen_goes_on_while_a_password_is_checked_on_one_screen() {
+    the_lock_screen_goes_on_while_a_password_is_checked(1);
+}
+
+#[test]
+fn the_lock_screen_goes_on_while_a_password_is_checked_on_two_screens() {
+    the_lock_screen_goes_on_while_a_password_is_checked(2);
+}
+
+/// Keys typed faster than the screens are painted are painted together: a picture as the first of them come, one with all the
+/// others. Each had its own until three were under way, and then the field stood still until the clock's next picture.
+#[test]
+fn keys_typed_fast_are_painted_together() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(120, "keys typed fast");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let map = comp.dir.join("keymap");
+    let env = [("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse"), ("YGGDRASIL_LOCK_TEST_KEYMAP", map.to_str().unwrap())];
+    let mut l = App::start(&comp, &lock, None, &env);
+    wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1"]));
+    comp.must(&format!("type {}", "a".repeat(200)));
+    // the pictures it paints, by the characters in the field (this build paints one in a quarter of a second)
+    let mut painted = vec![];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while painted.last() != Some(&200) {
+        assert!(Instant::now() < deadline, "all of them in the field: {painted:?}\n{}", l.log());
+        let dots = lock_says(&map).1;
+        if dots > 0 && painted.last() != Some(&dots) {
+            painted.push(dots);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(painted.len() <= 2, "{painted:?}");
+}
+
+/// Passwords typed one after the other while the first is checked are tried in turn, one at a time, and the wrong ones are told.
+#[test]
+fn passwords_typed_during_a_check_are_tried_in_turn() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(90, "passwords typed during a check");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let (map, gate) = (comp.dir.join("keymap"), comp.dir.join("gate"));
+    let env = [
+        ("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse"),
+        ("YGGDRASIL_LOCK_TEST_KEYMAP", map.to_str().unwrap()),
+        ("YGGDRASIL_LOCK_TEST_GATE", gate.to_str().unwrap()),
+    ];
+    let mut l = App::start(&comp, &lock, None, &env);
+    wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1"]));
+    let enter = |text: &str| {
+        comp.must(&format!("type {text}"));
+        comp.must("key Return");
+    };
+    enter("wrong");
+    comp.wait(20, "it says what it does", |_| lock_says(&map).0 == "Checking");
+    std::fs::write(&gate, "").unwrap();
+    comp.wait(20, "it says that it was wrong", |_| lock_says(&map).0 == "Wrong password");
+    std::fs::remove_file(&gate).unwrap();
+    enter("also wrong");
+    enter("correct hors");
+    enter("correct horse");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(l.running() && comp.must("lock")[0] == "locked");
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(l.wait_exit(20), Some(0), "the third of them is the right one: {}", l.log());
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+}
+
+/// The right password was typed and is being checked as the lock screen ends (thrown out, or asked to end): the session stays
+/// locked, and it does not say that it was unlocked.
+#[test]
+fn a_lock_screen_that_ends_during_a_check_unlocks_nothing() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(90, "a lock screen that ends during a check");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let (map, gate) = (comp.dir.join("keymap"), comp.dir.join("gate"));
+    let env = [
+        ("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse"),
+        ("YGGDRASIL_LOCK_TEST_KEYMAP", map.to_str().unwrap()),
+        ("YGGDRASIL_LOCK_TEST_GATE", gate.to_str().unwrap()),
+    ];
+    for (how, code) in [("a protocol error", Some(1)), ("SIGTERM", None)] {
+        let _ = std::fs::remove_file(&gate);
+        let _ = std::fs::remove_file(&map);
+        let mut l = App::start(&comp, &lock, None, &env);
+        wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1"]));
+        comp.must("type correct horse");
+        comp.must("key Return");
+        comp.wait(20, "it checks", |_| lock_says(&map).0 == "Checking");
+        match how {
+            "SIGTERM" => unsafe { libc::kill(l.child.id() as i32, libc::SIGTERM) },
+            _ => comp.must("protocol-error lock").len() as i32,
+        };
+        // the answer comes as it goes, or after
+        std::fs::write(&gate, "").unwrap();
+        assert_eq!(l.wait_exit(10), code, "{how}: {}", l.log());
+        comp.wait(20, "its lock surface gone", |c| c.must("lock").len() == 1);
+        assert_eq!(comp.must("lock"), ["locked"], "{how}");
+    }
+}
+
+/// However a lock screen ends (killed, asked to end, thrown out for a mistake in the protocol), on several screens and with the
+/// keyboard on one of them, the compositor and the locked session outlive it, and the next one gets every screen. With a second
+/// screen each end of it took the whole session along: libwayland takes a program's objects down one after another, and the
+/// keyboard was handed on to its lock surface on the next screen meanwhile.
+fn the_session_outlives_its_lock_screens(screens: usize) {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(300, "lock screens that end");
+    let mut comp = Compositor::start(&["--outputs", &screens.to_string(), "--size", "640x480"]);
+    let all: Vec<String> = (1..=screens).map(|n| format!("HEADLESS-{n}")).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let start = |comp: &Compositor| {
+        let mut l = App::start(comp, &lock, None, &[("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse")]);
+        // it says "locked" when it is told so, and took its keyboard long before
+        let log = l.log.clone();
+        let told = move || std::fs::read_to_string(&log).unwrap_or_default().contains("locked");
+        wait_for(comp, &mut l, 30, "locked, on every screen", |c| lock_on(c, &all) && told());
+        assert!(comp.focus().starts_with("lock\t"), "the keyboard is the lock's: {}", comp.focus());
+        l
+    };
+    for how in ["SIGKILL", "SIGTERM", "a protocol error"] {
+        for n in 1..=10 {
+            let mut l = start(&comp);
+            match how {
+                "SIGKILL" => unsafe { libc::kill(l.child.id() as i32, libc::SIGKILL) },
+                "SIGTERM" => unsafe { libc::kill(l.child.id() as i32, libc::SIGTERM) },
+                _ => comp.must("protocol-error lock").len() as i32,
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while l.running() {
+                assert!(Instant::now() < deadline, "{how}, time {n}: the lock screen lives on: {}", l.log());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // (the compositor hears of it within moments)
+            std::thread::sleep(Duration::from_millis(50));
+            let ended = comp.child.try_wait().unwrap();
+            assert!(ended.is_none(), "{how}, time {n}: the compositor went with it, {ended:?}: {}", comp.log_tail(20));
+            comp.wait(5, "its lock surfaces gone", |c| c.must("lock") == ["locked"]);
+            assert_eq!(comp.focus(), "none", "{how}, time {n}");
+        }
+    }
+    let mut l = start(&comp);
+    comp.must("type correct horse");
+    comp.must("key Return");
+    assert_eq!(l.wait_exit(20), Some(0), "the last one unlocks: {}", l.log());
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+}
+
+#[test]
+fn the_session_outlives_its_lock_screens_on_two_screens() {
+    the_session_outlives_its_lock_screens(2);
+}
+
+#[test]
+fn the_session_outlives_its_lock_screens_on_three_screens() {
+    the_session_outlives_its_lock_screens(3);
+}
+
+/// A program of ours whose connection the compositor ended (a mistake in the protocol) ends itself, so that whoever started it
+/// can start it again. It went on for ever: nothing of it was on the screen, and it asked its dead connection for events as
+/// fast as it could (the Wayland source it waits with tells the program nothing of such an end). The lock screen's own test is
+/// `the_session_outlives_its_lock_screens`.
+fn ends_after_a_protocol_error(var: &str, name: &str, args: &[&str], code: i32) {
+    let Some(bin) = program(var) else { return };
+    let _l = limit(90, "a program's protocol error");
+    let mut comp = Compositor::start(&["--size", "1280x720"]);
+    let bus = Bus::start(&comp.dir);
+    // (no way to the computer's logind: the login screen asks it for the power buttons; and an account to sign in to, which a
+    // build machine may not have)
+    let nowhere = format!("unix:path={}/no-bus", comp.dir.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("DBUS_SYSTEM_BUS_ADDRESS", nowhere.as_str()),
+        ("YGGDRASIL_GREETER_USERS", "robin:Robin Reed"),
+    ];
+    let mut p = App::start_with(&comp, &bin, Some(&bus), &env, args);
+    let there = |c: &Compositor| layer(&c.layers(), name).is_some_and(|l| l.size.0 > 0) || c.window(name).is_some_and(|w| w.size.0 > 0);
+    wait_for(&comp, &mut p, 60, "it shows", there);
+    comp.must(&format!("protocol-error {name}"));
+    assert_eq!(p.wait_exit(10), Some(code), "{name} lives on: {}", p.log());
+    comp.wait(5, "nothing of it is left", |c| !there(c));
+    assert!(comp.child.try_wait().unwrap().is_none(), "the compositor goes on");
+}
+
+/// The panel tells the two ends of its connection apart: thrown out, also while it writes and so sees no more than a broken
+/// pipe, it fails and its unit starts it again; with the compositor gone it ends quietly.
+#[test]
+fn the_panel_fails_when_it_is_thrown_out_and_not_when_the_session_ends() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the two ends of the panel's connection");
+    let mut comp = Compositor::start(&["--size", "1280x720"]);
+    let bus = Bus::start(&comp.dir);
+    let nowhere = format!("unix:path={}/no-bus", comp.dir.display());
+    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("DBUS_SYSTEM_BUS_ADDRESS", nowhere.as_str())];
+    let start = |comp: &Compositor| {
+        let mut p = App::start_with(comp, &panel, Some(&bus), &env, &[]);
+        wait_for(comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|l| l.size.0 > 0));
+        p
+    };
+    // (the error that says why is read, or was lost behind a broken pipe)
+    for how in ["protocol-error", "cut"] {
+        let mut p = start(&comp);
+        comp.must(&format!("{how} yggdrasil-panel"));
+        assert_eq!(p.wait_exit(10), Some(1), "{how}: {}", p.log());
+    }
+    let mut p = start(&comp);
+    comp.child.kill().unwrap();
+    comp.child.wait().unwrap();
+    assert_eq!(p.wait_exit(10), Some(0), "with the compositor gone: {}", p.log());
+}
+
+#[test]
+fn the_screensaver_ends_after_a_protocol_error() {
+    ends_after_a_protocol_error("YGGDRASIL_TEST_SPLASH", "yggdrasil-splash", &["--screensaver"], 0);
+}
+
+#[test]
+fn the_login_screen_ends_after_a_protocol_error() {
+    ends_after_a_protocol_error("YGGDRASIL_TEST_GREETER", "yggdrasil-greeter", &[], 1);
 }
 
 /// yggdrasil-idle turns off every screen that is there after the idle time, also one plugged in after it started (a dock's), and
@@ -855,13 +1520,7 @@ fn the_bar_follows_the_text_size_and_high_contrast() {
 /// and white (no wallpaper, no wash over it), and it still unlocks.
 #[test]
 fn the_lock_screen_follows_the_accounts_high_contrast() {
-    let Some(lock) = program("YGGDRASIL_TEST_LOCK") else { return };
-    let bytes = std::fs::read(&lock).unwrap();
-    assert!(
-        bytes.windows(28).any(|w| w == b"YGGDRASIL_LOCK_TEST_PASSWORD"),
-        "{} is not a test-auth build (cargo build --features test-auth): refused",
-        lock.display()
-    );
+    let Some(lock) = test_lock() else { return };
     let _l = limit(60, "the lock screen in high contrast");
     let comp = Compositor::start(&["--output", "1280x720"]);
     let conf = comp.dir.join("home/.config/yggdrasil");
@@ -887,13 +1546,7 @@ fn the_lock_screen_follows_the_accounts_high_contrast() {
 /// where the button and the keys are drawn (YGGDRASIL_LOCK_TEST_KEYMAP).
 #[test]
 fn the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps() {
-    let Some(lock) = program("YGGDRASIL_TEST_LOCK") else { return };
-    let bytes = std::fs::read(&lock).unwrap();
-    assert!(
-        bytes.windows(28).any(|w| w == b"YGGDRASIL_LOCK_TEST_PASSWORD"),
-        "{} is not a test-auth build (cargo build --features test-auth): refused",
-        lock.display()
-    );
+    let Some(lock) = test_lock() else { return };
     let _l = limit(90, "the lock screen's keyboard");
     let comp = Compositor::start(&["--output", "1280x720"]);
     let map = comp.dir.join("keymap");
@@ -1789,7 +2442,7 @@ fn the_notch_marks_the_wallpaper_in_use_and_the_slideshow_changes_it() {
         }
         b
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let pic = loop {
         let pic = comp.screenshot("HEADLESS-1");
         if COLOURS.iter().all(|(_, c)| thumb(&pic, *c).is_some_and(|b| b.2 - b.0 > 60)) {

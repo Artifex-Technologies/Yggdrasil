@@ -26,6 +26,7 @@ use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
 use minos_core::devices;
 use minos_core::fileops::{self, Asked};
+use minos_core::glob::Glob;
 use minos_core::grouping::{self, GroupBy};
 use minos_core::hidden::Draft;
 use minos_core::later;
@@ -5241,9 +5242,7 @@ impl eframe::App for App {
             let is_dir = |e: &Entry| e.is_dir || (!stalls && e.path.is_symlink() && places::folder(&e.path));
             let sel: Vec<(PathBuf, bool)> =
                 t.shown().iter().filter(|e| t.selected.contains(&e.path)).map(|e| (e.path.clone(), is_dir(e))).collect();
-            if let Ok(mut g) = PICK_GLOBS.lock() {
-                *g = pk.filters.get(pk.filter).map(|f| f.1.clone()).unwrap_or_default();
-            }
+            pick_by(pk.filters.get(pk.filter).map_or(&[], |f| &f.1));
             let mut choose: Option<Vec<PathBuf>> = None;
             let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input();
             egui::Panel::bottom("picker").frame(egui::Frame::new().fill(pal.strip).inner_margin(egui::Margin::symmetric(14, 12))).show(
@@ -6043,30 +6042,21 @@ impl Picker {
     }
 }
 
-/// The patterns of the chosen file type while picking, applied to the file list.
-static PICK_GLOBS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The patterns of the chosen file type while picking, applied to the file list: as they were sent, and taken apart.
+static PICK_GLOBS: std::sync::Mutex<(Vec<String>, Vec<Glob>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
 
-/// `*.png`-style match, case-insensitive (`*` any run, `?` any one character).
-fn glob_match(pat: &str, name: &str) -> bool {
-    let (p, n): (Vec<char>, Vec<char>) = (pat.to_lowercase().chars().collect(), name.to_lowercase().chars().collect());
-    fn go(p: &[char], n: &[char]) -> bool {
-        match p.split_first() {
-            None => n.is_empty(),
-            Some(('*', rest)) => (0..=n.len()).any(|k| go(rest, &n[k..])),
-            Some(('?', rest)) => !n.is_empty() && go(rest, &n[1..]),
-            Some((c, rest)) => n.first() == Some(c) && go(rest, &n[1..]),
+/// Sets the patterns the file list goes by. Called for every picture drawn: the same ones are not taken apart again.
+fn pick_by(patterns: &[String]) {
+    if let Ok(mut g) = PICK_GLOBS.lock() {
+        if g.0 != patterns {
+            *g = (patterns.to_vec(), patterns.iter().map(|p| Glob::new(p)).collect());
         }
     }
-    go(&p, &n)
 }
 
 /// Whether the picking filter hides this entry (folders always show).
 fn pick_hides(e: &Entry) -> bool {
-    if e.is_dir {
-        return false;
-    }
-    let g = PICK_GLOBS.lock().map(|g| g.clone()).unwrap_or_default();
-    !g.is_empty() && !g.iter().any(|p| glob_match(p, &e.name))
+    !e.is_dir && PICK_GLOBS.lock().is_ok_and(|g| !g.1.is_empty() && !g.1.iter().any(|p| p.matches(&e.name)))
 }
 
 /// Print the chosen paths and leave, so the portal that started Minos can read them.
@@ -6147,7 +6137,7 @@ fn main() -> eframe::Result {
                 app.st.split = false;
                 app.st.preview = false;
                 app.st_path = None;
-                PICK_GLOBS.lock().unwrap().clear();
+                pick_by(&[]);
                 app.picker = Some(pk);
             } else if let Some(p) = window_arg(&argv) {
                 // a tab torn off another window: only that folder, and this window does not keep its tabs for next time
