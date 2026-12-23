@@ -1319,7 +1319,7 @@ impl App {
             let list = self.update_list.clone();
             for u in &list {
                 ui.horizontal(|ui| {
-                    ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&u.name).size(13.0)));
+                    cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
                     ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
                     if u.aur {
                         ui.label(RichText::new("AUR").size(11.0).color(self.pal.amber));
@@ -1349,7 +1349,7 @@ impl App {
         let (mut allow, mut keep) = (None, None);
         for u in &self.held_list {
             ui.horizontal(|ui| {
-                ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&u.name).size(13.0)));
+                cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
                 ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
                 let link = |ui: &mut egui::Ui, text: &str, colour| {
                     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colour)).sense(Sense::click()))
@@ -1666,14 +1666,14 @@ impl App {
             for (k, v) in [("Developer", d.developer.clone()), ("License", d.license.clone())] {
                 if !v.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(k).color(self.pal.dim)));
+                        cell(ui, [110.0, 20.0], RichText::new(k).color(self.pal.dim));
                         ui.label(v);
                     });
                 }
             }
             if d.homepage.starts_with("https://") {
                 ui.horizontal(|ui| {
-                    ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new("Website").color(self.pal.dim)));
+                    cell(ui, [110.0, 20.0], RichText::new("Website").color(self.pal.dim));
                     if ui.add(egui::Label::new(RichText::new(&d.homepage).color(self.pal.accent)).sense(Sense::click())).clicked() {
                         let _ = std::process::Command::new("xdg-open").arg(&d.homepage).spawn();
                     }
@@ -1697,7 +1697,7 @@ impl App {
                 continue;
             }
             ui.horizontal(|ui| {
-                ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(k).color(self.pal.dim)));
+                cell(ui, [110.0, 20.0], RichText::new(k).color(self.pal.dim));
                 if k == "Source code" {
                     if ui.add(egui::Label::new(RichText::new(&v).color(self.pal.accent)).sense(Sense::click())).clicked() {
                         let _ = std::process::Command::new("xdg-open").arg(&v).spawn();
@@ -1806,15 +1806,15 @@ impl App {
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Name"));
+            cell(ui, [60.0, 24.0], "Name");
             ui.add(egui::TextEdit::singleline(&mut self.add_name).desired_width(240.0));
         });
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Address"));
+            cell(ui, [60.0, 24.0], "Address");
             ui.add(egui::TextEdit::singleline(&mut self.add_url).hint_text("https://example.org/catalog.json").desired_width(420.0));
         });
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Type"));
+            cell(ui, [60.0, 24.0], "Type");
             egui::ComboBox::from_id_salt("addkind")
                 .selected_text(["Catalog (a JSON file)", "Omarchy plugin registry"][self.add_kind])
                 .show_ui(ui, |ui| {
@@ -2233,6 +2233,14 @@ impl eframe::App for App {
 /// An entry's last job: its name, what it did, the commands it ran, what a cancel removes.
 type LastCmd = (String, install::Op, Vec<install::Step>, install::Undo);
 
+/// The first cell of a line, as wide as in the lines around it, its text at the left (`add_sized` centres it).
+fn cell(ui: &mut egui::Ui, size: [f32; 2], text: impl Into<egui::WidgetText>) {
+    ui.allocate_ui_with_layout(size.into(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size.into());
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
 /// The first line of a job's card.
 fn card_head(j: &install::Job) -> String {
     match &j.status {
@@ -2241,11 +2249,13 @@ fn card_head(j: &install::Job) -> String {
         install::Status::Running if j.full_update() && j.op != install::Op::UpdateAll => {
             format!("Updating the system first, then {} {}", j.op.verb().to_lowercase(), j.title)
         }
+        install::Status::Running if j.op == install::Op::UpdateAll => "Updating everything".into(),
         install::Status::Running => format!("{} {}", j.op.verb(), j.title),
         install::Status::Done => format!("{} {}", j.title, j.op.done()),
         // some of it is gone: the line below says what (YGG-407)
         install::Status::Failed(_) if j.names.partly() => format!("{} were only partly removed", j.title),
         install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
+        install::Status::Cancelled if j.op == install::Op::UpdateAll => "The update was cancelled".into(),
         install::Status::Cancelled => format!("{} was cancelled", j.title),
     }
 }
@@ -2329,7 +2339,7 @@ fn joined_list(ui: &mut egui::Ui, pal: &Palette, joined: &[catalog::Joined]) {
     ui.add_space(4.0);
     for p in joined {
         ui.horizontal(|ui| {
-            ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&p.name).size(13.0)));
+            cell(ui, [260.0, 20.0], RichText::new(&p.name).size(13.0));
             ui.add(egui::Label::new(RichText::new(&p.line).size(12.0).color(pal.dim)).truncate());
         });
     }
@@ -2599,6 +2609,41 @@ mod tests {
         let has = |what: &str| texts.iter().filter(|t| *t == what).count();
         assert_eq!(has("1 package can be updated (the apps from the AUR could not be checked: it did not answer)."), 1, "{texts:?}");
         assert_eq!((has("saga-git"), has("1.0-1 -> 1.1-1, replaces notes"), has("Update all")), (1, 1, 1), "{texts:?}");
+    }
+
+    /// YGG-562: the names in the list of packages begin at one left edge, and what changes stands in one column beside them.
+    #[test]
+    fn the_names_of_the_packages_begin_at_the_left() {
+        use super::*;
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let names = ["cef", "adwaita-icon-theme-legacy", &"a-name-that-is-far-too-long-for-its-column-".repeat(3)];
+        let of = |name: &str| catalog::Update { name: name.into(), old: "1-1".into(), new: "2-1".into(), ..Default::default() };
+        app.tx.send(Msg::Updates(catalog::Found { updates: names.map(of).into(), ..Default::default() })).unwrap();
+        app.receive(&egui::Context::default());
+        let texts = updates_page(&egui::Context::default(), &mut app, vec![]);
+        let left = |what: &str| texts.iter().filter(|(t, ..)| t == what).map(|(_, at, _)| at.left().round()).collect::<Vec<_>>();
+        let all: Vec<f32> = names.iter().flat_map(|n| left(n)).collect();
+        assert_eq!((all.len(), all.iter().all(|x| *x == all[0])), (3, true), "{texts:?}");
+        let changes = left("1-1 -> 2-1");
+        assert_eq!((changes.len(), changes.iter().all(|x| *x == changes[0])), (3, true), "{texts:?}");
+        assert!(changes[0] >= all[0] + 260.0);
+    }
+
+    /// YGG-562: the card of a whole update says so, and not "Updating All updates".
+    #[test]
+    fn the_card_of_a_whole_update_reads_like_a_sentence() {
+        use super::*;
+        use install::{Op, Status};
+        let head = |op: Op, title: &str, status: Status| {
+            let job = install::queued("x", title, op);
+            let mut j = job.lock().unwrap();
+            j.status = status;
+            card_head(&j)
+        };
+        assert_eq!(head(Op::UpdateAll, "All updates", Status::Running), "Updating everything");
+        assert_eq!(head(Op::UpdateAll, "All updates", Status::Cancelled), "The update was cancelled");
+        assert_eq!(head(Op::Install, "Vivaldi", Status::Running), "Installing Vivaldi");
+        assert_eq!(head(Op::Install, "Vivaldi", Status::Cancelled), "Vivaldi was cancelled");
     }
 
     /// YGG-542: the number beside Updates in the sidebar is the page's own, with a package that replaces another in it.
