@@ -510,7 +510,8 @@ fn what_comes_under_a_mouse_at_rest_wakes_nothing() {
     let come = |c: &mut Client, what: &str| {
         let l = c.layer_with(0, Layer::Overlay, "test-popup", Anchor::Top | Anchor::Left, (300, 300), 0, KeyboardInteractivity::None);
         c.draw_layer(&l, BLUE);
-        assert_eq!(c.state.pointer_on, Some(l.surface.id()), "{what}: the pointer is on it");
+        c.until("the pointer on it", |s| s.pointer_on == Some(l.surface.id()));
+        c.roundtrip();
         assert_eq!(c.state.resumed.get(&0), None, "{what}: nobody is back");
         assert_eq!(comp.must("pointer-look"), ["hidden\tresting"], "{what}");
         l.layer.destroy();

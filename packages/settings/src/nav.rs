@@ -301,9 +301,10 @@ impl App {
         mouse || keys
     }
 
-    /// The header over the page: Back (on a sub-page) and the path, the last part strong. True when Back was clicked.
-    pub(crate) fn nav_header(ui: &mut egui::Ui, pal: &Palette, path: &[String]) -> bool {
-        let mut back = false;
+    /// The header over the page: Back (on a sub-page) and the path, the last part strong. Whether Back was clicked, and whether
+    /// the page's own name is in the path: where there is no room for all of it the page begins with it (`page_name`).
+    pub(crate) fn nav_header(ui: &mut egui::Ui, pal: &Palette, path: &[String]) -> (bool, bool) {
+        let (mut back, mut named) = (false, true);
         ui.horizontal(|ui| {
             ui.set_min_height(32.0);
             if path.len() > 1 {
@@ -314,15 +315,25 @@ impl App {
                 ui.add_space(2.0);
             }
             // too long for the window (large text): the outermost parts give way, never the page's own name
+            let fits = |job: &egui::text::LayoutJob| ui.painter().layout_job(job.clone()).size().x <= ui.available_width();
             let mut from = 0;
             let mut job = path_job(ui, pal, path, from);
-            while from + 1 < path.len() && ui.painter().layout_job(job.clone()).size().x > ui.available_width() {
+            while from + 1 < path.len() && !fits(&job) {
                 from += 1;
                 job = path_job(ui, pal, path, from);
             }
-            ui.add(egui::Label::new(job).truncate());
+            named = fits(&job);
+            if named {
+                ui.add(egui::Label::new(job).extend());
+            }
         });
-        back
+        (back, named)
+    }
+
+    /// The name of the page at its top, on as many lines as it needs, when the header has no room for it.
+    pub(crate) fn page_name(ui: &mut egui::Ui, path: &[String]) {
+        ui.add(egui::Label::new(RichText::new(path.last().map_or("", |p| p)).size(20.0)).wrap());
+        ui.add_space(6.0);
     }
 }
 

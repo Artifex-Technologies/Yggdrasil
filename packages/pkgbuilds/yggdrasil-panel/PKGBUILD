@@ -11,7 +11,7 @@ url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
 depends=('yggdrasil-clipboard' 'gcc-libs' 'wayland' 'fontconfig' 'libxkbcommon' 'wl-clipboard' 'curl' 'pipewire' 'wireplumber' 'libpulse')
 makedepends=('cargo')
-optdepends=('brightnessctl: the brightness keys (yggdrasil-mediakey)' 'udisks2: opening a drive from its notification (yggdrasil-mount-open)')
+optdepends=('brightnessctl: the brightness keys (yggdrasil-mediakey)' 'udisks2: a notification when a drive is connected')
 options=('!lto')
 
 _src="$startdir/../../panel"
@@ -38,9 +38,7 @@ package() {
   install -Dm644 "$_src/yggdrasil-panel-autostart.desktop" "$pkgdir/etc/xdg/autostart/yggdrasil-panel.desktop"
   # and a drop-in for the unit systemd makes of that entry: the panel's end is the unit's end, a crash brings it back
   install -Dm644 "$_src/yggdrasil-panel-autostart.conf" "$pkgdir"'/usr/lib/systemd/user/app-yggdrasil\x2dpanel@autostart.service.d/yggdrasil.conf'
-  # small commands for key bindings and the panel (Rust since 2026-11-12, were shell scripts): the panel's remote, the multimedia
-  # keys, and opening a drive just connected
+  # small commands for key bindings (Rust since 2026-11-12, were shell scripts): the panel's remote and the multimedia keys
   install -Dm755 "$srcdir/target/release/yggdrasil-panelctl" "$pkgdir/usr/bin/yggdrasil-panelctl"
   install -Dm755 "$srcdir/target/release/yggdrasil-mediakey" "$pkgdir/usr/bin/yggdrasil-mediakey"
-  install -Dm755 "$srcdir/target/release/yggdrasil-mount-open" "$pkgdir/usr/bin/yggdrasil-mount-open"
 }

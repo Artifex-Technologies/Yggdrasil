@@ -34,8 +34,11 @@
 //! connection (its _NET_WM_STATE change) before it queues its WM_STATE, and runs before this job is sent, so an older Iconic
 //! of Smithay's is always out before a newer Normal of ours, and the last value written is the newest on both.
 
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 
 use x11rb::connection::Connection;
@@ -49,6 +52,56 @@ enum Job {
     Activate(u32),
     /// WM_STATE: Iconic (minimized) or Normal
     Iconic(u32, bool),
+}
+
+/// Where the compositor leaves jobs for the thread.
+struct Outbox<T> {
+    tx: Sender<T>,
+    /// a byte written here wakes the thread for the job just sent
+    wake: UnixStream,
+}
+
+/// The thread's end: the jobs, and what it sleeps on beside XWayland's connection.
+struct Inbox<T> {
+    rx: Receiver<T>,
+    woken: UnixStream,
+}
+
+fn mailbox<T>() -> std::io::Result<(Outbox<T>, Inbox<T>)> {
+    let (tx, rx) = channel();
+    let (wake, woken) = UnixStream::pair()?;
+    // Neither end ever waits. A few hundred unread bytes fill the pair: while the thread waits for an X server that hangs, the
+    // compositor goes on, and a byte that finds no room is not missed, since others lie there already.
+    wake.set_nonblocking(true)?;
+    woken.set_nonblocking(true)?;
+    Ok((Outbox { tx, wake }, Inbox { rx, woken }))
+}
+
+impl<T> Outbox<T> {
+    fn send(&self, job: T) {
+        if self.tx.send(job).is_ok() {
+            let _ = (&self.wake).write(&[1]);
+        }
+    }
+}
+
+impl<T> Inbox<T> {
+    /// The jobs sent so far, in their order; None once the other end is gone. The bytes are read before the jobs are looked for,
+    /// so that a job which comes after the last look still has its byte, and the sleep that follows ends at once. Read after
+    /// that look, the byte of a job sent in between was thrown away, and the job lay there until something else woke the
+    /// thread: nothing does for a window that waits to be told it is the active one, which then had no keys (YGG-605).
+    fn jobs(&self) -> Option<Vec<T>> {
+        let mut bytes = [0u8; 64];
+        while matches!((&self.woken).read(&mut bytes), Ok(n) if n > 0) {}
+        let mut jobs = vec![];
+        loop {
+            match self.rx.try_recv() {
+                Ok(job) => jobs.push(job),
+                Err(TryRecvError::Empty) => return Some(jobs),
+                Err(TryRecvError::Disconnected) => return None,
+            }
+        }
+    }
 }
 
 /// The icon size the dock wants: the smallest offered that is at least this big, else the biggest.
@@ -103,9 +156,7 @@ pub fn wm_state(iconic: bool) -> [u32; 2] {
 
 /// The thread on the second connection, which does the jobs; dropped with the compositor.
 pub struct Reader {
-    tx: Sender<Job>,
-    /// a byte written here wakes the thread for the job just sent
-    wake: std::os::unix::net::UnixStream,
+    out: Outbox<Job>,
     /// the X11 window that has the keyboard now (0: none), set before the X focus moves on either connection
     keyboard: Arc<AtomicU32>,
 }
@@ -113,17 +164,13 @@ pub struct Reader {
 impl Reader {
     /// Connects to XWayland's display `:n` on a new thread. None when the thread could not be started.
     pub fn start(display: u32) -> Option<Reader> {
-        let (tx, rx) = channel::<Job>();
-        // the thread sleeps until a job comes (a byte on this pair says so) or XWayland has an event for it
-        let (wake, woken) = std::os::unix::net::UnixStream::pair().ok()?;
-        woken.set_nonblocking(true).ok()?;
+        // the thread sleeps until a job comes or XWayland has an event for it
+        let (out, inbox) = mailbox::<Job>().ok()?;
         let keyboard = Arc::new(AtomicU32::new(0));
         let has_keyboard = keyboard.clone();
         std::thread::Builder::new()
             .name("x11-asked".into())
             .spawn(move || {
-                use std::io::Read;
-                use std::os::fd::AsRawFd;
                 use x11rb::protocol::xproto::ChangeWindowAttributesAux;
                 use x11rb::protocol::Event as XEvent;
                 let Ok((conn, screen)) = x11rb::rust_connection::RustConnection::connect(Some(&format!(":{display}"))) else {
@@ -174,12 +221,8 @@ impl Reader {
                         return;
                     }
                     // the jobs (ends when the compositor drops the Reader)
-                    loop {
-                        let job = match rx.try_recv() {
-                            Ok(j) => j,
-                            Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
-                        };
+                    let Some(jobs) = inbox.jobs() else { return };
+                    for job in jobs {
                         match job {
                             Job::Icon(w, class) => {
                                 let (Some(dir), Some(file), Some(prop)) =
@@ -228,11 +271,9 @@ impl Reader {
                     if !drain(want) {
                         return;
                     }
-                    let mut drain = [0u8; 64];
-                    while matches!((&woken).read(&mut drain), Ok(n) if n > 0) {}
                     let mut fds = [
                         libc::pollfd { fd: conn.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 },
-                        libc::pollfd { fd: woken.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                        libc::pollfd { fd: inbox.woken.as_raw_fd(), events: libc::POLLIN, revents: 0 },
                     ];
                     // SAFETY: two valid pollfd entries on the stack, for as long as the call
                     if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0
@@ -243,30 +284,23 @@ impl Reader {
                 }
             })
             .ok()?;
-        Some(Reader { tx, wake, keyboard })
-    }
-
-    fn send(&self, job: Job) {
-        use std::io::Write;
-        if self.tx.send(job).is_ok() {
-            let _ = (&self.wake).write(&[1]);
-        }
+        Some(Reader { out, keyboard })
     }
 
     /// Keep this window's own icon for its class (`class`), unless the class has one already.
     pub fn icon(&self, window: u32, class: &str) {
-        self.send(Job::Icon(window, class.to_string()));
+        self.out.send(Job::Icon(window, class.to_string()));
     }
 
     /// Mark this window minimized (Iconic) or shown again (Normal) in WM_STATE.
     pub fn iconic(&self, window: u32, iconic: bool) {
-        self.send(Job::Iconic(window, iconic));
+        self.out.send(Job::Iconic(window, iconic));
     }
 
     /// This X11 window has the keyboard (0: no X11 window has): marked active and given the X input focus.
     pub fn activate(&self, window: u32) {
         self.keyboard.store(window, Ordering::SeqCst);
-        self.send(Job::Activate(window));
+        self.out.send(Job::Activate(window));
     }
 
     /// The X11 window that had the keyboard has left it: the X focus this thread may still give it is not given, or taken back.
@@ -299,6 +333,62 @@ mod tests {
         assert_eq!(best_icon(&[5000, 5000, 1, 2, 3]), None);
         assert_eq!(best_icon(&[]), None);
         assert_eq!(best_icon(&[0, 0]), None);
+    }
+
+    /// Would the thread's sleep end within this time?
+    fn wakes<T>(inbox: &Inbox<T>, ms: i32) -> bool {
+        let mut fd = libc::pollfd { fd: inbox.woken.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd on the stack, for as long as the call
+        unsafe { libc::poll(&mut fd, 1, ms) > 0 }
+    }
+
+    /// Two jobs, the second a little later each time, so that it also comes right after the thread's last look: it always ends
+    /// the thread's next sleep (YGG-605).
+    #[test]
+    fn a_job_sent_while_the_thread_goes_to_sleep_still_wakes_it() {
+        const ROUNDS: u32 = 20_000;
+        let (out, inbox) = mailbox::<u32>().unwrap();
+        let done = Arc::new(AtomicU32::new(0));
+        let theirs = done.clone();
+        let sender = std::thread::spawn(move || {
+            for round in 0..ROUNDS {
+                out.send(2 * round + 1);
+                for _ in 0..round % 400 {
+                    std::hint::spin_loop();
+                }
+                out.send(2 * round + 2);
+                while theirs.load(Ordering::SeqCst) < 2 * round + 2 {
+                    std::thread::yield_now();
+                }
+            }
+        });
+        let mut last = 0;
+        while last < 2 * ROUNDS {
+            assert!(wakes(&inbox, 5_000), "job {} lies there, and the thread sleeps", last + 1);
+            for job in inbox.jobs().unwrap() {
+                assert_eq!(job, last + 1, "in their order");
+                last = job;
+            }
+            done.store(last, Ordering::SeqCst);
+        }
+        sender.join().unwrap();
+        assert!(inbox.jobs().is_none(), "the other end is gone");
+    }
+
+    /// While nobody reads, sending never waits (the compositor would stand still with an X server that hangs), and nothing is lost.
+    #[test]
+    fn sending_never_waits_for_the_thread() {
+        let (out, inbox) = mailbox::<u32>().unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            (0..10_000).for_each(|n| out.send(n));
+            let _ = tx.send(out);
+        });
+        let _out = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("sending waits for the thread");
+        assert!(wakes(&inbox, 0));
+        assert!(inbox.jobs().unwrap().into_iter().eq(0..10_000));
+        assert!(!wakes(&inbox, 0), "nothing left: it sleeps");
+        assert!(inbox.jobs().unwrap().is_empty());
     }
 
     #[test]

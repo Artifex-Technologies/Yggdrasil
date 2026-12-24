@@ -1019,7 +1019,9 @@ impl System for Fake {
             "blkid" => {
                 let dev = argv.last().unwrap().clone();
                 if argv[2] == "TYPE" {
-                    out(0, &format!("{}\n", self.fs.get(&dev).cloned().unwrap_or_else(|| "ext4".into())), "")
+                    let mut kept = self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), &q.fstype)));
+                    let kept = kept.find(|(p, fs)| *p == dev && !fs.is_empty()).map(|(_, fs)| fs.clone());
+                    out(0, &format!("{}\n", self.fs.get(&dev).cloned().or(kept).unwrap_or_else(|| "ext4".into())), "")
                 } else if argv[2] == "PARTUUID" {
                     out(0, &format!("{}\n", partuuid_of(&dev)), "")
                 } else {

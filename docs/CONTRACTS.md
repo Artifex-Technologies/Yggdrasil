@@ -144,6 +144,37 @@ so.
 Used by: Labyrinth OS's labyrinth-apps (`never_synced`), through which go the optional parts labyrinth-first-components
 installs at the first login and the component installs of Agora and the device offers.
 
+### Package transactions (`/run/agora`, `yggdrasil-agora-packages@ID.service`)
+
+What Agora's root helper (`/usr/lib/agora/pkg-root`, packages/agora-helpers) is asked to do for Agora, the device offers,
+Settings or a component runs in a service of the system, `yggdrasil-agora-packages@ID.service`, so it goes on when the desktop
+ends. The ID is digits and a `-`. `/run/agora` (0755) has the files of each. Everybody may read them, root alone writes them:
+
+- `ID.json`, replaced in one step and never written in place: `uid` (who asked), `cancel` (the path of the cancel file), `words`
+  (a list: `pacman` and its arguments, with `SNAP_PAC_SKIP=y` before it for an install without snapshots, or `component`,
+  `setup` or `teardown`, and ids), `began` (milliseconds since 1970) and, once it is over, `code` and `ended`. `code` is the
+  exit code: pacman's own, 130 after a cancel, 256 minus N when the signal N ended it.
+- `ID.log`: what it prints, from the beginning, pacman's lines in English. `ID.err`: its standard error, when who asked has a
+  place of its own for that.
+- `ID.alive`: a named pipe that the service holds open for writing while it runs. A transaction runs as long as `ID.json` has no
+  `code` and this pipe has a writer: opened with `O_NONBLOCK`, a read says `EAGAIN` then. At the end of the file, or without the
+  pipe, the service is gone, and one without a `code` was killed. systemd is no witness: an update of systemd starts it anew in
+  the middle.
+- Other names there (`ID.asked`, `ID.new`) are not for readers.
+
+The files of a transaction that is over go when a later one begins. The last one that is over stays until then, and so does one
+that ended within the last minute. A restart empties the folder. In Rust this is `pkg_root::service` (`all`, `alive`, `follow`).
+
+At a shutdown that nothing holds back, systemd waits up to 30 minutes for a pacman that has begun to change packages, before it
+ends the network and the file systems. A request goes without a service, as every one did before, where systemd does not run the
+computer or does not start the unit, when pacman may ask something, and for `pacman -D`.
+
+With a service and without one, who starts the helper gets the same lines in the same order and the same exit code. A cancel ends
+pacman with SIGINT (and SIGHUP a second later), at which it lets go of its lock. pacman's lines are English in every language.
+
+Used by: Agora, which shows what runs or ended without it ([MARKETPLACE.md](MARKETPLACE.md), "When the desktop ends in the
+middle").
+
 ### The operating system's catalog file (`catalog` in a `packages` integration file)
 
 The JSON file Agora lists apps from: `apps` (each with `id`, `name`, `category`, `subcategory`, a `source` of type `pacman`,
@@ -201,6 +232,12 @@ without a restart); both through `packages/clouddrives`. `[remote NAME]` section
 folder) are rclone remotes; `[folder NAME]` sections (`path`) are folders a sync app keeps. A remote is mounted by the user unit
 `~/.config/systemd/user/yggdrasil-cloud-NAME.service` (written when Mount or "Mount at sign-in" is first used), except Proton
 Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. Format and rules: [packages/clouddrives/README.md](../packages/clouddrives/README.md).
+`~/ProtonDrive` belongs to that service. Whether the drive is on is read from the mount table (`fuse.rclone`, source `proton:`),
+never from files in the folder: what a program saves there while it is off goes into the drive at the next start, and waits
+in `~/.local/share/minos/proton-waiting` until the cloud has it (or in `.ProtonDrive waiting` beside the folder, or in
+`~/.cache/minos-proton-waiting`, when one of those is on another disk). There waits too what the cloud has something against of the
+uploads in rclone's cache; the others stay in the cache. Minos sends what waits by the control connection of the service's rclone,
+`$XDG_RUNTIME_DIR/rclone-proton.sock`. How: [keys/minos.md](keys/minos.md).
 Used by: Minos, Settings.
 
 ### File tags (`user.xdg.tags`, `~/.local/share/yggdrasil/tags`)
@@ -268,7 +305,8 @@ With one button, or another expiry, it goes after its time as any other. While i
 `ActionInvoked` and `NotificationClosed` go to that one alone, a `Notify` with its number from another connection gets a new number,
 and a `CloseNotification` from another does nothing. A question that finds 200 waiting is closed at once with reason 4. Anything else
 is replaced and closed by its number from any connection, and its signals go to everyone. The whole rule:
-[NOTIFICATIONS.md](NOTIFICATIONS.md), "A question that waits for an answer".
+[NOTIFICATIONS.md](NOTIFICATIONS.md), "A question that waits for an answer". Of any notification's title and text 1,000 characters
+each are kept and can be read in the list; what goes beyond is cut off.
 Used by: Labyrinth OS (the firewall's "Let this program out?" and the malware scan's "Malware quarantined", both by `notify-send`).
 
 ### The screen reader switch (`/usr/bin/yggdrasil-screen-reader`) and the session's autostart target
@@ -277,6 +315,8 @@ The program Super+Alt+S runs (package `yggdrasil-session-base`, `packages/sessio
 arguments it starts Orca in a session of its own when no process named `orca` runs, and stops Orca when one does; its exit
 code is its notification's. `yggdrasil-session.target` (the session's start) binds `graphical-session.target` and wants
 `xdg-desktop-autostart.target`, so a user unit linked into that target's wants starts with every session.
+Yggdrasil's own entries in `/etc/xdg/autostart` (the panel, idle, the password box and the rest) say `OnlyShowIn=Yggdrasil`: in
+another desktop's session on the same computer none of them starts (`tests/pkgbuilds/autostart_entries.sh` holds it there).
 Used by: Labyrinth OS's live medium (`labyrinth-live-screen-reader.service`: after its boot entry with speech the live
 session runs the switch by itself, so Orca reads the installer).
 
@@ -286,23 +326,26 @@ What an operating system's greetd config runs for the login screen (package `ygg
 `packages/lock/src/greeter_cage.rs`): it takes no arguments, reads the system's keyboard layout
 (`/etc/X11/xorg.conf.d/00-keyboard.conf`, else `/etc/vconsole.conf`, else US) into `XKB_DEFAULT_LAYOUT`, `XKB_DEFAULT_VARIANT`
 and `XKB_DEFAULT_OPTIONS`, and becomes `cage -s -- /usr/bin/yggdrasil-greeter` (cage from PATH), so its exit status is
-cage's (127 when there is no cage). Any wrapper around it (clearing the console) stays the operating system's
-([LOGIN_SCREEN.md](LOGIN_SCREEN.md), "Keyboard layout").
+cage's (127 when there is no cage). The login screen gets the same PATH and finds `busctl` and `fc-match` there. Any wrapper
+around it (clearing the console) stays the operating system's ([LOGIN_SCREEN.md](LOGIN_SCREEN.md), "Keyboard layout").
 Used by: Labyrinth OS and LykanOS (`/etc/greetd/config.toml`, and the live medium's `live.toml`).
 
 ## Used by Yggdrasil (provided elsewhere)
 
 | Contract | Provider | Used here by |
 | --- | --- | --- |
-| `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file); Minos unpacks ZIP, tar and single-file compressions with `extract` and reads `refused`, `kind`, `limit`, `value`, `max`, `allowable`, `scan` and each file's `path` and `clamav` (`packages/minos/src/archive.rs`, `guard_extract`) |
+| `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file); Minos unpacks ZIP, tar and single-file compressions, whatever their name, with `extract`, one file of them with `extract --file NAME` (HEI-118, 2026-12-22; an older Heimdall answers that with exit 2 and no document, and Minos then has the whole archive unpacked and keeps the file), and reads `refused`, `kind`, `limit`, `value`, `max`, `allowable`, `scan` and each file's `path` and `clamav` (`packages/minos/src/archive.rs`, `guard_extract`) |
 | `~/.config/heimdall/privacy.json` (`downloads_guard`, `remove_hidden_info`, `lookalike_warnings`, ...) | Heimdall | Settings > Security > Privacy writes it (`yggdrasil_ui::privacy_prefs`); Minos, Settings and Agora read it |
 | the security monitor's loopback API (the `security` integration's `api`): `GET /v1/alerts?n=500` and, to wait for the next alert, `GET /v1/alerts/wait?after=N&timeout=S` (`{"seq":M}`; a 404 means it cannot be waited on); an alert's `time` and `fields.since` (what a critical one is known by; `since` is the same over Heimdall's restarts, and missing for an event of its own moment and from a Heimdall before 2026-12-23); `fields.sha256` with `GET /v1/quarantine` (`sha256`, `status` "released": the file was judged good, "immune" with `confirmed`: malware since then) | Heimdall | the panel's security notifications (`packages/panel/src/notify.rs`, `AlertWatch`, `Feed`) |
 | `heimdall-multilink status --json` | Heimdall | Settings > Wi-Fi & Network > Several connections at once |
 | `heimdall-net-gate get`, `pkexec /usr/bin/heimdall-net-gate set yes\|no` | Heimdall | Settings > Wi-Fi & Network > Connect before sign-in; Safe Mode without network asks `get` and waits for the gate to let go before it switches networking off |
 | Remote-access holds: the switch `/etc/heimdall/remote-access-holds.json` (`{"auto_hold": true}`), the records `/var/lib/heimdall-holds/holds.json`, `heimdall-respond.path`; changed with `pkexec /usr/bin/heimdalld respond on\|off` (exit 0 done, 1 not changed; on starts the unit too) and `pkexec /usr/bin/heimdalld respond release ID\|all` (exit 0 released, 1 not fully, 2 no such hold), under Heimdall's polkit action `org.heimdall.respond`. A Heimdall without `/usr/share/polkit-1/actions/org.heimdall.respond.policy` is one from before `respond on\|off`: for it the switch is written with `pkexec /usr/bin/tee` and the unit started with `pkexec /usr/bin/systemctl enable --now heimdall-respond.path` | Heimdall | Settings > Security > Remote-access holds (`packages/settings/src/holds_ui.rs`) |
 | Names beside addresses: the switch is Heimdall's NetworkManager drop-in `/etc/systemd/system/NetworkManager.service.d/heimdall-dns-names.conf` (there is on); changed with `pkexec /usr/bin/heimdalld dns-names on\|off` (exit 0 done; 1 not done, or on with a restart that failed, its first error line saying which), under Heimdall's polkit action `org.heimdall.dns-names`, whose file `/usr/share/polkit-1/actions/org.heimdall.dns-names.policy` is there exactly when Heimdall has the switch | Heimdall | Settings > Security > the monitor's page, Names beside addresses (`packages/settings/src/dnsnames_ui.rs`) |
+| `pkexec --disable-internal-agent /usr/bin/labyrinth-hibernated DEVICE` (its polkit action `org.labyrinth.hibernated` lets the person at the computer do it without a password): whether a hibernated system has a disk open. With exit code 0 the first line is `none`, `other`, `image` or `unknown`, and the second the reason for the last two; it takes nine seconds at most | Labyrinth OS (`labyrinth-tools`; its docs/CONTRACTS.md) | Minos, before it mounts a disk (`packages/minos/src/hibernated.rs`; [keys/minos.md](keys/minos.md)). `none` and `other`: it is mounted. `image`: it is not. `unknown`, any other exit code or word, and no answer within 15 seconds: the person is asked, and a drive that was just plugged in stays closed. Where the program is not there nothing is asked |
 | The reading font packages `ttf-atkinson-hyperlegible-next`, `ttf-atkinson-hyperlegible-mono`, `ttf-lexend`, `otf-opendyslexic`, `otf-opendyslexic-mono` (and Arch's `ttf-atkinson-hyperlegible`) | Labyrinth OS's `[labyrinth]` repository (its docs/CONTRACTS.md) | yggdrasil-theme's depends (the two defaults), yggdrasil-settings' (all six) |
 | Every session's RLIMIT_NICE 20, soft and hard (back down to nice 0, never below), from `/etc/security/limits.d/20-labyrinth-nice.conf` through pam_limits, for the desktop's session and `user@.service` | Labyrinth OS (`labyrinth-system-files`; its docs/CONTRACTS.md) | the Task Manager's Efficiency mode turning off completely (`packages/taskmanager/src/efficiency.rs`); where the limit is lower it says the priority stays low until the program restarts |
+| A hold while programs are updated: a logind inhibitor of root's (uid 0) with who `Software update`, mode `block`, whose what holds `shutdown` and `sleep`, from before the first package changes until the package manager's process has ended (for another program that uses pacman's library, until it has let go of pacman's lock). logind alone says whether it is there; how far the update is comes from the file of the bar item that counts `packages` (docs/INTEGRATIONS.md, `bar-item`). logind itself holds back no sign-out, so Yggdrasil does, whoever signs out and whoever runs the update. The system cancels a restart that was planned before (`shutdown -r 23:00`) when the hold begins, so nothing here plans one. Any other program's `block` hold is found the same way and named by its own who and why. On a system that takes no such hold, nothing waits | Labyrinth OS (its docs/CONTRACTS.md, "The hold while packages change"); any other program for its own | `packages/yggdrasil-conf/src/hold.rs`: `yggdrasil-logout` before it closes the first window, the session's end and Safe Mode's restart, the login screen's Restart and Shut down, and its Suspend when logind refused it (`packages/lock/src/power.rs`), Sleep and Hibernate in the panel, yggdrasil-idle's sleep and lid, the battery watch |
+| What an update left to repair: `/run/labyrinth-update-problem.json`, root's (another account's file there is not read), there while an update has left something to repair, above all while this computer may not start again, and written or removed before the hold above goes; so Yggdrasil looks for it once nothing holds. A JSON object with the texts `title` and `text`, shown as they are (control characters apart, 80 and 1000 characters at most), and `command`, what repairs it in a terminal (200 at most; Yggdrasil shows it and never runs it). That the file is there counts: one that cannot be read, or is over 1 MiB, gets words of Yggdrasil's own. One exception: a note that can be read and has `may_restart` with the value `true` counts as none here, since this computer starts by itself all the same; without the key, or with anything else in it, it holds as before. While an update holds, that comes first, since it may be the repair. The restart, the shutdown, the log-out and Hibernate ask then; what sleeps by itself only suspends, except on an almost empty battery. On a system without this file nothing asks | Labyrinth OS (its docs/CONTRACTS.md, "How it ended") | `packages/yggdrasil-conf/src/hold.rs` (`note`): `yggdrasil-logout`, the session's end and Safe Mode's restart, the login screen's Restart and Shut down (`packages/lock/src/power.rs`), Hibernate in the panel, yggdrasil-idle's hibernation and lid |
 | `sarina fleet-status --json` | Sarina | the Agents bar add-on (`packages/agent-usage`) |
 | Sarina's app host on `$XDG_RUNTIME_DIR/labyrinth-sarina/app.sock` (protocol 1.0; this account's peer only, checked with SO_PEERCRED): one JSON object per line, a `hello` each way (the host's names itself `sarina` and lists the `ops` it answers; the window shows only those), then requests by `id` (`state`, `sessions`, `session`, `start`, `cancel`, `approve`, `events`, `memory`, `memory_review`, `tiers`; at most 1 MiB a line, answers at most 16 MiB; `too_large` keeps the request's `id`, `"id": null` only for a line the host could not use; a second answer to a card is `conflict`) and events after a `seq` (`resync` when some left the host's ring, `sessions_changed` with `run_id` "" when a conversation was saved; event lines have no bound, so the window caps every line at 16 MiB and skips an event past it: a notice, the link made again, `events` after that event, the state and conversation read again) (Sarina's docs/CONTRACTS.md, "The app host") | Sarina | Sarina's window (`packages/sarina`; every field it reads is in `src/proto.rs`) |
 | `fwupdmgr get-updates --json`, `get-remotes --json`, `refresh` and `update --no-reboot-check --no-metadata-check DEVICE-ID` (fwupd 2.x; its polkit actions decide what needs a password) | fwupd (Arch's package), brought by the OS's component `firmware-updates` (Labyrinth's components.json and Agora entry of that id) | Settings > General > Software Update > Firmware (`packages/settings/src/firmware.rs`) |

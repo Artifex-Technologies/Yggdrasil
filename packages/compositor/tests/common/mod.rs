@@ -2063,6 +2063,13 @@ impl App {
 
     /// [`App::start`] with arguments.
     pub fn start_with(comp: &Compositor, bin: &Path, bus: Option<&Bus>, env: &[(&str, &str)], args: &[&str]) -> App {
+        let (mut cmd, log) = App::command(comp, bin, bus, env, args);
+        let child = dies_with_test(&mut cmd).spawn().unwrap_or_else(|e| panic!("{} starts: {e}", bin.display()));
+        App { child, log }
+    }
+
+    /// The same, not started yet, and the file that gets what it prints.
+    pub fn command(comp: &Compositor, bin: &Path, bus: Option<&Bus>, env: &[(&str, &str)], args: &[&str]) -> (Command, PathBuf) {
         let name = bin.file_name().unwrap().to_string_lossy().into_owned();
         let log = comp.dir.join(format!("{name}.log"));
         let home = comp.dir.join("home");
@@ -2097,8 +2104,7 @@ impl App {
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(&log).unwrap())
             .stderr(std::fs::File::options().append(true).open(&log).unwrap());
-        let child = dies_with_test(&mut cmd).spawn().unwrap_or_else(|e| panic!("{name} starts: {e}"));
-        App { child, log }
+        (cmd, log)
     }
 
     pub fn log(&self) -> String {

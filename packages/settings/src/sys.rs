@@ -200,7 +200,7 @@ pub struct Network {
     pub air_error: String,
     /// What Settings remembers between visits: when each access point was first and last heard, each network's last lease.
     pub memory: std::sync::Arc<crate::wifimem::Memory>,
-    /// The adapters' hardware addresses (yggdrasil-netjoin, read over D-Bus; none with a fixture), and whether the system gives
+    /// The adapters' hardware addresses (yggdrasil-netjoin, read over D-Bus; with a fixture its own), and whether the system gives
     /// each Wi-Fi network a private address of its own (NetworkManager's configuration): the join window shows them.
     pub addresses: Vec<yggdrasil_netjoin::mac::Adapter>,
     pub private_wifi: bool,
@@ -355,7 +355,7 @@ pub fn network() -> Network {
         air: Default::default(),
         air_error: String::new(),
         memory: Default::default(),
-        addresses: if crate::fixture::get().is_some() { vec![] } else { yggdrasil_netjoin::mac::adapters() },
+        addresses: crate::fixture::get().map_or_else(yggdrasil_netjoin::mac::adapters, |f| f.adapters()),
         private_wifi: crate::fixture::get().is_none() && yggdrasil_netjoin::mac::nm_private_wifi(),
         through: if crate::fixture::get().is_some() {
             None

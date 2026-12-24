@@ -70,7 +70,11 @@ impl App {
         }
         let may = self.waiting.out.is_none_or(|until| Instant::now() < until);
         self.waiting.on = match on {
-            Some(PtrFocus::X11(x, _)) if may && x.alive() && (!self.x11_taken(&x) || self.waiting.out.is_none() && x.scaled_from().is_some()) => Some(x),
+            Some(PtrFocus::X11(x, _))
+                if may && x.alive() && (!self.x11_taken(&x) || self.waiting.out.is_none() && x.scaled_from().is_some()) =>
+            {
+                Some(x)
+            }
             _ => None,
         };
         self.waiting.on.is_some()

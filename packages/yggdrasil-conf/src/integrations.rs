@@ -151,8 +151,21 @@ pub fn all_in(dirs: &[PathBuf]) -> Vec<Integration> {
     m.into_values().collect()
 }
 
+/// The folders `read_from` named.
+static FOLDERS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// From here on this program reads its integrations from `folders` alone and not from the system's: for the test that lays out
+/// Settings' pages on made-up systems, where what is installed on the computer it runs on must not count. To be called before
+/// anything asks, since `security` and the branding keep their first answer.
+pub fn read_from(folders: Vec<PathBuf>) {
+    let _ = FOLDERS.set(folders);
+}
+
 pub fn all() -> Vec<Integration> {
-    all_in(&[crate::dirs::system_data().join("integrations"), crate::dirs::system_config().join("integrations")])
+    match FOLDERS.get() {
+        Some(folders) => all_in(folders),
+        None => all_in(&[crate::dirs::system_data().join("integrations"), crate::dirs::system_config().join("integrations")]),
+    }
 }
 
 /// The integrations of one kind ("assistant", "packages", "security", "branding", "settings-page").

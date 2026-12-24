@@ -594,11 +594,10 @@ fn gauge(
     let t = paint::text_width(&fonts.bold, 13.0 * s, title);
     paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - t / 2.0, (y + 89.0) * s, WHITE, title);
     // the processor or card's name over up to two lines
-    let lines = crate::fylgja::wrap(&fonts.regular, 8.5 * s, sub, (w - 8.0) * s);
-    for (i, l) in lines.iter().take(2).enumerate() {
-        let l = fit(&fonts.regular, 8.5 * s, l, (w - 8.0) * s);
-        let lw = paint::text_width(&fonts.regular, 8.5 * s, &l);
-        paint::draw_text(pix, &fonts.regular, 8.5 * s, cx * s - lw / 2.0, (y + 101.0 + 11.0 * i as f32) * s, dim(), &l);
+    let (lines, _) = crate::fylgja::wrap(&fonts.regular, 8.5 * s, sub, (w - 8.0) * s, 2);
+    for (i, l) in lines.iter().enumerate() {
+        let lw = paint::text_width(&fonts.regular, 8.5 * s, l);
+        paint::draw_text(pix, &fonts.regular, 8.5 * s, cx * s - lw / 2.0, (y + 101.0 + 11.0 * i as f32) * s, dim(), l);
     }
     // the chips side by side, centred, a new row when they would not fit
     for (r, row) in chip_rows(chips).iter().enumerate() {

@@ -28,6 +28,16 @@ fi
 
 pub const NVIDIA_DROPIN_TEXT: &str = r#"# Yggdrasil (Settings > Appearance > Boot screen): NVIDIA's driver starts inside the start-up image, so the boot screen is drawn
 # through it at the screen's own resolution from the first moment (it loaded later and took the screen over mid-animation).
+# With the "?" the image of a kernel that has no such module (linux-lts beside the main one) is built without it.
+for _m in nvidia nvidia_modeset nvidia_uvm nvidia_drm; do
+  [[ " ${MODULES[*]} " == *" $_m "* || " ${MODULES[*]} " == *" $_m? "* ]] || MODULES+=("$_m?")
+done
+unset _m
+"#;
+
+/// The same as it was written until 2026-12-23: a kernel without the modules had errors in every build of its image.
+pub const NVIDIA_DROPIN_TEXT_BEFORE: &str = r#"# Yggdrasil (Settings > Appearance > Boot screen): NVIDIA's driver starts inside the start-up image, so the boot screen is drawn
+# through it at the screen's own resolution from the first moment (it loaded later and took the screen over mid-animation).
 for _m in nvidia nvidia_modeset nvidia_uvm nvidia_drm; do
   [[ " ${MODULES[*]} " == *" $_m "* ]] || MODULES+=("$_m")
 done
@@ -121,12 +131,34 @@ mod tests {
 
     #[test]
     fn the_nvidia_dropin_adds_its_modules_once() {
-        for (mods, want) in
-            [("", "nvidia nvidia_modeset nvidia_uvm nvidia_drm"), ("btrfs nvidia", "btrfs nvidia nvidia_modeset nvidia_uvm nvidia_drm")]
-        {
+        for (mods, want) in [
+            ("", "nvidia? nvidia_modeset? nvidia_uvm? nvidia_drm?"),
+            ("btrfs nvidia", "btrfs nvidia nvidia_modeset? nvidia_uvm? nvidia_drm?"),
+            ("'nvidia_drm?' nvidia_uvm", "nvidia_drm? nvidia_uvm nvidia? nvidia_modeset?"),
+        ] {
             let script = format!("MODULES=({mods})\n{NVIDIA_DROPIN_TEXT}\n{NVIDIA_DROPIN_TEXT}\necho \"${{MODULES[*]}}\"\n");
             assert_eq!(bash(&script), want);
         }
+    }
+
+    /// mkinitcpio's own function for a module, for a kernel that has none.
+    #[test]
+    fn a_kernel_without_nvidias_modules_has_no_error_in_its_image() {
+        let functions = "/usr/lib/initcpio/functions";
+        if !Path::new(functions).exists() {
+            return eprintln!("skipped: no mkinitcpio here");
+        }
+        let d = scratch("no-nvidia");
+        let build = |dropin: &str| {
+            let root = d.display();
+            bash(&format!(
+                "source {functions}; declare -A _addedmodules _modpaths; KERNELVERSION=1.0-none _optmoduleroot={root}; error() {{ printf \"$1\\n\" \"${{@:2}}\"; }}\n\
+                 MODULES=()\n{dropin}\nfor m in \"${{MODULES[@]}}\"; do add_module \"$m\"; done\necho \"${{#MODULES[@]}} asked for\"\n"
+            ))
+        };
+        assert_eq!(build(NVIDIA_DROPIN_TEXT), "4 asked for");
+        assert!(build(NVIDIA_DROPIN_TEXT_BEFORE).starts_with("module not found: 'nvidia'\n"), "the file as it was");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

@@ -49,8 +49,8 @@ Mounted (the folder is in `/proc/self/mountinfo`), Mounting (the unit is startin
 browser sign-in that was not finished: the remote has no token), Not mounted; a sync app's folder is Ready or Folder missing.
 Settings reads the mount table and one `systemctl --user show` every 3 seconds while its page is open and in front, and
 rclone's remotes when the page opens, after a change and while a sign-in is awaited. Minos reads only the mount table, on a
-thread every 3 seconds while it has a remote to watch, and draws again only when something changed; it never starts rclone
-for the sidebar.
+thread every 3 seconds while it has a remote or Proton Drive to watch, and draws again only when something changed; it starts
+rclone for the sidebar only to ask how full a mounted drive is, every five minutes at most.
 
 ## Removing
 

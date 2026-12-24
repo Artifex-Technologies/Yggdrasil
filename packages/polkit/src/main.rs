@@ -1,9 +1,11 @@
 //! yggdrasil-polkit: the desktop's questions that need an answer typed or confirmed, each in a small box of its own: the administrator
 //! password (polkit's authentication agent), Wi-Fi and VPN passwords (NetworkManager's secret agent, netagent.rs) and Bluetooth
-//! pairing (BlueZ's agent, btagent.rs). Run in the session (autostart):
+//! pairing (BlueZ's agent, btagent.rs). It also draws the box of a log-out, restart or shutdown that waits for an update
+//! (wait.rs), which must be there without the panel too. Run in the session (autostart):
 //!
 //!   yggdrasil-polkit                 serve this login session (replaces KDE's polkit agent: only one agent per session can be registered)
 //!   yggdrasil-polkit --process PID   serve only that process (for testing: `pkexec` run from PID asks this agent)
+//!   yggdrasil-polkit --wait          the box of a waiting restart, for yggdrasil-logout: what it shows comes on stdin (wait.rs)
 //!
 //! When something asks for administrator rights, polkit calls this program; it shows a password box, hands the password to polkit's
 //! own helper (which checks it through PAM and tells polkit the result), and wipes the password from memory. It never decides
@@ -11,9 +13,11 @@
 
 mod agent;
 mod btagent;
+mod early;
 mod helper;
 mod netagent;
 mod ui;
+mod wait;
 
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -24,6 +28,9 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--dialog") {
         return dialog();
+    }
+    if args.first().map(String::as_str) == Some("--wait") {
+        return wait::run();
     }
     let subject = match args.as_slice() {
         [flag, pid] if flag == "--process" => match pid.parse::<u32>() {

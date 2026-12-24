@@ -57,6 +57,9 @@ pub fn available() -> bool {
 
 /// Runs the check (about 10 seconds; with the download test about 20). Blocks: call it on a thread.
 pub fn run(speed: bool) -> Result<Report, String> {
+    if crate::fixture::get().is_some() {
+        return Err("A made-up system (a fixture): nothing is checked.".into());
+    }
     let (i, cmd) = monitor().ok_or("There is no Wi-Fi check on this computer.")?;
     let name = i.get("name").unwrap_or("The security monitor");
     let mut c = std::process::Command::new(&cmd[0]);

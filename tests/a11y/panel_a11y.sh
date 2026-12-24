@@ -10,7 +10,8 @@
 # start button opens the start menu; that the reader's focus follows the arrow keys along Fylgja's section titles; that
 # Fylgja's Wallpaper section lists its pictures, the one in use as "current"; that a question which waits for an answer has its
 # buttons in the kept list, where a reader's click answers it at once, and the keyboard once it was there to be read
-# (YGGDRASIL_PANEL_SEEN_MS makes that three seconds here; a debug build alone reads it), for as long as its program waits; and, in
+# (YGGDRASIL_PANEL_SEEN_MS makes that three seconds here; a debug build alone reads it), for as long as its program waits; that a
+# text longer than its row is read whole, and has a caret in the open list that a reader's click and the keyboard press; and, in
 # the Windows-style layout, that quick settings (opened by the call Super+A makes) is a dialog whose tiles, arrows and sliders say
 # what they are and their state, with the made-up Wi-Fi, Bluetooth and sound of tests/screenshots/panel-fixture.json
 # (YGGDRASIL_PANEL_FIXTURE, which only a debug build reads), and that a reader's click on the Wi-Fi arrow opens the Wi-Fi page
@@ -263,6 +264,34 @@ tree_until kept 'button "Yes" - A11y test: third actions=click'
 kill "$asker"
 check "no buttons once the program that asked is gone" tree_until gone 'button "Yes" - A11y test: third actions=click'
 check "and the notification still there" grep -q '^      list item "A11y test: third"' "$W/tree"
+
+# a text longer than its row in the list (YGG-550): a reader has all of it in any case; in the open list its caret says whether the
+# row shows it all, and the reader follows the keyboard onto it
+long="The update was cut short, and this computer may not start again before it is repaired: do not switch it off until then"
+bus call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Notify 'susssasa{sv}i' \
+    "Long test" 0 "" "Warning" "$long" 0 2 urgency y 0 suppress-sound b true 0 > /dev/null
+caret() { kept "button \"Whole text, $1\" - Long test: Warning actions=click"; }
+no_caret() { ! caret hidden && ! caret shown; }
+whole_text() { grep -qxF "      list item \"Long test: Warning\" - $long" "$W/tree"; }
+check "the whole of a long text" tree_until whole_text
+check "no caret while no list is open" no_caret
+bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 3 > /dev/null
+check "its caret in the open list" tree_until caret hidden
+walk --press "Whole text, hidden" "Kept notifications"
+check "a reader's click there opens its row out" tree_until caret shown
+for _ in $(seq 50); do [ "$(ctl focus | cut -f1,2)" = "$start_menu" ] && break; sleep 0.1; done
+ctl key Down > /dev/null
+for _ in $(seq 50); do
+    reader=$(walk --focused 2> /dev/null)
+    [ "$reader" = 'button "Whole text, shown"' ] && break
+    sleep 0.1
+done
+check "the reader's focus on the caret the keyboard is on (${reader:-nothing})" [ "$reader" = 'button "Whole text, shown"' ]
+ctl key Return > /dev/null
+check "Enter closes the row" tree_until caret hidden
+check "with the whole text still there for the reader" whole_text
+ctl key Escape > /dev/null
+check "no caret once the list is closed" tree_until no_caret
 
 # quick settings (the Windows-style layout, YGG-20): the panel follows panel.conf at once; the D-Bus call Super+A makes opens it
 printf 'layout = windows\n' > "$W/home/.config/yggdrasil/panel.conf"

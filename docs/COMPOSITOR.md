@@ -753,7 +753,7 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
 packages/compositor/Cargo.toml): Smithay's main branch (followed; at 907cdaa7, merged in)
-with twenty-four commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
+with twenty-five commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
 after setting the primary screen: "Tried by hand", above); clamp a layer surface's size at i32::MAX and `_GTK_FRAME_EXTENTS`

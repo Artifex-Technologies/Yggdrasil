@@ -207,7 +207,11 @@ pub fn installed() -> bool {
 }
 
 fn helper() -> Option<&'static str> {
-    std::path::Path::new(HELPER).exists().then_some(HELPER)
+    let there = match crate::fixture::get() {
+        Some(f) => f.answer(HELPER, &["get"]).is_some(),
+        None => std::path::Path::new(HELPER).exists(),
+    };
+    there.then_some(HELPER)
 }
 
 impl Panel {
@@ -380,7 +384,7 @@ impl Panel {
                         let mut name = p.name.clone();
                         // wide enough for a long name, leaving the speed its room
                         let width = (ui.available_width() - 40.0).clamp(180.0, 420.0);
-                        if ui::field(ui, pal, &mut name, hint, width, false).changed() {
+                        if ui::field(ui, pal, &mut name, hint, width, false).accessible_name(format!("Name of port {n}")).changed() {
                             p.name = name.chars().filter(|c| !c.is_control()).take(NAME_MAX).collect();
                             changed = true;
                         }

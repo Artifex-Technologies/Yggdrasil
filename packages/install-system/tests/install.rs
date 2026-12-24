@@ -266,7 +266,7 @@ fn beside_windows_the_boot_menu_starts_windows_from_its_efi_partition() {
     for (a, _) in &f.calls {
         assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
         if a.iter().any(|x| x == "/dev/vdz1") {
-            assert!(a[0] == "blkid" || (a[0] == "mount" && a.len() == 3), "{a:?}");
+            assert!(a[0] == "blkid" || a[..2] == ["fsck.fat", "-a"] || (a[0] == "mount" && a.len() == 3), "{a:?}");
         }
         let own = if a[0] == "chroot" { &a[4..] } else { &a[..] };
         if own.iter().any(|x| x.contains("boot/efi")) && own[0] != "mount" && own[..2] != ["sync", "-f"] {
@@ -1265,6 +1265,40 @@ fn the_install_mounts_in_a_namespace_of_its_own() {
     let mut rest = synced[0].0[3..].to_vec();
     rest.sort();
     assert_eq!(rest, [format!("{target}/boot/efi"), format!("{target}/home")]);
+}
+
+/// LAB-143: a FAT partition that is kept gets the file check before it is mounted, whatever the check says; one that was just
+/// formatted gets none, and no other file system does.
+#[test]
+fn a_kept_fat_partition_is_checked_before_it_is_mounted() {
+    for code in [0, 1] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.disks[0] = Disk::windows("/dev/vdz");
+        f.disks[0].parts[2].fstype = "ext4".into();
+        if code == 1 {
+            f.fail.push(vec!["fsck.fat".into()]);
+        }
+        let p = manual_plan(&[(
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "/dev/vdz3", "mount": "/home", "format": null},
+                {"part": "new:r", "mount": "/", "format": "btrfs"}]"#,
+        )]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        let on = |dev: &str| {
+            let calls = f.calls.iter().map(|(a, _)| a).filter(|a| a.iter().any(|x| x == dev));
+            calls.map(|a| a[0].as_str()).filter(|a| *a != "blkid").collect::<Vec<_>>()
+        };
+        assert_eq!(on("/dev/vdz1"), ["fsck.fat", "mount"]);
+        assert_eq!(on("/dev/vdz3"), ["mount"]);
+        let fstab = live.read("etc/fstab");
+        assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /boot/efi vfat umask=0077 0 2\n"), "{fstab}");
+        assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz3 /home ext4 noatime 0 2\n"), "{fstab}");
+    }
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(f.program_calls("fsck.fat").is_empty(), "made now");
 }
 
 /// YGG-468: without a mount namespace of its own the install stops at step 1, before anything on the disk changes.
@@ -3101,8 +3135,7 @@ fn with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_a
     assert!(made[1].contains("type=linux"), "{made:?}");
     assert!(f.program_calls("wipefs").is_empty() && f.program_calls("sfdisk").iter().all(|(a, _)| a[1] != "--part-type"));
     let fstab = live.read("etc/fstab");
-    // (the made-up blkid names no file system it did not make: the kept EFI partition's type is not checked here)
-    assert!(fstab.lines().any(|l| l.starts_with("UUID=UUID-OF-_dev_vdz1 /efi ") && l.ends_with(" umask=0077 0 2")), "{fstab}");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /efi vfat umask=0077 0 2\n"), "{fstab}");
     assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz4 /boot vfat umask=0077 0 2\n"), "{fstab}");
     assert!(fstab.contains("UUID=UUID-OF-_dev_vdz5 / btrfs"), "{fstab}");
     assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=UUID=UUID-OF-_dev_vdz5 rootflags=subvol=@ rw\n");
@@ -3120,7 +3153,7 @@ fn with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_a
     for (a, _) in &f.calls {
         assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
         if a.iter().any(|x| x == "/dev/vdz1") {
-            assert!(a[0] == "blkid" || (a[0] == "mount" && a.len() == 3), "{a:?}");
+            assert!(a[0] == "blkid" || a[..2] == ["fsck.fat", "-a"] || (a[0] == "mount" && a.len() == 3), "{a:?}");
         }
     }
     let windows: Vec<&String> = f.out.iter().filter(|l| l.contains("Windows")).collect();

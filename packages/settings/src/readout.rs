@@ -5,8 +5,8 @@
 use std::process::{Command, Stdio};
 
 use eframe::egui::{self, pos2, vec2, Margin, RichText, Sense, Shape, Stroke};
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
+use yggdrasil_ui::{chrome, winsize};
 
 use crate::{cpu, gpu, sys, ui};
 
@@ -19,9 +19,14 @@ pub fn slider_row(ui: &mut egui::Ui, pal: &Palette, first: bool, title: &str, su
     if ui.available_width() >= 600.0 {
         return ui::row(ui, pal, first, title, Some(sub), control);
     }
-    ui::row(ui, pal, first, title, Some(sub), |_| {});
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::right_to_left(egui::Align::Center), control);
-    ui.add_space(4.0);
+    // (one part of the page, as above: see `ui::row_with`)
+    ui.scope(|ui| {
+        ui::row(ui, pal, first, title, Some(sub), |_| {});
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.name_inputs(title, control)
+        });
+        ui.add_space(4.0);
+    });
 }
 
 /// One reading: its name, its value (and a short detail after it) on the left, its last two minutes as a small graph on the
@@ -45,16 +50,19 @@ pub fn metric<T>(
         let r = ui.available_rect_before_wrap();
         ui.painter().hline(r.left()..=r.right(), r.top(), Stroke::new(1.0, pal.border));
     }
+    // as wide as the words are in the font there is (in steps: the graph does not move with each reading)
+    let words = ui::width_of(ui, value, 15.0) + 5.0 + ui::width_of(ui, detail, 11.0);
+    let words = ((words / 25.0).ceil() * 25.0).max(150.0);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 46.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_height(46.0);
-        ui.allocate_ui_with_layout(vec2(150.0, 40.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_width(150.0);
+        ui.allocate_ui_with_layout(vec2(words, 40.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(words);
             ui.label(RichText::new(name).size(12.0).color(pal.dim));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.label(RichText::new(value).size(15.0).color(pal.text));
                 if !detail.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(detail).size(11.0).color(pal.dim)).truncate());
+                    ui.label(RichText::new(detail).size(11.0).color(pal.dim));
                 }
             });
         });
@@ -108,7 +116,7 @@ impl Kind {
             Kind::Cpu => "--cpu-window",
         }
     }
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Kind::Gpu => "Graphics card",
             Kind::Cpu => "Processor",
@@ -146,14 +154,31 @@ enum Body {
     Cpu(cpu::Panel),
 }
 
-struct Window {
+pub const SIZES: winsize::Sizes = winsize::Sizes { usual: [460.0, 760.0], least: [380.0, 420.0] };
+
+pub struct Window {
     kind: Kind,
     body: Body,
 }
 
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+impl Window {
+    pub fn new(kind: Kind, ctx: &egui::Context) -> Window {
+        let body = match kind {
+            Kind::Gpu => Body::Gpu(gpu::Panel::new(ctx)),
+            Kind::Cpu => Body::Cpu(cpu::Panel::new(ctx)),
+        };
+        Window { kind, body }
+    }
+
+    pub fn draw(&mut self, ui: &mut egui::Ui) {
         theme::apply_accessibility(ui.ctx());
+        SIZES.keep(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
         let accent = theme::system_accent();
@@ -191,12 +216,7 @@ pub fn window_main(kind: Kind, signals: Option<std::fs::File>) -> eframe::Result
         return Ok(());
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([460.0, 760.0])
-            .with_min_inner_size([380.0, 420.0])
-            .with_title(kind.title())
-            .with_app_id(kind.app_id())
-            .with_decorations(false),
+        viewport: SIZES.open(egui::ViewportBuilder::default()).with_title(kind.title()).with_app_id(kind.app_id()).with_decorations(false),
         ..Default::default()
     };
     eframe::run_native(
@@ -207,11 +227,7 @@ pub fn window_main(kind: Kind, signals: Option<std::fs::File>) -> eframe::Result
             if let Some(s) = signals {
                 crate::quit::close_on_signals(&cc.egui_ctx, s, || {});
             }
-            let body = match kind {
-                Kind::Gpu => Body::Gpu(gpu::Panel::new(&cc.egui_ctx)),
-                Kind::Cpu => Body::Cpu(cpu::Panel::new(&cc.egui_ctx)),
-            };
-            Ok(Box::new(Window { kind, body }))
+            Ok(Box::new(Window::new(kind, &cc.egui_ctx)))
         }),
     )
     // the lock is held until here

@@ -19,8 +19,9 @@ jobs:
         # pixman: the compositor's software renderer (its headless tests run a compositor in the container); seatd: libseat, which
         # the compositor's hardware backend links (it is never started here); xorg-xwayland: its X11 tests (tests/x11.rs);
         # pipewire and clang: yggdrasil-screencast (PipeWire's headers through bindgen, and a PipeWire of its own in its test);
-        # ntfsprogs and ntfs-3g: install-system's shrink of Windows' partition, on image files (tests/ntfs_images.rs)
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g
+        # ntfsprogs and ntfs-3g: install-system's shrink of Windows' partition, on image files (tests/ntfs_images.rs);
+        # 7zip: Minos's archives
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
@@ -165,16 +166,17 @@ jobs:
           # the session's window keys and log-out (yggdrasil-snap, -close, -logout), on the compositor through yggdrasil-wm
           (cd packages/wm && cargo build --locked)
           (cd packages/idle && cargo build --locked)
+          (cd packages/polkit && cargo build --locked)
           # the lock screen's test build goes to a folder of its own, never mixed up with the real one (the screensaver and the
           # login screen, which are built with it, too)
           (cd packages/lock && cargo build --locked --features test-auth --target-dir "$GITHUB_WORKSPACE/target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter)
           # Yggdrasil's cursor theme as yggdrasil-theme draws it, for the pointer test
           (cd packages/theme && cargo build --locked --bin ygg-cursors)
           target/debug/ygg-cursors target/test-cursors/Yggdrasil
-          (cd packages/compositor && cargo test --locked --no-run --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input)
+          (cd packages/compositor && cargo test --locked --no-run --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold)
           (cd packages/idle && cargo test --locked --no-run --test lock_again)
       - name: Headless tests with Yggdrasil's programs
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           cd packages/compositor
           YGGDRASIL_TEST_PANEL="$GITHUB_WORKSPACE/target/debug/yggdrasil-panel" \
@@ -186,9 +188,10 @@ jobs:
           YGGDRASIL_TEST_CLOSE="$GITHUB_WORKSPACE/target/debug/yggdrasil-close" \
           YGGDRASIL_TEST_LOGOUT="$GITHUB_WORKSPACE/target/debug/yggdrasil-logout" \
           YGGDRASIL_TEST_IDLE="$GITHUB_WORKSPACE/target/debug/yggdrasil-idle" \
+          YGGDRASIL_TEST_POLKIT="$GITHUB_WORKSPACE/target/debug/yggdrasil-polkit" \
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
-            cargo test --locked --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input -- --test-threads=2
+            cargo test --locked --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold -- --test-threads=2
       - name: yggdrasil-idle and its lock screen, ended and started again (a stand-in logind on a bus of the test's own)
         timeout-minutes: 10
         run: |
@@ -205,8 +208,8 @@ jobs:
           # egui apps (eframe's AccessKit), drawn in software as in the headless tests above
           tests/a11y/settings_a11y.sh target/debug/yggdrasil-settings target/debug/minos
           tests/a11y/installer_a11y.sh target/debug/yggdrasil-installer
-      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, the default picture, its accessibility copy)
-        timeout-minutes: 10
+      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, what stands in the way of a restart, the default picture, its accessibility copy)
+        timeout-minutes: 15
         run: |
           cd packages/lock
           YGGDRASIL_TEST_CAGE_REQUIRED=1 cargo test --locked --test greeter_screens
@@ -237,6 +240,8 @@ jobs:
           su ci -c "cd '$GITHUB_WORKSPACE' && for d in packages/pkgbuilds/*/; do (cd \$d && makepkg --printsrcinfo >/dev/null) || exit 1; done"
       - name: The compositor package's install note names the builds left in /usr/local
         run: tests/pkgbuilds/compositor_install.sh
+      - name: What the packages start by themselves starts in Yggdrasil's session only
+        run: YGGDRASIL_TEST_SYSTEMD_REQUIRED=1 tests/pkgbuilds/autostart_entries.sh
       - name: No lock file holds blocking 1.7.0 (its idle threads never exit; docs/PANEL.md)
         run: |
           bad=""
