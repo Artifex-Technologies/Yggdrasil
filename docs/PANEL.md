@@ -17,6 +17,54 @@ screen shows its sign-in on the same display ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)
 
 ![The calendar, from the date in the top bar](../assets/screenshots/calendar.png)
 
+## When the bar is full
+
+A small screen, large text or a busy day, and there is more to show than the bar has room for. Then its things get smaller or go
+behind an arrow, one after the other, and none lies under the notch or over another. `packages/panel/src/barplan.rs` decides it,
+for both halves of the top bar and for the far end of the taskbar.
+
+What gives way on the right, first to last, and of a kind the one furthest from the clock first:
+
+1. The tray's icons go behind the arrow. (One that its app keeps hidden is always there, and so is any past the eighth.)
+2. The bar add-ons that have an icon lose their text.
+3. The add-ons go behind the arrow, those that ask for attention (red) after all others.
+4. Bluetooth goes, then the network.
+5. The clock loses its date, then the battery its number.
+
+The time, the number of unread notifications and the signs (a shared screen, [INTEGRATIONS.md](INTEGRATIONS.md), "The screen
+sharing item") never go. Only a narrow screen with large text comes to the end of this list: there the battery goes behind the
+arrow too, and a sign shows its picture without the word.
+
+On the left the name of the app in front goes first. Then the desktops become one button with the number of the current one: a
+click on it lists them all, with **New desktop** at the end, and a right click opens the current desktop's menu.
+
+**The arrow** is there only while something is behind it, and wide enough for a finger. It has a red dot while an add-on
+behind it asks for attention, and an amber one while one warns. A click opens the list: each row has the icon, the name and, for
+an add-on, its text, and a click on it does what a click on the bar does. An add-on's card and an app's menu then open at the
+arrow. A second click on the arrow, Escape or a click elsewhere closes the list. The open list has the keyboard: Up, Down and Tab
+go from row to row, Home and End to the first and the last, Enter or Space presses the row that is lit. An app's menu that opens
+from there goes on the same way. When there is room for everything again, the list closes and the arrow goes.
+
+**Nothing jumps.** A countdown has the room of the widest digits until it is over, so its neighbours stand still while it runs.
+What went comes back only when there are 12 units to spare. And the room ends at the closed notch, also while Fylgja is open.
+A countdown behind the arrow, or shown as its icon alone, wakes nothing: the clock goes by seconds only for one that is to be seen.
+
+**A tiling screen's bar** has the app's name and the clock, no add-ons, no tray and no arrow. The signs are at its right end.
+
+**On the taskbar** the start button and the first four apps keep their room as long as something else can give way. The status
+button (network, sound and battery) and the date and time button always stay; along the bottom or the top the second loses its date
+when nothing else can go. A side taskbar shows an add-on's icon alone in any case, and the text of one that has no icon. The arrow
+points to where its list opens.
+
+Tests: `barplan.rs` (the order, every width from 800 to 3840 units, a countdown, the 12 units), `pills.rs` and `taskbar.rs` (the
+drawn bar and the taskbar on its four edges, from 800 pixels on, text from 100 to 175 %, three sets of things: nothing under the
+notch or over another, everything on the bar or in the list), `foldlist.rs` (the list) and, on the headless compositor by mouse,
+finger and keys, `a_crowded_bar_keeps_the_sign_and_lists_the_rest`, `a_crowded_taskbar_keeps_the_sign_and_lists_the_rest` and
+`a_tiling_screens_bar_shows_the_sign` (`packages/compositor/tests/apps.rs`).
+
+Known limitations: no key opens the list, since the bar itself takes no keyboard (a screen reader's click does open it). An add-on
+that has only a text, such as Agents, cannot get smaller and goes behind the arrow at once.
+
 ## Apps and icons appear at once
 
 An app installed or removed shows in the start menu, search and the dock at once, and so does a new or replaced icon: the
@@ -24,6 +72,61 @@ panel watches the app folders (every XDG data folder's `applications`, Flatpak's
 the folders of the icon packs in use (inotify), and takes up a package's burst of files once it has been quiet for 0.5 s.
 Folders that are not there yet (Flatpak before its first app) are waited for. Past the inotify watch limit the panel says so
 once in its log and looks every 4 s instead.
+
+## The wallpaper
+
+The panel draws the wallpaper, and a picture for a large screen takes a while to make. Until YGG-586 the panel made it between two
+draws: at every start and at every step of the slideshow the bar, the dock and the pop-ups stood still for half a second or
+more. Now a thread of its own makes it (`packages/panel/src/wallpaper.rs`), and the panel shows it when it is there.
+
+- **One thread for one picture file.** It reads the file once, however many screens there are (an SVG or a GIF, which resvg draws,
+  once more for each size), makes the picture for each of them in the screen's own points (at a scale of 1.5 too, so nothing scales
+  it a second time), and ends. The picture fills the screen and is cut evenly on the two sides that are over, as always.
+- **What is up stays** until the new picture is there, and then it changes in one step. At the start nothing is up yet: the bar
+  and the dock are there at once, over the compositor's own dark ground, and the picture follows. No other colour is shown first.
+- **The newest choice counts.** Its picture is begun at once. The work on an older one is given up at the next row of the picture or
+  the next 64 kB of the file, and the older one never shows. What a decoder does in one go is ended first (a WebP, a GIF, an SVG, the
+  last step of a progressive JPEG: up to a second for a very large one); so that quick choices do not pile up, only one WebP is
+  decoded at a time.
+- **A file that cannot be shown** changes nothing, and the log says once which file and why: it is not there, it is broken or cut
+  short, it is a folder or a pipe, it has more than 268 million points (2^28), or it is over 64 MB and neither PNG, JPEG nor WebP.
+  It is tried again when it is chosen again and when the screens change. A PNG, a JPEG and a WebP are known by what is in the
+  file, whatever its name; an SVG has to be called .svg, and a GIF needs an ending of any kind.
+- **Memory.** There is one finished picture for each screen (20 MB at 3440x1440), and the compositor reads it where it is, so
+  the panel copies nothing. It is kept, so a screen has its picture at once when it comes back or when the panel makes its surfaces
+  again (a game ends). One that no screen shows any more goes when the next one is there; what the work itself takes (the whole
+  picture as it was read, 72 MB for 24 million points) goes with the thread.
+
+The scaling (`packages/panel/src/scaler.rs`) is my own, in whole numbers, and the compiler turns its loops into the processor's
+instructions for many numbers at once, on a PC and on a Raspberry Pi. When a picture gets smaller, each point of the screen is the
+average of all that lies under it: thin lines stay even and a large photo does not look grainy. When it gets larger, it goes
+through the filter it went through before (Mitchell and Netravali's) and comes out the same to one step of colour in 255. At the
+screen's own size it is copied.
+
+From the file to the finished picture on my PC, optimised build, in ms; the time on the clock and the processor's are the same,
+for it is one thread:
+
+| Picture | 3440x1440, before | now | 1920x1080, before | now |
+| --- | --- | --- | --- | --- |
+| PNG of few colours, 2560x1080 | 365 | 31 | 77 | 15 |
+| photo, PNG, 2560x1080 | 398 | 60 | 105 | 42 |
+| photo, PNG, 1920x1080 | 482 | 51 | 86 | 35 |
+| photo, JPEG, 6000x4000 (24 million points) | 624 | 135 | 285 | 131 |
+
+A JPEG of that size that keeps its colours in full (4:4:4) takes about 190 ms and one stored in passes (progressive) about a third of
+a second: nearly all of it is the reading, which I do not do myself, and nothing waits for it.
+
+All of the time before was the main thread's. Now a change of wallpaper costs that thread 1 to 2 ms.
+
+With a screen of 3440x1440, over 40 large pictures one after the other, the panel stays at 17 MB resident (73 MB before) and the
+compositor at 72 MB (92 MB before): there were three finished pictures for a screen, and now there is one.
+
+Checked in `packages/panel`: the scaler against a slow one that does the sums as they are written down, at whole and at odd
+scales (`scaler.rs`), and the thread with files that are read when the test says so (`wallpaper.rs`). On the headless compositor
+(`packages/compositor/tests/apps.rs`): `the_bar_and_the_dock_do_not_wait_for_a_wallpaper` holds the thread in the middle of its
+work, and the dock answers the pointer all the same; `each_screen_has_the_wallpaper_in_its_own_points_from_one_reading`; and
+`a_newer_wallpaper_overtakes_an_older_one_and_a_broken_one_changes_nothing`, which also looks at what is left afterwards: no
+thread, no wake-up, one picture.
 
 ## A restart while programs are updated
 
@@ -168,9 +271,9 @@ colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or to
 size.
 
 - **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
-  middle; at the far end the bar add-ons, the tray's icons (the ones with no room and the hidden ones behind a chevron), the
-  status button (the network's and the sound's icons, and a laptop's battery) and the date and time button: the time and the
-  date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
+  middle; at the far end the bar add-ons, the arrow with what there is no room for ([When the bar is full](#when-the-bar-is-full)),
+  the tray's icons, the status button (the network's and the sound's icons, and a laptop's battery) and the date and time button:
+  the time and the date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
   while Do not disturb is on). The focused app has a lit button and a long accent line on the
   side toward the screen's edge, a running one a short line. Clicks are the dock's: focus, minimize, the next window; resting on
   an app lists its windows; a right click opens its menu ("Pin to taskbar" or "Unpin from taskbar"); a pinned app is dragged
@@ -243,8 +346,8 @@ size.
     of its own: that wake-up is set for whichever comes first, the next minute or Focus's end, and while the centre is open,
     the next minute of its countdown (no seconds are shown, so nothing ticks every second).
 - **Screen readers**: the taskbar is a tool bar, "Taskbar", with the buttons the bar and the dock have (the start menu, each app
-  and its state, the add-ons, the tray, the clock); an open menu (the taskbar's, an app's, a tray icon's) is a menu of its
-  entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
+  and its state, the add-ons, the arrow and how many are behind it, the tray, the clock); an open menu (the taskbar's, an app's, a
+  tray icon's, the arrow's list) is a menu of its entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
   can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
   notification centre is a dialog, "Notification centre", whose buttons all have names: each notification by its app and title,
   its caret ("Whole text, hidden"), a question's buttons by their labels, a group's "+N notifications" or "show fewer", Do not
@@ -273,9 +376,9 @@ size.
 The pictures' notifications, Wi-Fi, Bluetooth, sound, what plays, and Fylgja's Top apps and number of processes are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
 of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
 
-Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu
-locked and unlocked), `a11y.rs` (the taskbar and its menu, the notification centre and quick settings with its sliders' steps,
-for a reader), Settings (`layout_tests`: the Dock and Top bar or the Taskbar page by the layout, the alignment's words by the
+Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, what gives
+way at the far end, the menu locked and unlocked), `a11y.rs` (the taskbar and its menu, the notification centre and quick settings
+with its sliders' steps, for a reader), Settings (`layout_tests`: the Dock and Top bar or the Taskbar page by the layout, the alignment's words by the
 edge, the clicks and what they write; `appearance:taskbar`), the installer (the Layout in the plan) and
 yggdrasil-install-system (the account's panel.conf written for Windows-style, none for macOS-style, an unknown layout refused),
 the compositor's table (Win+A), `tests/a11y/panel_a11y.sh` (quick settings over AT-SPI, its Wi-Fi page opened by a reader) and

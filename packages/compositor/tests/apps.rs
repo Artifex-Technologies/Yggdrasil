@@ -45,6 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
+use rustix::fs::inotify::WatchFlags;
 use wayland_client::Proxy;
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
 use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -2851,6 +2852,360 @@ fn the_notch_marks_the_wallpaper_in_use_and_the_slideshow_changes_it() {
     std::thread::sleep(Duration::from_secs(2));
     let idle = wakeups(&p, 3000);
     assert!(idle <= 6, "the slideshow on: {idle} wake-ups in 3 s");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// A picture of one colour that takes a while to make, and a small file: one bit for each point.
+fn large_png(path: &Path, (r, g, b): (u8, u8, u8)) {
+    let side = 8000;
+    let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), side, side);
+    enc.set_color(png::ColorType::Indexed);
+    enc.set_depth(png::BitDepth::One);
+    enc.set_palette(vec![r, g, b]);
+    enc.write_header().unwrap().write_image_data(&vec![0; side.div_ceil(8) as usize * side as usize]).unwrap();
+}
+
+/// Chooses a wallpaper as Settings does.
+fn choose_wallpaper(comp: &Compositor, picture: &Path) {
+    let file = comp.dir.join("home/.config/yggdrasil/wallpaper");
+    std::fs::write(file.with_extension("tmp"), format!("{}\n", picture.display())).unwrap();
+    std::fs::rename(file.with_extension("tmp"), file).unwrap();
+}
+
+/// Counts how often something is done with a file.
+struct Watched(std::os::fd::OwnedFd);
+
+impl Watched {
+    fn of(file: &Path, what: WatchFlags) -> Watched {
+        use rustix::fs::inotify::{add_watch, init, CreateFlags};
+        let watch = init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        add_watch(&watch, file, what).unwrap();
+        Watched(watch)
+    }
+
+    /// Since it was asked last. (What happens again before anybody looks is one event for the kernel: openings are only counted
+    /// if the closings between them are watched too.)
+    fn times(&self) -> usize {
+        use rustix::fs::inotify::{ReadFlags, Reader};
+        let mut room = [std::mem::MaybeUninit::uninit(); 4096];
+        let mut events = Reader::new(&self.0, &mut room);
+        std::iter::from_fn(|| events.next().ok().map(|e| e.events())).filter(|e| !e.contains(ReadFlags::CLOSE_NOWRITE)).count()
+    }
+}
+
+/// The threads of the panel (its process) that are at work on a wallpaper.
+fn at_a_wallpaper(panel: u32) -> Vec<i32> {
+    let Ok(threads) = std::fs::read_dir(format!("/proc/{panel}/task")) else { return vec![] };
+    let is_one = |t: &std::fs::DirEntry| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|name| name.trim() == "wallpaper");
+    threads.flatten().filter(is_one).filter_map(|t| t.file_name().to_str()?.parse().ok()).collect()
+}
+
+/// The panel's thread that makes a wallpaper, held in the middle of its work until this goes, as a debugger holds one (the panel
+/// is the test's own child, so it may). The picture is unfinished for as long as the test looks at the rest.
+struct Held(i32);
+
+impl Held {
+    /// Once it has read the file (`read` watches it): out of a [`large_png`], a small file, it then makes the picture without a
+    /// look at anything else.
+    fn at_work(panel: &mut App, read: &Watched) -> Held {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while read.times() == 0 {
+            assert!(panel.running() && Instant::now() < deadline, "the picture is read: {}", panel.log());
+        }
+        let thread = *at_a_wallpaper(panel.child.id()).first().expect("a thread of its own makes the wallpaper");
+        let mut status = 0;
+        // SAFETY: a thread of the program that this test started; nothing of it is read or changed, and drop lets it go
+        let held = unsafe {
+            libc::ptrace(libc::PTRACE_SEIZE, thread, 0usize, 0usize) == 0
+                && libc::ptrace(libc::PTRACE_INTERRUPT, thread, 0usize, 0usize) == 0
+                && libc::waitpid(thread, &mut status, libc::__WALL) == thread
+        };
+        assert!(held && libc::WIFSTOPPED(status), "the thread is held: {}", std::io::Error::last_os_error());
+        Held(thread)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: as above
+        unsafe { libc::ptrace(libc::PTRACE_DETACH, self.0, 0usize, 0usize) };
+    }
+}
+
+/// How many finished wallpapers a process has in its hands: as files that are open, and mapped into its memory. They have the
+/// name of all the panel's pictures, and are larger than any other (3.4 MB on the smallest screen here).
+fn wallpapers_held(pid: u32) -> (usize, usize) {
+    const LARGE: u64 = 3 << 20;
+    let is_one = |name: &str| name.contains("memfd:yggdrasil-panel");
+    let files = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten().map(|f| f.path());
+    let files = files.filter(|f| std::fs::read_link(f).is_ok_and(|to| is_one(&to.to_string_lossy())));
+    let files = files.filter(|f| f.metadata().is_ok_and(|m| m.len() >= LARGE)).count();
+    let size = |line: &str| {
+        let (from, to) = line.split_once(' ')?.0.split_once('-')?;
+        Some(u64::from_str_radix(to, 16).ok()? - u64::from_str_radix(from, 16).ok()?)
+    };
+    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+    (files, maps.lines().filter(|l| is_one(l) && size(l).is_some_and(|s| s >= LARGE)).count())
+}
+
+/// The panel makes a wallpaper beside everything else (YGG-586; it stood still for half a second to a second and a half before).
+/// The test holds the thread that makes it, so the picture takes as long as the test wants. At the start the bar and the dock are
+/// there before it, over the compositor's own ground and no other colour. When another one is chosen the old one stays, and the
+/// dock answers the pointer, on its app and off it, again and again.
+#[test]
+fn the_bar_and_the_dock_do_not_wait_for_a_wallpaper() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "a wallpaper that takes long");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let shot = || comp.screenshot("HEADLESS-1");
+    let ground = background(&shot());
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    let apps = home.join(".local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(apps.join("ygg-test-app.desktop"), "[Desktop Entry]\nType=Application\nName=App\nExec=true\n").unwrap();
+    std::fs::write(home.join(".config/yggdrasil/dock"), "ygg-test-app\n").unwrap();
+    let (first, second) = (home.join("first.png"), home.join("second.png"));
+    let (green, red) = ((40, 200, 40), (200, 40, 40));
+    large_png(&first, green);
+    large_png(&second, red);
+    choose_wallpaper(&comp, &first);
+    let read = Watched::of(&first, WatchFlags::ACCESS);
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    let held = Held::at_work(&mut p, &read);
+    // (most of the bar is see-through)
+    let drawn = |c: &Compositor, ns: &str| {
+        let layers = c.layers();
+        layer(&layers, ns).is_some_and(|l| shot().share_not((l.at.0, l.at.1, l.size.0, l.size.1), ground) > 0.1)
+    };
+    wait_for(&comp, &mut p, LONG, "the bar and the dock, before the wallpaper", |c| {
+        drawn(c, "yggdrasil-panel") && drawn(c, "yggdrasil-dock")
+    });
+    // (nothing of the panel's lies here)
+    let free = |pic: &Picture| pic.at(640, 360);
+    let becomes = |p: &mut App, old, new| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let now = free(&shot());
+            if now == new {
+                break;
+            }
+            assert_eq!(now, old, "nothing else is seen in between");
+            assert!(p.running() && Instant::now() < deadline, "the wallpaper: {}", p.log());
+        }
+    };
+    assert_eq!(free(&shot()), ground);
+    drop(held);
+    becomes(&mut p, ground, green);
+
+    // the dock as it looks at rest and with the pointer on its app, over this wallpaper
+    let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
+    let look = || -> Vec<(u8, u8, u8)> {
+        let (pic, x, y) = (shot(), dock.at.0 as usize, dock.at.1 as usize);
+        (y..y + dock.size.1 as usize).flat_map(|y| (x..x + dock.size.0 as usize).map(move |x| (x, y))).map(|(x, y)| pic.at(x, y)).collect()
+    };
+    let half = (dock.size.1 - 24) / 2;
+    let (on, off) = (format!("pointer {} {}", dock.at.0 + 14 + half, dock.at.1 + 9 + half), "pointer 640 200");
+    comp.must(off);
+    let at_rest = look();
+    comp.must(&on);
+    wait_for(&comp, &mut p, LONG, "the app lights up under the pointer", |_| look() != at_rest);
+    let lit = look();
+    comp.must(off);
+    wait_for(&comp, &mut p, LONG, "the dock at rest", |_| look() == at_rest);
+
+    let read = Watched::of(&second, WatchFlags::ACCESS);
+    choose_wallpaper(&comp, &second);
+    let held = Held::at_work(&mut p, &read);
+    for _ in 0..3 {
+        comp.must(&on);
+        wait_for(&comp, &mut p, LONG, "the app lights up while the wallpaper is made", |_| look() == lit);
+        comp.must(off);
+        wait_for(&comp, &mut p, LONG, "the dock at rest while the wallpaper is made", |_| look() == at_rest);
+    }
+    assert_eq!(free(&shot()), green, "the old wallpaper stays until the new one is there");
+    drop(held);
+    becomes(&mut p, green, red);
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// Each screen's wallpaper is made in that screen's own points (YGG-586): on a screen at 1.5 a picture as large as the screen is
+/// there point by point, on another it fills the screen and is cut evenly above and below; and the file is opened once for both.
+/// A screen that gets another scale but keeps its points has its picture at once, and one that gets another size a new one; what
+/// no screen shows is let go, here and in the compositor.
+#[test]
+fn each_screen_has_the_wallpaper_in_its_own_points_from_one_reading() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "a wallpaper on two screens");
+    let comp = Compositor::start(&["--output", "1600x900", "--output", "1200x750@1.5"]);
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    std::fs::write(home.join(".config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    // lines one point wide, upright ones above and level ones below, and a red block in the middle
+    let points = |x: usize, y: usize| match (x, y) {
+        (300..900, 225..525) => (200, 30, 30),
+        (_, 0..375) => [(0, 0, 0), (255, 255, 255)][x % 2],
+        _ => [(0, 0, 0), (255, 255, 255)][y % 2],
+    };
+    let wall = home.join("wall.png");
+    let all: Vec<u8> = (0..1200 * 750).map(|i| points(i % 1200, i / 1200)).flat_map(|(r, g, b)| [r, g, b]).collect();
+    Picture { w: 1200, h: 750, rgb: all }.save(&wall);
+    choose_wallpaper(&comp, &wall);
+    let opened = Watched::of(&wall, WatchFlags::OPEN | WatchFlags::CLOSE_NOWRITE);
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    let shown = |size: [(i32, i32); 2]| {
+        move |c: &Compositor| {
+            let layers = c.layers();
+            let of = |name: &str| layers.iter().find(|l| l.namespace == "yggdrasil-wallpaper" && l.output == name).map(|l| l.size);
+            [of("HEADLESS-1"), of("HEADLESS-2")] == size.map(Some)
+        }
+    };
+    wait_for(&comp, &mut p, 60, "both wallpapers", shown([(1600, 900), (800, 500)]));
+    // the free room of the second screen, between its bar and the dock's place, in its own points
+    let as_it_is = |what: &str| {
+        let pic = comp.screenshot("HEADLESS-2");
+        for y in 120..600 {
+            for x in 0..1200 {
+                assert_eq!(pic.at(x, y), points(x, y), "{what}: {x},{y}");
+            }
+        }
+    };
+    as_it_is("at 1.5");
+    // the first screen's is a third larger, 1600x1000, and 50 rows are cut at each side: the block's four edges
+    let pic = comp.screenshot("HEADLESS-1");
+    for (x, y, inside) in [(400, 450, (4, 0)), (1199, 450, (-4, 0)), (800, 250, (0, 4)), (800, 649, (0, -4))] {
+        let at = |k: i32| pic.at((x + inside.0 * k) as usize, (y + inside.1 * k) as usize);
+        assert_eq!(at(1), (200, 30, 30), "inside the block at {x},{y}");
+        let (r, g, b) = at(-1);
+        assert!(r == g && g == b, "outside the block at {x},{y}: {:?}", at(-1));
+    }
+    assert_eq!(opened.times(), 1, "one reading for both screens");
+    let held = || (wallpapers_held(p.child.id()).0, wallpapers_held(comp.child.id()).1);
+    assert_eq!(held(), (2, 2), "one finished picture for each screen");
+
+    // another scale, the same points: the same picture, on a surface of another size
+    comp.must("scale HEADLESS-2 1.25");
+    comp.wait(LONG, "the wallpaper at the new scale", shown([(1600, 900), (960, 600)]));
+    as_it_is("at 1.25");
+    assert_eq!(opened.times(), 0, "nothing is read again");
+    // another size: a new picture for that screen, and the old one goes
+    comp.must("resize HEADLESS-1 1280x720");
+    comp.wait(LONG, "the wallpaper at the new size", shown([(1280, 720), (960, 600)]));
+    let deadline = Instant::now() + Duration::from_secs(LONG);
+    // (the block is 640 wide on it, from 320)
+    while comp.screenshot("HEADLESS-1").at(324, 360) != (200, 30, 30) || !at_a_wallpaper(p.child.id()).is_empty() || held() != (2, 2) {
+        assert!(Instant::now() < deadline, "the picture for the new size, and it alone: {:?}, {}", held(), p.log());
+    }
+    assert_eq!(opened.times(), 1);
+    as_it_is("beside the other screen's change");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// The memory a process has written for itself alone, in kB.
+fn own_memory(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    status.lines().find_map(|l| l.strip_prefix("RssAnon:")?.split_whitespace().next()?.parse().ok()).unwrap()
+}
+
+/// The newest choice counts (YGG-586): a wallpaper chosen while an older one is still being made is the one that shows, and the
+/// older one never does, not afterwards either. A file that is no picture leaves the wallpaper as it is and is told to the log
+/// once; it is tried again when it is chosen again, and when the screens change. Then nothing goes on: no thread is left, one
+/// finished picture is kept and no other memory, and the panel sits still. When the panel is to draw no wallpaper any more,
+/// nothing at all is kept.
+#[test]
+fn a_newer_wallpaper_overtakes_an_older_one_and_a_broken_one_changes_nothing() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "wallpapers chosen fast");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    std::fs::write(home.join(".config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    // (not a session of Yggdrasil's own, in which the panel always draws the wallpaper)
+    let own_wallpaper = |on: &str| std::fs::write(home.join(".config/yggdrasil/panel.conf"), format!("own_wallpaper = {on}\n")).unwrap();
+    own_wallpaper("yes");
+    let (red, green, blue, grey) = ((200, 40, 40), (40, 200, 40), (40, 40, 200), (120, 120, 120));
+    let file = |name: &str| home.join(name);
+    solid_png(&file("red.png"), (32, 18), red);
+    large_png(&file("green.png"), green);
+    solid_png(&file("blue.png"), (32, 18), blue);
+    let free = || comp.screenshot("HEADLESS-1").at(640, 360);
+    let ground = free();
+    choose_wallpaper(&comp, &file("red.png"));
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off")]);
+    wait_for(&comp, &mut p, 60, "the first wallpaper", |_| free() == red);
+
+    // both at once; and the second in the middle of the work on the first, which then takes until the second one is up
+    let pid = p.child.id();
+    let before = own_memory(pid);
+    for in_the_middle in [false, true] {
+        let read = Watched::of(&file("green.png"), WatchFlags::ACCESS);
+        choose_wallpaper(&comp, &file("green.png"));
+        let held = in_the_middle.then(|| Held::at_work(&mut p, &read));
+        choose_wallpaper(&comp, &file("blue.png"));
+        let never_green = |what: &str, p: &mut App, done: &dyn Fn((u8, u8, u8)) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let now = free();
+                assert!(now != green, "the older one shows");
+                if done(now) {
+                    break;
+                }
+                assert!(p.running() && Instant::now() < deadline, "{what}: {}", p.log());
+            }
+        };
+        never_green("the newer one shows", &mut p, &|now| now == blue);
+        drop(held);
+        never_green("the older one is given up", &mut p, &|now| now == blue && at_a_wallpaper(pid).is_empty());
+        choose_wallpaper(&comp, &file("red.png"));
+        wait_for(&comp, &mut p, LONG, "the first wallpaper again", |_| free() == red);
+    }
+
+    // no picture: what is up stays, and the panel, drawn again and again, does not try it again
+    let log = p.log.clone();
+    let told = || std::fs::read_to_string(&log).unwrap().matches("broken.png cannot be shown as the wallpaper").count();
+    let again = ["chosen again", "chosen again after the one that is up", "the screens change"];
+    for (round, tried_again) in again.into_iter().enumerate() {
+        std::fs::write(file("broken.png"), "not a picture").unwrap();
+        choose_wallpaper(&comp, &file("broken.png"));
+        wait_for(&comp, &mut p, LONG, "the log is told", |_| told() > round);
+        if round == 1 {
+            choose_wallpaper(&comp, &file("red.png")); // (taken in by the time the calendar is there)
+        }
+        for open in [true, false, true, false] {
+            bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "ToggleCalendar"]).expect("ToggleCalendar");
+            wait_for(&comp, &mut p, LONG, "the calendar", |c| layer(&c.layers(), "yggdrasil-popup").is_some() == open);
+        }
+        assert_eq!((free(), told()), (red, round + 1));
+        // it is one by now
+        solid_png(&file("broken.png"), (32, 18), grey);
+        if round < 2 {
+            choose_wallpaper(&comp, &file("broken.png"));
+        } else {
+            comp.must("resize HEADLESS-1 1200x700");
+        }
+        wait_for(&comp, &mut p, LONG, &format!("the picture, {tried_again}"), |_| free() == grey);
+        choose_wallpaper(&comp, &file("red.png"));
+        wait_for(&comp, &mut p, LONG, "the first wallpaper again", |_| free() == red);
+    }
+
+    // and nothing is left of all this
+    choose_wallpaper(&comp, &file("blue.png"));
+    let held = || (wallpapers_held(pid).0, wallpapers_held(comp.child.id()).1);
+    wait_for(&comp, &mut p, LONG, "the last wallpaper, one finished picture and no work", |_| {
+        free() == blue && held() == (1, 1) && at_a_wallpaper(pid).is_empty()
+    });
+    // (the large picture is 190 MB while it is made)
+    let after = own_memory(pid);
+    assert!(after < before + (16 << 10), "what the pictures took is given back: {before} kB before, {after} kB after");
+    let idle = wakeups(&p, 3000);
+    assert!(idle <= 6, "after the wallpapers: {idle} wake-ups in 3 s");
+    own_wallpaper("no");
+    wait_for(&comp, &mut p, LONG, "no wallpaper and no picture", |_| free() == ground && held() == (0, 0));
+    own_wallpaper("yes");
+    wait_for(&comp, &mut p, LONG, "the wallpaper again", |_| free() == blue);
+    // none is chosen any more: it goes (for the operating system's own, on a computer that has one)
+    choose_wallpaper(&comp, Path::new(""));
+    wait_for(&comp, &mut p, 60, "the wallpaper gone", |_| free() != blue);
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
@@ -5948,4 +6303,275 @@ fn a_question_makes_way_where_there_is_no_room_for_it() {
         all.map(|l| buttons_in(&t.comp.screenshot("HEADLESS-2"), (l.at.0 + 50, l.at.1, l.size.0 - 60, l.size.1)))
     };
     t.wait(10, "another main screen, a larger one: both questions", |t| there(t).is_some_and(|b| b.len() == 4));
+}
+
+// ------------------------------------------------------------------ a bar with more on it than it has room for (YGG-585)
+
+/// A small laptop's screen.
+const LAPTOP: &[&str] = &["--size", "1280x720"];
+/// What an add-on that asks for attention is drawn in: red, as every sign is, or amber (`Level::colour` in the panel's addons.rs).
+const ALERT: (u8, u8, u8) = (240, 96, 96);
+const WARN: (u8, u8, u8) = (232, 176, 72);
+
+/// The bar add-ons of a busy day and the sign of a shared screen, read from files. Only the one furthest from the clock is amber, and
+/// one counts down. Each has a card with one button, which writes down whose it is; the sign's ends the sharing as yggdrasil-portal
+/// does.
+fn crowd(dir: &Path) {
+    let (confs, state) = (dir.join("addons"), dir.join("home/.local/state/yggdrasil"));
+    [&confs, &state].into_iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+    let act = dir.join("act");
+    let (pressed, sign) = (dir.join("pressed").display().to_string(), state.join("screen-sharing.json").display().to_string());
+    write_script(&act, &format!("#!/bin/sh\necho \"$1\" >> '{pressed}'\n[ \"$1\" != stop ] || echo '{{\"state\": \"off\"}}' > '{sign}'\n"));
+    let conf = |id: &str| {
+        let text =
+            format!("kind = bar-item\nname = {id}\nfile = {}\nact = {}\n", state.join(format!("{id}.json")).display(), act.display());
+        std::fs::write(confs.join(format!("{id}.conf")), text).unwrap();
+    };
+    let all = [
+        ("agents", "warn", "78% · 2d"),
+        ("controllers", "ok", "Full in {countdown}"),
+        ("health", "ok", "Break at 14:00"),
+        ("timer", "ok", "Tea at 14:05 +1"),
+        ("trash", "ok", "2.4 GB"),
+        ("updates", "ok", "3 updates"),
+        ("weather", "ok", "12°C · rain in 40 min"),
+    ];
+    let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 7200;
+    for (id, level, text) in all {
+        let button = format!(r#"{{"buttons": [{{"id": "{id}", "label": "Press", "accent": true}}]}}"#);
+        let json = format!(r#"{{"text": "{text}", "until": {until}, "state": "{level}", "card": [{button}]}}"#);
+        std::fs::write(state.join(format!("{id}.json")), json).unwrap();
+        conf(id);
+    }
+    let battery = r#"{"text": "72 %", "lines": [{"title": "Battery", "value": "72 %", "percent": 72}]}"#;
+    std::fs::write(state.join("yggdrasil-battery.json"), battery).unwrap();
+    ["yggdrasil-battery", "screen-sharing"].into_iter().for_each(conf);
+    shares(dir);
+}
+
+/// A program shares the screen: the sign's file, as yggdrasil-portal writes it.
+fn shares(dir: &Path) {
+    let button = r#"{"buttons": [{"id": "stop", "label": "Stop sharing", "accent": true, "close": true}]}"#;
+    let text = format!(r#"{{"text": "Sharing", "state": "alert", "icon": "screen-shared-symbolic", "card": [{button}]}}"#);
+    std::fs::write(dir.join("home/.local/state/yggdrasil/screen-sharing.json"), text).unwrap();
+}
+
+impl Asked {
+    /// The top bar, or the taskbar.
+    fn bar(&self) -> LayerInfo {
+        let all = self.comp.layers();
+        layer(&all, "yggdrasil-panel").or_else(|| layer(&all, "yggdrasil-taskbar")).expect("a bar").clone()
+    }
+
+    /// From where to where something is drawn in this colour on the bar.
+    fn on_bar(&self, c: (u8, u8, u8)) -> Option<(i32, i32)> {
+        let LayerInfo { at: (x, y), size: (w, h), .. } = self.bar();
+        let pic = self.eye.look((x, y, w, h));
+        let near = |p: (u8, u8, u8)| p.0.abs_diff(c.0).max(p.1.abs_diff(c.1)).max(p.2.abs_diff(c.2)) < 24;
+        let mut there = (x..x + w).filter(|&i| (0..h).any(|j| near(pic.at((i - x) as usize, j as usize))));
+        let first = there.next()?;
+        Some((first, there.next_back().unwrap_or(first)))
+    }
+
+    /// The list or card that is open at the bar: where the room for windows is dark (the ground is light).
+    fn card(&self) -> Option<(i32, i32, i32, i32)> {
+        let (x, y, w, h) = free_of(&self.comp);
+        let pic = self.eye.look((x, y, w, h));
+        let dark = |i: i32, j: i32| {
+            let p = pic.at(i as usize, j as usize);
+            p.0.max(p.1).max(p.2) < 70
+        };
+        let xs: Vec<i32> = (0..w).filter(|&i| (0..h).any(|j| dark(i, j))).collect();
+        let ys: Vec<i32> = (0..h).filter(|&j| (0..w).any(|i| dark(i, j))).collect();
+        let (left, top) = (*xs.first()?, *ys.first()?);
+        Some((x + left, y + top, xs.last()? - left + 1, ys.last()? - top + 1))
+    }
+
+    fn popup(&self) -> bool {
+        layer(&self.comp.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0)
+    }
+
+    /// Whose buttons were pressed so far on the cards of [`crowd`].
+    fn pressed_on_cards(&self) -> Vec<String> {
+        std::fs::read_to_string(self.comp.dir.join("pressed")).unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    /// Presses the one button on the open card, under its title, and waits for whose it is.
+    fn card_button(&mut self, whose: &str, press: &dyn Fn(&Asked, (i32, i32))) {
+        let (x, y, w, _) = self.card().expect("the card");
+        let before = self.pressed_on_cards().len();
+        press(self, (x + w / 2, y + 59));
+        self.wait(10, "its button", |t| t.pressed_on_cards().len() > before);
+        assert_eq!(self.pressed_on_cards()[before..], [whose], "whose card it is");
+    }
+}
+
+/// On a small screen with a busy day's add-ons the sign of a shared screen is in its place, and opens its card. What there is no room
+/// for is behind the arrow, which has a dot, as something behind it asks for attention: a press opens the list, another closes it,
+/// and a press on a row opens that add-on's card, at the arrow. By mouse, then by finger, and the rows by the keys as well. And a line
+/// in bar-hidden, which any program of the account can write, takes away an add-on, but no sign.
+fn a_crowded_bar(screens: &[&str], conf: &str) {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(180, "a crowded bar");
+    let mut t = Asked::start_on(screens, &panel, conf, &[], crowd);
+    // one unread, which has a place on the bar too
+    t.tell("Hello", &[]);
+    t.wait(10, "its pop-up", |t| t.pops_up());
+    t.wait(10, "its pop-up gone", |t| !t.pops_up());
+    t.touchscreen();
+    let LayerInfo { namespace, at, size, .. } = t.bar();
+    let bar = at.1 + size.1 / 2;
+    let mut card = None;
+    for by in ["mouse", "finger"] {
+        let press = |t: &Asked, at: (i32, i32)| if by == "mouse" { t.click(at) } else { t.tap(at) };
+        shares(&t.comp.dir);
+        t.wait(20, "the sign, and a dot at the arrow", |t| t.on_bar(ALERT).is_some() && t.on_bar(WARN).is_some());
+        t.shot(&format!("{namespace}-{by}"));
+        let ((from, to), dot) = (t.on_bar(ALERT).unwrap(), t.on_bar(WARN).unwrap());
+        assert!(namespace != "yggdrasil-panel" || from > (size.0 + 150) / 2, "{by}: the sign is under the notch: {from} to {to}");
+        assert!(dot.1 - dot.0 < 8, "{by}: a dot and not a text in amber: {dot:?}");
+        let arrow = ((dot.0 + dot.1) / 2 - 6, bar);
+
+        press(&t, ((from + to) / 2, bar));
+        t.wait(5, "the sign's card", |t| t.card().is_some());
+        t.card_button("stop", &press);
+        t.wait(10, "no sharing, no sign, and its card closed", |t| t.on_bar(ALERT).is_none() && !t.popup());
+
+        press(&t, arrow);
+        t.wait(5, "the list", |t| t.card().is_some());
+        t.shot(&format!("{namespace}-list-{by}"));
+        press(&t, arrow);
+        t.wait(5, "a second press closes it", |t| !t.popup());
+        press(&t, arrow);
+        t.wait(5, "the list again", |t| t.card().is_some());
+        let (x, y, w, h) = t.card().unwrap();
+        // (its last row is the add-on furthest from the clock)
+        press(&t, (x + w / 2, y + h - 21));
+        t.wait(5, "the card of that add-on", |t| t.card().is_some_and(|c| c.2 > w + 20));
+        t.shot(&format!("{namespace}-card-{by}"));
+        card = t.card();
+        let (x, _, w, _) = t.card().unwrap();
+        assert!((x + w / 2 - arrow.0).abs() <= 2, "{by}: the card, {x} and {w} wide, hangs from the arrow at {}", arrow.0);
+        t.card_button("agents", &press);
+        t.comp.must("key Escape");
+        t.wait(5, "its card closed", |t| !t.popup());
+    }
+
+    let dot = t.on_bar(WARN).unwrap();
+    let arrow = ((dot.0 + dot.1) / 2 - 6, bar);
+    // what is pressed beside the list gets the keyboard, so the list closes: here the pill of the desktop that is shown
+    if namespace == "yggdrasil-panel" {
+        t.click(arrow);
+        t.wait(5, "the list, for a press beside it", |t| t.card().is_some());
+        t.click((59, bar));
+        t.wait(5, "a press on a desktop's pill closes it", |t| !t.popup());
+    }
+
+    // the open list has the keyboard: Down goes to the first row, Up from there round to the last, Enter opens its card, which has
+    // the keyboard then
+    t.click(arrow);
+    t.wait(5, "the list, for the keys", |t| t.card().is_some());
+    for key in ["Down", "Up", "Return"] {
+        t.comp.must(&format!("key {key}"));
+    }
+    t.wait(5, "the same card, by the keys", |t| t.card() == card);
+    t.comp.must("key Escape");
+    t.wait(5, "that card closed", |t| !t.popup());
+    // and Enter presses the row that the pointer has lit
+    t.click(arrow);
+    t.wait(5, "the list, for the pointer and a key", |t| t.card().is_some());
+    let (x, y, w, h) = t.card().unwrap();
+    t.moved_onto((x + w / 2, y + h - 21));
+    t.comp.must("key Return");
+    t.wait(5, "the same card, by the pointer and Enter", |t| t.card() == card);
+    t.comp.must("key Escape");
+    t.wait(5, "that card closed too", |t| !t.popup());
+
+    shares(&t.comp.dir);
+    t.wait(10, "shared once more", |t| t.on_bar(ALERT).is_some());
+    t.set("bar-hidden", "agents\nscreen-sharing\n");
+    t.wait(10, "the hidden add-on is gone, and the dot with it", |t| t.on_bar(WARN).is_none());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(t.on_bar(ALERT).is_some(), "the sign is still there");
+
+    // the countdown is behind the arrow: it goes on in the open list, and wakes nothing once that is closed (a minute's turn may come
+    // between)
+    t.click(arrow);
+    t.wait(5, "the list with the countdown", |t| t.card().is_some());
+    let list = t.card().unwrap();
+    for _ in 0..2 {
+        let was = t.eye.look(list).rgb;
+        t.wait(5, "another second of it", |t| t.eye.look(list).rgb != was);
+    }
+    t.comp.must("key Escape");
+    t.wait(5, "the list closed", |t| !t.popup());
+    t.wait(20, "two seconds in which nothing wakes it", |t| wakeups(&t.p, 2000) == 0);
+}
+
+#[test]
+fn a_crowded_bar_keeps_the_sign_and_lists_the_rest() {
+    a_crowded_bar(LAPTOP, "reduce_motion = yes\n");
+}
+
+#[test]
+fn a_crowded_taskbar_keeps_the_sign_and_lists_the_rest() {
+    a_crowded_bar(SMALL_SCREEN, "reduce_motion = yes\nlayout = windows\n");
+}
+
+/// With no room for all the desktops the bar has one button for them, with the number of the one that is shown. A click lists them, with
+/// New desktop at the end; a right click opens the menu of the one that is shown.
+#[test]
+fn a_narrow_bar_has_one_button_for_the_desktops() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "one button for the desktops");
+    let mut t = Asked::start_on(SMALL_SCREEN, &panel, "reduce_motion = yes\ntext_scale = 175\n", &[], |_| ());
+    let mut c = t.comp.connect();
+    for id in ["one", "two", "three", "four"] {
+        let w = c.window(id, id);
+        c.draw(&w, (200, 100), BLUE);
+    }
+    t.wait(10, "four windows", |t| t.comp.must("clients").len() == 4);
+    for (line, desktop) in t.comp.must("clients").iter().zip(1..) {
+        t.comp.must(&format!("send {} {desktop}", line.split('\t').next().unwrap()));
+    }
+    let button = (104, t.bar().size.1 / 2);
+    // (the button ends before this place; the desktops one by one, or the first one and "+", go past it)
+    t.wait(20, "one button for all of them", |t| t.eye.look((150, button.1, 1, 1)).at(0, 0).2 > 150);
+    for (key, n) in [("Home", "1"), ("End", "5")] {
+        t.click(button);
+        t.wait(10, "the list of the desktops", |t| t.card().is_some());
+        t.comp.must(&format!("key {key}"));
+        t.comp.must("key Return");
+        t.wait(10, key, |t| t.comp.must("workspace") == [n] && !t.popup());
+    }
+    t.moved_onto(button);
+    t.comp.must("click right");
+    t.wait(10, "the menu of the desktop that is shown", |t| t.card().is_some());
+}
+
+/// The slim bar of a tiling screen has the sign at its right end, whatever bar-hidden says, and none of the other add-ons. It opens its
+/// card, whose button ends the sharing.
+#[test]
+fn a_tiling_screens_bar_shows_the_sign() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the sign on a tiling screen");
+    let mut t = Asked::start_on(LAPTOP, &panel, "reduce_motion = yes\n", &[], |dir| {
+        crowd(dir);
+        std::fs::write(dir.join("home/.config/yggdrasil/tiling"), "HEADLESS-1\n").unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/bar-hidden"), "screen-sharing\n").unwrap();
+    });
+    t.touchscreen();
+    for by in ["mouse", "finger"] {
+        let press = |t: &Asked, at: (i32, i32)| if by == "mouse" { t.click(at) } else { t.tap(at) };
+        shares(&t.comp.dir);
+        t.wait(20, "the sign", |t| t.on_bar(ALERT).is_some());
+        t.shot(&format!("slim-{by}"));
+        let (from, to) = t.on_bar(ALERT).unwrap();
+        assert!(from > 1280 - 110, "{by}: at the right end: {from} to {to}");
+        assert_eq!(t.on_bar(WARN), None, "{by}: the other add-ons stay away");
+        press(&t, ((from + to) / 2, 14));
+        t.wait(5, "its card", |t| t.card().is_some());
+        t.card_button("stop", &press);
+        t.wait(10, "no sharing, no sign", |t| t.on_bar(ALERT).is_none() && !t.popup());
+    }
 }

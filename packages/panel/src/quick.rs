@@ -520,8 +520,8 @@ pub fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (
 }
 
 /// The pictures drawn here, in an 18-unit box scaled by `k`: an airplane, a person (accessibility), a leaf (the energy saver),
-/// the circling arrow of a fresh look, a plus and a phone (the bar's network icon while a phone shares its connection,
-/// YGG-474). False for a name it does not draw.
+/// the circling arrow of a fresh look, a plus, a phone (the bar's network icon while a phone shares its connection, YGG-474) and a
+/// screen that goes out (the sign of a shared screen, yggdrasil_conf::signs). False for a name it does not draw.
 pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: Rgba) -> bool {
     let at = |x: f32, y: f32| ((cx + x * k) * s, (cy + y * k) * s);
     let line = |pix: &mut Pixmap, pts: &[(f32, f32)], w: f32| {
@@ -574,6 +574,13 @@ pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32,
             let ((x, y), (hx, hy)) = (at(-4.5, -7.5), at(0.0, 4.6));
             paint::stroke_rounded(pix, x, y, 9.0 * k * s, 15.0 * k * s, 1.8 * k * s, 1.6 * k * s, c);
             paint::fill_circle(pix, hx, hy, 1.0 * k * s, c);
+        }
+        "screen-shared-symbolic" => {
+            let (x, y) = at(-8.0, -7.0);
+            paint::stroke_rounded(pix, x, y, 16.0 * k * s, 11.5 * k * s, 2.0 * k * s, 1.7 * k * s, c);
+            line(pix, &[(-4.0, 7.5), (4.0, 7.5)], 1.7);
+            line(pix, &[(0.0, 1.8), (0.0, -3.6)], 1.7);
+            line(pix, &[(-2.6, -1.4), (0.0, -4.0), (2.6, -1.4)], 1.7);
         }
         _ => return false,
     }

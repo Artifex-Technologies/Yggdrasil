@@ -194,7 +194,9 @@ drawn as given (cut short, control characters removed): an add-on can show thing
 are installed as packages (Agora lists them under Plugins), so removing the package removes the pill; an add-on that names a
 program (`command`, `open`, `act`, `settings`) that is not there is left out of the bar and of Settings. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
-in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). A panel started with
+in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). The one that is a sign (the
+screen sharing item, below) has no switch. Where the bar has no room for everything, an add-on with an icon first shows that alone
+and then goes behind the bar's arrow; one without goes there at once ([PANEL.md](PANEL.md), "When the bar is full"). A panel started with
 `YGGDRASIL_PANEL_ADDONS=FOLDER` reads the integration files it uses from that folder alone: its add-ons, the security monitor, the
 assistant and the app launcher (the tests give one of their own, so neither a program nor a warning of the computer they run on
 gets into a test).
@@ -220,7 +222,8 @@ settings = /usr/bin/yggdrasil-weather-settings   # the card gets a Settings butt
 ```
 
 The JSON may name an `"icon"` (an icon name, replacing the conf's while it does) and carry `"until": UNIX-SECONDS`; `{countdown}` in its text is then drawn as the time left (m:ss or h:mm:ss) and
-redrawn by the panel every second, so a countdown needs no program running every second.
+redrawn by the panel every second while it is to be seen, so a countdown needs no program running every second. Its pill has the
+length of the widest digits and gets no shorter before that moment, so nothing beside it moves. A screen reader hears whole minutes.
 
 An operating system that shows its updates with a `file` item can count them there: `"packages": N`, how many packages are
 installed, updated or removed now, and `"done": M`, how many of them are, both whole numbers beside the other keys. A log-out,
@@ -258,6 +261,24 @@ anything is, a red "Sharing" pill with the screen-shared icon, whose card lists 
 program") with the screens it sees, and a Stop sharing button: its `act`, `yggdrasil-portal --stop-sharing`, has the running
 portal end every share at once (each program is told its session closed).
 
+It is a **sign**, something I must see for as long as it goes on. The signs are a fixed list in the code
+(`packages/yggdrasil-conf/src/signs.rs`), known by the name of their integration file, so an add-on cannot make itself one.
+What is different for a sign:
+
+- It never goes behind the bar's arrow. Where there is almost no room it shows its picture without the word.
+- A line in `bar-hidden` does not count for it, and Settings has no switch for it.
+- The bar of a tiling screen, which has no other add-ons, has it at its right end.
+- The panel draws its picture itself, whatever the icon pack, always in red, and says "Sharing" when the file has another text or
+  none. Only `"state": "off"`, an empty file or none at all means that nothing is shared. Whatever else it says, the sign shows.
+
+Integration files come from `/usr/share/yggdrasil/integrations` and `/etc/yggdrasil/integrations` alone, which are root's. There is
+no folder of my own for them, so no program of mine can put a file in the sign's place. The file with the state is mine, though: a
+program that runs as me and means harm can write "off" into it, as it could end the panel or have the next one start with
+`YGGDRASIL_PANEL_ADDONS`, and one that copies the screen without asking the portal shows no sign at all.
+
+The sign is on the bar, so it is not to be seen over a full-screen window, nor while an auto-hidden taskbar is away, and on a small
+screen the open Fylgja lies over it.
+
 #### Standing in for an app's tray icon (`tray`)
 
 An add-on that shows what an app's tray icon shows can take the icon's place instead of sitting beside it:
@@ -267,7 +288,7 @@ tray = Claude_status_icon_*     # the icons' ids (StatusNotifierItem's Id): a wh
 ```
 
 While the add-on shows (not switched off in Settings, not "off"), the panel leaves an icon with such an id out of the tray
-and out of the list behind the tray's arrow, reads the icon's own menu, and puts its entries that can be pressed (not greyed
+and out of the list behind the bar's arrow, reads the icon's own menu, and puts its entries that can be pressed (not greyed
 out, not separators or submenus; at most 6) as buttons at the top of the add-on's card. A press goes to the app as a choice
 from its menu and closes the card. The menu is read when the icon appears and again each time the card opens. When the add-on
 is switched off the icon is in the tray again. The buttons' ids (`tray:NUMBER`) are the panel's: an add-on's own JSON

@@ -420,6 +420,25 @@ mod layout_tests {
         assert!(!has(&page(DesktopLayout::Windows, AppSub::Notifs), "Notification Center pane"));
     }
 
+    /// The bar's add-ons have a switch each, but for the battery and the signs of what a person must see, which cannot be hidden.
+    #[test]
+    fn a_sign_has_no_switch() {
+        let item = |id: &str, name: &str| {
+            let file = format!("/x/{id}.conf");
+            let text = format!("kind = bar-item\nname = {name}\ntext = 1\n");
+            yggdrasil_conf::integrations::Integration::parse(std::path::Path::new(&file), &text).unwrap()
+        };
+        let all = vec![
+            item("agents", "Agents"),
+            item("screen-sharing", "Screen sharing"),
+            item("yggdrasil-battery", "Battery"),
+            item("weather", "Weather"),
+        ];
+        let hidden = ["screen-sharing", "weather"].map(String::from);
+        let want = [("agents", "Agents", true), ("weather", "Weather", false)].map(|(id, name, on)| (id.to_string(), name.to_string(), on));
+        assert_eq!(bar_addons(all, &hidden), want);
+    }
+
     /// YGG-499: after a switch with a GTK program open, a line under the layouts says when such a program follows; without one, none.
     #[test]
     fn a_switch_says_that_open_programs_follow_later() {
@@ -1652,6 +1671,20 @@ pub(crate) fn bar_page_title(layout: yggdrasil_conf::DesktopLayout) -> &'static 
         yggdrasil_conf::DesktopLayout::MacOs => "Top bar and dock",
         yggdrasil_conf::DesktopLayout::Windows => "Taskbar",
     }
+}
+
+/// The bar's add-ons that can be hidden: their ids, their names and whether each shows. Not among them are the battery, which has a
+/// place of its own on the bar, and the signs of what a person must see (yggdrasil_conf::signs): hiding one of those does nothing.
+fn bar_addons(all: Vec<yggdrasil_conf::integrations::Integration>, hidden: &[String]) -> Vec<(String, String, bool)> {
+    all.into_iter()
+        .map(|i| (i.id(), i))
+        .filter(|(id, _)| id != "yggdrasil-battery" && yggdrasil_conf::signs::of(id).is_none())
+        .filter(|(_, i)| i.programs_installed(&yggdrasil_conf::integrations::BAR_ITEM_PROGRAMS))
+        .map(|(id, i)| {
+            let shown = !hidden.contains(&id);
+            (id, i.get("name").unwrap_or("Add-on").to_string(), shown)
+        })
+        .collect()
 }
 
 /// The Windows-style layout's Taskbar section: the edge, the alignment (its start called Left on a bottom or top taskbar and Top
@@ -3636,18 +3669,9 @@ impl App {
         }
         if self.app_sub == AppSub::Bar {
             // the add-ons in the top bar (installed from Agora's Plugins, say): each can be hidden without removing it
-            let list = self.bar_addons.get_or_insert_with(|| {
-                let hidden = yggdrasil_conf::bar_hidden::load();
-                yggdrasil_conf::integrations::of_kind("bar-item")
-                    .into_iter()
-                    .filter(|i| i.id() != "yggdrasil-battery" && i.programs_installed(&yggdrasil_conf::integrations::BAR_ITEM_PROGRAMS))
-                    .map(|i| {
-                        let id = i.id();
-                        let shown = !hidden.contains(&id);
-                        (id, i.get("name").unwrap_or("Add-on").to_string(), shown)
-                    })
-                    .collect()
-            });
+            let list = self
+                .bar_addons
+                .get_or_insert_with(|| bar_addons(yggdrasil_conf::integrations::of_kind("bar-item"), &yggdrasil_conf::bar_hidden::load()));
             let mut toggled: Option<(String, bool)> = None;
             if !list.is_empty() {
                 // the add-ons sit at the taskbar's far end in the Windows-style layout

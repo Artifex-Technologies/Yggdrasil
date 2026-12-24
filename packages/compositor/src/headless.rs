@@ -1531,16 +1531,13 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             let (vy, vx) =
                 (crate::input::scroll(&m, num(dy)?), crate::input::scroll(&m, rest.first().map(|v| num(v)).transpose()?.unwrap_or(0.0)));
             let t = smithay::backend::input::InputTime::now();
-            app.wake();
-            let pointer = app.pointer.clone();
             let mut frame = smithay::input::pointer::AxisFrame::new(t).source(AxisSource::Wheel);
             for (axis, v) in [(Axis::Vertical, vy), (Axis::Horizontal, vx)] {
                 if v != 0.0 {
                     frame = frame.value(axis, v);
                 }
             }
-            pointer.axis(app, frame);
-            pointer.frame(app);
+            app.wheel(frame);
             Ok(vec![])
         }
         ["wheel", n] => {
@@ -1550,11 +1547,8 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             // as libinput tells it: 15 and 120 steps a notch, the other way round with natural scrolling
             let n = f64::from(n) * if m.natural { -1.0 } else { 1.0 };
             let turn = (Some(15.0 * n), Some(120.0 * n));
-            app.wake();
             if let Some(frame) = crate::input::axis_frame(InputTime::now(), AxisSource::Wheel, m.scroll, (None, None), turn) {
-                let pointer = app.pointer.clone();
-                pointer.axis(app, frame);
-                pointer.frame(app);
+                app.wheel(frame);
             }
             Ok(vec![])
         }
