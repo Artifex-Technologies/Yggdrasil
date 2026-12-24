@@ -11,11 +11,12 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
   clicking it opens it out to list them all (newest first); clicking again folds it. Clicking one notification (or a group of one)
   **goes to the app**: it sends the app its `default` action (apps like chat and mail clients use that to open the right
   conversation or message), then brings the app's window forward, or starts the app. The notification is then removed. A question
-  that waits has only its buttons for that (below).
+  that waits has only its buttons for that (below). One that is longer than its row has a small caret that opens the row out to the
+  whole text ("A text longer than a line", below).
 - **Pop-ups**: a new notification slides in at the bottom right of the main screen for 7 s (14 s if critical), counted from when it
   is first drawn, so one that comes while the desktop starts is seen; up to three stack. One that I move the pointer onto stays
   until the pointer leaves it, and so do those below it, or it would slide from under the pointer; those above it go in their time.
-  One that comes up under a pointer at rest does not stay for it.
+  One that comes up under a pointer at rest does not stay for it. Each shows up to three lines of its text (below).
   A question that waits for an answer stays until it has one, two of them at most ("A question that waits for an answer", below).
   Low-urgency ones skip the pop-up, and so do most while a full-screen window has the focus (below). Clicking the pop-up opens it;
   the x puts it away but keeps it in the list.
@@ -55,6 +56,56 @@ Only one program can own the name `org.freedesktop.Notifications`. What decides 
 - **Buttons on pop-ups:** an app's own actions (besides "default", which is a click on the pop-up) show as up to three buttons on its pop-up (long labels are shortened to fit); pressing one tells the app (`ActionInvoked`) and removes the notification. The firewall's Allow / Allow all / Deny are such buttons. In the list only a question that still waits shows them (next section).
 - **Do not disturb:** a switch at the bottom of the list and in Settings > Appearance > Notifications (`notify_dnd`). No pop-ups and no sounds while on, but for two kinds that would do harm unseen ("Full screen, and what always shows", below), which also stay when it is turned on while they are up; everything is still kept.
 - **Unread badge:** a purple count beside the clock in the bar for notifications that arrived since the list was last looked at (Fylgja's Notifications section, or the pane, counts as looking). Click it to open the list. Kept in memory only.
+
+## A text longer than a line
+A warning of the system says what happened and what to do about it, in several sentences. Every place that shows a notification used
+to cut it to one line, and nobody could read it to the end.
+- **The pop-up** has up to three lines of the text, broken between words, with the app's own line breaks kept and "…" at the end when
+  there is more. Its title takes a second line when it does not fit in one. The card is as high as its words need, with its buttons
+  and its reply field along the foot. While it is up it gets no lower, so a text that changes its length again and again does not make
+  the pop-ups above it jump.
+- **Where three such cards do not fit** (a small screen, large text) all of them show two lines of their text, or one. A title, a
+  button and a reply field are always whole. When that is not enough a second question makes way for what is no question, and then
+  there are fewer pop-ups.
+- **In the lists** (Fylgja's Notifications section, the right-hand pane, the Windows-style layout's notification centre) a row has
+  one line of its text. One whose title or text does not fit has a small caret at its right, and it is always there: a finger has
+  no pointer that could bring it out. A press on it opens the row in its place, to the whole title and the whole text, and another
+  closes it. A click anywhere else on the row does what it always did. Several rows can be open, and stay so until the list closes
+  or the notification goes. Folding a group closes its rows; a row that is open shows in a folded group too, as a question does.
+- **What is read stays in place.** While others come and go, the open row I am reading (or else the first row in view) stays where it is
+  in the list; only a list that shows its top goes on showing it, since the newest come there. An open row gets no lower until it is
+  closed: one whose text changes its length again and again (a copy that names its files) would move what is under it each time, and no
+  press on a question there would ever count.
+- **A row higher than the list** goes on below the list's foot. The wheel, a finger that drags the list (so a tap there counts as
+  the finger is lifted) and Down bring the rest. A question's buttons are at its end, under the text, and take a press once they
+  are in view whole.
+- **With the keyboard** the carets are stops as a question's buttons are, in the order I see them: Up and Down go a line at a
+  time, Left and Right stay in the row, Tab goes through them all, and Enter or Space opens the row or closes it. The list
+  follows, so the row is in view; through a row that is higher than the list Down and Up scroll first. A row with neither a caret
+  nor buttons is no stop.
+- **A double click** on a caret opens the row and does no more: for half a second a press at that place counts on nothing, since the
+  open row may have come under the pointer there, and a click on it would open its app. A row that opens above a question moves that
+  question, so its half second (next section) starts again.
+- **Opened again**, a list starts from its top, or at a question that waits.
+- **Screen readers** get the whole text in any case, and find the caret as a button of its notification: "Whole text, hidden", or
+  "shown" while its row is open.
+- **How much is kept**: up to 1,000 characters of a title and of a text (400 before). An answer about a crash has up to 900, and
+  several of the system's warnings say only at their end what to do.
+- **Light**: no timer. A text is measured once for as long as the list is open. One draw of 200 notifications with titles and texts of
+  400 characters takes 4 to 13 ms in Fylgja and 12 to 44 ms in the notification centre (81 to 130 and 58 to 124 ms before; a release
+  build on my PC while it was busy).
+- Tested: the breaking of lines in `packages/panel/src/fylgja.rs` (a long word, line breaks, empty lines, wide and combining
+  characters), the heights, the stops, the scrolling and what takes a press in `notify.rs` and `centre.rs`, the caret for a reader in
+  `a11y.rs` and over AT-SPI in `tests/a11y/panel_a11y.sh`, and end to end on the headless compositor
+  (`packages/compositor/tests/apps.rs`):
+  - `a_long_warning_is_read_on_its_pop_up` (its heights, its text getting shorter, the empty room above it taking no click) and
+    `pop_ups_are_whole_on_a_small_screen_with_large_text` (three with buttons and a reply field, 1366x768 with text at 250 %).
+  - `a_question_makes_way_where_there_is_no_room_for_it` (1024x600 with text at 250 %; back on a larger screen, and on another main
+    display).
+  - `a_long_text_opens_out_in_every_list` (the mouse, a finger, a double click, the list closed and opened again),
+    `a_finger_that_scrolls_a_list_presses_nothing` and `a_row_higher_than_its_list_is_read_to_its_end` (1366x768: the keys with text at
+    150 %, the wheel and a finger at 250 %; at the end a question is answered).
+  - `one_press_answers_no_question_that_only_just_came_there` has a row that opens above the question.
 
 ## A question that waits for an answer
 A question is a notification with two buttons or more that its app asked to keep until it is answered (`expire_timeout` 0,
@@ -99,22 +150,24 @@ it for as long as it is asked:
   means (its `default` action).
 - **The list shows its buttons**: in Fylgja's Notifications section, the right-hand pane and the Windows-style layout's notification
   centre, also when its app's group is folded. A button there does what it does on the pop-up.
-- **There is always room for it in the list**, which opens at a question that waits and goes to a new one; once I turn the wheel it
-  stays where I put it. On a small screen or with large text the month makes way while a question waits, in the notification centre
-  the whole calendar card if need be. On a screen too low even for that, as much of the question shows as fits, and a button that
-  is cut off takes no press.
+- **There is always room for it in the list**, which opens at a question that waits and goes to a new one; once I turn the wheel or
+  drag it, it stays where I put it. On a small screen or with large text the month makes way while a question waits, in the
+  notification centre the whole calendar card if need be. On a screen too low even for that, as much of the question shows as fits,
+  and a button that is cut off takes no press.
 - **With the keyboard**: Super+N opens the list (the pane opens with the calendar). From Fylgja's section title Down goes to the
-  first button, in the pane and the notification centre Down or Tab does. Left and Right move along a question's buttons, Up and
-  Down between questions, Tab through all of them; the button has a ring in the accent, and Enter or Space presses it. A button that
-  is out of view is not pressed: the list goes to it first. After an answer the keyboard is on no button, so Enter pressed twice
-  does not answer the next question; the same when the app gives its question other buttons. Escape closes the list.
+  first button, in the pane and the notification centre Down or Tab does. Left and Right move along a question's buttons and the
+  caret of its row, Up and Down go to the next question or caret (above), Tab goes through all of them; the button has a ring in
+  the accent, and Enter or Space presses it. A button that is out of view is not pressed: the list goes to it first. After an
+  answer the keyboard is on no button, so Enter pressed twice does not answer the next question; the same when the app gives its
+  question other buttons. Escape closes the list.
 - **When nobody waits any more** the buttons go. The panel watches the program that asked on the bus (`NameOwnerChanged` for its
   name): when it ends, as the firewall's does when its five minutes are over, what it asked is an ordinary notification, kept in
   the list without buttons, and a pop-up that had its ordinary time goes. After a restart of the panel or a sign-in no kept
   question has buttons: who waited is not written down, as the panel could not tell whether that program is still there.
 - **Two of the three pop-ups at most are questions**, so the third place is always there for everything else, the security
   monitor's warnings among it. A further question waits its turn in the list and slides in, with its sound, when a place is free,
-  the one that waited longest first. A critical notification comes before them all.
+  the one that waited longest first. A critical notification comes before them all. On a screen too low for three the second question
+  makes way as soon as something else comes, and is back, without a sound, when that is gone.
 - **Over a full-screen window** a question pops up with its sound, but only for the ordinary 7 s, or not at all any more when it was
   up longer before the window went full screen. What counts is the pop-ups' own screen and the window in front in their corner,
   whichever screen has the keyboard. Once that one is not full screen any more (the film ended, its window was minimized or closed,
@@ -264,6 +317,16 @@ the rest stay in Heimdall's list there, as before.
 - A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
   shows no reply field.
 - The keyboard reaches a question's buttons in the list, not on the pop-up, which takes no keyboard.
+- A pop-up has three lines of a text at most and no caret: the rest is in the list. Of a text longer than 1,000 characters the
+  rest is not kept; only a warning that names a great many packages gets that long.
+- On a screen with room for only one pop-up a question that waits holds it: then only a critical notification comes before it, and
+  everything else goes to the list alone.
+- An open row that goes on below the list's foot is cut off there; only the notification centre has a small arrow that says so. Over a
+  taskbar at the bottom that one grows upward as a row opens, so the caret does not stay under the pointer.
+- While I read further down in a list a new notification comes above what I see, without a sign of it there; its pop-up shows as ever.
+- An X11 program that keeps a window over a question, even one that nobody can see and that lets clicks through, keeps the question from
+  being answered at that place. That is on purpose: the panel cannot tell what such a window shows.
+- AccessKit does not hand a button's expanded state on to screen readers on Linux yet, so the caret says it in its name.
 - An app that sends a question over a connection it closes at once (a script with `gdbus call` or `busctl call`) cannot hear the
   answer there: its pop-up goes after the ordinary time, and the list shows no buttons.
 - A question kept from before a restart of the panel has no buttons, also when its program still waits.

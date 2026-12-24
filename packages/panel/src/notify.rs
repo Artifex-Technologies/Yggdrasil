@@ -11,12 +11,16 @@
 //!   * A pop-up (a "toast") shows a new one at the bottom right for a few seconds; a question that waits for an answer (`asks`)
 //!     stays until it is answered, and the list has its buttons too (`Toasts`, YGG-516). A press there answers it only once it has
 //!     been in that place long enough to be read (`Seen`).
+//!   * A pop-up has up to three lines of the text. A row of a list has one, and when that is not all of it a caret, which opens the
+//!     row out to the whole text (`Text`, YGG-550). The lists' scrolling and keys are here too (`Store::place`, `Store::key`), also
+//!     the notification centre's.
 //!   * An app that offers the `inline-reply` action (chat apps) gets a reply field on the pop-up: what is typed there goes back to
 //!     it as `NotificationReplied`.
 //!
 //! The pure parts (the store, grouping, the text clean-up, times) are tested below; the D-Bus and Wayland
 //! parts are checked on the running desktop.
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
@@ -31,7 +35,8 @@ use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, Pal};
 
 pub const MAX_KEPT: usize = 200;
-const MAX_TEXT: usize = 400;
+/// The most characters kept of a text. (An answer about a crash has up to 900, and a warning says at its end what to do.)
+const MAX_TEXT: usize = 1000;
 /// The action key of a reply typed into a notification (see `Notif::takes_reply`).
 pub const INLINE_REPLY: &str = "inline-reply";
 /// The longest reply the field takes, in characters.
@@ -189,13 +194,19 @@ pub struct Store {
     items: Vec<Notif>,
     /// Groups the user opened out.
     pub expanded: HashSet<String>,
-    /// How many rows the list is scrolled down.
-    pub scroll: usize,
-    /// The button the keyboard is on, ringed in the accent: a question's id and which of its buttons. None until a key goes
-    /// there, and once the mouse is used.
-    pub focus: Option<(u32, usize)>,
-    /// The question the open list keeps in view (`sought`). None: the list stays where the person scrolled it.
-    pub seek: Option<u32>,
+    /// Where the open list starts.
+    pub scroll: Scroll,
+    /// Where in the open list the keyboard is, ringed in the accent. None until a key goes there, and once the mouse is used.
+    pub focus: Option<(u32, On)>,
+    /// What the open list keeps in view (`sought`). None: the list stays where the person scrolled it.
+    seek: Option<(u32, Side)>,
+    /// The notifications whose rows show the whole text, until the list closes (`closed`), and how much higher than a closed one each
+    /// has been. It gets no lower: a text that goes on changing would move what is under it again and again, and no press on a question
+    /// there would ever count.
+    whole: HashMap<u32, f32>,
+    /// What the open list's rows show of the texts, measured once.
+    texts: HashMap<u32, Text>,
+    view: View,
     /// Do not disturb is on (copied from the settings; shown on the list's footer button).
     pub dnd: bool,
     /// Arrived since the list was last looked at (in memory only: after a restart everything counts as seen).
@@ -239,6 +250,12 @@ impl Store {
         self.items.len()
     }
 
+    /// The notifications of the open list's rows, as it was last laid out (None: a heading of several, and what is no notification).
+    #[cfg(test)]
+    fn rows_shown(&self) -> Vec<Option<u32>> {
+        self.view.rows.iter().map(|r| r.id).collect()
+    }
+
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
@@ -267,7 +284,8 @@ impl Store {
                 drop_image(old);
             }
             let old = std::mem::replace(old, n);
-            if self.focus.is_some_and(|f| f.0 == id)
+            self.texts.remove(&id);
+            if self.focus.is_some_and(|f| f.0 == id && f.1 != On::Caret)
                 && self.get(id).is_none_or(|n| n.asks.is_none() || toast_actions(n) != toast_actions(&old))
             {
                 self.focus = None;
@@ -281,17 +299,22 @@ impl Store {
             }
             self.forget_empty_groups();
         }
-        if self.focus.is_none() && goes_on.is_none() && self.get(id).is_some_and(|n| n.asks.is_some()) {
-            self.seek = Some(id);
+        // (with the keyboard at the end of its long text its new title would be out of sight)
+        if self.focus.is_none_or(|f| f.0 == id) && goes_on.is_none() && self.get(id).is_some_and(|n| n.asks.is_some()) {
+            self.seek = Some((id, Side::Top));
         }
         self.save()
     }
 
-    /// What goes with a notification that left the list: its picture, its unread mark and the keyboard's place on its buttons.
+    /// What goes with a notification that left the list: its picture, its unread mark, its opened row and the keyboard's place on it.
     fn forget(&mut self, n: &Notif) {
         drop_image(n);
         self.unread.remove(&n.id);
-        self.focus.take_if(|f| f.0 == n.id);
+        self.whole.remove(&n.id);
+        self.texts.remove(&n.id);
+        if self.focus.take_if(|f| f.0 == n.id).is_some() && n.asks.is_none() {
+            self.seek = None;
+        }
     }
 
     /// An opened-out group none of whose notifications is left is forgotten (its key went into `expanded` for good before).
@@ -326,7 +349,7 @@ impl Store {
 
     pub fn clear_all(&mut self) -> Vec<Notif> {
         let gone = std::mem::take(&mut self.items);
-        self.scroll = 0;
+        self.scroll = Scroll::default();
         self.cleared(gone)
     }
 
@@ -372,9 +395,9 @@ impl Store {
         self.items.iter().any(|n| n.asks.is_some())
     }
 
-    /// The questions that wait for an answer, in the order the list shows them: each one's id and how many buttons it has.
-    pub fn questions(&self) -> Vec<(u32, usize)> {
-        self.groups().iter().flat_map(|g| &g.items).filter(|n| n.asks.is_some()).map(|n| (n.id, toast_actions(n).len())).collect()
+    /// The questions that wait for an answer, in the order the list shows them.
+    pub fn questions(&self) -> Vec<u32> {
+        self.groups().iter().flat_map(|g| &g.items).filter(|n| n.asks.is_some()).map(|n| n.id).collect()
     }
 
     /// The program `sender` (its name on the bus) is gone and waits for no answer any more: its questions are ordinary
@@ -387,63 +410,367 @@ impl Store {
                 n.id
             })
             .collect();
-        self.focus.take_if(|f| ids.contains(&f.0));
+        self.focus.take_if(|f| ids.contains(&f.0) && f.1 != On::Caret);
         ids
     }
 
+    /// Opens a group out, or folds it with every row of it that is open.
     pub fn toggle_group(&mut self, key: &str) {
-        if !self.expanded.remove(key) {
+        if self.expanded.remove(key) {
+            for n in self.items.iter().filter(|n| n.group_key() == key) {
+                self.whole.remove(&n.id);
+                self.texts.remove(&n.id);
+            }
+        } else {
             self.expanded.insert(key.to_string());
         }
         // the person looks at this group now
         self.seek = None;
     }
 
-    /// The wheel turned over the list, by so many rows: it stays where it is put (`settle` keeps it within its rows).
+    /// The caret of notification `id` was pressed: its row shows the whole text, or a line of it again. The row stays where it is under
+    /// the pointer; the list goes to it only when the keyboard is on it.
+    pub fn toggle_whole(&mut self, id: u32) {
+        if self.get(id).is_none() {
+            return;
+        }
+        if self.whole.remove(&id).is_none() {
+            self.whole.insert(id, 0.0);
+        }
+        self.texts.remove(&id);
+        self.seek = self.focus.filter(|f| f.0 == id).map(|_| (id, Side::Top));
+    }
+
+    /// Whether the row of notification `id` was opened: a folded group shows it too.
+    pub fn opened_out(&self, id: u32) -> bool {
+        self.whole.contains_key(&id)
+    }
+
+    /// Whether the open list shows the whole text of notification `id`; None when its row has no caret.
+    pub fn is_whole(&self, id: u32) -> Option<bool> {
+        self.view.rows.iter().find(|r| r.id == Some(id) && r.caret).map(|_| self.whole.contains_key(&id))
+    }
+
+    /// The wheel turned over the open list, by so many steps: the list stays where it is put.
     pub fn wheel(&mut self, by: i32) {
-        self.scroll = self.scroll.saturating_add_signed(by as isize);
+        self.turn(by);
         self.seek = None;
+    }
+
+    /// Scrolls the open list by so many steps of the wheel.
+    pub fn turn(&mut self, by: i32) {
+        for _ in 0..by.unsigned_abs() {
+            self.scroll = self.view.step(self.scroll, by > 0);
+        }
+    }
+
+    /// The keyboard goes to this place in the open list, which shows it.
+    pub fn go(&mut self, id: u32, on: On) {
+        self.focus = Some((id, on));
+        self.seek = Some((id, if on == On::Caret { Side::Top } else { Side::End }));
+    }
+
+    /// The keyboard leaves the open list; a question it was on stays in view. Whether it was there.
+    pub fn leave(&mut self) -> bool {
+        let Some((id, _)) = self.focus.take() else { return false };
+        if self.get(id).is_none_or(|n| n.asks.is_none()) {
+            self.seek = None;
+        }
+        true
     }
 
     /// A list of these was opened: it shows the first question that waits, wherever it is.
     pub fn opened(&mut self) {
-        self.seek = self.questions().first().map(|q| q.0);
+        self.seek = self.questions().first().map(|id| (*id, Side::Top));
     }
 
-    /// The question the open list keeps in view: the one the keyboard is on, else the one that came last; once that is answered
+    /// The list was closed: the keyboard is not in it any more, and where it was scrolled to and the rows opened out are forgotten.
+    pub fn closed(&mut self) {
+        self.focus = None;
+        self.scroll = Scroll::default();
+        self.whole.clear();
+        self.unmeasure();
+        self.view = View::default();
+    }
+
+    /// The texts are measured anew: the fonts changed.
+    pub fn unmeasure(&mut self) {
+        self.texts = HashMap::new();
+    }
+
+    /// What the open list keeps in view: the notification the keyboard is on, else the question that came last; once that is answered
     /// the first that waits.
-    pub fn sought(&self) -> Option<u32> {
-        let id = self.seek?;
-        if self.get(id).is_some_and(|n| n.asks.is_some()) {
-            return Some(id);
+    fn sought(&self) -> Option<(u32, Side)> {
+        let (id, side) = self.seek?;
+        if self.focus.is_some_and(|f| f.0 == id) || self.get(id).is_some_and(|n| n.asks.is_some()) {
+            return Some((id, side));
         }
-        self.questions().first().map(|q| q.0)
+        self.questions().first().map(|id| (*id, Side::Top))
     }
 
-    /// Scrolls the list as `paint_list` draws it, in an area `h` high, to the question it keeps in view.
-    pub fn settle(&mut self, h: f32) {
+    /// Lays out the list that `paint_list` draws in an area of this size: what its rows show, how high they are, where it starts.
+    pub fn settle(&mut self, (w, h): (f32, f32), fonts: &Fonts) {
         let groups = self.groups();
-        let all = rows(&groups, &self.expanded);
-        self.scroll = self.scroll.min(all.len().saturating_sub(1));
-        let Some(row) = self.sought().and_then(|id| all.iter().position(|r| r.asks().is_some_and(|n| n.id == id))) else { return };
-        let heights: Vec<f32> = all.iter().map(Row::height).collect();
-        let headed = matches!(all[row], Row::Item(_)) && matches!(all[row - 1], Row::Head(_));
-        self.scroll = first_to_show(&heights, self.scroll, h - FOOT_H, row, headed);
+        let all = rows(&groups, self);
+        for row in &all {
+            if let Some(n) = row.one() {
+                self.measure(n, row.look(w), fonts);
+            }
+        }
+        let headed = |i: usize| i > 0 && matches!((&all[i - 1], &all[i]), (Row::Head(_), Row::Item(_)));
+        let lines = all.iter().enumerate().map(|(i, r)| Line { headed: headed(i), ..r.line(self) }).collect();
+        self.place(lines, h - FOOT_H, false);
+    }
+
+    /// Measures the text of `n` for a row that writes it like this, unless that was done.
+    pub fn measure(&mut self, n: &Notif, look: Look, fonts: &Fonts) {
+        if self.texts.get(&n.id).is_none_or(|t| t.look != look) {
+            let mut text = Text::new(n, look, self.whole.contains_key(&n.id), fonts);
+            if let Some(high) = self.whole.get_mut(&n.id) {
+                *high = high.max(text.more());
+                text.high = *high;
+                // (the caret that closes it stays, whatever its text is now)
+                text.long |= *high > 0.0;
+            }
+            self.texts.insert(n.id, text);
+        }
+    }
+
+    /// What a row that writes `n` like this shows of its text (`measure`d, or it is done here).
+    pub fn text(&self, n: &Notif, look: Look, fonts: &Fonts) -> Cow<'_, Text> {
+        let known = self.texts.get(&n.id).filter(|t| t.look == look);
+        known.map_or_else(|| Cow::Owned(Text::new(n, look, false, fonts)), Cow::Borrowed)
+    }
+
+    /// The row of `n` in the open list, `closed` high with one line of its text and no buttons.
+    pub fn line(&self, n: &Notif, closed: f32) -> Line {
+        let (text, asks) = (self.texts.get(&n.id), n.asks.is_some());
+        Line {
+            id: Some(n.id),
+            height: closed + text.map_or(0.0, Text::more) + if asks { BUTTONS_H } else { 0.0 },
+            headed: false,
+            caret: text.is_some_and(|t| t.long),
+            buttons: if asks { toast_actions(n).len() } else { 0 },
+        }
+    }
+
+    /// The open list has these rows now, in this room. It starts where it did, or where what it keeps in view shows. `full`: it scrolls
+    /// until its last rows fill the room, else until the last is on top.
+    pub fn place(&mut self, rows: Vec<Line>, room: f32, full: bool) {
+        let heights: Vec<f32> = rows.iter().map(|r| r.height).collect();
+        let last = rows.len().saturating_sub(1);
+        self.scroll = self.read_on(&rows, room);
+        self.view = View { rows, room, last: Scroll::default() };
+        self.view.last = if full { filled(&heights, room) } else { Scroll { row: last, into: self.view.depth(last) } };
+        self.scroll = self.view.within(self.scroll);
+        if self.focus.is_some_and(|f| !self.view.rows.iter().flat_map(Line::stops).any(|s| s == f)) {
+            self.leave();
+        }
+        let Some((id, side)) = self.sought() else { return };
+        let Some(row) = self.view.rows.iter().position(|r| r.id == Some(id)) else { return };
+        self.scroll = first_to_show(&heights, self.scroll, room, row, self.view.rows[row].headed, side);
+        self.seek = Some((id, Side::Any));
+    }
+
+    /// Where the list starts when it gets these rows in this room, so that what somebody reads stays where it is while others come and go:
+    /// the first opened row in view, or else the first of all. A list that shows its top goes on showing it: the newest come there.
+    fn read_on(&self, rows: &[Line], room: f32) -> Scroll {
+        let (now, was) = (self.scroll, &self.view.rows);
+        if now == Scroll::default() || was == rows {
+            return now;
+        }
+        // the rows in view that are there still: how far under the list's top each began, and which it is now
+        let mut y = -now.into;
+        let mut there = vec![];
+        for r in was.iter().skip(now.row) {
+            if y >= self.view.room {
+                break;
+            }
+            there.extend(r.id.and_then(|id| Some((id, y, rows.iter().position(|r| r.id == Some(id))?))));
+            y += r.height;
+        }
+        let read = there.iter().find(|r| self.whole.contains_key(&r.0)).or(there.first());
+        let Some((_, mut y, mut row)) = read.copied() else { return now };
+        let into = (-y).max(0.0);
+        // and as much over it as there was
+        while row > 0 && y > 0.5 {
+            let high = rows[row - 1].height;
+            if high > y + 0.5 {
+                // (a list can start inside of a row only when that is higher than its room)
+                return if high > room + 0.5 { Scroll { row: row - 1, into: high - y } } else { Scroll { row, into } };
+            }
+            (row, y) = (row - 1, y - high);
+        }
+        Scroll { row, into }
+    }
+
+    /// What `key` (an evdev key code, as Wayland sends it) does in the open list. Its carets and the buttons of its questions are where
+    /// the keyboard can be, in the order they are seen: Tab and Shift+Tab go through them all and out at either end; Up and Down go a
+    /// line at a time (a question's buttons are one), up from the first out; Left and Right stay in the row; Enter or Space presses.
+    /// In a row higher than the list Up and Down scroll first. With the keyboard not in the list Down and Tab go to the first
+    /// question's first button, or with no question to the first caret in view, and Shift+Tab to the last place.
+    pub fn key(&self, key: u32, shift: bool) -> ListKey {
+        use crate::fylgja::{DOWN, ENTER, KP_ENTER, LEFT, RIGHT, SPACE, TAB, UP};
+        let stops: Vec<(u32, On)> = self.view.rows.iter().flat_map(Line::stops).collect();
+        let to = |at: Option<usize>| at.and_then(|i| stops.get(i)).map_or(ListKey::Leave, |(id, on)| ListKey::Focus(*id, *on));
+        let Some(at) = self.focus.and_then(|f| stops.iter().position(|s| *s == f)) else {
+            let button = || stops.iter().position(|s| s.1 != On::Caret);
+            let in_view = || self.view.rows.iter().take(self.scroll.row).flat_map(Line::stops).count();
+            return match key {
+                _ if stops.is_empty() => ListKey::Nothing,
+                TAB if shift => to(Some(stops.len() - 1)),
+                TAB | DOWN => to(Some(button().unwrap_or_else(|| in_view().min(stops.len() - 1)))),
+                _ => ListKey::Nothing,
+            };
+        };
+        let (id, on) = stops[at];
+        // the line `i` is in, as where it begins, and the place in the line that begins there which is as far along as this one
+        let line = |i: usize| match stops[i].1 {
+            On::Button(n) => i - n,
+            On::Caret => i,
+        };
+        let along = |begin: usize| {
+            let n = if let On::Button(n) = on { n } else { 0 };
+            (begin..=begin + n).rev().find(|i| *i < stops.len() && line(*i) == begin)
+        };
+        let tall = self.view.rows.get(self.scroll.row).filter(|r| on == On::Caret && r.id == Some(id));
+        let depth = tall.map_or(0.0, |_| self.view.depth(self.scroll.row));
+        match key {
+            DOWN if self.scroll.into + 0.5 < depth => ListKey::Turn(1),
+            UP if depth > 0.0 && self.scroll.into > 0.0 => ListKey::Turn(-1),
+            LEFT | RIGHT => {
+                let next = if key == LEFT { at.checked_sub(1) } else { Some(at + 1) };
+                to(next.filter(|i| stops.get(*i).is_some_and(|s| s.0 == id)).or(Some(at)))
+            }
+            TAB if shift => to(at.checked_sub(1)),
+            TAB => to(Some(at + 1)),
+            UP => to(line(at).checked_sub(1).and_then(|i| along(line(i)))),
+            DOWN => to((at + 1..stops.len()).find(|i| line(*i) != line(at)).and_then(along).or(Some(at))),
+            ENTER | KP_ENTER | SPACE => ListKey::Press(id, on),
+            _ => ListKey::Nothing,
+        }
     }
 }
 
-/// The row a list starts at so that `row` is in view, for rows of these heights in `room`: `first`, where it starts now, when
-/// it is already. A row further up comes to the top, under the heading before it (`headed`) when both fit; one further down
-/// comes to the bottom; and one taller than the room is the first, for as much of it as fits.
-pub fn first_to_show(heights: &[f32], first: usize, room: f32, row: usize, headed: bool) -> usize {
-    let fits = |from: usize| heights[from..=row].iter().sum::<f32>() <= room + 0.5;
-    if row >= first {
-        return (first..=row).find(|&from| fits(from)).unwrap_or(row);
+/// Where a list starts: at this row, so far into it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub struct Scroll {
+    pub row: usize,
+    pub into: f32,
+}
+
+/// What of a row that is higher than the list is to be seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Any,
+    Top,
+    End,
+}
+
+/// What of a notification's row the keyboard can be on: the caret that opens the row out, or one of a question's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    Caret,
+    Button(usize),
+}
+
+/// A row of the open list: the notification it shows (none: the heading of several, and what is no notification), how high it is,
+/// whether the row before is its heading, whether it has a caret, and how many of a question's buttons.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    pub id: Option<u32>,
+    pub height: f32,
+    pub headed: bool,
+    pub caret: bool,
+    pub buttons: usize,
+}
+
+impl Line {
+    fn stops(&self) -> impl Iterator<Item = (u32, On)> + '_ {
+        let caret = self.caret.then_some(On::Caret);
+        let all = caret.into_iter().chain((0..self.buttons).map(On::Button));
+        all.filter_map(|on| Some((self.id?, on)))
     }
-    if headed && fits(row - 1) {
-        row - 1
+}
+
+/// How far a step of the wheel scrolls inside a row that is higher than the list, and a finger the whole list.
+pub const STEP: f32 = 3.0 * LINE_H;
+
+/// The open list as it was last laid out: its rows, the room they have, and how far it scrolls.
+#[derive(Default)]
+struct View {
+    rows: Vec<Line>,
+    room: f32,
+    last: Scroll,
+}
+
+impl View {
+    /// How far the list scrolls into this row: into one that is higher than the room, until its end shows.
+    fn depth(&self, row: usize) -> f32 {
+        let over = self.rows.get(row).map_or(0.0, |r| r.height - self.room);
+        if over > 0.5 {
+            over
+        } else {
+            0.0
+        }
+    }
+
+    /// `at`, or where the rows as they are now allow.
+    fn within(&self, at: Scroll) -> Scroll {
+        let into = if self.depth(at.row) > 0.0 { at.into.min(self.rows[at.row].height) } else { 0.0 };
+        let at = Scroll { into, ..at };
+        if at > self.last {
+            self.last
+        } else {
+            at
+        }
+    }
+
+    /// Where a step of the wheel goes from `at`: to the next row or the one before, and through a row that is higher than the room.
+    fn step(&self, at: Scroll, down: bool) -> Scroll {
+        let Scroll { row, into } = at;
+        self.within(match down {
+            true if into + 0.5 < self.depth(row) => Scroll { row, into: (into + STEP).min(self.depth(row)) },
+            true => Scroll { row: row + 1, into: 0.0 },
+            false if into > 0.0 => Scroll { row, into: (into - STEP).max(0.0) },
+            false if row > 0 => Scroll { row: row - 1, into: self.depth(row - 1) },
+            false => at,
+        })
+    }
+}
+
+/// Where a list of rows this high starts so that the last of them ends where the `room` does.
+fn filled(heights: &[f32], room: f32) -> Scroll {
+    let mut used = 0.0;
+    for (row, h) in heights.iter().enumerate().rev() {
+        used += h;
+        if used > room + 0.5 {
+            return if *h > room + 0.5 { Scroll { row, into: used - room } } else { Scroll { row: row + 1, into: 0.0 } };
+        }
+    }
+    Scroll::default()
+}
+
+/// Where a list of rows this high starts so that `row` is in view: at `now`, where it starts already, when it is. A row further up
+/// comes to the top, under the heading before it (`headed`) when both fit, and one further down to the foot. Of one that is higher
+/// than the room `side` shows, or as much as fits from its top.
+fn first_to_show(heights: &[f32], now: Scroll, room: f32, row: usize, headed: bool, side: Side) -> Scroll {
+    let (top, end) = (Scroll { row, into: 0.0 }, filled(&heights[..=row], room));
+    if end > top {
+        return match side {
+            Side::End => end,
+            Side::Any if now.row == row => now,
+            _ => top,
+        };
+    }
+    if now < end {
+        end
+    } else if now <= top {
+        now
+    } else if headed && heights[row - 1] + heights[row] <= room + 0.5 {
+        Scroll { row: row - 1, into: 0.0 }
     } else {
-        row
+        top
     }
 }
 
@@ -1359,6 +1686,8 @@ pub enum NAct {
     Open(u32),
     /// A question's row beside its buttons, where a click does nothing (`Notif::opens`).
     Row(u32),
+    /// The row's caret: its whole text, or a line of it again.
+    Whole(u32),
     /// Dismiss one without opening it.
     Dismiss(u32),
     ClearGroup(String),
@@ -1396,86 +1725,127 @@ pub const BUTTONS_H: f32 = 32.0;
 /// How high the list has to be to show a waiting question whole.
 pub const QUESTION_LIST_H: f32 = HEAD_H + BUTTONS_H + FOOT_H;
 
+/// From one line of an opened row's text to the next.
+pub const LINE_H: f32 = 16.0;
+/// A caret's box, and what a line of text beside it leaves to it.
+const CARET: f32 = 24.0;
+const CARET_ROOM: f32 = 22.0;
+/// What a row's title leaves to the time at its right, whatever that says.
+const TIME_ROOM: f32 = 32.0;
+
+/// How a list's row writes its notification: the size of the title and of the text, the width of a line of text with nothing beside
+/// it, and whether the closed row has both in one line (the heading of an app with a single notification).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub title: f32,
+    pub text: f32,
+    pub width: f32,
+    pub joined: bool,
+}
+
+/// What a list's row shows of its notification's text: the lines of the title and of the text (a closed row has one of each at most,
+/// and one that is `joined` only the latter), and whether there is more than a closed row can show, so that it has a caret.
+#[derive(Clone, Debug)]
+pub struct Text {
+    look: Look,
+    pub title: Vec<String>,
+    pub text: Vec<String>,
+    pub long: bool,
+    /// How much higher than a closed row the open one has been (`Store::whole`).
+    high: f32,
+}
+
+impl Text {
+    /// `whole`: all of it. (Widths grow with the size of the letters, so lines broken at one scale are right at every other.)
+    fn new(n: &Notif, look: Look, whole: bool, fonts: &Fonts) -> Text {
+        let (title, text) = if n.summary.is_empty() { (n.body.as_str(), "") } else { (n.summary.as_str(), n.body.as_str()) };
+        let lines = |bold: bool, text: &str, beside: f32, most: usize| {
+            let (font, size) = if bold { (&fonts.bold, look.title) } else { (&fonts.regular, look.text) };
+            crate::fylgja::wrap(font, size, text, look.width - beside, most)
+        };
+        let beside_title = if look.joined { CARET_ROOM } else { TIME_ROOM };
+        let both = in_a_line(n);
+        let (head, line) = if look.joined { ("", both.as_str()) } else { (title, text) };
+        let ((mut title_lines, more), (mut text_lines, more_text)) = (lines(true, head, TIME_ROOM, 1), lines(false, line, 0.0, 1));
+        let long = more || more_text;
+        if long && whole {
+            title_lines = lines(true, title, beside_title, usize::MAX).0;
+            text_lines = lines(false, text, CARET_ROOM, usize::MAX).0;
+        } else if long {
+            text_lines = lines(false, line, CARET_ROOM, 1).0;
+        }
+        Text { look, title: title_lines, text: text_lines, long, high: 0.0 }
+    }
+
+    /// How much higher than a closed row the row is.
+    pub fn more(&self) -> f32 {
+        let closed = if self.look.joined { 1 } else { 2 };
+        self.high.max((self.title.len() + self.text.len()).saturating_sub(closed) as f32 * LINE_H)
+    }
+}
+
+/// A notification's title and text as one.
+fn in_a_line(n: &Notif) -> String {
+    let between = if n.summary.is_empty() || n.body.is_empty() { "" } else { ": " };
+    format!("{}{between}{}", n.summary, n.body)
+}
+
 enum Row<'a> {
     Head(&'a Group),
     Item(&'a Notif),
 }
 
-impl Row<'_> {
-    /// The question whose buttons the row shows, if it waits: a group of one is its heading.
-    fn asks(&self) -> Option<&Notif> {
-        let n = match self {
-            Row::Head(g) => g.items.first().filter(|_| g.items.len() == 1)?,
-            Row::Item(n) => n,
-        };
-        n.asks.is_some().then_some(n)
+impl<'a> Row<'a> {
+    /// The notification the row is of: one that is a group by itself has the heading.
+    fn one(&self) -> Option<&'a Notif> {
+        match self {
+            Row::Head(g) => g.items.first().filter(|_| g.items.len() == 1),
+            Row::Item(n) => Some(n),
+        }
     }
 
-    fn height(&self) -> f32 {
-        let base = match self {
+    /// How it writes it in a list `w` wide.
+    fn look(&self, w: f32) -> Look {
+        match self {
+            Row::Head(_) => Look { title: 11.5, text: 11.5, width: w - 62.0, joined: true },
+            Row::Item(_) => Look { title: 12.0, text: 11.0, width: w - 44.0, joined: false },
+        }
+    }
+
+    fn line(&self, store: &Store) -> Line {
+        let height = match self {
             Row::Head(_) => HEAD_H,
             Row::Item(_) => ITEM_H,
         };
-        base + if self.asks().is_some() { BUTTONS_H } else { 0.0 }
+        self.one().map_or(Line { height, ..Line::default() }, |n| store.line(n, height))
     }
 }
 
 /// The list's rows: each group's heading, and under it all of its notifications when it is opened out. Folded, it still shows
 /// the questions in it that wait, with their buttons.
-fn rows<'a>(groups: &'a [Group], expanded: &HashSet<String>) -> Vec<Row<'a>> {
+fn rows<'a>(groups: &'a [Group], store: &Store) -> Vec<Row<'a>> {
     let mut v = vec![];
     for g in groups {
         v.push(Row::Head(g));
         if g.items.len() > 1 {
-            let open = expanded.contains(&g.key);
-            v.extend(g.items.iter().filter(|n| open || n.asks.is_some()).map(Row::Item));
+            let open = store.expanded.contains(&g.key);
+            v.extend(g.items.iter().filter(|n| open || n.asks.is_some() || store.whole.contains_key(&n.id)).map(Row::Item));
         }
     }
     v
 }
 
-/// What a key does among the buttons of the questions in the list (`list_key`).
+/// What a key does in the open list (`Store::key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListKey {
-    /// The keyboard goes to this button (a question's id and which of its buttons).
-    Focus(u32, usize),
-    /// It leaves the buttons, past the first or the last.
+    /// The keyboard goes to this place in the list: a notification's id, and what of its row.
+    Focus(u32, On),
+    /// It leaves the list, past the first or the last.
     Leave,
-    Press(u32, usize),
+    Press(u32, On),
+    /// The list scrolls by so many steps.
+    Turn(i32),
     Nothing,
-}
-
-/// What `key` (an evdev key code, as Wayland sends it) does among the buttons of the list's `questions` (`Store::questions`)
-/// with the keyboard on button `at`: Left and Right move along a question's buttons, Up and Down to the question before and
-/// after (up from the first leaves), Tab and Shift+Tab through all the buttons and out at either end; Enter or Space presses.
-/// With the keyboard on none of them, Down and Tab go to the first button and Shift+Tab to the last.
-pub fn list_key(questions: &[(u32, usize)], at: Option<(u32, usize)>, key: u32, shift: bool) -> ListKey {
-    use crate::fylgja::{DOWN, ENTER, KP_ENTER, LEFT, RIGHT, SPACE, TAB, UP};
-    let to = |q: Option<usize>, i: usize| match q.and_then(|q| questions.get(q)) {
-        Some(&(id, n)) => ListKey::Focus(id, i.min(n.saturating_sub(1))),
-        None => ListKey::Leave,
-    };
-    let on = at.and_then(|(id, i)| questions.iter().position(|q| q.0 == id).map(|q| (q, i.min(questions[q].1.saturating_sub(1)))));
-    let Some((q, i)) = on else {
-        return match key {
-            _ if questions.is_empty() => ListKey::Nothing,
-            TAB if shift => to(Some(questions.len() - 1), usize::MAX),
-            TAB | DOWN => to(Some(0), 0),
-            _ => ListKey::Nothing,
-        };
-    };
-    match key {
-        LEFT => to(Some(q), i.saturating_sub(1)),
-        RIGHT => to(Some(q), i + 1),
-        TAB if shift && i > 0 => to(Some(q), i - 1),
-        TAB if shift => to(q.checked_sub(1), usize::MAX),
-        TAB if i + 1 < questions[q].1 => to(Some(q), i + 1),
-        TAB => to(Some(q + 1), 0),
-        UP => to(q.checked_sub(1), i),
-        DOWN => to(Some((q + 1).min(questions.len() - 1)), i),
-        ENTER | KP_ENTER | SPACE => ListKey::Press(questions[q].0, i),
-        _ => ListKey::Nothing,
-    }
 }
 
 fn over(p: (f32, f32), r: Rect) -> bool {
@@ -1536,9 +1906,40 @@ fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
     crate::fylgja::fit(font, size, line, max)
 }
 
-/// Draws the grouped list inside `area` (logical px; `s` the scale) in the colours `p`, from the row it is scrolled to, and
-/// returns what can be clicked, last drawn on top. The first row is cut off where the room ends when it is taller than that; any
-/// other is drawn whole or not at all. The bottom strip holds "Clear all".
+/// Draws lines of text under each other, the middle of the first at `y`, but for those out of the list's `sight` (from, to).
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale and font, then what to draw and where
+pub fn paint_lines(
+    pix: &mut Pixmap,
+    s: f32,
+    (font, size): (&ab_glyph::FontVec, f32),
+    (x, y): (f32, f32),
+    lines: &[String],
+    ink: Rgba,
+    sight: (f32, f32),
+) {
+    for (i, line) in lines.iter().enumerate() {
+        let y = y + i as f32 * LINE_H;
+        if y + LINE_H > sight.0 && y - LINE_H < sight.1 {
+            paint::draw_text(pix, font, size * s, x * s, y * s, ink, line);
+        }
+    }
+}
+
+/// The caret of a row whose text does not fit, its middle at `at`: pointing down, or up while the whole text shows. `focus`: the
+/// keyboard is on it. Its place.
+pub fn paint_caret(pix: &mut Pixmap, s: f32, at: (f32, f32), whole: bool, p: &Pal, pointer: (f32, f32), focus: bool) -> Rect {
+    let r = (at.0 - CARET / 2.0, at.1 - CARET / 2.0, CARET, CARET);
+    crate::centre::caret(pix, s, at, whole, if over(pointer, r) { p.text } else { p.dim });
+    if focus {
+        let (x, y, w) = ((r.0 + 1.75) * s, (r.1 + 1.75) * s, (CARET - 3.5) * s);
+        paint::stroke_rounded(pix, x, y, w, w, 6.0 * s, 1.5 * s, paint::accent(255));
+    }
+    r
+}
+
+/// Draws the grouped list inside `area` (logical px; `s` the scale) in the colours `p`, from where it is scrolled to, and returns
+/// what can be clicked, last drawn on top. The first row is cut off where the room ends when it is higher than that, and so is one
+/// whose whole text shows; any other is drawn whole or not at all. The bottom strip holds "Clear all".
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint_list(
     pix: &mut Pixmap,
@@ -1559,22 +1960,18 @@ pub fn paint_list(
         let w = paint::text_width(&fonts.regular, 13.0 * s, msg);
         paint::draw_text(pix, &fonts.regular, 13.0 * s, (ax + aw / 2.0) * s - w / 2.0, (ay + ah / 2.0 - 10.0) * s, p.dim, msg);
     }
-    let end = ay + ah - FOOT_H;
-    let mut y = ay;
-    for row in rows(&groups, &store.expanded).iter().skip(store.scroll) {
-        let cut = y + row.height() > end + 0.5;
-        if cut && (y > ay || end <= y) {
+    let sight = (ay, ay + ah - FOOT_H);
+    let mut y = ay - store.scroll.into;
+    for (i, row) in rows(&groups, store).iter().enumerate().skip(store.scroll.row) {
+        let h = row.line(store).height;
+        let whole = row.one().is_some_and(|n| store.is_whole(n.id) == Some(true));
+        if sight.1 <= y || (y + h > sight.1 + 0.5 && i > store.scroll.row && !whole) {
             break;
         }
-        let mut parts = vec![];
-        let mut draw = |pix: &mut Pixmap| paint_row(pix, s, row, (ax, y, aw), store.focus, p, pointer, now, fonts, icons, &mut parts);
-        if cut {
-            paint::above(pix, end * s, draw);
-        } else {
-            draw(pix);
-        }
-        hits.extend(parts.into_iter().filter_map(|(r, act)| Some((cut_off(r, &act, end)?, act))));
-        y += row.height();
+        let draw =
+            |pix: &mut Pixmap, parts: &mut _| paint_row(pix, s, store, row, (ax, y, aw), sight, p, pointer, now, fonts, icons, parts);
+        hits.extend(in_sight(pix, s, (ax, y, aw, h), sight, draw));
+        y += h;
     }
     // the foot: how many, and "Clear all"
     let fy = ay + ah - FOOT_H + 6.0;
@@ -1600,21 +1997,40 @@ pub fn paint_list(
     hits
 }
 
-/// What is left of a row's part where the row is cut off at `y`: a button takes a press only when it is drawn whole.
-pub fn cut_off((x, top, w, h): Rect, act: &NAct, y: f32) -> Option<Rect> {
-    let left = h.min(y + 0.5 - top);
-    (left > 0.0 && (left == h || !matches!(act, NAct::Button(..)))).then_some((x, top, w, left))
+/// Draws a row of a list, at `r`, cut off where the list ends (`sight`: from, to). Its parts that can be clicked: of one that is cut off
+/// what is left, but no button and no caret, which take a press only when they are drawn whole.
+pub fn in_sight(
+    pix: &mut Pixmap,
+    s: f32,
+    r: Rect,
+    sight: (f32, f32),
+    draw: impl FnOnce(&mut Pixmap, &mut Vec<(Rect, NAct)>),
+) -> Vec<(Rect, NAct)> {
+    let mut parts = vec![];
+    if r.1 < sight.0 || r.1 + r.3 > sight.1 + 0.5 {
+        paint::between(pix, (r.0 * s, r.1 * s, r.2 * s, r.3 * s), (sight.0 * s, sight.1 * s), |pix| draw(pix, &mut parts));
+    } else {
+        draw(pix, &mut parts);
+    }
+    let left = |((x, y, w, h), act): (Rect, NAct)| {
+        if y >= sight.0 && y + h <= sight.1 + 0.5 {
+            return Some(((x, y, w, h), act));
+        }
+        let (from, to) = (y.max(sight.0), (y + h).min(sight.1));
+        (to > from && !matches!(act, NAct::Button(..) | NAct::Whole(_))).then_some(((x, from, w, to - from), act))
+    };
+    parts.into_iter().filter_map(left).collect()
 }
 
-/// One row of the list from (`x`, `y`), `w` wide, and its parts that can be clicked. `focus`: the question's button the keyboard
-/// is on.
+/// One row of the list from (`x`, `y`), `w` wide, and its parts that can be clicked.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, colours, fonts and icons, then what to draw and where
 fn paint_row(
     pix: &mut Pixmap,
     s: f32,
+    store: &Store,
     row: &Row,
     (ax, y, aw): (f32, f32, f32),
-    focus: Option<(u32, usize)>,
+    sight: (f32, f32),
     p: &Pal,
     pointer: (f32, f32),
     now: u64,
@@ -1622,11 +2038,19 @@ fn paint_row(
     icons: &mut Icons,
     hits: &mut Vec<(Rect, NAct)>,
 ) {
-    let h = row.height();
-    // a waiting question's buttons under its text
+    let h = row.line(store).height;
+    let own = row.one().map(|n| (n, store.text(n, row.look(aw), fonts)));
+    let focus = |id: u32| store.focus.filter(|f| f.0 == id).map(|f| f.1);
+    let (bold, regular) = (&fonts.bold, &fonts.regular);
+    // the caret at the right of its text, and a waiting question's buttons under it
+    let caret = |pix: &mut Pixmap, at: (f32, f32), hits: &mut Vec<(Rect, NAct)>| {
+        let Some((n, _)) = own.as_ref().filter(|(_, t)| t.long) else { return };
+        let whole = store.is_whole(n.id) == Some(true);
+        hits.push((paint_caret(pix, s, at, whole, p, pointer, focus(n.id) == Some(On::Caret)), NAct::Whole(n.id)));
+    };
     let question = |pix: &mut Pixmap, at: (f32, f32), right: f32, hits: &mut Vec<(Rect, NAct)>| {
-        let Some(n) = row.asks() else { return };
-        let on = focus.filter(|f| f.0 == n.id).map(|f| f.1);
+        let Some((n, _)) = own.as_ref().filter(|(n, _)| n.asks.is_some()) else { return };
+        let on = focus(n.id).and_then(|on| if let On::Button(i) = on { Some(i) } else { None });
         let places = paint_buttons(pix, s, fonts, &toast_actions(n), at, right - at.0, &ButtonLook::of(p), |_, r| over(pointer, r), on);
         hits.extend(places.into_iter().enumerate().map(|(i, r)| (r, NAct::Button(n.id, i))));
     };
@@ -1641,35 +2065,38 @@ fn paint_row(
             let text_x = ax + 50.0;
             let right = ax + aw - 12.0;
             let t = ago(top.time, now);
-            let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
-            paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (y + 15.0) * s, p.dim, &t);
-            let many = g.items.len() > 1;
+            let tw = paint::text_width(regular, 10.5 * s, &t) / s;
+            paint::draw_text(pix, regular, 10.5 * s, (right - tw) * s, (y + 15.0) * s, p.dim, &t);
             let mut name_right = right - tw - 8.0;
-            if many {
+            if own.is_none() {
                 let badge = g.items.len().to_string();
-                let bw = (paint::text_width(&fonts.bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
+                let bw = (paint::text_width(bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
                 let (ground, ink) = if urgent { (RED, WHITE) } else { (paint::accent(255), paint::on_accent()) };
                 paint::fill_rounded(pix, (right - bw) * s, (y + 27.0) * s, bw * s, 17.0 * s, 8.5 * s, ground);
-                let lw = paint::text_width(&fonts.bold, 10.5 * s, &badge);
-                paint::draw_text(pix, &fonts.bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, ink, &badge);
+                let lw = paint::text_width(bold, 10.5 * s, &badge);
+                paint::draw_text(pix, bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, ink, &badge);
                 name_right = name_right.min(right - 4.0);
             }
-            let name = fit(&fonts.bold, 12.5 * s, &g.name, (name_right - text_x) * s);
-            paint::draw_text(pix, &fonts.bold, 12.5 * s, text_x * s, (y + 15.0) * s, p.text, &name);
-            let preview = match (top.summary.is_empty(), top.body.is_empty()) {
-                (false, false) => format!("{}: {}", top.summary, top.body.lines().next().unwrap_or("")),
-                (true, _) => top.body.clone(),
-                _ => top.summary.clone(),
-            };
-            let preview = fit(&fonts.regular, 11.5 * s, &preview, (right - text_x - if many { 30.0 } else { 0.0 }) * s);
-            paint::draw_text(pix, &fonts.regular, 11.5 * s, text_x * s, (y + 34.0) * s, p.dim, &preview);
-            hits.push((r, if many { NAct::Toggle(g.key.clone()) } else { top.row_act() }));
-            question(pix, (text_x, y + HEAD_H - 6.0), right, hits);
+            let name = fit(bold, 12.5 * s, &g.name, (name_right - text_x) * s);
+            paint::draw_text(pix, bold, 12.5 * s, text_x * s, (y + 15.0) * s, p.text, &name);
+            if let Some((_, text)) = &own {
+                let under = y + 34.0 + text.title.len() as f32 * LINE_H;
+                paint_lines(pix, s, (bold, 11.5), (text_x, y + 34.0), &text.title, p.text, sight);
+                paint_lines(pix, s, (regular, 11.5), (text_x, under), &text.text, p.dim, sight);
+                hits.push((r, top.row_act()));
+                caret(pix, (right - 5.0, y + 34.0), hits);
+                question(pix, (text_x, y + HEAD_H - 6.0 + text.more()), right, hits);
+            } else {
+                // of several the newest, in a line beside their number
+                let (newest, _) = crate::fylgja::wrap(regular, 11.5, &in_a_line(top), right - text_x - 30.0, 1);
+                paint_lines(pix, s, (regular, 11.5), (text_x, y + 34.0), &newest, p.dim, sight);
+                hits.push((r, NAct::Toggle(g.key.clone())));
+            }
             if hot {
                 let x = (right - tw - 22.0, y + 3.0, 14.0, 14.0);
                 // the small x on the header: clear the group
                 let ink = if over(pointer, x) { p.text } else { p.dim };
-                paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, ink, "×");
+                paint::draw_text(pix, bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, ink, "×");
                 hits.push((x, NAct::ClearGroup(g.key.clone())));
             }
         }
@@ -1679,24 +2106,23 @@ fn paint_row(
             paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 10.0 * s, if hot { p.hot } else { p.tile });
             let right = r.0 + r.2 - 10.0;
             let t = ago(n.time, now);
-            let tw = paint::text_width(&fonts.regular, 10.0 * s, &t) / s;
-            paint::draw_text(pix, &fonts.regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, p.dim, &t);
+            let tw = paint::text_width(regular, 10.0 * s, &t) / s;
+            paint::draw_text(pix, regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, p.dim, &t);
             if n.urgency == 2 {
                 paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, RED);
             }
             let tx = r.0 + 20.0;
-            let title = fit(&fonts.bold, 12.0 * s, if n.summary.is_empty() { &n.body } else { &n.summary }, (right - tw - 8.0 - tx) * s);
-            paint::draw_text(pix, &fonts.bold, 12.0 * s, tx * s, (y + 13.0) * s, p.text, &title);
-            if !n.summary.is_empty() && !n.body.is_empty() {
-                let body = fit(&fonts.regular, 11.0 * s, &n.body, (right - tx) * s);
-                paint::draw_text(pix, &fonts.regular, 11.0 * s, tx * s, (y + 30.0) * s, p.dim, &body);
-            }
+            let text = store.text(n, row.look(aw), fonts);
+            let under = y + 30.0 + text.title.len().saturating_sub(1) as f32 * LINE_H;
+            paint_lines(pix, s, (bold, 12.0), (tx, y + 13.0), &text.title, p.text, sight);
+            paint_lines(pix, s, (regular, 11.0), (tx, under), &text.text, p.dim, sight);
             hits.push((r, n.row_act()));
-            question(pix, (tx, y + ITEM_H - 6.0), right, hits);
+            caret(pix, (right - 5.0, y + 30.0), hits);
+            question(pix, (tx, y + ITEM_H - 4.0 + text.more()), right, hits);
             if hot {
                 let x = (right - tw - 16.0, y + 3.0, 14.0, 14.0);
                 let ink = if over(pointer, x) { p.text } else { p.dim };
-                paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, ink, "×");
+                paint::draw_text(pix, bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, ink, "×");
                 hits.push((x, NAct::Dismiss(n.id)));
             }
         }
@@ -1765,7 +2191,7 @@ pub fn paint_buttons(
 // ------------------------------------------------------------------------------------------------ one press, one question
 
 /// How long a question has to be shown in one place before a press there counts (`Seen`).
-fn seen_for() -> Duration {
+pub fn seen_for() -> Duration {
     tests_ms("YGGDRASIL_PANEL_SEEN_MS").unwrap_or(Duration::from_millis(500))
 }
 
@@ -1883,7 +2309,7 @@ impl Seen {
             NAct::Dismiss(id) => waiting.find(|n| n.id == *id).is_none_or(|n| shown(n).is_some_and(there)),
             NAct::ClearGroup(key) => waiting.filter(|n| &n.group_key() == key).all(|n| shown(n).is_none_or(there)),
             NAct::ClearAll => waiting.all(|n| shown(n).is_none_or(there)),
-            NAct::Toggle(_) | NAct::ToggleDnd => true,
+            NAct::Toggle(_) | NAct::Whole(_) | NAct::ToggleDnd => true,
         }
     }
 }
@@ -1926,6 +2352,16 @@ struct Toast {
     place: Place,
     /// It has been on screen: it makes no sound when it comes back.
     shown: bool,
+    /// While it is on screen it gets no lower: a text that goes on changing would make it jump, and those above it.
+    high: Heights,
+}
+
+/// How high a pop-up is with at most one line of its text, two, and so on (`toast_heights`).
+type Heights = [f32; TOAST_LINES];
+
+/// How high pop-ups of these heights are together.
+fn stacked(heights: impl Iterator<Item = f32>) -> f32 {
+    heights.map(|h| h + TOAST_GAP).sum::<f32>() - TOAST_GAP
 }
 
 /// The pop-ups, oldest first. There is room for `TOAST_MAX`, and questions that wait hold at most `TOAST_ASKS` of it, so that they
@@ -1954,9 +2390,10 @@ impl Toasts {
 
     /// Notification `id` pops up when there is room (`fill`), or pops up again after a change, in the place it has.
     pub fn add(&mut self, id: u32) {
-        let place = if self.is_up(id) { Place::Up } else { Place::Turn };
+        let up = self.0.iter().find(|t| t.id == id && t.place == Place::Up);
+        let (place, high) = up.map_or((Place::Turn, Heights::default()), |t| (t.place, t.high));
         self.remove(id);
-        self.0.push(Toast { id, since: None, place, shown: false });
+        self.0.push(Toast { id, since: None, place, shown: false, high });
     }
 
     /// This one's pop-up goes and does not come back.
@@ -1986,8 +2423,9 @@ impl Toasts {
 
     /// Gives out the places and returns the ones that are on screen for the first time, for their sound. The one a reply is typed
     /// into (`typing`) keeps its place; then come the critical ones, the questions (critical ones first, then the ones on screen,
-    /// then the one that waited longest), and the rest, the newest first.
-    pub fn fill(&mut self, store: &Store, typing: Option<u32>) -> Vec<u32> {
+    /// then the one that waited longest), and the rest, the newest first. A pop-up is `high` and there is only so much `room`: all but
+    /// the first have to fit in it, with a line of their text each.
+    pub fn fill(&mut self, store: &Store, typing: Option<u32>, room: f32, high: impl Fn(&Notif) -> Heights) -> Vec<u32> {
         // a question nobody waits for any more does not come back; one that never was on screen is like any other new one
         self.0.retain(|t| store.get(t.id).is_some_and(|n| n.asks.is_some() || t.place == Place::Up || !t.shown));
         let asks = |t: &Toast| store.get(t.id).is_some_and(|n| n.asks.is_some());
@@ -2005,12 +2443,26 @@ impl Toasts {
             order.push((rank, if asks(t) { age } else { -age }, i));
         }
         order.sort_unstable();
+        let first_other = order.iter().map(|o| o.2).find(|i| !asks(&self.0[*i]));
         let (mut up, mut asking) = (vec![], 0);
         for (_, _, i) in order {
             let ask = asks(&self.0[i]);
-            if up.len() < TOAST_MAX && !(ask && asking == TOAST_ASKS) {
+            if up.len() == TOAST_MAX || ask && asking == TOAST_ASKS {
+                continue;
+            }
+            // a second question leaves a place for one that is none, also where there is no room for three
+            let other = first_other.filter(|o| ask && asking > 0 && !up.contains(o));
+            for i in [Some(i), other].into_iter().flatten() {
+                let (t, now) = (&self.0[i], store.get(self.0[i].id).map(&high).unwrap_or_default());
+                self.0[i].high = if t.place == Place::Up { std::array::from_fn(|l| now[l].max(t.high[l])) } else { now };
+            }
+            let with = up.iter().copied().chain([i]).chain(other);
+            if up.is_empty() || stacked(with.map(|i| self.0[i].high[0])) <= room + 0.5 {
                 asking += usize::from(ask);
                 up.push(i);
+            } else if ask {
+                // no question that came later gets ahead of it
+                asking = TOAST_ASKS;
             }
         }
         let mut new = vec![];
@@ -2029,6 +2481,12 @@ impl Toasts {
         }
         self.0.retain(|t| t.place == Place::Up || asks(t));
         new
+    }
+
+    /// How many lines of their text the pop-ups have at most on a surface this high, all of them as many.
+    fn lines(&self, room: f32) -> usize {
+        let high = |lines: &usize| stacked(self.0.iter().filter(|t| t.place == Place::Up).map(|t| t.high[lines - 1]));
+        (2..=TOAST_LINES).rev().find(|l| high(l) <= room + 0.5).unwrap_or(1)
     }
 
     /// The pop-ups were drawn at `now`: the ones that came on screen with it, whose time starts.
@@ -2054,7 +2512,16 @@ pub fn toast_time(n: &Notif) -> Duration {
 }
 
 pub const TOAST_W: u32 = 360;
+/// A pop-up with one line of its title and one of its text.
 const TOAST_H: f32 = 78.0;
+/// The most lines of its text it has, and of its title.
+const TOAST_LINES: usize = 3;
+const TOAST_TITLE: usize = 2;
+/// One with all of them.
+const TOAST_FULL: f32 = TOAST_H + (TOAST_LINES + TOAST_TITLE - 2) as f32 * LINE_H;
+/// Where its text begins and ends.
+const TOAST_LEFT: f32 = 62.0;
+const TOAST_RIGHT: f32 = TOAST_W as f32 - 14.0;
 const TOAST_ACTIONS_H: f32 = 36.0;
 const TOAST_GAP: f32 = 8.0;
 const TOAST_MAX: usize = 3;
@@ -2069,8 +2536,16 @@ pub fn toast_actions(n: &Notif) -> Vec<&(String, String)> {
 /// What a screen reader says of a notification's button: its label, and what it answers.
 pub fn button_words(n: &Notif, i: usize) -> Option<(String, String)> {
     let (_, label) = toast_actions(n).get(i).copied()?;
-    let title = if n.summary.is_empty() { &n.body } else { &n.summary };
-    Some((label.clone(), format!("{}: {title}", n.app)))
+    Some((label.clone(), app_and_title(n)))
+}
+
+/// What it says of a row's caret. The state is in its name: no reader on Linux hears AccessKit's (`Node::set_expanded`) yet.
+pub fn caret_words(n: &Notif, whole: bool) -> (String, String) {
+    (format!("Whole text, {}", if whole { "shown" } else { "hidden" }), app_and_title(n))
+}
+
+fn app_and_title(n: &Notif) -> String {
+    format!("{}: {}", n.app, if n.summary.is_empty() { &n.body } else { &n.summary })
 }
 
 /// How wide a pop-up's buttons are drawn so that they fit side by side in `room`: each as wide as its label wants, and when that
@@ -2090,16 +2565,35 @@ fn button_widths(wanted: &[f32], room: f32) -> Vec<f32> {
     wanted.to_vec()
 }
 
-/// A card: its text, a row for the app's buttons when it has any, and one for the reply field when it takes a reply.
-fn toast_height(n: &Notif) -> f32 {
-    let rows = usize::from(!toast_actions(n).is_empty()) + usize::from(n.takes_reply());
-    TOAST_H + rows as f32 * TOAST_ACTIONS_H
+/// The lines of a pop-up: its title, which takes a second only when it needs it, and up to `most` of its text. A text without a title
+/// has the title's place.
+fn toast_words(n: &Notif, most: usize, fonts: &Fonts) -> (Vec<String>, Vec<String>) {
+    let lines = |font, size, text: &str, most| crate::fylgja::wrap(font, size, text, TOAST_RIGHT - TOAST_LEFT, most).0;
+    if n.summary.is_empty() {
+        return (lines(&fonts.bold, 13.0, &n.body, most), vec![]);
+    }
+    (lines(&fonts.bold, 13.0, &n.summary, TOAST_TITLE), lines(&fonts.regular, 12.0, &n.body, most))
 }
 
-/// The pop-up surface has room for every card with buttons and a reply field; the cards stack up from its bottom. With less, the
-/// oldest question's title was cut off at the top while its buttons still answered.
+/// How high a pop-up is: its lines, a row for the app's buttons when it has any, and one for the reply field when it takes a reply.
+pub fn toast_heights(n: &Notif, fonts: &Fonts) -> Heights {
+    let rows = usize::from(!toast_actions(n).is_empty()) + usize::from(n.takes_reply());
+    std::array::from_fn(|i| {
+        let (title, text) = toast_words(n, i + 1, fonts);
+        let words = toast_line((title.len() + text.len()).saturating_sub(1), !text.is_empty()) + 20.0;
+        words.max(TOAST_H) + rows as f32 * TOAST_ACTIONS_H
+    })
+}
+
+/// How far down the middle of its line `i` is; `text`: that is one of the text, under a title.
+fn toast_line(i: usize, text: bool) -> f32 {
+    38.0 + i as f32 * LINE_H + if text { 4.0 } else { 0.0 }
+}
+
+/// The pop-up surface has room for every card with all its lines, buttons and a reply field; the cards stack up from its bottom. A
+/// screen lower than that leaves it less, and them fewer lines (`Toasts::lines`).
 pub fn surface_h() -> u32 {
-    (TOAST_MAX as f32 * (TOAST_H + 2.0 * TOAST_ACTIONS_H + TOAST_GAP)) as u32
+    (TOAST_MAX as f32 * (TOAST_FULL + 2.0 * TOAST_ACTIONS_H + TOAST_GAP)) as u32
 }
 
 /// A pop-up's reply field as it is now: whose it is, what is typed in it, and whether typing goes there (the pop-up has the
@@ -2138,14 +2632,16 @@ fn tail_fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String
 }
 
 /// The room two questions' pop-ups take from the corner up: where a question that waits is.
-pub const CORNER_H: f32 = 2.0 * (TOAST_H + TOAST_ACTIONS_H) + TOAST_GAP;
+pub const CORNER_H: f32 = 2.0 * (TOAST_FULL + TOAST_ACTIONS_H) + TOAST_GAP;
 
 /// Draws the pop-ups (oldest on top, newest at the bottom corner) and returns their hits in physical pixels: first a card's
 /// close button and its action buttons, then the card, so the buttons win where they overlap.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and its state
 pub fn paint_toasts(
     pix: &mut Pixmap,
     s: f32,
-    list: &[Notif],
+    store: &Store,
+    toasts: &Toasts,
     hover: Option<usize>,
     reply: Option<&Reply>,
     fonts: &Fonts,
@@ -2157,9 +2653,11 @@ pub fn paint_toasts(
     let mut hits = vec![];
     let now = now_secs();
     let phys = |r: Rect| (r.0 * s, r.1 * s, r.2 * s, r.3 * s);
+    let lines = toasts.lines(h);
     let mut bottom = h;
-    for n in list.iter().rev() {
-        let ch = toast_height(n);
+    for t in toasts.0.iter().rev().filter(|t| t.place == Place::Up) {
+        let Some(n) = store.get(t.id) else { continue };
+        let ch = t.high[lines - 1];
         let y = bottom - ch;
         bottom = y - TOAST_GAP;
         let r = (0.0, y, w, ch);
@@ -2192,8 +2690,7 @@ pub fn paint_toasts(
             },
         );
         draw_app_icon(pix, s, icons, fonts, &n.app, &n.icon, &n.image, 14.0, y + 14.0, 36.0, n.urgency == 2, WHITE);
-        let tx = 62.0;
-        let right = w - 14.0;
+        let (tx, right) = (TOAST_LEFT, TOAST_RIGHT);
         let t = ago(n.time, now);
         let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
         paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw - 18.0) * s, (y + 17.0) * s, dim(), &t);
@@ -2206,19 +2703,9 @@ pub fn paint_toasts(
             (190, 190, 205, 255),
             &fit(&fonts.bold, 11.0 * s, &n.app, (right - tw - 30.0 - tx) * s),
         );
-        let title = if n.summary.is_empty() { &n.body } else { &n.summary };
-        paint::draw_text(pix, &fonts.bold, 13.0 * s, tx * s, (y + 38.0) * s, WHITE, &fit(&fonts.bold, 13.0 * s, title, (right - tx) * s));
-        if !n.summary.is_empty() && !n.body.is_empty() {
-            paint::draw_text(
-                pix,
-                &fonts.regular,
-                12.0 * s,
-                tx * s,
-                (y + 58.0) * s,
-                dim(),
-                &fit(&fonts.regular, 12.0 * s, &n.body, (right - tx) * s),
-            );
-        }
+        let (title, text) = toast_words(n, lines, fonts);
+        paint_lines(pix, s, (&fonts.bold, 13.0), (tx, y + toast_line(0, false)), &title, WHITE, (0.0, h));
+        paint_lines(pix, s, (&fonts.regular, 12.0), (tx, y + toast_line(title.len(), true)), &text, dim(), (0.0, h));
         let x = (right - 14.0, y + 6.0, 20.0, 20.0);
         paint::draw_text(
             pix,
@@ -2230,13 +2717,14 @@ pub fn paint_toasts(
             "×",
         );
         hits.push(Hit { rect: phys(x), action: Action::ToastClose(n.id) });
-        // the app's buttons along the bottom
+        // the app's buttons along the bottom, and under them the reply field
+        let ry = y + ch - 42.0;
+        let by = if n.takes_reply() { ry - TOAST_ACTIONS_H } else { ry };
         let lit = |i: usize, _: Rect| hover == Some(first_hit + 1 + i);
-        let places = paint_buttons(pix, s, fonts, &acts, (tx, y + TOAST_H - 6.0), right - tx, &ButtonLook::of(&on_black()), lit, None);
+        let places = paint_buttons(pix, s, fonts, &acts, (tx, by), right - tx, &ButtonLook::of(&on_black()), lit, None);
         hits.extend(places.into_iter().enumerate().map(|(i, b)| Hit { rect: phys(b), action: Action::ToastButton(n.id, i) }));
-        // the reply field along the bottom, with its Send button
+        // the reply field with its Send button
         if n.takes_reply() {
-            let ry = y + TOAST_H - 6.0 + if acts.is_empty() { 0.0 } else { TOAST_ACTIONS_H };
             let mine = reply.filter(|r| r.id == n.id);
             let (text, typing) = mine.map(|r| (r.text.as_str(), r.typing)).unwrap_or(("", false));
             let send = "Send";
@@ -2413,7 +2901,7 @@ mod tests {
         assert!(!w.asks);
     }
 
-    fn n(id: u32, app: &str, summary: &str, time: u64) -> Notif {
+    pub fn n(id: u32, app: &str, summary: &str, time: u64) -> Notif {
         Notif {
             id,
             app: app.into(),
@@ -2607,17 +3095,17 @@ mod tests {
         s.add(n(2, "Mail", "a letter", 20));
         s.add(question(3, "Backup", 30, ":1.6"));
         s.add(n(4, "Backup", "done", 40));
-        assert_eq!(s.questions(), [(3, 3), (1, 3)], "in the list's order: Backup's group is the newest");
+        assert_eq!(s.questions(), [3, 1], "in the list's order: Backup's group is the newest");
         let shown = |s: &Store| {
             let groups = s.groups();
-            let rows = rows(&groups, &s.expanded);
+            let rows = rows(&groups, s);
             rows.iter()
                 .map(|r| {
                     let id = match r {
                         Row::Head(g) => g.items[0].id,
                         Row::Item(n) => n.id,
                     };
-                    (id, matches!(r, Row::Head(_)), r.height())
+                    (id, matches!(r, Row::Head(_)), r.line(s).height)
                 })
                 .collect::<Vec<_>>()
         };
@@ -2630,7 +3118,7 @@ mod tests {
         // a program that asked is gone: only its own question waits no longer
         assert_eq!(s.sender_gone(":1.6"), [3]);
         assert!(s.sender_gone(":1.6").is_empty());
-        assert_eq!(s.questions(), [(1, 3)]);
+        assert_eq!(s.questions(), [1]);
         assert_eq!(shown(&s), [(4, true, HEAD_H), (2, true, HEAD_H), (1, true, HEAD_H + BUTTONS_H)]);
 
         // the panel starts again: the question is kept, its buttons are not shown
@@ -2640,29 +3128,223 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An open list whose rows are these, in this room: a notification's id (0: a heading of several), its height, whether it has a
+    /// caret, and how many buttons.
+    fn laid_out(rows: &[(u32, f32, bool, usize)], room: f32) -> Store {
+        let mut s = Store::default();
+        let line =
+            |r: &(u32, f32, bool, usize)| Line { id: Some(r.0).filter(|id| *id > 0), height: r.1, headed: false, caret: r.2, buttons: r.3 };
+        s.place(rows.iter().map(line).collect(), room, false);
+        s
+    }
+
     /// The keyboard among the list's buttons: into them with Down or Tab, along one question and from one to the next, out above
     /// the first and with Tab past either end.
     #[test]
     fn keys_move_along_the_lists_buttons_and_press_them() {
         use crate::fylgja::{DOWN, ENTER, KP_ENTER, LEFT, RIGHT, SPACE, TAB, UP};
-        use ListKey::*;
-        let two = [(7, 3), (4, 2)];
-        let go = |at: Option<(u32, usize)>, key: u32| list_key(&two, at, key, false);
+        use ListKey::{Leave, Nothing};
+        let press = |s: &mut Store, at: Option<(u32, usize)>, key: u32, shift: bool| {
+            s.focus = at.map(|(id, i)| (id, On::Button(i)));
+            s.key(key, shift)
+        };
+        let two = &mut laid_out(&[(7, 86.0, false, 3), (4, 86.0, false, 2)], 400.0);
+        let mut go = |at: Option<(u32, usize)>, key: u32| press(two, at, key, false);
+        #[allow(non_snake_case)] // as the keys' own names
+        let (Focus, Press) = (|id, i| ListKey::Focus(id, On::Button(i)), |id, i| ListKey::Press(id, On::Button(i)));
         assert_eq!((go(None, DOWN), go(None, TAB)), (Focus(7, 0), Focus(7, 0)));
-        assert_eq!(list_key(&two, None, TAB, true), Focus(4, 1), "Shift+Tab: from the end");
         assert_eq!((go(None, ENTER), go(None, RIGHT), go(None, UP)), (Nothing, Nothing, Nothing), "nothing is pressed unseen");
         assert_eq!((go(Some((7, 0)), RIGHT), go(Some((7, 2)), RIGHT)), (Focus(7, 1), Focus(7, 2)));
         assert_eq!((go(Some((7, 1)), LEFT), go(Some((7, 0)), LEFT)), (Focus(7, 0), Focus(7, 0)));
         assert_eq!((go(Some((7, 2)), DOWN), go(Some((4, 1)), DOWN)), (Focus(4, 1), Focus(4, 1)), "the next has two buttons; the last");
         assert_eq!((go(Some((4, 1)), UP), go(Some((7, 1)), UP)), (Focus(7, 1), Leave));
         assert_eq!((go(Some((7, 1)), TAB), go(Some((7, 2)), TAB), go(Some((4, 1)), TAB)), (Focus(7, 2), Focus(4, 0), Leave));
-        let back = |at: (u32, usize)| list_key(&two, Some(at), TAB, true);
-        assert_eq!((back((4, 1)), back((4, 0)), back((7, 0))), (Focus(4, 0), Focus(7, 2), Leave));
         assert_eq!((go(Some((7, 2)), ENTER), go(Some((4, 0)), SPACE), go(Some((4, 1)), KP_ENTER)), (Press(7, 2), Press(4, 0), Press(4, 1)));
         assert_eq!(go(Some((7, 2)), 30), Nothing, "a letter");
         // the question the keyboard was on is gone: Enter answers no other one in its place
         assert_eq!((go(Some((9, 1)), ENTER), go(Some((9, 1)), DOWN)), (Nothing, Focus(7, 0)));
-        assert_eq!((list_key(&[], None, DOWN, false), list_key(&[], Some((7, 0)), TAB, true)), (Nothing, Nothing), "no question");
+        let mut back = |at: Option<(u32, usize)>| press(two, at, TAB, true);
+        assert_eq!(back(None), Focus(4, 1), "Shift+Tab: from the end");
+        assert_eq!((back(Some((4, 1))), back(Some((4, 0))), back(Some((7, 0)))), (Focus(4, 0), Focus(7, 2), Leave));
+        let none = &mut laid_out(&[(3, 54.0, false, 0)], 400.0);
+        assert_eq!((press(none, None, DOWN, false), press(none, Some((7, 0)), TAB, true)), (Nothing, Nothing), "no question");
+    }
+
+    /// YGG-550: the carets are places for the keyboard as the buttons are, in the order they are seen; a row with neither is none.
+    #[test]
+    fn keys_go_to_the_carets_too() {
+        use crate::fylgja::{DOWN, ENTER, LEFT, RIGHT, SPACE, TAB, UP};
+        use ListKey::{Focus, Leave, Press};
+        use On::{Button, Caret};
+        // a long text, a short one, a heading of several, a long question, a short one, a long text
+        let rows =
+            [(1, 54.0, true, 0), (2, 54.0, false, 0), (0, 54.0, false, 0), (3, 78.0, true, 3), (4, 86.0, false, 2), (5, 54.0, true, 0)];
+        let mut s = laid_out(&rows, 1000.0);
+        let mut go = |at: (u32, On), key: u32, shift: bool| {
+            s.focus = Some(at);
+            s.key(key, shift)
+        };
+        let all = [(1, Caret), (3, Caret), (3, Button(0)), (3, Button(1)), (3, Button(2)), (4, Button(0)), (4, Button(1)), (5, Caret)];
+        for (i, at) in all.iter().enumerate() {
+            let place = |i: Option<usize>| i.and_then(|i| all.get(i)).map_or(Leave, |(id, on)| Focus(*id, *on));
+            assert_eq!((go(*at, TAB, false), go(*at, TAB, true)), (place(Some(i + 1)), place(i.checked_sub(1))), "Tab from {at:?}");
+            assert_eq!((go(*at, ENTER, false), go(*at, SPACE, false)), (Press(at.0, at.1), Press(at.0, at.1)));
+        }
+        // a line at a time: a question's caret, then its buttons
+        let down = [((1, Caret), (3, Caret)), ((3, Caret), (3, Button(0))), ((3, Button(2)), (4, Button(1))), ((4, Button(1)), (5, Caret))];
+        for (from, to) in down {
+            assert_eq!(go(from, DOWN, false), Focus(to.0, to.1), "Down from {from:?}");
+        }
+        assert_eq!(go((5, Caret), DOWN, false), Focus(5, Caret), "the last");
+        let up = [((5, Caret), (4, Button(0))), ((4, Button(1)), (3, Button(1))), ((3, Button(1)), (3, Caret)), ((3, Caret), (1, Caret))];
+        for (from, to) in up {
+            assert_eq!(go(from, UP, false), Focus(to.0, to.1), "Up from {from:?}");
+        }
+        assert_eq!(go((1, Caret), UP, false), Leave);
+        // within the row
+        assert_eq!((go((3, Caret), RIGHT, false), go((3, Button(0)), LEFT, false)), (Focus(3, Button(0)), Focus(3, Caret)));
+        assert_eq!((go((3, Caret), LEFT, false), go((3, Button(2)), RIGHT, false)), (Focus(3, Caret), Focus(3, Button(2))));
+        assert_eq!((go((1, Caret), RIGHT, false), go((5, Caret), LEFT, false)), (Focus(1, Caret), Focus(5, Caret)));
+
+        // into the list: to a question that waits, else to the first caret in view
+        s.focus = None;
+        assert_eq!((s.key(DOWN, false), s.key(TAB, true)), (Focus(3, Button(0)), Focus(5, Caret)));
+        let mut s = laid_out(&[(1, 54.0, true, 0), (2, 54.0, false, 0), (3, 54.0, true, 0), (4, 54.0, false, 0)], 54.0);
+        assert_eq!(s.key(DOWN, false), Focus(1, Caret));
+        s.wheel(1);
+        assert_eq!(s.key(TAB, false), Focus(3, Caret), "the first one is scrolled away");
+        s.wheel(2);
+        assert_eq!(s.key(DOWN, false), Focus(3, Caret), "none further down: the last");
+        assert_eq!(laid_out(&[(2, 54.0, false, 0)], 54.0).key(DOWN, false), ListKey::Nothing);
+    }
+
+    /// YGG-550: the wheel goes a row at a time, and through a row that is higher than the list by three lines at a time, down to its
+    /// end and up again; so do Up and Down with the keyboard on its caret, before they go on.
+    #[test]
+    fn a_row_higher_than_the_list_is_scrolled_through() {
+        use crate::fylgja::{DOWN, UP};
+        let at = |row: usize, into: f32| Scroll { row, into };
+        let rows = [(1, 54.0, true, 0), (2, 254.0, true, 0), (3, 86.0, false, 2)];
+        let mut s = laid_out(&rows, 150.0);
+        let mut seen = vec![];
+        for by in [1; 6].into_iter().chain([-1; 6]) {
+            s.wheel(by);
+            seen.push(s.scroll);
+        }
+        let (down, up) = ([at(1, 0.0), at(1, 48.0), at(1, 96.0), at(1, 104.0), at(2, 0.0), at(2, 0.0)], [56.0, 8.0, 0.0]);
+        assert_eq!(seen[..6], down, "its last line is at the foot before the next row comes, and the last row stays");
+        assert_eq!(seen[6..], [at(1, 104.0), at(1, up[0]), at(1, up[1]), at(1, up[2]), at(0, 0.0), at(0, 0.0)]);
+
+        // the notification centre's ends with its last rows filling the room
+        let lines = std::mem::take(&mut s.view.rows);
+        s.place(lines, 150.0, true);
+        s.wheel(9);
+        assert_eq!(s.scroll, at(1, 190.0), "the end of the high one above the last");
+        s.wheel(-1);
+        assert_eq!(s.scroll, at(1, 142.0));
+
+        // the keyboard; the list is laid out anew for every picture
+        let drawn = |s: &mut Store| s.place(s.view.rows.clone(), 150.0, false);
+        let mut s = laid_out(&rows, 150.0);
+        s.go(2, On::Caret);
+        drawn(&mut s);
+        assert_eq!(s.scroll, at(1, 0.0), "at its top");
+        for into in [48.0, 96.0, 104.0] {
+            assert_eq!(s.key(DOWN, false), ListKey::Turn(1));
+            s.turn(1);
+            drawn(&mut s);
+            assert_eq!(s.scroll, at(1, into), "it stays where the key put it");
+        }
+        assert_eq!(s.key(DOWN, false), ListKey::Focus(3, On::Button(0)));
+        assert_eq!(s.key(UP, false), ListKey::Turn(-1));
+        s.scroll = at(1, 0.0);
+        assert_eq!(s.key(UP, false), ListKey::Focus(1, On::Caret));
+        // on a question's button in a high row its end shows, where the buttons are
+        let mut s = laid_out(&[(1, 54.0, true, 0), (2, 254.0, true, 2)], 150.0);
+        s.go(2, On::Button(1));
+        drawn(&mut s);
+        assert_eq!(s.scroll, at(1, 104.0));
+        s.leave();
+        drawn(&mut s);
+        assert_eq!(s.scroll, at(1, 104.0), "the mouse takes the keyboard off: nothing moves");
+    }
+
+    /// Where a list starts to show a row: a list with room for what it needs stays where it is; a row further down comes to the foot,
+    /// one further up to the top.
+    #[test]
+    fn a_list_goes_to_the_row_that_is_to_be_seen() {
+        let at = |row: usize, into: f32| Scroll { row, into };
+        let h = [54.0, 46.0, 46.0, 300.0, 54.0, 54.0];
+        let show = |now: Scroll, row: usize, side: Side| first_to_show(&h, now, 150.0, row, row == 1, side);
+        assert_eq!(show(at(0, 0.0), 2, Side::Any), at(0, 0.0), "in view");
+        assert_eq!((show(at(2, 0.0), 1, Side::Any), show(at(1, 0.0), 0, Side::Any)), (at(0, 0.0), at(0, 0.0)), "with its heading");
+        assert_eq!((show(at(4, 0.0), 2, Side::Any), show(at(3, 40.0), 2, Side::Any)), (at(2, 0.0), at(2, 0.0)), "up to the top");
+        assert_eq!((show(at(3, 0.0), 4, Side::Any), show(at(3, 0.0), 5, Side::Top)), (at(3, 204.0), at(3, 258.0)), "down to the foot");
+        // one higher than the room: its top, its end, or as it is
+        assert_eq!(
+            (show(at(0, 0.0), 3, Side::Any), show(at(5, 0.0), 3, Side::Top), show(at(3, 90.0), 3, Side::Top)),
+            (at(3, 0.0), at(3, 0.0), at(3, 0.0))
+        );
+        assert_eq!((show(at(0, 0.0), 3, Side::End), show(at(3, 90.0), 3, Side::Any)), (at(3, 150.0), at(3, 90.0)));
+
+        // how far a list scrolls whose last rows fill the room
+        let ends =
+            [([54.0, 46.0, 30.0], 1000.0, at(0, 0.0)), ([54.0, 46.0, 30.0], 76.0, at(1, 0.0)), ([54.0, 46.0, 30.0], 75.0, at(2, 0.0))];
+        for (rows, room, end) in ends {
+            assert_eq!(filled(&rows, room), end, "{rows:?} in {room}");
+        }
+        assert_eq!((filled(&[54.0, 46.0], 10.0), filled(&[], 10.0)), (at(1, 36.0), at(0, 0.0)));
+    }
+
+    /// YGG-550: a row whose title or text does not fit has a caret, which opens it out to all of it; a short one has none. What is opened
+    /// out stays so while its text changes, until the list closes or the notification goes.
+    #[test]
+    fn a_text_that_does_not_fit_opens_out() {
+        let Some(fonts) = Fonts::load() else { return };
+        let long = "The kernel does not have all of the files to start with. Please do not restart before that is repaired. ".repeat(3);
+        let mut s = Store::default();
+        s.add(Notif { body: long.clone(), ..n(1, "Updates", "This computer may not start again", 5) });
+        s.add(Notif { body: "a\nb".into(), ..n(2, "Lines", "Two of them", 4) });
+        s.add(Notif { body: String::new(), ..n(3, "Mail", &long, 3) });
+        s.add(Notif { body: "x".into(), ..n(4, "Mail", "Short", 2) });
+        s.add(Notif { body: long.clone(), ..question(5, "Firewall", 1, ":1.5") });
+        s.toggle_group("mail");
+        s.settle((400.0, 2000.0), &fonts);
+        let carets = |s: &Store| (1..=5).map(|id| s.is_whole(id)).collect::<Vec<_>>();
+        assert_eq!(carets(&s), [Some(false), Some(false), Some(false), None, Some(false)]);
+        let height = |s: &Store, id: u32| s.view.rows.iter().find(|r| r.id == Some(id)).unwrap().height;
+        let closed = [HEAD_H, HEAD_H, ITEM_H, ITEM_H, HEAD_H + BUTTONS_H];
+        assert_eq!((1..=5).map(|id| height(&s, id)).collect::<Vec<_>>(), closed);
+
+        (1..=5).for_each(|id| s.toggle_whole(id));
+        s.settle((400.0, 2000.0), &fonts);
+        assert_eq!(carets(&s), [Some(true), Some(true), Some(true), None, Some(true)]);
+        let lines = |bold: bool, text: &str, size: f32, max: f32| {
+            crate::fylgja::wrap(if bold { &fonts.bold } else { &fonts.regular }, size, text, max, 99).0.len() as f32
+        };
+        let (text, title) = (lines(false, &long, 11.5, 316.0), lines(true, &long, 12.0, 324.0));
+        assert!(text >= 4.0 && title >= 4.0);
+        // a heading has room for one line, the title or the text; the row of one of several for one of each
+        let opened =
+            [HEAD_H + text * LINE_H, HEAD_H + 2.0 * LINE_H, ITEM_H + (title - 2.0) * LINE_H, ITEM_H, HEAD_H + BUTTONS_H + text * LINE_H];
+        assert_eq!((1..=5).map(|id| height(&s, id)).collect::<Vec<_>>(), opened);
+
+        // its app changes the text
+        s.add(Notif { body: "c\nd\ne".into(), ..n(2, "Lines", "Three of them", 4) });
+        s.settle((400.0, 2000.0), &fonts);
+        assert_eq!((s.is_whole(2), height(&s, 2)), (Some(true), HEAD_H + 3.0 * LINE_H));
+        // it goes, and another has its number
+        s.remove(2);
+        s.add(Notif { body: "a\nb".into(), ..n(2, "Lines", "Two of them", 4) });
+        s.settle((400.0, 2000.0), &fonts);
+        assert_eq!((s.is_whole(2), s.is_whole(1)), (Some(false), Some(true)));
+        s.toggle_whole(1);
+        s.toggle_whole(99);
+        s.settle((400.0, 2000.0), &fonts);
+        assert_eq!((s.is_whole(1), height(&s, 1), s.is_whole(99)), (Some(false), HEAD_H, None), "closed again");
+        s.closed();
+        s.settle((400.0, 2000.0), &fonts);
+        assert_eq!(carets(&s), [Some(false), Some(false), Some(false), None, Some(false)], "the list was closed");
     }
 
     /// A click beside a question's buttons does nothing, unless its app said what it means (its action "default"); on any other
@@ -2677,6 +3359,11 @@ mod tests {
         assert_eq!(Notif { asks: None, ..ask }.row_act(), NAct::Open(1), "nobody waits for its answer any more");
     }
 
+    /// Gives out the pop-ups' places where there is room enough.
+    fn fill(t: &mut Toasts, s: &Store, typing: Option<u32>) -> Vec<u32> {
+        t.fill(s, typing, f32::MAX, |_| Heights::default())
+    }
+
     /// There is room for three pop-ups, and waiting questions hold at most two of the places: an ordinary one always has the third,
     /// a further question waits its turn, and a critical notification comes before them all.
     #[test]
@@ -2686,7 +3373,7 @@ mod tests {
         let come = |s: &mut Store, t: &mut Toasts, n: Notif| {
             t.add(n.id);
             s.add(n);
-            t.fill(s, None)
+            fill(t, s, None)
         };
         // four ordinary ones: the oldest goes for good
         for id in 1..=4 {
@@ -2708,7 +3395,7 @@ mod tests {
         // one is answered: the next slides in, and is heard then
         s.remove(5);
         t.remove(5);
-        assert_eq!(t.fill(&s, None), [11]);
+        assert_eq!(fill(&mut t, &s, None), [11]);
         assert_eq!(t.up(), [10, 11, 12]);
         // critical ones take the ordinary one's place, then the questions', the older question last; those come back unheard
         let critical = |id| Notif { urgency: 2, ..n(id, "Battery", "nearly empty", 1) };
@@ -2717,24 +3404,60 @@ mod tests {
             assert_eq!(t.up(), up);
         }
         [13, 14, 15].iter().for_each(|id| t.time_up(*id, &s));
-        assert!(t.fill(&s, None).is_empty());
+        assert!(fill(&mut t, &s, None).is_empty());
         assert_eq!(t.up(), [10, 11]);
         // put away with its x: not again
         t.remove(10);
-        t.fill(&s, None);
+        fill(&mut t, &s, None);
         assert_eq!(t.up(), [11]);
         // the one a reply is typed into keeps its place whatever comes
         come(&mut s, &mut t, n(16, "Chat", "x", 1));
         for id in 17..=19 {
             t.add(id);
             s.add(critical(id));
-            t.fill(&s, Some(16));
+            fill(&mut t, &s, Some(16));
         }
         assert_eq!(t.up(), [16, 18, 19]);
         // an app was muted
         assert!(t.keep(|id| id != 18) && !t.keep(|id| id != 18));
-        t.fill(&s, None);
+        fill(&mut t, &s, None);
         assert_eq!(t.up(), [11, 16, 19]);
+    }
+
+    /// YGG-550: where the screen is too low for three pop-ups there are fewer, each of them whole. The second question gives its place to
+    /// one that is none, and has it back after; with room for a single one a question that waits has it.
+    #[test]
+    fn on_a_low_screen_there_are_fewer_pop_ups() {
+        let (mut s, mut t) = (Store::default(), Toasts::default());
+        // a question is 100 high here, one with a long title 150, anything else 80
+        let high = |n: &Notif| [if n.asks.is_none() { 80.0 } else { 100.0 + n.body.len() as f32 }; TOAST_LINES];
+        let fill = |t: &mut Toasts, s: &Store, room: f32| (t.fill(s, None, room, high), t.up());
+        let two = 200.0 + TOAST_GAP;
+        for id in 1..=4 {
+            s.add(Notif { body: " ".repeat(if id == 3 { 50 } else { 0 }), ..question(id, "Firewall", 1, &format!(":1.{id}")) });
+            t.add(id);
+        }
+        assert_eq!(fill(&mut t, &s, two), (vec![1, 2], vec![1, 2]));
+        s.add(n(5, "Mail", "x", 5));
+        t.add(5);
+        assert_eq!(fill(&mut t, &s, two), (vec![5], vec![1, 5]), "the second question makes way");
+        t.time_up(5, &s);
+        assert_eq!(fill(&mut t, &s, two), (vec![], vec![1, 2]), "it is back, unheard");
+        // the third does not fit beside the second, and the fourth, which does, came after it
+        s.remove(1);
+        assert_eq!(fill(&mut t, &s, two), (vec![], vec![2]));
+        assert_eq!(fill(&mut t, &s, two + 50.0), (vec![3], vec![2, 3]), "there is more room now");
+        // room for one: only a critical one comes before the question
+        s.add(n(6, "Mail", "x", 6));
+        t.add(6);
+        assert_eq!(fill(&mut t, &s, 120.0), (vec![], vec![2]));
+        s.add(Notif { urgency: 2, ..n(7, "Battery", "nearly empty", 7) });
+        t.add(7);
+        assert_eq!(fill(&mut t, &s, 120.0), (vec![7], vec![7]));
+        t.remove(7);
+        assert_eq!(fill(&mut t, &s, 120.0), (vec![], vec![2]));
+        assert_eq!(fill(&mut t, &s, 10.0), (vec![], vec![2]), "one is there in any case");
+        assert_eq!(fill(&mut t, &s, f32::MAX), (vec![], vec![2, 3]), "the message is only in the list");
     }
 
     /// Of the questions that wait for a place a critical one comes first, then the one that waited longest.
@@ -2747,13 +3470,13 @@ mod tests {
         }
         for (answered, up) in [(None, [1, 5]), (Some(5), [1, 2]), (Some(1), [2, 3]), (Some(2), [3, 4])] {
             answered.iter().for_each(|id| t.remove(*id));
-            t.fill(&s, None);
+            fill(&mut t, &s, None);
             assert_eq!(t.up(), up, "{answered:?} was answered");
         }
         // a critical one takes a place that another question has
         s.add(Notif { urgency: 2, ..question(6, "Heimdall", 2, ":1.6") });
         t.add(6);
-        t.fill(&s, None);
+        fill(&mut t, &s, None);
         assert_eq!(t.up(), [3, 6]);
     }
 
@@ -2775,7 +3498,7 @@ mod tests {
         s.add(question(3, "Backup", 3, ":1.6"));
         let mut t = Toasts::default();
         [1, 2, 3].iter().for_each(|id| t.add(*id));
-        assert_eq!(t.fill(&s, None), [1, 2, 3]);
+        assert_eq!(fill(&mut t, &s, None), [1, 2, 3]);
         let time = toast_time(s.get(2).unwrap());
         assert_eq!(time, Duration::from_secs(7));
         assert_eq!(toast_time(&Notif { urgency: 2, ..n(9, "A", "x", 1) }), Duration::from_secs(14));
@@ -2786,23 +3509,23 @@ mod tests {
         assert!(t.drawn(at(1)).is_empty(), "their time started once");
         assert_eq!((t.left(2, time, at(3)), t.left(2, time, at(60))), (Some(Duration::from_secs(4)), Some(Duration::ZERO)));
         [1, 2, 3].iter().for_each(|id| t.time_up(*id, &s));
-        t.fill(&s, None);
+        fill(&mut t, &s, None);
         assert_eq!((t.up(), t.left(2, time, at(9))), (vec![], None));
         s.sender_gone(":1.6");
         t.may_stay();
-        assert!(t.fill(&s, None).is_empty(), "heard once");
+        assert!(fill(&mut t, &s, None).is_empty(), "heard once");
         assert_eq!(t.up(), [2], "not the one nobody waits for, nor the ordinary one");
         assert_eq!(t.drawn(at(20)), [2], "on screen again, it has its time again");
         assert_eq!(t.left(2, time, at(22)), Some(Duration::from_secs(5)));
         // changed by its app: heard and timed as a new one, where it is
         t.add(2);
-        assert_eq!(t.fill(&s, None), [2]);
+        assert_eq!(fill(&mut t, &s, None), [2]);
         assert_eq!((t.up(), t.drawn(at(30)), t.left(2, time, at(30))), (vec![2], vec![2], Some(time)));
         // its app changed it into something that asks nothing: like any other
         s.add(n(2, "Firewall", "allowed", 40));
         t.time_up(2, &s);
         t.may_stay();
-        t.fill(&s, None);
+        fill(&mut t, &s, None);
         assert!(t.up().is_empty());
     }
 
@@ -2942,11 +3665,10 @@ mod tests {
         s.add(counts(2, "Backup", 2));
         // (the wheel turned: the list stays where the person put it)
         s.wheel(1);
-        let order = |s: &Store| s.questions().iter().map(|q| q.0).collect::<Vec<_>>();
         s.add(counts(1, "Files", 9));
-        assert_eq!((order(&s), s.sought(), s.get(1).unwrap().body.as_str()), (vec![2, 1], None, "9 left"));
+        assert_eq!((s.questions(), s.sought(), s.get(1).unwrap().body.as_str()), (vec![2, 1], None, "9 left"));
         s.add(Notif { summary: "Erase it?".into(), ..counts(1, "Files", 10) });
-        assert_eq!((order(&s), s.sought()), (vec![1, 2], Some(1)), "a new question");
+        assert_eq!((s.questions(), s.sought()), (vec![1, 2], Some((1, Side::Top))), "a new question");
     }
 
     /// A press that the panel comes to late counts from when it was made; a time of another clock is no help.
@@ -2960,6 +3682,8 @@ mod tests {
     /// The open list shows a question that waits, however far down it is and however little room there is, until the wheel is turned.
     #[test]
     fn the_open_list_shows_a_question_that_waits() {
+        let Some(fonts) = Fonts::load() else { return };
+        let settle = |s: &mut Store, h: f32| s.settle((400.0, h), &fonts);
         let mut s = Store::default();
         s.add(question(1, "Firewall", 1, ":1.5"));
         for id in 2..=20 {
@@ -2967,47 +3691,52 @@ mod tests {
         }
         let first = |s: &Store| {
             let groups = s.groups();
-            match rows(&groups, &s.expanded)[s.scroll] {
+            match rows(&groups, s)[s.scroll.row] {
                 Row::Head(g) => g.items[0].id,
                 Row::Item(n) => n.id,
             }
         };
+        let sought = |s: &Store| s.sought().map(|q| q.0);
         s.opened();
-        s.settle(400.0);
+        settle(&mut s, 400.0);
         assert_eq!(first(&s), 6, "it is the last of what fits: 400 less the foot, itself and five headings");
-        s.settle(QUESTION_LIST_H);
-        assert_eq!(first(&s), 1, "room for it alone");
-        s.settle(FOOT_H + 20.0);
-        assert_eq!(first(&s), 1, "less than that: as much of it as fits");
+        settle(&mut s, FOOT_H + 20.0);
+        assert_eq!(first(&s), 1, "less room than it needs: as much of it as fits");
+        settle(&mut s, QUESTION_LIST_H);
+        assert_eq!((first(&s), s.scroll.into), (1, 0.0), "room for it alone");
         // the wheel: it stays where the person put it, within its rows
         s.wheel(-5);
-        s.settle(QUESTION_LIST_H);
+        settle(&mut s, QUESTION_LIST_H);
         assert_eq!(first(&s), 6);
         s.wheel(100);
-        s.settle(400.0);
+        settle(&mut s, 400.0);
         assert_eq!(first(&s), 1, "the last row");
+        // closed and opened, or another of the lists: from the top again, and down to the question
+        s.closed();
+        s.opened();
+        settle(&mut s, 400.0);
+        assert_eq!(first(&s), 6);
         s.wheel(-100);
-        s.settle(400.0);
+        settle(&mut s, 400.0);
         assert_eq!(first(&s), 20);
         // another comes while the list is open: the list goes to it; the keyboard's place goes before it
         s.add(question(21, "App 9", 0, ":1.6"));
-        s.settle(400.0);
-        assert_eq!((first(&s), s.sought()), (13, Some(21)), "under its group's heading, the last of what fits");
-        s.focus = Some((21, 0));
-        s.seek = Some(21);
+        settle(&mut s, 400.0);
+        assert_eq!((first(&s), sought(&s)), (13, Some(21)), "under its group's heading, the last of what fits");
+        s.go(21, On::Button(0));
         s.add(question(22, "App 8", 0, ":1.7"));
-        assert_eq!(s.sought(), Some(21));
+        assert_eq!(sought(&s), Some(21));
         // answered: the first of the others
         s.remove(21);
-        assert_eq!(s.sought(), Some(22));
+        assert_eq!(sought(&s), Some(22));
         // an opened-out group is what the person looks at now
         s.toggle_group("app 9");
-        assert_eq!(s.sought(), None);
+        assert_eq!(sought(&s), None);
         s.opened();
         s.sender_gone(":1.7");
-        assert_eq!(s.sought(), Some(1));
+        assert_eq!(sought(&s), Some(1));
         s.sender_gone(":1.5");
-        assert_eq!(s.sought(), None);
+        assert_eq!(sought(&s), None);
     }
 
     /// A list too low for a question shows as much of it as fits above its foot, and takes no press on a button that is cut off.
@@ -3022,7 +3751,7 @@ mod tests {
         let p = quick::pal(true);
         for (h, buttons) in [(QUESTION_LIST_H, 3), (QUESTION_LIST_H - 20.0, 0), (FOOT_H + 30.0, 0)] {
             let mut pix = Pixmap::new(400, h as u32).unwrap();
-            s.settle(h);
+            s.settle((400.0, h), &fonts);
             let hits = paint_list(&mut pix, 1.0, (0.0, 0.0, 400.0, h), &s, &p, (0.0, 0.0), 9, &fonts, &mut icons);
             let end = h - FOOT_H;
             let row = hits.iter().find(|x| x.1 == NAct::Row(1)).expect("the question").0;
@@ -3053,25 +3782,31 @@ mod tests {
         let mut s = Store::default();
         s.add(question(1, "Firewall", 1, ":1.5"));
         let on = |s: &mut Store, n: Notif| {
-            s.focus = Some((1, 2));
+            s.focus = Some((1, On::Button(2)));
             s.add(n);
             s.focus
         };
-        assert_eq!(on(&mut s, Notif { body: "port 443".into(), ..question(1, "Firewall", 2, ":1.5") }), Some((1, 2)));
-        assert_eq!(on(&mut s, question(2, "Firewall", 2, ":1.5")), Some((1, 2)), "another one");
+        assert_eq!(on(&mut s, Notif { body: "port 443".into(), ..question(1, "Firewall", 2, ":1.5") }), Some((1, On::Button(2))));
+        assert_eq!(on(&mut s, question(2, "Firewall", 2, ":1.5")), Some((1, On::Button(2))), "another one");
         let mut fewer = question(1, "Firewall", 3, ":1.5");
         fewer.actions.truncate(2);
         assert_eq!(on(&mut s, fewer.clone()), None);
         assert_eq!(on(&mut s, Notif { asks: None, ..fewer.clone() }), None);
         s.add(question(1, "Firewall", 3, ":1.5"));
-        s.focus = Some((1, 2));
+        s.focus = Some((1, On::Button(2)));
         s.sender_gone(":1.5");
         assert_eq!(s.focus, None);
+        // its caret is there whatever it asks
+        s.add(question(1, "Firewall", 3, ":1.5"));
+        s.focus = Some((1, On::Caret));
+        s.sender_gone(":1.5");
+        s.add(fewer);
+        assert_eq!(s.focus, Some((1, On::Caret)));
         for gone in
             [|s: &mut Store| drop(s.remove(1)), |s: &mut Store| drop(s.clear_group("firewall")), |s: &mut Store| drop(s.clear_all())]
         {
             s.add(question(1, "Firewall", 3, ":1.5"));
-            s.focus = Some((1, 2));
+            s.focus = Some((1, On::Button(2)));
             gone(&mut s);
             assert_eq!(s.focus, None);
         }
@@ -3548,15 +4283,13 @@ mod tests {
         assert!(a.takes_reply());
         assert_eq!(a.reply_hint(), "Reply to the group", "the app's placeholder, as plain text");
         assert_eq!(reply_placeholder(&HashMap::new()), "");
-        // the reply is a field, not a button: the other buttons stay, and the card has a row for each
+        // the reply is a field, not a button: the other buttons stay
         assert_eq!(toast_actions(&a).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["read"]);
-        assert_eq!(toast_height(&a), TOAST_H + 2.0 * TOAST_ACTIONS_H);
-        assert!(TOAST_MAX as f32 * (toast_height(&a) + TOAST_GAP) <= surface_h() as f32, "all of them whole");
         let mut b = n(2, "Mail", "x", 1);
         assert!(!b.takes_reply());
         assert_eq!(b.reply_hint(), "Reply");
         b.actions = vec![(INLINE_REPLY.into(), "Reply".into())];
-        assert_eq!(toast_height(&b), TOAST_H + TOAST_ACTIONS_H);
+        assert!(b.takes_reply() && toast_actions(&b).is_empty());
 
         // typing: text is added, Backspace takes the last character, control characters and too much are not
         let mut r = Reply { id: 1, text: String::new(), typing: true };
@@ -3657,7 +4390,13 @@ mod tests {
     fn markup_is_stripped() {
         assert_eq!(clean("<b>Hi</b> there &amp; <a href=\"x\">you</a>"), "Hi there & you");
         assert_eq!(clean("a\u{7}b"), "ab");
-        assert!(clean(&"x".repeat(1000)).chars().count() <= MAX_TEXT + 1);
+    }
+
+    /// YGG-550: a long warning is kept whole, for what to do about it comes at its end; there is a limit all the same.
+    #[test]
+    fn a_long_text_is_kept_whole() {
+        assert_eq!(clean(&"\u{e9}".repeat(1000)), "\u{e9}".repeat(1000));
+        assert_eq!(clean(&"\u{e9}".repeat(5000)), "\u{e9}".repeat(1000) + "…");
     }
 
     #[test]
@@ -3698,9 +4437,508 @@ mod tests {
     }
 }
 
+/// A long text for the tests, as the system warns.
+#[cfg(test)]
+pub const WARNING: &str = "The kernel linux-cachyos does not have all of the files to start with. An update was cut short in the middle \
+of lib32-mesa and zlib. Please do not restart, switch off or hibernate before that is repaired. In a terminal: \
+run0 labyrinth-package-hold repair";
+
+/// The caret of notification `id` among a list's parts: in its row, with room for a finger, below the time, and clear of the x that is
+/// there while the row is pointed at and of a question's buttons.
+#[cfg(test)]
+pub fn clear_caret(hits: &[(Rect, NAct)], id: u32) -> Rect {
+    let own = |a: &NAct| matches!(a, NAct::Open(i) | NAct::Row(i) | NAct::Button(i, _) | NAct::Dismiss(i) | NAct::Whole(i) if *i == id);
+    let at = |want: fn(&NAct) -> bool| hits.iter().filter(|h| own(&h.1) && want(&h.1)).map(|h| h.0).collect::<Vec<_>>();
+    let (row, caret) = (at(|a| matches!(a, NAct::Open(_) | NAct::Row(_)))[0], at(|a| matches!(a, NAct::Whole(_)))[0]);
+    assert!(caret.2 >= 24.0 && caret.3 >= 24.0, "{caret:?}");
+    assert!(caret.0 >= row.0 && caret.0 + caret.2 <= row.0 + row.2 && caret.1 + caret.3 <= row.1 + row.3, "{caret:?} in {row:?}");
+    assert!(caret.1 >= row.1 + 18.0, "{caret:?} under the time of {row:?}");
+    let crossed = hits.iter().filter(|h| matches!(h.1, NAct::ClearGroup(_))).map(|h| h.0);
+    for r in at(|a| matches!(a, NAct::Button(..) | NAct::Dismiss(_))).into_iter().chain(crossed) {
+        let apart = r.0 + r.2 <= caret.0 || caret.0 + caret.2 <= r.0 || r.1 + r.3 <= caret.1 || caret.1 + caret.3 <= r.1;
+        assert!(apart, "{caret:?} and {r:?}");
+    }
+    caret
+}
+
 #[cfg(test)]
 mod render {
+    use super::tests::n;
     use super::*;
+
+    /// Notifications of `app`'s, each with this title and text, the first the oldest; a question where `asks`.
+    fn notes(all: &[(u32, &str, &str, &str, bool)]) -> Store {
+        let mut s = Store::default();
+        for (i, (id, app, title, text, asks)) in all.iter().enumerate() {
+            s.add(Notif {
+                id: *id,
+                app: (*app).into(),
+                entry: String::new(),
+                icon: String::new(),
+                summary: (*title).into(),
+                body: (*text).into(),
+                urgency: 1,
+                time: 100 + i as u64,
+                actions: ["Allow", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec(),
+                link: String::new(),
+                image: String::new(),
+                sound: String::new(),
+                asks: asks.then(|| ":1.5".into()),
+                reply: String::new(),
+            });
+        }
+        s
+    }
+
+    /// The pop-ups of these, the first the oldest, on a surface this high.
+    fn pop_ups(all: &[Notif], room: f32, fonts: &Fonts) -> (Store, Toasts) {
+        let (mut s, mut t) = (Store::default(), Toasts::default());
+        for n in all {
+            s.add(n.clone());
+            t.add(n.id);
+        }
+        t.fill(&s, None, room, |n| toast_heights(n, fonts));
+        (s, t)
+    }
+
+    /// How many lines of lettering are in this place, drawn twice as large.
+    fn lines_in(pix: &Pixmap, (x, y, w, h): Rect) -> usize {
+        let at = |x: f32, y: u32| pix.pixel((x * 2.0) as u32, y).unwrap();
+        let ground = at(x, (y * 2.0) as u32);
+        let ink = |py: u32| (0..w as u32 * 2).any(|i| pix.pixel((x * 2.0) as u32 + i, py).unwrap() != ground);
+        let rows: Vec<bool> = ((y * 2.0) as u32..((y + h) * 2.0) as u32).map(ink).collect();
+        rows.windows(2).filter(|r| r[0] && !r[1]).count()
+    }
+
+    const LONG_TITLE: &str = "This computer may not start again once it has been switched off or restarted";
+
+    /// A pop-up with buttons and a reply field, or without.
+    fn full(id: u32, title: &str, text: &str, buttons: bool, reply: bool) -> Notif {
+        let mut n = notes(&[(id, "Updates", title, text, false)]).get(id).unwrap().clone();
+        n.actions.truncate(if buttons { 2 } else { 0 });
+        n.actions.extend(reply.then(|| (INLINE_REPLY.to_string(), "Reply".to_string())));
+        n
+    }
+
+    /// YGG-550: a pop-up has its title in one line, or in two when it needs them, and up to three lines of its text, and is as high as
+    /// they are; its buttons and its reply field are along its lower edge.
+    #[test]
+    fn a_pop_up_is_as_high_as_its_lines() {
+        use crate::shell::Action;
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        for (title, text, lines, words) in [
+            ("Alice", "Lunch?", 2, 78.0),
+            ("Alice", "", 1, 78.0),
+            ("Alice", "Lunch?\nAt twelve?", 3, 94.0),
+            ("Alice", WARNING, 4, 110.0),
+            (LONG_TITLE, "Lunch?", 3, 94.0),
+            (LONG_TITLE, WARNING, 5, 126.0),
+            (LONG_TITLE, "", 2, 78.0),
+            ("", "Lunch?", 1, 78.0),
+            ("", WARNING, 3, 90.0),
+            ("", "", 0, 78.0),
+        ] {
+            for (buttons, reply) in [(false, false), (true, false), (false, true), (true, true)] {
+                let h = surface_h() as f32;
+                let (s, t) = pop_ups(&[full(1, title, text, buttons, reply)], h, &fonts);
+                let mut pix = Pixmap::new(2 * TOAST_W, 2 * surface_h()).unwrap();
+                let hits = paint_toasts(&mut pix, 2.0, &s, &t, None, None, &fonts, &mut icons);
+                let at = |a: Action| hits.iter().find(|h| h.action == a).map(|h| h.rect.1 / 2.0 + h.rect.3 / 2.0);
+                let rows = f32::from(u8::from(buttons) + u8::from(reply)) * TOAST_ACTIONS_H;
+                let card = hits.last().unwrap().rect;
+                assert_eq!((card.1 / 2.0, card.3 / 2.0), (h - words - rows, words + rows), "{title:?} {text:?} {buttons} {reply}");
+                assert_eq!(at(Action::ToastReply(1)), reply.then_some(h - 16.0));
+                assert_eq!(at(Action::ToastButton(1, 0)), buttons.then_some(h - if reply { 52.0 } else { 16.0 }));
+                let place = (TOAST_LEFT, card.1 / 2.0 + 28.0, TOAST_RIGHT - TOAST_LEFT, words - 32.0);
+                assert_eq!(lines_in(&pix, place), lines, "{title:?} {text:?}");
+            }
+        }
+    }
+
+    /// YGG-550: while a pop-up is on screen its text may get shorter, and its buttons go, but it does not get lower, so that those above
+    /// it stay where they are. One that comes again is as high as it needs to be then.
+    #[test]
+    fn a_pop_up_gets_no_lower_while_it_is_up() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut asked = full(1, "Connect?", "port 443", true, false);
+        asked.asks = Some(":1.5".into());
+        let (mut s, mut t) = pop_ups(&[asked, full(2, "Files", "1 of 90", true, false)], 600.0, &fonts);
+        // the tops of the two, once what is on screen changed to this
+        let mut tops = |s: &Store, t: &mut Toasts| {
+            t.fill(s, None, 600.0, |n| toast_heights(n, &fonts));
+            let mut pix = Pixmap::new(TOAST_W, 600).unwrap();
+            let hits = paint_toasts(&mut pix, 1.0, s, t, None, None, &fonts, &mut icons);
+            let cards = hits.iter().filter(|h| matches!(h.action, crate::shell::Action::ToastOpen(_) | crate::shell::Action::ToastCard(_)));
+            cards.map(|h| h.rect.1).collect::<Vec<_>>()
+        };
+        assert_eq!(tops(&s, &mut t), [600.0 - 114.0, 600.0 - 114.0 - 8.0 - 114.0]);
+        for (title, text, buttons) in
+            [("Files", WARNING, true), ("Files", "3 of 90", true), (LONG_TITLE, "4 of 90", true), ("Files", "", false)]
+        {
+            s.add(full(2, title, text, buttons, false));
+            t.add(2);
+            assert_eq!(tops(&s, &mut t), [600.0 - 146.0, 600.0 - 146.0 - 8.0 - 114.0], "{title:?} {text:?}");
+        }
+        // the question's own words change without a new pop-up (a counter)
+        for text in [WARNING, "port 80"] {
+            s.add(Notif { body: text.into(), ..s.get(1).unwrap().clone() });
+            assert_eq!(tops(&s, &mut t)[1], 600.0 - 146.0 - 8.0 - 146.0);
+        }
+        t.remove(2);
+        t.time_up(1, &s);
+        assert!(tops(&s, &mut t).is_empty());
+        t.may_stay();
+        assert_eq!(tops(&s, &mut t), [600.0 - 114.0]);
+    }
+
+    /// YGG-550: where three pop-ups with all their lines do not fit, their texts have fewer; title, buttons and reply field stay, and a
+    /// pop-up is there whole or not at all.
+    #[test]
+    fn pop_ups_have_fewer_lines_where_there_is_less_room() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let all: Vec<Notif> = (1..=3).map(|id| full(id, LONG_TITLE, WARNING, true, true)).collect();
+        let three = |card: f32| 3.0 * card + 2.0 * TOAST_GAP;
+        for (room, cards, high) in [
+            (surface_h() as f32, 3, 198.0),
+            (three(198.0), 3, 198.0),
+            (three(198.0) - 1.0, 3, 182.0),
+            (three(182.0) - 1.0, 3, 166.0),
+            (three(166.0), 3, 166.0),
+            (three(166.0) - 1.0, 2, 198.0),
+            (2.0 * 166.0 + TOAST_GAP, 2, 166.0),
+            (300.0, 1, 198.0),
+            (170.0, 1, 166.0),
+        ] {
+            let (s, t) = pop_ups(&all, room, &fonts);
+            let mut pix = Pixmap::new(2 * TOAST_W, 2 * room as u32).unwrap();
+            let hits = paint_toasts(&mut pix, 2.0, &s, &t, None, None, &fonts, &mut icons);
+            // of each the x, two buttons, the reply field and Send, and the card
+            assert_eq!(hits.len(), 6 * cards, "in {room}");
+            for card in hits.chunks(6).map(|c| c[5].rect) {
+                assert!(card.1 >= 0.0 && card.3 == 2.0 * high, "{card:?} in {room}");
+                let words = (TOAST_LEFT, card.1 / 2.0 + 28.0, TOAST_RIGHT - TOAST_LEFT, high - 2.0 * TOAST_ACTIONS_H - 32.0);
+                assert_eq!(lines_in(&pix, words), 2 + ((high - 150.0) / LINE_H) as usize, "in {room}");
+            }
+        }
+    }
+
+    /// YGG-550: the caret of a long text is in the same place while its row is closed and while it is open, in every kind of row, with
+    /// room for a finger and clear of all else that can be pressed; an opened row has its whole text, and its buttons under it.
+    #[test]
+    fn a_caret_has_a_place_of_its_own() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let long_label = "Allow it from now on, whatever it is that asks for it here";
+        let mut s = notes(&[
+            (1, "Mail", "Short", "text", false),
+            (2, "Updates", "This computer may not start again", WARNING, false),
+            (3, "Firewall", "Connect?", WARNING, true),
+            (4, "Mail", "Again", WARNING, false),
+            (5, "Mail", "Erase it?", WARNING, true),
+        ]);
+        s.items.iter_mut().for_each(|n| n.actions[1].1 = long_label.into());
+        s.toggle_group("mail");
+        for width in [400.0, 372.0] {
+            let mut draw = |s: &mut Store, pointer: (f32, f32)| {
+                let mut pix = Pixmap::new(400, 1400).unwrap();
+                s.settle((width, 1400.0), &fonts);
+                paint_list(&mut pix, 1.0, (0.0, 0.0, width, 1400.0), s, &on_black(), pointer, 200, &fonts, &mut icons)
+            };
+            let row =
+                |hits: &[(Rect, NAct)], id: u32| hits.iter().find(|h| matches!(h.1, NAct::Open(i) | NAct::Row(i) if i == id)).unwrap().0;
+            let hits = draw(&mut s, (0.0, 0.0));
+            assert!(!hits.iter().any(|h| matches!(h.1, NAct::Whole(1))), "a short text has none");
+            for id in 2..=5 {
+                let closed = row(&draw(&mut s, (0.0, 0.0)), id);
+                let on = (closed.0 + 60.0, closed.1 + 10.0);
+                let caret = clear_caret(&draw(&mut s, on), id);
+                s.toggle_whole(id);
+                let hits = draw(&mut s, on);
+                assert_eq!((clear_caret(&hits, id), row(&hits, id).1), (caret, closed.1), "{id} opens where it is");
+                assert!(row(&hits, id).3 >= closed.3 + 2.0 * LINE_H, "{id} is as high as its text");
+                let buttons: Vec<Rect> = hits.iter().filter(|h| matches!(h.1, NAct::Button(i, _) if i == id)).map(|h| h.0).collect();
+                let end = row(&hits, id).1 + row(&hits, id).3;
+                assert_eq!(buttons.len(), if [3, 5].contains(&id) { 2 } else { 0 });
+                assert!(buttons.iter().all(|b| b.1 + b.3 < end && b.1 > end - 40.0), "{id}: at its foot {buttons:?}");
+                s.toggle_whole(id);
+            }
+        }
+    }
+
+    /// YGG-550: an opened row that reaches past the list's end, or that the list is scrolled into, is drawn as far as the list goes, and
+    /// what is cut off of it takes no press.
+    #[test]
+    fn an_opened_row_is_cut_off_where_the_list_ends() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let long = WARNING.repeat(4);
+        let mut s = notes(&[(1, "Firewall", "Connect?", &long, true), (2, "Mail", "Short", "text", false)]);
+        s.toggle_whole(1);
+        // a list of this height that begins 30 down the picture, with its foot under it: whether the caret, a button and the row are there
+        let mut draw = |s: &mut Store, h: f32| {
+            let (top, end) = (30.0, 30.0 + h);
+            let mut pix = Pixmap::new(400, 300).unwrap();
+            s.settle((400.0, h + FOOT_H), &fonts);
+            let hits = paint_list(&mut pix, 1.0, (0.0, top, 400.0, h + FOOT_H), s, &on_black(), (0.0, 0.0), 200, &fonts, &mut icons);
+            let drawn = |y: f32| (0..400).any(|x| pix.pixel(x, y as u32).unwrap().alpha() > 0);
+            assert!(!drawn(top - 1.0) && !drawn(top - 20.0) && !drawn(end + 1.0), "nothing outside the list");
+            assert!(drawn(end - 6.0), "down to its end");
+            for (r, act) in hits.iter().filter(|h| !matches!(h.1, NAct::ToggleDnd | NAct::ClearAll)) {
+                assert!(r.1 >= top && r.1 + r.3 <= end + 0.5, "{act:?} {r:?}");
+            }
+            let has = |a: NAct| hits.iter().any(|h| h.1 == a);
+            (has(NAct::Whole(1)), has(NAct::Button(1, 0)), has(NAct::Row(1)))
+        };
+        assert_eq!(draw(&mut s, HEAD_H + 40.0), (false, false, true), "under the first row: its caret is cut off");
+        assert_eq!(draw(&mut s, 150.0), (true, false, true));
+        s.wheel(1);
+        assert_eq!(draw(&mut s, 150.0), (true, false, true), "at its top");
+        s.wheel(1);
+        assert_eq!(draw(&mut s, 150.0), (false, false, true), "in the middle: only text");
+        s.wheel(99);
+        assert_eq!((draw(&mut s, 150.0), s.scroll.row), ((false, true, true), 1), "at its end the buttons");
+    }
+
+    /// YGG-550: a question that moves because a row above it opens has to be there for its half second again before a press answers it.
+    #[test]
+    fn a_question_that_an_opened_row_moves_is_new_there() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut s = notes(&[(1, "Firewall", "Connect?", "port 443", true), (2, "Updates", "Mind this", WARNING, false)]);
+        let mut seen = Seen::default();
+        let mut draw = |s: &mut Store, seen: &mut Seen, at: Instant| {
+            let mut pix = Pixmap::new(400, 350).unwrap();
+            s.settle((400.0, 350.0), &fonts);
+            let hits = paint_list(&mut pix, 1.0, (0.0, 0.0, 400.0, 350.0), s, &on_black(), (0.0, 0.0), 200, &fonts, &mut icons);
+            seen.drawn(s, &hits, at);
+        };
+        let t = Instant::now();
+        let ms = |ms: u64| t + Duration::from_millis(ms);
+        let takes = |seen: &Seen, s: &Store, at: Instant| seen.takes(s, &NAct::Button(1, 0), at, || None);
+        draw(&mut s, &mut seen, t);
+        assert!(takes(&seen, &s, ms(600)) && seen.takes(&s, &NAct::Whole(2), t, || None), "a caret takes every press");
+        s.toggle_whole(2);
+        draw(&mut s, &mut seen, ms(700));
+        assert!(!takes(&seen, &s, ms(1100)) && takes(&seen, &s, ms(1300)));
+        s.toggle_whole(2);
+        draw(&mut s, &mut seen, ms(1400));
+        assert!(!takes(&seen, &s, ms(1800)) && takes(&seen, &s, ms(1950)), "and as it closes");
+    }
+
+    /// YGG-550: an open row whose text goes on changing gets higher and never lower until it is closed, and its caret stays. So a question
+    /// under it, and its own buttons, stay where they are, and a press on them counts.
+    #[test]
+    fn an_open_row_gets_no_lower_until_it_is_closed() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let copying = |s: &mut Store, times: usize| {
+            let text = if times == 0 { "Done.".into() } else { WARNING.repeat(times) };
+            s.add(Notif { body: text, ..s.get(2).unwrap().clone() })
+        };
+        let first = [(1, "Firewall", "Connect?", "port 443", true), (2, "Files", "Copying", WARNING, true)];
+        let mut s = notes(&first);
+        let mut seen = Seen::default();
+        let mut draw = |s: &mut Store, seen: &mut Seen, at: Instant| {
+            let mut pix = Pixmap::new(400, 900).unwrap();
+            s.settle((400.0, 900.0), &fonts);
+            let hits = paint_list(&mut pix, 1.0, (0.0, 0.0, 400.0, 900.0), s, &on_black(), (0.0, 0.0), 200, &fonts, &mut icons);
+            seen.drawn(s, &hits, at);
+            hits.into_iter().find(|h| h.1 == NAct::Row(2)).expect("its row").0 .3
+        };
+        let t = Instant::now();
+        let ms = |ms: u64| t + Duration::from_millis(ms);
+        let closed = draw(&mut s, &mut seen, t);
+        s.toggle_whole(2);
+        let once = draw(&mut s, &mut seen, ms(100));
+        copying(&mut s, 2);
+        let high = draw(&mut s, &mut seen, ms(200));
+        assert!(closed < once && once < high, "as high as its text: {closed} {once} {high}");
+        for (i, times) in [1, 0, 2, 1, 0, 1, 2, 0].into_iter().enumerate() {
+            copying(&mut s, times);
+            assert_eq!(draw(&mut s, &mut seen, ms(300 + 100 * i as u64)), high, "no lower with {times} times its text");
+            assert_eq!(s.is_whole(2), Some(true), "its caret is there");
+        }
+        for id in [1, 2] {
+            assert!(seen.takes(&s, &NAct::Button(id, 0), ms(1000), || None), "{id}: nothing moved for a while");
+        }
+        // closed, and opened again: as high as what it says now
+        s.toggle_whole(2);
+        assert_eq!((draw(&mut s, &mut seen, ms(1100)), s.is_whole(2)), (closed, None), "a short text has no caret");
+        copying(&mut s, 1);
+        s.toggle_whole(2);
+        assert_eq!(draw(&mut s, &mut seen, ms(1200)), once);
+    }
+
+    /// YGG-550: somebody reads a long text in an opened row, and others come and go: what they read stays where it is, also when its
+    /// app sends one more and the two are folded into a group. At the top of the list what is new comes into view.
+    #[test]
+    fn what_is_read_stays_in_view_while_others_come_and_go() {
+        let Some(fonts) = Fonts::load() else { return };
+        let long = WARNING.repeat(6);
+        // the row the list starts at, and how far into it; `read` is the one that is opened out
+        let start = |s: &mut Store| {
+            s.settle((400.0, 300.0), &fonts);
+            (s.view.rows[s.scroll.row].id, s.scroll.into)
+        };
+        // how far down the list the row of this notification begins
+        let top = |s: &Store, id: u32| {
+            let row = s.view.rows.iter().position(|r| r.id == Some(id)).expect("its row");
+            let y: f32 = s.view.rows[s.scroll.row..row].iter().map(|r| r.height).sum();
+            assert!(row >= s.scroll.row && y - s.scroll.into < s.view.room, "{id} is in view");
+            y - s.scroll.into
+        };
+        let reading = |steps: i32| {
+            let mut s = notes(&[(1, "Mail", "To read", &long, false)]);
+            for id in 10..16 {
+                s.add(n(id, &format!("App {id}"), "x", if id < 14 { 0 } else { 200 } + id as u64));
+            }
+            s.toggle_whole(1);
+            s.settle((400.0, 300.0), &fonts);
+            s.wheel(steps);
+            s.settle((400.0, 300.0), &fonts);
+            s
+        };
+        // (two rows are over it: 15 and 14; the third step is its top, and two more go into it)
+        let mut s = reading(5);
+        let at = start(&mut s);
+        assert!(at.0 == Some(1) && at.1 > LINE_H, "in the middle of it: {at:?}");
+        s.add(n(20, "Another", "new", 900));
+        assert_eq!(start(&mut s), at, "another program's comes");
+        s.add(n(21, "Mail", "new", 901));
+        assert_eq!(start(&mut s), at, "one more of its own app comes, and folds the two");
+        assert_eq!(s.rows_shown(), [None, Some(1), Some(20), Some(15), Some(14), Some(13), Some(12), Some(11), Some(10)]);
+        s.remove(20);
+        s.remove(15);
+        assert_eq!(start(&mut s), at, "others go");
+        s.clear_group("app 14");
+        assert_eq!(start(&mut s), at);
+
+        // it is further down the list, under one of an app that sends more
+        let mut s = reading(1);
+        assert_eq!((start(&mut s).0, top(&s, 1)), (Some(14), HEAD_H));
+        s.add(n(22, "App 14", "new", 902));
+        start(&mut s);
+        assert_eq!(top(&s, 1), HEAD_H, "the one over it has moved to the top of the list, and 15 is there now");
+        s.add(Notif { body: long.clone(), ..n(13, "App 13", "x", 210) });
+        s.toggle_whole(13);
+        start(&mut s);
+        assert_eq!((top(&s, 1), s.scroll.row), (HEAD_H, 2), "under the end of one that is higher than the list");
+        s.remove(13);
+        s.remove(15);
+        start(&mut s);
+        assert_eq!((top(&s, 1), s.scroll.row), (HEAD_H, 0));
+
+        // it goes itself: the list goes on with what came after it
+        let mut s = reading(5);
+        start(&mut s);
+        s.remove(1);
+        assert_eq!(start(&mut s), (Some(13), 0.0));
+
+        // at the top of the list
+        let mut s = reading(0);
+        assert_eq!(start(&mut s), (Some(15), 0.0));
+        s.add(n(23, "Another", "new", 903));
+        assert_eq!(start(&mut s), (Some(23), 0.0));
+    }
+
+    /// YGG-550: a row that is open is shown in a folded group too, until it is closed or the group is folded by hand.
+    #[test]
+    fn folding_a_group_closes_its_rows() {
+        let mut s = notes(&[(1, "Mail", "One", WARNING, false), (2, "Mail", "Two", WARNING, true), (3, "Mail", "Three", "x", false)]);
+        let ids = |s: &Store| rows(&s.groups(), s).iter().filter_map(|r| if let Row::Item(n) = r { Some(n.id) } else { None }).collect();
+        let shown = |s: &Store| -> Vec<u32> { ids(s) };
+        assert_eq!(shown(&s), [2], "a question");
+        s.toggle_whole(1);
+        assert_eq!(shown(&s), [2, 1]);
+        s.toggle_group("mail");
+        assert_eq!((shown(&s), s.opened_out(1)), (vec![3, 2, 1], true), "opening the group changes nothing about it");
+        s.toggle_whole(2);
+        s.toggle_group("mail");
+        assert_eq!((shown(&s), s.opened_out(1), s.opened_out(2)), (vec![2], false, false));
+        s.toggle_whole(1);
+        s.toggle_whole(1);
+        assert_eq!(shown(&s), [2]);
+    }
+
+    /// YGG-550: a question that asks something else while the keyboard is at the end of its long text is shown from its top again, so
+    /// that Enter answers no question whose title nobody saw. Other words under the same title move nothing.
+    #[test]
+    fn a_question_with_a_new_title_is_shown_from_its_top() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut s = notes(&[(1, "Firewall", "Connect?", &WARNING.repeat(6), true)]);
+        let ask = |s: &mut Store, title: &str, times: usize| {
+            s.add(Notif { summary: title.into(), body: WARNING.repeat(times), ..s.get(1).unwrap().clone() });
+            s.settle((400.0, 300.0), &fonts);
+            s.scroll.into
+        };
+        s.toggle_whole(1);
+        s.settle((400.0, 300.0), &fonts);
+        s.go(1, On::Button(0));
+        let end = ask(&mut s, "Connect?", 6);
+        assert!(end > 100.0, "its buttons are in view: {end}");
+        assert_eq!(ask(&mut s, "Connect?", 5), end);
+        assert_eq!(ask(&mut s, "Erase everything?", 6), 0.0);
+        assert_eq!(s.focus, Some((1, On::Button(0))), "(Enter brings the button into view first)");
+    }
+
+    /// YGG-550: no line of a text reaches under the caret, or that of a title under the time, however wide the list is just then.
+    #[test]
+    fn no_line_reaches_under_the_caret() {
+        let Some(fonts) = Fonts::load() else { return };
+        // (words of all lengths, so that some line would nearly fill its room)
+        let words: String = (1..120).map(|i| "nnnnnnnnnnnn"[..1 + i * 7 % 12].to_string() + " ").collect();
+        let mut s = notes(&[(1, "Mail", &words, &words, false), (2, "Files", &words, &words, false), (3, "Files", &words, &words, false)]);
+        s.toggle_group("files");
+        for whole in [false, true] {
+            for w in [400.0, 372.0, 330.0] {
+                s.settle((w, 5000.0), &fonts);
+                for (id, joined) in [(1, true), (2, false), (3, false)] {
+                    let t = &s.texts[&id];
+                    assert!(t.long && t.look.joined == joined && t.look.width < w);
+                    let widest =
+                        |font, size: f32, lines: &[String]| lines.iter().map(|l| paint::text_width(font, size, l)).fold(0.0, f32::max);
+                    let (title, text) = (widest(&fonts.bold, t.look.title, &t.title), widest(&fonts.regular, t.look.text, &t.text));
+                    let room = t.look.width - CARET_ROOM;
+                    assert!(text <= room + 0.5 && text > room - 80.0, "{id} in {w}, whole {whole}: {text} of {room}");
+                    let room = t.look.width - if joined { CARET_ROOM } else { TIME_ROOM };
+                    assert!(title <= room + 0.5, "{id} in {w}, whole {whole}: the title is {title} of {room}");
+                }
+            }
+            [1, 2, 3].into_iter().for_each(|id| s.toggle_whole(id));
+        }
+    }
+
+    /// YGG-550: opened with a key, a row at the foot of the list goes up as far as its text needs.
+    #[test]
+    fn a_row_opened_with_a_key_comes_into_view() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut s = notes(&[(1, "Mail", "To read", WARNING, false)]);
+        for id in 10..16 {
+            s.add(n(id, &format!("App {id}"), "x", 300 + id as u64));
+        }
+        let settle = |s: &mut Store| s.settle((400.0, 300.0), &fonts);
+        settle(&mut s);
+        s.go(1, On::Caret);
+        settle(&mut s);
+        let before = s.scroll.row;
+        s.toggle_whole(1);
+        settle(&mut s);
+        let shown: f32 = s.view.rows[s.scroll.row..].iter().map(|r| r.height).sum();
+        assert!(s.scroll.row > before && shown <= s.view.room + 0.5, "all of it: {shown} of {}", s.view.room);
+        // by the pointer it stays where it is
+        s.toggle_whole(1);
+        s.leave();
+        s.wheel(-9);
+        settle(&mut s);
+        s.wheel(2);
+        settle(&mut s);
+        s.toggle_whole(1);
+        settle(&mut s);
+        assert_eq!(s.scroll.row, 2);
+    }
 
     /// The list in the right-hand pane follows the style: in the light one, the dark one and with high contrast its texts and
     /// buttons stand out from what they are drawn on (as much as `yggdrasil_conf::contrast` wants with high contrast).
@@ -3780,6 +5018,99 @@ mod render {
         paint::set_access(&PanelConf::default());
     }
 
+    /// Writes what a long warning looks like as a pop-up and in the three lists, closed and open, in both styles, to $NOTIFY_PNG_DIR
+    /// (run by hand to see them).
+    #[test]
+    fn draws_a_long_warning_everywhere() {
+        use crate::{centre, fylgja, shell};
+        let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") else { return };
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let title = "This computer may not start again";
+        let kept = [
+            (1, "Files", "Copied", "90 files are in Documents now.", false),
+            (2, "Mail", "Alice", "Are we still on for lunch?", false),
+            (
+                3,
+                "Mail",
+                "Bob",
+                "The invoice for October is attached. Please have a look at it this week, as the office is closed after that.",
+                false,
+            ),
+            (4, "Updates", title, WARNING, false),
+            (5, "Firewall", "A browser wants to connect", "example.com, port 443", true),
+        ];
+        let now = now_secs();
+        let mut m = quick::tests_model();
+        m.date = "Wednesday, 23 December".into();
+        m.hang = Some(crate::taskbar::Hang { edge: yggdrasil_conf::TaskbarEdge::Bottom, along: 700.0, inset: 0.0 });
+        let fy = fylgja::FyState { open: true, pinned: true, section: fylgja::NOTIFS, ..Default::default() };
+        for (dark, style, ground) in [(true, "dark", (44, 50, 66, 255)), (false, "light", (206, 214, 226, 255))] {
+            m.dark = dark;
+            for (s, scale) in [(1.0, 100), (2.0, 200)] {
+                // what is drawn on a surface of this size, on a plain ground, as much of it as `part` says
+                let mut picture = |name: &str, (w, h): (u32, u32), draw: &mut dyn FnMut(&mut Pixmap, &mut Icons) -> Rect| {
+                    let mut pix = Pixmap::new(w * s as u32, h * s as u32).unwrap();
+                    let part = draw(&mut pix, &mut icons);
+                    let mut all = Pixmap::new(pix.width(), pix.height()).unwrap();
+                    all.fill(paint::color(ground));
+                    paint::draw_pixmap(&mut all, &pix, 0, 0);
+                    let (x, y) = ((part.0 - 16.0).max(0.0), (part.1 - 16.0).max(0.0));
+                    let (right, end) = ((part.0 + part.2 + 16.0).min(w as f32), (part.1 + part.3 + 16.0).min(h as f32));
+                    let at = resvg::tiny_skia::IntRect::from_ltrb((x * s) as i32, (y * s) as i32, (right * s) as i32, (end * s) as i32);
+                    let file = std::path::Path::new(&dir).join(format!("{name}-{style}-{scale}.png"));
+                    all.clone_rect(at.unwrap()).unwrap().save_png(file).unwrap();
+                };
+                let (mut asked, mut warned) =
+                    (full(5, "A browser wants to connect", kept[4].3, true, false), full(4, title, WARNING, false, false));
+                (asked.app, asked.asks, asked.time) = ("Firewall".into(), Some(":1.5".into()), now - 90);
+                (warned.icon, warned.time) = ("dialog-warning".into(), now);
+                let (store, ups) = pop_ups(&[asked, warned], surface_h() as f32, &fonts);
+                picture("pop-up", (TOAST_W, surface_h()), &mut |pix, icons| {
+                    let hits = paint_toasts(pix, s, &store, &ups, None, None, &fonts, icons);
+                    let top = hits.iter().map(|h| h.rect.1 / s).fold(f32::MAX, f32::min);
+                    (0.0, top, TOAST_W as f32, surface_h() as f32 - top)
+                });
+                for open in ["closed", "open"] {
+                    let fresh = || {
+                        let mut s = notes(&kept);
+                        s.items.iter_mut().for_each(|n| n.time = now - 600 / u64::from(n.id));
+                        s.items[3].icon = "dialog-warning".into();
+                        s.toggle_group("mail");
+                        s
+                    };
+                    m.notifs = fresh();
+                    picture(&format!("notch-{open}"), (640, 420), &mut |pix, icons| {
+                        m.notifs.settle(fylgja::notifs_size(420.0), &fonts);
+                        if open == "open" {
+                            m.notifs.toggle_whole(4);
+                            m.notifs.settle(fylgja::notifs_size(420.0), &fonts);
+                        }
+                        fylgja::paint(pix, s, &m, &fy, 1.0, (0.0, 0.0), &fonts, icons).0
+                    });
+                    m.notifs = fresh();
+                    picture(&format!("pane-{open}"), (420, 860), &mut |pix, icons| {
+                        shell::paint_calendar(pix, s, &m, Some(0), &fonts, true);
+                        let area = shell::pane_list(420.0, 860.0, true);
+                        if open == "open" {
+                            m.notifs.toggle_whole(4);
+                        }
+                        m.notifs.settle((area.2, area.3), &fonts);
+                        paint_list(pix, s, area, &m.notifs, &quick::pal(m.dark), (0.0, 0.0), now, &fonts, icons);
+                        shell::pane_rect(420.0, 860.0)
+                    });
+                    m.notifs = fresh();
+                    picture(&format!("centre-{open}"), (720, 860), &mut |pix, icons| {
+                        if open == "open" {
+                            m.notifs.toggle_whole(4);
+                        }
+                        centre::paint(pix, s, &mut m, &centre::CState::default(), (0.0, 0.0), now, &fonts, icons).card
+                    });
+                }
+            }
+        }
+    }
+
     /// Writes what the list and the pop-ups look like to $NOTIFY_PNG_DIR (run by hand to see them).
     #[test]
     fn draws_the_list_and_toasts() {
@@ -3842,7 +5173,7 @@ mod render {
         let card = hits[row].0;
         assert!(places.windows(2).all(|p| p[0].0 + p[0].2 < p[1].0) && places[2].0 + places[2].2 <= card.0 + card.2, "{places:?}");
         assert!(places[0].1 >= card.1 + 40.0 && places[0].1 + places[0].3 <= card.1 + card.3, "{places:?} in {card:?}");
-        s.focus = Some((5, 2));
+        s.focus = Some((5, On::Button(2)));
         let (ringed, _) = draw(&s, "list-question-focus.png");
         let px = |p: &Pixmap, x: f32, y: f32| p.pixel((x * 2.0) as u32, (y * 2.0) as u32).unwrap().demultiply();
         let above = |b: Rect| (b.0 + b.2 / 2.0, b.1 - 2.2);
@@ -3855,12 +5186,15 @@ mod render {
         // three long labels stay on the card, beside each other
         let mut long = with_buttons.clone();
         long.actions = (0..3).map(|i| (i.to_string(), "Remember this answer for good".into())).collect();
-        let lh = paint_toasts(&mut pix, 2.0, &[long], None, None, &fonts, &mut icons);
+        let mut draw = |pix: &mut Pixmap, all: &[Notif], reply: Option<&Reply>| {
+            let (s, t) = pop_ups(all, surface_h() as f32, &fonts);
+            paint_toasts(pix, 2.0, &s, &t, None, reply, &fonts, &mut icons)
+        };
+        let lh = draw(&mut pix, &[long], None);
         let card = lh.last().unwrap().rect;
         assert!(lh[1..4].windows(2).all(|b| b[0].rect.0 + b[0].rect.2 < b[1].rect.0), "beside each other");
         assert!(lh[3].rect.0 + lh[3].rect.2 <= card.0 + card.2 - 13.0 * 2.0, "inside the card");
-        let list = vec![with_buttons, s.get(3).unwrap().clone()];
-        let th = paint_toasts(&mut pix, 2.0, &list, None, None, &fonts, &mut icons);
+        let th = draw(&mut pix, &[with_buttons, s.get(3).unwrap().clone()], None);
         if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
             pix.save_png(std::path::Path::new(&dir).join("toast-buttons.png")).unwrap();
         }
@@ -3881,10 +5215,10 @@ mod render {
         let mut pictured = s.get(4).unwrap().clone();
         pictured.image = file.to_string_lossy().into_owned();
         let mut with = Pixmap::new(720, 2 * surface_h()).unwrap();
-        paint_toasts(&mut with, 2.0, &[pictured], None, None, &fonts, &mut icons);
+        draw(&mut with, &[pictured], None);
         let _ = std::fs::remove_file(&file);
         let mut without = Pixmap::new(720, 2 * surface_h()).unwrap();
-        paint_toasts(&mut without, 2.0, &[s.get(4).unwrap().clone()], None, None, &fonts, &mut icons);
+        draw(&mut without, &[s.get(4).unwrap().clone()], None);
         assert!(green(&with) > 3000 && green(&without) == 0, "{} {}", green(&with), green(&without));
         // a pop-up that takes a reply: its field along the bottom of the card, then Send; the headless compositor's test
         // (packages/compositor/tests/apps.rs) clicks the field 100 px from the surface's left and 29 px above its bottom
@@ -3892,7 +5226,7 @@ mod render {
         chat.actions = vec![(INLINE_REPLY.into(), "Reply".into())];
         let mut pix = Pixmap::new(720, 2 * surface_h()).unwrap();
         let typed = Reply { id: 4, text: "on my way".into(), typing: true };
-        let th = paint_toasts(&mut pix, 2.0, &[chat], None, Some(&typed), &fonts, &mut icons);
+        let th = draw(&mut pix, &[chat], Some(&typed));
         let at = |x: f32, y: f32| th.iter().find(|h| h.contains(x * 2.0, y * 2.0)).map(|h| h.action.clone());
         let h = surface_h() as f32;
         assert_eq!(at(100.0, h - 29.0), Some(crate::shell::Action::ToastReply(4)));

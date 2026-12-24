@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont, VariableFont};
-use resvg::tiny_skia::{self, Color, FillRule, Paint, Path as SkPath, PathBuilder, Pixmap, Transform};
+use ab_glyph::{point, Font, FontVec, GlyphId, PxScale, PxScaleFont, ScaleFont, VariableFont};
+use resvg::tiny_skia::{self, Color, FillRule, IntRect, Paint, Path as SkPath, PathBuilder, Pixmap, Transform};
 
 pub type Rgba = (u8, u8, u8, u8);
 
@@ -275,19 +275,39 @@ impl Fonts {
     }
 }
 
-pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
-    let f = font.as_scaled(PxScale::from(size));
-    let mut w = 0.0;
-    let mut prev = None;
-    for ch in s.chars() {
-        let g = f.scaled_glyph(ch);
-        if let Some(p) = prev {
-            w += f.kern(p, g.id);
-        }
-        w += f.h_advance(g.id);
-        prev = Some(g.id);
+/// The width of a text in pixels as it grows, a character at a time.
+pub struct Width<'a> {
+    font: PxScaleFont<&'a FontVec>,
+    last: Option<GlyphId>,
+    sum: f32,
+}
+
+impl Width<'_> {
+    pub fn new(font: &FontVec, size: f32) -> Width<'_> {
+        Width { font: font.as_scaled(PxScale::from(size)), last: None, sum: 0.0 }
     }
-    w
+
+    /// How wide it is with `c` after it, which is not added.
+    pub fn with(&self, c: char) -> f32 {
+        self.to(self.font.glyph_id(c))
+    }
+
+    /// Adds `c`: how wide it is with it.
+    pub fn push(&mut self, c: char) -> f32 {
+        let g = self.font.glyph_id(c);
+        self.sum = self.to(g);
+        self.last = Some(g);
+        self.sum
+    }
+
+    fn to(&self, g: GlyphId) -> f32 {
+        self.sum + self.last.map_or(0.0, |l| self.font.kern(l, g)) + self.font.h_advance(g)
+    }
+}
+
+pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
+    let mut w = Width::new(font, size);
+    s.chars().fold(0.0, |_, c| w.push(c))
 }
 
 /// Draw `s` with its left edge at `x` and the text vertically centred on `cy`. Returns the width.
@@ -609,12 +629,20 @@ impl Icons {
     }
 }
 
-/// Runs `draw`, but what it draws below the line `y` (pixels) is not kept: something cut off there.
-pub fn above(pix: &mut Pixmap, y: f32, draw: impl FnOnce(&mut Pixmap)) {
-    let from = (y.round().max(0.0) as usize * pix.width() as usize * 4).min(pix.data().len());
-    let below = pix.data()[from..].to_vec();
+/// Runs `draw`, which draws within `r`, but keeps only what it draws between the lines `top` and `end` (all in pixels): something that
+/// is cut off there.
+pub fn between(pix: &mut Pixmap, r: (f32, f32, f32, f32), (top, end): (f32, f32), draw: impl FnOnce(&mut Pixmap)) {
+    let (left, right) = (r.0.floor().max(0.0) as i32, (r.0 + r.2).ceil() as i32);
+    let strip = |from: f32, to: f32| {
+        let at = IntRect::from_ltrb(left, from.max(0.0) as i32, right, to as i32)?;
+        Some((at, pix.clone_rect(at)?))
+    };
+    let kept = [strip(r.1.floor(), top.round()), strip(end.round(), (r.1 + r.3).ceil())];
     draw(pix);
-    pix.data_mut()[from..].copy_from_slice(&below);
+    let back = tiny_skia::PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+    for (at, was) in kept.into_iter().flatten() {
+        pix.draw_pixmap(at.x(), at.y(), was.as_ref(), &back, Transform::identity(), None);
+    }
 }
 
 pub fn draw_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32) {
@@ -747,6 +775,32 @@ mod resize_tests {
             }
         }
         Some(out)
+    }
+
+    /// Of what is drawn there, only what lies between the two lines is kept: above and below it all is as it was.
+    #[test]
+    fn what_is_cut_off_leaves_what_was_there() {
+        let red = |p: &mut Pixmap| fill_rounded(p, 0.0, 0.0, 40.0, 40.0, 0.0, (200, 0, 0, 255));
+        for (r, (top, end)) in [
+            ((5.0, 2.0, 30.0, 36.0), (10.0, 30.0)),
+            ((5.0, 12.0, 30.0, 10.0), (10.0, 30.0)),
+            ((-9.0, -9.0, 90.0, 90.0), (10.0, 30.0)),
+            ((0.0, 0.0, 40.0, 40.0), (-3.0, 90.0)),
+        ] {
+            let mut pix = Pixmap::new(40, 40).unwrap();
+            fill_rounded(&mut pix, 0.0, 0.0, 40.0, 25.0, 0.0, (10, 200, 30, 128));
+            let was = pix.clone();
+            between(&mut pix, r, (top, end), red);
+            for (x, y) in (0..1600).map(|i| (i % 40, i / 40)) {
+                let (now, was) = (pix.pixel(x, y).unwrap(), was.pixel(x, y).unwrap());
+                let (px, py) = (x as f32, y as f32);
+                let within = px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3;
+                if within {
+                    assert_eq!(now.red() == 200, py >= top && py < end, "{x} {y} of {r:?}");
+                    assert!(now.red() == 200 || now == was, "{x} {y} of {r:?}");
+                }
+            }
+        }
     }
 
     #[test]
