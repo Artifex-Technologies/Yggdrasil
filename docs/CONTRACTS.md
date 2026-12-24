@@ -13,6 +13,10 @@ Yggdrasil accepts newer files. The full shape: [INTEGRATIONS.md](INTEGRATIONS.md
 Used by: Labyrinth OS (Sarina's `assistant` file, its installer, branding, package backend, where reports go), LykanOS (its installer, Sarina),
 Heimdall (`security`), Limbo (`apps`), the bar add-ons in this repository (`bar-item`).
 
+The `bar-item` with the id `screen-sharing` is a sign: the panel shows it with its own picture and in red whatever its file says
+but `"state": "off"`, and `~/.config/yggdrasil/bar-hidden` does not count for it ([INTEGRATIONS.md](INTEGRATIONS.md), "The screen
+sharing item"). An older Yggdrasil treats it like any other add-on. Used by: yggdrasil-portal.
+
 The installer integration's `extras` file (its optional parts, also the device list the installed system offers from:
 [INSTALLER.md](INSTALLER.md), packages/device-offers) ticks an entry by `chosen_if_exists`, `chosen_if_usb` (+ `usb_kind`) and
 `chosen_if_machine`. `chosen_if_machine` may be a list of rules of which any one will do, and a rule may say

@@ -11,6 +11,7 @@ use crate::shortcuts::{self, Action, Binding, Mods};
 use crate::switcher;
 use crate::tiling::{self, Profile};
 use crate::toplevels::Toplevels;
+use crate::xwayland::Stretch;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, ButtonState, Device, Event, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
     PointerButtonEvent, PointerMotionEvent,
@@ -68,9 +69,11 @@ mod frames;
 mod lock;
 mod present;
 mod stacking;
+mod waiting;
 pub use bar::STRIP_H;
 pub use present::ShownFifo;
 use stacking::Under;
+use waiting::X11_WAIT;
 
 smithay::render_elements! {
     /// What is drawn each frame: the programs' own pictures and the title bars the compositor adds.
@@ -345,10 +348,15 @@ pub struct App {
     pub pointer_location: Point<f64, Logical>,
     /// What the pointer was last told is under it, and that surface's origin (`renew_pointer`).
     pointed: Option<(PtrFocus, Point<f64, Logical>)>,
-    /// It was told of an X11 window whose place the X server had not taken yet: told once more when it has.
-    pointed_early: bool,
+    /// It was told of an X11 window whose place the X server had not taken yet, or XWayland dropped it (constraints.rs): told once
+    /// more when that is over.
+    pub pointed_early: bool,
+    /// How XWayland stretched the X11 window that heard it (with a button held: the one that got the press).
+    pub pointed_stretch: Option<Stretch>,
     /// Since when it waits for the X server to take the place of an X11 window that came under it.
     x11_since: Option<std::time::Instant>,
+    /// What the mouse, a finger or a keyboard did that waits for the X server (state/waiting.rs).
+    waiting: waiting::Waiting,
     /// The session is locked: only the lock surfaces are shown (one per output) and they alone get input.
     pub locked: bool,
     /// Who holds the lock, its surfaces and the answer it waits for (state/lock.rs).
@@ -400,7 +408,7 @@ pub struct App {
     decorated: Vec<WlSurface>,
     decorate_all: bool,
     bar_hover: Option<(WlSurface, Hit)>,
-    last_click: Option<(std::time::Instant, WlSurface)>,
+    last_click: Option<(Duration, WlSurface)>,
     pub _decoration_state: XdgDecorationState,
     /// Windows, most recently used first (for the switcher).
     focus_order: Vec<WlSurface>,
@@ -600,8 +608,6 @@ pub const WORKSPACES_KEPT: usize = tiling::WORKSPACES_KEPT;
 
 /// How long a hidden window asked to close has its frame requests answered (`App::frames_to_close_in`).
 const CLOSE_FRAMES: Duration = Duration::from_secs(5);
-/// How long the pointer waits for the X server to take the place of an X11 window that came under it (`App::renew_pointer`).
-const X11_WAIT: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct ClientState {
@@ -647,6 +653,9 @@ impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for App {
     /// only switching to another virtual terminal is a real keyboard's alone.
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<smithay::wayland::virtual_keyboard::VirtualKeyboardBackend>) {
         use smithay::wayland::virtual_keyboard::VirtualKeyboardSpecialEvent as Special;
+        if self.waits(None) {
+            return self.later(move |app| app.process_virtual_keyboard_event(event));
+        }
         match event {
             InputEvent::Keyboard { event } => {
                 self.virtual_keymap(&event.device());
@@ -899,6 +908,11 @@ pub enum PtrFocus {
 }
 
 impl PtrFocus {
+    /// Whether it is this X11 window, one that is still there.
+    pub fn is_x11(&self, x: &X11Surface) -> bool {
+        matches!(self, PtrFocus::X11(on, _) if on == x)
+    }
+
     /// The surface that receives the events (an X11 window's own surface).
     pub fn surface(&self) -> &WlSurface {
         match self {
@@ -925,8 +939,13 @@ impl WaylandFocus for PtrFocus {
 // (what a program being taken down is not told: `going`)
 impl PointerTarget<App> for PtrFocus {
     fn enter(&self, seat: &Seat<App>, data: &mut App, event: &MotionEvent) {
-        if !going(self.surface()) {
-            PointerTarget::enter(self.surface(), seat, data, event)
+        if going(self.surface()) {
+            return;
+        }
+        match self {
+            PtrFocus::Wl(s) => PointerTarget::enter(s, seat, data, event),
+            // (Smithay puts right where XWayland thinks the pointer comes into a game it stretches)
+            PtrFocus::X11(x, _) => PointerTarget::enter(x, seat, data, event),
         }
     }
     fn motion(&self, seat: &Seat<App>, data: &mut App, event: &MotionEvent) {
@@ -1176,6 +1195,14 @@ pub fn picture_geometry(w: &Window) -> Rectangle<i32, Logical> {
     Rectangle::new((g.loc.x, g.loc.y + b).into(), (g.size.w, g.size.h - b).into())
 }
 
+/// Where a window was when it was last minimized. (Not in `App::saved`: a full screen one still has its place from before there.)
+struct MinimizedAt(std::cell::Cell<Point<i32, Logical>>);
+
+/// Where a minimized window comes back to.
+fn minimized_at(w: &Window) -> &std::cell::Cell<Point<i32, Logical>> {
+    &w.user_data().get_or_insert(|| MinimizedAt(std::cell::Cell::new((80, 80).into()))).0
+}
+
 /// The shadow `x11_place` last placed an X11 window's X window around.
 struct PlacedShadow(std::cell::Cell<FrameExtents<i32, Logical>>);
 
@@ -1188,20 +1215,6 @@ pub fn placed_shadow(x: &X11Surface) -> FrameExtents<i32, Logical> {
 /// window's geometry leaves its shadow out. Smithay's `Space` holds X11 windows there too (`window_geometry` is the same part).
 pub fn x11_rect(x: &X11Surface) -> Rectangle<i32, Logical> {
     x.last_configure() - placed_shadow(x)
-}
-
-/// The place the X server last said an X11 window has (`x11_took`).
-struct TakenPlace(std::cell::Cell<Rectangle<i32, Logical>>);
-
-/// The X server has this X11 window here now (its ConfigureNotify; as the window is shown, where the program made it).
-pub fn x11_took(x: &X11Surface, place: Rectangle<i32, Logical>) {
-    x.user_data().get_or_insert(|| TakenPlace(std::cell::Cell::new(place))).0.set(place);
-}
-
-/// Has the X server taken the place this X11 window was last given? It works out itself where in a window the pointer is, from
-/// the place it knows. (A menu places itself: it is where the X server says.)
-pub fn x11_taken(x: &X11Surface) -> bool {
-    x.user_data().get::<TakenPlace>().is_none_or(|t| t.0.get() == x.last_configure())
 }
 
 /// Tell an X11 window where it is and how big (X11 programs place their menus from it). Wayland windows are left alone.
@@ -1295,7 +1308,9 @@ impl App {
             pointer_location: (0.0, 0.0).into(),
             pointed: None,
             pointed_early: false,
+            pointed_stretch: None,
             x11_since: None,
+            waiting: Default::default(),
             locked: false,
             lock: Default::default(),
             tell_logind: false,
@@ -1468,12 +1483,15 @@ impl App {
             return;
         }
         let surface = surface_of(window);
-        // (an X11 window that asks before XWayland has made its surface has no place worth remembering yet)
+        let now = Rectangle::new(self.space.element_location(window).unwrap_or_default(), window_size(window));
         if let Some(s) = &surface {
             if !self.saved.iter().any(|(x, _)| x == s) {
-                let loc = self.space.element_location(window).unwrap_or_default();
-                self.saved.push((s.clone(), Rectangle::new(loc, window_size(window))));
+                self.saved.push((s.clone(), now));
             }
+        } else {
+            // an X11 window that asks before XWayland has made its surface: its place is kept with it until then (adopt)
+            let place = window.user_data().get_or_insert(|| crate::xwayland::PlaceBefore(std::cell::Cell::new(None)));
+            place.0.set(place.0.get().or(Some(now)));
         }
         // a full screen window has no bar; any other keeps its own (state/bar.rs)
         set_bar_height(window, self.wanted_bar(window, state == xdg_toplevel::State::Fullscreen));
@@ -2164,8 +2182,7 @@ impl App {
     /// A minimized window back on the desktop where it was (not yet raised or given the keyboard).
     fn unminimize(&mut self, i: usize) -> Window {
         let w = self.minimized.remove(i);
-        let surface = surface_of(&w);
-        let at = self.saved.iter().find(|(s, _)| Some(s) == surface.as_ref()).map(|(_, r)| r.loc).unwrap_or((80, 80).into());
+        let at = minimized_at(&w).get();
         if let Some(x) = w.x11_surface() {
             let _ = x.set_hidden(false);
             if let Some(r) = &self.x11_reader {
@@ -2246,9 +2263,7 @@ impl App {
         self.wake();
         self.peek.retain(|s| s != surface);
         let Some(window) = self.shown_window(surface) else { return };
-        let loc = self.space.element_location(&window).unwrap_or_default();
-        self.saved.retain(|(s, _)| s != surface);
-        self.saved.push((surface.clone(), Rectangle::new(loc, window_size(&window))));
+        minimized_at(&window).set(self.space.element_location(&window).unwrap_or_default());
         self.space.unmap_elem(&window);
         // an X11 program is told it is hidden (_NET_WM_STATE_HIDDEN, and WM_STATE Iconic from Smithay), so a game may stop drawing
         if let Some(x) = window.x11_surface() {
@@ -3238,9 +3253,10 @@ impl App {
                 self.set_maximized(&surface, on);
             }
             Hit::Drag => {
+                let now = self.clock.now();
                 let double =
-                    matches!(&self.last_click, Some((t, s)) if s == &surface && t.elapsed() < std::time::Duration::from_millis(400));
-                self.last_click = Some((std::time::Instant::now(), surface.clone()));
+                    matches!(&self.last_click, Some((t, s)) if s == &surface && now.saturating_sub(*t) < Duration::from_millis(400));
+                self.last_click = Some((now, surface.clone()));
                 if double {
                     let on = !self.has_state(&surface, xdg_toplevel::State::Maximized);
                     self.set_maximized(&surface, on);
@@ -3634,6 +3650,12 @@ impl App {
         for (i, r, n, o) in saved {
             self.saved[i].1 = inside(self, n, r, &o);
         }
+        for w in &self.minimized {
+            let r = Rectangle::new(minimized_at(w).get(), window_size(w));
+            if let Some((n, o)) = follow(r) {
+                minimized_at(w).set(inside(self, n, r, &o).loc);
+            }
+        }
         let parked: Vec<Moved> = self
             .parked
             .iter()
@@ -3821,14 +3843,11 @@ impl App {
             }
             InputEvent::PointerButton { event } => self.button(event.button_code(), event.state(), event.time()),
             InputEvent::PointerAxis { event } => {
-                self.input_seen();
-                let pointer = self.pointer.clone();
                 let factor = if own_settings { self.scroll_factor_of(&event.device().name()) } else { 1.0 };
                 let of = |a: Axis| (event.amount(a), event.amount_v120(a));
                 let frame = crate::input::axis_frame(event.time(), event.source(), factor, of(Axis::Horizontal), of(Axis::Vertical));
                 if let Some(frame) = frame {
-                    pointer.axis(self, frame);
-                    pointer.frame(self);
+                    self.wheel(frame);
                 }
             }
             _ => {}
@@ -3852,6 +3871,9 @@ impl App {
 
     /// A key went down or up (an xkb key code: the kernel's code + 8). Shortcuts are taken here; the rest goes to the focus.
     pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.key(code, state, time));
+        }
         // a real keyboard types with the configured keymap, also after a virtual one (YGG-159)
         if self.vkeys.active.is_some() {
             self.configured_keymap_back();
@@ -3906,11 +3928,14 @@ impl App {
     /// it left and reached are drawn again, unless something that shows elsewhere follows it: a grab (a window resized), a
     /// drag, a window being moved, the magnifier, or a window bar's hover changing.
     pub fn pointer_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.pointer_to(pos, time));
+        }
         self.idle_state.notify_activity(&self.seat);
         let mut screens = self.pointer_screens(self.pointer_location);
         let hover = self.bar_hover.clone();
         self.pointer_motion_seen();
-        self.motion(pos, time);
+        self.motion(pos, time, true);
         let wide = self.pointer.is_grabbed()
             || self.pointer_drag.is_some()
             || self.finger_drag.is_some()
@@ -3992,7 +4017,7 @@ impl App {
     /// The pointer put somewhere by the compositor (its screen went): not input, the idle time and a resting pointer stay.
     pub fn pointer_moved_to(&mut self, pos: Point<f64, Logical>) {
         self.wake();
-        self.motion(pos, InputTime::now());
+        self.motion(pos, InputTime::now(), false);
     }
 
     /// The pointer is on what is seen under it now, though the mouse did not move: a surface came there, went, moved or got another
@@ -4003,24 +4028,37 @@ impl App {
     /// An X11 window that moves under it is not told: the X server keeps the pointer's place on the screen and works the rest out.
     /// A menu that moves is: it moves itself, and the X server may have read the pointer's place in it for where it was before.
     /// One that comes under it is told once the X server has the window's new place, or it would count from the old one; after
-    /// `X11_WAIT`, or with a press (`now`), it is told anyway, and once more then. A program that locked the pointer hears nothing.
+    /// `X11_WAIT`, or with a press (`now`: it waited as long, state/waiting.rs), it is told anyway, and once more then. A program
+    /// that locked the pointer hears nothing.
+    ///
+    /// A game that picked a resolution (YGG-481) is told as well when XWayland stretches its window from now on, no longer or from
+    /// another size: the place the X server keeps is another one of the game's picture then, or outside of its window, and a press
+    /// went to the window behind it. With a button held it hears so too, as it got the press; and once more as a lock on the pointer
+    /// ends (constraints.rs).
     pub fn renew_pointer(&mut self, now: bool) {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
         let since = self.x11_since.take();
+        let has = self.pointer.current_focus();
+        let restretched = has.as_ref().and_then(Stretch::of) != self.pointed_stretch;
         if !self.buttons.is_empty() || !self.fingers.is_empty() {
+            let pressed = self.fingers.is_empty() && self.pointer.is_grabbed();
+            if pressed && restretched && self.pointer_held() != Some("locked") {
+                self.pointer_moved_to(self.pointer_location);
+                self.constraint_check();
+            }
             return;
         }
         let under = self.pointer_target();
         let on = under.as_ref().map(|u| &u.0);
         // (as a held button is let go, the pointer is still on what got the press)
-        let left_behind = !self.pointer.is_grabbed() && self.pointer.current_focus().as_ref() != on;
+        let left_behind = !self.pointer.is_grabbed() && has.as_ref() != on;
         let stays = !left_behind && on == self.pointed.as_ref().map(|u| &u.0);
         let taken = match on {
-            Some(PtrFocus::X11(x, _)) if !x.is_override_redirect() => Some(x11_taken(x)),
+            Some(PtrFocus::X11(x, _)) if !x.is_override_redirect() => Some(self.x11_taken(x)),
             _ => None,
         };
         let again = self.pointed_early && (now || taken == Some(true));
-        let nothing_new = !again && (taken.is_some() || under == self.pointed);
+        let nothing_new = !again && !restretched && (taken.is_some() || under == self.pointed);
         if stays && (nothing_new || self.pointer_held() == Some("locked")) {
             return;
         }
@@ -4040,7 +4078,8 @@ impl App {
         self.constraint_check();
     }
 
-    fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
+    /// The pointer is at `pos`: the mouse `moved` it there, or the compositor did.
+    fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime, moved: bool) {
         let pointer = self.pointer.clone();
         let from = self.output_at(self.pointer_location);
         self.pointer_location = pos;
@@ -4065,8 +4104,17 @@ impl App {
         let under = self.pointer_target();
         let on_program = under.is_some();
         self.pointed.clone_from(&under);
-        self.pointed_early = matches!(&under, Some((PtrFocus::X11(x, _), _)) if !x11_taken(x));
+        self.pointed_early = matches!(&under, Some((PtrFocus::X11(x, _), _)) if !self.x11_taken(x));
+        let had = pointer.current_focus();
         pointer.motion(self, under, &MotionEvent { location: pos, serial, time });
+        let has = pointer.current_focus();
+        self.pointed_stretch = has.as_ref().and_then(Stretch::of);
+        // An X11 program that hears a place, not only that the pointer came in (`PtrFocus::enter`), though the mouse did not move:
+        // with a movement of nothing, or XWayland makes one of the place for games that read the mouse itself (raw motion).
+        if !moved && matches!(has, Some(PtrFocus::X11(..))) && (has == had || self.pointed_stretch.is_some()) {
+            let none = Point::from((0.0, 0.0));
+            pointer.relative_motion(self, self.pointed.clone(), &RelativeMotionEvent { delta: none, delta_unaccel: none, time });
+        }
         // after the motion, as Smithay gives the pointer the default look when it leaves a program
         if self.pointer_drag.is_none() {
             // a window being resized, or one of the compositor's resize grips: the arrows for that edge; over no program (the
@@ -4086,17 +4134,37 @@ impl App {
         pointer.frame(self);
     }
 
+    /// A wheel turned, or fingers scrolled on a touchpad.
+    pub fn wheel(&mut self, frame: AxisFrame) {
+        if self.waits(self.hears_pointer()) {
+            return self.later(move |app| app.wheel(frame));
+        }
+        self.input_seen();
+        self.renew_pointer(true);
+        let pointer = self.pointer.clone();
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
     /// A pointer button went down or up (a kernel button code: 0x110 is the left one).
     pub fn button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        if self.waits(self.hears_pointer()) {
+            let made_on = self.waits_for().filter(|_| state == ButtonState::Pressed);
+            return self.later(move |app| {
+                if made_on.is_none_or(|x| app.hears_pointer().is_some_and(|on| on.is_x11(&x))) {
+                    app.button(button, state, time);
+                }
+            });
+        }
         self.input_seen();
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             eprintln!("button at {:?}, over {:?}", self.pointer_location, self.surface_under(self.pointer_location).map(|x| x.0.id()));
         }
+        // (what is there may have changed since the last pass of the loop)
+        self.renew_pointer(true);
         let pointer = self.pointer.clone();
         let serial = SERIAL_COUNTER.next_serial();
         if state == ButtonState::Pressed {
-            // (what is there may have changed since the last pass of the loop)
-            self.renew_pointer(true);
             // Super held for a Super+drag is not a tap of Super
             self.tap = None;
             // the switcher takes the mouse's buttons while it is open, their release too
@@ -4194,7 +4262,7 @@ impl App {
             })
             .collect();
         for w in &self.minimized {
-            let at = surface_of(w).and_then(|s| self.saved.iter().find(|(x, _)| *x == s).map(|(_, r)| r.loc)).unwrap_or_default();
+            let at = minimized_at(w).get();
             out.push(WindowInfo { window: w.clone(), workspace: self.current_ws, at, states: states(w, true) });
         }
         for (w, ws, at) in &self.parked {
