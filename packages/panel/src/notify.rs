@@ -91,7 +91,8 @@ pub struct Notif {
     /// (key, label) pairs the app offered; the key "default" is what a click on the notification means.
     pub actions: Vec<(String, String)>,
     /// What to open for a notification that is not an app's (a security alert's, a nearly full drive's): a `yggdrasil-settings`
-    /// page. A click on it and its button both open it, as no app waits to hear of either.
+    /// page, or Agora's Updates page (`updated::is_one`). A click on it and its button both open it, as no app waits to hear of
+    /// either; only the question about a restart does what its buttons say (`updated::restarts`).
     pub link: String,
     /// The picture the app sent with it (a contact's face, an album cover): a PNG or SVG file, drawn in the pop-up in the
     /// icon's place. One sent inline (`image-data`) is saved in `images_dir()` and goes when the notification does.
@@ -240,6 +241,10 @@ impl Store {
         let text = serde_json::Value::Array(self.items.iter().map(Notif::to_json).collect()).to_string();
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_ok()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Notif> {
+        self.items.iter()
     }
 
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
@@ -898,6 +903,14 @@ pub fn keep_ids(ids: impl Iterator<Item = u32>) {
 
 pub fn next_id() -> u32 {
     numbers().next()
+}
+
+/// The number of a question that the panel asks itself, and who waits for it: nobody on the bus that a signal could go to. The number
+/// is its own until it is answered, as a program's question has it.
+pub fn own_question() -> (u32, Option<Asker>) {
+    let mut n = numbers();
+    let id = n.next();
+    (id, n.sent(id, "", true))
 }
 
 /// Who a signal about a notification goes to: the program that waits for its answer alone, else everyone (none), as scripts listen for
@@ -3074,6 +3087,10 @@ mod tests {
         drop(asked);
         assert_eq!(sends(&other, 70_001, -1).id, 70_001, "answered: anybody's");
         assert!(closes(&firewall, 70_001) && closes(&other, 70_001));
+        let (own, asks) = own_question();
+        assert!(sends(&other, own, -1).id != own && !closes(&other, own), "the panel's own is nobody else's either");
+        drop(asks);
+        assert_eq!(sends(&other, own, -1).id, own);
         let _ended = sends(&from(":7.3"), 70_002, 0);
         assert_eq!(sends(&other, 70_002, -1).id, 70_002, "its program has ended, which the panel has not heard yet");
     }

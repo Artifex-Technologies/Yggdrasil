@@ -731,7 +731,8 @@ pub mod tests {
     #[test]
     fn the_note_of_an_agora_that_was_killed_is_the_next_ones() {
         let steps = |d: &Path| {
-            let wait = format!("echo waits; touch '{0}/waits'; while [ ! -e '{0}/go' ]; do sleep 0.02; done", d.display());
+            // (without the folder the test is over: the shell outlives its Agora, and would wait for ever)
+            let wait = format!("echo waits; touch '{0}/waits'; while [ -d '{0}' ] && [ ! -e '{0}/go' ]; do sleep 0.02; done", d.display());
             [("sh".to_string(), vec!["-c".to_string(), "echo first".into()]), ("sh".to_string(), vec!["-c".to_string(), wait])]
         };
         let begin = |d: &Path| {

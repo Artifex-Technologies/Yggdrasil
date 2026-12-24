@@ -189,6 +189,19 @@ unrelated packages with the same names (a different `heimdall-git`, a different 
   it did not answer)", or that it takes no more questions from this internet connection for now. It never says "Everything is up
   to date" then.
 
+**What the last update left to do** stands at the top of the page for as long as it is so (`packages/market/src/after.rs`); the panel
+says it once when it happens ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update"):
+
+- **Something to repair:** the operating system's note with its title and text, and the command that repairs it, with **Copy**. Agora
+  shows that command and never runs it. The card is red while this computer may not start again, and says that an ordinary update does
+  not repair this; else it is amber.
+- **"Restart to finish the update"**, with **Restart**: the running kernel was replaced, or the loaded NVIDIA driver is not the
+  installed one any more. The button brings the panel's countdown, as Restart in the start menu does (`yggdrasil-panelctl restart`), and
+  where no panel answers it runs `yggdrasil-logout reboot`. The card is not there while this computer may not start again.
+
+Neither is there while Agora's own update runs, which may be the repair, and no restart is proposed while anything changes packages
+(pacman's lock, a job of Agora's). An open page looks again every ten seconds.
+
 **Update all** is one job of three steps. The bar has a share for the first, and for each of the others when the page knew of
 something for it:
 

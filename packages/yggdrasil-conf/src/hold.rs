@@ -105,18 +105,25 @@ pub struct Note {
 impl Note {
     /// All of it on one line.
     pub fn says(&self) -> String {
-        self.with(" To repair it, run this in a terminal: ", "")
+        format!("{}. {}{}", self.title, self.text, self.repair(" ", " ", ""))
     }
 
     /// All of it on a text screen, the command on a line of its own: it is copied by hand.
     pub fn lines(&self) -> String {
-        self.with("\nTo repair it, run this in a terminal:\n\n    ", "\n")
+        format!("{}. {}{}", self.title, self.text, self.repair("\n", "\n\n    ", "\n"))
     }
 
-    /// Title and text, and the command between these two when there is one.
-    fn with(&self, before: &str, after: &str) -> String {
-        let repair = if self.command.is_empty() { String::new() } else { [before, &self.command, after].concat() };
-        format!("{}. {}{repair}", self.title, self.text)
+    /// What stands under its title in a notice, which may show no more than the first lines: the command comes first.
+    pub fn body(&self) -> String {
+        format!("{}{}", self.repair("", " ", "\n"), self.text)
+    }
+
+    /// What to do with the command, and the command, with these before, between and after them. Nothing when there is none.
+    fn repair(&self, before: &str, between: &str, after: &str) -> String {
+        if self.command.is_empty() {
+            return String::new();
+        }
+        format!("{before}To repair it, run this in a terminal:{between}{}{after}", self.command)
     }
 
     /// The words of the operating system's JSON object. None when it is none, or has not all of them.
@@ -128,36 +135,53 @@ impl Note {
     }
 }
 
-/// The note of an update that left something to repair. That it is there counts, so one that cannot be read does too. Only one that
-/// says itself that this computer may restart is none here.
+/// What an update left to repair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    pub note: Note,
+    /// The note says itself, readable from end to end, that this computer starts all the same: nothing to hold back for.
+    pub may_restart: bool,
+}
+
+/// The note of an update after which this computer may not start again. That it is there counts, so one that cannot be read does
+/// too. Only one that says itself that this computer may restart is none here.
 pub fn note() -> Option<Note> {
+    left().filter(|l| !l.may_restart).map(|l| l.note)
+}
+
+/// The note of an update that left something to repair, whatever comes of it.
+pub fn left() -> Option<Left> {
+    let (file, owner) = note_place();
+    left_at(&file, owner)
+}
+
+/// Where the note is when there is one, and whose file it has to be.
+pub fn note_place() -> (PathBuf, u32) {
     match std::env::var_os("YGGDRASIL_HOLD_NOTE") {
         // SAFETY: geteuid cannot fail
-        Some(file) => note_at(Path::new(&file), unsafe { libc::geteuid() }),
-        None => note_at(Path::new(NOTE), 0),
+        Some(file) => (file.into(), unsafe { libc::geteuid() }),
+        None => (NOTE.into(), 0),
     }
 }
 
-/// The one at this place, when it is `owner`'s: what somebody else put there is none. Nor is one that says, readable from end to
-/// end, that the computer may be restarted: something is left to repair, and nothing to hold back for.
-fn note_at(file: &Path, owner: u32) -> Option<Note> {
+/// The one at this place, when it is `owner`'s: what somebody else put there is none.
+fn left_at(file: &Path, owner: u32) -> Option<Left> {
     let there = || std::fs::symlink_metadata(file).is_ok_and(|m| m.uid() == owner);
     if !there() {
         return None;
     }
     // (it names every package of the update: thousands, when all of them were in it)
     let json = text_of(file, 1 << 20);
-    let read = json.as_deref().and_then(Note::read);
-    if read.is_some() && json.as_deref().is_some_and(may_restart) {
-        return None;
+    if let Some(note) = json.as_deref().and_then(Note::read) {
+        return Some(Left { note, may_restart: json.as_deref().is_some_and(may_restart) });
     }
-    let unread = || Note {
+    let unread = Note {
         title: "This computer may not start again".into(),
         text: "The last update left something to repair, and the note that says what cannot be read.".into(),
         command: String::new(),
     };
     // (it may have gone while it was read)
-    read.or_else(|| there().then(unread))
+    there().then_some(Left { note: unread, may_restart: false })
 }
 
 /// What stands in the way of switching off. That logind said nothing is an answer of its own: who takes it for `Free` ends a wait
@@ -566,6 +590,9 @@ mod tests {
         );
         assert_eq!(note.says(), "May \"not\" start ü😀. two lines \\ é To repair it, run this in a terminal: run0 x /y");
         assert!(note.lines().ends_with(" é\nTo repair it, run this in a terminal:\n\n    run0 x /y\n"), "{}", note.lines());
+        assert_eq!(note.body(), "To repair it, run this in a terminal: run0 x /y\ntwo lines \\ é");
+        let unread = Note { command: String::new(), ..note };
+        assert_eq!((unread.says().as_str(), unread.body().as_str()), ("May \"not\" start ü😀. two lines \\ é", "two lines \\ é"));
         for odd in [
             "",
             "{}",
@@ -586,6 +613,11 @@ mod tests {
         ] {
             assert_eq!(Note::read(odd), None, "{odd}");
         }
+    }
+
+    /// The note at `file` that holds something back.
+    fn note_at(file: &Path, owner: u32) -> Option<Note> {
+        left_at(file, owner).filter(|l| !l.may_restart).map(|l| l.note)
     }
 
     /// Only root can say it where root says it.
@@ -610,6 +642,7 @@ mod tests {
         ] {
             std::fs::write(&file, format!("{{{more}}}")).unwrap();
             assert_eq!(note_at(&file, me).is_some(), there, "{more}");
+            assert!(left_at(&file, me).is_some(), "something is left to repair all the same: {more}");
         }
         std::fs::remove_file(&file).unwrap();
         // whose link it is counts, not what it leads to

@@ -415,6 +415,131 @@ fn a_nearly_full_drive_is_told_once_and_its_button_opens_storage() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// What an update leaves to do (YGG-540). The question about the restart comes when the update is over, once, and its Restart brings the
+/// countdown that the start menu's does, as Agora's button does on the panel's bus; Later ends it. The operating system's note is told
+/// as critical when it comes, but not over a game, and at the next sign-in; its button opens Agora's Updates page, and its pop-up goes
+/// when the note does. Everything of the system is made up: the folder the marks are in, logind's list, the running programs, Agora
+/// and yggdrasil-logout.
+#[test]
+fn what_an_update_left_to_do_is_said() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "what an update left to do");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    let (bin, root) = (comp.dir.join("bin"), comp.dir.join("root"));
+    let (run, pacman, proc) = (root.join("run"), root.join("var/lib/pacman"), comp.dir.join("proc"));
+    for d in [&bin, &run, &pacman, &proc] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (called, asked, holds) = (comp.dir.join("called"), comp.dir.join("asked"), comp.dir.join("holds"));
+    let stand_in = |name: &str, does: String| {
+        std::fs::write(bin.join(name), format!("#!/bin/sh\n{does}\n")).unwrap();
+        std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    stand_in("busctl", format!("echo >> '{}'; exec cat '{}'", asked.display(), holds.display()));
+    stand_in("agora", format!("echo \"agora $AGORA_PAGE\" >> '{}'", called.display()));
+    stand_in("yggdrasil-logout", format!("echo \"logout $*\" >> '{}'", called.display()));
+    let free = || std::fs::write(&holds, "a(ssssuu) 0\n").unwrap();
+    free();
+    let path = format!("{}:/usr/bin", bin.display());
+    let note = run.join("labyrinth-update-problem.json");
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("YGGDRASIL_RESTART_ROOT", root.to_str().unwrap()),
+        ("YGGDRASIL_HOLD_NOTE", note.to_str().unwrap()),
+        ("YGGDRASIL_PANEL_PROC", proc.to_str().unwrap()),
+    ];
+    let bar = |c: &Compositor| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0);
+    let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).cloned();
+    let countdown = |c: &Compositor| layer(&c.layers(), "yggdrasil-confirm").is_some_and(|l| l.size.0 > 0);
+    // presses the first or the second button of the pop-up, once a question has been there long enough to be read
+    let press = |c: &Compositor, second: bool| {
+        let t = toast(c).expect("the pop-up");
+        c.must(&format!("pointer {} {}", t.at.0 + if second { 160 } else { 100 }, t.at.1 + t.size.1 - 29));
+        std::thread::sleep(Duration::from_millis(1000));
+        c.must("click");
+    };
+    let calls = || std::fs::read_to_string(&called).unwrap_or_default();
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", bar);
+
+    // the kernel's mark is there before the update is over: nothing yet
+    std::fs::write(pacman.join("db.lck"), "").unwrap();
+    std::fs::write(&holds, "a(ssssuu) 1 \"shutdown:sleep\" \"Software update\" \"Programs are being updated.\" \"block\" 0 7\n").unwrap();
+    std::fs::write(run.join("labyrinth-kernel-replaced"), "7.3.8-1-made-up\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(toast(&comp).is_none() && !asked.exists(), "nothing is proposed while pacman works: {}", p.log());
+    std::fs::remove_file(pacman.join("db.lck")).unwrap();
+    wait_for(&comp, &mut p, 20, "logind asked", |_| asked.exists());
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(toast(&comp).is_none(), "nor while the update still holds the computer: {}", p.log());
+    // it ends, and pacman's lock goes: the question comes at once, not at the next look of its own (15 s)
+    std::fs::write(pacman.join("db.lck"), "").unwrap();
+    free();
+    let ended = Instant::now();
+    std::fs::remove_file(pacman.join("db.lck")).unwrap();
+    wait_for(&comp, &mut p, 20, "the question", |c| toast(c).is_some());
+    assert!(ended.elapsed() < Duration::from_secs(12), "it waited for a timer: {:?}", ended.elapsed());
+    keep_shot(&comp.screenshot("HEADLESS-1"), "update-question");
+    press(&comp, false);
+    wait_for(&comp, &mut p, 10, "the countdown", countdown);
+    assert!(toast(&comp).is_none(), "the question is answered");
+    assert_eq!(calls(), "", "nothing restarts before the countdown ends");
+    comp.must("key Return");
+    wait_for(&comp, &mut p, 10, "the restart", |_| calls().ends_with('\n'));
+    assert_eq!(calls(), "logout reboot\n");
+    wait_for(&comp, &mut p, 10, "the countdown gone", |c| !countdown(c));
+
+    // Agora's button asks the panel for the same countdown, which Escape ends
+    bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "Restart"]).expect("Restart");
+    wait_for(&comp, &mut p, 10, "the countdown that Agora asks for", countdown);
+    comp.must("key Escape");
+    wait_for(&comp, &mut p, 10, "the countdown gone at Escape", |c| !countdown(c));
+
+    // another kernel than that was replaced: the question is a new one, and Later is an answer too
+    std::fs::write(run.join("written"), "7.3.9-1-made-up\n").unwrap();
+    std::fs::rename(run.join("written"), run.join("labyrinth-kernel-replaced")).unwrap();
+    wait_for(&comp, &mut p, 20, "the second question", |c| toast(c).is_some());
+    press(&comp, true);
+    wait_for(&comp, &mut p, 10, "the second question gone", |c| toast(c).is_none());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!countdown(&comp), "Later brings no countdown");
+    assert_eq!(calls(), "logout reboot\n");
+
+    // the next update goes wrong, during a game
+    std::fs::create_dir(proc.join("4242")).unwrap();
+    std::fs::write(proc.join("4242/cmdline"), b"gamescope\0-f\0").unwrap();
+    let half =
+        r#"{"title": "This computer may not start again", "text": "The kernel is only half installed.", "command": "run0 made-up repair"}"#;
+    std::fs::write(run.join("half-written"), half).unwrap();
+    std::fs::rename(run.join("half-written"), &note).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(toast(&comp).is_none(), "nothing pops up over a game: {}", p.log());
+    // (it looks again when anything comes there, not only every 5 minutes)
+    std::fs::remove_dir_all(proc.join("4242")).unwrap();
+    std::fs::write(run.join("anything"), "").unwrap();
+    wait_for(&comp, &mut p, 20, "the critical pop-up", |c| toast(c).is_some());
+    keep_shot(&comp.screenshot("HEADLESS-1"), "update-broken");
+    press(&comp, false);
+    wait_for(&comp, &mut p, 10, "Agora", |_| calls().ends_with("updates\n"));
+    assert_eq!(calls(), "logout reboot\nagora updates\n");
+    wait_for(&comp, &mut p, 10, "the pop-up gone", |c| toast(c).is_none());
+
+    // the next sign-in tells it again, and it goes with the note: then the restart can be proposed anew
+    drop(p);
+    comp.wait(10, "the first panel gone", |c| layer(&c.layers(), "yggdrasil-panel").is_none());
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar again", bar);
+    wait_for(&comp, &mut p, 10, "the critical pop-up again", |c| toast(c).is_some());
+    std::fs::remove_file(run.join("labyrinth-kernel-replaced")).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    wait_for(&comp, &mut p, 10, "the pop-up gone with the note", |c| toast(c).is_none());
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 /// A stand-in for the security monitor's API on loopback: its list of alerts (newest first), and a wait that is answered once one
 /// more was raised.
 struct Monitor {
