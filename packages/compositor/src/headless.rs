@@ -92,6 +92,11 @@
 //!   touch-down ID X Y, touch-move ID X Y, touch-up ID
 //!                                a finger (ID 0 to 15) on a touchscreen, at X,Y of the touchscreen's screen (touch.rs)
 //!   touch-cancel                 the touchscreen cancels its fingers, as libinput's touch cancel does
+//!   pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], pen-down [PRESSURE], pen-up, pen-button 1|2
+//!   press|release, pen-out, pen-unplug
+//!                                a pen (or its eraser end) on the touchscreen's screen, at X,Y of it as a finger is
+//!                                (headless/pen.rs): it comes near, moves (pressure 0 to 1, tilt in degrees), touches the glass
+//!                                and lifts, presses a side button, goes away; its tablet is unplugged, whatever the pen does
 //!   protocol-error lock|NAME     the lock screen's program, or the one with the panel (its namespace) or window (its app id)
 //!                                NAME, is told that it made a mistake in the protocol, which ends its connection, as one of its
 //!                                own would: for tests that a program of ours ends then
@@ -120,6 +125,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
+use smithay::backend::input::TabletToolDescriptor;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::RenderElementStates;
 use smithay::backend::renderer::gles::{GlesRenderbuffer, GlesRenderer};
@@ -132,10 +138,12 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, Mode as LoopMode, PostAction};
 use smithay::reexports::pixman::Image;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FeedbackKind;
-use smithay::utils::Transform;
+use smithay::utils::{Logical, Point, Transform};
 
 use crate::outputs::Monitor;
 use crate::state::{self, App};
+
+mod pen;
 
 /// One virtual output: its size in pixels, its scale and its refresh rate (Hz).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -430,6 +438,8 @@ pub struct Headless {
     /// the connectors, and the laptop's lid (`lid`)
     connectors: Vec<Connector>,
     lid_closed: bool,
+    /// the pen near the glass, and where it is (headless/pen.rs)
+    pen: Option<(TabletToolDescriptor, Point<f64, Logical>)>,
 }
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
@@ -439,15 +449,16 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, away on|off, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], wheel N, input, leds, touch-down ID X Y, \
-                     touch-move ID X Y, touch-up ID, touch-cancel, protocol-error lock|NAME, cut lock|NAME, clock [stop|run|+MS], watch, frame-times NAME, quit; for the \
-                     tools: clients, \
+                     touch-move ID X Y, touch-up ID, touch-cancel, pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], \
+                     pen-down [PRESSURE], pen-up, pen-button 1|2 press|release, pen-out, pen-unplug, protocol-error lock|NAME, cut lock|NAME, \
+                     clock [stop|run|+MS], watch, frame-times NAME, quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
                      cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
                      transform [NAME N], mounted, exit";
 
-/// This backend's own commands (`own_command`; the touch ones are `touch_command`'s).
+/// This backend's own commands (`own_command`; the touch ones are `touch_command`'s, the pen's headless/pen.rs's).
 const OWN: [&str; 29] = [
     "resize",
     "add-output",
@@ -522,6 +533,7 @@ impl Headless {
             refused: Rc::default(),
             connectors: connectors.into_iter().map(|c| Connector { settled: true, lit: true, ..c }).collect(),
             lid_closed: false,
+            pen: None,
         })
     }
 
@@ -1228,7 +1240,7 @@ pub fn run(
 
 /// The headless backend's own commands (the rest are control.rs's): None for a command that is not one of them.
 fn command(words: &[&str], app: &mut App, h: &mut Headless) -> Option<Result<Vec<String>, String>> {
-    if let Some(r) = touch_command(words, app) {
+    if let Some(r) = touch_command(words, app).or_else(|| pen::command(words, app, h)) {
         return Some(r);
     }
     if !words.first().is_some_and(|w| OWN.contains(w)) {
@@ -1237,19 +1249,26 @@ fn command(words: &[&str], app: &mut App, h: &mut Headless) -> Option<Result<Vec
     Some(own_command(words, app, h))
 }
 
+/// A number that is one.
+fn number(v: &str) -> Option<f64> {
+    v.parse().ok().filter(|v: &f64| v.is_finite())
+}
+
+/// Where a point given in the touchscreen's own logical size is, in the space of all screens (kept on that screen).
+fn on_touchscreen(app: &App, x: &str, y: &str) -> Option<Point<f64, Logical>> {
+    let r = state::output_rect(&app.touch_output());
+    let (x, y) = (number(x)?.clamp(0.0, r.size.w as f64), number(y)?.clamp(0.0, r.size.h as f64));
+    Some((r.loc.x as f64 + x, r.loc.y as f64 + y).into())
+}
+
 /// A finger on a touchscreen, made here (touch.rs): `touch-down ID X Y`, `touch-move ID X Y` (X, Y in the touchscreen's own
 /// logical size, as libinput gives a touch: the laptop's screen, else the main one) and `touch-up ID`, each a frame of its own;
 /// `touch-cancel` ends every finger without a lift.
 fn touch_command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, String>> {
     let slot = |id: &str| id.parse::<u32>().ok().filter(|n| *n < 16).map(|n| smithay::backend::input::TouchSlot::from(Some(n)));
-    let at = |app: &App, x: &str, y: &str| -> Option<smithay::utils::Point<f64, smithay::utils::Logical>> {
-        let (x, y) = (x.parse::<f64>().ok().filter(|v| v.is_finite())?, y.parse::<f64>().ok().filter(|v| v.is_finite())?);
-        let r = state::output_rect(&app.touch_output());
-        Some((r.loc.x as f64 + x.clamp(0.0, r.size.w as f64), r.loc.y as f64 + y.clamp(0.0, r.size.h as f64)).into())
-    };
     let usage = || Err("touch-down ID X Y, touch-move ID X Y, touch-up ID (ID 0 to 15), touch-cancel".to_string());
     let r = match words {
-        [w @ ("touch-down" | "touch-move"), id, x, y] => match (slot(id), at(app, x, y)) {
+        [w @ ("touch-down" | "touch-move"), id, x, y] => match (slot(id), on_touchscreen(app, x, y)) {
             (Some(s), Some(p)) => {
                 if *w == "touch-down" {
                     app.touch_down(s, p, smithay::backend::input::InputTime::now());
@@ -1784,7 +1803,7 @@ mod tests {
     }
 
     /// An unknown command is answered with every command: each word the control socket takes here is named in USAGE. This
-    /// backend's own are OWN and the touch ones, `watch` is served before any command, and the tools' (wmctl.rs) and the
+    /// backend's own are OWN, the touch ones and the pen's, `watch` is served before any command, and the tools' (wmctl.rs) and the
     /// common ones (control.rs) are the first words of the arms of their `command`, read from the source.
     #[test]
     fn the_usage_names_every_command() {
@@ -1797,7 +1816,8 @@ mod tests {
         };
         let (tools, common) = (arms(include_str!("wmctl.rs")), arms(include_str!("control.rs")));
         assert!(tools.contains(&"clients") && common.contains(&"quit"), "the arms were read: {tools:?} {common:?}");
-        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch", "frame-times"]);
+        let pen = ["pen-in", "pen-move", "pen-down", "pen-up", "pen-button", "pen-out", "pen-unplug"];
+        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch", "frame-times"]).chain(&pen);
         for c in own.chain(&tools).chain(&common) {
             assert!(named.contains(c), "{c} is not in USAGE");
         }

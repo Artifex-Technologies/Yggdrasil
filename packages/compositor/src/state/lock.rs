@@ -199,6 +199,7 @@ impl App {
     /// nobody's. The pointer is then on what it is over now: the lock screen, or a window.
     fn let_go_of_input(&mut self) {
         self.touch_cancel();
+        self.pen_lets_go();
         let (pointer, location) = (self.pointer.clone(), self.pointer_location);
         let (serial, time) = (SERIAL_COUNTER.next_serial(), InputTime::now());
         // off everything first: a grab that ends gives the pointer back to what it was last told is under it

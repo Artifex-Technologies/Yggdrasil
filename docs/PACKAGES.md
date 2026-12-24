@@ -26,6 +26,7 @@ Every folder under `packages/`, the programs it builds and what they are. Each i
 | `packages/screencast` | `yggdrasil-screencast` | screen sharing: a screen of the compositor published as a PipeWire video stream, started by the portal ([README](../packages/screencast/README.md)) |
 | `packages/share-picker` | `yggdrasil-share-picker` | the question before a screen is shared: which screens a program may see ([README](../packages/share-picker/README.md)) |
 | `packages/calculator`, `packages/weather` | | small apps ([docs/WEATHER.md](WEATHER.md)) |
+| `packages/daylight` | (library) | yggdrasil-daylight: wallpapers that go through the day: day files (one drawing, twelve lights, groups of lamps), the light that belongs to a time and a place, and where sun and moon stand, worked out here without the network ([README](../packages/daylight/README.md)) |
 | `packages/spell` | `yggdrasil-spell`, `yggdrasil-autocorrect` | spell checking in every app: the Hunspell dictionaries, one word list your apps share, a list shared by the computer, and correct as you type ([README](../packages/spell/README.md)) |
 | `packages/clipboard` | `yggdrasil-clipboard` | clipboard history and snippets (Win + V) |
 | `packages/colorpicker` | `yggdrasil-colorpicker` | pick a colour anywhere on the screen and copy it (Win + Shift + C) |

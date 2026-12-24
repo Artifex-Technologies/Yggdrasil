@@ -50,8 +50,9 @@ given a CRTC first; the lid (closed with a monitor on: the panel leaves its CRTC
 suspend); the tablet-mode switch recorded; hotplug with CRTCs given back and docks' new MST connectors; a default scale from the
 screen's size (1.25 for the laptop's 14-inch 1920x1200 panel, what I had chosen for it by hand); waking from a suspend told by the kernel
 (a timer cancelled on resume: no D-Bus) and every screen set up again; screens off as a CRTC switched off; the touchpad's and
-TrackPoint's settings from input.conf; the touchscreen as wl_touch and the pen as a pointer; and screen copies drawn again on the
-GPU (grim, the panel's previews). The rules have unit tests and the touchscreen a headless test; the rest is tried by hand on
+TrackPoint's settings from input.conf; the touchscreen as wl_touch and the pen as tablet-v2 to a program that takes it (pressure,
+tilt, the eraser end), else as a pointer; and screen copies drawn again on the GPU (grim, the panel's previews). The rules have unit
+tests and the touchscreen and the pen headless tests; the rest is tried by hand on
 the laptop's text console with `packages/compositor/tests/laptop-tty.sh`. What each part does and whether it has been checked:
 [packages/compositor/README.md](../packages/compositor/README.md#the-laptop).
 
@@ -380,10 +381,15 @@ small window stayed drawn while clicks passed through it into the game. It comes
   `pointer.rs` and `input.rs`). An X11 window that only moved or changed its size under the pointer is told nothing: the X server
   works out the place in it itself. One that comes under a mouse at rest from elsewhere gets the pointer once the X server has taken
   the window's new place (`x11_taken`: its ConfigureNotify is there), after 100 ms at the latest.
+- **The pen** (`src/pen.rs`) moves the pointer, so all of this goes for it too, at rest near the glass as well, with its tip as the
+  button. Only who hears it differs: a program that took tablet-v2 hears the pen itself while it is over it, and the pointer is then
+  in no program; every other one hears the pointer. Which of the two is settled while nothing of the pen is held, so a stroke stays
+  in one piece. The mouse takes the pointer back as it moves, and leaves a stroke alone. A program moves, resizes and drags with
+  the tip as with a button, by the serial of its press, and only with one on itself (tests `tablet.rs`).
 - **A press on an X11 window waits for the X server** (since 2026-12-23, YGG-481; `src/state/waiting.rs`). XWayland decides
   itself which X11 window a press is for, by the places it knows; just after a window moved, or a game picked another
-  resolution, those are the old ones, and the press went to the window behind it. So a button, the wheel or a finger put down
-  on an X11 window waits until the X server has that window as it was last placed, 100 ms at the most, and what comes after it
+  resolution, those are the old ones, and the press went to the window behind it. So a button, the wheel, a finger or the pen
+  put down on an X11 window waits until the X server has that window as it was last placed, 100 ms at the most, and what comes after it
   waits behind it, the mouse's movements and keys included: every program hears all of it, once and in its order. That a game
   picked another resolution is known even before the X server says so: XWayland stretches its window no longer. The wait is a
   few milliseconds, and only right after a window got a new place, size, resolution or scale; every other click goes out at

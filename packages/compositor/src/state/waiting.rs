@@ -2,8 +2,8 @@
 //!
 //! XWayland works out itself which X11 window a press is for and where in it, from the places it knows and from how it stretches a
 //! game that picked a resolution (YGG-481). From the compositor's word until the X server's answer, mostly a few milliseconds,
-//! those are the old ones, and a press went to the window behind the game. So a button, a wheel or a finger put down on an X11
-//! window that the X server does not have as it was last placed (`App::x11_taken`) waits for that, never longer than `X11_WAIT`,
+//! those are the old ones, and a press went to the window behind the game. So a button, a wheel, a finger or the pen put down on an
+//! X11 window that the X server does not have as it was last placed (`App::x11_taken`) waits for that, never longer than `X11_WAIT`,
 //! and what comes after it waits behind it, keys included: every program hears all of it, once and in its order. Nothing else
 //! ever waits. (On a stretched game it goes out as the loop's turn ends: that the game picked another resolution may be read in
 //! the same turn.) A press is for what was seen as it was made: when that window is gone by then, or something came over it, nobody

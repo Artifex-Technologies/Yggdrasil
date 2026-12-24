@@ -6,6 +6,8 @@
 //! runs past its limit ends the whole test program, so a hang never outlives CI's step.
 #![allow(dead_code)] // each test file uses its own part
 
+pub mod dnd;
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -359,6 +361,14 @@ pub fn xwayland_of(comp: &Compositor) -> Option<u32> {
     })
 }
 
+/// Has input waited for the X server as long as it may, since the compositor's log had `from` lines (`YGGDRASIL_COMPOSITOR_DEBUG`
+/// set)? This computer has too much to do then for a test to say where it lands.
+pub fn waited_out(comp: &Compositor, from: usize) -> bool {
+    // (the log is read a moment after it is written)
+    std::thread::sleep(Duration::from_millis(50));
+    comp.logged(from, "input waited 100ms ")
+}
+
 /// The compositor with XWayland, on the screens of `args` and with `setup` run on the test's folder first, and the X display
 /// it printed.
 pub fn with_xwayland_on(args: &[&str], setup: impl FnOnce(&Path)) -> (Compositor, String) {
@@ -561,6 +571,15 @@ pub struct State {
     pub ws_removed: usize,
     pub ws_group_outputs: usize,
     pub ws_done: usize,
+    /// tablet-v2 (tests/tablet.rs): every tool's events in the order they came, each with the tool's type first ("pen
+    /// proximity_in", "eraser pressure 32767", "pen frame"), the tools' types as told, and the last proximity_in's serial
+    pub pen: Vec<String>,
+    pub pen_types: HashMap<ObjectId, String>,
+    /// the surface a pen is on
+    pub pen_on: Option<ObjectId>,
+    pub pen_serial: u32,
+    /// the serial of the pen's last tip down (a move made with the tip names it)
+    pub pen_down_serial: u32,
 }
 
 /// A wl_keyboard event: enter (the surface, the keys held, kernel codes), leave, a key (the surface with the keyboard, the

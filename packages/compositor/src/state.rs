@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::deco::{self, Bar, Hit, Key as BarKey};
 use crate::draw::Fonts;
-use crate::grabs::{ByButton, ByFinger, DragGrab, Follow, Move, Resize};
+use crate::grabs::{ByButton, ByFinger, ByPen, DragGrab, Follow, Move, Resize};
 use crate::shortcuts::{self, Action, Binding, Mods};
 use crate::switcher;
 use crate::tiling::{self, Profile};
@@ -14,7 +14,7 @@ use crate::toplevels::Toplevels;
 use crate::xwayland::Stretch;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, ButtonState, Device, Event, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
-    PointerButtonEvent, PointerMotionEvent,
+    PointerButtonEvent, PointerMotionEvent, TabletToolDescriptor,
 };
 use smithay::backend::renderer::element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement};
 use smithay::backend::renderer::element::surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement};
@@ -31,6 +31,8 @@ use smithay::input::pointer::{
     GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent, PointerHandle,
     PointerTarget, RelativeMotionEvent,
 };
+use smithay::input::tablet::tool::{self as pen, TabletToolTarget};
+use smithay::input::tablet::Tablet;
 use smithay::input::touch::{FrameMarker, TouchTarget};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
@@ -347,7 +349,7 @@ pub struct App {
     pub pointer: PointerHandle<Self>,
     pub pointer_location: Point<f64, Logical>,
     /// What the pointer was last told is under it, and that surface's origin (`renew_pointer`).
-    pointed: Option<(PtrFocus, Point<f64, Logical>)>,
+    pub pointed: Option<(PtrFocus, Point<f64, Logical>)>,
     /// It was told of an X11 window whose place the X server had not taken yet, or XWayland dropped it (constraints.rs): told once
     /// more when that is over.
     pub pointed_early: bool,
@@ -383,10 +385,12 @@ pub struct App {
     /// The fingers down on the touchscreen now (touch.rs): a finger's drag draws its icon at its finger, and a program moves,
     /// resizes or drags only with a finger still down.
     pub fingers: Vec<crate::touch::Finger>,
+    /// The pen near the glass, and who hears it (pen.rs).
+    pub pen: crate::pen::Pen,
     pub bindings: Vec<Binding>,
     /// A modifier key with a tap binding went down and nothing else was pressed since (its key code and what letting go does):
     /// Super on its own opens the start menu, Ctrl on its own is a tap of Find my mouse.
-    tap: Option<(u32, Action)>,
+    pub tap: Option<(u32, Action)>,
     /// The key of a repeating binding held down now (its code and a number of its own: the repeat timer of an older press stops).
     repeating: Option<(u32, u64)>,
     repeat_serial: u64,
@@ -530,10 +534,13 @@ pub struct App {
     /// A drag and drop a program started with the button held (a file dragged out of Minos): while it lasts the pointer is a
     /// closed hand whatever the windows under it ask for, and the drag's icon is drawn under the pointer.
     pub pointer_drag: Option<Drag>,
+    /// One a program that hears the pen itself started with its tip (pen.rs): the same look, at the pen.
+    pub pen_drag: Option<Drag>,
     /// One a program started with a finger (that finger's slot): its icon is drawn under the finger, and the pointer keeps its
-    /// own look. Each device's drag is its own: the mouse and a finger can drag at once, and each drag ends on its own.
+    /// own look. Each device's drag is its own: the mouse, the pen and a finger can drag at once, and each drag ends on its own.
     pub finger_drag: Option<(smithay::backend::input::TouchSlot, Drag)>,
-    /// Whose drag a call through a drag's grab is for (grabs.rs, `DragGrab`): the pointer's, a finger's, or None outside one.
+    /// Whose drag a call through a drag's grab is for (grabs.rs, `DragGrab`): the pointer's, the pen's, a finger's, or None
+    /// outside one.
     pub drag_by: Option<GrabType>,
     /// The standard window list (ext-foreign-toplevel-list; its handles are kept in toplevels.rs) and the window and screen
     /// copies of ext-image-copy-capture (capture.rs: the panel's previews; headless only).
@@ -894,9 +901,9 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
     }
 }
 
-/// What the pointer or a finger is over: a Wayland surface, or an X11 window (a window, a menu) and its surface. The events go to
-/// the surface either way (XWayland reads an X11 window's on its surface); a drag needs the X11 window itself, to speak XDND to
-/// the program.
+/// What the pointer, a finger or the pen is over: a Wayland surface, or an X11 window (a window, a menu) and its surface. The
+/// events go to the surface either way (XWayland reads an X11 window's on its surface); a drag needs the X11 window itself, to
+/// speak XDND to the program.
 // large for the same reason as KbFocus; it is made on every motion, and boxing it would add an allocation there
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1020,6 +1027,35 @@ impl TouchTarget<App> for PtrFocus {
     }
     fn last_frame(&self, seat: &Seat<App>, data: &mut App) -> Option<FrameMarker> {
         TouchTarget::last_frame(self.surface(), seat, data)
+    }
+}
+
+impl TabletToolTarget<App> for PtrFocus {
+    fn proximity_in(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, tablet: &Tablet, serial: Serial) {
+        if !going(self.surface()) {
+            TabletToolTarget::proximity_in(self.surface(), seat, data, tool, tablet, serial)
+        }
+    }
+    fn proximity_out(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor) {
+        TabletToolTarget::proximity_out(self.surface(), seat, data, tool)
+    }
+    fn down(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, event: &pen::DownEvent) {
+        TabletToolTarget::down(self.surface(), seat, data, tool, event)
+    }
+    fn up(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, event: &pen::UpEvent) {
+        TabletToolTarget::up(self.surface(), seat, data, tool, event)
+    }
+    fn motion(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, event: &pen::MotionEvent) {
+        TabletToolTarget::motion(self.surface(), seat, data, tool, event)
+    }
+    fn axis(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, frame: pen::AxisFrame) {
+        TabletToolTarget::axis(self.surface(), seat, data, tool, frame)
+    }
+    fn button(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, event: &pen::ButtonEvent) {
+        TabletToolTarget::button(self.surface(), seat, data, tool, event)
+    }
+    fn frame(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, time: InputTime) {
+        TabletToolTarget::frame(self.surface(), seat, data, tool, time)
     }
 }
 
@@ -1324,6 +1360,7 @@ impl App {
             touch_wake_at: None,
             touch_swallowed: vec![],
             fingers: vec![],
+            pen: Default::default(),
             bindings: {
                 let text = std::fs::read_to_string(shortcuts::config_path()).unwrap_or_default();
                 let (b, bad) = shortcuts::load(&text);
@@ -1403,6 +1440,7 @@ impl App {
             cursor_theme: None,
             cursor: Default::default(),
             pointer_drag: None,
+            pen_drag: None,
             finger_drag: None,
             drag_by: None,
             input_stamp: crate::configs::stamp(yggdrasil_wm::input::InputConf::path()),
@@ -3130,7 +3168,12 @@ impl App {
     /// grab (Smithay holds the grab's lock while one runs).
     fn resize_look(&self, pos: Point<f64, Logical>) -> Option<smithay::input::pointer::CursorIcon> {
         use smithay::input::pointer::CursorIcon as C;
-        let edges = match self.pointer.with_grab(|_, g| g.downcast_ref::<ByButton<Resize>>().map(|r| r.what.edges)) {
+        let by_button = self.pointer.with_grab(|_, g| g.downcast_ref::<ByButton<Resize>>().map(|r| r.what.edges));
+        let by_pen = || {
+            let tool = self.pen.tool.as_ref().filter(|_| self.pen.is_pen())?;
+            tool.with_grab(|_, g| g.downcast_ref::<ByPen<Resize>>().map(|r| r.what.edges))
+        };
+        let edges = match by_button.or_else(by_pen) {
             Some(resizing) => resizing,
             None => self.edge_at(pos).map(|(_, e)| e),
         }?;
@@ -3864,7 +3907,7 @@ impl App {
     }
 
     /// Any input: draw again soon, and the user is not idle.
-    fn input_seen(&mut self) {
+    pub fn input_seen(&mut self) {
         self.wake();
         self.idle_state.notify_activity(&self.seat);
     }
@@ -3931,15 +3974,22 @@ impl App {
         if self.waits(None) {
             return self.later(move |app| app.pointer_to(pos, time));
         }
+        // the mouse has it now, a pen that rests near the glass no longer
+        self.pen.gives_way();
+        self.pointer_goes(pos, time);
+    }
+
+    /// The mouse or the pen brings the pointer to `pos` (`pointer_to`, pen.rs).
+    pub fn pointer_goes(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         self.idle_state.notify_activity(&self.seat);
         let mut screens = self.pointer_screens(self.pointer_location);
         let hover = self.bar_hover.clone();
         self.pointer_motion_seen();
         self.motion(pos, time, true);
         let wide = self.pointer.is_grabbed()
-            || self.pointer_drag.is_some()
+            || self.drags()
             || self.finger_drag.is_some()
-            || self.moving
+            || self.by_hand.is_some()
             || self.zoom != 1.0
             || hover != self.bar_hover;
         if wide {
@@ -4017,13 +4067,26 @@ impl App {
     /// The pointer put somewhere by the compositor (its screen went): not input, the idle time and a resting pointer stay.
     pub fn pointer_moved_to(&mut self, pos: Point<f64, Logical>) {
         self.wake();
-        self.motion(pos, InputTime::now(), false);
+        let time = InputTime::now();
+        self.motion(pos, time, false);
+        if let Some(tool) = self.pen.tool.clone() {
+            tool.frame(self, time);
+        }
+    }
+
+    /// What the pointer is in now, or the pen when its program hears the pen itself.
+    pub fn has_pointer(&self) -> Option<PtrFocus> {
+        match self.pen.tool.as_ref().filter(|_| self.pen.is_pen()) {
+            Some(tool) => tool.current_focus(),
+            None => self.pointer.current_focus(),
+        }
     }
 
     /// The pointer is on what is seen under it now, though the mouse did not move: a surface came there, went, moved or got another
     /// size. So a press goes to what is seen, and counts on what came up under a mouse at rest. A held button leaves it with what
     /// got the press, and a finger that is down is alone: a program would take the mouse's place for that of the finger moving
-    /// its window. Not input: a hidden pointer stays hidden, a dark screen dark, and the idle time goes on.
+    /// its window. Not input: a hidden pointer stays hidden, a dark screen dark, and the idle time goes on. All of it goes for a
+    /// pen at rest near the glass as well, and for its tip as for a button (pen.rs).
     ///
     /// An X11 window that moves under it is not told: the X server keeps the pointer's place on the screen and works the rest out.
     /// A menu that moves is: it moves itself, and the X server may have read the pointer's place in it for where it was before.
@@ -4038,10 +4101,10 @@ impl App {
     pub fn renew_pointer(&mut self, now: bool) {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
         let since = self.x11_since.take();
-        let has = self.pointer.current_focus();
+        let has = self.has_pointer();
         let restretched = has.as_ref().and_then(Stretch::of) != self.pointed_stretch;
-        if !self.buttons.is_empty() || !self.fingers.is_empty() {
-            let pressed = self.fingers.is_empty() && self.pointer.is_grabbed();
+        if !self.buttons.is_empty() || !self.fingers.is_empty() || self.pen.holds() {
+            let pressed = self.fingers.is_empty() && (self.pointer.is_grabbed() || self.pen.holds());
             if pressed && restretched && self.pointer_held() != Some("locked") {
                 self.pointer_moved_to(self.pointer_location);
                 self.constraint_check();
@@ -4059,7 +4122,7 @@ impl App {
         };
         let again = self.pointed_early && (now || taken == Some(true));
         let nothing_new = !again && !restretched && (taken.is_some() || under == self.pointed);
-        if stays && (nothing_new || self.pointer_held() == Some("locked")) {
+        if stays && !self.pen_turns() && (nothing_new || self.pointer_held() == Some("locked")) {
             return;
         }
         if taken == Some(false) && !now {
@@ -4078,8 +4141,8 @@ impl App {
         self.constraint_check();
     }
 
-    /// The pointer is at `pos`: the mouse `moved` it there, or the compositor did.
-    fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime, moved: bool) {
+    /// The pointer is at `pos`: the mouse or the pen `moved` it there, or the compositor did.
+    pub fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime, moved: bool) {
         let pointer = self.pointer.clone();
         let from = self.output_at(self.pointer_location);
         self.pointer_location = pos;
@@ -4106,9 +4169,11 @@ impl App {
         self.pointed.clone_from(&under);
         self.pointed_early = matches!(&under, Some((PtrFocus::X11(x, _), _)) if !self.x11_taken(x));
         let had = pointer.current_focus();
+        // (the pen first: the pointer's look is the arrow when it leaves a program, whatever the one the pen left had)
+        let under = if self.pen_follows(&under, pos, serial, time) { None } else { under };
         pointer.motion(self, under, &MotionEvent { location: pos, serial, time });
         let has = pointer.current_focus();
-        self.pointed_stretch = has.as_ref().and_then(Stretch::of);
+        self.pointed_stretch = self.has_pointer().as_ref().and_then(Stretch::of);
         // An X11 program that hears a place, not only that the pointer came in (`PtrFocus::enter`), though the mouse did not move:
         // with a movement of nothing, or XWayland makes one of the place for games that read the mouse itself (raw motion).
         if !moved && matches!(has, Some(PtrFocus::X11(..))) && (has == had || self.pointed_stretch.is_some()) {
@@ -4116,7 +4181,7 @@ impl App {
             pointer.relative_motion(self, self.pointed.clone(), &RelativeMotionEvent { delta: none, delta_unaccel: none, time });
         }
         // after the motion, as Smithay gives the pointer the default look when it leaves a program
-        if self.pointer_drag.is_none() {
+        if !self.drags() {
             // a window being resized, or one of the compositor's resize grips: the arrows for that edge; over no program (the
             // background, the compositor's own title bars): the default arrow
             let resize = self.resize_look(pos);
@@ -4140,6 +4205,7 @@ impl App {
             return self.later(move |app| app.wheel(frame));
         }
         self.input_seen();
+        self.pen.gives_way();
         self.renew_pointer(true);
         let pointer = self.pointer.clone();
         pointer.axis(self, frame);
@@ -4159,6 +4225,10 @@ impl App {
         self.input_seen();
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             eprintln!("button at {:?}, over {:?}", self.pointer_location, self.surface_under(self.pointer_location).map(|x| x.0.id()));
+        }
+        // (a pen that is the pointer comes here itself)
+        if self.pen.is_pen() {
+            self.pen.gives_way();
         }
         // (what is there may have changed since the last pass of the loop)
         self.renew_pointer(true);
@@ -4348,6 +4418,9 @@ impl CompositorHandler for App {
         if let Some(d) = self.pointer_drag.as_mut() {
             d.committed(surface);
         }
+        if let Some(d) = self.pen_drag.as_mut() {
+            d.committed(surface);
+        }
         if let Some((_, d)) = self.finger_drag.as_mut() {
             d.committed(surface);
         }
@@ -4528,9 +4601,17 @@ impl smithay::wayland::xdg_activation::XdgActivationHandler for App {
     }
 }
 
-// Cursor shapes by name (cursor-shape-v1; it needs the tablet protocol's seat part, which costs nothing without a tablet).
+// The pen through tablet-v2 (pen.rs); cursor-shape-v1 needs its seat part too.
 impl smithay::input::tablet::TabletSeatHandler for App {
-    type ToolFocus = WlSurface;
+    type ToolFocus = PtrFocus;
+
+    /// A program the pen is over set the pen's look (zwp_tablet_tool_v2.set_cursor or cursor-shape-v1; Smithay takes it only
+    /// from the program the tool is in, with its proximity serial): the pointer shows it while the pen is a pen there.
+    fn tablet_tool_image(&mut self, _: &TabletToolDescriptor, image: CursorImageStatus) {
+        if self.pen.is_pen() {
+            self.pen_look(image);
+        }
+    }
 }
 
 impl SeatHandler for App {
@@ -4566,16 +4647,23 @@ impl SeatHandler for App {
         }
     }
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
-        if self.pointer_drag.is_some() {
+        if self.drags() {
             // the drag's closed hand stays; a window under it (its edge, a column divider) does not change it
             return;
         }
-        self.cursor.status = image.clone();
-        self.cursor.resize_look = false;
-        self.wake();
+        self.show_cursor(image);
+    }
+}
+
+impl App {
+    /// The pointer looks as `image` says (a program's own picture, a named shape, or hidden).
+    pub fn show_cursor(&mut self, image: CursorImageStatus) {
         if let Some(f) = self.cursor_hook.as_mut() {
             f(&image);
         }
+        self.cursor.status = image;
+        self.cursor.resize_look = false;
+        self.wake();
     }
 }
 
@@ -4618,26 +4706,39 @@ impl DataDeviceHandler for App {
     }
 }
 
-/// Did the button or finger held go down on a surface of the program that owns `asker`? Smithay checks only a request's serial,
-/// and serials are one counter every program sees (a program learns them from its own configures): without this, any program
-/// could take another program's press, or the compositor's own Super+drag (a grab on no surface), for its drag or its move.
+/// Did the button, the finger or the pen's tip held go down on a surface of the program that owns `asker`? Smithay checks only
+/// a request's serial, and serials are one counter every program sees (a program learns them from its own configures): without
+/// this, any program could take another program's press, or the compositor's own Super+drag (a grab on no surface), for its drag
+/// or its move.
 fn pressed_by(focus: Option<&(PtrFocus, Point<f64, Logical>)>, asker: &ObjectId) -> bool {
     focus.is_some_and(|(f, _)| f.surface().id().same_client_as(asker))
 }
 
-/// The button or the finger a program's own move or resize request came with (`App::own_press`): where it went down, and on
-/// which surface.
-enum Press {
+/// The button, the finger or the pen's tip a program's own move or resize request came with (`App::own_press`): where it went
+/// down, and on which surface (the pen's with its tool).
+pub enum Press {
     Button(smithay::input::pointer::GrabStartData<App>),
     Finger(smithay::input::touch::GrabStartData<App>),
+    Pen(pen::TabletToolHandle<App>, pen::GrabStartData<App>),
+}
+
+impl Press {
+    /// Where it went down.
+    pub fn at(&self) -> Point<f64, Logical> {
+        match self {
+            Press::Button(start) => start.location,
+            Press::Finger(start) => start.location,
+            Press::Pen(_, start) => start.location,
+        }
+    }
 }
 
 impl WaylandDndGrabHandler for App {
-    /// A program started dragging, with the left button held or a finger down on its own window: the drag grab that routes the
-    /// offer to the window under the pointer or the finger, and the drag's look: with the button, a closed hand and its icon
-    /// under the pointer; with a finger, its icon under the finger (the pointer stays as it is). A program asking with a press
-    /// or finger that is not its own, or with a finger that has lifted (`finger_down`), is told its drag is cancelled, and
-    /// nothing changes.
+    /// A program started dragging, with the left button held or a finger or the pen's tip down on its own window: the drag grab
+    /// that routes the offer to the window under the pointer, the finger or the pen, and the drag's look: with the button or the
+    /// pen, a closed hand and its icon under it; with a finger, its icon under the finger (the pointer stays as it is). A program
+    /// asking with a press that is not its own, or with a finger that has lifted (`finger_down`), is told its drag is cancelled,
+    /// and nothing changes.
     fn dnd_requested<S: Source>(&mut self, source: S, icon: Option<WlSurface>, seat: Seat<Self>, serial: Serial, type_: GrabType) {
         // the program asking: its data source's, or without one (a drag within the program) its origin surface's
         let any: &dyn std::any::Any = &source;
@@ -4671,6 +4772,15 @@ impl WaylandDndGrabHandler for App {
                 touch.set_grab(self, DragGrab { grab, by: type_ }, serial);
                 self.finger_drag = Some((slot, Drag::new(icon)));
             }
+            GrabType::TabletTool => {
+                let tool = self.pen.tool.clone().filter(|t| t.has_grab(serial));
+                let start = tool.as_ref().and_then(|t| t.grab_start_data()).filter(|s| pressed_by(s.focus.as_ref(), &asker));
+                let (Some(tool), Some(start)) = (tool, start) else { return source.cancel() };
+                let grab = DnDGrab::new_tablet_tool(&self.display_handle, start, source, seat);
+                tool.set_grab(self, DragGrab { grab, by: type_ }, InputTime::now(), serial, Focus::Keep);
+                self.pen_drag = Some(Drag::new(icon));
+                self.cursor.status = CursorImageStatus::Named(smithay::input::pointer::CursorIcon::Grabbing);
+            }
         }
         self.wake();
     }
@@ -4682,8 +4792,9 @@ impl DndGrabHandler for App {
         self.drag_ended();
     }
 
-    /// A drag ended without a drop: the touchscreen cancelled the finger, another grab took the button or the finger (the
-    /// program's own move), or the program went away. The same as a drop: Smithay main ends these here, not in `dropped`.
+    /// A drag ended without a drop: the touchscreen cancelled the finger, the pen was taken away, another grab took the button,
+    /// the finger or the tip (the program's own move), or the program went away. The same as a drop: Smithay main ends these here,
+    /// not in `dropped`.
     fn cancelled(&mut self, _seat: Seat<Self>, _at: Point<f64, Logical>) {
         self.drag_ended();
     }
@@ -4789,42 +4900,53 @@ impl DndFocus<App> for PtrFocus {
 
 impl App {
     /// A drag ended (`dropped`, `cancelled`): its look ends with its grab, and only its own (`drag_by` says whose). The
-    /// pointer's drag takes its icon and closed hand with it (the arrow until a window sets its own); a finger's takes its icon
-    /// and leaves the pointer as it is. An X11 program's drag (Smithay's window manager starts it, and the program draws its own
-    /// icon and sets the pointer through XWayland) leaves the arrow, unless the pointer is in a drag of its own. Smithay reports
-    /// every end of a drag's grab here, so nothing else ends a look: a finger's drag goes on while the mouse moves, and the
-    /// mouse's while a finger moves or lifts.
+    /// pointer's drag, or the pen's, takes its icon and closed hand with it (the arrow until a window sets its own); a finger's
+    /// takes its icon and leaves the pointer as it is. An X11 program's drag (Smithay's window manager starts it, and the program
+    /// draws its own icon and sets the pointer through XWayland) leaves the arrow, unless the pointer is in a drag of its own.
+    /// Smithay reports every end of a drag's grab here, so nothing else ends a look: a finger's drag goes on while the mouse
+    /// moves, and the mouse's while a finger moves or lifts.
     fn drag_ended(&mut self) {
         match self.drag_by {
             Some(GrabType::Touch) => self.finger_drag = None,
-            Some(GrabType::Pointer) => {
-                self.pointer_drag = None;
+            Some(by) => {
+                *(if by == GrabType::Pointer { &mut self.pointer_drag } else { &mut self.pen_drag }) = None;
                 self.cursor.status = CursorImageStatus::default_named();
             }
-            None if self.pointer_drag.is_none() => self.cursor.status = CursorImageStatus::default_named(),
+            None if !self.drags() => self.cursor.status = CursorImageStatus::default_named(),
             None => return,
         }
         self.wake();
     }
 
-    /// The drags' icons, each with where its pointer or finger is (the icon goes at its offset from there): the pointer's drag's
-    /// at the pointer, a finger's at that finger.
+    /// A Wayland program's drag with a button or the pen goes on: the pointer looks as a closed hand.
+    pub fn drags(&self) -> bool {
+        self.pointer_drag.is_some() || self.pen_drag.is_some()
+    }
+
+    /// The drags' icons, each with where its pointer, pen or finger is (the icon goes at its offset from there).
     pub fn drag_icons(&self) -> impl Iterator<Item = (&WlSurface, Point<f64, Logical>, Point<i32, Logical>)> + '_ {
         let pointer = self.pointer_drag.as_ref().map(|d| (d, self.pointer_location));
         let finger = self.finger_drag.as_ref().and_then(|(slot, d)| Some((d, self.fingers.iter().find(|f| f.slot == *slot)?.at)));
-        pointer.into_iter().chain(finger).filter_map(|(d, at)| Some((d.icon.as_ref()?, at, d.offset)))
+        let pen = self.pen_drag.as_ref().map(|d| (d, self.pen.at));
+        pointer.into_iter().chain(pen).chain(finger).filter_map(|(d, at)| Some((d.icon.as_ref()?, at, d.offset)))
     }
 
-    /// What a program may move or resize its window with: the pointer's grab under `serial`, else the touchscreen's, if that
-    /// button or finger went down on one of the program's own surfaces (`pressed_by`), and a finger only while it is still down
-    /// (`finger_down`).
+    /// What a program may move or resize its window with: the pointer's grab under `serial`, else the touchscreen's, else the
+    /// pen's (its tip on a program that hears the pen itself, pen.rs), if that button, finger or tip went down on one of the
+    /// program's own surfaces (`pressed_by`), and a finger only while it is still down (`finger_down`; the pen's grab ends with
+    /// its lift).
     fn own_press(&self, surface: &ToplevelSurface, serial: Serial) -> Option<Press> {
         let asker = surface.wl_surface().id();
         if let Some(start) = self.pointer.with_grab(|s, g| (s == serial).then(|| g.start_data().clone())).flatten() {
             return pressed_by(start.focus.as_ref(), &asker).then_some(Press::Button(start));
         }
-        let start = self.seat.get_touch()?.with_grab(|s, g| (s == serial).then(|| g.start_data().clone())).flatten()?;
-        (self.finger_down(serial) && pressed_by(start.focus.as_ref(), &asker)).then_some(Press::Finger(start))
+        let touch = self.seat.get_touch().and_then(|t| t.with_grab(|s, g| (s == serial).then(|| g.start_data().clone())).flatten());
+        if let Some(start) = touch {
+            return (self.finger_down(serial) && pressed_by(start.focus.as_ref(), &asker)).then_some(Press::Finger(start));
+        }
+        let tool = self.pen.tool.clone()?;
+        let start = tool.with_grab(|s, g| (s == serial).then(|| g.start_data().clone())).flatten()?;
+        pressed_by(start.focus.as_ref(), &asker).then_some(Press::Pen(tool, start))
     }
 
     /// The window follows the finger down on its program until that finger lifts, as when the program asks for a move with it (the
@@ -4839,9 +4961,9 @@ impl App {
         true
     }
 
-    /// The window does `what` (a move or a resize) as the button or finger of a program's own request goes, until that button
-    /// is let go or that finger lifts (grabs.rs).
-    fn follow_press(&mut self, press: Press, serial: Serial, what: impl Follow) {
+    /// The window does `what` (a move or a resize) as the button, the finger or the pen's tip of a program's own request goes,
+    /// until that button is let go, that finger or the tip lifts (grabs.rs).
+    pub fn follow_press(&mut self, press: Press, serial: Serial, what: impl Follow) {
         match press {
             Press::Button(start) => self.pointer.clone().set_grab(self, ByButton { start, what }, serial, Focus::Clear),
             Press::Finger(start) => {
@@ -4849,6 +4971,7 @@ impl App {
                     touch.set_grab(self, ByFinger::new(start, what), serial);
                 }
             }
+            Press::Pen(tool, start) => tool.set_grab(self, ByPen { start, what }, InputTime::now(), serial, Focus::Clear),
         }
     }
 }
@@ -4897,6 +5020,7 @@ impl XdgShellHandler for App {
             let with = match &press {
                 Some(Press::Button(_)) => "the button",
                 Some(Press::Finger(_)) => "a finger",
+                Some(Press::Pen(..)) => "the pen's tip",
                 None => "no press of its own",
             };
             eprintln!("move request, serial {serial:?}, with {with}");
@@ -4904,11 +5028,7 @@ impl XdgShellHandler for App {
         let (Some(press), Some(window)) = (press, self.window_of(&surface)) else {
             return;
         };
-        let pressed = match &press {
-            Press::Button(start) => start.location,
-            Press::Finger(start) => start.location,
-        };
-        if let Some(what) = self.move_of(window, pressed) {
+        if let Some(what) = self.move_of(window, press.at()) {
             self.follow_press(press, serial, what);
         }
     }
