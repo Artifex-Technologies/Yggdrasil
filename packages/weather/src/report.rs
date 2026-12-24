@@ -40,7 +40,7 @@ pub struct BarInput<'a> {
     pub utc_offset_s: i64,
     pub units: &'a str,
     pub place: &'a str,
-    /// How the place was found ("chosen", "from your time zone (rough)", "from Wi-Fi nearby").
+    /// How the place was found ("chosen", "from your time zone (rough)", "from your IP address").
     pub how: &'a str,
     pub observed: Option<(&'a Station, f64)>,
     pub weighted: bool,

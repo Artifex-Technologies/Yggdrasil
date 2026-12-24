@@ -10,7 +10,7 @@ name = "yggdrasil_daylight"
 path = "src/lib.rs"
 
 [dependencies]
-# where the weather keeps its place (~/.config/yggdrasil/weather.json)
+# where the weather keeps its place (~/.config/yggdrasil/weather.json), and the time zone's city
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 # a day file is gzip with a head in JSON (all three are in the tree of the panel, the lock screen and Settings already)
 flate2 = "1.1"
