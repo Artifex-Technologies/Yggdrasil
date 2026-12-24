@@ -553,7 +553,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 - **Appearance > Boot screen** (`boot_page` in `src/main.rs`; the helper `/usr/lib/yggdrasil/bootscreen`, `set` through
   pkexec, in `packages/settings-helpers`): what shows while the computer starts and shuts down, through Plymouth: the
   operating system's animation, the start-up messages as text, or a picture of my own. The first choice puts Plymouth in the
-  start-up image (a mkinitcpio drop-in) and `splash` on the kernel's command line: on GRUB in `/etc/default/grub` (the old
+  start-up image (a mkinitcpio drop-in; with NVIDIA's driver a second one adds its modules, for the kernels that have them)
+  and `splash` on the kernel's command line: on GRUB in `/etc/default/grub` (the old
   file kept as `/etc/default/grub.before-bootscreen`, then grub-mkconfig); on a system that starts through systemd-boot in
   Yggdrasil's own drop-in, `/etc/cmdline.d/yggdrasil-bootscreen.conf`, which every choice writes and the rebuild
   (`mkinitcpio -P`) puts in each unified kernel image ([CONTRACTS.md](CONTRACTS.md), "systemd-boot installs"). The animation
