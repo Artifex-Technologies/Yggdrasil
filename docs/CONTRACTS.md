@@ -107,8 +107,8 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   `/boot`, or on `/`. The installer puts the package's own kernel there right before the images are built
   (`/boot/vmlinuz-<pkgbase>` for a preset that names no such file).
 - Snapshot entries are `/boot/loader/entries/snapshot-*.conf`, each with `sort-key <id>-snapshot-N` and a `uki` line naming
-  its file under `/boot/snapshots/` (Labyrinth OS's keeper); a rollback's replaced files are kept in
-  `/boot/rollback/<subvolume>/`. On an EFI partition kept as it is, the installer removes, after the Install click, an
+  its file under `/boot/snapshots/` (Labyrinth OS's keeper); a rollback of version 1.1.0 or an earlier one kept
+  the files it replaced in `/boot/rollback/<subvolume>/`. On an EFI partition kept as it is, the installer removes, after the Install click, an
   earlier install's `EFI/Linux/<id>-*.efi` and the snapshot entries whose `sort-key` starts with `<id>-snapshot-`, with the
   files under `snapshots/` their `uki` lines name; another system's snapshot entries and files stay.
 - `loader/loader.conf` is on the EFI partition, the only place systemd-boot reads it: `/boot/loader/loader.conf`, or
