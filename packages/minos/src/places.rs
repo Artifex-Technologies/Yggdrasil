@@ -546,6 +546,8 @@ pub struct Mount<'a> {
     pub source: &'a str,
     /// The device number its files have: `0:45`.
     pub dev: &'a str,
+    /// Who runs the program that keeps it, as FUSE says in its options. The table has the mounts of every account of this computer.
+    pub user: Option<u32>,
 }
 
 impl Mount<'_> {
@@ -565,6 +567,7 @@ pub fn mounts(mountinfo: &str) -> impl Iterator<Item = Mount<'_>> {
             fstype: f.get(sep + 1)?,
             source: f.get(sep + 2).copied().unwrap_or(""),
             dev: f.get(2)?,
+            user: f.get(sep + 3).and_then(|o| o.split(',').find_map(|o| o.strip_prefix("user_id="))?.parse().ok()),
         })
     })
 }
@@ -579,11 +582,10 @@ pub fn drive_name(top: &Path) -> String {
     top.file_name().map_or_else(|| "the system drive".into(), |n| n.to_string_lossy().into_owned())
 }
 
-/// What is mounted at `p` itself, which may be a link. The drive is not asked anything: resolving the path only reads links, which
-/// the kernel answers for a mount point itself.
+/// What is mounted at `p` itself, which may be a link. The drive is not asked anything, not even whether it is one: it may not answer.
 pub fn mounted_at<'a>(mountinfo: &'a str, p: &Path) -> Option<Mount<'a>> {
-    let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    mount_of(mountinfo, &p).filter(|m| m.point == p)
+    let at = |p: &Path| mount_of(mountinfo, p).filter(|m| m.point == p);
+    at(p).or_else(|| at(&p.canonicalize().ok()?))
 }
 
 /// The mount points a count of a folder's size must not walk into: file systems that may stall (as [`may_stall`]) and the
@@ -896,9 +898,11 @@ mod mount_tests {
         assert!(mounted_at(&proton, &d.join("link")).unwrap().is_proton(), "a link to the folder");
         assert_eq!(mounted_at(&proton, &real.join("sub")), None, "in the drive, not the drive");
         assert_eq!(mounted_at("", &real), None);
+        // a mount point is not asked where it leads: a drive whose program hangs would hold up whoever asks
+        assert!(mounted_at(&mounted(&d.join("link"), "fuse.rclone", "proton:"), &d.join("link")).is_some());
         // the mount on top counts, and files are marked only in rclone's mount of the whole remote
         let over = format!("{proton}{}", mounted(&real, "ext4", "/dev/sdb1"));
-        let top = Mount { point: real.clone(), fstype: "ext4", source: "/dev/sdb1", dev: "0:40" };
+        let top = Mount { point: real.clone(), fstype: "ext4", source: "/dev/sdb1", dev: "0:40", user: Some(1000) };
         assert_eq!(mounted_at(&over, &real), Some(top));
         for (fs, source) in [("ext4", "/dev/sdb1"), ("fuse.rclone", "proton:Documents"), ("fuse.rclone", "GoogleDrive:")] {
             assert!(!mounted_at(&mounted(&real, fs, source), &real).unwrap().is_proton(), "{fs} {source}");

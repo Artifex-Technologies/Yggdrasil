@@ -357,7 +357,12 @@ fn queue() -> Option<Vec<QueueItem>> {
 
 /// The upload queue as it is now; None as for `queue`.
 pub fn upload_queue() -> Option<Vec<QueueItem>> {
-    rc("vfs/queue", &[], RC_LIMIT).ok().map(|b| parse_queue(&b))
+    upload_queue_at(&rc_socket()?)
+}
+
+/// The same of the mount that has this control socket.
+pub fn upload_queue_at(socket: &Path) -> Option<Vec<QueueItem>> {
+    rc_at(socket, "vfs/queue", &[], RC_LIMIT).ok().map(|b| parse_queue(&b))
 }
 
 /// Ask rclone to retry a failed upload now (for a folder: every one inside it). Returns how many were retried.

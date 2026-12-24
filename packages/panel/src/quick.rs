@@ -278,14 +278,15 @@ pub fn fixture_snapshot(snap: &mut crate::fylgja::Snapshot) {
             })
             .collect();
     }
-    if let Some(m) = f.get("media") {
-        snap.media = Some(crate::fylgja::Media {
-            title: m.get("title").map(text).unwrap_or_default(),
-            artist: m.get("artist").map(text).unwrap_or_default(),
-            playing: m.get("playing").and_then(|p| p.as_bool()).unwrap_or(false),
-            ..Default::default()
-        });
-    }
+}
+
+/// What the fixture says is playing (`fixture`): then no player is looked for.
+pub fn fixture_media() -> Option<crate::media::Media> {
+    let f = fixture()?;
+    let m = f.get("media")?;
+    let text = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let playing = m.get("playing").and_then(|p| p.as_bool()).unwrap_or(false);
+    Some(crate::media::Media { title: text("title"), artist: text("artist"), playing, ..Default::default() })
 }
 
 /// Fylgja's Stats from the fixture (`fixture`): its "Top apps" (`"top_apps": [[PROGRAM, CPU %, RAM MB], ...]`) and its number
@@ -504,7 +505,7 @@ fn rows(m: &Model, page: Page) -> usize {
 
 /// The whole flyout's size: the card and, while something plays, the card of what is playing over it.
 pub fn size(m: &Model, st: &QState) -> (f32, f32) {
-    let media = if m.fylgja.snap.media.is_some() { MEDIA_H + GAP } else { 0.0 };
+    let media = if m.fylgja.media.is_some() { MEDIA_H + GAP } else { 0.0 };
     (CARD_W, media + card_h(m, st))
 }
 
@@ -519,8 +520,8 @@ pub fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (
 }
 
 /// The pictures drawn here, in an 18-unit box scaled by `k`: an airplane, a person (accessibility), a leaf (the energy saver),
-/// the circling arrow of a fresh look, a plus and a phone (the bar's network icon while a phone shares its connection,
-/// YGG-474). False for a name it does not draw.
+/// the circling arrow of a fresh look, a plus, a phone (the bar's network icon while a phone shares its connection, YGG-474) and a
+/// screen that goes out (the sign of a shared screen, yggdrasil_conf::signs). False for a name it does not draw.
 pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: Rgba) -> bool {
     let at = |x: f32, y: f32| ((cx + x * k) * s, (cy + y * k) * s);
     let line = |pix: &mut Pixmap, pts: &[(f32, f32)], w: f32| {
@@ -573,6 +574,13 @@ pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32,
             let ((x, y), (hx, hy)) = (at(-4.5, -7.5), at(0.0, 4.6));
             paint::stroke_rounded(pix, x, y, 9.0 * k * s, 15.0 * k * s, 1.8 * k * s, 1.6 * k * s, c);
             paint::fill_circle(pix, hx, hy, 1.0 * k * s, c);
+        }
+        "screen-shared-symbolic" => {
+            let (x, y) = at(-8.0, -7.0);
+            paint::stroke_rounded(pix, x, y, 16.0 * k * s, 11.5 * k * s, 2.0 * k * s, 1.7 * k * s, c);
+            line(pix, &[(-4.0, 7.5), (4.0, 7.5)], 1.7);
+            line(pix, &[(0.0, 1.8), (0.0, -3.6)], 1.7);
+            line(pix, &[(-2.6, -1.4), (0.0, -4.0), (2.6, -1.4)], 1.7);
         }
         _ => return false,
     }
@@ -628,7 +636,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, st: &QState, pointer: (f32, f3
     let mut y = y0;
 
     // ---- what is playing, on a card of its own over the flyout
-    if let Some(media) = &m.fylgja.snap.media {
+    if let Some(media) = &m.fylgja.media {
         let r = (x, y, CARD_W, MEDIA_H);
         card(pix, r);
         let art = (x + PAD, y + (MEDIA_H - 58.0) / 2.0);
@@ -1045,7 +1053,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
             (format!("{name}, {v}%"), String::new())
         }
         FAct::Prev | FAct::PlayPause | FAct::Next => {
-            let media = snap.media.as_ref()?;
+            let media = m.fylgja.media.as_ref()?;
             let name = match a {
                 FAct::Prev => "Previous",
                 FAct::Next => "Next",
@@ -1235,9 +1243,9 @@ mod tests {
         m.fylgja.quick.networks =
             (0..12).map(|i| Net { ssid: format!("n{i}"), signal: 50, secure: true, in_use: false, known: false }).collect();
         assert_eq!(card_h(&m, &wifi), one + (ROWS_SHOWN - 1) as f32 * ROW_H, "at most {ROWS_SHOWN} rows");
-        m.fylgja.snap.media = None;
+        m.fylgja.media = None;
         assert_eq!(size(&m, &st).1, card_h(&m, &st));
-        m.fylgja.snap.media = Some(Default::default());
+        m.fylgja.media = Some(Default::default());
         assert_eq!(size(&m, &st).1, card_h(&m, &st) + MEDIA_H + GAP, "the card of what plays on top");
     }
 

@@ -671,6 +671,9 @@ impl App {
                         ui.label(RichText::new(p.display().to_string()).size(12.0).color(pal.dim));
                     }
                     ui.add_space(4.0);
+                    if appmgr::files_wait(&a) {
+                        ui.label("Files that still wait to go into a cloud drive are not deleted.");
+                    }
                     ui.label("You will be asked for your password.");
                 }
             }
@@ -746,6 +749,30 @@ mod tests {
 
     fn app(name: &str) -> AppInfo {
         AppInfo { id: name.to_lowercase(), name: name.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn it_is_said_that_files_for_a_cloud_drive_are_not_deleted() {
+        let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let h = std::env::temp_dir().join(format!("yggdrasil-settings-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&h);
+        std::env::set_var("HOME", &h);
+        std::env::remove_var("XDG_DATA_HOME");
+        let mut a = App::bare();
+        (a.data.installed, a.app_confirm) = (Some(vec![app("Minos")]), Some(Confirm::ClearData("minos".into())));
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let mut said = |folder: &str| {
+            std::fs::create_dir_all(h.join(".local/share/minos").join(folder)).unwrap();
+            let mut frame = || ui::headless::frame(&ctx, vec![], |ui| a.app_confirm_window(ui.ctx(), &pal));
+            // (a window shows from its second frame on)
+            frame();
+            let texts = frame();
+            assert!(texts.iter().any(|(t, _)| t == "Clear Minos's data?"), "{texts:?}");
+            texts.iter().any(|(t, _)| t == "Files that still wait to go into a cloud drive are not deleted.")
+        };
+        let there = [said("other"), said("cloud-waiting/work/saved 2026-12-24 07-00-00")];
+        let _ = std::fs::remove_dir_all(&h);
+        assert_eq!(there, [false, true]);
     }
 
     #[test]

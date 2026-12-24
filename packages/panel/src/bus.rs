@@ -9,10 +9,22 @@ use zbus::blocking::connection::Builder;
 
 /// The session bus (DBUS_SESSION_BUS_ADDRESS).
 pub fn session() -> zbus::Result<Builder<'static>> {
-    match std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref().and_then(socket_path) {
+    match session_socket() {
         Some(p) => on(p),
         None => Builder::session(),
     }
+}
+
+/// The session bus for a thread that drives its connection itself (media.rs).
+pub fn session_async() -> zbus::Result<zbus::connection::Builder<'static>> {
+    match session_socket() {
+        Some(p) => crate::media::over(connect(p)?),
+        None => zbus::connection::Builder::session(),
+    }
+}
+
+fn session_socket() -> Option<PathBuf> {
+    std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref().and_then(socket_path)
 }
 
 /// The system bus (DBUS_SYSTEM_BUS_ADDRESS, or its usual socket).
@@ -27,8 +39,11 @@ pub fn system() -> zbus::Result<Builder<'static>> {
 }
 
 fn on(path: PathBuf) -> zbus::Result<Builder<'static>> {
-    let s = UnixStream::connect(path).map_err(|e| zbus::Error::InputOutput(std::sync::Arc::new(e)))?;
-    Ok(Builder::async_io_unix_stream(s))
+    Ok(Builder::async_io_unix_stream(connect(path)?))
+}
+
+fn connect(path: PathBuf) -> zbus::Result<UnixStream> {
+    UnixStream::connect(path).map_err(|e| zbus::Error::InputOutput(std::sync::Arc::new(e)))
 }
 
 /// The socket of a D-Bus address when its first entry is `unix:path=...` (the value unescaped: %XX).

@@ -12,8 +12,8 @@ pointer away to close; or open it by a shortcut and use it with the keyboard alo
 ## How it behaves
 
 - Rest the pointer on the closed tab for about a moment and, if something is playing, a small card
-  slides down with it (cover, title, artist, previous / play-pause / next). With nothing playing the tab
-  just stays as it is; the wheel or a click on the tab still opens the full notch.
+  slides down with it (cover, title, artist, previous / play-pause / next; "What is playing" below). With nothing playing the
+  tab just stays as it is; the wheel or a click on the tab still opens the full notch.
 - The wheel (or a click on the card) opens the full notch. All six section titles are always shown in
   the black band along the top, the current one lit; scroll to move on, or click a title to go there. Moving the pointer away slides it back up.
 - Opened by a shortcut it stays until Esc or a click outside, and it takes the keyboard: **Super+N** on Notifications, any
@@ -65,6 +65,38 @@ of its own: `yggdrasil-clipboard` (Super+V), see [packages/clipboard/README.md](
 | Wallpaper | Built: thumbnails of the pictures on offer (the built-in ones and folders of my own), the one in use marked, click to apply (the panel draws the wallpaper itself and keeps the chosen picture's path in `~/.config/yggdrasil/wallpaper`; no KDE tool), pages; folders of my own added and removed; a slideshow (see below) |
 | Power | Built: Lock, Sleep, Hibernate (when the machine can), Restart, Shut down |
 
+## What is playing
+
+The small card, Controls and the Windows-style layout's quick settings show the song of one player (a music player, a browser, a
+video player: whatever says on the session bus what it plays, MPRIS), and the media keys move that same player (YGG-587).
+
+- **The panel knows it without looking.** One thread (`packages/panel/src/media.rs`) hears what the players tell by themselves:
+  one that comes or goes, the next song, a pause, a jump. So the small card opens at once, also for a player that was there
+  before the panel. No program is started for it, and nobody is asked again and again: how far the song is, is counted on from
+  the last place its player told, and the players are asked once when the notch or quick settings opens. While a song plays and
+  nobody looks, nothing wakes.
+- **Which player counts**, when there are several (`packages/panel/src/players.rs`): one that plays before one that is paused; of
+  several that play the one that began last; when none plays the one that played last. What was before the panel came, nobody
+  knows: then it is the one that came to the bus last. playerctld only repeats another player and does not count. The keys'
+  program (`yggdrasil-mediakey`) asks the panel for the player (`MediaPlayer` of `org.yggdrasil.Panel`), so a key moves the one
+  that is shown, on the lock screen too. When the panel does not answer within half a second, it goes by the same rule itself.
+- **A player is not trusted**, since any program can say that it is one. One that never answers, talks nonsense or floods the bus
+  holds up nobody else; one that says far too much is not listened to for two seconds at a time. A title is shown on one line,
+  without control characters, and cut after 300.
+- **Covers** (`packages/panel/src/covers.rs`) are looked for only while the notch or quick settings is open, on a thread of their
+  own. A file counts only when it is a plain one, never a pipe or a device, of at most 32 MB. From the web only https counts, also
+  when the picture has moved, with 5 MB and six seconds at most. PNG, JPEG and WebP are shown up to 4096 by 4096 pixels, a GIF
+  up to about 3500 by 3500, or as many pixels in another shape: the size a picture says it has is looked at before it is unpacked.
+  The 16 covers from the web that were shown last are kept in `~/.cache/yggdrasil/fylgja/`, so that each is fetched once.
+
+Proof: `packages/panel/tests/media.rs`, with stand-in players on a bus of its own (one that was there before the panel, the next
+song, a pause, a jump, one that goes, two in every order for the panel and the keys, a crowd of seventy, one that never answers,
+one that floods the bus, nonsense, very long titles); `covers.rs` (a pipe, a file that is too large, http, a picture that moved,
+broken ones, ones that would fill the memory, what is kept); and on the headless compositor
+`a_player_from_before_the_panel_is_in_the_notch` in packages/compositor/tests/apps.rs: the small card with its cover, the key and
+the card's button on the player that is shown, no program started, no wake-ups while a song plays and nobody looks, and a cover
+on the web asked for only once somebody does.
+
 ## Night Light
 
 Yggdrasil's own code (YGG-219), shared by the notch and
@@ -87,7 +119,8 @@ first line is read once when that file is not there yet.
 
 The section (YGG-214) says which picture is in use, takes folders of my own, and has a slideshow. Settings >
 Appearance > Wallpaper has the same choices; both write `~/.config/yggdrasil/wallpapers.conf` (`key = value` lines,
-`packages/yggdrasil-conf/src/wallpapers.rs`), and the panel takes up a change from either as it is written.
+`packages/yggdrasil-conf/src/wallpapers.rs`), and the panel takes up a change from either as it is written. How it makes the
+picture for the screens, beside everything else: [PANEL.md](PANEL.md), "The wallpaper".
 
 - **The one in use.** Its thumbnail has an outline in the accent just outside it and a tick in its top right corner (the mark
   Settings puts on it too); the others get a thin light outline only under the pointer. The section opens on the page with the
@@ -132,12 +165,14 @@ reads "b-test, current" over AT-SPI.
   folder into wallpapers.conf), the slideshow across a suspend and its wait during a game, Orca reading the keyboard focus
   (the test reads it from an accessibility bus of its own), the Wi-Fi and Bluetooth toggles with a real adapter, Night Light on
   a real screen (the schedule, the fades, the hand switch and the file are tested, and the compositor's tint through its
-  control socket headless), choosing another sound output, the media buttons, the volume sliders and the per-app volume rows
-  against a real player, Super+V and Super+S on a real keyboard (`packages/compositor/src/shortcuts.rs` binds them), and
+  control socket headless), choosing another sound output, the media buttons and keys, the volume sliders and the per-app volume
+  rows against a real player, Super+V and Super+S on a real keyboard (`packages/compositor/src/shortcuts.rs` binds them), and
   Hibernate.
 - The progress bar is display only: clicking it does not seek.
 - Stats: the NVIDIA readings come from `nvidia-smi` (only the parsing is tested, against a sample line); AMD is read from
   `/sys` and untested; Intel graphics are not read.
 - The speed test is approximate (a few streams of a few MB); a gigabit line reads low.
-- Cover pictures from the web (Spotify) are fetched once with `curl` and cached in `~/.cache/yggdrasil/fylgja/`.
+- A cover on a server that has only plain http, as some music servers at home do, is not shown.
+- The player says where its cover is. A program that pretends to be one can so have the panel ask any https server for a picture,
+  also when it may not go online itself. That server learns that the notch was opened, and my internet address.
 - Once the card sat 28 px too high after clicking a dot; it has not happened again.

@@ -990,8 +990,9 @@ The panel:
   more a window, every second).
 - Icons: drawn once for a name, a size and a colour, up to 16 MB, then the least recently used go (YGG-88: every notification's
   picture, each a file of its own, and every size and colour ever drawn stayed); all go when the icon pack or its files change.
-- Wallpapers: the picture each screen shows, at its size (YGG-88: the last four, each the size of a screen, about 20 MB at
-  3440x1440, so a slideshow kept three that no screen showed).
+- Wallpapers: the picture each screen shows, at its size, once, in memory shared with the compositor (YGG-586: before, a screen had
+  it three times, one kept and one in each of its surface's two buffers, about 20 MB each at 3440x1440; and until YGG-88 the last
+  four pictures were kept as well). How it is made: [PANEL.md](PANEL.md), "The wallpaper".
 - Fylgja's wallpaper thumbnails: at most 48 besides the two pages shown; all go when the screen's scale changes.
 - Notifications: at most 200, their pictures with them, and now their unread marks and their groups opened out with them too
   (YGG-88: the marks of notifications dropped as the oldest stayed, and the badge counted them).

@@ -1,7 +1,7 @@
 //! Fylgja: the notch. It hangs from the top bar's black tab. Resting the pointer on the tab opens a
 //! small card with what is playing; the wheel opens the full notch and moves through its sections;
-//! moving the pointer away closes it. This file reads what the sections show (what is playing,
-//! volumes, load, what was copied, the wallpapers) with the system's own tools, records a spoken
+//! moving the pointer away closes it. This file reads what the sections show (volumes, load, what
+//! was copied, the wallpapers; what is playing comes from media.rs) with the system's own tools, records a spoken
 //! question for the assistant, and draws all of it. The parsing is separate from the commands so it can be
 //! tested.
 
@@ -15,6 +15,7 @@ use std::time::Duration;
 use resvg::tiny_skia::Pixmap;
 use serde_json::Value;
 
+use crate::media::Media;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{Model, PowerAct, StartAct};
 use crate::started;
@@ -122,20 +123,6 @@ pub enum Voice {
     Thinking(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Media {
-    /// The player's D-Bus name (org.mpris.MediaPlayer2.…).
-    pub bus: String,
-    pub title: String,
-    pub artist: String,
-    pub playing: bool,
-    /// The cover picture, a file on this computer.
-    pub art: Option<String>,
-    /// How far into the song, and how long it is, in microseconds (0 when the player does not say).
-    pub pos_us: u64,
-    pub len_us: u64,
-}
-
 /// One app that is playing sound, with its own volume.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppVol {
@@ -150,7 +137,6 @@ pub struct Snapshot {
     pub ready: bool,
     /// The slower readings (networks, Bluetooth, outputs, Night Light) have been done too.
     pub slow_ready: bool,
-    pub media: Option<Media>,
     /// The main output's volume in percent, and whether it is muted.
     pub master: Option<(u32, bool)>,
     pub apps: Vec<AppVol>,
@@ -176,7 +162,8 @@ pub struct Snapshot {
 pub struct FyData {
     pub snap: Snapshot,
     pub voice: Voice,
-    /// The cover of what is playing, ready to draw.
+    /// What is playing, and its cover, ready to draw.
+    pub media: Option<Media>,
     pub art: Option<Pixmap>,
     /// The pictures on offer (the built-in folders', then my own folders'), the page of them shown, and their small pictures.
     pub walls: Vec<PathBuf>,
@@ -222,11 +209,6 @@ pub fn parse_sink_inputs(json: &str) -> Vec<AppVol> {
         .collect()
 }
 
-/// A property printed by `busctl --json=short get-property`.
-pub fn parse_busctl(json: &str) -> Option<Value> {
-    serde_json::from_str::<Value>(json).ok()?.get("data").cloned()
-}
-
 /// The sound outputs from `pactl -f json list sinks`, as (name, description).
 pub fn parse_sinks(json: &str) -> Vec<(String, String)> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else { return vec![] };
@@ -251,20 +233,6 @@ pub fn parse_wifi(radio: &str, devices: &str, active: &str) -> Option<(bool, Str
 /// "Device AA:BB:CC Headphones" -> "Headphones" (the first connected device).
 pub fn parse_connected_name(devices: &str) -> String {
     devices.lines().next().map(|l| l.splitn(3, ' ').nth(2).unwrap_or("").trim().to_string()).unwrap_or_default()
-}
-
-/// (title, artist, cover address, length in microseconds) from a player's Metadata.
-pub fn parse_metadata(data: &Value) -> (String, String, String, u64) {
-    let text = |k: &str| data.get(k).and_then(|v| v.get("data")).cloned();
-    let title = text("xesam:title").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    let artist = match text("xesam:artist") {
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "),
-        Some(Value::String(s)) => s,
-        _ => String::new(),
-    };
-    let art = text("mpris:artUrl").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    let len = text("mpris:length").and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n.max(0) as u64))).unwrap_or(0);
-    (title, artist, art, len)
 }
 
 /// (busy, total) jiffies from the first line of /proc/stat.
@@ -344,117 +312,6 @@ fn out(cmd: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn cache_dir() -> Option<PathBuf> {
-    let d = yggdrasil_conf::dirs::cache().join("fylgja");
-    std::fs::create_dir_all(&d).ok()?;
-    Some(d)
-}
-
-/// The cover as a file here: a file:// address is used as it is, a web address is fetched once and kept.
-fn cover_file(url: &str) -> Option<String> {
-    if let Some(p) = url.strip_prefix("file://") {
-        let p = p.replace("%20", " ");
-        // a browser's cover is often a bare temp file: the decoder needs an extension, so keep a copy that has one
-        let known = Path::new(&p)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| matches!(e.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif"))
-            .unwrap_or(false);
-        if known {
-            return Some(p);
-        }
-        let data = std::fs::read(&p).ok()?;
-        let ext = image_ext(&data)?;
-        let mut h: u64 = 0xcbf29ce484222325;
-        for b in p.bytes().chain(data.len().to_string().bytes()) {
-            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-        }
-        let copy = cache_dir()?.join(format!("cover-{h:016x}.{ext}"));
-        if !copy.is_file() {
-            std::fs::write(&copy, &data).ok()?;
-        }
-        return Some(copy.display().to_string());
-    }
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return None;
-    }
-    let mut h: u64 = 0xcbf29ce484222325; // FNV-1a, to name the file
-    for b in url.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-    }
-    // The picture decoder goes by the file's extension, and a web cover has none: keep it under one that matches
-    // what it really is (told by its first bytes).
-    let base = cache_dir()?.join(format!("cover-{h:016x}"));
-    for ext in ["jpg", "png", "webp", "gif"] {
-        let p = base.with_extension(ext);
-        if p.is_file() {
-            return Some(p.display().to_string());
-        }
-    }
-    let ok =
-        Command::new("curl").args(["-sfL", "--max-time", "6", "-o"]).arg(&base).arg(url).status().map(|s| s.success()).unwrap_or(false);
-    if !ok {
-        let _ = std::fs::remove_file(&base);
-        return None;
-    }
-    let ext = std::fs::read(&base).ok().and_then(|d| image_ext(&d));
-    let Some(ext) = ext else {
-        let _ = std::fs::remove_file(&base);
-        return None;
-    };
-    let path = base.with_extension(ext);
-    std::fs::rename(&base, &path).ok()?;
-    Some(path.display().to_string())
-}
-
-/// The extension for a picture, from its first bytes.
-fn image_ext(d: &[u8]) -> Option<&'static str> {
-    if d.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("jpg")
-    } else if d.starts_with(&[0x89, b'P', b'N', b'G']) {
-        Some("png")
-    } else if d.len() > 12 && &d[0..4] == b"RIFF" && &d[8..12] == b"WEBP" {
-        Some("webp")
-    } else if d.starts_with(b"GIF8") {
-        Some("gif")
-    } else {
-        None
-    }
-}
-
-fn media() -> Option<Media> {
-    let list = out("busctl", &["--user", "list", "--no-legend", "--no-pager"]);
-    let mut best: Option<Media> = None;
-    for bus in list.lines().filter_map(|l| l.split_whitespace().next()).filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {
-        let get = |prop: &str| {
-            parse_busctl(&out(
-                "busctl",
-                &["--user", "--json=short", "get-property", bus, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", prop],
-            ))
-        };
-        let status = get("PlaybackStatus").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        let (title, artist, art, len_us) = get("Metadata").map(|d| parse_metadata(&d)).unwrap_or_default();
-        let pos_us = get("Position").and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n.max(0) as u64))).unwrap_or(0);
-        if title.is_empty() && status != "Playing" {
-            continue;
-        }
-        let m = Media {
-            bus: bus.to_string(),
-            title,
-            artist,
-            playing: status == "Playing",
-            art: if art.is_empty() { None } else { cover_file(&art) },
-            pos_us,
-            len_us,
-        };
-        // one that is playing wins over one that is paused
-        if best.as_ref().map(|b| !b.playing && m.playing).unwrap_or(true) {
-            best = Some(m);
-        }
-    }
-    best
-}
-
 fn temperature() -> Option<u32> {
     let mut best: Option<u32> = None;
     for e in std::fs::read_dir("/sys/class/hwmon").ok()?.flatten() {
@@ -494,7 +351,6 @@ pub fn spawn_poller(active: Arc<AtomicBool>, shared: Arc<Mutex<Snapshot>>) {
                 }
             }
             prev = cur;
-            snap.media = media();
             snap.master = parse_wpctl(&out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]));
             snap.apps = parse_sink_inputs(&out("pactl", &["-f", "json", "list", "sink-inputs"]));
             snap.mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| parse_meminfo(&m)).unwrap_or_default();
@@ -548,7 +404,8 @@ pub fn load_image(path: &str, w: u32, h: u32, radius: f32) -> Option<Pixmap> {
     load_image_k(path, w, h, radius, k)
 }
 
-/// A picture scaled to fill the whole of a screen (cropped to fit), drawn once at that size: for the wallpaper.
+/// A picture scaled to fill the whole of a screen (cropped to fit), drawn once at that size: for a wallpaper of a kind that
+/// wallpaper.rs does not read itself.
 pub fn load_cover(path: &str, w: u32, h: u32) -> Option<Pixmap> {
     load_image_k(path, w, h, 0.0, 1)
 }
@@ -573,7 +430,7 @@ fn load_image_k(path: &str, w: u32, h: u32, radius: f32, k: u32) -> Option<Pixma
 }
 
 /// Each pixel of `dst` is the average of the k x k block of `src` behind it (premultiplied, so edges stay right).
-fn average_down(src: &Pixmap, dst: &mut Pixmap, k: u32) {
+pub fn average_down(src: &Pixmap, dst: &mut Pixmap, k: u32) {
     let (sw, dw, dh) = (src.width() as usize, dst.width() as usize, dst.height() as usize);
     let k = k as usize;
     let s = src.data();
@@ -598,7 +455,7 @@ fn average_down(src: &Pixmap, dst: &mut Pixmap, k: u32) {
 }
 
 /// Fade the corners to transparent along a circle of `radius` (about a pixel of smoothing).
-fn round_corners(pm: &mut Pixmap, radius: f32) {
+pub fn round_corners(pm: &mut Pixmap, radius: f32) {
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let r = radius.min(w.min(h) / 2.0);
     if r <= 0.0 {
@@ -1003,16 +860,6 @@ pub struct FHit {
     pub act: FAct,
 }
 
-fn run(cmd: &str, args: &[&str]) {
-    let mut c = Command::new(cmd);
-    c.args(args);
-    quiet(c);
-}
-
-pub fn media_control(bus: &str, method: &str) {
-    run("busctl", &["--user", "call", bus, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", method]);
-}
-
 /// Dark or light, the way Settings > Appearance does it (Yggdrasil's colour scheme and GTK colours, by ygg-theme, in the accent already chosen).
 pub fn set_dark(dark: bool) {
     std::thread::spawn(move || {
@@ -1086,7 +933,7 @@ fn faint() -> Rgba {
 
 /// Whether there is anything to show: the small card only appears when something is playing.
 pub fn visible(m: &Model, st: &FyState) -> bool {
-    st.open || m.fylgja.snap.media.is_some()
+    st.open || m.fylgja.media.is_some()
 }
 
 /// Whether the section titles are showing in the bar: the full notch is open.
@@ -1275,7 +1122,7 @@ fn tile(
 pub fn controls_height(m: &Model, st: &FyState) -> f32 {
     let snap = &m.fylgja.snap;
     let mixer = if st.mixer && !snap.apps.is_empty() { snap.apps.len().min(4) as f32 * 26.0 + 8.0 } else { 0.0 };
-    let media = if snap.media.is_some() { 116.0 } else { 0.0 };
+    let media = if m.fylgja.media.is_some() { 116.0 } else { 0.0 };
     let base: f32 = 174.0 + media + mixer;
     // Night Light's drop-down hangs from its tile over what is below; the card grows if it would reach past the bottom
     if st.night {
@@ -1802,7 +1649,7 @@ fn paint_controls(
 
     // what is playing (left out when nothing is)
     let (my, mh) = (next + 0.0, 106.0);
-    if let Some(md) = &snap.media {
+    if let Some(md) = &m.fylgja.media {
         paint::fill_rounded(pix, x0 * s, my * s, inner * s, mh * s, 14.0 * s, (24, 24, 30, 255));
         paint::draw_text(
             pix,
@@ -1910,7 +1757,6 @@ pub fn paint(
     let pad = 20.0;
     let (x0, inner) = (cx + pad, cw - 2.0 * pad);
     let d = &m.fylgja;
-    let snap = &d.snap;
     let centred = |pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, y: f32, c: Rgba, text: &str| {
         let tw = paint::text_width(font, size * s, text);
         paint::draw_text(pix, font, size * s, (cx + cw / 2.0) * s - tw / 2.0, y * s, c, text);
@@ -1918,10 +1764,7 @@ pub fn paint(
 
     // ---- the small card: what is playing
     if !st.open {
-        if !snap.ready {
-            return (card, hits);
-        }
-        if let Some(md) = &snap.media {
+        if let Some(md) = &d.media {
             let mut tx = x0;
             if let Some(art) = &d.art {
                 paint::draw_pixmap(pix, art, (x0 * s) as i32, ((cy + 14.0) * s) as i32);
@@ -2161,19 +2004,8 @@ mod tests {
     }
 
     #[test]
-    fn what_is_playing() {
-        let j = r#"{"type":"a{sv}","data":{"xesam:title":{"type":"s","data":"Gimme Shelter"},"xesam:artist":{"type":"as","data":["The Rolling Stones","Merry Clayton"]},"mpris:artUrl":{"type":"s","data":"file:///tmp/a%20b.jpg"}}}"#;
-        let d = parse_busctl(j).unwrap();
-        assert_eq!(
-            parse_metadata(&d),
-            ("Gimme Shelter".to_string(), "The Rolling Stones, Merry Clayton".to_string(), "file:///tmp/a%20b.jpg".to_string(), 0)
-        );
-        let long = parse_busctl(r#"{"type":"a{sv}","data":{"mpris:length":{"type":"x","data":242000000}}}"#).unwrap();
-        assert_eq!(parse_metadata(&long).3, 242_000_000);
+    fn a_place_in_a_song() {
         assert_eq!(clock(242_000_000), "4:02");
-        assert_eq!(cover_file("file:///tmp/a%20b.jpg").as_deref(), Some("/tmp/a b.jpg"));
-        assert_eq!(cover_file("ftp://x/y"), None);
-        assert_eq!(parse_busctl(r#"{"type":"s","data":"Playing"}"#).unwrap().as_str(), Some("Playing"));
     }
 
     #[test]
@@ -2202,14 +2034,6 @@ mod tests {
         assert_eq!((busy, total), (150, 1000));
         let mem = "MemTotal:       16384000 kB\nMemFree:  1 kB\nMemAvailable:    8192000 kB\n";
         assert_eq!(parse_meminfo(mem), Some((8000, 16000)));
-    }
-
-    #[test]
-    fn covers_are_named_by_what_they_are() {
-        assert_eq!(image_ext(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]), Some("jpg"));
-        assert_eq!(image_ext(b"\x89PNG\r\n\x1a\n"), Some("png"));
-        assert_eq!(image_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 "), Some("webp"));
-        assert_eq!(image_ext(b"<html>not a picture"), None);
     }
 
     fn model() -> Model {

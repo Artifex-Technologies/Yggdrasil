@@ -1,5 +1,6 @@
 //! yggdrasil-panelctl and yggdrasil-mediakey with stand-ins for busctl and wpctl on a PATH of their own: they must make the
-//! right calls (was tests/test_panel_scripts.py, for the shell scripts).
+//! right calls (was tests/test_panel_scripts.py, for the shell scripts). The player's keys are in tests/media.rs, on a bus of its
+//! own.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -123,28 +124,4 @@ fn mediakey_sets_the_brightness_at_a_percentage() {
     assert_eq!(w.run(MEDIAKEY, &["brightness-set", "250"]).1, ["brightnessctl set 40%", "brightnessctl set 100%"], "at most all");
     let (rc, _, err) = w.run(MEDIAKEY, &["brightness-set", "bright"]);
     assert_eq!(rc, 2, "a percentage or nothing: {err}");
-}
-
-#[test]
-fn mediakey_player_keys_go_to_the_running_player() {
-    let w = World::new("player");
-    w.stub("busctl", r#"[ "$2" = list ] && printf ':1.2 1 x\norg.mpris.MediaPlayer2.spotify 1234 spotify\n'; exit 0"#);
-    let (rc, calls, _) = w.run(MEDIAKEY, &["play-pause"]);
-    assert_eq!(rc, 0);
-    assert_eq!(
-        calls,
-        [
-            "busctl --user list --no-legend",
-            "busctl --user call org.mpris.MediaPlayer2.spotify /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player PlayPause"
-        ]
-    );
-}
-
-#[test]
-fn mediakey_no_player_is_not_an_error() {
-    let w = World::new("noplayer");
-    w.stub("busctl", "exit 0");
-    let (rc, calls, _) = w.run(MEDIAKEY, &["next"]);
-    assert_eq!(rc, 0);
-    assert_eq!(calls, ["busctl --user list --no-legend"]);
 }

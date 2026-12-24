@@ -31,6 +31,8 @@ ROLES = {
     29: "label",
     31: "list",
     32: "list item",
+    33: "menu",
+    35: "menu item",
     37: "page tab",
     39: "panel",
     40: "password text",

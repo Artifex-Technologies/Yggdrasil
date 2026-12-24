@@ -2,7 +2,7 @@
 //! their programs are not run. The add-on stays installed; switching it back on shows it again.
 //!
 //! The list: `~/.config/yggdrasil/bar-hidden`, one add-on id (its integration file's name without `.conf`) per line, `#` comments.
-//! No file: nothing hidden.
+//! No file: nothing hidden. The signs (signs.rs) show also when the list names them.
 
 /// The file's name in the config folder (the panel watches that folder and reads the list again when it changes).
 pub const FILE: &str = "bar-hidden";

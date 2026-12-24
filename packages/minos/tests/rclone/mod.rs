@@ -1,5 +1,6 @@
-//! A stand-in for the control connection of Proton Drive's mount: the calls that Minos makes, answered as rclone 1.76.1 answers them.
-//! The cloud is a folder. So is the drive: it shows what the cloud had when rclone was last told to look again.
+//! A stand-in for the control connection of a cloud drive's mount: the calls that Minos makes, answered as rclone 1.76.1 answers them.
+//! The cloud is a folder. So is the drive: it shows what the cloud had when rclone was last told to look again. It is Proton Drive
+//! unless it is told what else it can.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -18,6 +19,10 @@ pub type With = BTreeMap<String, OsString>;
 pub struct Rclone {
     cloud: PathBuf,
     drive: PathBuf,
+    /// The remote's name, what it stands for when that is another one, and the kind of checksum its files have.
+    pub name: String,
+    pub alias: Option<(&'static str, &'static str)>,
+    pub sums: &'static str,
     /// What the cloud says to everything, and to uploads only.
     pub down: Option<&'static str>,
     pub refuses: Option<&'static str>,
@@ -26,12 +31,27 @@ pub struct Rclone {
     pub uploading: Vec<String>,
     /// When they were let go up, one after the other: the name, and in how many seconds.
     pub expiry: Vec<(String, String)>,
-    /// How often an upload is not finished yet when it is asked for, and the files that nothing is ever said of.
+    /// How often an upload is not finished yet when it is asked for, and the files that nothing is said of (or the whole "work:").
     pub slow: u32,
     pub silent: Vec<&'static str>,
     /// Whether the cloud has no checksums, and whether it keeps something else than it was sent.
     pub no_sums: bool,
     pub spoils: bool,
+    /// Whether it keeps the length of what it is sent and another text, whether it keeps no times, and whether it has no regard to
+    /// capitals.
+    pub swaps: bool,
+    pub no_times: bool,
+    pub fold: bool,
+    /// A file of which there are two, and the text of the one that is found; and a document that has no length.
+    pub twin: Option<(&'static str, &'static str)>,
+    pub document: &'static str,
+    /// Whether it finds a file only by the name it lists it under: with a symbol for each control character, and the sign ‛ twice. And how
+    /// often it says of a new file that it is not there.
+    pub symbols: bool,
+    pub lags: u32,
+    /// Whether rclone does not find a file right after it uploaded it, and says so.
+    pub misses: bool,
+    hidden: BTreeMap<OsString, u32>,
     jobs: Vec<Job>,
 }
 
@@ -44,7 +64,7 @@ struct Job {
 
 impl Rclone {
     pub fn new(cloud: &Path, drive: &Path) -> Rclone {
-        Rclone { cloud: cloud.into(), drive: drive.into(), ..Default::default() }
+        Rclone { cloud: cloud.into(), drive: drive.into(), name: "proton".into(), sums: "sha1", ..Default::default() }
     }
 
     pub fn ask(&mut self, call: &str, with: &With) -> Result<Value, String> {
@@ -81,15 +101,9 @@ impl Rclone {
                 (0..self.jobs.len()).for_each(|i| self.stop(i));
                 Ok(json!({}))
             }
+            "operations/fsinfo" if !with.contains_key("_async") => self.answer(call, with),
             _ if with.contains_key("_async") => {
-                let silent = with.get("remote").is_some_and(|name| self.silent.iter().any(|s| name == s));
-                let left = if silent {
-                    u32::MAX
-                } else if call == "operations/copyfile" {
-                    self.slow
-                } else {
-                    0
-                };
+                let left = if call == "operations/copyfile" { self.slow } else { 0 };
                 self.jobs.push(Job { call: call.into(), with: with.clone(), left, done: None });
                 Ok(json!({"jobid": self.jobs.len() - 1}))
             }
@@ -97,8 +111,24 @@ impl Rclone {
         }
     }
 
+    fn finds(&self, name: &OsString) -> bool {
+        !self.symbols || name.to_str().is_some_and(|name| listed(name) == name)
+    }
+
+    /// Where the cloud has a file or folder.
+    fn there(&self, name: &Path) -> PathBuf {
+        let mut at = self.cloud.clone();
+        for part in name {
+            let like = |n: &OsString| self.fold && n.to_string_lossy().to_lowercase() == part.to_string_lossy().to_lowercase();
+            let mut names = fs::read_dir(&at).into_iter().flatten().flatten().map(|e| e.file_name());
+            let name = if at.join(part).exists() { None } else { names.find(like) };
+            at.push(name.unwrap_or_else(|| part.into()));
+        }
+        at
+    }
+
     fn show(&self, name: &Path) {
-        let (from, to) = (self.cloud.join(name), self.drive.join(name));
+        let (from, to) = (self.there(name), self.drive.join(name));
         if from.is_dir() {
             fs::create_dir_all(to).unwrap();
         } else if from.is_file() {
@@ -113,12 +143,20 @@ impl Rclone {
     }
 
     fn status(&mut self, i: usize) -> Value {
-        if self.jobs[i].done.is_none() && self.jobs[i].left > 0 {
-            self.jobs[i].left -= 1;
+        let with = |key: &str| self.jobs[i].with.get(key);
+        let silent = self.silent.iter().any(|s| ["fs", "remote"].iter().any(|key| with(key).is_some_and(|w| w == s)));
+        if self.jobs[i].done.is_none() && (silent || self.jobs[i].left > 0) {
+            self.jobs[i].left = self.jobs[i].left.saturating_sub(1);
             return json!({"finished": false, "success": false, "error": ""});
         }
         if self.jobs[i].done.is_none() {
-            self.jobs[i].done = Some(self.answer(&self.jobs[i].call, &self.jobs[i].with));
+            let (call, with) = (self.jobs[i].call.clone(), self.jobs[i].with.clone());
+            let hidden = with.get("remote").and_then(|name| self.hidden.get_mut(name)).filter(|n| **n > 0).map(|n| *n -= 1);
+            let done = if hidden.is_some() { Ok(json!({"item": null})) } else { self.answer(&call, &with) };
+            if call == "operations/copyfile" {
+                self.hidden.insert(with["dstRemote"].clone(), self.lags);
+            }
+            self.jobs[i].done = Some(done);
         }
         match self.jobs[i].done.as_ref().unwrap() {
             Ok(output) => json!({"finished": true, "success": true, "error": "", "output": output}),
@@ -127,17 +165,26 @@ impl Rclone {
     }
 
     fn answer(&self, call: &str, with: &With) -> Result<Value, String> {
-        let at = |fs: &str, remote: &str| match with[fs].to_str().unwrap() {
-            "proton:" => self.cloud.join(&with[remote]),
+        let remote = format!("{}:", self.name);
+        let at = |fs: &str, name: &str| match with[fs].to_str().unwrap() {
+            fs if fs == remote => self.there(Path::new(&with[name])),
             // ":local,copy_links=true:/proc/1/fd"
-            own => Path::new(own.rsplit(':').next().unwrap()).join(&with[remote]),
+            own => Path::new(own.strip_prefix(":local").unwrap().rsplit(':').next().unwrap()).join(&with[name]),
         };
-        let in_cloud = ["fs", "dstFs"].iter().any(|key| with.get(*key).is_some_and(|fs| fs == "proton:"));
+        let in_cloud = ["fs", "dstFs"].iter().any(|key| with.get(*key).is_some_and(|fs| fs == remote.as_str()));
+        let twin = self.twin.filter(|(name, _)| in_cloud && with.get("remote").is_some_and(|n| n == name)).map(|(_, text)| text);
+        let sum = |kind: &str, file: &Path| sum(kind, &twin.map_or_else(|| fs::read(file).unwrap(), Vec::from));
         if let (Some(error), true) = (self.down, in_cloud) {
             return Err(error.into());
         }
         match call {
-            "operations/fsinfo" => Ok(json!({"Name": "proton"})),
+            "operations/fsinfo" => Ok(json!({
+                "Name": self.alias.map_or(&*self.name, |a| a.0),
+                "Root": self.alias.map_or("", |a| a.1),
+                "Hashes": if self.no_sums { vec![] } else { vec![self.sums, "another kind"] },
+                "Precision": if self.no_times { 3_153_600_000_000_000_000_u64 } else { 1_000_000_000 },
+                "Features": {"CaseInsensitive": self.fold},
+            })),
             "operations/stat" => {
                 let file = at("fs", "remote");
                 let opt: Value = serde_json::from_str(with["opt"].to_str().unwrap()).unwrap();
@@ -145,27 +192,45 @@ impl Rclone {
                     return Ok(json!({"item": file.is_dir().then(|| json!({"Size": -1, "IsDir": true}))}));
                 }
                 assert_eq!(opt["filesOnly"], true, "rclone takes an error for a file that is not there");
-                let Some(m) = fs::metadata(&file).ok().filter(|m| m.is_file()) else { return Ok(json!({"item": null})) };
-                let mut item = json!({"Size": m.len(), "ModTime": time(m.modified().unwrap())});
-                if !(self.no_sums && in_cloud) {
-                    let mut sum = DefaultHasher::new();
-                    fs::read(file).unwrap().hash(&mut sum);
-                    item["Hashes"] = json!({"sha1": format!("{:x}", sum.finish())});
+                let there = fs::metadata(&file).ok().filter(|m| m.is_file() && self.finds(&with["remote"]));
+                let Some(m) = there else { return Ok(json!({"item": null})) };
+                let mut item = json!({"Size": twin.map_or(m.len(), |t| t.len() as u64), "ModTime": time(m.modified().unwrap())});
+                if in_cloud && with["remote"] == self.document {
+                    item["Size"] = json!(-1);
+                } else if !(self.no_sums && in_cloud) {
+                    let kind = opt["hashTypes"][0].as_str().unwrap();
+                    assert!(!in_cloud || kind == self.sums, "the cloud has no {kind}");
+                    item["Hashes"] = json!({kind: sum(kind, &file)});
                 }
                 Ok(json!({"item": item}))
             }
+            "operations/hashsumfile" => {
+                assert_eq!((with["download"].to_str(), in_cloud), (Some("true"), true), "else a cloud without checksums has none to say");
+                let (file, kind) = (at("fs", "remote"), with["hashType"].to_str().unwrap());
+                if file.is_file() {
+                    Ok(json!({"hash": sum(kind, &file), "hashType": kind}))
+                } else {
+                    Err("object not found".into())
+                }
+            }
             "operations/mkdir" => fs::create_dir_all(at("fs", "remote")).map(|()| json!({})).map_err(|e| e.to_string()),
             "operations/copyfile" => {
-                let (from, to) = (at("srcFs", "srcRemote"), at("dstFs", "dstRemote"));
+                let (from, mut to) = (at("srcFs", "srcRemote"), at("dstFs", "dstRemote"));
+                if self.symbols {
+                    to = listed(&to.to_string_lossy()).into();
+                }
                 let config: Value = serde_json::from_str(with["_config"].to_str().unwrap()).unwrap();
+                assert!(self.name != "proton" || config["IgnoreSize"].is_null(), "rclone checks what Proton Drive got");
                 if let Some(error) = self.refuses {
                     return Err(error.into());
                 }
                 if to.is_dir() {
                     return Err("is a directory not a file".into());
                 }
-                if let (Ok(a), Ok(b)) = (fs::metadata(&from), fs::metadata(&to)) {
-                    if a.len() == b.len() && time(a.modified().unwrap()) == time(b.modified().unwrap()) && config["IgnoreTimes"] != true {
+                if let (Ok(a), Ok(b), true) = (fs::metadata(&from), fs::metadata(&to), self.finds(&with["dstRemote"])) {
+                    let len = a.len() == b.len() || config["IgnoreSize"] == true;
+                    let at = self.no_times || time(a.modified().unwrap()) == time(b.modified().unwrap());
+                    if len && at && config["IgnoreTimes"] != true {
                         return Ok(json!({}));
                     }
                     if config["Immutable"] == true {
@@ -175,12 +240,42 @@ impl Rclone {
                 copy(&from, &to);
                 if self.spoils {
                     fs::write(&to, "something else").unwrap();
+                    if self.name != "proton" && config["IgnoreSize"] != true {
+                        fs::remove_file(&to).unwrap();
+                        return Err("corrupted on transfer: sizes differ".into());
+                    }
+                }
+                if self.swaps {
+                    fs::write(&to, fs::read(&to).unwrap().into_iter().rev().collect::<Vec<u8>>()).unwrap();
+                }
+                if self.swaps && !self.no_times {
+                    File::options().write(true).open(&to).unwrap().set_modified(fs::metadata(&from).unwrap().modified().unwrap()).unwrap();
+                } else if self.no_times {
+                    File::options().write(true).open(&to).unwrap().set_modified(SystemTime::now()).unwrap();
+                }
+                if self.misses {
+                    return Err("object not found".into());
                 }
                 Ok(json!({}))
             }
             _ => panic!("rclone was asked for {call}"),
         }
     }
+}
+
+/// The name under which rclone lists a file (enough of it for the tests).
+fn listed(name: &str) -> String {
+    name.replace('\t', "\u{2409}").replace('\r', "\u{240d}").replace("‛‛", "‛").replace('‛', "‛‛")
+}
+
+/// The checksum of a text: each kind has another one.
+pub fn sum(kind: &str, text: &[u8]) -> String {
+    let mut sum = DefaultHasher::new();
+    text.hash(&mut sum);
+    if kind != "sha1" {
+        kind.hash(&mut sum);
+    }
+    format!("{:x}", sum.finish())
 }
 
 fn copy(from: &Path, to: &Path) {
