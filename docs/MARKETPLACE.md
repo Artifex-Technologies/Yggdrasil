@@ -126,12 +126,38 @@ Installs, removals and updates of **reviewed** apps now run inside the Marketpla
 - Administrator rights are asked for through the desktop's own password box (polkit); `/usr/lib/agora/sudo` is a stand-in for `sudo` that yay and the component command use. A dismissed box shows as "Cancelled".
 - Apps from repositories you added are not run this way: they still open a terminal, so their prompts (an AUR build file, for instance) can be read before saying yes.
 - One package operation runs at a time: another one started meanwhile shows "Waiting" and starts when the one before it ends (they share the package database's lock); one cancelled while it waits is dropped.
+- pacman's lines under "Show details" are English, whatever the desktop's language: Agora reads the bar and the reason of a failure from them.
 - An AUR build says which package it is on: "Building libexample (1 of 2)", then "Packaging" and "Installing", from yay's `(n/m) Parsing SRCINFO` lines and makepkg's `==> Making package`. The bar follows the builds (each package a share of it), not pacman's installs of build dependencies in between, and makepkg's own steps (its source download, "Removing libtool files") keep the build's words. Tested on a recorded install (`packages/market/tests/fixtures/yay-aur-build.txt`).
 
 ## Cancel, history, smoother bar
 - **Cancel** (on the progress card): the user-level programs (yay, makepkg, flatpak) are stopped through their process group; the administrator part runs inside `/usr/lib/agora/pkg-root` (started with pkexec, one password box), which watches a cancel file in `/run/user/<uid>/agora/` and, on cancel, stops pacman, removes the packages that run had added (the set of installed packages before and after) and the package files it downloaded. The Marketplace removes an AUR build's folders in `~/.cache/yay` and uninstalls a Flatpak it had just added. A cancelled install is not put in the history. `pkg-root` (packages/agora-helpers) accepts only `pacman` install and remove commands with a short list of options, plain package names, and a cancel file inside the invoking user's runtime folder (`packages/agora-helpers/tests/pkg_root.rs`).
 - **History** (sidebar, above Sources): apps whose install (or reinstall) *finished*, newest first, with the date; Open or Get beside each one, "Clear history". Kept in `~/.local/share/yggdrasil/market/history.json`. Cancelled and failed installs, removals and updates are not added.
 - **Bar:** downloading and installing are two stretches of one bar (each half, when there was a download; pacman's per-file download bars and its `(n/m)` install counts are read), it never goes backwards, it starts moving the moment the job begins, moves on gently while a build gives no numbers, and is eased toward each new value so it glides.
+
+## When the desktop ends in the middle
+pacman and a component's setup run in a service of the system (packages/agora-helpers/README.md, "The service"), so a crash of
+the desktop, a sign-out or the end of Agora does not cut them off. The next Agora shows such a job in Activity and on the app's
+page like any other: its output from the first line, the bar, Cancel where the job has it (a full update has none), and how it
+ended. Nothing else starts beside it. A job that ended meanwhile is shown the same way, once. A finished install goes into the
+history as always.
+
+- **What had not begun is not begun by itself.** The card says what was not done, and **Retry** does it: "The update is done, but
+  Agora was closed before the apps from the AUR were updated", "the system is updated, but Agora was closed before Krita was
+  installed", "Agora was closed before the rest was removed. Tarot was removed; Sarina is still installed." A job that was still
+  waiting its turn is forgotten.
+- **yay's builds and Flatpak end with the desktop.** They change nothing of the system. The card says "Installing Krita was cut
+  off" and "Agora was closed before it was done", with Retry. So it does when the password had not been given yet.
+- **What Settings or the device offer asked for** is shown as well, with the packages' names as its title. It has no
+  notification of Agora's and is not in the history.
+- **After a restart** nothing is left to follow, so a job that ran until then is shown as cut off, also when its pacman came to
+  its end before the computer switched off. Retry finds that part done then.
+
+For this Agora keeps a note of each job that runs in `~/.local/state/yggdrasil/agora/running/`: its title, its steps and the one
+it is on, written when a step starts and gone when the job is over. `~/.local/state/yggdrasil/agora/seen` names what was shown.
+A lock on the note ends with its Agora, so of two Agoras that are open one has the job. Without a note, or with a damaged one,
+the packages' names are the title. Tested in `packages/market/src/again.rs` and `src/main.rs`: a job that runs on, that ended
+and that was killed; missing and damaged notes; a full update, an install that began with one, a removal of several things, a
+component and yay, each ended in every step; a cancel; an Agora that is killed in the middle of a job; the cards and their Retry.
 
 ## Editions: Labyrinth and LykanOS
 The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)). The integration's `edition`, else `/etc/os-release` `ID=`, picks the edition (`AGORA_EDITION=lykanos` tries the other one). An app in the catalog can carry `"editions": ["lykanos"]` and is then listed only there; no `editions` means both. LykanOS's `ID=` is `lykanos`, and that is the name both catalogs use for it. An add-on (above) takes `editions` like any entry, so an app can have add-ons that only one edition lists. LykanOS-only today: Ghidra and reverse engineering, Wireshark. Tools only LykanOS lists, such as Argus, go in the same way (add the entry with `"editions": ["lykanos"]` once it has a package or a source). Labyrinth's own listing describes Sarina as a helper and companion. Repositories users add cannot set `editions`. Not changed: the Labyrinth image still contains the reverse-engineering component and its preset (`components.json`, `labyrinth-rea`); say if LykanOS-only components should leave the Labyrinth image too.
@@ -258,7 +284,7 @@ itself (with pkg-root and the job's cancel file, as the stand-in would) and read
 started by Agora, of the same user, are answered (`pkg_root::broker::serve`). Those requests go to one helper Agora keeps for
 a while (`pkexec /usr/lib/agora/pkg-root --serve`, YGG-95): the password is asked when it starts, and it
 runs every pkg-root request of Agora's installs and updates until 15 minutes after the last one, 30 minutes at most, and
-ends at once when Agora closes. Each request is a fresh run of pkg-root with all its rules; the helper's input and output are
+ends when Agora closes (a pacman it began goes on: "When the desktop ends in the middle"). Each request is a fresh run of pkg-root with all its rules; the helper's input and output are
 Agora's pipes alone. A repository install, reinstall, removal or update goes the same way (as the stand-in's `pacman`). With a
 pkg-root too old to serve, each request is plain pkexec, and polkit keeps the password about five minutes for Agora. Before, each install had a new program asking (a new stand-in or a broker of its own), and an
 AUR install asked a second time for marking the package as installed on purpose (`pacman -D --asexplicit`). Without a runtime

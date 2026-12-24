@@ -244,7 +244,7 @@ impl State {
                 ui.add_space(6.0);
                 ui.label(RichText::new("When someone types the distress password, this computer does what you choose below, and it does not tell them. Make sure you can remember both passwords and that you choose what it does carefully. Type your account password to continue.").size(12.5).color(pal.dim));
                 ui.add_space(6.0);
-                ui::field(ui, pal, &mut self.enable_pw, "Your account password", 260.0, true);
+                ui::field(ui, pal, &mut self.enable_pw, "Your account password", 260.0, true).accessible_name("Your account password");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui::action(ui, pal, "Yes, turn it on").clicked() {
@@ -280,7 +280,8 @@ impl State {
                 ui.add_space(6.0);
                 ui.label(RichText::new(self.warning()).size(13.0).color(pal.red));
                 ui.add_space(6.0);
-                ui::field(ui, pal, &mut self.second_pw, "Your account password, once more", 260.0, true);
+                ui::field(ui, pal, &mut self.second_pw, "Your account password, once more", 260.0, true)
+                    .accessible_name("Your account password");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
@@ -365,7 +366,7 @@ impl State {
             ui.add_space(6.0);
             ui.label(RichText::new("Type your account password to open this page.").size(13.0));
             ui.add_space(6.0);
-            let r = ui::field(ui, pal, &mut self.gate, "Your account password", 260.0, true);
+            let r = ui::field(ui, pal, &mut self.gate, "Your account password", 260.0, true).accessible_name("Your account password");
             let go = ui
                 .add_enabled(
                     !self.busy && !self.gate.is_empty(),
@@ -493,7 +494,8 @@ impl State {
             match self.cfg.extra.as_str() {
                 "commands" => {
                     ui::row(ui, pal, false, "Commands", Some("One per line, run in order as the administrator"), |_| {});
-                    ui.add(egui::TextEdit::multiline(&mut self.commands_text).desired_rows(4).desired_width(f32::INFINITY).code_editor());
+                    ui.add(egui::TextEdit::multiline(&mut self.commands_text).desired_rows(4).desired_width(f32::INFINITY).code_editor())
+                        .accessible_name("Commands");
                     ui.add_space(6.0);
                 }
                 "wipe_keys" => {

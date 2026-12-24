@@ -886,6 +886,11 @@ fn trash_menu_items(full: bool, label: &str) -> Vec<tray::MenuItem> {
 /// What the trash's "Empty" runs: Minos in its pop-up-only mode, the ask to delete everything for good and no file window.
 const EMPTY_TRASH_COMMAND: [&str; 5] = ["setsid", "-f", "minos", "trash:", "--empty-trash"];
 
+/// What a click on "Drive connected" runs: Minos opens the drive as on a click in its window, and says or asks what it has to.
+fn open_disk_command(dev: &str) -> [&str; 5] {
+    ["setsid", "-f", "minos", "--open-disk", dev]
+}
+
 /// What "App settings" runs: Settings on the app's own page (Settings > Apps; an id it does not know shows the list).
 fn app_settings_command(app_id: &str) -> Vec<String> {
     ["setsid", "-f", "yggdrasil-settings"].iter().map(|s| s.to_string()).chain([format!("apps:{app_id}")]).collect()
@@ -3271,7 +3276,7 @@ impl State {
             notify::emit_action(id, n.asks.as_ref(), "default");
         }
         if let Some(dev) = n.link.strip_prefix("mount:") {
-            run(&["yggdrasil-mount-open", dev]);
+            run(&open_disk_command(dev));
         } else if !n.link.is_empty() {
             run(&["yggdrasil-settings", &n.link]);
         } else if n.app != notify::security_app() {
@@ -7705,6 +7710,12 @@ mod layout_tests {
         assert_eq!(labels(false), vec![(1, "Open".to_string())], "hidden, not greyed, while it is empty");
         assert_eq!(labels(true), vec![(1, "Open".to_string()), (6, "Empty Trash".to_string())]);
         assert_eq!(super::EMPTY_TRASH_COMMAND.last(), Some(&"--empty-trash"));
+    }
+
+    /// Whether a disk may be opened is asked in one place only, Minos: the panel mounts nothing itself (YGG-560).
+    #[test]
+    fn a_click_on_drive_connected_opens_the_drive_in_minos() {
+        assert_eq!(super::open_disk_command("/dev/sdb1"), ["setsid", "-f", "minos", "--open-disk", "/dev/sdb1"]);
     }
 
     #[test]

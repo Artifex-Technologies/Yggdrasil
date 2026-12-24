@@ -232,6 +232,21 @@ fn mode(path: &str) -> u32 {
 }
 
 #[test]
+fn an_update_makes_nvidias_modules_optional_in_a_file_nobody_changed() {
+    let d = TempDir::new();
+    let p = paths(&d);
+    update(&p).unwrap();
+    assert!(!Path::new(&p.nvidia_dropin).exists(), "none is made where there was none");
+    std::fs::write(&p.nvidia_dropin, NVIDIA_DROPIN_TEXT_BEFORE).unwrap();
+    update(&p).unwrap();
+    assert_eq!(std::fs::read_to_string(&p.nvidia_dropin).unwrap(), NVIDIA_DROPIN_TEXT);
+    let own = format!("{NVIDIA_DROPIN_TEXT_BEFORE}MODULES+=(vfio)\n");
+    std::fs::write(&p.nvidia_dropin, &own).unwrap();
+    update(&p).unwrap();
+    assert_eq!(std::fs::read_to_string(&p.nvidia_dropin).unwrap(), own, "changed by hand: it stays");
+}
+
+#[test]
 fn set_on_grub_is_what_it_was() {
     let d = TempDir::new();
     let p = world(&d, false);

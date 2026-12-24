@@ -16,6 +16,10 @@ pub struct Item {
 }
 
 fn path() -> PathBuf {
+    // the tests' installs are not the account's
+    if cfg!(test) {
+        return crate::install::state_dir().join("history.json");
+    }
     yggdrasil_conf::dirs::data().join("market/history.json")
 }
 
@@ -50,17 +54,16 @@ fn save(items: &[Item]) {
     let _ = std::fs::write(p, serde_json::to_string_pretty(&v).unwrap_or_default());
 }
 
-/// Add a finished install to the top of the history (an app installed again moves up instead of appearing twice).
-pub fn record(id: &str, name: &str, what: &str) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+/// Add an install that finished `at` to the top of the history (an app installed again moves up instead of appearing twice).
+pub fn record(id: &str, name: &str, what: &str, at: i64) {
     let when = std::process::Command::new("date")
-        .arg("+%b %-d, %Y")
+        .args(["-d", &format!("@{at}"), "+%b %-d, %Y"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
     let mut items = load();
     items.retain(|i| i.id != id);
-    items.insert(0, Item { id: id.to_string(), name: name.to_string(), what: what.to_string(), when, at: now });
+    items.insert(0, Item { id: id.to_string(), name: name.to_string(), what: what.to_string(), when, at });
     items.truncate(500);
     save(&items);
 }

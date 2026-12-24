@@ -55,14 +55,17 @@ fn names_and_lists_are_plain_without_a_final_newline() {
 
 #[test]
 fn the_plan_is_the_scripts() {
-    let plain = |args: &[&str], installing| Plan { args: v(args), installing, no_snapshots: false };
-    assert_eq!(check(&["-S", "--needed", "krita"]).unwrap(), plain(&["-S", "--needed", "krita"], true));
+    let plain = |args: &[&str], packages: &[&str], installing, served| {
+        let (args, packages) = (v(args), v(packages));
+        Plan { args, packages, installing, no_snapshots: false, served }
+    };
+    assert_eq!(check(&["-S", "--needed", "krita"]).unwrap(), plain(&["-S", "--needed", "krita"], &["krita"], true, false));
     assert!(!check(&["-Rns", "--noconfirm", "krita"]).unwrap().installing);
     assert!(!check(&["-Syu", "--ignore", "a,b"]).unwrap().installing, "an upgrade is not undone");
     // -S -y: always the full upgrade, -y taken out, every -S made -Syu
     assert_eq!(
         check(&["-S", "-y", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"]).unwrap(),
-        plain(&["-Syu", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"], false)
+        plain(&["-Syu", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"], &[], false, true)
     );
     assert!(check(&["-U", "--", "/tmp/pkgs/a-1-1-x86_64.pkg.tar.zst"]).unwrap().installing);
 }
@@ -116,7 +119,8 @@ fn hostile_arguments_are_refused() {
 fn only_an_install_goes_without_snapshots() {
     let asked = |words: &[&str]| plan(&v(&[&[GOOD], words].concat()), "1000", &|_| true);
     let install = asked(&["SNAP_PAC_SKIP=y", "pacman", "-S", "--needed", "--noconfirm", "krita"]).expect("an install");
-    assert_eq!(install, Plan { args: v(&["-S", "--needed", "--noconfirm", "krita"]), installing: true, no_snapshots: true });
+    let args = v(&["-S", "--needed", "--noconfirm", "krita"]);
+    assert_eq!(install, Plan { args, packages: v(&["krita"]), installing: true, no_snapshots: true, served: true });
     for words in [
         &["SNAP_PAC_SKIP=y", "pacman", "-Syu", "--noconfirm"][..],
         &["SNAP_PAC_SKIP=y", "pacman", "-S", "-y", "--noconfirm"],

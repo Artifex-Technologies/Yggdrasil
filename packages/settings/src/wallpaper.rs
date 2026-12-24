@@ -308,18 +308,17 @@ impl App {
                         wallpaper(ui, r, key.wallpaper.as_deref(), pal);
                         let p = ui.painter_at(r);
                         p.rect_filled(r, CornerRadius::same(10), Color32::from_black_alpha(90));
-                        p.text(
-                            r.center_top() + vec2(0.0, r.height() * 0.32),
-                            Align2::CENTER_CENTER,
-                            &time,
-                            FontId::proportional(w * 0.14),
-                            Color32::WHITE,
-                        );
+                        // (it is a picture: a font with high lines does not make its words larger)
+                        let font = |size: f32| {
+                            let line = ui.fonts_mut(|f| f.row_height(&FontId::proportional(size)));
+                            FontId::proportional(size * (size * 1.2 / line).min(1.0))
+                        };
+                        p.text(r.center_top() + vec2(0.0, r.height() * 0.32), Align2::CENTER_CENTER, &time, font(w * 0.14), Color32::WHITE);
                         p.text(
                             r.center_top() + vec2(0.0, r.height() * 0.46),
                             Align2::CENTER_CENTER,
                             &date,
-                            FontId::proportional(w * 0.04),
+                            font(w * 0.04),
                             Color32::from_white_alpha(220),
                         );
                         let field = Rect::from_center_size(r.center_top() + vec2(0.0, r.height() * 0.68), vec2(w * 0.42, w * 0.06));

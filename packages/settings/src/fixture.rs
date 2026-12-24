@@ -11,7 +11,7 @@
 //! the ones installed, and the compositor's devices from `run`'s `yggdrasil-compositor ctl devices`. `files` stands in for the
 //! files a page reads where it says so. `cleanup` is what Storage > Free up space finds (nothing when it is missing); nothing is
 //! removed. Release builds never read it. Examples: packages/settings/tests/fixtures/wifi.json,
-//! peripherals.json, holds.json, firmware.json.
+//! peripherals.json, holds.json, firmware.json. The test of every page (sizes.rs) lays them all out, with every file in that folder.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -35,12 +35,27 @@ pub struct Fixture {
     pub cameras: Vec<String>,
     /// Made-up files, by path: a string is the file's text, any other JSON is the file (as JSON). Read instead of the real
     /// ones where a page says so (Security > Remote-access holds: Heimdall's switch, its records and its unit; Restore points:
-    /// Snapper's configuration, and /etc/kernel/cmdline for a system on systemd-boot); a path not listed is missing.
+    /// Snapper's configuration, and /etc/kernel/cmdline for a system on systemd-boot; Users: /etc/passwd and /etc/group); a path
+    /// not listed is missing.
     #[serde(default)]
     pub files: BTreeMap<String, serde_json::Value>,
     /// Settings > General > Storage > Free up space: what there is to remove.
     #[serde(default)]
     pub cleanup: Vec<CleanupFixture>,
+    /// Settings > Wi-Fi & Network: the network adapters, whose addresses the windows for joining a network show.
+    #[serde(default)]
+    pub adapters: Vec<AdapterFixture>,
+}
+
+/// One network adapter.
+#[derive(Clone, Debug, Deserialize)]
+pub struct AdapterFixture {
+    /// `wlan0`
+    pub device: String,
+    /// `wifi` or `ethernet`
+    pub kind: String,
+    /// its hardware address
+    pub address: String,
 }
 
 /// One thing that can go: an app's cache, an item of the trash, an old download.
@@ -108,6 +123,17 @@ impl Fixture {
             other => other.to_string(),
         })
     }
+
+    pub fn adapters(&self) -> Vec<yggdrasil_netjoin::mac::Adapter> {
+        let real = |a: &AdapterFixture| yggdrasil_netjoin::mac::Adapter {
+            device: a.device.clone(),
+            kind: a.kind.clone(),
+            address: a.address.clone(),
+            permanent: a.address.clone(),
+            ..Default::default()
+        };
+        self.adapters.iter().map(real).collect()
+    }
 }
 
 #[cfg(test)]
@@ -149,5 +175,8 @@ mod tests {
             // locally administered addresses, or the documentation-style ones below: none from a real place
             assert!(heimdall_macvendor::is_local(&b.bssid) || b.bssid[3..5] == [0xd0, 0xc5], "{}", yggdrasil_wifiscan::mac_text(&b.bssid));
         }
+        // a computer with Wi-Fi has an adapter, whose address is made up too
+        assert!(f.adapters().iter().any(|a| a.kind == "wifi"));
+        assert!(f.adapters().iter().all(|a| a.address.contains(":D0:C5:")), "{:?}", f.adapters);
     }
 }

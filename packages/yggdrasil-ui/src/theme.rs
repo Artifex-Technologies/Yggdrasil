@@ -396,6 +396,11 @@ fn name_window(ctx: &egui::Context) {
 /// The arguments of the last `apply_opacity`, kept in the context so a change of contrast can apply the look again.
 const LOOK_ID: &str = "yggdrasil-look";
 
+/// The text size (Settings > Accessibility) as the zoom of a window: 1 at 100 %.
+pub fn text_zoom(c: &yggdrasil_conf::PanelConf) -> f32 {
+    f32::from(c.text_scale.clamp(yggdrasil_conf::TEXT_SCALE_MIN, yggdrasil_conf::TEXT_SCALE_MAX)) / 100.0
+}
+
 /// Text size, reduced motion and high contrast from `c`, the window buttons for its layout, and the system font.
 fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf) {
     if crate::chrome::set_layout(c.layout) {
@@ -407,7 +412,7 @@ fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf) {
         }
         ctx.request_repaint();
     }
-    let zoom = f32::from(c.text_scale.clamp(yggdrasil_conf::TEXT_SCALE_MIN, yggdrasil_conf::TEXT_SCALE_MAX)) / 100.0;
+    let zoom = text_zoom(c);
     if (ctx.zoom_factor() - zoom).abs() > 0.001 {
         ctx.set_zoom_factor(zoom);
     }

@@ -76,6 +76,16 @@ cards, six accents, and the clock's pill drawn opaque black on a see-through bar
 `the_bar_follows_the_text_size_and_high_contrast` (42 pixels and a black pill, back to 28 as the file is written) and
 `the_lock_screen_follows_the_accounts_high_contrast`; the panel's idle test passes with them.
 
+**Settings at a large text size:** its window opens as many times larger as the text, as far as the screen has room, and every
+page works in what is left: on a 1366 x 768 laptop that is 675 x 313 points at 200 % and 540 x 251 at 250 %, and 273 x 257 for a
+window put to one side of that screen. The fonts made for reading (below) are tried too, OpenDyslexic with letters 1.7 times as
+wide (not in half a screen). Every control has a name that says what it is for, sliders and text boxes too. A narrow window has
+the list of pages behind the button "Pages and search" at the top left, for the keyboard and screen readers too (the button says
+whether the list is open, the search box has the keyboard as it opens, and Esc gives it back to the button). What asks something
+over a page is never higher than the window and scrolls, so its buttons can always be reached. How, and the test that lays out
+every page: [APPS_SETTINGS.md](APPS_SETTINGS.md#the-layout). The other windows (Agora, Minos, Calculator and the rest) still
+open at one size whatever the text size is.
+
 **Fonts made for reading**: Atkinson Hyperlegible (and Next, and Mono) for low vision, Lexend, OpenDyslexic (and Mono), chosen
 in the installer's Font page and in Settings > Appearance > Fonts, for the whole system through fontconfig (the login screen
 too). Atkinson Hyperlegible is the system font by default, and Atkinson Hyperlegible Mono for code and terminals

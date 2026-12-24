@@ -307,21 +307,14 @@ pub fn lossless_installed(home: &Path) -> bool {
 
 pub fn load() -> Info {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let listed = std::process::Command::new(GPU_RUN).args(["list", "--json"]).output().ok().filter(|o| o.status.success());
-    let cards = listed.as_ref().and_then(|o| parse_cards(&String::from_utf8_lossy(&o.stdout)));
+    let cards = crate::sys::run(GPU_RUN, &["list", "--json"]).and_then(|s| parse_cards(&s));
     Info {
         no_reader: cards.is_none(),
         cards: cards.unwrap_or_default(),
         lsfg: Path::new(LSFG_LAYERS[0]).is_file() || home.join(LSFG_LAYERS[1]).is_file(),
         lossless: lossless_installed(&home),
         steam: !steam_roots(&home).is_empty(),
-        fixes: std::process::Command::new(GAME_FIX)
-            .args(["list", "--json"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| parse_fixes(&String::from_utf8_lossy(&o.stdout)))
-            .unwrap_or_default(),
+        fixes: crate::sys::run(GAME_FIX, &["list", "--json"]).and_then(|s| parse_fixes(&s)).unwrap_or_default(),
         framegen: FRAMEGEN_LAYERS.iter().any(|p| Path::new(p).is_file()),
         games: steam_games(&home),
         framegen_conf: framegen_conf_read(),

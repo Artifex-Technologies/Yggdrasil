@@ -498,7 +498,8 @@ fn chart(ui: &mut egui::Ui, pal: &Palette, days: &[Day]) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 150.0), Sense::hover());
     let p = ui.painter_at(rect.expand(2.0));
-    let plot = Rect::from_min_max(rect.min + vec2(34.0, 6.0), rect.max - vec2(0.0, 22.0));
+    let scale = ui::width_of(ui, "100%", 10.5) + 6.0;
+    let plot = Rect::from_min_max(rect.min + vec2(scale.max(34.0), 6.0), rect.max - vec2(0.0, 22.0));
     // the scale: the largest day rounded up to a multiple of 20 (at least 20 %), so its middle line is a round number too
     let top = days.iter().map(|d| d.used).fold(20.0_f64, f64::max).min(100.0);
     let top = (top / 20.0).ceil() * 20.0;

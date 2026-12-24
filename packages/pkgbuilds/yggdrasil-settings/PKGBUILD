@@ -14,6 +14,7 @@ conflicts=('labyrinth-settings')
 replaces=('labyrinth-settings')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
+install=yggdrasil-settings.install
 # the six reading fonts: Appearance > Fonts offers them on every system (Atkinson Hyperlegible and Atkinson Hyperlegible Mono,
 # the defaults, come with yggdrasil-theme too; fonts depend on nothing, so no cycle). Arch's ttf-atkinson-hyperlegible, the
 # other five from Labyrinth's [labyrinth] repository. rclone and fuse3: Apps > Minos > Cloud drives signs in to a cloud drive

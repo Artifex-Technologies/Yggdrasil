@@ -145,8 +145,7 @@ every command is sent exactly once (an answer that never comes went to the fan d
 effect a zone lacks, two colours and random ones where a zone has them and one colour where it does not, nothing sent to a
 device that is already right, which effects are drawn for which device and that a drawn device gets no effect of its own;
 `plan.rs`), OpenRazer's answers read and its calls made against a stand-in daemon on a private bus (`razer.rs`: the frame
-size, a frame and `setCustom`, the syncing turned off), the start in Yggdrasil's session and no other, by the unit systemd's
-own generator makes of the recipe's entry (`tests/autostart.rs`), the drawn effects (`draw.rs`: a frame's bytes, breathing in and out
+size, a frame and `setCustom`, the syncing turned off), the drawn effects (`draw.rs`: a frame's bytes, breathing in and out
 in each colour, stars that come and go at their speed in one, two and random colours, a flame hot at the bottom and
 flickering, frames only while there is a job and the lights are not held off, a device that refuses dropped, frames
 reaching the stand-in daemon); the lighting file's reading, writing and the colour codes are tested
