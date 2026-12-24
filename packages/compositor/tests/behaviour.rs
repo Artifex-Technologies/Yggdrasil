@@ -334,6 +334,16 @@ fn shortcuts_maximize_snap_and_minimize() {
     assert_eq!(comp.focus(), "none");
     let pic = comp.screenshot("HEADLESS-1");
     assert_eq!(pic.count((600, 284, 400, 300), RGB_BLUE), 0, "a minimized window is not drawn");
+
+    // brought back it is on its half again, and its own place and size are not forgotten: maximized and restored, it has them
+    comp.must(&format!("activate {}", number_of(&comp, "test.w")));
+    assert_eq!(comp.window("test.w").unwrap().rect(), (0, 32, 800, 804));
+    comp.must("key super+Up");
+    c.roundtrip();
+    settle(&comp, &mut c, &w, "test.w", BLUE);
+    comp.must("key super+Up");
+    c.roundtrip();
+    assert_eq!(settle(&comp, &mut c, &w, "test.w", BLUE).rect(), (600, 284, 400, 300));
 }
 
 #[test]
