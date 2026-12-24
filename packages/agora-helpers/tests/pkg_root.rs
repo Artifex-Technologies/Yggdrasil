@@ -452,6 +452,14 @@ fn asked(w: &std::path::Path, args: &[&str]) -> Command {
     c.args(["-rm", "sh", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sandbox.sh")]).arg(w).arg(BIN).args(args);
     c.env("PKEXEC_UID", "1000").env("PATH", format!("{}:/usr/bin:/bin", w.join("bin").display())).env("CALLERS_OWN", "not passed on");
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    // Under nohup these tests ignore SIGHUP, and a shell cannot trap what is ignored when it starts. pacman itself always can.
+    // SAFETY: signal is async-signal-safe, as pre_exec requires
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut c, || {
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
+            Ok(())
+        });
+    }
     c
 }
 
