@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 use yggdrasil_ui::dnd;
 
 mod cloudside;
+#[cfg(test)]
+mod disk_tests;
+mod diskask;
 mod drivetrash;
 mod icons;
 mod refused;
@@ -17,6 +20,7 @@ mod topbar;
 mod transfers;
 mod trashask;
 
+use diskask::DiskAsk;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, UiBuilder};
 use egui_extras::{Column, TableBuilder};
 use icons::Icon;
@@ -24,10 +28,11 @@ use minos_core::archive::{self, ExtractSpec, Format, Put};
 use minos_core::cloud::{self, Badge, Link, Report};
 use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
-use minos_core::devices;
+use minos_core::devices::{self, Device};
 use minos_core::fileops::{self, Asked};
 use minos_core::glob::Glob;
 use minos_core::grouping::{self, GroupBy};
+use minos_core::hibernated::{self, Doubt};
 use minos_core::hidden::Draft;
 use minos_core::later;
 use minos_core::listing::{self, Entry, Sort, SortKey};
@@ -446,6 +451,44 @@ enum DevEvent {
     Changed,
     /// A job finished: what to say, and a folder to open.
     Done(String, Option<(usize, PathBuf)>),
+    /// A job that was to open a disk stopped: a hibernated system has it open, or may have.
+    Held(DiskAsk),
+    /// A drive that was plugged in (its name) is opened by itself, as far as it may be: what to say. No job of `dev_job` was that.
+    Arrived(String, String),
+}
+
+/// How a job that opened a disk ended, in pane `p`.
+fn opened(p: usize, name: &str, at: Result<PathBuf, String>) -> DevEvent {
+    match at {
+        Ok(at) => DevEvent::Done(format!("Opened at {}", at.display()), Some((p, at))),
+        Err(e) => DevEvent::Done(format!("Could not open {name}: {e}"), None),
+    }
+}
+
+/// Opens partitions (what each is called, and its device name) that nobody clicked on, so nobody is asked either: what a
+/// hibernated system may have open stays closed. Returns what to say of those that are not open.
+fn open_by_itself(parts: &[(String, String)]) -> Vec<String> {
+    let open = |(name, part): &(String, String)| {
+        let failed = |e| format!("{name} could not be opened: {e}");
+        match Device::named(part).map_err(failed)?.open() {
+            Ok(at) => at.map_err(failed),
+            Err(Doubt::InUse(_)) => Err(format!("{name} cannot be opened: a hibernated system has it open")),
+            Err(Doubt::Unknown(_)) => Err(format!("{name} was not opened by itself; a click opens it")),
+        }
+    };
+    // some at a time, so that one that takes long does not hold up the others; a drive can have a hundred
+    let (next, closed) = (std::sync::Mutex::new(parts.iter()), std::sync::Mutex::new(vec![]));
+    std::thread::scope(|s| {
+        for _ in 0..parts.len().min(4) {
+            s.spawn(|| loop {
+                let Some(part) = next.lock().unwrap().next() else { return };
+                if let Err(why) = open(part) {
+                    closed.lock().unwrap().push(why);
+                }
+            });
+        }
+    });
+    closed.into_inner().unwrap()
 }
 
 /// The Format dialog: the drive, the chosen file system, the label, and whether the erase was confirmed.
@@ -2645,9 +2688,15 @@ struct App {
     dev_ctx: Arc<std::sync::Mutex<Option<egui::Context>>>,
     /// Removable drives already seen (opened once when they first appear, never again after an eject).
     seen_disks: BTreeSet<String>,
+    /// Those that are still being opened by themselves, one twice when it was taken out and came back meanwhile.
+    arriving: Vec<String>,
     format_form: Option<FormatForm>,
     /// The ask before something is deleted for good.
     trash_ask: Option<TrashAsk>,
+    /// The ask before a disk is opened that a hibernated system may have open.
+    disk_ask: Option<DiskAsk>,
+    /// The disk this window was started for (`--open-disk`), until its first frame opens it.
+    open_disk: Option<String>,
     /// What was deleted on other drives, for the lines over the home trash (drivetrash.rs).
     drive_trashes: drivetrash::DriveTrashes,
     /// A drive job is running (what it is), so another is not started on top of it.
@@ -2800,8 +2849,11 @@ impl App {
             dev_rx,
             dev_ctx,
             seen_disks: BTreeSet::new(),
+            arriving: vec![],
             format_form: None,
             trash_ask: None,
+            disk_ask: None,
+            open_disk: None,
             drive_trashes: Default::default(),
             dev_busy: None,
             proton_tx,
@@ -2814,6 +2866,27 @@ impl App {
             props: None,
             cloud_drives: cloudside::CloudDrives::new(proton_added),
             asked: Vec::new(),
+        }
+    }
+
+    /// Shows the folder this window was started for: a folder already open in a tab there, not in a second tab (YGG-183).
+    fn show_folder(&mut self, folder: PathBuf) {
+        let open: Vec<PathBuf> = self.panes[0].tabs.iter().map(|t| t.dir()).collect();
+        self.panes[0].active = tab_with(&open, &folder).unwrap_or(open.len());
+        if self.panes[0].active == open.len() {
+            let (sort, hidden) = (self.panes[0].sort, self.st.show_hidden);
+            self.panes[0].tabs.push(TabView::new(folder, false, sort, hidden));
+        }
+    }
+
+    /// Shows the disk this window was started for where it is mounted, else This PC, from where the first frame opens it.
+    fn show_disk(&mut self, disk: String) {
+        match Device::named(&disk).ok().and_then(|d| d.mounted()) {
+            Some(at) => self.show_folder(at),
+            None => {
+                self.show_folder(places::this_pc());
+                self.open_disk = Some(disk);
+            }
         }
     }
 
@@ -3446,17 +3519,75 @@ impl App {
             if !self.seen_disks.insert(d.name.clone()) {
                 continue;
             }
-            let parts = devices::unmounted_parts(d);
+            let mut parts = devices::unmounted_parts(d);
+            parts.retain(|p| self.open_disk.as_ref() != Some(p));
+            let parts: Vec<_> = parts.into_iter().map(|p| (self.part_label(&p), p)).collect();
             if parts.is_empty() {
                 continue;
             }
-            let (tx, c, name) = (self.dev_tx.clone(), ctx.clone(), d.display_name());
+            let (tx, c, name, disk) = (self.dev_tx.clone(), ctx.clone(), d.display_name(), d.name.clone());
+            self.arriving.push(disk.clone());
             std::thread::spawn(move || {
-                let errs: Vec<String> = parts.iter().filter_map(|p| devices::mount(p).err()).collect();
-                let msg = if errs.is_empty() { format!("{name} is ready") } else { format!("{name} could not be opened: {}", errs[0]) };
-                let _ = tx.send(DevEvent::Done(msg, None));
+                let closed = open_by_itself(&parts);
+                let msg = if closed.is_empty() { format!("{name} is ready") } else { closed.join(". ") };
+                let _ = tx.send(DevEvent::Arrived(disk, msg));
                 c.request_repaint();
             });
+        }
+    }
+
+    /// Whether the drive `d` is still being opened by itself, which the window says then. What is asked about is opened after the
+    /// answer, so a drive that is ejected before that would be open again when it is taken out.
+    fn still_opening(&mut self, d: &places::Disk) -> bool {
+        let opening = self.arriving.contains(&d.name);
+        if opening {
+            self.status = format!("Still busy: Opening {}", d.display_name());
+        }
+        opening
+    }
+
+    /// What a partition is called: "PHOTOS (sdb1)".
+    fn part_label(&self, part: &str) -> String {
+        let listed = self.disks.iter().flat_map(|d| &d.parts).find(|p| p.name == part);
+        listed.map_or_else(|| part.into(), |p| p.label.clone())
+    }
+
+    /// Opens a partition in pane `p`, for a click on it. Whether a hibernated system has it open is asked first.
+    fn open_part(&mut self, ctx: &egui::Context, p: usize, part: String) {
+        let name = self.part_label(&part);
+        if self.dev_busy.is_none() {
+            self.disk_ask = None; // about another disk: its button must not count for this one
+        }
+        let listed = self.disks.iter().flat_map(|d| &d.parts).find(|x| x.name == part);
+        if let Some(why) = listed.and_then(devices::no_files) {
+            self.status = format!("{name} cannot be opened: {why}");
+            return;
+        }
+        let what = match hibernated::asks() {
+            true => format!("Checking whether a hibernated system has {name} open"),
+            false => format!("Opening {name}"),
+        };
+        self.dev_job(ctx, what, move || match Device::named(&part) {
+            Err(e) => opened(p, &name, Err(e)),
+            Ok(device) => match device.open() {
+                Ok(at) => opened(p, &name, at),
+                Err(doubt) => DevEvent::Held(DiskAsk::new(p, name, device, doubt)),
+            },
+        });
+    }
+
+    /// The ask before a disk is opened that a hibernated system may have open, and what was answered.
+    fn disk_ask_dialog(&mut self, ctx: &egui::Context) {
+        let Some(open) = self.disk_ask.as_mut().and_then(|a| a.show(ctx)) else { return };
+        let Some(DiskAsk { pane, name, device, .. }) = self.disk_ask.take().filter(|_| open) else { return };
+        self.dev_job(ctx, format!("Opening {name}"), move || opened(pane, &name, device.mount()));
+    }
+
+    /// What a click on a drive does: one with a single partition is opened, else it goes to where it is open or to its partitions.
+    fn drive_click(&self, d: &places::Disk) -> Action {
+        match &devices::unmounted_parts(d)[..] {
+            [part] if d.removable && d.mounted_usage().is_none() => Action::Mount(self.focus, part.clone()),
+            _ => Action::Go(self.focus, d.open_path()),
         }
     }
 
@@ -3613,7 +3744,7 @@ impl App {
         if cancel {
             self.format_form = None;
         }
-        if go {
+        if go && !self.still_opening(&d) {
             let f = self.format_form.take().unwrap();
             let fsname = devices::FORMATS[f.fs].0;
             self.dev_job(ctx, format!("Formatting {} as {fsname}", d.display_name()), move || match devices::format(&d, f.fs, &f.label) {
@@ -3818,8 +3949,7 @@ impl App {
                         |s: &PathBuf| listed.iter().any(|e| e.path == *s) || places::is_virtual(s) || (!places::may_stall(s) && s.is_dir());
                     let dirs: BTreeSet<PathBuf> = sel.iter().filter(|s| is_dir(s)).cloned().collect();
                     if sel.len() == 1 && !dirs.is_empty() {
-                        let sort = self.panes[p].sort;
-                        self.panes[p].cur().navigate(sel[0].clone(), sort, hidden);
+                        queue.push_back(Action::Go(p, sel[0].clone()));
                     } else {
                         for f in sel {
                             if dirs.contains(&f) {
@@ -3925,12 +4055,9 @@ impl App {
                 }
                 Action::PinTab(p, i) => self.panes[p].tabs[i].tab.pinned ^= true,
                 Action::Reload => self.reload_all(),
-                Action::Mount(p, part) => self.dev_job(ctx, format!("Opening {part}"), move || match devices::mount(&part) {
-                    Ok(at) => DevEvent::Done(format!("Opened at {}", at.display()), Some((p, at))),
-                    Err(e) => DevEvent::Done(format!("Could not open {part}: {e}"), None),
-                }),
+                Action::Mount(p, part) => self.open_part(ctx, p, part),
                 Action::Eject(name) => {
-                    if let Some(d) = self.disks.iter().find(|d| d.name == name).cloned() {
+                    if let Some(d) = self.disks.iter().find(|d| d.name == name).cloned().filter(|d| !self.still_opening(d)) {
                         let shown = d.display_name();
                         // step out of the drive first, or its own tab keeps it busy
                         let sort_hidden = self.st.show_hidden;
@@ -4473,7 +4600,7 @@ impl App {
         };
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, d.display_name()));
-        let busy = self.dev_busy.is_some();
+        let busy = self.dev_busy.is_some() || self.arriving.contains(&d.name);
         let eject_rect = Rect::from_center_size(pos2(rect.right() - 16.0, rect.top() + 16.0), vec2(24.0, 22.0));
         let over_eject = d.removable && r.hover_pos().is_some_and(|p| eject_rect.contains(p));
         if selected {
@@ -4535,14 +4662,8 @@ impl App {
         if r.clicked() {
             if over_eject {
                 actions.push(Action::Eject(d.name.clone()));
-            } else if d.removable && usage.is_none() {
-                if let Some(part) = devices::unmounted_parts(d).into_iter().next() {
-                    actions.push(Action::Mount(self.focus, part));
-                } else {
-                    actions.push(Action::Go(self.focus, places::disk_path(&d.name)));
-                }
             } else {
-                actions.push(Action::Go(self.focus, target.clone()));
+                actions.push(self.drive_click(d));
             }
         }
         if r.middle_clicked() {
@@ -4553,13 +4674,7 @@ impl App {
         }
         r.context_menu(|ui| {
             if ui.button("Open").clicked() {
-                if usage.is_none() {
-                    if let Some(part) = devices::unmounted_parts(d).into_iter().next() {
-                        actions.push(Action::Mount(self.focus, part));
-                    }
-                } else {
-                    actions.push(Action::Go(self.focus, target.clone()));
-                }
+                actions.push(self.drive_click(d));
                 ui.close();
             }
             if ui.add_enabled(!busy, egui::Button::new("Eject")).clicked() {
@@ -4800,6 +4915,9 @@ impl eframe::App for App {
         if first {
             self.ask_drives();
             self.open_new_drives(&ctx);
+            if let Some(disk) = self.open_disk.take() {
+                self.open_part(&ctx, 0, disk);
+            }
         }
         let (mut changed, mut done) = (false, false);
         while let Ok(ev) = self.dev_rx.try_recv() {
@@ -4810,9 +4928,22 @@ impl eframe::App for App {
                     self.status = msg;
                     (changed, done) = (true, true);
                     if let Some((p, path)) = go {
+                        let p = if self.st.split { p } else { 0 }; // the split view can be closed meanwhile
                         let sort = self.panes[p].sort;
                         self.panes[p].cur().navigate(path, sort, self.st.show_hidden);
                     }
+                }
+                DevEvent::Held(ask) => {
+                    self.dev_busy = None;
+                    self.status = format!("{} was not opened", ask.name);
+                    self.disk_ask = Some(ask);
+                }
+                DevEvent::Arrived(disk, msg) => {
+                    if let Some(i) = self.arriving.iter().position(|d| *d == disk) {
+                        self.arriving.swap_remove(i);
+                    }
+                    self.status = msg;
+                    changed = true;
                 }
             }
         }
@@ -5118,6 +5249,9 @@ impl eframe::App for App {
         // the bottom bar (statusbar.rs, transfers.rs): across the whole window, under the sidebar too, as in Windows Explorer
         // (in the open and save dialog only while it has a message or a transfer, and without the counts: the dialog's
         // file-type filter hides files the counts would include)
+        if let Some(what) = self.dev_busy.as_ref().filter(|_| self.status.is_empty() && !self.bar.has_message()) {
+            self.status = format!("{what}..."); // a job can take longer than a message stays
+        }
         self.bar.say(std::mem::take(&mut self.status));
         let picking = self.picker.is_some();
         if !picking || self.bar.has_message() || !self.transfers.is_empty() || !self.compressing.is_empty() {
@@ -5229,6 +5363,7 @@ impl eframe::App for App {
         });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CUT_ID), cut));
         let focus = self.focus;
+        let asking = self.disk_ask.is_some() || self.trash_ask.is_some();
         if let Some(pk) = self.picker.as_mut() {
             let t = &self.panes[focus].tabs[self.panes[focus].active];
             let cur = t.dir();
@@ -5239,7 +5374,7 @@ impl eframe::App for App {
                 t.shown().iter().filter(|e| t.selected.contains(&e.path)).map(|e| (e.path.clone(), is_dir(e))).collect();
             pick_by(pk.filters.get(pk.filter).map_or(&[], |f| &f.1));
             let mut choose: Option<Vec<PathBuf>> = None;
-            let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input();
+            let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() && !asking;
             egui::Panel::bottom("picker").frame(egui::Frame::new().fill(pal.strip).inner_margin(egui::Margin::symmetric(14, 12))).show(
                 ui,
                 |ui| {
@@ -5404,6 +5539,7 @@ impl eframe::App for App {
 
         self.format_dialog(&ctx);
         self.trash_ask_dialog(&ctx);
+        self.disk_ask_dialog(&ctx);
         if let Some(d) = &mut self.props {
             if !d.show(&ctx, &pal) {
                 self.props = None;
@@ -6080,6 +6216,14 @@ fn window_arg(argv: &[String]) -> Option<PathBuf> {
     argv.get(i + 1).map(PathBuf::from).filter(|p| places::folder(p))
 }
 
+/// `--open-disk /dev/sdb1`, from the panel's notification about a new drive: that disk's name in /dev.
+fn disk_arg(argv: &[String]) -> Result<Option<String>, &'static str> {
+    let Some(i) = argv.iter().position(|a| a == "--open-disk") else { return Ok(None) };
+    let plain = |n: &&str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b));
+    let name = argv.get(i + 1).and_then(|d| d.strip_prefix("/dev/")).filter(plain);
+    name.map(|n| Some(n.into())).ok_or("usage: minos --open-disk /dev/NAME")
+}
+
 fn main() -> eframe::Result {
     STARTED.get_or_init(Instant::now);
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -6087,6 +6231,10 @@ fn main() -> eframe::Result {
     if argv.iter().any(|a| a == "--empty-trash") {
         return trashask::run(yggdrasil_conf::PanelConf::load().layout);
     }
+    let disk = disk_arg(&argv).unwrap_or_else(|usage| {
+        eprintln!("{usage}");
+        std::process::exit(2)
+    });
     let pick = Picker::from_args(&argv);
     let title = pick.as_ref().map(|p| p.2.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Minos".into());
     let picking = pick.is_some();
@@ -6144,16 +6292,9 @@ fn main() -> eframe::Result {
             } else if let Some(p) =
                 std::env::args().nth(1).filter(|a| !a.starts_with("--")).map(|a| start_path(&a)).filter(|p| places::folder(p))
             {
-                // a folder already open in a tab is shown there, not in a second tab (YGG-183)
-                let open: Vec<PathBuf> = app.panes[0].tabs.iter().map(|t| t.dir()).collect();
-                match tab_with(&open, &p) {
-                    Some(i) => app.panes[0].active = i,
-                    None => {
-                        let (sort, hidden) = (app.panes[0].sort, app.st.show_hidden);
-                        app.panes[0].tabs.push(TabView::new(p, false, sort, hidden));
-                        app.panes[0].active = app.panes[0].tabs.len() - 1;
-                    }
-                }
+                app.show_folder(p);
+            } else if let Some(disk) = disk {
+                app.show_disk(disk);
             }
             since_start("app built");
             Ok(Box::new(app))

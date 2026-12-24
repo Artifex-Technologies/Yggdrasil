@@ -22,7 +22,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use pycompat::json::{self, Map, Value};
-use yggdrasil_conf::bootscreen::{DROPIN_TEXT, NVIDIA_DROPIN_TEXT};
+use yggdrasil_conf::bootscreen::{DROPIN_TEXT, NVIDIA_DROPIN_TEXT, NVIDIA_DROPIN_TEXT_BEFORE};
 
 use crate::loader;
 use crate::py::{self, Crash, R};
@@ -618,6 +618,15 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
     Ok(Ok(format!("boot screen: {what} ({theme}); shows from the next start")))
 }
 
+/// `update`, which the package's update runs: NVIDIA's drop-in as an earlier version wrote it becomes this version's. One that
+/// was changed by hand stays.
+fn update(p: &Paths) -> R<()> {
+    if fs::read(&p.nvidia_dropin).is_ok_and(|t| t == NVIDIA_DROPIN_TEXT_BEFORE.as_bytes()) {
+        write_synced(Path::new(&p.nvidia_dropin), NVIDIA_DROPIN_TEXT).map_err(|e| Crash(py::oserror(&e, Some(&p.nvidia_dropin))))?;
+    }
+    Ok(())
+}
+
 fn dispatch(argv: &[String]) -> R<i32> {
     let a = &argv[1.min(argv.len())..];
     let p = Paths::get();
@@ -630,6 +639,7 @@ fn dispatch(argv: &[String]) -> R<i32> {
             }
             Err(why) => exit_msg(&why),
         },
+        Some("update") => update(&p).map(|()| 0),
         _ => exit_msg(DOC),
     }
 }

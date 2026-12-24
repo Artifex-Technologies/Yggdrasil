@@ -5,6 +5,7 @@ bootscreen: what shows while the computer starts and shuts down (Settings > Appe
   bootscreen set messages              the start-up messages, as text
   bootscreen set picture FILE          your own picture, in the middle of a black screen
   bootscreen set picture               the picture set before again, with this version's theme around it
+  bootscreen update                    brings the files an earlier version wrote up to this one's (the package's update runs it)
   (set needs root: Settings runs it with pkexec)
 
 The first "set" also switches Plymouth on: a mkinitcpio drop-in adds its hook after kms (or udev), and on GRUB "splash" is

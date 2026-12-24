@@ -371,7 +371,22 @@ impl App {
         let now = yggdrasil_updates::pause::now();
         let approved = matches!(s.validation, sysupdate::Validation::Approved(_)) && !s.updates.is_empty();
         let mut check = false;
+        let (head, last) = (sysupdate::headline(&s, self.sys_checking), sysupdate::last_checked(&s, now, self.sys_clock24));
+        let mut button = |ui: &mut egui::Ui| {
+            if self.sys_checking {
+                ui.spinner();
+            } else if approved {
+                if ui::action(ui, pal, "Install updates").clicked() {
+                    open_updates();
+                }
+            } else if ui::action(ui, pal, "Check for updates").clicked() {
+                check = true;
+            }
+        };
         ui.add_space(4.0);
+        // the button at the right, or under the words where it has no room beside them
+        let words = ui::width_of(ui, &head, 20.0).max(ui::width_of(ui, &last, 14.0));
+        let beside = 72.0 + 12.0 + words + ui::width_of(ui, "Check for updates", 14.0) + 60.0 < ui.available_width();
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(72.0, 72.0), egui::Sense::hover());
             crate::icons::paint(ui.painter(), rect.shrink(8.0), Icon::Restart, pal.accent);
@@ -396,20 +411,15 @@ impl App {
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.add_space(12.0);
-                ui.label(RichText::new(sysupdate::headline(&s, self.sys_checking)).size(20.0).strong());
-                ui.label(RichText::new(sysupdate::last_checked(&s, now, self.sys_clock24)).color(pal.dim));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.sys_checking {
-                    ui.spinner();
-                } else if approved {
-                    if ui::action(ui, pal, "Install updates").clicked() {
-                        open_updates();
-                    }
-                } else if ui::action(ui, pal, "Check for updates").clicked() {
-                    check = true;
+                ui.label(RichText::new(head).size(20.0).strong());
+                ui.label(RichText::new(last).color(pal.dim));
+                if !beside {
+                    button(ui);
                 }
             });
+            if beside {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button);
+            }
         });
         if let Some(note) = s.validation.note() {
             ui::footnote(ui, pal, &note);
@@ -564,12 +574,19 @@ impl App {
                     ui.separator();
                 }
                 let counts: Vec<String> = t.counts().iter().map(|(c, n)| format!("{n} {}", c.word())).collect();
-                let mut head = format!("{}  ·  {}", t.started.get(..16).unwrap_or(&t.started).replace('T', " "), counts.join(", "));
-                match t.outcome {
-                    yggdrasil_updates::history::Outcome::Completed => {}
-                    yggdrasil_updates::history::Outcome::Failed => head.push_str("  ·  failed"),
-                    yggdrasil_updates::history::Outcome::Unfinished => head.push_str("  ·  did not finish"),
-                }
+                let when = t.started.get(..16).unwrap_or(&t.started).replace('T', " ");
+                let ended = match t.outcome {
+                    yggdrasil_updates::history::Outcome::Completed => "",
+                    yggdrasil_updates::history::Outcome::Failed => "failed",
+                    yggdrasil_updates::history::Outcome::Unfinished => "did not finish",
+                };
+                let head = |dot: &str, comma: &str| {
+                    let parts = [when.clone(), counts.join(comma), ended.to_string()];
+                    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(dot)
+                };
+                // (egui does not wrap it)
+                let one = head("  ·  ", ", ");
+                let head = if ui::width_of(ui, &one, 14.0) + 30.0 < ui.available_width() { one } else { head("\n", ",\n") };
                 egui::CollapsingHeader::new(RichText::new(head).strong()).id_salt(("upd-hist", i)).show(ui, |ui| {
                     if !t.command.is_empty() {
                         ui.label(RichText::new(&t.command).monospace().size(12.0).color(pal.dim));
@@ -582,10 +599,10 @@ impl App {
                             yggdrasil_updates::history::Change::Removed => p.old.clone(),
                             _ => p.new.clone(),
                         };
-                        ui.horizontal(|ui| {
+                        ui::line(ui, |ui| {
                             ui.label(RichText::new(p.change.word()).size(12.0).color(pal.dim));
                             ui.label(&p.name);
-                            ui.label(RichText::new(v).color(pal.dim));
+                            ui::words(ui, RichText::new(v).color(pal.dim));
                         });
                     }
                 });
@@ -600,13 +617,21 @@ impl App {
         let mut pick: Option<String> = None;
         ui::group(ui, pal, None, |ui| {
             ui::row(ui, pal, true, "Language and region", Some(&l.lang), |ui| {
-                egui::ComboBox::from_id_salt("lang").selected_text(locale_name(&l.lang)).width(260.0).height(360.0).show_ui(ui, |ui| {
-                    for c in &l.available {
-                        if ui.selectable_label(*c == l.lang, format!("{}  ·  {c}", locale_name(c))).clicked() && *c != l.lang {
-                            pick = Some(c.clone());
+                if l.available.is_empty() {
+                    return;
+                }
+                egui::ComboBox::from_id_salt("lang")
+                    .selected_text(locale_name(&l.lang))
+                    .width(260.0_f32.min(ui.available_width()))
+                    .height(360.0)
+                    .show_ui(ui, |ui| {
+                        ui::long_names(ui);
+                        for c in &l.available {
+                            if ui.selectable_label(*c == l.lang, format!("{}  ·  {c}", locale_name(c))).clicked() && *c != l.lang {
+                                pick = Some(c.clone());
+                            }
                         }
-                    }
-                });
+                    });
             });
             if let Some(f) = &l.formats {
                 ui::row(ui, pal, false, "Dates and times", Some(f), |ui| {

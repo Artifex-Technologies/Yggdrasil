@@ -72,6 +72,8 @@ time that gets set is unaffected: it always comes from the system's tz database.
 - which band a point is in (Denver, Chicago, Berlin, Kolkata, the open Pacific);
 - the view's arithmetic;
 - that only the chosen band is drawn in the highlight colour;
+- the hours under the map: none touches another or the chosen one, under a small map too
+  (`the_hours_under_a_small_map_do_not_touch`);
 - the keyboard: a search and Enter, then the list as one stop with its keys (`a_zone_is_found_and_picked_with_the_keyboard`),
   its row in sight in every window (`a_row_the_keyboard_goes_to_is_in_sight_in_every_window`), the list left alone by what is
   outside it (`what_is_outside_the_list_does_not_move_it`), and never lost

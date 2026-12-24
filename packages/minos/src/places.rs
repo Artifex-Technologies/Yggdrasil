@@ -278,7 +278,7 @@ pub fn drives() -> Vec<Drive> {
 
 /// The virtual location of one physical disk (its partitions), `Disk:vda`.
 const DISK_PREFIX: &str = "Disk:";
-/// An entry for a partition that is not mounted; it cannot be opened.
+/// An entry for a partition that is not mounted: going there mounts it.
 pub const PART_PREFIX: &str = "Part:";
 
 pub fn disk_path(name: &str) -> PathBuf {
@@ -357,10 +357,11 @@ impl Disk {
         self.removable && !self.holds_system()
     }
 
-    /// Where to go when it is clicked: the mount point of its one mounted partition, else the disk's own view.
+    /// Where to go when it is clicked: the mount point of its one mounted partition, else the disk's own view, also while there is
+    /// another partition to open.
     pub fn open_path(&self) -> PathBuf {
         let mounted: Vec<&PathBuf> = self.parts.iter().filter_map(|p| p.mounts.first()).collect();
-        if self.removable && mounted.len() == 1 {
+        if self.removable && mounted.len() == 1 && crate::devices::unmounted_parts(self).is_empty() {
             mounted[0].clone()
         } else {
             disk_path(&self.name)

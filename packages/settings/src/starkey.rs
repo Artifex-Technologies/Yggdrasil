@@ -100,20 +100,25 @@ pub fn group(ui: &mut egui::Ui, pal: &Palette, st: &mut State) {
     let mut chosen: Option<String> = None;
     ui::group(ui, pal, Some("Star key"), |ui| {
         ui::row(ui, pal, true, "When the star key is pressed", Some("The key with a star (F12 on a ThinkPad)"), |ui| {
-            egui::ComboBox::from_id_salt("star-key").selected_text(label(&st.choice, apps)).width(240.0).height(360.0).show_ui(ui, |ui| {
-                for c in ["sarina", "notifications", "screenshot", "none"] {
-                    if ui.selectable_label(st.choice == c, label(c, apps)).clicked() {
-                        chosen = Some(c.to_string());
+            egui::ComboBox::from_id_salt("star-key")
+                .selected_text(label(&st.choice, apps))
+                .width(240.0_f32.min(ui.available_width()))
+                .height(360.0)
+                .show_ui(ui, |ui| {
+                    ui::long_names(ui);
+                    for c in ["sarina", "notifications", "screenshot", "none"] {
+                        if ui.selectable_label(st.choice == c, label(c, apps)).clicked() {
+                            chosen = Some(c.to_string());
+                        }
                     }
-                }
-                ui.separator();
-                for (id, name) in apps.iter() {
-                    let c = format!("app:{id}");
-                    if ui.selectable_label(st.choice == c, format!("Open {name}")).clicked() {
-                        chosen = Some(c);
+                    ui.separator();
+                    for (id, name) in apps.iter() {
+                        let c = format!("app:{id}");
+                        if ui.selectable_label(st.choice == c, format!("Open {name}")).clicked() {
+                            chosen = Some(c);
+                        }
                     }
-                }
-            });
+                });
         });
     });
     if let Some(c) = chosen {

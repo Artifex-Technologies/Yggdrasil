@@ -142,7 +142,7 @@ pub fn disk_entries(disks: &[crate::places::Disk]) -> Vec<Entry> {
         .collect()
 }
 
-/// A disk's partitions. A mounted one opens at its mount point; one that is not mounted is listed but cannot be opened.
+/// A disk's partitions. A mounted one opens at its mount point; one that is not mounted is mounted first.
 pub fn partition_entries(disk: &crate::places::Disk) -> Vec<Entry> {
     disk.parts
         .iter()

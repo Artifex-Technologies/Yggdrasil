@@ -1,5 +1,12 @@
 {
   "run": {
+    "/usr/bin/yggdrasil-gpu-run list --json": "[{\"number\":1,\"name\":\"GeForce RTX 2080 Ti\",\"driver\":\"nvidia\",\"boot\":true,\"screens\":2},{\"number\":2,\"name\":\"UHD Graphics 630\",\"driver\":\"i915\",\"boot\":false,\"screens\":0}]\n",
+    "/usr/lib/yggdrasil/game-fix list --json": "[{\"appid\":\"367520\",\"name\":\"Hollow Knight\",\"title\":\"Ultrawide\",\"about\":\"The game draws at 16:9; this lets it use the whole screen.\",\"tip\":\"\",\"state\":\"applied\",\"screen\":\"3440x1440\"},{\"appid\":\"620\",\"name\":\"Portal 2\",\"title\":\"Screen size\",\"about\":\"Sets the game to the screen size.\",\"tip\":\"\",\"state\":\"start once\",\"screen\":\"\"}]\n",
+    "/usr/bin/labyrinth-sarina-setting voice list": "Amber\nRowan\nSlate\n",
+    "/usr/bin/labyrinth-sarina-setting voice get": "Amber\n",
+    "/usr/bin/labyrinth-sarina-setting tone status": "on\n",
+    "/usr/bin/labyrinth-quarantine list --json": "[]\n",
+    "/usr/bin/labyrinth-security-setting auto-quarantine status": "on\n",
     "wpctl status": "PipeWire 'pipewire-0' [1.4.0, example@example-pc, cookie:1]\n\nAudio\n ├─ Sources:\n │  *   40. Example Microphone [vol: 0.60]\n │\n\nVideo\n ├─ Devices:\n │      58. Example Webcam                       [v4l2]\n │\n ├─ Sinks:\n │\n ├─ Sources:\n │  *   62. Example Webcam (V4L2)\n │\n └─ Streams:\n\nSettings\n └─ Default Configured Devices:\n",
     "nmcli -t -f NAME,UUID,TYPE,STATE connection show": "Home:6b0c1f2e-0000-4000-8000-00000000a001:802-11-wireless:activated\nOffice:6b0c1f2e-0000-4000-8000-00000000b001:vpn:\nTravel:6b0c1f2e-0000-4000-8000-00000000b002:wireguard:activated\n",
     "tailscale status --json": "{\"BackendState\": \"Stopped\", \"CurrentTailnet\": {\"Name\": \"example.ts.net\"}}",
@@ -78,6 +85,7 @@
     "heimdall-strip",
     "heimdalld",
     "labyrinth-appnet",
+    "limbo",
     "rclone",
     "yggdrasil-taskmanager",
     "yggdrasil-events"
@@ -86,6 +94,8 @@
     "Example Webcam"
   ],
   "files": {
+    "/etc/passwd": "root:x:0:0::/root:/usr/bin/bash\nexample:x:1000:1000:Example User:/home/example:/usr/bin/bash\nnobody:x:65534:65534:Kernel Overflow User:/:/usr/bin/nologin\n",
+    "/etc/group": "root:x:0:root\nwheel:x:998:example\nexample:x:1000:\nnobody:x:65534:\n",
     "/etc/snapper/configs/root": "SUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n",
     "/usr/lib/systemd/system/heimdall-respond.path": "[Path]\nDirectoryNotEmpty=/var/lib/heimdall/hold-requests\n",
     "/usr/share/polkit-1/actions/org.heimdall.respond.policy": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<policyconfig><action id=\"org.heimdall.respond\"/></policyconfig>\n"

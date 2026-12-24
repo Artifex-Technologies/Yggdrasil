@@ -293,6 +293,7 @@ pub fn parse_client(line: &str) -> Option<Window> {
         at: pair::<f64>(at, ','),
         size: pair::<f64>(size, 'x'),
         floating: Some(!states.contains(&"tiled")),
+        laid_out: ["maximized", "left", "right"].iter().any(|s| states.contains(s)),
         fullscreen: states.contains(&"fullscreen"),
         mapped: true,
         // minimized here is hidden: not on any desktop's screen
@@ -403,7 +404,11 @@ mod tests {
         assert_eq!(w.pid, Some(4321));
         assert_eq!((w.id.as_str(), w.class.as_str(), w.title.as_str()), ("7", "org.example.Editor", "notes - Editor"));
         assert_eq!((w.at, w.size, w.workspace, w.floating), (Some((40.0, 60.0)), Some((800.0, 600.0)), Some(2), Some(true)));
-        assert!(!w.minimized && !w.fullscreen);
+        assert!(!w.minimized && !w.fullscreen && !w.laid_out);
+        for state in ["left", "right", "maximized"] {
+            let line = format!("9\ta\tb\t0,0\t960x976\t1\tactive,floating,{state}\tHEADLESS-1\t1");
+            assert!(parse_client(&line).unwrap().laid_out, "{state}");
+        }
         assert_eq!(w.monitor.as_deref(), Some("HEADLESS-1"));
         let m = parse_client("8\ta\tb\t0,0\t10x10\t1\ttiled,minimized\tHEADLESS-1\t0").unwrap();
         assert!(m.minimized && m.special && m.hidden && m.floating == Some(false) && m.pid.is_none());

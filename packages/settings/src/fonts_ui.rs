@@ -226,10 +226,44 @@ fn want_sample(samples: &Arc<Mutex<Samples>>, f: &Family, px: f32, ctx: &egui::C
     }
 }
 
-/// One installed family as a card: its sample, its name, how many styles, and "..." (Remove, for one you added).
-fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, width: f32) -> Option<Family> {
+/// Around what is on a card.
+const CARD_EDGE: egui::Vec2 = vec2(14.0, 10.0);
+/// Between a card's sample and its name.
+const CARD_GAP: f32 = 4.0;
+/// The button for what can be done with a card's font.
+const DOTS: &str = "\u{b7}\u{b7}\u{b7}";
+
+/// What a card says under its font's name.
+fn styles(f: &Family) -> String {
+    let faces = if f.faces == 1 { "1 style".to_string() } else { format!("{} styles", f.faces) };
+    if f.yours {
+        format!("{faces} · added by you")
+    } else {
+        faces
+    }
+}
+
+/// How wide the words beside "···" can be on a card, and how high such a card is: its sample and its words each as high as they
+/// are in the font of the window.
+fn card_size(ui: &egui::Ui, lib: &Library, f: &Family, width: f32) -> (f32, f32) {
+    let space = ui.spacing().item_spacing;
+    let room = width - 2.0 * CARD_EDGE.x;
+    let words = (room - ui::width_of(ui, DOTS, 16.0) - 2.0 * ui.spacing().button_padding.x - space.x).max(0.0);
+    let high = |text: &str, size: f32, width: f32| {
+        ui.painter().layout(text.to_string(), egui::FontId::proportional(size), egui::Color32::WHITE, width).size().y
+    };
+    let sample = match lib.textures.get(&f.name) {
+        Some(Some(tex)) => tex.resolution_vec2().y / ui.ctx().pixels_per_point(),
+        _ => high("…", 16.0, room),
+    };
+    let lines = high(&f.name, 14.0, words) + space.y + high(&styles(f), 12.0, words);
+    (words, sample + space.y + CARD_GAP + lines + 2.0 * CARD_EDGE.y)
+}
+
+/// One installed family as a card: its sample, its name, how many styles, and "···" (Remove, for one you added).
+fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: egui::Vec2) -> Option<Family> {
     let mut remove = None;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 104.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if !ui.is_rect_visible(rect) {
         return None;
     }
@@ -246,7 +280,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, width: 
             lib.textures.insert(f.name.clone(), tex);
         }
     }
-    let inner = rect.shrink2(vec2(14.0, 10.0));
+    let inner = rect.shrink2(CARD_EDGE);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
     match lib.textures.get(&f.name) {
@@ -264,15 +298,16 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, width: 
             child.label(RichText::new("…").size(16.0).color(pal.dim));
         }
     }
-    child.add_space(4.0);
+    child.add_space(CARD_GAP);
+    let (words, _) = card_size(ui, lib, f, size.x);
     child.horizontal(|ui| {
         ui.vertical(|ui| {
+            ui.set_max_width(words);
             ui.label(RichText::new(&f.name).size(14.0));
-            let faces = if f.faces == 1 { "1 style".to_string() } else { format!("{} styles", f.faces) };
-            ui.label(RichText::new(if f.yours { format!("{faces} · added by you") } else { faces }).size(12.0).color(pal.dim));
+            ui.label(RichText::new(styles(f)).size(12.0).color(pal.dim));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button(RichText::new("···").size(16.0), |ui| {
+            ui::menu(ui, &format!("{} options", f.name), RichText::new(DOTS).size(16.0), |ui| {
                 if f.yours {
                     if ui.button("Remove").clicked() {
                         remove = Some(f.clone());
@@ -916,36 +951,37 @@ impl App {
         ui.add_space(14.0);
         ui.label(RichText::new("Add fonts").strong().color(pal.dim));
         ui.add_space(4.0);
-        let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), 116.0), Sense::hover());
-        let hot = lib.hover && ready;
-        ui.painter().rect(
-            zone,
-            CornerRadius::same(12),
-            if hot { pal.select } else { pal.field },
-            Stroke::new(if hot { 2.0 } else { 1.0 }, if hot { pal.accent } else { pal.border }),
-            egui::StrokeKind::Inside,
-        );
-        let mut z = ui.new_child(egui::UiBuilder::new().max_rect(zone.shrink(14.0)).layout(egui::Layout::top_down(egui::Align::Center)));
-        if ready {
-            z.label(RichText::new("Drag and drop to install").size(17.0));
-            z.label(
-                RichText::new(
-                    "TrueType, OpenType, collections and WOFF2 fonts, or a .zip of them. Heimdall's file guard checks each file first.",
-                )
-                .size(12.0)
-                .color(pal.dim),
-            );
-            z.add_space(6.0);
-            z.add_enabled_ui(!busy, |ui| {
-                if ui::action(ui, pal, "Browse and install fonts").clicked() {
-                    browse_now = true;
+        // (its box is as high as what is in it, and painted behind that)
+        let bg = ui.painter().add(egui::Shape::Noop);
+        let zone = egui::Frame::new().inner_margin(14.0).show(ui, |ui| {
+            ui.set_min_size(vec2(ui.available_width(), 88.0));
+            ui.vertical_centered(|ui| {
+                if ready {
+                    ui.label(RichText::new("Drag and drop to install").size(17.0));
+                    ui.label(
+                        RichText::new(
+                            "TrueType, OpenType, collections and WOFF2 fonts, or a .zip of them. Heimdall's file guard checks each file first.",
+                        )
+                        .size(12.0)
+                        .color(pal.dim),
+                    );
+                    ui.add_space(6.0);
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if ui::action(ui, pal, "Browse and install fonts").clicked() {
+                            browse_now = true;
+                        }
+                    });
+                } else {
+                    let why = "Installing new fonts needs a newer Heimdall privacy package (its file guard cannot check fonts yet).";
+                    ui.add_space(24.0);
+                    ui.add(egui::Label::new(RichText::new(why).color(pal.amber)).wrap());
                 }
             });
-        } else {
-            let why = "Installing new fonts needs a newer Heimdall privacy package (its file guard cannot check fonts yet).";
-            z.add_space(24.0);
-            z.add(egui::Label::new(RichText::new(why).color(pal.amber)).wrap());
-        }
+        });
+        let hot = lib.hover && ready;
+        let (fill, edge) = if hot { (pal.select, Stroke::new(2.0, pal.accent)) } else { (pal.field, Stroke::new(1.0, pal.border)) };
+        let shape = egui::epaint::RectShape::new(zone.response.rect, CornerRadius::same(12), fill, edge, egui::StrokeKind::Inside);
+        ui.painter().set(bg, shape);
         if busy {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1009,22 +1045,33 @@ impl App {
         let lib = &mut self.font_lib;
         let list = lib.list.clone().unwrap_or_default();
         let mut remove = None;
+        let title = format!("Installed fonts ({})", list.len());
+        let mut search = |ui: &mut egui::Ui| {
+            let field = egui::TextEdit::singleline(&mut lib.search).hint_text("Search fonts").desired_width(220.0);
+            ui.add(field).accessible_name("Search fonts");
+        };
+        // the search box at the end of the line, or under it where there is no room for both
+        let fits = ui::width_of(ui, &title, egui::TextStyle::Body.resolve(ui.style()).size) + 250.0 < ui.available_width();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Installed fonts ({})", list.len())).strong().color(pal.dim));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut lib.search).hint_text("Search fonts").desired_width(220.0));
-            });
+            ui.label(RichText::new(title).strong().color(pal.dim));
+            if fits {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut search);
+            }
         });
+        if !fits {
+            search(ui);
+        }
         ui.add_space(6.0);
         let shown = fontlib::search(&list, &lib.search);
         let gap = 10.0;
         let cols = ((ui.available_width() + gap) / (240.0 + gap)).floor().max(1.0) as usize;
         let width = (ui.available_width() - gap * (cols - 1) as f32) / cols as f32;
         for row in shown.chunks(cols) {
+            let height = row.iter().map(|f| card_size(ui, lib, f, width).1).fold(104.0, f32::max);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for f in row {
-                    if let Some(r) = card(ui, pal, lib, f, width) {
+                    if let Some(r) = card(ui, pal, lib, f, vec2(width, height)) {
                         remove = Some(r);
                     }
                 }

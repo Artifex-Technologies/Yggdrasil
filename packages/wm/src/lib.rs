@@ -71,6 +71,8 @@ pub struct Window {
     pub at: Option<(f64, f64)>,
     pub size: Option<(f64, f64)>,
     pub floating: Option<bool>,
+    /// The compositor laid it out: maximized, or snapped to a half of the screen (a tile is not `floating`).
+    pub laid_out: bool,
     pub fullscreen: bool,
     pub mapped: bool,
     pub hidden: bool,
@@ -393,6 +395,7 @@ mod tests {
             at: None,
             size: None,
             floating: None,
+            laid_out: false,
             fullscreen: false,
             mapped: true,
             hidden: false,

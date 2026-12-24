@@ -42,6 +42,8 @@ pub enum Icon {
     Accessibility,
     /// Cloud Storage: a cloud's outline.
     Cloud,
+    /// The list of pages in a narrow window: three lines.
+    List,
     /// System > Tools: a wrench (an open jaw at the top right, the handle down to the bottom left).
     Tools,
 }
@@ -118,6 +120,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pts.extend(arc(at(0.7, 0.6), 0.16 * w, -90.0, 90.0));
             pts.extend(arc(at(0.5, 0.48), 0.22 * w, 20.0, 160.0));
             p.add(Shape::closed_line(pts, s));
+        }
+        Icon::List => {
+            for y in [0.26, 0.5, 0.74] {
+                p.line_segment([at(0.12, y), at(0.88, y)], s);
+            }
         }
         Icon::Tools => {
             // the jaw: most of a ring, open towards the top right, then the handle from its lower left

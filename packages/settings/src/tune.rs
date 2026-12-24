@@ -157,7 +157,7 @@ pub fn guard_rows(ui: &mut egui::Ui, pal: &Palette, off: Option<&str>, trying: b
         });
     }
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui::line(ui, |ui| {
         if ui.add_enabled(edited && !busy, egui::Button::new("Try")).clicked() {
             act = Some(Act::Try);
         }
@@ -165,7 +165,7 @@ pub fn guard_rows(ui: &mut egui::Ui, pal: &Palette, off: Option<&str>, trying: b
             act = Some(Act::Defaults);
         }
         let hint = if edited { "Try applies it now, for this session" } else { "Move a slider, then Try" };
-        ui.label(RichText::new(hint).size(11.5).color(pal.dim));
+        ui::words(ui, RichText::new(hint).size(11.5).color(pal.dim));
     });
     ui.add_space(6.0);
     act
