@@ -3909,7 +3909,10 @@ impl Asked {
         let comp = Compositor::start_with(screens, |dir| {
             setup(dir);
             let home = dir.join("home");
-            std::fs::write(home.join(".config/yggdrasil/panel.conf"), conf).unwrap();
+            // "reduce motion", as in every other test, for the settings that say nothing of it: the edge of a window that is still
+            // opening would show through the pop-ups over it
+            let motion = if conf.contains("reduce_motion") { "" } else { "reduce_motion = yes\n" };
+            std::fs::write(home.join(".config/yggdrasil/panel.conf"), format!("{motion}{conf}")).unwrap();
             std::fs::write(home.join(".config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
             std::fs::write(home.join(".config/yggdrasil/wallpaper"), NO_PICTURE).unwrap();
             std::fs::write(dir.join("ding.oga"), "x").unwrap();
