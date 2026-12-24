@@ -1,9 +1,11 @@
-//! Disks that a hibernated system may have open (YGG-560): Minos's window with made-up disks, and stand-ins for lsblk, pkexec and
-//! udisksctl that write down how they were called. Each test has a process of its own, for its home and its programs.
+//! Disks that a hibernated system may have open (YGG-560), and cloud drives (YGG-574): Minos's window with made-up ones, and stand-ins
+//! for lsblk, pkexec and udisksctl that write down how they were called. Each test has a process of its own, for its home and its
+//! programs.
 
 use super::*;
 use egui::accesskit::{Node, NodeId, Role, TreeUpdate};
 use std::os::unix::fs::{symlink, PermissionsExt};
+use yggdrasil_clouddrives as cd;
 
 /// The folder of a test, set in its own process: `answers/sdb1` is what labyrinth-hibernated does when it is asked about sdb1,
 /// `media/sdb1` is where that one is mounted, `calls` has a line for every call.
@@ -43,9 +45,8 @@ case $1 in unmount) /usr/bin/sed -i \"\\|$4 |d\" mountinfo; exec /usr/bin/rmdir 
 /usr/bin/mkdir -p \"$at\"; echo \"50 25 8:33 / $at rw - ext4 $4 rw\" >> mountinfo; echo \"Mounted $4 at $at\"",
         ),
     ] {
-        let p = d.join("bin").join(name);
-        std::fs::write(&p, format!("#!/bin/sh\ncd \"${APART}\"\n{does}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let does = format!("#!/bin/sh\n[ \"$1\" = settle ] && exit\ncd \"${APART}\"\n{does}\n");
+        transfers::tests::script(&d.join("bin").join(name), &does);
     }
     let own = [("HOME", "home"), ("XDG_RUNTIME_DIR", "run"), ("TMPDIR", "tmp"), ("PATH", "bin"), ("MINOS_MOUNTINFO", "mountinfo")];
     let stand_ins = [("MINOS_HIBERNATED", "labyrinth-hibernated"), ("MINOS_SYS_BLOCK", "block")];
@@ -61,6 +62,9 @@ case $1 in unmount) /usr/bin/sed -i \"\\|$4 |d\" mountinfo; exec /usr/bin/rmdir 
     assert!(out.status.success() && said.contains("1 passed"), "{said}");
 }
 
+/// The computer's own disk, as lsblk lists it.
+const OWN: &str = r#"{"name":"sda","type":"disk","size":1000,"children":[{"name":"sda2","type":"part","size":1000,"fstype":"ext4","mountpoints":["/"]}]}"#;
+
 /// Makes up the disk `name` beside the computer's own, with a partition for each of these names ("DATA=swap" is one with something
 /// else than ext4 on it); sdc cannot be unplugged, and what can cannot be switched off, as a card in a card reader.
 fn plug(d: &Path, name: &str, parts: &[&str]) {
@@ -75,10 +79,9 @@ fn plug(d: &Path, name: &str, parts: &[&str]) {
         listed.push(format!(r#"{{"name":"{part}","type":"part","size":1000,"fstype":"{fs}","label":"{label}","mountpoints":[@{part}@]}}"#));
     }
     std::fs::write(of.join("diskseq"), "7\n").unwrap();
-    let own = r#"{"name":"sda","type":"disk","size":1000,"children":[{"name":"sda2","type":"part","size":1000,"fstype":"ext4","mountpoints":["/"]}]}"#;
     let (parts, rm) = (listed.join(","), name != "sdc");
     let disk = format!(r#"{{"name":"{name}","type":"disk","size":1000,"rm":{rm},"children":[{parts}]}}"#);
-    std::fs::write(d.join("disks.json"), format!(r#"{{"blockdevices":[{own},{disk}]}}"#)).unwrap();
+    std::fs::write(d.join("disks.json"), format!(r#"{{"blockdevices":[{OWN},{disk}]}}"#)).unwrap();
 }
 
 fn answer(d: &Path, part: &str, does: &str) {
@@ -782,5 +785,107 @@ fn a_disk_is_opened_in_the_pane_where_it_was_clicked() {
         split(&mut w);
         w.click("Open anyway", 1);
         w.until("it is open in the only one", |w| w.dir() == d.join("media/sdc2"));
+    });
+}
+
+/// Cloud drives of these names, off, as Settings adds and mounts them: their folders. The stand-ins write down what is asked of
+/// rclone and systemctl; that one starts nothing.
+fn cloud_drives<const N: usize>(d: &Path, names: [&str; N]) -> [PathBuf; N] {
+    for (name, ends) in [("rclone", 0), ("systemctl", 1)] {
+        let p = d.join("bin").join(name);
+        std::fs::write(&p, format!("#!/bin/sh\necho \"{name} $*\" >> \"${APART}/calls\"\nexit {ends}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(d.join("bin/fusermount3"), "").unwrap();
+    // (with no disk listed Minos shows what is mounted on the computer that runs the test, once each of those has said how full it is)
+    std::fs::write(d.join("disks.json"), format!(r#"{{"blockdevices":[{OWN}]}}"#)).unwrap();
+    let paths = cd::Paths::user();
+    let drive = |name| cd::Kind::Remote { provider: "drive".into(), mount: cd::default_mount(&paths.home, name) };
+    let drives = names.map(|name| cd::Drive { name: name.into(), kind: drive(name) });
+    cd::save(&paths, &drives).unwrap();
+    drives.map(|drive| {
+        cd::write_unit(&paths, &drive, &d.join("bin/rclone"), &d.join("bin/fusermount3")).unwrap();
+        std::fs::create_dir_all(drive.path()).unwrap();
+        drive.path().into()
+    })
+}
+
+/// That one is mounted from now on.
+fn cloud_is_on(d: &Path, name: &str, at: &Path) {
+    let table = std::fs::read_to_string(d.join("mountinfo")).unwrap();
+    std::fs::write(d.join("mountinfo"), format!("{table}60 25 0:60 / {} rw - fuse.rclone {name}: rw\n", at.display())).unwrap();
+}
+
+#[test]
+fn what_is_not_in_a_cloud_drive_yet_is_said_under_its_row() {
+    use std::io::{Read, Write};
+    apart("what_is_not_in_a_cloud_drive_yet_is_said_under_its_row", |d| {
+        let [work, _] = cloud_drives(d, ["work", "mail"]);
+        std::fs::write(work.join("a.txt"), "saved while it was off").unwrap();
+        let mut w = Desk::new(d);
+        w.until("a file waits for it", |w| w.says("1 file not in work yet"));
+        assert!(!w.says("not in mail yet"), "nothing waits for that one");
+        w.click("1 file not in work yet", 1);
+        assert_eq!(w.dir(), work);
+        assert!(w.calls().is_empty(), "no program is asked: {:?}", w.calls());
+
+        // the next start sets it aside, and then the cloud refuses another one
+        let aside = d.join("home/.local/share/minos/cloud-waiting/work");
+        std::fs::create_dir_all(aside.join("saved 2026-12-23 09.00.00")).unwrap();
+        std::fs::rename(work.join("a.txt"), aside.join("saved 2026-12-23 09.00.00/a.txt")).unwrap();
+        let socket = std::os::unix::net::UnixListener::bind(d.join("run/yggdrasil-cloud-work.sock")).unwrap();
+        std::thread::spawn(move || {
+            for mut s in socket.incoming().flatten() {
+                let _ = s.read(&mut [0; 1024]);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n{\"queue\":[{\"id\":1,\"name\":\"b.txt\",\"tries\":2}]}");
+            }
+        });
+        cloud_is_on(d, "work", &work);
+        w.until("two files wait", |w| w.says("2 files not in work yet"));
+        w.click("2 files not in work yet", 1);
+        assert_eq!(w.dir(), aside);
+        assert_eq!(w.calls(), ["rclone about work: --json --ask-password=false"], "as for any drive that is on");
+    });
+}
+
+/// A sync app's folder may have any name.
+#[test]
+fn a_folder_called_proton_drive_is_not_the_drive() {
+    apart("a_folder_called_proton_drive_is_not_the_drive", |d| {
+        let paths = cd::Paths::user();
+        let path = paths.home.join("Synced");
+        std::fs::create_dir_all(&path).unwrap();
+        cd::save(&paths, &[cd::Drive { name: "Proton Drive".into(), kind: cd::Kind::Folder { path } }]).unwrap();
+        let aside = d.join("home/.local/share/minos/proton-waiting/saved 2026-12-23 09-00-00");
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::write(aside.join("a.txt"), "saved while it was off").unwrap();
+        let mut w = Desk::new(d);
+        let line = "1 file not in Proton Drive yet";
+        w.until("a file waits for Proton Drive", |w| w.says(line));
+        assert_eq!(w.words.iter().filter(|(words, ..)| words == line).count(), 1, "{:?}", w.words);
+    });
+}
+
+#[test]
+fn a_cloud_drive_that_stays_off_says_why() {
+    apart("a_cloud_drive_that_stays_off_says_why", |d| {
+        let [work] = cloud_drives(d, ["work"]);
+        std::fs::write(d.join("run/yggdrasil-cloud-work.why"), "~/Cloud/work is not empty.\n").unwrap();
+        let mut w = Desk::new(d);
+        let rest_on = |w: &mut Desk, words: &str| {
+            let at = w.words.iter().find(|(w, ..)| w == words).unwrap().1.center();
+            w.draw(vec![egui::Event::PointerMoved(at)]);
+        };
+        rest_on(&mut w, "work");
+        w.until("its row says why", |w| w.says("Google Drive: ~/Cloud/work is not empty."));
+        w.click("work", 1);
+        w.until("so does Mount", |w| w.says("could not mount work: ~/Cloud/work is not empty."));
+        // the person emptied the folder and mounted it by hand
+        cloud_is_on(d, "work", &work);
+        // right after a click no tooltip shows
+        std::thread::sleep(Duration::from_millis(200));
+        rest_on(&mut w, "Places");
+        rest_on(&mut w, "work");
+        w.until("it is on", |w| w.says("Google Drive: Mounted"));
     });
 }

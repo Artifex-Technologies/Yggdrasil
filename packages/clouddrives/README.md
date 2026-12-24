@@ -25,7 +25,8 @@ The sign-in is always the provider's own, through rclone; no account of ours is 
 | Proton Drive, WebDAV / Nextcloud, S3 | `protondrive`, `webdav`, `s3` | `rclone config create NAME TYPE --all` in a terminal: rclone asks for the user name, password, two-factor code or keys itself, so they never pass through Settings or a command line; Settings waits until the remote is there |
 | An existing rclone remote | any | added to the list as it is |
 
-A remote's name is 1 to 32 letters, digits, `-` and `_` (it also names the unit and the folder).
+A remote's name is 1 to 32 letters, digits, `-` and `_` (it also names the unit and the folder). A new one does not end
+in `-`: rclone mounts none with such a name.
 
 ## The list
 
@@ -48,16 +49,31 @@ A section with a name or folder that is not allowed (a relative path, `..`, quot
 Mounted (the folder is in `/proc/self/mountinfo`), Mounting (the unit is starting), Error (the unit failed), Not signed in (a
 browser sign-in that was not finished: the remote has no token), Not mounted; a sync app's folder is Ready or Folder missing.
 Settings reads the mount table and one `systemctl --user show` every 3 seconds while its page is open and in front, and
-rclone's remotes when the page opens, after a change and while a sign-in is awaited. Minos reads only the mount table, on a
-thread every 3 seconds while it has a remote or Proton Drive to watch, and draws again only when something changed; it starts
-rclone for the sidebar only to ask how full a mounted drive is, every five minutes at most.
+rclone's remotes when the page opens, after a change and while a sign-in is awaited. Minos reads the mount
+table and the line that says why a drive stays off, on a thread every 3 seconds while it has a remote or Proton Drive to watch.
+Every 30 seconds, and when a drive comes or goes, it also counts the files that are not in a drive yet, for which it asks the
+rclone of a mounted one what it still has to upload. It draws again only when something changed, and starts rclone for the sidebar
+only to ask how full a mounted drive is, every five minutes at most.
+
+## Adding
+
+A new remote gets a folder of its own: one that is empty or not there yet, and not the folder of another drive,
+inside it or around it (links are followed). When files still wait for an earlier drive of that name, they are
+moved out first, as they are when a drive is removed, and Settings says where they are.
 
 ## Removing
 
-Remove asks first, then stops and disables the unit, deletes the unit file (never Minos's Proton Drive unit), deletes the rclone
-remote (`rclone config delete NAME`), removes the mount folder only if it is empty (`rmdir`), and takes the drive off the list.
-Files in the cloud, and files in a sync app's folder, are never touched. A drive still mounted (a program has a file open in
-it) is not removed; it says so.
+Remove first asks Minos what is not in the cloud yet (`minos-cloud not-in`), and the question says how many
+files these are and where they go. Then it stops the unit, has Minos move those files out (`minos-cloud
+move-out`: to `~/Cloud/NAME (not uploaded)`, or to a folder of that name on the disk they are on), disables the
+unit, deletes the unit file (never Minos's Proton Drive unit), deletes the rclone remote (`rclone config delete
+NAME`), removes the mount folder only if it is empty (`rmdir`), and takes the drive off the list. Files in the
+cloud, and files in a sync app's folder, are never touched. A drive that is still mounted (a program has a file
+open in it), or whose files cannot be moved out, is not removed; it says so. Of a drive whose unit was changed
+by hand the files in its folder stay there. Without Minos nothing is asked and nothing moved.
+
+What Minos does with files that wait, and which folder it takes them from:
+[docs/keys/minos.md](../../docs/keys/minos.md), "Files that are not in a cloud yet".
 
 ## When rclone is missing
 

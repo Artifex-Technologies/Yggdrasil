@@ -986,7 +986,11 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             press(r, &["Example Studio"]);
         }),
         ("system", Page::CloudStorage, "a drive that is being unmounted", "Unmounting Proton Drive", |r| {
-            r.app.cloud_panel.as_mut().unwrap().busy = Some("Unmounting Proton Drive".into());
+            r.app.cloud_panel.as_mut().unwrap().begin("proton", "Unmounting Proton Drive".into(), false);
+        }),
+        ("system", Page::CloudStorage, "a drive that is about to be removed", "Looking for files that are not in OneDrive yet", |r| {
+            press(r, &["OneDrive details"]);
+            r.app.cloud_panel.as_mut().unwrap().begin("OneDrive", "Looking for files that are not in OneDrive yet".into(), false);
         }),
         ("system", Page::Bluetooth, "Forget?", "Forget “Example Headphones”?", |r| press(r, &["Example Headphones details", "Forget"])),
         ("system", Page::Bluetooth, "a new controller", "8BitDo", |r| r.app.pad_add = Some(Some(gamepads::Model::EightBitDo))),

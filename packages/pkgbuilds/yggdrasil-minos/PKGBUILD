@@ -15,7 +15,7 @@ url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
 # rclone and fuse3: Proton Drive and the cloud drives under Cloud (minos-cloud's links and checks, rclone mount), so an update
 # brings them to a system installed before Labyrinth put them in its base list (YGG-255, Labyrinth LAB-87)
-# libnotify: notify-send says what became of the files that waited for Proton Drive
+# libnotify: notify-send says what became of the files that waited for a cloud drive
 depends=('adwaita-icon-theme' 'gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig' 'xdg-utils' '7zip' 'udisks2' 'polkit' 'dosfstools' 'exfatprogs'
          'rclone' 'fuse3' 'libnotify')
 makedepends=('cargo')
@@ -53,4 +53,6 @@ package() {
   install -Dm644 "$_src/minos.desktop" "$pkgdir/usr/share/applications/minos.desktop"
   # Proton Drive in the sidebar: the rclone mount, as a user unit that is only enabled when you connect
   install -Dm644 "$_src/data/proton-drive.service" "$pkgdir/usr/lib/systemd/user/proton-drive.service"
+  # the other cloud drives: Settings writes their units, and this adds Minos' steps around the mount to each of them
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user/yggdrasil-cloud-.service.d" "$_src/data/yggdrasil-cloud-.service.d/50-minos.conf"
 }

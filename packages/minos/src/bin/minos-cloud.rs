@@ -4,17 +4,21 @@
 //!   minos-cloud links
 //!   minos-cloud verify [NAME]                  exit 0 only if every file was matched by hash
 //!   minos-cloud unlink NAME
-//!   minos-cloud park-uploads                   before Proton Drive's mount: ask the cloud about the uploads that wait in rclone's cache,
-//!                                              set aside those it has something against, and what was saved in ~/ProtonDrive while
-//!                                              the drive was off
-//!   minos-cloud resume-uploads                 once it is mounted: look after the uploads that stayed with rclone, and send all that
+//!   minos-cloud park-uploads [UNIT]            before a cloud drive's mount: ask the cloud about the uploads that wait in rclone's cache,
+//!                                              set aside those it has something against, and what was saved in the drive's folder while
+//!                                              it was off
+//!   minos-cloud resume-uploads [UNIT]          once it is mounted: look after the uploads that stayed with rclone, and send all that
 //!                                              was set aside into the cloud
-//!   minos-cloud put-back                       after it ended: remove a mount that rclone left dead, and after a start that failed put
-//!                                              what was saved in ~/ProtonDrive back there
+//!   minos-cloud put-back [UNIT]                after it ended: remove a mount that rclone left dead, and after a start that failed put
+//!                                              what was saved in the drive's folder back there
+//!   minos-cloud not-in NAME TYPE FOLDER        of a cloud drive that is to be removed: how many files are not in the cloud yet, and
+//!                                              the folders they go to, as JSON
+//!   minos-cloud move-out NAME TYPE FOLDER      moves them there: nothing is left that the next drive of that name would get
 //!   minos-cloud proton-defaults                add replace_existing_draft = true to rclone's `proton` remote when it is missing
 //!                                              (the config's contents are never printed)
 //!
-//! The last four are run by the mount's unit, data/proton-drive.service.
+//! Those with an UNIT, and the last one, are run by a mount's unit: Proton Drive's own (data/proton-drive.service), and the UNIT of a
+//! drive that Settings > Cloud Storage added (data/yggdrasil-cloud-.service.d). Settings runs those with a NAME and TYPE.
 //!
 //! Read-only: verification never changes either side. Needs `rclone` on PATH.
 
@@ -27,26 +31,36 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use minos_core::cloud::{self, Link, Problem};
-use minos_core::held::{self, Drive};
-use minos_core::places;
+use minos_core::drives::CloudDrive;
+use minos_core::fileops;
+use minos_core::held::{self, Drive, Traits};
+use yggdrasil_clouddrives::{self as cd, Kind};
 
-/// Proton Drive as the unit mounts it.
-struct Mounted {
-    folder: PathBuf,
+/// A drive as its unit mounts it.
+struct Mounted<'a> {
+    drive: &'a CloudDrive,
     start: Instant,
 }
 
-impl Drive for Mounted {
+impl Drive for Mounted<'_> {
     fn folder(&self) -> &Path {
-        &self.folder
+        self.drive.folder()
+    }
+
+    fn remote(&self) -> &str {
+        &self.drive.remote
+    }
+
+    fn traits(&self) -> Option<Traits> {
+        self.drive.traits()
     }
 
     fn mounted(&self) -> bool {
-        places::mounted_at(&places::mountinfo(), &self.folder).is_some_and(|m| m.is_proton())
+        self.drive.mounted()
     }
 
     fn ask(&self, call: &str, with: &[(&str, &OsStr)]) -> Result<serde_json::Value, String> {
-        serde_json::from_str(&cloud::rc(call, with, Duration::from_secs(30))?).map_err(|e| e.to_string())
+        serde_json::from_str(&cloud::rc_at(&self.drive.socket, call, with, Duration::from_secs(30))?).map_err(|e| e.to_string())
     }
 
     fn now(&self) -> Duration {
@@ -54,28 +68,29 @@ impl Drive for Mounted {
     }
 
     fn tell(&self, text: &str) -> bool {
-        // the text can start with a file's name, and that with a "-"
-        let args = ["-a", "Minos", "-i", "minos", "--", "Proton Drive", text];
-        Command::new("notify-send").args(args).stdin(Stdio::null()).status().is_ok_and(|s| s.success())
+        self.drive.tell(text)
     }
 }
 
 /// An rclone of its own that asks the cloud before the mount starts. It has a control connection that only this account can open, in the
 /// runtime folder, and it has ended when this is dropped: an account is never used by two at once.
-struct Ahead {
+struct Ahead<'a> {
+    drive: &'a CloudDrive,
     rclone: RefCell<Child>,
     socket: PathBuf,
     start: Instant,
 }
 
-impl Ahead {
-    fn start(mount: &Path) -> io::Result<Ahead> {
-        let socket = mount.with_file_name("rclone-proton-ahead.sock");
+impl Ahead<'_> {
+    fn start(drive: &CloudDrive) -> io::Result<Ahead<'_>> {
+        let socket = drive.ahead_socket();
         // one that was killed leaves it behind, and rclone takes none that is there
         let _ = fs::remove_file(&socket);
         let addr = format!("unix://{}", socket.display());
-        let rclone = Command::new("rclone").args(["rcd", "-q", "--rc-no-auth", "--rc-addr", &addr]).stdin(Stdio::null()).spawn()?;
-        let ahead = Ahead { rclone: rclone.into(), socket, start: Instant::now() };
+        let rclone = Command::new("rclone").args(["rcd", "-q", "--rc-no-auth", "--rc-addr", &addr]).stdin(Stdio::null()).spawn();
+        // without the system's number, which means that an upload cannot be set aside
+        let rclone = rclone.map_err(|e| io::Error::other(e.to_string()))?;
+        let ahead = Ahead { drive, rclone: rclone.into(), socket, start: Instant::now() };
         while !ahead.socket.exists() {
             if !ahead.mounted() || ahead.start.elapsed() > Duration::from_secs(15) {
                 return Err(io::Error::other("rclone does not start"));
@@ -86,9 +101,21 @@ impl Ahead {
     }
 }
 
-impl Drive for Ahead {
+impl Drive for Ahead<'_> {
     fn folder(&self) -> &Path {
         Path::new("")
+    }
+
+    fn remote(&self) -> &str {
+        &self.drive.remote
+    }
+
+    fn traits(&self) -> Option<Traits> {
+        self.drive.traits()
+    }
+
+    fn step(&self) -> Duration {
+        self.drive.step()
     }
 
     fn mounted(&self) -> bool {
@@ -108,7 +135,7 @@ impl Drive for Ahead {
     }
 }
 
-impl Drop for Ahead {
+impl Drop for Ahead<'_> {
     fn drop(&mut self) {
         let rclone = self.rclone.get_mut();
         // SAFETY: a plain call. The number is still its own: nobody has waited for it
@@ -125,26 +152,32 @@ impl Drop for Ahead {
 }
 
 /// Before the mount starts. An error keeps it from starting.
-fn park(folder: &Path, cache: &Path, waiting: &[PathBuf], socket: &Path) -> Result<(), String> {
-    let (data, meta) = (cache.join("vfs").join("proton"), cache.join("vfsMeta").join("proton"));
-    let ahead = || Ahead::start(socket);
-    let (aside, stay, took) =
-        held::park(&data, &meta, waiting, ahead).map_err(|e| format!("uploads that wait: {e}. The drive stays off until the next try"))?;
+fn park(drive: &CloudDrive) -> Result<(), String> {
+    // nothing at all is touched when the folder may not be taken
+    drive.check_folder().map_err(|e| e.to_string())?;
+    let (data, meta) = drive.cache().ok_or("no home folder")?;
+    let parked = held::park(&data, &meta, &drive.places, || Ahead::start(drive));
+    let (aside, stay, took) = parked
+        .inspect_err(|e| drive.uploads_in_the_way(&data, e))
+        .map_err(|e| format!("uploads that wait: {e}. The drive stays off until the next try"))?;
     if aside > 0 {
         println!("{aside} waiting uploads: set aside, they go into the cloud once the drive is on");
     }
     // rclone begins with the uploads it kept while it still looks up the others: they wait until it is mounted and `resume-uploads` has
     // seen to them
-    let _ = match stay {
-        0 => fs::remove_file(env_file(socket)),
-        n => fs::write(env_file(socket), format!("RCLONE_VFS_WRITE_BACK={}s\n{STAY}{n}\n", 5 + took.as_secs())),
-    };
-    match held::move_old(&cache.with_file_name("minos-parked-uploads"), waiting) {
-        Ok(n) if n > 0 => println!("{n} uploads parked by an earlier version: set aside"),
-        Ok(_) => {}
-        Err(e) => eprintln!("uploads parked by an earlier version: cannot be set aside: {e}"),
+    drive.set_env(&match stay {
+        0 => String::new(),
+        n => format!("RCLONE_VFS_WRITE_BACK={}s\n{STAY}{n}\n", 5 + took.as_secs()),
+    });
+    if drive.drive.is_proton() {
+        let old = cloud::cache_root().map(|c| c.with_file_name("minos-parked-uploads")).unwrap_or_default();
+        match held::move_old(&old, &drive.places) {
+            Ok(n) if n > 0 => println!("{n} uploads parked by an earlier version: set aside"),
+            Ok(_) => {}
+            Err(e) => eprintln!("uploads parked by an earlier version: cannot be set aside: {e}"),
+        }
     }
-    match held::take_folder(folder, waiting) {
+    match drive.take_folder() {
         Ok(true) => println!("files saved in the folder while the drive was off: set aside, they go into the cloud once it is on"),
         Ok(false) => {}
         Err(e) => return Err(format!("files saved in the folder while the drive was off: cannot be set aside: {e}")),
@@ -152,64 +185,76 @@ fn park(folder: &Path, cache: &Path, waiting: &[PathBuf], socket: &Path) -> Resu
     Ok(())
 }
 
-/// Settings for the mount's rclone, read by the unit. It is there when uploads stayed with rclone, and says how many.
-fn env_file(socket: &Path) -> PathBuf {
-    socket.with_file_name("proton-drive.env")
-}
-
 const STAY: &str = "MINOS_UPLOADS_STAY=";
 
-fn stay(socket: &Path) -> u64 {
-    let text = fs::read_to_string(env_file(socket)).unwrap_or_default();
+fn stay(drive: &CloudDrive) -> u64 {
+    let text = fs::read_to_string(drive.env_file()).unwrap_or_default();
     text.lines().find_map(|l| l.strip_prefix(STAY)?.parse().ok()).unwrap_or(0)
 }
 
-/// The Proton Drive mount's unit runs these around rclone; they need no link file.
-fn unit_command(args: &[&str]) -> Option<ExitCode> {
-    let (folder, cache, socket) = (dirs::home_dir()?.join("ProtonDrive"), cloud::cache_root()?, cloud::rc_socket()?);
-    let waiting = held::waiting_places(&folder);
-    match args {
-        ["park-uploads"] => {
-            // mounted already: nothing is in the way, and rclone has its cache in use. Without the remote the folder is somebody's
-            // synced copy, which another program keeps
-            if places::mounted_at(&places::mountinfo(), &folder).is_some() || !cloud::proton_configured() {
-                return Some(ExitCode::SUCCESS);
-            }
-            Some(match park(&folder, &cache, &waiting, &socket) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("{e}");
-                    ExitCode::from(1)
-                }
-            })
-        }
-        ["put-back"] => {
-            held::put_back(&folder, &waiting);
-            Some(ExitCode::SUCCESS)
-        }
-        // the unit's ExecStartPost must return at once, so the slow part runs as its own process
-        ["resume-uploads"] => {
-            if !waiting.iter().any(|p| p.is_dir()) && stay(&socket) == 0 {
-                return Some(ExitCode::SUCCESS);
-            }
-            let exe = std::env::current_exe().ok()?;
-            Some(match Command::new(exe).arg("resume-uploads-run").stdin(Stdio::null()).spawn() {
-                Ok(_) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("cannot start sending the waiting files into the cloud: {e}");
-                    ExitCode::from(1)
-                }
-            })
-        }
-        ["resume-uploads-run"] => {
-            held::bring_in(&waiting, stay(&socket), &Mounted { folder, start: Instant::now() });
-            Some(ExitCode::SUCCESS)
-        }
-        _ => None,
+/// Once it is mounted. The unit's ExecStartPost must return at once, so the slow part runs as its own process.
+fn resume(drive: &CloudDrive, unit: &[&str]) -> Result<(), String> {
+    drive.note_cache();
+    if !drive.places.iter().any(|p| p.is_dir()) && stay(drive) == 0 {
+        return Ok(());
     }
+    let run = std::env::current_exe().and_then(|exe| Command::new(exe).arg(RUN).args(unit).stdin(Stdio::null()).spawn());
+    run.map(|_| ()).map_err(|e| format!("cannot start sending the waiting files into the cloud: {e}"))
+}
+
+const RUN: &str = "resume-uploads-run";
+
+/// What is not in the cloud when a drive is removed, or when one is added under the name of an earlier one.
+fn removal(args: &[&str]) -> Option<Result<(), String>> {
+    let [what @ ("not-in" | "move-out"), name, provider, folder] = args else { return None };
+    let kind = Kind::Remote { provider: provider.to_string(), mount: folder.into() };
+    let drive = Some(cd::Drive { name: name.to_string(), kind }).filter(|d| cd::valid_name(name) && cd::valid_path(d.path()))?;
+    let drive = CloudDrive::new(drive)?;
+    if *what == "move-out" {
+        return Some(drive.move_out().map_err(|e| fileops::reason(&e)));
+    }
+    let (files, to) = drive.not_in()?;
+    println!("{}", serde_json::json!({ "files": files, "to": to.iter().map(|to| to.to_string_lossy()).collect::<Vec<_>>() }));
+    Some(Ok(()))
+}
+
+/// The unit of a cloud drive's mount runs these around rclone.
+fn unit_command(args: &[&str]) -> Option<Result<(), String>> {
+    let (step, unit) = args.split_first().filter(|(step, _)| ["park-uploads", "resume-uploads", RUN, "put-back"].contains(step))?;
+    let drive = match unit {
+        [] => CloudDrive::proton()?,
+        [unit] => match CloudDrive::of_unit(unit) {
+            Some(drive) => drive,
+            // one that is not known is mounted as it would be without this program
+            None => return Some(Ok(())),
+        },
+        _ => return None,
+    };
+    Some(match *step {
+        "park-uploads" if drive.left_alone() => {
+            if !drive.drive.is_proton() {
+                drive.set_env("");
+            }
+            Ok(())
+        }
+        "park-uploads" => park(&drive),
+        "resume-uploads" => resume(&drive, unit),
+        RUN => {
+            held::bring_in(&drive.places, stay(&drive), &Mounted { drive: &drive, start: Instant::now() });
+            Ok(())
+        }
+        _ => {
+            held::put_back(drive.folder(), &drive.places);
+            Ok(())
+        }
+    })
 }
 
 fn main() -> ExitCode {
+    // by these the mount's rclone opens its control connection, and any other rclone would try the same (`CloudDrive::set_env`)
+    for name in ["RCLONE_RC", "RCLONE_RC_ADDR", "RCLONE_RC_NO_AUTH"] {
+        std::env::remove_var(name);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["proton-defaults"] {
         return match cloud::ensure_proton_replace_draft() {
@@ -225,8 +270,15 @@ fn main() -> ExitCode {
             }
         };
     }
-    if let Some(code) = unit_command(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
-        return code;
+    // these need no link file
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match unit_command(&words).or_else(|| removal(&words)) {
+        Some(Ok(())) => return ExitCode::SUCCESS,
+        Some(Err(e)) => {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+        None => {}
     }
     let Some(path) = cloud::links_path() else {
         eprintln!("no config directory on this system");
@@ -234,7 +286,7 @@ fn main() -> ExitCode {
     };
     let mut links = cloud::load_links(&path);
 
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    match words.as_slice() {
         ["link", name, local, remote] => {
             let local = PathBuf::from(local);
             if !local.is_dir() {
@@ -306,7 +358,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: minos-cloud link NAME LOCAL REMOTE | links | verify [NAME] | unlink NAME | park-uploads | resume-uploads | put-back | proton-defaults"
+                "usage: minos-cloud link NAME LOCAL REMOTE | links | verify [NAME] | unlink NAME | park-uploads [UNIT] | resume-uploads [UNIT] | put-back [UNIT] | not-in NAME TYPE FOLDER | move-out NAME TYPE FOLDER | proton-defaults"
             );
             ExitCode::from(2)
         }

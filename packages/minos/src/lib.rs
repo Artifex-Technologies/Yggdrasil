@@ -8,6 +8,7 @@ pub mod columns;
 pub mod commandbar;
 pub mod compat;
 pub mod devices;
+pub mod drives;
 pub mod fileops;
 pub mod flush;
 pub mod fmt;

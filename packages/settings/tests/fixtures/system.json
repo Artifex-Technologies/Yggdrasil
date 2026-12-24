@@ -71,6 +71,7 @@
     "heimdall-private-mic status --json": "{\"enforce\":true,\"node\":true,\"lykanos\":false,\"sarina_raw\":false,\"disguise\":false,\"disguise_preset\":\"lower\"}\n",
     "labyrinth-appnet viewers status --json": "{\"on\":true,\"apps\":[\"org.gnome.Papers\",\"libreoffice-writer\",\"org.gnome.Loupe\",\"yggdrasil-player\"]}\n",
     "rclone config dump --ask-password=false": "{\"GoogleDrive\": {\"type\": \"drive\", \"scope\": \"drive\", \"token\": \"made-up\"}, \"OneDrive\": {\"type\": \"onedrive\", \"drive_type\": \"personal\", \"token\": \"made-up\"}, \"proton\": {\"type\": \"protondrive\", \"username\": \"example\"}, \"Photos\": {\"type\": \"s3\", \"provider\": \"Other\"}}",
+    "minos-cloud not-in OneDrive *": "{\"files\": 12, \"to\": [\"/home/example/Cloud/OneDrive (not uploaded)\", \"/run/media/example/Backups/OneDrive (not uploaded)\"]}",
     "systemctl --user show*": "Id=proton-drive.service\nActiveState=inactive\nUnitFileState=disabled\n\nId=yggdrasil-cloud-GoogleDrive.service\nActiveState=active\nUnitFileState=enabled\n\nId=yggdrasil-cloud-OneDrive.service\nActiveState=inactive\nUnitFileState=\n",
     "cat /proc/self/mountinfo": "25 1 0:22 / / rw,relatime - btrfs /dev/example rw\n99 25 0:77 / /home/example/Cloud/GoogleDrive rw,nosuid,nodev,relatime - fuse.rclone GoogleDrive: rw,user_id=1000,group_id=1000\n"
   },
