@@ -1437,26 +1437,34 @@ fn a_button_let_go_over_a_window_that_went_does_not_hold_up_the_desktop() {
     let _l = limit(60, "a button let go over a window that went");
     let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
     let _other = Game::open(&comp, &display, "Other", (300, 200));
-    // (a computer that is busy is late for its own reasons now and then: once in time is enough)
-    let answers = (0..6).map(|_| {
-        let game = Game::open(&comp, &display, "Game", (640, 400));
-        game.full_screen(true);
-        game.settles(&comp, "full screen", true, (0, 0, 1000, 600), (0, 0, 1000, 600));
-        comp.must("pointer 700 500");
-        while game.heard().is_some() {}
-        comp.must("press");
-        game.will_hear(&comp, "the press", Heard::Pressed(700, 500));
-        game.full_screen(false);
-        game.conn.destroy_window(game.win).unwrap();
-        game.conn.flush().unwrap();
-        comp.wait(10, "the game gone", |c| c.window("Game").is_none());
-        comp.must("release");
-        let asked = Instant::now();
-        comp.must("clock");
-        asked.elapsed()
-    });
-    let soonest = answers.min().unwrap();
-    assert!(soonest < Duration::from_millis(50), "the desktop's next answer took {soonest:?} at the least");
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    let mut answers: Vec<Duration> = (0..5)
+        .map(|_| {
+            let game = Game::open(&comp, &display, "Game", (640, 400));
+            game.full_screen(true);
+            game.settles(&comp, "full screen", true, (0, 0, 1000, 600), (0, 0, 1000, 600));
+            comp.must("pointer 700 500");
+            while game.heard().is_some() {}
+            comp.must("press");
+            game.will_hear(&comp, "the press", Heard::Pressed(700, 500));
+            // (the X server reads both in one go: it never has the window where the end of full screen puts it)
+            let leaves = game.wants_full_screen(false);
+            while_stopped(xwayland, || {
+                game.ask(leaves);
+                game.conn.destroy_window(game.win).unwrap();
+                game.conn.flush().unwrap();
+            });
+            comp.wait(10, "the game gone", |c| c.window("Game").is_none());
+            comp.must("release");
+            // (the first answer may still come in the turn of its loop in which the button was let go)
+            let asked = Instant::now();
+            (0..3).for_each(|_| _ = comp.must("clock"));
+            asked.elapsed()
+        })
+        .collect();
+    // (a computer that is busy is late for its own reasons now and then)
+    answers.sort();
+    assert!(answers[2] < Duration::from_millis(50), "the desktop's next answers took {answers:?}");
 }
 
 /// A click waits until the X server has its window where it is seen, but not longer than a tenth of a second, as the X server may be
@@ -2935,9 +2943,18 @@ impl Game {
 
     /// Asks for full screen, or to leave it (a _NET_WM_STATE message to the root).
     fn full_screen(&self, on: bool) {
+        self.ask(self.wants_full_screen(on));
+    }
+
+    /// The message that asks for it.
+    fn wants_full_screen(&self, on: bool) -> x11rb::protocol::xproto::ClientMessageEvent {
         let state = [on as u32, self.atom("_NET_WM_STATE_FULLSCREEN"), 0, 1, 0];
-        let ev = x11rb::protocol::xproto::ClientMessageEvent::new(32, self.win, self.atom("_NET_WM_STATE"), state);
-        self.conn.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev).unwrap();
+        x11rb::protocol::xproto::ClientMessageEvent::new(32, self.win, self.atom("_NET_WM_STATE"), state)
+    }
+
+    /// Sends the window manager a message.
+    fn ask(&self, message: x11rb::protocol::xproto::ClientMessageEvent) {
+        self.conn.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).unwrap();
         self.conn.flush().unwrap();
     }
 
