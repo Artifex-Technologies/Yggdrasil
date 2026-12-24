@@ -62,6 +62,9 @@ case $1 in unmount) /usr/bin/sed -i \"\\|$4 |d\" mountinfo; exec /usr/bin/rmdir 
     assert!(out.status.success() && said.contains("1 passed"), "{said}");
 }
 
+/// The computer's own disk, as lsblk lists it.
+const OWN: &str = r#"{"name":"sda","type":"disk","size":1000,"children":[{"name":"sda2","type":"part","size":1000,"fstype":"ext4","mountpoints":["/"]}]}"#;
+
 /// Makes up the disk `name` beside the computer's own, with a partition for each of these names ("DATA=swap" is one with something
 /// else than ext4 on it); sdc cannot be unplugged, and what can cannot be switched off, as a card in a card reader.
 fn plug(d: &Path, name: &str, parts: &[&str]) {
@@ -76,10 +79,9 @@ fn plug(d: &Path, name: &str, parts: &[&str]) {
         listed.push(format!(r#"{{"name":"{part}","type":"part","size":1000,"fstype":"{fs}","label":"{label}","mountpoints":[@{part}@]}}"#));
     }
     std::fs::write(of.join("diskseq"), "7\n").unwrap();
-    let own = r#"{"name":"sda","type":"disk","size":1000,"children":[{"name":"sda2","type":"part","size":1000,"fstype":"ext4","mountpoints":["/"]}]}"#;
     let (parts, rm) = (listed.join(","), name != "sdc");
     let disk = format!(r#"{{"name":"{name}","type":"disk","size":1000,"rm":{rm},"children":[{parts}]}}"#);
-    std::fs::write(d.join("disks.json"), format!(r#"{{"blockdevices":[{own},{disk}]}}"#)).unwrap();
+    std::fs::write(d.join("disks.json"), format!(r#"{{"blockdevices":[{OWN},{disk}]}}"#)).unwrap();
 }
 
 fn answer(d: &Path, part: &str, does: &str) {
@@ -795,6 +797,8 @@ fn cloud_drives<const N: usize>(d: &Path, names: [&str; N]) -> [PathBuf; N] {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::write(d.join("bin/fusermount3"), "").unwrap();
+    // (with no disk listed Minos shows what is mounted on the computer that runs the test, once each of those has said how full it is)
+    std::fs::write(d.join("disks.json"), format!(r#"{{"blockdevices":[{OWN}]}}"#)).unwrap();
     let paths = cd::Paths::user();
     let drive = |name| cd::Kind::Remote { provider: "drive".into(), mount: cd::default_mount(&paths.home, name) };
     let drives = names.map(|name| cd::Drive { name: name.into(), kind: drive(name) });
