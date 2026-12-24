@@ -37,6 +37,17 @@ pub struct MenuView<'a> {
     pub name: String,
     pub key: &'a str,
     pub items: &'a [crate::tray::MenuItem],
+    /// The entry that the keys have reached.
+    pub focus: Option<i32>,
+}
+
+/// What a reader hears of the arrow of a bar: how many items are behind it, how many of them ask for attention (its dot), and whether
+/// its list is open. The model does not know it, each bar folds for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrow {
+    pub items: usize,
+    pub alerts: usize,
+    pub open: bool,
 }
 
 const ROOT: NodeId = NodeId(1);
@@ -82,6 +93,11 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         }
         Action::Workspace(i) => button(format!("Desktop {}", i + 1)),
         Action::NewWorkspace => button("New desktop".into()),
+        Action::Desktops => {
+            let n = m.status.desktops.len().max(1);
+            let name = format!("Desktop {} of {n}", m.status.current.min(n - 1) + 1);
+            Some((Role::Button, name, "Opens the list of desktops".into()))
+        }
         Action::Notch => button("Fylgja".into()),
         Action::NotchSection(i) => {
             button(crate::fylgja::SECTIONS.get(*i).map(|s| format!("Fylgja, {s}")).unwrap_or_else(|| "Fylgja section".into()))
@@ -92,7 +108,7 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         Action::Bluetooth => button("Bluetooth".into()),
         Action::Addon(i) => {
             let a = m.addons.get(*i)?;
-            Some((Role::Button, format!("{}, {}", a.name, a.text), "Opens its details".into()))
+            Some((Role::Button, format!("{}, {}", a.name, a.words(m.now_secs)), "Opens its details".into()))
         }
         Action::Dock(id) => {
             let items = shell::dock_items(m);
@@ -136,7 +152,8 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             let t = m.tray.iter().find(|t| &t.key == key)?;
             button(if t.title.is_empty() { t.id.clone() } else { t.title.clone() })
         }
-        Action::TrayMore(_) => button("More notification area icons".into()),
+        // `say_arrow` puts in how many
+        Action::Fold => Some((Role::Button, "More items".into(), "What the bar has no room for".into())),
         Action::QuickSettings => {
             let (vol, muted) = m.fylgja.snap.master.unwrap_or((100, false));
             let sound = if muted { "sound muted".to_string() } else { format!("volume {vol}%") };
@@ -187,12 +204,28 @@ fn button_id(place: &str, id: u32, i: usize, name: &str, about: &str) -> NodeId 
 }
 
 fn hashed(what: &str) -> NodeId {
+    NodeId(hash(what) | (1 << 40))
+}
+
+/// A number that stands for `what`, the same one every time.
+pub fn hash(what: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in what.bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x100000001b3);
     }
-    NodeId(h | (1 << 40))
+    h
+}
+
+/// Says on the arrow's button what is behind it. It is the same button whatever comes and goes there.
+fn say_arrow(update: &mut TreeUpdate, arrow: Arrow) {
+    let Some((_, node)) = update.nodes.iter_mut().find(|(id, _)| *id == id_of(&Action::Fold)) else { return };
+    let mut label = format!("{} more item{}", arrow.items, if arrow.items == 1 { "" } else { "s" });
+    if arrow.alerts > 0 {
+        label += &format!(", {} need{} attention", arrow.alerts, if arrow.alerts == 1 { "s" } else { "" });
+    }
+    node.set_label(label);
+    node.set_toggled(if arrow.open { accesskit::Toggled::True } else { accesskit::Toggled::False });
 }
 
 /// The open menu's entries for a reader: a plain entry is a menu item, one with a tick a check box (the taskbar's lock), and the
@@ -362,7 +395,8 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     root.set_label("Desktop");
     root.set_children(kids);
     nodes.push((ROOT, root));
-    let in_list = m.notifs.focus.and_then(|(id, on)| kept_part_id(m, id, on));
+    let in_menu = menu.and_then(|v| Some(id_of(&Action::MenuEntry(v.key.to_string(), v.focus?))));
+    let in_list = in_menu.or_else(|| m.notifs.focus.and_then(|(id, on)| kept_part_id(m, id, on)));
     let focus = focus_of(m.notch_focus, in_list, |id| nodes.iter().any(|(i, _)| *i == id));
     let mut t = TreeInfo::new(ROOT);
     t.toolkit_name = Some("yggdrasil-panel".into());
@@ -395,9 +429,9 @@ fn wallpaper_list(m: &Model) -> Vec<(NodeId, Node, Action)> {
         .collect()
 }
 
-/// Where the reader's focus is: on the caret or button of the notification list (`Store::focus`) or the notch's section title
-/// (`Model::notch_focus`) the keyboard focus is on, when the tree has it; otherwise on the whole (the panel then tells the
-/// reader it does not have the focus, see `A11y::sync`).
+/// Where the reader's focus is: on the row of a menu, the caret or button of the notification list (`Store::focus`) or the notch's
+/// section title (`Model::notch_focus`) the keyboard focus is on, when the tree has it; otherwise on the whole (the panel then tells
+/// the reader it does not have the focus, see `A11y::sync`).
 fn focus_of(notch_focus: Option<usize>, in_list: Option<NodeId>, has: impl Fn(NodeId) -> bool) -> NodeId {
     let title = notch_focus.map(|i| id_of(&Action::NotchSection(i)));
     in_list.or(title).filter(|id| has(*id)).unwrap_or(ROOT)
@@ -462,8 +496,11 @@ impl A11y {
     }
 
     /// Send the current tree if it changed since the last call.
-    pub fn sync(&mut self, m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) {
-        let (update, actions) = tree(m, parts, menu);
+    pub fn sync(&mut self, m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>, arrow: Option<Arrow>) {
+        let (mut update, actions) = tree(m, parts, menu);
+        if let Some(arrow) = arrow {
+            say_arrow(&mut update, arrow);
+        }
         // what a reader can see: names, descriptions, structure and the focus. Skip the update when none of it changed.
         let focused = update.focus != ROOT;
         let key = format!(
@@ -758,7 +795,7 @@ mod tests {
         let conf =
             yggdrasil_conf::PanelConf { taskbar_edge: yggdrasil_conf::TaskbarEdge::Left, taskbar_locked: false, ..Default::default() };
         let items = crate::taskbar::menu_items(&conf, true);
-        let menu = MenuView { name: "Taskbar menu".into(), key: crate::taskbar::MENU, items: &items };
+        let menu = MenuView { name: "Taskbar menu".into(), key: crate::taskbar::MENU, items: &items, focus: None };
         let (update, actions) = tree(&m, &parts, Some(&menu));
         let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n);
         let root = node(ROOT).unwrap();
@@ -779,6 +816,64 @@ mod tests {
             "a reader's click chooses the edge"
         );
     }
+
+    /// The bar's arrow is one button, whatever is behind it: how many there are, how many of them ask for attention and whether its list
+    /// is open are its name and its state. The open list is a menu, its rows by name.
+    #[test]
+    fn the_arrow_says_how_many_are_behind_it_and_whether_it_is_open() {
+        let m = crate::quick::tests_model();
+        let bar = |act: Action| vec![(Part::Bar, vec![Hit { rect: (0.0, 0.0, 24.0, 28.0), action: act }])];
+        let says = |items, alerts, open| {
+            let (mut update, actions) = tree(&m, &bar(Action::Fold), None);
+            say_arrow(&mut update, Arrow { items, alerts, open });
+            let (id, node) = update.nodes.iter().find(|(id, _)| actions.get(&id.0) == Some(&Action::Fold)).unwrap();
+            assert_eq!((*id, node.role()), (id_of(&Action::Fold), Role::Button));
+            assert!(node.supports_action(AkAction::Click));
+            (node.label().unwrap().to_string(), node.toggled())
+        };
+        use accesskit::Toggled::{False, True};
+        assert_eq!(says(5, 0, false), ("5 more items".into(), Some(False)));
+        assert_eq!(says(1, 0, true), ("1 more item".into(), Some(True)));
+        assert_eq!(says(5, 1, false), ("5 more items, 1 needs attention".into(), Some(False)));
+        assert_eq!(says(7, 2, true), ("7 more items, 2 need attention".into(), Some(True)));
+        // a bar without an arrow: nothing is said of one
+        let (mut update, _) = tree(&m, &bar(Action::Clock), None);
+        let before = format!("{update:?}");
+        say_arrow(&mut update, Arrow { items: 0, alerts: 0, open: false });
+        assert_eq!(format!("{update:?}"), before);
+
+        let items =
+            [crate::tray::MenuItem { id: 7, label: "Network".into(), enabled: true, separator: false, checked: None, children: vec![] }];
+        let menu = MenuView { name: "More items".into(), key: crate::foldlist::MENU, items: &items, focus: Some(7) };
+        let (update, actions) = tree(&m, &bar(Action::Fold), Some(&menu));
+        let list = &update.nodes.iter().find(|(id, _)| *id == MENU).unwrap().1;
+        assert_eq!((list.role(), list.label(), list.children().len()), (Role::Menu, Some("More items"), 1));
+        assert_eq!(actions.get(&list.children()[0].0), Some(&Action::MenuEntry(crate::foldlist::MENU.into(), 7)));
+        // the reader is on the row that the keys have reached, and on none that is not there
+        assert_eq!(update.focus, list.children()[0]);
+        for focus in [None, Some(8)] {
+            assert_eq!(tree(&m, &bar(Action::Fold), Some(&MenuView { name: String::new(), focus, ..menu })).0.focus, ROOT);
+        }
+    }
+
+    /// The one desktop the bar has room for says which it is of how many, and a timer its minutes, not a new text every second.
+    #[test]
+    fn a_small_pill_still_has_its_whole_name() {
+        let mut m = crate::quick::tests_model();
+        m.status.desktops = vec![Default::default(); 5];
+        m.status.current = 1;
+        let name = |m: &Model, a: &Action| describe(a, m).unwrap().1;
+        assert_eq!(name(&m, &Action::Desktops), "Desktop 2 of 5");
+        m.addons = vec![crate::addons::parse("timer", "Timer", r#"{"text":"Tea {countdown}","until":1000}"#)];
+        let left = |m: &mut Model, s: i64| {
+            m.now_secs = 1000 - s;
+            name(m, &Action::Addon(0))
+        };
+        assert_eq!(left(&mut m, 720), "Timer, Tea 12 minutes left");
+        assert_eq!((left(&mut m, 719), left(&mut m, 661)), (left(&mut m, 720), left(&mut m, 720)));
+        assert_eq!((left(&mut m, 60).as_str(), left(&mut m, 0).as_str()), ("Timer, Tea 1 minute left", "Timer, Tea 0 minutes left"));
+    }
+
     /// The Windows-style layout's date and time button says the unread count and Do not disturb, and the open notification
     /// centre is a dialog of buttons named for what they do (Do not disturb with its state, a group's "+N", Focus's minutes); a
     /// reader's click on one is the click.

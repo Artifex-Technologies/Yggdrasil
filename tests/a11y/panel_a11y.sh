@@ -11,11 +11,13 @@
 # Fylgja's Wallpaper section lists its pictures, the one in use as "current"; that a question which waits for an answer has its
 # buttons in the kept list, where a reader's click answers it at once, and the keyboard once it was there to be read
 # (YGGDRASIL_PANEL_SEEN_MS makes that three seconds here; a debug build alone reads it), for as long as its program waits; that a
-# text longer than its row is read whole, and has a caret in the open list that a reader's click and the keyboard press; and, in
-# the Windows-style layout, that quick settings (opened by the call Super+A makes) is a dialog whose tiles, arrows and sliders say
-# what they are and their state, with the made-up Wi-Fi, Bluetooth and sound of tests/screenshots/panel-fixture.json
-# (YGGDRASIL_PANEL_FIXTURE, which only a debug build reads), and that a reader's click on the Wi-Fi arrow opens the Wi-Fi page
-# with its networks.
+# text longer than its row is read whole, and has a caret in the open list that a reader's click and the keyboard press; that the
+# arrow of a bar with more on it than it has room for says how many things are behind it and whether its list is open, that the
+# list has them by name, a reader's click on one is a click on its pill and the reader follows the keys along them, and that the sign
+# of a shared screen is on that bar; and, in the Windows-style layout, that quick settings (opened by the call Super+A makes) is a
+# dialog whose tiles, arrows and sliders say what they are and their state, with the made-up Wi-Fi, Bluetooth and sound of
+# tests/screenshots/panel-fixture.json (YGGDRASIL_PANEL_FIXTURE, which only a debug build reads), and that a reader's click on the
+# Wi-Fi arrow opens the Wi-Fi page with its networks.
 #
 #   tests/a11y/panel_a11y.sh [path/to/yggdrasil-panel]
 #       default panel: target/debug/yggdrasil-panel; Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else
@@ -292,6 +294,71 @@ check "Enter closes the row" tree_until caret hidden
 check "with the whole text still there for the reader" whole_text
 ctl key Escape > /dev/null
 check "no caret once the list is closed" tree_until no_caret
+
+# more on the bar than it has room for (YGG-585): on a small screen two add-ons with texts too long for it and one that wants
+# attention, which go behind the arrow with the one from the start, and the sign of a shared screen, which a line in bar-hidden does
+# not take away
+ctl resize HEADLESS-1 1024x768 > /dev/null
+printf 'screen-sharing\n' > "$W/home/.config/yggdrasil/bar-hidden"
+printf '{"text": "Sharing", "state": "alert"}\n' > "$W/sharing.json"
+printf 'kind = bar-item\nname = Screen sharing\nfile = %s\n' "$W/sharing.json" > "$W/addons/screen-sharing.conf"
+printf '#!/bin/sh\n: > "%s"\n' "$W/opened" > "$W/open"
+chmod +x "$W/open"
+printf '{"text": "Almost full", "state": "warn"}\n' > "$W/first.json"
+printf 'kind = bar-item\nname = First\nfile = %s\nopen = %s\n' "$W/first.json" "$W/open" > "$W/addons/crowd-1.conf"
+for n in 2 3; do printf 'kind = bar-item\nname = Number %s\ntext = %s\n' "$n" "as much text as an add-on may have here" > "$W/addons/crowd-$n.conf"; done
+bar() { under 'tool bar "Top bar"' "$1"; }
+behind="4 more items, 1 needs attention"
+arrow="toggle button \"$behind\" - What the bar has no room for"
+open_list() { walk --states 2> /dev/null | grep -qxF "      $arrow [pressed] actions=click"; }
+closed_list() { walk --states 2> /dev/null | grep -qxF "      $arrow actions=click"; }
+until_true() { for _ in $(seq 25); do "$@" && return; sleep 0.2; done; return 1; }
+check "the arrow of a crowded bar says how many are behind it" tree_until bar "$arrow actions=click"
+echo "What a screen reader finds of a crowded bar:"
+sed -n '/^    tool bar "Top bar"/,/^    [^ t]/p' "$W/tree"
+check "the sign of a shared screen is beside it" bar 'button "Screen sharing, Sharing" - Opens its details actions=click'
+check "its list is closed, it says" closed_list
+walk --press "$behind"
+check "a reader's click on it opens the list, with its rows by name" tree_until under 'menu "More items"' 'menu item "First, Almost full" actions=click'
+check "and the others in it" under 'menu "More items"' 'menu item "Test add-on, 42" actions=click'
+check "its list is open, it says" open_list
+walk --press "$behind"
+check "a second click closes it" until_true closed_list
+walk --press "$behind"
+tree_until under 'menu "More items"' 'menu item "First, Almost full" actions=click'
+walk --press "First, Almost full"
+check "a reader's click on a row is a click on its pill" until_true [ -e "$W/opened" ]
+check "and closes the list" until_true closed_list
+walk --press "$behind"
+for _ in $(seq 50); do [ "$(ctl focus | cut -f1,2)" = "$start_menu" ] && break; sleep 0.1; done
+ctl key End > /dev/null
+on_row() { reader=$(walk --focused 2> /dev/null); [ "$reader" = "$1" ]; }
+until_true on_row 'menu item "Test add-on, 42"'
+check "the reader's focus on the row the keys moved to (${reader:-nothing})" [ "$reader" = 'menu item "Test add-on, 42"' ]
+for x in 500 501; do ctl pointer "$x" 400 > /dev/null; done
+until_true on_row ""
+check "none once the pointer moves over the list (${reader:-nothing})" [ -z "$reader" ]
+ctl key End > /dev/null
+until_true on_row 'menu item "Test add-on, 42"'
+ctl key Escape > /dev/null
+check "Escape closes the list" until_true closed_list
+until_true on_row ""
+check "no focus left in the panel then (${reader:-nothing})" [ -z "$reader" ]
+walk --press "$behind"
+until_true open_list
+ctl key End > /dev/null
+until_true on_row 'menu item "Test add-on, 42"'
+ctl resize HEADLESS-1 1024x760 > /dev/null # the bar is made anew, and the list goes with it
+until_true closed_list
+walk --press "$behind"
+until_true open_list
+on_row ""
+check "opened anew the list has no row lit (${reader:-nothing})" [ -z "$reader" ]
+rm "$W"/addons/crowd-*.conf
+no_arrow() { ! grep -qE 'more items?|"More items"' "$W/tree"; }
+check "no arrow and no list once there is room for everything" tree_until no_arrow
+check "but the sign" bar 'button "Screen sharing, Sharing" - Opens its details actions=click'
+ctl resize HEADLESS-1 1920x1080 > /dev/null
 
 # quick settings (the Windows-style layout, YGG-20): the panel follows panel.conf at once; the D-Bus call Super+A makes opens it
 printf 'layout = windows\n' > "$W/home/.config/yggdrasil/panel.conf"

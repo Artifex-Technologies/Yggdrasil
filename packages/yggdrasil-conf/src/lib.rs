@@ -31,6 +31,7 @@ pub mod osk;
 pub mod power_supply;
 pub mod secure_boot;
 pub mod shortcuts;
+pub mod signs;
 pub mod tiling;
 pub mod tools;
 pub mod wallpapers;

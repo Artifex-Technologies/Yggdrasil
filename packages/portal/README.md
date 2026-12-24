@@ -17,7 +17,8 @@ gnome-keyring's, the rest is the GTK backend's, and global shortcuts through the
 While a screen is shared the bar says so: the portal writes `~/.local/state/yggdrasil/screen-sharing.json` whenever sharing
 starts or stops (and "off" when it starts, so a portal that ended leaves no stale pill), and the bar's screen sharing item
 (`data/screen-sharing.conf`, a `bar-item` integration, docs/INTEGRATIONS.md) shows a red "Sharing" pill with the screen-shared
-icon. Its card names each program (by its menu entry, else "A program") with the screens it sees, and **Stop sharing** runs
+icon. It is one of the bar's signs: it never goes behind the bar's arrow and has no switch in Settings. Its card names each
+program (by its menu entry, else "A program") with the screens it sees, and **Stop sharing** runs
 `yggdrasil-portal --stop-sharing`, which asks the running portal (`org.yggdrasil.ScreenSharing.StopAll` at
 `/org/yggdrasil/ScreenSharing`) to end every share at once; each session then says Closed, so the program knows.
 

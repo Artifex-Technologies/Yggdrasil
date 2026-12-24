@@ -55,6 +55,17 @@ pub enum Bt {
     Connected,
 }
 
+impl Bt {
+    /// The bar's icon for it.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Bt::Off => "bluetooth-disabled-symbolic",
+            Bt::Connected => "bluetooth-active-symbolic",
+            Bt::Missing | Bt::On => "bluetooth-paired-symbolic",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Desktop {
     pub id: String,
