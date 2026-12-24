@@ -144,6 +144,37 @@ so.
 Used by: Labyrinth OS's labyrinth-apps (`never_synced`), through which go the optional parts labyrinth-first-components
 installs at the first login and the component installs of Agora and the device offers.
 
+### Package transactions (`/run/agora`, `yggdrasil-agora-packages@ID.service`)
+
+What Agora's root helper (`/usr/lib/agora/pkg-root`, packages/agora-helpers) is asked to do for Agora, the device offers,
+Settings or a component runs in a service of the system, `yggdrasil-agora-packages@ID.service`, so it goes on when the desktop
+ends. The ID is digits and a `-`. `/run/agora` (0755) has the files of each. Everybody may read them, root alone writes them:
+
+- `ID.json`, replaced in one step and never written in place: `uid` (who asked), `cancel` (the path of the cancel file), `words`
+  (a list: `pacman` and its arguments, with `SNAP_PAC_SKIP=y` before it for an install without snapshots, or `component`,
+  `setup` or `teardown`, and ids), `began` (milliseconds since 1970) and, once it is over, `code` and `ended`. `code` is the
+  exit code: pacman's own, 130 after a cancel, 256 minus N when the signal N ended it.
+- `ID.log`: what it prints, from the beginning, pacman's lines in English. `ID.err`: its standard error, when who asked has a
+  place of its own for that.
+- `ID.alive`: a named pipe that the service holds open for writing while it runs. A transaction runs as long as `ID.json` has no
+  `code` and this pipe has a writer: opened with `O_NONBLOCK`, a read says `EAGAIN` then. At the end of the file, or without the
+  pipe, the service is gone, and one without a `code` was killed. systemd is no witness: an update of systemd starts it anew in
+  the middle.
+- Other names there (`ID.asked`, `ID.new`) are not for readers.
+
+The files of a transaction that is over go when a later one begins. The last one that is over stays until then, and so does one
+that ended within the last minute. A restart empties the folder. In Rust this is `pkg_root::service` (`all`, `alive`, `follow`).
+
+At a shutdown that nothing holds back, systemd waits up to 30 minutes for a pacman that has begun to change packages, before it
+ends the network and the file systems. A request goes without a service, as every one did before, where systemd does not run the
+computer or does not start the unit, when pacman may ask something, and for `pacman -D`.
+
+With a service and without one, who starts the helper gets the same lines in the same order and the same exit code. A cancel ends
+pacman with SIGINT (and SIGHUP a second later), at which it lets go of its lock. pacman's lines are English in every language.
+
+Used by: Agora, which shows what runs or ended without it ([MARKETPLACE.md](MARKETPLACE.md), "When the desktop ends in the
+middle").
+
 ### The operating system's catalog file (`catalog` in a `packages` integration file)
 
 The JSON file Agora lists apps from: `apps` (each with `id`, `name`, `category`, `subcategory`, a `source` of type `pacman`,
