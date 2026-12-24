@@ -305,7 +305,8 @@ With one button, or another expiry, it goes after its time as any other. While i
 `ActionInvoked` and `NotificationClosed` go to that one alone, a `Notify` with its number from another connection gets a new number,
 and a `CloseNotification` from another does nothing. A question that finds 200 waiting is closed at once with reason 4. Anything else
 is replaced and closed by its number from any connection, and its signals go to everyone. The whole rule:
-[NOTIFICATIONS.md](NOTIFICATIONS.md), "A question that waits for an answer".
+[NOTIFICATIONS.md](NOTIFICATIONS.md), "A question that waits for an answer". Of any notification's title and text 1,000 characters
+each are kept and can be read in the list; what goes beyond is cut off.
 Used by: Labyrinth OS (the firewall's "Let this program out?" and the malware scan's "Malware quarantined", both by `notify-send`).
 
 ### The screen reader switch (`/usr/bin/yggdrasil-screen-reader`) and the session's autostart target

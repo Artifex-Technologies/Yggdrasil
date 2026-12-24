@@ -39,8 +39,8 @@ click on the card, when the pointer opened it); then:
 The focus is a ring in the accent round the title, as the start menu rings its focused button. It shows only once a key was
 used: a click or the wheel hides it, and the next key brings it back from the open section. Moving the focus opens nothing;
 only Enter or Space does, as a click on the title does. The titles are one row, so ↑ and ↓ do nothing; what is inside a section
-(the tiles, sliders and buttons) is still reached with the mouse only, but for the buttons of a question in Notifications
-([NOTIFICATIONS.md](NOTIFICATIONS.md), "A question that waits for an answer"). A screen reader follows the focus: the titles are the
+(the tiles, sliders and buttons) is still reached with the mouse only, but for the carets of long texts and the buttons of a
+question in Notifications ([NOTIFICATIONS.md](NOTIFICATIONS.md)). A screen reader follows the focus: the titles are the
 bar's buttons "Fylgja, Controls" to "Fylgja, Power" (`packages/panel/src/a11y.rs`), and the one with the ring has the reader's
 focus. Nothing runs or redraws while no key is pressed.
 
@@ -61,7 +61,7 @@ of its own: `yggdrasil-clipboard` (Super+V), see [packages/clipboard/README.md](
 | Controls | Built: tiles for Wi-Fi (tap = radio on/off, chevron = Settings), Bluetooth (same), Audio (tap = mute, chevron = a drop-down list of outputs over the card, shown only when there is an output), Night Light (tap = on/off, chevron = a drop-down under the tile with the temperature, 1,500-5,500 K, on a slider painted in the colours it gives, and a Night Light settings button that opens Settings > Displays, where the schedule and the gradual fade are; the icon is the one omarchy-nightlight shows, Material Design Icons' theme-light-dark; see below) and Dark mode; the master volume bar (click a point or drag to set the level; the app sliders drag too) with a caret, shown only while an app is playing sound, that drops down a mixer (every app playing sound, each with its own slider); and a now-playing card (left out, so the card gets shorter, when nothing is playing) with the cover (the browser's video thumbnail when the browser gives one), title, artist, buttons and progress |
 | Today | Built: time with seconds, full date, number of open windows |
 | Stats | Built: ring gauges for CPU (name, clock, process count), GPU (name, load, clock, VRAM used / total) and RAM (used / total, free); under them the disk (name, used / total), network speed now (down, up) and uptime; on the right the top apps by CPU or RAM (a switch), and an internet speed test. Read once a second only while Stats is showing. The speed test runs only when its button is pressed: it downloads about 40 MB and uploads about 15 MB against Cloudflare's speed servers (`speed.cloudflare.com`) with `curl` |
-| Notifications | Built: grouped by app, newest group first; open a group to list them, click one to go to the app, a question that waits has its buttons (Allow / Deny), by the mouse or with Down, the arrows and Enter, Clear all (see NOTIFICATIONS.md). Replaced the old Apps section |
+| Notifications | Built: grouped by app, newest group first; open a group to list them, click one to go to the app, a caret opens a long text out to all of it and a question that waits has its buttons (Allow / Deny), by the mouse or with Down, the arrows and Enter, Clear all (see NOTIFICATIONS.md). Replaced the old Apps section |
 | Wallpaper | Built: thumbnails of the pictures on offer (the built-in ones and folders of my own), the one in use marked, click to apply (the panel draws the wallpaper itself and keeps the chosen picture's path in `~/.config/yggdrasil/wallpaper`; no KDE tool), pages; folders of my own added and removed; a slideshow (see below) |
 | Power | Built: Lock, Sleep, Hibernate (when the machine can), Restart, Shut down |
 
