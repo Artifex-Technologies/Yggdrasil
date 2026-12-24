@@ -765,6 +765,10 @@ yet.
   Encryption applies to / only. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is
   on it, and its firmware fallback file is left alone; when it holds Windows' boot manager, the boot menu gets an entry for
   Windows ("Windows in the boot menu", below).
+  A kept partition with a FAT file system is checked before it is mounted (`fsck.fat -a`), as each start of the new system does it
+  by its line in fstab. A power cut can leave two files there that have the same clusters, and the check cuts one of them short: it
+  must not find that later in a file that the install has written. A sound file system is not changed
+  (`a_kept_fat_partition_is_checked_before_it_is_mounted`).
 
   On systemd-boot a plan may also have a boot partition: mount point `/boot`, format vfat, `kind` xbootldr for a new one, and
   that kind for nothing else ("a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot";
@@ -913,8 +917,9 @@ above:
   --esp-path=ESP [--boot-path=/boot] --variables=no --random-seed=no --make-entry-directory=no` inside the new system
   (the firmware's entry waits for step 9). An OS's hook that makes the UKIs may ask the file system of `/boot` whether
   it is sound before it writes there, and gets no true answer while another program writes. On an EFI partition kept as
-  it is nothing changes before the Install click, as another system may start from it (step 9). On the one made or
-  formatted now `EFI/systemd/systemd-bootx64.efi` must be what bootctl copies, the new system's
+  it is nothing changes before the Install click, as another system may start from it (step 9), except that a damaged one
+  is repaired before it is mounted (`fsck.fat -a`, above). On the one made or formatted now
+  `EFI/systemd/systemd-bootx64.efi` must be what bootctl copies, the new system's
   `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` when it has one (bootctl(1), "SIGNED .EFI FILES") and else its
   `systemd-bootx64.efi` (bootctl inside the new system may exit 0 having done nothing, or leave an older one), or the
   install stops; `loader/loader.conf` on the EFI partition (`/boot/loader/loader.conf`, or `/efi/loader/loader.conf`
