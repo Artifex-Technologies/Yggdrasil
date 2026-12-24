@@ -7,8 +7,13 @@
 //! is always a full upgrade (-S -y becomes -Syu) are accepted, with a short list of plain options; --config may only name
 //! /etc/pacman.conf, --ignore only a plain list of names, -U only real package files. The cancel file must be in the invoking
 //! user's runtime folder (/run/user/PKEXEC_UID/agora/). While pacman runs (in a session of its own) the file is looked for
-//! every 0.25 s: on cancel pacman is stopped (SIGTERM to its group, SIGKILL after 15 s), the packages this run installed are
-//! removed, the package files it downloaded deleted, and the exit code is 130. Nothing else is changed.
+//! every 0.25 s: on cancel pacman is stopped (SIGINT to its group, at which it lets go of its lock, SIGHUP a second later, SIGKILL
+//! after ten minutes), the packages this run installed are removed, the package files it downloaded deleted, and the exit code is
+//! 130. Nothing else is changed.
+//!
+//! Where systemd runs the computer, a service of its own does the work, which goes on when the desktop ends (service.rs), and
+//! pkg-root prints what that prints. pkg-root does it itself where the service does not start, for a mark (-D, no package
+//! changes), and where pacman may ask something (no --noconfirm, or a terminal as standard input).
 //!
 //!   pkexec /usr/lib/agora/pkg-root CANCELFILE SNAP_PAC_SKIP=y pacman -S ...
 //!
@@ -33,6 +38,7 @@
 
 pub mod broker;
 pub mod serve;
+pub mod service;
 pub mod sudo;
 
 use std::collections::BTreeSet;
@@ -86,13 +92,16 @@ pub fn valid_cancel_file(path: &str, pkexec_uid: &str) -> bool {
     pycompat::normpath(path).starts_with(&base) && !path.contains("..")
 }
 
-/// What will run: pacman's arguments (with -S -y made -Syu), whether it installs (then a cancel removes what it added), and
-/// whether snap-pac is told to take no snapshots.
+/// What will run: pacman's arguments (with -S -y made -Syu) and the packages among them, whether it installs (then a cancel
+/// removes what it added), whether snap-pac is told to take no snapshots, and whether it is the service's to do (service.rs): it
+/// changes packages, and pacman asks nothing.
 #[derive(Debug, PartialEq)]
 pub struct Plan {
     pub args: Vec<String>,
+    pub packages: Vec<String>,
     pub installing: bool,
     pub no_snapshots: bool,
+    pub served: bool,
 }
 
 /// The script's checks, in its order. `argv` is everything after the program's name.
@@ -173,7 +182,8 @@ pub fn plan(argv: &[String], pkexec_uid: &str, is_file: &dyn Fn(&str) -> bool) -
             }
         }
     }
-    Ok(Plan { args, installing: ops[0] == "-S" || ops[0] == "-U", no_snapshots })
+    let served = ops[0] != "-D" && options.iter().any(|o| o == "--noconfirm");
+    Ok(Plan { installing: ops[0] == "-S" || ops[0] == "-U", args, packages, no_snapshots, served })
 }
 
 /// A component's root steps: `COMMAND setup|teardown ID...`.
@@ -262,7 +272,7 @@ pub fn run_component(p: &ComponentPlan, cancel_file: &str, user: &str) -> Result
     c.env("SUDO_USER", user).stdin(Stdio::null());
     own_session(&mut c);
     let mut child = c.spawn().map_err(|e| format!("{}: {e}", p.command.display()))?;
-    let (status, cancelled) = wait_or_cancel(&mut child, cancel_file)?;
+    let (status, cancelled) = wait_or_cancel(&mut child, cancel_file, libc::SIGTERM, &|_| true)?;
     Ok(if cancelled { 130 } else { exit_of(status) })
 }
 
@@ -277,24 +287,37 @@ fn own_session(c: &mut Command) {
     }
 }
 
-/// Waits for `child` (the leader of its own process group); when the cancel file appears, the group is stopped (SIGTERM, SIGKILL
-/// after 15 s). The exit status, and whether it was cancelled.
-fn wait_or_cancel(child: &mut Child, cancel_file: &str) -> Result<(ExitStatus, bool), String> {
+/// Waits for `child` (the leader of its own process group); when the cancel file appears, the group is stopped (`signal`, SIGHUP a
+/// second after a SIGINT, SIGKILL when that does not help). The same when systemd stops the service, if `may_stop` says that the
+/// child can be. The exit status, and whether it was cancelled.
+fn wait_or_cancel(child: &mut Child, cancel_file: &str, signal: i32, may_stop: &dyn Fn(i32) -> bool) -> Result<(ExitStatus, bool), String> {
     let pgid = child.id() as i32;
     loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             return Ok((s, false));
         }
-        if Path::new(cancel_file).exists() {
-            unsafe { libc::killpg(pgid, libc::SIGTERM) };
-            let until = Instant::now() + Duration::from_secs(15);
+        if Path::new(cancel_file).exists() || service::stopping() && may_stop(pgid) {
+            // SIGCONT: one that `may_stop` holds still
+            unsafe {
+                libc::killpg(pgid, signal);
+                libc::killpg(pgid, libc::SIGCONT);
+            }
+            let (told, mut hung_up) = (Instant::now(), signal != libc::SIGINT);
+            // pacman ends after the package at hand: a large one takes a slow computer minutes, and killed in it pacman would leave
+            // half of it, and its lock
+            let patience = Duration::from_secs(if signal == libc::SIGINT { 600 } else { 15 });
             loop {
                 if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
                     return Ok((s, true));
                 }
-                if Instant::now() >= until {
+                if told.elapsed() >= patience {
                     unsafe { libc::killpg(pgid, libc::SIGKILL) };
                     return Ok((child.wait().map_err(|e| e.to_string())?, true));
+                }
+                // pacman does not hear SIGINT while a download program runs (XferCommand); it goes on with the next server
+                if !hung_up && told.elapsed() >= Duration::from_secs(1) {
+                    unsafe { libc::killpg(pgid, libc::SIGHUP) };
+                    hung_up = true;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -349,6 +372,8 @@ pub fn run(plan: &Plan, cancel_file: &str) -> Result<i32, String> {
     let started = now();
     let pacman = || {
         let mut c = Command::new("pacman");
+        // Agora and the service read what it says
+        c.env("LC_ALL", "C.UTF-8");
         // its hooks, snap-pac's among them, have its environment
         c.envs(plan.no_snapshots.then(|| sudo::NO_SNAPSHOTS.split_once('=')).flatten());
         c
@@ -357,7 +382,8 @@ pub fn run(plan: &Plan, cancel_file: &str) -> Result<i32, String> {
     c.args(&plan.args);
     own_session(&mut c);
     let mut child = c.spawn().map_err(|e| format!("pacman: {e}"))?;
-    let (status, mut cancelled) = wait_or_cancel(&mut child, cancel_file)?;
+    // SIGINT: pacman lets go of its lock then, which SIGTERM would leave behind for the clean-up below and every later install
+    let (status, mut cancelled) = wait_or_cancel(&mut child, cancel_file, libc::SIGINT, &service::held_before_changes)?;
     if !cancelled && Path::new(cancel_file).exists() && status.code() == Some(0) && plan.installing {
         // cancelled just as it finished: undo it all the same
         cancelled = true;
@@ -378,6 +404,48 @@ pub fn run(plan: &Plan, cancel_file: &str) -> Result<i32, String> {
     Ok(130)
 }
 
+/// A request that the rules allow.
+enum Work {
+    Packages(Plan),
+    /// with the name of the user who asked
+    Component(ComponentPlan, String),
+}
+
+fn checked(argv: &[String], uid: &str) -> Result<Work, Refused> {
+    if argv.get(1).is_none_or(|a| a != "component") {
+        return plan(argv, uid, &|p| Path::new(p).is_file()).map(Work::Packages);
+    }
+    let plan = component_plan(argv, uid, &INTEGRATIONS.map(PathBuf::from), 0)?;
+    let user = user_name(uid).ok_or_else(|| Refused(format!("no user has the id {uid}")))?;
+    Ok(Work::Component(plan, user))
+}
+
+/// Checks a request and does it: `here`, or by the service (service.rs) when there is one for it. The exit code.
+fn answer(argv: &[String], uid: &str, here: bool) -> i32 {
+    let work = match checked(argv, uid) {
+        Ok(work) => work,
+        Err(Refused(m)) => {
+            eprintln!("agora pkg-root: {m}");
+            return 2;
+        }
+    };
+    let served = match &work {
+        Work::Packages(p) => p.served,
+        Work::Component(..) => true,
+    };
+    if let Some(code) = (served && !here).then(|| service::ask(argv, uid)).flatten() {
+        return code;
+    }
+    let done = match &work {
+        Work::Packages(p) => run(p, &argv[0]).map_err(|e| format!("unexpected error: {e}")),
+        Work::Component(p, user) => run_component(p, &argv[0], user),
+    };
+    done.unwrap_or_else(|e| {
+        eprintln!("agora pkg-root: {e}");
+        1
+    })
+}
+
 /// The helper: `argv` without the program's name.
 pub fn main(argv: &[String]) -> i32 {
     // Agora's one helper for a while (serve.rs): every request a fresh run of this program, with every rule below
@@ -386,32 +454,10 @@ pub fn main(argv: &[String]) -> i32 {
         return serve::serve(&me, std::io::stdin(), std::io::stdout().lock(), serve::IDLE, serve::AT_MOST);
     }
     let uid = std::env::var("PKEXEC_UID").unwrap_or_default();
-    if argv.get(1).is_some_and(|a| a == "component") {
-        let dirs: Vec<PathBuf> = INTEGRATIONS.iter().map(PathBuf::from).collect();
-        let plan = component_plan(argv, &uid, &dirs, 0);
-        return match plan.and_then(|p| user_name(&uid).map(|u| (p, u)).ok_or(Refused(format!("no user has the id {uid}")))) {
-            Err(Refused(m)) => {
-                eprintln!("agora pkg-root: {m}");
-                2
-            }
-            Ok((p, user)) => run_component(&p, &argv[0], &user).unwrap_or_else(|e| {
-                eprintln!("agora pkg-root: {e}");
-                1
-            }),
-        };
-    }
-    match plan(argv, &uid, &|p| Path::new(p).is_file()) {
-        Err(Refused(m)) => {
-            eprintln!("agora pkg-root: {m}");
-            2
-        }
-        Ok(p) => match run(&p, &argv[0]) {
-            Ok(code) => code,
-            Err(e) => {
-                eprintln!("agora pkg-root: unexpected error: {e}");
-                1
-            }
-        },
+    match argv {
+        // systemd's to start: pkexec always says who asked
+        [run, id] if run == "--run" && uid.is_empty() => service::run(id),
+        _ => answer(argv, &uid, false),
     }
 }
 

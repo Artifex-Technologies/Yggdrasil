@@ -1,0 +1,22 @@
+# One install, update or removal of Agora's administrator helper, started by pkg-root itself (packages/agora-helpers,
+# src/service.rs; the ID is of its making): a service of the system, so that the end of the desktop's session is not pacman's.
+[Unit]
+Description=Agora: installing, updating or removing packages
+Documentation=https://github.com/Artifex-Technologies/Yggdrasil/blob/main/packages/agora-helpers/README.md
+# at a shutdown this is stopped before them; the mounts are named because one marked nofail is not in local-fs.target
+After=network.target nss-lookup.target remote-fs.target boot.mount efi.mount boot-efi.mount
+# `systemctl isolate` ends the desktop, and not this
+IgnoreOnIsolate=yes
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/agora/pkg-root --run %i
+Environment=PATH=/usr/sbin:/usr/bin HOME=/root LC_ALL=C.UTF-8
+# its own slice would stay behind
+Slice=system.slice
+# a stop is said to pkg-root alone, which ends pacman as long as nothing is changed and waits for it after that
+KillMode=mixed
+TimeoutStopSec=30min
+# one program killed for its memory (a driver's build in a hook) must not end the update around it
+OOMPolicy=continue
