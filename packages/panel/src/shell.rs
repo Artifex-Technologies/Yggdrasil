@@ -6,7 +6,9 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
 
 use crate::apps::{self, App};
+use crate::barplan::{self, Fold, Item, Show, Which};
 use crate::paint::{self, Fonts, Icons, Rgba};
+use crate::pills;
 use yggdrasil_conf::{ColorMode, DockPos, PanelConf, TaskbarEdge};
 
 // Window state flags (as the panel keeps them; set from wlr-foreign-toplevel's states).
@@ -57,6 +59,8 @@ pub fn look(mode: ColorMode, opacity: u32, dark: bool) -> Look {
 }
 
 pub const BAR_H: u32 = 28;
+/// How wide the closed notch is.
+pub const NOTCH_W: f32 = 150.0;
 
 /// The bar's height for `c`: `BAR_H`, grown with the text size (Settings > Accessibility; the bar is drawn `paint::zoom` times
 /// bigger, pills, text and icons alike).
@@ -242,6 +246,8 @@ pub enum Action {
     Workspace(usize),
     /// The "+" that adds a desktop.
     NewWorkspace,
+    /// The one desktop that is shown, where the bar has no room for all of them: the list of them.
+    Desktops,
     Notch,
     /// One of Fylgja's section titles in the bar, by index.
     NotchSection(usize),
@@ -269,8 +275,8 @@ pub enum Action {
     Notifications,
     /// A tray icon, by its registration key: left click activates it, right click opens its menu.
     Tray(String),
-    /// The chevron beside the tray icons: the ones that are hidden, or that had no room beside the notch (their keys).
-    TrayMore(Vec<String>),
+    /// The arrow beside the tray icons: the list of what the bar has no room for (`barplan::Fold` knows it), or away with it.
+    Fold,
     /// A bar add-on's pill: its card, by index into Model::addons.
     Addon(usize),
     /// One of the notch's wallpapers (a screen reader's click on it in the Wallpaper section): make it the wallpaper.
@@ -492,7 +498,7 @@ fn paint_notch(
     let w = pix.width() as f32;
     let mut hits: Vec<Hit> = vec![];
     let base = first;
-    let nw = if m.notch_open { m.notch_w * s } else { 150.0 * s };
+    let nw = if m.notch_open { m.notch_w } else { NOTCH_W } * s;
     let nx = (w - nw) / 2.0;
     let cy_tab = h / 2.0;
     // drawn from above the edge so the top corners are square and the bottom ones round
@@ -539,8 +545,19 @@ fn paint_notch(
 }
 
 /// The top bar: no strip of its own, just pills over the wallpaper (their backdrop is the bar's
-/// opacity setting; 0 leaves floating text), a black tab in the middle where the notch will open.
-pub fn paint_bar(pix: &mut Pixmap, s: f32, slim: bool, m: &Model, fonts: &Fonts, icons: &mut Icons, hover: Option<usize>) -> Vec<Hit> {
+/// opacity setting; 0 leaves floating text), a black tab in the middle where the notch will open. What there is no room for on
+/// either side of the notch gives way as `fold` says, which keeps what this bar showed last.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap and scale, then what to draw, with what, and how it was
+pub fn paint_bar(
+    pix: &mut Pixmap,
+    s: f32,
+    slim: bool,
+    m: &Model,
+    fonts: &Fonts,
+    icons: &mut Icons,
+    hover: Option<usize>,
+    fold: &mut Fold,
+) -> Vec<Hit> {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     pix.fill(paint::color((0, 0, 0, 0)));
     let lk = look(m.conf.bar_color, m.conf.bar_opacity, m.dark);
@@ -565,7 +582,7 @@ pub fn paint_bar(pix: &mut Pixmap, s: f32, slim: bool, m: &Model, fonts: &Fonts,
     }
 
     if slim {
-        // The tiling screen's bar: the focused app on the left and the clock in the middle.
+        // The tiling screen's bar: the focused app on the left, the clock in the middle and the signs on the right.
         let name = app_name_for_bar(m);
         let nw = paint::text_width(&fonts.bold, 12.0 * s, &name) + 20.0 * s;
         pill(pix, 8.0 * s, nw);
@@ -579,264 +596,75 @@ pub fn paint_bar(pix: &mut Pixmap, s: f32, slim: bool, m: &Model, fonts: &Fonts,
         }
         paint::draw_text(pix, &fonts.regular, 12.0 * s, cx + 10.0 * s, cy, lk.text, &stamp);
         hits.push(Hit { rect: (cx, 0.0, cw, h), action: Action::Clock });
+        let mut bar = pills::Bar { pix, s, m, lk, fonts, icons, hover, hits: &mut hits };
+        fold.end = bar.draw_signs(cx / s - 2.0 * pills::END, &fold.end);
         return hits;
     }
 
     // ---- left: the start button, the desktops, the focused app's name
-    let mut x = 8.0 * s;
-    let lw = 30.0 * s;
-    pill(pix, x, lw);
-    if lit(&hits) {
-        paint::fill_rounded(pix, x, py, lw, ph, r, lk.hover);
-    }
-    let isz = (15.0 * s) as u32;
-    if let Some(ic) = icons.get_svg("logo-solid", include_str!("../assets/logo-solid.svg"), isz, lk.text) {
-        paint::draw_pixmap(pix, ic, (x + (lw - isz as f32) / 2.0) as i32, (cy - isz as f32 / 2.0).round() as i32);
-    }
-    hits.push(Hit { rect: (x, 0.0, lw, h), action: Action::Logo });
-    x += lw + 6.0 * s;
-
     let n = m.status.desktops.len().max(1);
     let slot = 22.0 * s;
     let can_add = n < crate::status::MAX_DESKTOPS;
-    let wpw = 4.0 * s * 2.0 + slot * (n as f32 + if can_add { 1.0 } else { 0.0 });
-    pill(pix, x, wpw);
-    let mut sx = x + 4.0 * s;
-    for i in 0..n {
-        let current = i == m.status.current.min(n - 1);
-        if current {
-            paint::fill_rounded(pix, sx + 1.0 * s, py + 2.0 * s, slot - 2.0 * s, ph - 4.0 * s, 5.0 * s, paint::accent(255));
-        } else if lit(&hits) {
-            paint::fill_rounded(pix, sx + 1.0 * s, py + 2.0 * s, slot - 2.0 * s, ph - 4.0 * s, 5.0 * s, lk.hover);
-        }
-        let label = (i + 1).to_string();
-        let tw = paint::text_width(&fonts.bold, 12.0 * s, &label);
-        paint::draw_text(pix, &fonts.bold, 12.0 * s, sx + (slot - tw) / 2.0, cy, if current { paint::on_accent() } else { lk.dim }, &label);
-        hits.push(Hit { rect: (sx, 0.0, slot, h), action: Action::Workspace(i) });
-        sx += slot;
-    }
-    if can_add {
-        if lit(&hits) {
-            paint::fill_rounded(pix, sx + 1.0 * s, py + 2.0 * s, slot - 2.0 * s, ph - 4.0 * s, 5.0 * s, lk.hover);
-        }
-        let tw = paint::text_width(&fonts.bold, 14.0 * s, "+");
-        paint::draw_text(pix, &fonts.bold, 14.0 * s, sx + (slot - tw) / 2.0, cy, lk.dim, "+");
-        hits.push(Hit { rect: (sx, 0.0, slot, h), action: Action::NewWorkspace });
-    }
-    x += wpw + 6.0 * s;
-
-    // The focused app's name; it gives way to the notch when the screen is narrow.
     let name = app_name_for_bar(m);
-    let nw = paint::text_width(&fonts.bold, 12.5 * s, &name) + 20.0 * s;
-    if x + nw < (w - 150.0 * s) / 2.0 - 8.0 * s {
-        pill(pix, x, nw);
-        paint::draw_text(pix, &fonts.bold, 12.5 * s, x + 10.0 * s, cy, lk.text, &name);
-    }
-
-    // An add-on's pill: its text (and icon), red or amber when it says something needs attention.
-    let addon_pill = |pix: &mut Pixmap, icons: &mut Icons, hits: &mut Vec<Hit>, rx: &mut f32, i: usize, a: &crate::addons::View| {
-        if a.off || (a.text.is_empty() && a.icon.is_empty()) {
-            return;
-        }
-        let text = a.display(m.now_secs);
-        let isz = (14.0 * s) as u32;
-        let icon_w = if a.icon.is_empty() {
-            0.0
-        } else if text.is_empty() {
-            isz as f32
-        } else {
-            isz as f32 + 6.0 * s
-        };
-        // a ring (how far a limit is used, say) after the icon, before the text
-        let ring_w = if a.ring.is_some() { isz as f32 + 6.0 * s } else { 0.0 };
-        let aw = paint::text_width(&fonts.regular, 12.0 * s, &text) + 20.0 * s + icon_w + ring_w;
-        *rx -= aw;
-        pill(pix, *rx, aw);
-        if hover == Some(hits.len()) {
-            paint::fill_rounded(pix, *rx, py, aw, ph, r, lk.hover);
-        }
-        let col = match a.level {
-            crate::addons::Level::Alert => (240, 96, 96, 255),
-            crate::addons::Level::Warn => (232, 176, 72, 255),
-            crate::addons::Level::Ok => lk.text,
-        };
-        if !a.icon.is_empty() {
-            if let Some(ic) = icons.get_tinted(&a.icon, isz, lk.text) {
-                paint::draw_pixmap(pix, ic, (*rx + 10.0 * s) as i32, (cy - isz as f32 / 2.0).round() as i32);
+    let left = [
+        Item::new(Which::Start, 30.0),
+        Item { small: Some(30.0), ..Item::new(Which::Desktops, 4.0 * 2.0 + 22.0 * (n + usize::from(can_add)) as f32) },
+        Item::new(Which::Name, paint::text_width(&fonts.bold, 12.5, &name) + 20.0),
+    ];
+    let room = pills::half(w / s);
+    fold.start = barplan::plan(&left, room, room, pills::GAP, &fold.start);
+    for part in fold.start.shown() {
+        let (x, wd) = ((pills::END + part.at) * s, part.len * s);
+        pill(pix, x, wd);
+        match part.which {
+            Which::Start => {
+                if lit(&hits) {
+                    paint::fill_rounded(pix, x, py, wd, ph, r, lk.hover);
+                }
+                let isz = (15.0 * s) as u32;
+                if let Some(ic) = icons.get_svg("logo-solid", include_str!("../assets/logo-solid.svg"), isz, lk.text) {
+                    paint::draw_pixmap(pix, ic, (x + (wd - isz as f32) / 2.0) as i32, (cy - isz as f32 / 2.0).round() as i32);
+                }
+                hits.push(Hit { rect: (x, 0.0, wd, h), action: Action::Logo });
             }
-        }
-        if let Some(p) = a.ring {
-            let (rcx, rr) = (*rx + 10.0 * s + icon_w + isz as f32 / 2.0, isz as f32 / 2.0 - 1.5 * s);
-            paint::stroke_arc(pix, rcx, cy, rr, 2.2 * s, 1.0, (lk.text.0, lk.text.1, lk.text.2, 60));
-            paint::stroke_arc(pix, rcx, cy, rr, 2.2 * s, p / 100.0, col);
-        }
-        paint::draw_text(pix, &fonts.regular, 12.0 * s, *rx + 10.0 * s + icon_w + ring_w, cy, col, &text);
-        hits.push(Hit { rect: (*rx, 0.0, aw, h), action: Action::Addon(i) });
-        *rx -= 6.0 * s;
-    };
-
-    // ---- right: the battery, network, Bluetooth, the clock (24 hours)
-    let mut rx = w - 8.0 * s;
-    // The date and the time in one pill; clicking it opens the calendar.
-    let stamp = format!("{}   {}", m.date, m.clock);
-    let cw = paint::text_width(&fonts.regular, 12.5 * s, &stamp) + 20.0 * s;
-    rx -= cw;
-    pill(pix, rx, cw);
-    if lit(&hits) {
-        paint::fill_rounded(pix, rx, py, cw, ph, r, lk.hover);
-    }
-    paint::draw_text(pix, &fonts.regular, 12.5 * s, rx + 10.0 * s, cy, lk.text, &stamp);
-    hits.push(Hit { rect: (rx, 0.0, cw, h), action: Action::Clock });
-    rx -= 6.0 * s;
-
-    // A laptop's battery, right beside the clock (an add-on of Settings' own; it says "off" on a computer with no battery)
-    // drawn as on a Mac: "72%" and a battery that fills to the level (green with a bolt while charging, amber and red when low)
-    if let Some((i, a, (pct, charging))) =
-        m.addons.iter().enumerate().find_map(|(i, a)| (a.id == BATTERY_ADDON).then(|| battery_pill(a)).flatten().map(|b| (i, a, b)))
-    {
-        let label = format!("{}%", pct.round() as u32);
-        let tw = paint::text_width(&fonts.regular, 12.5 * s, &label);
-        // the battery is 23 units and its nub 2 (draw_battery)
-        let aw = 10.0 * s + tw + 6.0 * s + 25.0 * s + 10.0 * s;
-        rx -= aw;
-        pill(pix, rx, aw);
-        if lit(&hits) {
-            paint::fill_rounded(pix, rx, py, aw, ph, r, lk.hover);
-        }
-        paint::draw_text(pix, &fonts.regular, 12.5 * s, rx + 10.0 * s, cy, lk.text, &label);
-        draw_battery(pix, s, (rx + 10.0 * s + tw + 6.0 * s) / s, cy / s, pct, charging, a.level, lk.text);
-        hits.push(Hit { rect: (rx, 0.0, aw, h), action: Action::Addon(i) });
-        rx -= 6.0 * s;
-    }
-
-    // Unread notifications: a small purple count beside the clock; clicking it opens the list.
-    let unread = m.notifs.unread_count();
-    if unread > 0 {
-        let label = if unread > 9 { "9+".to_string() } else { unread.to_string() };
-        let bw = (paint::text_width(&fonts.bold, 11.5 * s, &label) + 16.0 * s).max(24.0 * s);
-        rx -= bw;
-        paint::fill_rounded(pix, rx, py, bw, ph, r, paint::accent(if paint::high_contrast() { 255 } else { 235 }));
-        paint::draw_text(
-            pix,
-            &fonts.bold,
-            11.5 * s,
-            rx + (bw - paint::text_width(&fonts.bold, 11.5 * s, &label)) / 2.0,
-            cy,
-            paint::hc_or((255, 255, 255, 255), paint::on_accent()),
-            &label,
-        );
-        hits.push(Hit { rect: (rx, 0.0, bw, h), action: Action::Notifications });
-        rx -= 6.0 * s;
-    }
-
-    // The tray: the icons apps put in the notification area, right to left, beside the system icons. On a narrow screen
-    // they must not run into the notch (Fylgja) in the middle: what is still to come on the left of them (add-ons, the
-    // network and Bluetooth icons) is set aside first, and the icons with no room go into the chevron's list.
-    {
-        let tsz = (16.0 * s) as u32;
-        let tw = 26.0 * s;
-        let notch_w = if m.notch_open { m.notch_w * s } else { 150.0 * s };
-        let notch_right = (w + notch_w) / 2.0 + 8.0 * s;
-        let addons_w: f32 = m
-            .addons
-            .iter()
-            .filter(|a| !(a.off || (a.text.is_empty() && a.icon.is_empty())))
-            .map(|a| {
-                let text = a.display(m.now_secs);
-                let icon_w = if a.icon.is_empty() {
-                    0.0
-                } else if text.is_empty() {
-                    14.0 * s
-                } else {
-                    20.0 * s
-                };
-                let ring_w = if a.ring.is_some() { 20.0 * s } else { 0.0 };
-                paint::text_width(&fonts.regular, 12.0 * s, &text) + 26.0 * s + icon_w + ring_w
-            })
-            .sum();
-        let system_w = (if m.status.bt != crate::status::Bt::Missing { 2.0 } else { 1.0 }) * 34.0 * s;
-        // an icon a bar add-on stands in for is neither in the tray nor behind its arrow: its entries are on that add-on's card
-        let in_tray = |t: &&crate::tray::TrayItem| crate::addons::stands_for(&m.addons, &t.id).is_none();
-        let shown: Vec<&crate::tray::TrayItem> = m.tray.iter().filter(in_tray).filter(|t| t.shown()).collect();
-        let room = |n: usize, chevron: bool| {
-            rx - n as f32 * (tw + 6.0 * s) - if chevron { 24.0 * s } else { 0.0 } - addons_w - system_w >= notch_right
-        };
-        let any_passive = m.tray.iter().filter(in_tray).any(|t| !t.shown());
-        let mut fit = shown.len().min(8);
-        while fit > 0 && !room(fit, any_passive || fit < shown.len()) {
-            fit -= 1;
-        }
-        let crowded: Vec<String> = shown[fit..].iter().map(|t| t.key.clone()).collect();
-        for it in shown.iter().take(fit) {
-            rx -= tw;
-            pill(pix, rx, tw);
-            if hover == Some(hits.len()) {
-                paint::fill_rounded(pix, rx, py, tw, ph, r, lk.hover);
-            }
-            let (ix, iy) = ((rx + (tw - tsz as f32) / 2.0) as i32, (cy - tsz as f32 / 2.0).round() as i32);
-            let drawn = crate::tray::icon_pixmap(it, icons, tsz);
-            match drawn {
-                Some(pm) => paint::draw_pixmap(pix, &pm, ix, iy),
-                None => {
-                    let letter: String =
-                        it.title.chars().chain(it.id.chars()).next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-                    let lw = paint::text_width(&fonts.bold, 11.0 * s, &letter);
-                    paint::draw_text(pix, &fonts.bold, 11.0 * s, rx + (tw - lw) / 2.0, cy, lk.text, &letter);
+            Which::Desktops => {
+                let shown = m.status.current.min(n - 1);
+                let small = part.show == Show::Small;
+                let mut sx = x + 4.0 * s;
+                for i in if small { shown..shown + 1 } else { 0..n } {
+                    if i == shown {
+                        paint::fill_rounded(pix, sx + 1.0 * s, py + 2.0 * s, slot - 2.0 * s, ph - 4.0 * s, 5.0 * s, paint::accent(255));
+                    } else if lit(&hits) {
+                        paint::fill_rounded(pix, sx + 1.0 * s, py + 2.0 * s, slot - 2.0 * s, ph - 4.0 * s, 5.0 * s, lk.hover);
+                    }
+                    let label = (i + 1).to_string();
+                    let tw = paint::text_width(&fonts.bold, 12.0 * s, &label);
+                    let ink = if i == shown { paint::on_accent() } else { lk.dim };
+                    paint::draw_text(pix, &fonts.bold, 12.0 * s, sx + (slot - tw) / 2.0, cy, ink, &label);
+                    if small {
+                        hits.push(Hit { rect: (x, 0.0, wd, h), action: Action::Desktops });
+                    } else {
+                        hits.push(Hit { rect: (sx, 0.0, slot, h), action: Action::Workspace(i) });
+                    }
+                    sx += slot;
+                }
+                if can_add && !small {
+                    if lit(&hits) {
+                        paint::fill_rounded(pix, sx + 1.0 * s, py + 2.0 * s, slot - 2.0 * s, ph - 4.0 * s, 5.0 * s, lk.hover);
+                    }
+                    let tw = paint::text_width(&fonts.bold, 14.0 * s, "+");
+                    paint::draw_text(pix, &fonts.bold, 14.0 * s, sx + (slot - tw) / 2.0, cy, lk.dim, "+");
+                    hits.push(Hit { rect: (sx, 0.0, slot, h), action: Action::NewWorkspace });
                 }
             }
-            hits.push(Hit { rect: (rx, 0.0, tw, h), action: Action::Tray(it.key.clone()) });
-            rx -= 6.0 * s;
-        }
-        // icons the apps keep hidden (status "Passive"), and the ones with no room, are one click away
-        if any_passive || !crowded.is_empty() {
-            let mut keys = crowded.clone();
-            keys.extend(m.tray.iter().filter(in_tray).filter(|t| !t.shown()).map(|t| t.key.clone()));
-            let cw = 18.0 * s;
-            rx -= cw;
-            pill(pix, rx, cw);
-            if hover == Some(hits.len()) {
-                paint::fill_rounded(pix, rx, py, cw, ph, r, lk.hover);
+            _ => {
+                paint::draw_text(pix, &fonts.bold, 12.5 * s, x + 10.0 * s, cy, lk.text, &name);
             }
-            let w2 = paint::text_width(&fonts.bold, 13.0 * s, "‹");
-            paint::draw_text(pix, &fonts.bold, 13.0 * s, rx + (cw - w2) / 2.0, cy - 1.0 * s, lk.dim, "‹");
-            hits.push(Hit { rect: (rx, 0.0, cw, h), action: Action::TrayMore(keys) });
-            rx -= 6.0 * s;
         }
     }
 
-    // Bar add-ons (installed from Agora, for instance): their text in a pill; red when they say something needs attention.
-    // The battery's is beside the clock (drawn there).
-    for (i, a) in m.addons.iter().enumerate().rev() {
-        if a.id != BATTERY_ADDON {
-            addon_pill(pix, icons, &mut hits, &mut rx, i, a);
-        }
-    }
-
-    let iw = 28.0 * s;
-    let isz = (14.0 * s) as u32;
-    let icon_pill = |pix: &mut Pixmap, icons: &mut Icons, hits: &mut Vec<Hit>, rx: &mut f32, name: &str, action: Action| {
-        *rx -= iw;
-        pill(pix, *rx, iw);
-        if hover == Some(hits.len()) {
-            paint::fill_rounded(pix, *rx, py, iw, ph, r, lk.hover);
-        }
-        if let Some(ic) = icons.get_tinted(name, isz, lk.text) {
-            paint::draw_pixmap(pix, ic, (*rx + (iw - isz as f32) / 2.0) as i32, (cy - isz as f32 / 2.0).round() as i32);
-        } else {
-            crate::quick::glyph(pix, s, name, ((*rx + iw / 2.0) / s, cy / s), 14.0 / 18.0, lk.text);
-        }
-        hits.push(Hit { rect: (*rx, 0.0, iw, h), action });
-        *rx -= 6.0 * s;
-    };
-    if m.status.bt != crate::status::Bt::Missing {
-        let name = match m.status.bt {
-            crate::status::Bt::Off => "bluetooth-disabled-symbolic",
-            crate::status::Bt::Connected => "bluetooth-active-symbolic",
-            _ => "bluetooth-paired-symbolic",
-        };
-        icon_pill(pix, icons, &mut hits, &mut rx, name, Action::Bluetooth);
-    }
-    icon_pill(pix, icons, &mut hits, &mut rx, m.status.net.icon(), Action::Network);
+    // ---- right: the clock, the battery, the unread count, the tray, the add-ons, Bluetooth and the network
+    fold.end = pills::Bar { pix, s, m, lk, fonts, icons, hover, hits: &mut hits }.draw_end(&fold.end);
     // the notch over everything (its click areas are already in, at the front)
     paint_notch(pix, s, m, fonts, hover, notch_first_hit, h, py, ph);
     hits
@@ -2578,7 +2406,7 @@ mod tests {
         let m = bare_model(conf);
         let mut icons = Icons::new();
         let mut pix = Pixmap::new(1600, bar_h(&conf)).unwrap();
-        let hits = paint_bar(&mut pix, paint::zoom(&conf), false, &m, fonts, &mut icons, None);
+        let hits = paint_bar(&mut pix, paint::zoom(&conf), false, &m, fonts, &mut icons, None, &mut Fold::default());
         let clock = hits.iter().find(|h| h.action == Action::Clock).expect("the clock pill").rect;
         (pix, clock)
     }

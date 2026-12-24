@@ -17,6 +17,54 @@ screen shows its sign-in on the same display ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)
 
 ![The calendar, from the date in the top bar](../assets/screenshots/calendar.png)
 
+## When the bar is full
+
+A small screen, large text or a busy day, and there is more to show than the bar has room for. Then its things get smaller or go
+behind an arrow, one after the other, and none lies under the notch or over another. `packages/panel/src/barplan.rs` decides it,
+for both halves of the top bar and for the far end of the taskbar.
+
+What gives way on the right, first to last, and of a kind the one furthest from the clock first:
+
+1. The tray's icons go behind the arrow. (One that its app keeps hidden is always there, and so is any past the eighth.)
+2. The bar add-ons that have an icon lose their text.
+3. The add-ons go behind the arrow, those that ask for attention (red) after all others.
+4. Bluetooth goes, then the network.
+5. The clock loses its date, then the battery its number.
+
+The time, the number of unread notifications and the signs (a shared screen, [INTEGRATIONS.md](INTEGRATIONS.md), "The screen
+sharing item") never go. Only a narrow screen with large text comes to the end of this list: there the battery goes behind the
+arrow too, and a sign shows its picture without the word.
+
+On the left the name of the app in front goes first. Then the desktops become one button with the number of the current one: a
+click on it lists them all, with **New desktop** at the end, and a right click opens the current desktop's menu.
+
+**The arrow** is there only while something is behind it, and wide enough for a finger. It has a red dot while an add-on
+behind it asks for attention, and an amber one while one warns. A click opens the list: each row has the icon, the name and, for
+an add-on, its text, and a click on it does what a click on the bar does. An add-on's card and an app's menu then open at the
+arrow. A second click on the arrow, Escape or a click elsewhere closes the list. The open list has the keyboard: Up, Down and Tab
+go from row to row, Home and End to the first and the last, Enter or Space presses the row that is lit. An app's menu that opens
+from there goes on the same way. When there is room for everything again, the list closes and the arrow goes.
+
+**Nothing jumps.** A countdown has the room of the widest digits until it is over, so its neighbours stand still while it runs.
+What went comes back only when there are 12 units to spare. And the room ends at the closed notch, also while Fylgja is open.
+A countdown behind the arrow, or shown as its icon alone, wakes nothing: the clock goes by seconds only for one that is to be seen.
+
+**A tiling screen's bar** has the app's name and the clock, no add-ons, no tray and no arrow. The signs are at its right end.
+
+**On the taskbar** the start button and the first four apps keep their room as long as something else can give way. The status
+button (network, sound and battery) and the date and time button always stay; along the bottom or the top the second loses its date
+when nothing else can go. A side taskbar shows an add-on's icon alone in any case, and the text of one that has no icon. The arrow
+points to where its list opens.
+
+Tests: `barplan.rs` (the order, every width from 800 to 3840 units, a countdown, the 12 units), `pills.rs` and `taskbar.rs` (the
+drawn bar and the taskbar on its four edges, from 800 pixels on, text from 100 to 175 %, three sets of things: nothing under the
+notch or over another, everything on the bar or in the list), `foldlist.rs` (the list) and, on the headless compositor by mouse,
+finger and keys, `a_crowded_bar_keeps_the_sign_and_lists_the_rest`, `a_crowded_taskbar_keeps_the_sign_and_lists_the_rest` and
+`a_tiling_screens_bar_shows_the_sign` (`packages/compositor/tests/apps.rs`).
+
+Known limitations: no key opens the list, since the bar itself takes no keyboard (a screen reader's click does open it). An add-on
+that has only a text, such as Agents, cannot get smaller and goes behind the arrow at once.
+
 ## Apps and icons appear at once
 
 An app installed or removed shows in the start menu, search and the dock at once, and so does a new or replaced icon: the
@@ -168,9 +216,9 @@ colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or to
 size.
 
 - **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
-  middle; at the far end the bar add-ons, the tray's icons (the ones with no room and the hidden ones behind a chevron), the
-  status button (the network's and the sound's icons, and a laptop's battery) and the date and time button: the time and the
-  date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
+  middle; at the far end the bar add-ons, the arrow with what there is no room for ([When the bar is full](#when-the-bar-is-full)),
+  the tray's icons, the status button (the network's and the sound's icons, and a laptop's battery) and the date and time button:
+  the time and the date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
   while Do not disturb is on). The focused app has a lit button and a long accent line on the
   side toward the screen's edge, a running one a short line. Clicks are the dock's: focus, minimize, the next window; resting on
   an app lists its windows; a right click opens its menu ("Pin to taskbar" or "Unpin from taskbar"); a pinned app is dragged
@@ -242,8 +290,8 @@ size.
     of its own: that wake-up is set for whichever comes first, the next minute or Focus's end, and while the centre is open,
     the next minute of its countdown (no seconds are shown, so nothing ticks every second).
 - **Screen readers**: the taskbar is a tool bar, "Taskbar", with the buttons the bar and the dock have (the start menu, each app
-  and its state, the add-ons, the tray, the clock); an open menu (the taskbar's, an app's, a tray icon's) is a menu of its
-  entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
+  and its state, the add-ons, the arrow and how many are behind it, the tray, the clock); an open menu (the taskbar's, an app's, a
+  tray icon's, the arrow's list) is a menu of its entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
   can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
   notification centre is a dialog, "Notification centre", whose buttons all have names: each notification by its app and title,
   its caret ("Whole text, hidden"), a question's buttons by their labels, a group's "+N notifications" or "show fewer", Do not
@@ -272,9 +320,9 @@ size.
 The pictures' notifications, Wi-Fi, Bluetooth, sound, what plays, and Fylgja's Top apps and number of processes are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
 of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
 
-Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu
-locked and unlocked), `a11y.rs` (the taskbar and its menu, the notification centre and quick settings with its sliders' steps,
-for a reader), Settings (`layout_tests`: the Dock and Top bar or the Taskbar page by the layout, the alignment's words by the
+Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, what gives
+way at the far end, the menu locked and unlocked), `a11y.rs` (the taskbar and its menu, the notification centre and quick settings
+with its sliders' steps, for a reader), Settings (`layout_tests`: the Dock and Top bar or the Taskbar page by the layout, the alignment's words by the
 edge, the clicks and what they write; `appearance:taskbar`), the installer (the Layout in the plan) and
 yggdrasil-install-system (the account's panel.conf written for Windows-style, none for macOS-style, an unknown layout refused),
 the compositor's table (Win+A), `tests/a11y/panel_a11y.sh` (quick settings over AT-SPI, its Wi-Fi page opened by a reader) and
