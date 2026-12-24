@@ -1460,8 +1460,10 @@ dependencies = [
  "accesskit_unix",
  "calloop",
  "calloop-wayland-source",
+ "image-webp",
  "libc",
  "memmap2",
+ "png",
  "resvg",
  "rustix",
  "serde_json",
@@ -1474,6 +1476,7 @@ dependencies = [
  "yggdrasil-netjoin",
  "yggdrasil-wm",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

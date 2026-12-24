@@ -73,6 +73,61 @@ the folders of the icon packs in use (inotify), and takes up a package's burst o
 Folders that are not there yet (Flatpak before its first app) are waited for. Past the inotify watch limit the panel says so
 once in its log and looks every 4 s instead.
 
+## The wallpaper
+
+The panel draws the wallpaper, and a picture for a large screen takes a while to make. Until YGG-586 the panel made it between two
+draws: at every start and at every step of the slideshow the bar, the dock and the pop-ups stood still for half a second or
+more. Now a thread of its own makes it (`packages/panel/src/wallpaper.rs`), and the panel shows it when it is there.
+
+- **One thread for one picture file.** It reads the file once, however many screens there are (an SVG or a GIF, which resvg draws,
+  once more for each size), makes the picture for each of them in the screen's own points (at a scale of 1.5 too, so nothing scales
+  it a second time), and ends. The picture fills the screen and is cut evenly on the two sides that are over, as always.
+- **What is up stays** until the new picture is there, and then it changes in one step. At the start nothing is up yet: the bar
+  and the dock are there at once, over the compositor's own dark ground, and the picture follows. No other colour is shown first.
+- **The newest choice counts.** Its picture is begun at once. The work on an older one is given up at the next row of the picture or
+  the next 64 kB of the file, and the older one never shows. What a decoder does in one go is ended first (a WebP, a GIF, an SVG, the
+  last step of a progressive JPEG: up to a second for a very large one); so that quick choices do not pile up, only one WebP is
+  decoded at a time.
+- **A file that cannot be shown** changes nothing, and the log says once which file and why: it is not there, it is broken or cut
+  short, it is a folder or a pipe, it has more than 268 million points (2^28), or it is over 64 MB and neither PNG, JPEG nor WebP.
+  It is tried again when it is chosen again and when the screens change. A PNG, a JPEG and a WebP are known by what is in the
+  file, whatever its name; an SVG has to be called .svg, and a GIF needs an ending of any kind.
+- **Memory.** There is one finished picture for each screen (20 MB at 3440x1440), and the compositor reads it where it is, so
+  the panel copies nothing. It is kept, so a screen has its picture at once when it comes back or when the panel makes its surfaces
+  again (a game ends). One that no screen shows any more goes when the next one is there; what the work itself takes (the whole
+  picture as it was read, 72 MB for 24 million points) goes with the thread.
+
+The scaling (`packages/panel/src/scaler.rs`) is my own, in whole numbers, and the compiler turns its loops into the processor's
+instructions for many numbers at once, on a PC and on a Raspberry Pi. When a picture gets smaller, each point of the screen is the
+average of all that lies under it: thin lines stay even and a large photo does not look grainy. When it gets larger, it goes
+through the filter it went through before (Mitchell and Netravali's) and comes out the same to one step of colour in 255. At the
+screen's own size it is copied.
+
+From the file to the finished picture on my PC, optimised build, in ms; the time on the clock and the processor's are the same,
+for it is one thread:
+
+| Picture | 3440x1440, before | now | 1920x1080, before | now |
+| --- | --- | --- | --- | --- |
+| PNG of few colours, 2560x1080 | 365 | 31 | 77 | 15 |
+| photo, PNG, 2560x1080 | 398 | 60 | 105 | 42 |
+| photo, PNG, 1920x1080 | 482 | 51 | 86 | 35 |
+| photo, JPEG, 6000x4000 (24 million points) | 624 | 135 | 285 | 131 |
+
+A JPEG of that size that keeps its colours in full (4:4:4) takes about 190 ms and one stored in passes (progressive) about a third of
+a second: nearly all of it is the reading, which I do not do myself, and nothing waits for it.
+
+All of the time before was the main thread's. Now a change of wallpaper costs that thread 1 to 2 ms.
+
+With a screen of 3440x1440, over 40 large pictures one after the other, the panel stays at 17 MB resident (73 MB before) and the
+compositor at 72 MB (92 MB before): there were three finished pictures for a screen, and now there is one.
+
+Checked in `packages/panel`: the scaler against a slow one that does the sums as they are written down, at whole and at odd
+scales (`scaler.rs`), and the thread with files that are read when the test says so (`wallpaper.rs`). On the headless compositor
+(`packages/compositor/tests/apps.rs`): `the_bar_and_the_dock_do_not_wait_for_a_wallpaper` holds the thread in the middle of its
+work, and the dock answers the pointer all the same; `each_screen_has_the_wallpaper_in_its_own_points_from_one_reading`; and
+`a_newer_wallpaper_overtakes_an_older_one_and_a_broken_one_changes_nothing`, which also looks at what is left afterwards: no
+thread, no wake-up, one picture.
+
 ## A restart while programs are updated
 
 Restart, Shut down and Log out ask first, with a countdown, and then `yggdrasil-logout` closes the programs and ends the
