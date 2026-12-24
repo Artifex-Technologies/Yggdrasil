@@ -140,8 +140,10 @@ fn shown(what: &str, now: &InTheWay, last: Option<&InTheWay>) -> Shown {
         (Some(note), _, false) => (note.title.as_str(), line(&[&note.text, &holds])),
         (Some(note), _, true) => (note.title.as_str(), line(&[&note.text, "The system does not answer.", &last_said])),
         (_, Some(_), true) => ("The system does not answer", line(&[&last_said, &then])),
-        (_, Some(h), _) if h.update => ("Programs are being updated", line(&[&h.how_far(), &hold::others(&now.held), &then])),
-        (_, Some(_), _) => (if now.held.len() > 1 { "Programs are still busy" } else { "A program is still busy" }, line(&[&holds, &then])),
+        (_, Some(_), _) => {
+            let (title, text) = hold::titled(&now.held);
+            (title, line(&[&text, &then]))
+        }
         (_, None, silent) => {
             let title = match last {
                 Some(l) if l.update() => "The update has ended",

@@ -109,7 +109,7 @@ Each app's main keys; the link has all of them.
 | Minos (files) | Ctrl + T / W new / close tab, Alt + ← / → back / forward, Ctrl + F search, Ctrl + L address, F2 rename, Delete to the bin, Alt + Enter properties, F3 preview | [keys/minos.md](keys/minos.md) |
 | Clipboard (Win + V) | ↑ ↓ move, Enter copies, Shift + Enter pastes, Tab history / snippets, Ctrl + P pin, Ctrl + N new snippet | [keys/clipboard.md](keys/clipboard.md) |
 | Color Picker (Win + Shift + C) | arrows move one pixel, wheel zooms, Enter or click picks, Esc cancels | [keys/colorpicker.md](keys/colorpicker.md) |
-| Screenshot, lock and login screens | screenshot: drag an area, click a window, Enter whole screen; lock: Enter unlocks, Esc clears; login: Tab another user, F2 session | [keys/lock-and-login.md](keys/lock-and-login.md) |
+| Screenshot, lock and login screens | screenshot: drag an area, click a window, Enter whole screen; lock: Enter unlocks, Esc clears; login: ↑ ↓ another user, F2 session, Tab the power buttons | [keys/lock-and-login.md](keys/lock-and-login.md) |
 | Authenticator | type to search, ↑ ↓ move, Enter copies the code | [keys/authenticator.md](keys/authenticator.md) |
 | Sarina | Enter sends, Shift + Enter starts a new line | [keys/sarina.md](keys/sarina.md) |
 | Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries | [keys/events.md](keys/events.md) |
