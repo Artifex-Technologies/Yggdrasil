@@ -167,6 +167,8 @@ pub struct FyData {
     pub art: Option<Pixmap>,
     /// The pictures on offer (the built-in folders', then my own folders'), the page of them shown, and their small pictures.
     pub walls: Vec<PathBuf>,
+    /// What each of them is called (yggdrasil_conf::wallfacts::name).
+    pub wall_names: Vec<String>,
     pub wall_page: usize,
     pub thumbs: Thumbs,
     /// The picture that is the wallpaper now (marked among the thumbnails).
@@ -530,7 +532,7 @@ impl Thumbs {
         let into = self.ready.clone();
         std::thread::spawn(move || {
             for p in todo {
-                if let Some(pm) = load_image(&p.display().to_string(), size.0, size.1, 6.0 * size.1 as f32 / 56.0) {
+                if let Some(pm) = crate::wallpaper::small(&p, size, 6.0 * size.1 as f32 / 56.0) {
                     if let Ok(mut g) = into.lock() {
                         g.insert(p, pm);
                     }
@@ -2068,6 +2070,7 @@ mod tests {
     /// Three pictures with their thumbnails ready (each one colour), the second the wallpaper now.
     fn walls(m: &mut Model, size: (u32, u32)) {
         m.fylgja.walls = (0..3).map(|i| PathBuf::from(format!("/w/{i}.png"))).collect();
+        m.fylgja.wall_names = ["0", "Himeji", "Ine"].map(String::from).to_vec();
         m.fylgja.wall_current = Some(m.fylgja.walls[1].clone());
         let mut g = m.fylgja.thumbs.ready.lock().unwrap();
         for (p, c) in m.fylgja.walls.iter().zip([(200u8, 40u8, 40u8), (40, 200, 40), (40, 40, 200)]) {
@@ -2183,7 +2186,7 @@ mod tests {
             .filter(|(_, n)| n.description() == Some("Wallpaper"))
             .filter_map(|(_, n)| n.label().map(str::to_owned))
             .collect();
-        assert_eq!(items, ["0", "1, current", "2"]);
+        assert_eq!(items, ["0", "Himeji, current", "Ine"], "each by what it is called");
         assert!(actions.values().any(|a| *a == crate::shell::Action::Wallpaper(PathBuf::from("/w/1.png"))));
         // the notch on another section: no such list
         m.notch_tab = Some(1);

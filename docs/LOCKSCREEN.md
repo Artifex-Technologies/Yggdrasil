@@ -30,6 +30,11 @@ Pick one in Settings > Appearance > Lock screen, or set `design = split|classic|
   it is redrawn natively, no QML or Quickshell code is used.
 - **Classic**, **Zen**, **Poster**: our own.
 
+Behind each of them the wallpaper lies as it does on the desktop: cut around the middle its text file names, and a picture of
+painter's points sharp ([PANEL.md](PANEL.md), "The wallpaper"; `packages/lock/src/wall.rs`). The lock screen draws in logical
+points, though: on a screen with a scale above 100 % the compositor enlarges what it drew, so painter's points are softer
+there than on the desktop. The login screen shows its wallpaper the same way.
+
 ## Text size and high contrast (YGG-29)
 
 The lock screen draws with the signed-in account's own Settings > Accessibility (its `~/.config/yggdrasil/panel.conf`, read

@@ -30,6 +30,7 @@ mod picker;
 mod power;
 mod screens;
 mod state;
+mod wall;
 
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -183,7 +184,7 @@ struct App {
     design: design::Design,
     /// Text size and high contrast from the login screen's copy of Settings > Accessibility (yggdrasil_conf::greeter).
     look: design::Look,
-    wallpaper: Option<Pixmap>,
+    wallpaper: Option<wall::Wall>,
     walls: std::collections::HashMap<(u32, u32), (Pixmap, Pixmap)>,
     /// The sessions to choose from (F2), and the chosen one.
     sessions: Vec<Session>,
@@ -744,7 +745,7 @@ impl App {
         let Some(mut pix) = Pixmap::new(w, h) else { return };
         let key = (w, h);
         if !self.walls.contains_key(&key) {
-            if let Some(c) = self.wallpaper.as_ref().and_then(|p| design::cover(p, w, h)) {
+            if let Some(c) = self.wallpaper.as_ref().and_then(|p| p.cover(w, h, (w, h))) {
                 if let Some(b) = design::blur(&c) {
                     self.walls.insert(key, (c, b));
                 }
@@ -1169,7 +1170,7 @@ fn main() {
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_file())
         .or_else(yggdrasil_conf::integrations::default_wallpaper)
-        .and_then(|p| design::load_picture(&p));
+        .and_then(|p| wall::Wall::load(&p));
     // the test build may name a folder of made-up sessions (YGGDRASIL_GREETER_SESSIONS); the real one reads only the system's
     #[cfg(feature = "test-auth")]
     let sessions_dir = std::env::var_os("YGGDRASIL_GREETER_SESSIONS").map_or_else(|| std::path::PathBuf::from(SESSIONS), Into::into);

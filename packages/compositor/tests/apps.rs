@@ -3192,6 +3192,82 @@ fn each_screen_has_the_wallpaper_in_its_own_points_from_one_reading() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// A picture of painter's points with a text file beside it (YGG-597): a wide screen and an upright one, at a scale of 1.25, both
+/// show it around the column the text file names, each of its points enlarged by a whole number and copied as it is.
+#[test]
+fn a_picture_of_points_is_cut_around_its_middle_on_every_screen() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "a picture of points on two screens");
+    let comp = Compositor::start(&["--output", "1920x1080", "--output", "1080x1920@1.25"]);
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    std::fs::write(home.join(".config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    // no two of its points are alike
+    let point = |x: usize, y: usize| (x as u8, y as u8, (x / 256 * 16 + y / 256) as u8);
+    let wall = home.join("wall.png");
+    let all: Vec<u8> = (0..860 * 360).map(|i| point(i % 860, i / 860)).flat_map(|(r, g, b)| [r, g, b]).collect();
+    Picture { w: 860, h: 360, rgb: all }.save(&wall);
+    std::fs::write(wall.with_extension("txt"), "title = Points\nenlarge = whole\nmiddle = 500\nmiddle_down = 190\n").unwrap();
+    choose_wallpaper(&comp, &wall);
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    wait_for(&comp, &mut p, 60, "both wallpapers", |c| {
+        let layers = c.layers();
+        let of = |name: &str| layers.iter().find(|l| l.namespace == "yggdrasil-wallpaper" && l.output == name).map(|l| l.size);
+        [of("HEADLESS-1"), of("HEADLESS-2")] == [Some((1920, 1080)), Some((864, 1536))]
+    });
+    // three times as large, 640 of its columns; and six times, 180 of them and 320 rows. Between the bar and the dock's place
+    for (screen, w, rows, k, left, top) in [("HEADLESS-1", 1920, 120..860, 3, 181, 0), ("HEADLESS-2", 1080, 150..1650, 6, 411, 31)] {
+        let pic = comp.screenshot(screen);
+        for y in rows {
+            for x in 0..w {
+                assert_eq!(pic.at(x, y), point(left + x / k, top + y / k), "{screen}: {x},{y}");
+            }
+        }
+        assert_eq!(left + (w / 2 - 1) / k, 500, "{screen}: the middle");
+    }
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// The lock screen shows the part of the picture that the desktop shows, at a scale too: a picture of two halves has its edge at
+/// the same place on both.
+#[test]
+fn the_lock_screen_cuts_a_picture_of_points_as_the_desktop_does() {
+    let (Some(panel), Some(lock)) = (program("YGGDRASIL_TEST_PANEL"), test_lock()) else { return };
+    let _l = limit(240, "a picture of points on the desktop and the lock screen");
+    let sizes = ["1920x1080", "1920x1200@1.25", "2560x1440@1.5", "2560x1600@2", "1440x2560@1.5"];
+    let comp = Compositor::start(&sizes.iter().flat_map(|s| ["--output", s]).collect::<Vec<_>>());
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    std::fs::write(home.join(".config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    let wall = home.join("wall.png");
+    let all: Vec<u8> = (0..860 * 360).flat_map(|i| if i % 860 < 480 { [20u8, 30, 40] } else { [250, 240, 230] }).collect();
+    Picture { w: 860, h: 360, rgb: all }.save(&wall);
+    std::fs::write(wall.with_extension("txt"), "enlarge = whole\nmiddle = 540\nmiddle_down = 180\n").unwrap();
+    choose_wallpaper(&comp, &wall);
+    let edges = || -> Vec<i32> {
+        let edge = |i: usize| {
+            let pic = comp.screenshot(&format!("HEADLESS-{}", i + 1));
+            let y = pic.h / 3;
+            let red = |x: usize| pic.at(x, y).0 as i32;
+            (4..pic.w * 2 / 3).max_by_key(|x| red(*x) - red(*x - 4)).unwrap() as i32
+        };
+        (0..sizes.len()).map(edge).collect()
+    };
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    wait_for(&comp, &mut p, 60, "the wallpapers", |c| {
+        c.layers().iter().filter(|l| l.namespace == "yggdrasil-wallpaper" && l.size.0 > 0).count() == sizes.len()
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let desktop = edges();
+    let mut l = App::start(&comp, &lock, None, &[("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse")]);
+    let names: Vec<String> = (1..=sizes.len()).map(|i| format!("HEADLESS-{i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    wait_for(&comp, &mut l, 60, "every screen locked", |c| lock_on(c, &names) && names.iter().all(|n| lock_drawn(c, n)));
+    let locked = edges();
+    eprintln!("{sizes:?}\nthe picture's edge on the desktop {desktop:?}\non the lock screen {locked:?}");
+    assert!(desktop.iter().zip(&locked).all(|(d, l)| d.abs_diff(*l) <= 8), "desktop {desktop:?}, lock screen {locked:?}");
+}
+
 /// The memory a process has written for itself alone, in kB.
 fn own_memory(pid: u32) -> u64 {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();

@@ -124,8 +124,12 @@ picture for the screens, beside everything else: [PANEL.md](PANEL.md), "The wall
 
 - **The one in use.** Its thumbnail has an outline in the accent just outside it and a tick in its top right corner (the mark
   Settings puts on it too); the others get a thin light outline only under the pointer. The section opens on the page with the
-  picture in use. A screen reader finds the pictures of the page shown as a list, "Fylgja, Wallpaper", each by its file name,
-  the one in use as "NAME, current"; a reader's click on one makes it the wallpaper (`packages/panel/src/a11y.rs`).
+  picture in use. A screen reader finds the pictures of the page shown as a list, "Fylgja, Wallpaper", each by its title, or its
+  file name when it has none, the one in use as "NAME, current"; a reader's click on one makes it the wallpaper
+  (`packages/panel/src/a11y.rs`).
+- **What a picture says of itself.** A text file beside it can give it a title and name the column that stays in the middle when it
+  is cut ([CONTRACTS.md](CONTRACTS.md), "A wallpaper's text file"): the thumbnail then shows the picture around it, as the
+  screen does.
 - **Folders.** The **Folders** button under the thumbnails drops down the list: **Built-in pictures** (the folders the system
   offers: `/usr/share/wallpapers`, Yggdrasil's own, the branding's default's), each folder of mine with a × to remove it, and
   **Add a folder…**, which asks the desktop's file chooser (the FileChooser portal: in Yggdrasil it is Minos) for a folder and
@@ -157,7 +161,7 @@ packages/yggdrasil-conf, the file and the pictures listed (`wallpapers.rs`). On 
 pictures on the page the notch opens on, the accent outline round the one in use only, no change while a stand-in game runs,
 then the picture that was due put up as the panel starts and shown as the wallpaper, and the panel still (at most 6 wake-ups
 in 3 s) with the slideshow on; `the_panel_ticks_only_while_something_goes_on` still passes with it off. tests/a11y/panel_a11y.sh
-reads "b-test, current" over AT-SPI.
+reads "The Castle, current", the title of a picture named b-test.png, over AT-SPI.
 
 ## Known limitations
 

@@ -217,6 +217,50 @@ design, session and wallpaper, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)), and the powe
 `case-fans.json`, `gpu-fan.json` ([packages/power-helpers](../packages/power-helpers/README.md)).
 Used by: Labyrinth OS (its ISO profile ships defaults), LykanOS (`greeter.conf`, `idle.conf`).
 
+### A wallpaper's text file (`NAME.txt` beside `NAME.png`)
+
+What a picture says of itself, for any picture that is offered as a wallpaper: a file in the same folder with the same name and
+the ending `.txt` (`himeji.txt` for `himeji.png`, `himeji.jpg` or `himeji.webp`). Every line of it can be left out, and so can the
+file: then the picture is a photo that is named after its file. The wallpaper itself stays a plain picture, named in
+`~/.config/yggdrasil/wallpaper`, so a program that knows only pictures needs none of this.
+
+    # a remark
+    title = Himeji
+    place = Himeji, Hyogo Prefecture
+    figure = Osakabe, the lady of the castle
+    about = The great white keep of Himeji Castle above its moat, with the cherry trees in blossom.
+    maker = Artifex Technologies
+    license = MPL-2.0
+    source = https://en.wikipedia.org/wiki/Himeji_Castle
+    enlarge = whole
+    middle = 558
+    middle_down = 143
+    tint = #101b42
+    accent = #ffc6d6
+    strong = #f78fb0
+
+| Line | What it says |
+| --- | --- |
+| `title` | the picture's name, shown and read out in place of the file's name (up to 60 characters) |
+| `place` | the town and the region of the real place |
+| `figure` | whose tale the picture tells |
+| `about` | one or two plain sentences for a person who asks what they see (up to 600 characters) |
+| `maker`, `license` | who made it, and under which terms it may be used |
+| `source` | the address of a source of these facts; as many lines as there are sources |
+| `enlarge` | `whole`: a picture of painter's points, which are enlarged as points and never blurred ([PANEL.md](PANEL.md), "The wallpaper") |
+| `middle` | the column, counted from 0 in the picture's own points, that stays in the middle of a screen that is narrower than the picture |
+| `middle_down` | the row that stays in the middle of a screen that is wider than the picture |
+| `tint`, `accent`, `strong` | colors that go with the picture, `#rrggbb`: a ground, one that stands out on it, and a stronger one |
+
+It is UTF-8 text, one `key = value` to a line. A line that starts with `#` is a remark, a line with a key that is not in the table
+is left out, of two lines with the same key the last one counts (but every `source`), and control characters are taken out. A
+file of more than 16 KB, one that is not text and anything that is no plain file (a pipe, a folder) counts as no file. A new line
+may be added to the table later, so a reader leaves out what it does not know. In Rust this is `yggdrasil_conf::wallfacts`, which
+also works out where the picture lies on a screen (`Facts::place`).
+
+Written by: whoever makes the picture; Yggdrasil's own come with the package yggdrasil-wallpapers.
+Used by: the panel (the wallpaper and the notch), the lock screen, the login screen and Settings.
+
 ### The default system font (`/usr/share/fontconfig/conf.avail/58-yggdrasil-default-font.conf`)
 
 yggdrasil-theme's fontconfig file, linked into `/etc/fonts/conf.d` by fontconfig's own pacman hook: Atkinson Hyperlegible for

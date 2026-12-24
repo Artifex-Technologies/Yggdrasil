@@ -403,22 +403,22 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     (TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus }, table)
 }
 
-/// The notch's Wallpaper section for a reader: the pictures on the page shown, by file name, the wallpaper now saying
-/// "current"; a reader's click on one makes it the wallpaper.
+/// The notch's Wallpaper section for a reader: the pictures on the page shown, by what they are called, the wallpaper
+/// now saying "current"; a reader's click on one makes it the wallpaper.
 fn wallpaper_list(m: &Model) -> Vec<(NodeId, Node, Action)> {
     let fy = &m.fylgja;
     let pages = fy.walls.len().div_ceil(crate::fylgja::WALL_PAGE).max(1);
     let page = fy.wall_page.min(pages - 1);
     fy.walls
         .iter()
+        .zip(&fy.wall_names)
         .skip(page * crate::fylgja::WALL_PAGE)
         .take(crate::fylgja::WALL_PAGE)
-        .map(|p| {
+        .map(|(p, name)| {
             let action = Action::Wallpaper(p.clone());
             let mut n = Node::new(Role::ListItem);
-            let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let current = fy.wall_current.as_deref() == Some(p.as_path());
-            n.set_label(if current { format!("{name}, current") } else { name });
+            n.set_label(if current { format!("{name}, current") } else { name.clone() });
             n.set_description("Wallpaper");
             if current {
                 n.set_selected(true);

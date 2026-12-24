@@ -6,15 +6,18 @@
 //! A newer wish ends its work at the next row, or the next piece of the file. A finished picture is shared memory that the
 //! compositor reads as it is, so the panel never copies one. It keeps those the screens show, until others take their place.
 
-use crate::{fylgja, scaler, Kind, State, Surf};
+use crate::{fylgja, Kind, State, Surf};
 use calloop::channel::Sender;
-use scaler::Picture;
+use resvg::tiny_skia::Pixmap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm::WlShm};
 use wayland_client::QueueHandle;
+use yggdrasil_conf::scaler::{self, Picture};
+use yggdrasil_conf::wallfacts::Facts;
 
 /// A picture file, and the size it is made for in the screen's own points.
 pub type Key = (String, u32, u32);
@@ -29,7 +32,8 @@ pub enum News {
 
 /// A picture file as it was read.
 enum Source {
-    Points(Picture),
+    /// With what its text file says of how it lies on a screen.
+    Points(Picture, Box<Facts>),
     /// The kinds that Settings does not offer and that a file named by hand can still be (SVG, GIF): resvg draws them, at each
     /// size anew.
     Drawn(String),
@@ -105,7 +109,10 @@ fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<
     };
     let (file, mut map) = memory().map_err(|e| e.to_string())?;
     let done = match source {
-        Source::Points(picture) => scaler::cover(picture, &mut map, w as usize, h as usize, stop),
+        Source::Points(picture, facts) => {
+            let (w, h) = (w as usize, h as usize);
+            scaler::cover(picture, &facts.place((picture.w, picture.h), (w, h)), &mut map, w, h, stop)
+        }
         Source::Drawn(path) => {
             let drawn = fylgja::load_cover(path, w, h).ok_or("it is not a picture that can be shown")?;
             for (to, [r, g, b, a]) in map.as_chunks_mut::<4>().0.iter_mut().zip(drawn.data().as_chunks::<4>().0) {
@@ -115,6 +122,20 @@ fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<
         }
     };
     Ok(done.then_some(file))
+}
+
+/// A picture's small copy for the notch, with round corners: cut as its text file says, if that says anything of it, else drawn as
+/// every small picture is.
+pub fn small(path: &Path, (w, h): (u32, u32), radius: f32) -> Option<Pixmap> {
+    let path = path.display().to_string();
+    let source = Facts::of(Path::new(&path)).laid().then(|| read_file(&path, &|| false));
+    let Some(Ok(Source::Points(picture, facts))) = source else { return fylgja::load_image(&path, w, h, radius) };
+    let mut small = Pixmap::new(w, h)?;
+    let (w, h) = (w as usize, h as usize);
+    scaler::cover(&picture, &facts.place((picture.w, picture.h), (w, h)), small.data_mut(), w, h, || false);
+    small.data_mut().as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+    fylgja::round_corners(&mut small, radius);
+    Some(small)
 }
 
 // ---------------------------------------------------------------- the picture files
@@ -162,13 +183,14 @@ fn read_file(path: &str, stop: &dyn Fn() -> bool) -> Result<Source, String> {
         return Err("it is not a file".into());
     }
     let mut file = BufReader::with_capacity(64 << 10, Wanted { file, stop });
+    let points = |picture| Source::Points(picture, Box::new(Facts::of(Path::new(path))));
     let head = file.fill_buf().map_err(|e| e.to_string())?;
     if head.starts_with(b"\x89PNG") {
-        png(file).map(Source::Points)
+        png(file).map(points)
     } else if head.starts_with(b"\xff\xd8") {
-        jpeg(file).map(Source::Points)
+        jpeg(file).map(points)
     } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
-        webp(file, stop).map(Source::Points)
+        webp(file, stop).map(points)
     } else if about.len() > MOST_BYTES {
         Err(format!("{} bytes are too many", about.len()))
     } else {
@@ -416,7 +438,7 @@ mod tests {
     use crate::cleanup_tests::{at, wire, Wire};
     use calloop::channel::Channel;
     use std::os::unix::fs::FileExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::time::{Duration, Instant};
     use wayland_client::protocol::wl_compositor::WlCompositor;
     use wayland_client::Proxy;
@@ -456,7 +478,10 @@ mod tests {
             match path {
                 "broken" => Err("it is broken".into()),
                 "panics" => panic!("a decoder's mistake"),
-                _ => Ok(Source::Points(Picture { w: 1, h: 1, alpha: false, data: path.as_bytes()[..1].repeat(3) })),
+                _ => {
+                    let picture = Picture { w: 1, h: 1, alpha: false, data: path.as_bytes()[..1].repeat(3) };
+                    Ok(Source::Points(picture, Default::default()))
+                }
             }
         }
 
@@ -920,6 +945,77 @@ mod tests {
             let source = read_file(path.to_str().unwrap(), &|| false).unwrap_or_else(|e| panic!("{name}: {e}"));
             let file = make(&source, (5, 4), &|| false).unwrap().unwrap();
             assert_eq!(points(&file), [colour; 20], "{name}");
+        }
+    }
+
+    /// 86 x 36 points, no two alike (red counts the columns, green the rows), as a picture file, and what lies beside it.
+    fn painted(dir: &Dir, name: &str, text: &str) -> PathBuf {
+        let data: Vec<u8> = (0..86 * 36).flat_map(|i| [(i % 86) as u8 * 2, (i / 86) as u8 * 7, 9]).collect();
+        dir.file(&format!("{name}.txt"), text.as_bytes());
+        dir.file(&format!("{name}.png"), &png_of(png::ColorType::Rgb, png::BitDepth::Eight, 86, 36, &data))
+    }
+
+    #[test]
+    fn a_picture_of_points_is_shown_around_its_middle() {
+        let dir = Dir::new("points");
+        let path = painted(&dir, "points", "enlarge = whole\nmiddle = 45\nmiddle_down = 14\n");
+        let source = read_file(path.to_str().unwrap(), &|| false).unwrap();
+        // three times as large on a wide screen (64 of its columns, from 14 on), six times on an upright one (18, from 37 on)
+        for ((w, h), k, left, top) in [((192, 108), 3, 14, 0), ((108, 192), 6, 37, 0)] {
+            let shown = points(&make(&source, (w, h), &|| false).unwrap().unwrap());
+            for (i, p) in shown.iter().enumerate() {
+                let (x, y) = (i as u32 % w / k + left, i as u32 / w / k + top);
+                assert_eq!(*p, [9, y as u8 * 7, x as u8 * 2, 255], "{w}x{h}: point {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_picture_is_cut_around_the_middle_too() {
+        let dir = Dir::new("small");
+        let (w, h) = (18, 12);
+        // a third of its size: 54 of its columns, the 60th or the 43rd in the middle
+        for (name, text, left) in
+            [("told", "middle = 60\n", 33), ("points", "middle = 60\nenlarge = whole", 33), ("photo", "title = A walk", 16)]
+        {
+            let shown = small(&painted(&dir, name, text), (w, h), 0.0).unwrap();
+            let of = |x: u32| shown.pixel(x, h / 2).unwrap().red() as i32 / 2;
+            assert!((of(0) - (left + 1)).abs() <= 1 && (of(w - 1) - (left + 52)).abs() <= 1, "{name}: columns {} to {}", of(0), of(w - 1));
+        }
+        // and so it lies among the notch's
+        let (path, mut thumbs) = (painted(&dir, "thumb", "middle = 60"), fylgja::Thumbs::default());
+        thumbs.ask(std::slice::from_ref(&path), (w, h));
+        let since = Instant::now();
+        let shown = loop {
+            if let Some(made) = thumbs.ready.lock().unwrap().remove(&path) {
+                break made;
+            }
+            assert!(since.elapsed() < Duration::from_secs(60), "no small picture");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(shown.pixel(0, h / 2).unwrap().red().abs_diff(34 * 2) <= 2, "{shown:?}");
+        // its corners are round, and it is as solid as a photo's
+        let shown = small(&painted(&dir, "round", "middle = 60"), (w, h), 6.0).unwrap();
+        assert_eq!((shown.pixel(0, 0).unwrap().alpha(), shown.pixel(w / 2, h / 2).unwrap().alpha()), (0, 255));
+        // what is told of a file that is no picture does not make it one; what resvg draws is drawn by it
+        assert!(small(&dir.file("round.gif", b"no picture"), (w, h), 0.0).is_none());
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><rect width='9' height='9' fill='#102030'/></svg>";
+        assert!(small(&dir.file("round.svg", svg), (w, h), 0.0).is_some());
+    }
+
+    #[test]
+    fn a_picture_that_resvg_draws_lies_where_the_others_do() {
+        let dir = Dir::new("as-resvg");
+        for (pw, ph, w, h) in [(60, 40, 120, 80), (60, 40, 200, 90), (40, 60, 130, 90), (61, 41, 100, 77)] {
+            // (hard edges, and colours that change slowly)
+            let point = |i: u32| if i % pw % 9 < 4 { [20; 3] } else { [(i % pw * 3) as u8, (i / pw * 5) as u8, 200] };
+            let data: Vec<u8> = (0..pw * ph).flat_map(point).collect();
+            let path = dir.file("p.png", &png_of(png::ColorType::Rgb, png::BitDepth::Eight, pw, ph, &data));
+            let path = path.to_str().unwrap();
+            let made = |source: Source| points(&make(&source, (w, h), &|| false).unwrap().unwrap());
+            let (own, drawn) = (made(read_file(path, &|| false).unwrap()), made(Source::Drawn(path.into())));
+            let apart = own.as_flattened().iter().zip(drawn.as_flattened()).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(apart <= Some(2), "{pw}x{ph} on {w}x{h}: up to {apart:?} steps away");
         }
     }
 

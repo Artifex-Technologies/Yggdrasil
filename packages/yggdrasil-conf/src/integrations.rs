@@ -244,7 +244,7 @@ mod tests {
 /// The accent Yggdrasil falls back to when neither the user nor the operating system chose one.
 pub const FALLBACK_ACCENT: [u8; 3] = [124, 84, 214];
 
-fn hex(v: &str) -> Option<[u8; 3]> {
+pub(crate) fn hex(v: &str) -> Option<[u8; 3]> {
     let v = v.trim().trim_start_matches('#');
     if v.len() != 6 {
         return None;

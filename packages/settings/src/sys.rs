@@ -1058,6 +1058,8 @@ pub struct Appearance {
     pub accent: Option<[u8; 3]>,
     /// The pictures on offer (the built-in folders', then my own folders'), the one in use, and the folders and the slideshow.
     pub wallpapers: Vec<std::path::PathBuf>,
+    /// What each of them is called (yggdrasil_conf::wallfacts::name).
+    pub wall_names: Vec<String>,
     pub wall_current: Option<std::path::PathBuf>,
     pub wall_conf: yggdrasil_conf::wallpapers::Settings,
     pub panel: yggdrasil_conf::PanelConf,
@@ -1067,6 +1069,7 @@ pub fn appearance() -> Appearance {
     let look = yggdrasil_conf::appearance::load();
     let accent = look.accent;
     let wall_conf = yggdrasil_conf::wallpapers::Settings::load();
+    let wallpapers = yggdrasil_conf::wallpapers::pictures(&wall_conf);
     Appearance {
         icon_packs: icon_packs(),
         icon_theme: current_icon_theme(),
@@ -1074,7 +1077,8 @@ pub fn appearance() -> Appearance {
         cursor: current_cursor(),
         dark: look.dark,
         accent,
-        wallpapers: yggdrasil_conf::wallpapers::pictures(&wall_conf),
+        wall_names: wallpapers.iter().map(|p| yggdrasil_conf::wallfacts::name(p)).collect(),
+        wallpapers,
         wall_current: yggdrasil_conf::wallpaper().map(std::path::PathBuf::from),
         wall_conf,
         panel: yggdrasil_conf::PanelConf::load(),
