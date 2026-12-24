@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{json, Value};
+use yggdrasil_clouddrives as cd;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NetMode {
@@ -506,6 +507,32 @@ pub fn dir_size(p: &Path) -> u64 {
     total
 }
 
+/// What clearing leaves in an app's folders: in those of Minos the files that wait to go into a cloud drive.
+fn kept() -> [PathBuf; 2] {
+    [cd::WAITING, cd::PROTON_WAITING].map(|place| data_home().join(place))
+}
+
+/// Whether there are such files in the folders of this app.
+pub fn files_wait(app: &AppInfo) -> bool {
+    data_dirs(app).iter().any(|(p, _)| kept().iter().any(|k| k.starts_with(p))) && cd::files_wait(&data_home())
+}
+
+/// Deletes all that is at `p` but what is `kept`.
+fn clear(p: &Path, kept: &[PathBuf]) -> std::io::Result<()> {
+    if !kept.iter().any(|k| k.starts_with(p)) {
+        return if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+    }
+    if kept.iter().any(|k| k == p) {
+        return Ok(());
+    }
+    for e in std::fs::read_dir(p)? {
+        clear(&e?.path(), kept)?;
+    }
+    // (it stays when there is something left in it)
+    let _ = std::fs::remove_dir(p);
+    Ok(())
+}
+
 /// Remove the folders of one kind (only ones that are inside the home folder, and never the home folder itself).
 pub fn clear_dirs(app: &AppInfo, kind: Kind) -> Result<usize, String> {
     let h = home();
@@ -517,7 +544,7 @@ pub fn clear_dirs(app: &AppInfo, kind: Kind) -> Result<usize, String> {
         if !p.starts_with(&h) || p == h || p.components().count() <= h.components().count() + 1 {
             continue;
         }
-        std::fs::remove_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        clear(&p, &kept()).map_err(|e| format!("{}: {e}", p.display()))?;
         n += 1;
     }
     Ok(n)
@@ -665,6 +692,43 @@ mod tests {
         assert_eq!(dir_size(&h.join(".config/demo")), 2);
         assert_eq!(clear_dirs(&app, Kind::Cache).unwrap(), 1);
         assert!(!h.join(".cache/demo").exists() && h.join(".config/demo").exists());
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    /// They may be the only copy there is.
+    #[test]
+    fn clearing_minos_leaves_the_files_that_wait_for_a_cloud_drive() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let h = std::env::temp_dir().join(format!("lf-appmgr-waiting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&h);
+        std::env::set_var("HOME", &h);
+        std::env::remove_var("XDG_CONFIG_HOME");
+        std::env::remove_var("XDG_DATA_HOME");
+        let file = |p: &str| {
+            let p = h.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+            p
+        };
+        let app = |name: &str| AppInfo { id: name.to_lowercase(), name: name.into(), ..Default::default() };
+        let stays = [
+            ".local/share/minos/cloud-waiting/work/saved 2026-12-24 07-00-00/Films/a.mkv",
+            ".local/share/minos/proton-waiting/uploads 2026-12-24 07-00-00/b.txt",
+            // what is known of the drives
+            ".local/state/yggdrasil/minos-drive-work.json",
+            ".config/yggdrasil/cloud-drives.conf",
+        ]
+        .map(file);
+        let goes = [".local/share/minos/other/c", ".local/share/minos/d", ".config/minos/cloud-links.json"].map(file);
+        assert!(files_wait(&app("Minos")) && !files_wait(&app("Demo")));
+        clear_dirs(&app("Minos"), Kind::Data).unwrap();
+        assert!(stays.iter().all(|p| p.exists()) && !goes.iter().any(|p| p.exists()));
+        // Minos' own note of what it has sent is no such file
+        std::fs::remove_dir_all(h.join(".local/share/minos")).unwrap();
+        file(".local/share/minos/cloud-waiting/work/brought-in");
+        assert!(!files_wait(&app("Minos")));
+        file(".local/share/minos/proton-waiting/uploads 2026-12-24 07-00-00/b.txt");
+        assert!(files_wait(&app("Minos")));
         let _ = std::fs::remove_dir_all(&h);
     }
 

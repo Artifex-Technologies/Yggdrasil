@@ -4768,8 +4768,11 @@ impl App {
             }
 
             // Cloud Storage only with something added under it (no heading, no "Manage" link before that: adding starts in Settings)
-            let any_cloud =
-                self.cloud.is_some() || !self.links.is_empty() || !self.cloud_drives.list.is_empty() || self.cloud_drives.not_in.files > 0;
+            let proton = "Proton Drive";
+            let any_cloud = self.cloud.is_some()
+                || !self.links.is_empty()
+                || !self.cloud_drives.list.is_empty()
+                || self.cloud_drives.not_in(proton).is_some();
             if any_cloud {
                 section_heading(ui, pal, "Cloud Storage");
             }
@@ -4807,7 +4810,7 @@ impl App {
                     }
                 }
             }
-            self.not_in_drive_row(ui, pal, actions);
+            self.not_in_drive_row(ui, pal, proton, actions);
             self.cloud_drive_rows(ui, pal, actions);
             for l in &self.links {
                 let badge = if self.verifying.contains(&l.name) {
