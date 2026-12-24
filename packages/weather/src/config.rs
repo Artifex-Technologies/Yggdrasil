@@ -49,7 +49,7 @@ impl Config {
     /// How the place was found, for the card and the settings window.
     pub fn how(&self) -> &'static str {
         match self.mode.as_str() {
-            "auto" => "from Wi-Fi nearby",
+            "auto" => "from your IP address",
             "timezone" => "from your time zone (rough)",
             _ => "chosen",
         }
