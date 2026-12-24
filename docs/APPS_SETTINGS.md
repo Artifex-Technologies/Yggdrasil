@@ -20,7 +20,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   open page's sidebar row returns it to its first level. Each level keeps its own scroll position; a level just opened starts at
   its top. Before this a sub-page's own back button scrolled away with the page (the new level kept the old one's scroll
   offset), so the way back was often out of sight.
-- **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens), Date & Time, Keyboard (Peripherals > Keyboard) and
+- **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
   `datetime`, `storage` and `language` open them inside General (the panel's notification about a nearly full drive opens
@@ -31,10 +31,13 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   (12- or 24-hour as the panel's clock), and Check for updates. When the list is not the update servers' own, the line says why
   (one did not answer, the refresh failed here, they were not asked, or another check was still running), and an empty one reads
   "No updates known", without the green check; Agora's Updates page says the same, and "Not checked yet" while updates are
-  paused and it has not looked. Checking needs no root and never touches pacman's own
+  paused and it has not looked. When only packages that joined the operating system wait (the `joined` command of its `packages`
+  integration, [INTEGRATIONS.md](INTEGRATIONS.md)), it reads "1 new package available" with the accent dot, and Available Updates
+  counts them and has a button to Agora, which installs them. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
-  download size and repository. The private database is kept between checks in the session's runtime folder
+  download size and repository. A package that takes the place of an old one is an update too, and says which one it replaces.
+  The private database is kept between checks in the session's runtime folder
   (`$XDG_RUNTIME_DIR/yggdrasil-updates`), only when that runtime folder is a real folder (not a link) of the user's with no
   group or other permission bits, and never by root (su or sudo -E can hand root a user's runtime folder). logind's runtime
   folder (`/run/user/UID`) is also in memory and removed at logout, and a sandboxed app cannot reach it unless it is given
@@ -130,8 +133,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   which I left out.
 
 - **Wi-Fi & Network** (`src/wifi_ui.rs`): joining goes through `packages/netjoin` (shared with the installer), NetworkManager's
-  AddAndActivateConnection over D-Bus with the password inside the message. A network that joins but gives out no address
-  (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
+  AddAndActivateConnection over D-Bus with the password inside the message. A password no WPA or WPA2 network can have (under 8
+  bytes, or over 63: a letter with an accent counts as two) is said to be too short or too long at once, and NetworkManager is not
+  asked. A refused password is said in the same place, and the desktop's password box does not open for it.
+  A network that joins but gives out no address (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
   hotspot does with a weak mobile signal) is said in plain words (`src/noaddress.rs`): the first time "joined but gave no
   address this time", the second in a row "Joined NAME, but it is not giving out an address", with the phone's signal to
   check. Other Networks ends with
@@ -570,6 +575,42 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   the install command (an offer); the providers, rclone's remotes and Mounting are not there, so the drop-down has a sync
   app's folder alone. The drives appear in Minos under Cloud Storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
   ([README](../packages/clouddrives/README.md)).
+- **Free up space** (General > Storage; `yggdrasil-settings storage:cleanup`): what can go and how much room it takes, in two
+  groups, each kind a row with a tick, its size and View or Choose. **Quick cleanup** is what programs make again by themselves:
+  browser and app caches and picture previews, ticked from the start, and game shaders, not ticked ("Games may stutter the first
+  time after this"). **Yours to decide** is the trash and old downloads (files and folders in Downloads with nothing changed in
+  them for 90 days; hidden files and links are left out), never ticked from the start; their lists have a tick for each thing.
+  View shows the caches app by app, and opens a folder in Minos. A kind with nothing in it is not there.
+  - **An app that is open is left out and named**: when the page counts, when its window comes to the front again, and once more
+    right before its cache goes. An app counts as open when a systemd scope of its own runs or a program of its name does, also
+    one that goes under another name (`npm install x`, `python3 -m pip`).
+  - **The bar at the bottom** says what is gained. Old downloads are not part of that: they go to the trash, and their room comes
+    back when the trash is emptied. Clean up asks first, with every app and file by name, and only what is in that list goes. A
+    download that changed since it was shown stays. In the trash a thing goes also when something in it changed since, but another
+    thing that got its name stays. An app's cache goes as it is when its turn comes. Then the page says what was freed, how many
+    things were moved to the trash, what was left out, and what could not be removed and why.
+  - **A tick is for one thing**, not for its name: another thing that gets the name is not ticked. A cleaning takes all ticks of
+    the trash and the old downloads away.
+  - **Counting** runs in the background at the lowest priority, waits while a game runs ([GAME_TIME.md](GAME_TIME.md)) and ends
+    when the page is left. A cleaning that was confirmed goes on when the page is left, and its result is there when the page is
+    opened again. Settings has to stay open until it is done: closing the window ends the cleaning half way. Sizes are what the
+    disk gives back: blocks, and a file with several names counts once, and only when all its names go. When its names are in
+    several things of one list, each of these is "at least" its size, and with all of them ticked the sum is known.
+  - **What may go is a fixed list** in the program (packages/cleanup, `src/apps.rs`), of installed apps only. Where an app keeps
+    other things beside its cache, only the cache's own folders are in it: VS Code's settings stay, as do yay's list of the
+    commits its `-git` packages were built from, and the history (`.git`) of yay's and paru's clones with your own commits to a
+    PKGBUILD. Spotify is not in the list: songs downloaded for offline listening may be in its cache folder. Links are never
+    followed and other drives never entered: a cache folder that is a link, lies outside the home folder or may not be read is left
+    alone, and the page says so. So is one that is not only a cache: when a variable such as `XDG_CACHE_HOME` points at the
+    settings, at apps' data or at your own files, also by another path of the same folder, and when there is a file of a browser
+    profile at its top or up to two folders deep in it. When `user-dirs.dirs`, which says where your own folders are, is there and
+    cannot be read, or has a line that is not understood, `~/.cache` is the only cache folder that counts, and old downloads are
+    not looked for.
+  - **yay and paru** fetch and build a package's folder again, but not what I put there by hand: a source file beside a PKGBUILD,
+    or a change to it that was not committed, goes with the rest.
+  - The trash is emptied by the code Minos uses (packages/trash), and what goes to it from here can be put back in Minos, under its
+    whole name too when that was too long for the trash.
+  - Code: `src/cleanup_ui.rs` and packages/cleanup ([README](../packages/cleanup/README.md)).
 - **Developer options** (About: click the logo five times while holding the ` key): adds "Any connection / Ethernet only /
   Wi-Fi only" next to an app's network switch, and the selected power mode's CPU and graphics-card limits under Power. Stored as
   `developer = yes` in ~/.config/yggdrasil/panel.conf.
@@ -718,6 +759,8 @@ About only when switched on, have no picture.
 | **General > Software Update > Available Updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available Updates](../assets/screenshots/settings-software-update-available.png) |
 | **General > Software Update > Update History**: pacman's log (made up), one transaction open. | ![Settings > Software Update > Update History](../assets/screenshots/settings-software-update-history.png) |
 | **General > Storage**: each disk's use (`system.json`'s made-up disks). | ![Settings > General > Storage](../assets/screenshots/settings-storage.png) |
+| **General > Storage > Free up space**: what can go, with its size; an open app is left out (`system.json`'s made-up list). | ![Settings > General > Storage > Free up space](../assets/screenshots/settings-storage-cleanup.png) |
+| **General > Storage > Free up space, Clean up**: the question, with everything that goes. | ![Settings > Free up space, the question](../assets/screenshots/settings-storage-cleanup-ask.png) |
 | **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
 | **Wi-Fi & Network**: the network in use, Known Networks and Other Networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
 | **Wi-Fi & Network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & Network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |

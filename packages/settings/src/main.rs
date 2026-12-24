@@ -10,6 +10,7 @@ mod appmgr;
 mod apps_ui;
 mod battery;
 mod bluetooth_ui;
+mod cleanup_ui;
 mod clouddrives_ui;
 mod controls;
 mod cpu;
@@ -81,7 +82,7 @@ use eframe::egui::{self, vec2, CornerRadius, Margin, RichText, Sense};
 use icons::Icon;
 use theme::Palette;
 use yggdrasil_conf::nightlight;
-use yggdrasil_ui::{chrome, theme};
+use yggdrasil_ui::{chrome, focus, theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -241,7 +242,13 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
     (Page::DefaultApps, "Default Apps", Icon::Apps, "Apps", "browser mail music video open with"),
     (Page::About, "About", Icon::Info, "General", "version system information hardware"),
     (Page::DateTime, "Date & Time", Icon::Clock, "General", "clock timezone"),
-    (Page::Storage, "Storage", Icon::Gear, "General", "disk space free used"),
+    (
+        Page::Storage,
+        "Storage",
+        Icon::Gear,
+        "General",
+        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders",
+    ),
     (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),
 ];
@@ -682,6 +689,37 @@ mod visibility_tests {
         }
     }
 
+    /// An open drop-down closes as Tab goes on from it, whatever page it is on: a key would change what lies under it, unseen.
+    #[test]
+    fn a_drop_down_closes_as_the_keyboard_leaves_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::bare();
+        app.page = Page::Accessibility;
+        app.data.access = Some(accessibility::State::default());
+        let mut frame = eframe::Frame::_new_kittest();
+        // some frames after a key: whether a list is open, and whether a drop-down has the keyboard
+        let mut press = |key| {
+            let mut at_one = false;
+            for n in 0..4 {
+                let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 760.0)));
+                let events = if n == 0 { vec![event] } else { vec![] };
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                    eframe::App::ui(&mut app, ui, &mut frame);
+                });
+                out.textures_delta.clear();
+                let tree = out.platform_output.accesskit_update.expect("AccessKit is on");
+                at_one = tree.nodes.iter().any(|(id, node)| *id == tree.focus && node.role() == egui::accesskit::Role::ComboBox);
+            }
+            (egui::Popup::is_any_open(&ctx), at_one)
+        };
+        assert!((0..150).any(|_| press(egui::Key::Tab).1), "Tab comes to a drop-down");
+        assert_eq!(press(egui::Key::Enter), (true, true), "Enter opens it");
+        // (Tab goes through its lines first)
+        assert!((0..20).any(|_| !press(egui::Key::Tab).0), "Tab went on, and it is still open");
+    }
+
     #[test]
     fn a_page_for_a_program_that_is_not_installed_is_not_listed() {
         let pages = [Page::Printers, Page::Firewall, Page::Restore];
@@ -1031,6 +1069,10 @@ struct App {
     dns_names_panel: Option<dnsnames_ui::Panel>,
     /// Cloud Storage (`yggdrasil-settings cloud`, Minos's sidebar opens it): dropped when the page is left.
     cloud_panel: Option<clouddrives_ui::Panel>,
+    /// Storage > Free up space (`storage:cleanup`).
+    free_up: bool,
+    /// Its counting and cleaning: dropped when the page is left, so that nothing is counted any more.
+    cleanup: Option<cleanup_ui::Panel>,
     /// Power > Graphics card: the unlock's confirmation while open (with the date of Sarina's last backup), and its checkbox.
     unlock_confirm: Option<Option<String>>,
     unlock_read: bool,
@@ -1230,6 +1272,8 @@ impl App {
             holds_panel: None,
             dns_names_panel: None,
             cloud_panel: None,
+            free_up: start_page() == Page::Storage && start_sub() == cleanup_ui::SUB,
+            cleanup: None,
             unlock_confirm: None,
             unlock_read: false,
             app_filter: String::new(),
@@ -1337,6 +1381,8 @@ impl App {
                         self.power_gpu = false;
                         self.power_cpu = false;
                         self.power_fans = false;
+                        // `storage:cleanup` with Settings already open
+                        self.free_up = self.page == Page::Storage && arg.to_lowercase().ends_with(&format!(":{}", cleanup_ui::SUB));
                         let page = self.page;
                         self.load(page, ctx);
                     }
@@ -1769,6 +1815,8 @@ impl eframe::App for App {
         if self.page != Page::CloudStorage {
             self.cloud_panel = None;
         }
+        self.free_up &= self.page == Page::Storage;
+        self.keep_cleanup(&ctx);
         // a look belongs to its network's page: it goes when the page does
         if self.lan_look.as_ref().is_some_and(|(u, _)| self.page != Page::Network || self.net_open.as_deref() != Some(u.as_str())) {
             self.lan_look = None;
@@ -1910,6 +1958,9 @@ impl eframe::App for App {
                 });
             });
 
+        if let Some(p) = self.cleanup.as_mut().filter(|_| self.free_up) {
+            p.bar(ui, &pal);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 32, right: 12, top: 6, bottom: 18 }))
             .show(ui, |ui| {
@@ -1950,7 +2001,10 @@ impl eframe::App for App {
                     }
                     match self.page {
                         Page::General => self.page_general(ui, &pal),
-                        Page::Storage => self.page_storage(ui, &pal),
+                        Page::Storage => match self.cleanup.as_mut().filter(|_| self.free_up) {
+                            Some(p) => p.show(ui, &pal),
+                            None => self.page_storage(ui, &pal),
+                        },
                         Page::SoftwareUpdate => self.page_software_update(ui, &pal, &ctx),
                         Page::Battery => self.page_battery(ui, &pal, &ctx),
                         Page::Vpn => self.page_vpn(ui, &pal, &ctx),
@@ -1991,6 +2045,7 @@ impl eframe::App for App {
         self.wifi_dialog(&ctx, &pal);
         // on top of any page: a display change waits for its answer wherever one goes meanwhile
         displays_ui::prompt(&ctx, &pal, &mut self.displays_ui);
+        focus::watch(&ctx);
         chrome::outline(&ctx, &pal);
     }
 
@@ -3536,7 +3591,7 @@ impl App {
         }
         if self.app_sub == AppSub::Notifs {
             ui::group(ui, pal, Some("Notifications"), |ui| {
-                ui::row(ui, pal, true, "Pop-ups", Some("A new notification slides in at the bottom right for a few seconds, but not over a full-screen game or video. They are all kept in the Notification Center either way"), |ui| {
+                ui::row(ui, pal, true, "Pop-ups", Some("A new notification slides in at the bottom right for a few seconds, a question until you answer it. Over a full-screen game or video only critical alerts and questions do, for a few seconds. All are kept in the Notification Center"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_toasts).changed() {
                     conf_changed = true;
                 }

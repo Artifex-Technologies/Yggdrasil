@@ -11,6 +11,7 @@ pub mod devices;
 pub mod fileops;
 pub mod fmt;
 pub mod foldersize;
+pub mod glob;
 pub mod grouping;
 pub mod held;
 pub mod listing;

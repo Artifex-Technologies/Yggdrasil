@@ -3,6 +3,24 @@
 Yggdrasil's idle manager: it watches how long you have been away (Wayland `ext-idle-notify`) and, with `mode = act` in
 `~/.config/yggdrasil/idle.conf`, dims, blacks out the screen, shows the screensaver, locks, turns the screen off and sleeps.
 Settings > Power writes that file; the program picks up changes without a restart.
+A program that shows a video holds all of it off (a logind lock on `idle`); music in Yggdrasil's player only holds off
+sleep, so the screen still goes dark and locks.
+
+## The lock screen
+
+In Yggdrasil's own session it answers logind's requests to lock (Super+L, `loginctl lock-session`, its own idle timer, and the
+compositor when a session is locked with no lock screen left) by starting `yggdrasil-lock` (`src/lock.rs`). It runs one at a
+time, starts it again when it ends without the password (five times a minute at most), and holds the computer's sleep back
+until the lock screen is up. It asks the compositor first (`locker` on its control socket, through `yggdrasil-wm`): beside a
+lock screen that is there already, another program's or one it had started before it was itself started again, it starts
+none, and in a session that it finds locked with no lock screen it starts one at once. What happens in each case:
+[docs/LOCKSCREEN.md](../../docs/LOCKSCREEN.md), Safety cases.
+
+The lock screen runs in yggdrasil-idle's unit, which systemd makes from the autostart entry. The drop-in the package installs
+for it (`yggdrasil-idle-autostart.conf`, which says why for each line) starts yggdrasil-idle again after a crash and never ends
+a lock screen with it. The exit code tells the unit what to do: 0 when the compositor ended and 2 where yggdrasil-idle cannot
+work (no Wayland display, or a compositor without `ext-idle-notify`) leave it ended, 1 has it started again as after a crash.
+It then switches on the screens that the run before had switched off; the screensaver ends with the run that started it.
 
 ## Keyboard and mouse lights
 
@@ -35,5 +53,15 @@ what the zone or backlight takes is never written.
   checked: my desk (a keyboard at 75, a mouse at 0 with its logo at 75 and wheel at 40, a keypad, a mouse mat, a headset, a
   name D-Bus refuses, two laptop backlights), no daemon, a list left from an earlier session with a daemon that comes up
   late, a daemon that never comes, a hostile list, a `vendor::kbd_backlight` and numbers out of range.
+- **the lock screen's keeper** with a stand-in for `yggdrasil-lock`: one locker and one thread watching it, however often the
+  lock is asked for; none beside a lock screen the compositor knows of; one that cannot run is not started over and over.
+- **a session left locked** (`tests/lock_again.rs`): the headless compositor, yggdrasil-idle and the lock screen's test build
+  with a stand-in logind on a bus of the test's own: a lock screen that dies is started again, and one that works outlives
+  yggdrasil-idle, which starts none beside it when it is started again; a session found locked without one gets one at once; a
+  crash leaves no screensaver and no dark screen; the exit codes. Skipped unless `YGGDRASIL_COMPOSITOR` and
+  `YGGDRASIL_TEST_LOCK` name the two programs.
+- **the unit's drop-in** (`tests/units.rs`): the package's recipe installs it where systemd looks for it, and the unit that
+  systemd's own generator makes from the recipe's autostart entry takes its settings (in systemd's test mode, which starts
+  nothing). Skipped where systemd is missing.
 - **property tests** on the list's parser: random bytes, non-numbers, huge values and bad names are never put back, and
   what the Rust code writes reads back the same.

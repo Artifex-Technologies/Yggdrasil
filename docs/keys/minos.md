@@ -136,9 +136,12 @@ IN OUT` (argv, never a shell) and reads its one JSON line. Code: `src/privacy.rs
 
 **Extracting an archive** (right-click > Extract here / Extract to a new folder): each archive is a transfer in the same list
 the copies use (the bottom bar's line and bar, the panel above it): its name, the bytes unpacked of the total, the speed, the
-time left and a Cancel button; it waits its turn behind other transfers. The total is the unpacked size in the archive's own
-listing (`7z l -slt`, read first; the bar says "reading the archive" meanwhile). The bytes done are what has come out so far:
-the worker thread measures the hidden folder the tool unpacks into (`.minos-extracting-*` inside the destination) about every
+time left and a Cancel button; it waits its turn behind other transfers. A folder copied inside an open archive and pasted
+elsewhere is the same kind of transfer (a single file is copied out by 7-Zip at once). The total is the unpacked size in the
+archive's own listing (`7z l -slt`, read first; the bar says "reading the archive" meanwhile); for one folder out of an archive the file guard
+unpacks it is the whole archive's, as the guard unpacks all of it. An archive with a password is refused before it starts ("This
+archive needs a password (not supported yet)"). The bytes done are what has
+come out so far: the worker thread measures the hidden folder the tool unpacks into (`.minos-extracting-*` inside the destination) about every
 500 ms, less often when the tree is so big that measuring takes long (measuring never takes more than a fifth of the time), so the window
 never walks it. When the listing cannot be read the total is unknown: the bar then only slides, and the line shows the bytes
 so far and the time elapsed. A compressed tar (`.tar.gz`, `.tgz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, and a single compressed
@@ -152,24 +155,44 @@ extraction or copy and waits up to 3 s for it to stop; the tool is also started 
 killed leaves no tool unpacking on, and the hidden folders a killed Minos left (`.minos-extracting-PID-N` of a process that is
 gone; never a link) are removed the next time something is extracted into that folder. When it ends the status line says
 "Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not unpacked: NAME" for a refusal (its reason is in
-the pop-up below; the panel's line says only "Not unpacked"), or the reason it failed, which is listed in the panel too. A
-failure of the guard that is no verdict on the archive (its exit 2: the archive cannot be read, its folder cannot be made; a
-write failure such as a full disk) is such a plain failure, without a pop-up. Code:
-`extract_job` in `src/archive.rs`, the transfer in `src/transfers.rs` (`Job::extraction`), the status in `poll_transfer` in
-`src/main.rs`. Tests: `cargo test archive` and `cargo test transfers` in packages/minos (a made-up archive of eight files, a stand-in for the file
-guard that unpacks slowly, a stand-in's refusal, an unknown total, Cancel).
+the pop-up below; the panel's line says only "Not unpacked"), or the reason it failed, which is listed in the panel
+too (the pointer on its line shows the whole of a long one). Code: `extract_job` in `src/archive.rs`, the transfer in
+`src/transfers.rs` (`Job::extraction`), the status in `poll_transfer` and the pasted folder in `folder_from_archive` in
+`src/main.rs`. Tests: `cargo test archive` and `cargo test transfers` in packages/minos (a made-up archive of eight files, a
+stand-in for the file guard that unpacks slowly, a stand-in's refusal, an unknown total, Cancel).
+
+**When the file guard could not do the work** (YGG-515), that is a failure and not a refusal: no pop-up, and never "Heimdall
+refused it". It is a full disk or too little room on it, a folder that could not be made, a sandbox or a decompressor (xz, zstd,
+bzip2) that could not start, or an archive that cannot be read (the guard's exit 2). The reason is in plain words, without
+system error numbers or the hidden folder's name, and a want of room says what to do: "Heimdall's file guard could not unpack
+it: the disk is full. Free some space on that disk, or unpack it on one with more room". A Heimdall with HEI-102 marks these
+answers itself (`kind` "write"); an older one calls them "other", like a damaged archive, and there Minos knows them by how
+their reason begins (`OLDER_GUARD_FAILURES`). Code: `guard_extract` and `could_not_unpack` in `src/archive.rs`.
+
+**Files not fully scanned** (YGG-515): the virus scanner has limits of its own, so a very large file is unpacked without all of
+it having been checked. The bottom bar then says so once, in amber beside "All transfers done": "1 file not fully scanned". A
+click on it opens the panel, where each of those files is listed under its archive ("Unpacked, but not fully scanned for
+viruses"; the pointer on a line shows where the file is). It is a note: the files are there, nothing is held back, and it goes
+when the list is cleared. A Heimdall with HEI-100 says `"scan": "partial"`, which also covers a file the scanner gave no answer
+for among others it did; with an older one Minos goes by each file's own `clamav` "not-fully-scanned". When the scanner was not
+there at all (every file "unavailable") nothing was scanned partly and nothing is said. Code: `not_fully_scanned` in
+`src/archive.rs`, `Progress::unscanned`, `finish_extract` and `bar` in `src/transfers.rs`.
+
+The tests of both, and of the refusals below, use what the older and the newer `heimdall-fileguard` really answered, kept in
+`packages/minos/tests/fixtures/fileguard_answers.txt`.
 
 **When Heimdall's file guard refuses an archive** (YGG-367), a pop-up in the middle of the window names the archive and the
 reason in plain words, from the fields of the guard's `extract --json` document (`kind`, `limit`, `value`, `max`, `allowable`):
 "This archive is over the 512 MiB limit" (the guard's `value` is where it stopped counting, never shown as a size; when
 Minos's own listing gives the total, and it is no compressed tar, "This archive unpacks to 7.2 GiB, over the 512 MiB limit"),
 "One file in this archive is over the 256 MiB limit" (`file-size`), "This archive unpacks to more than 100 times its own
-size", "This archive holds more than the 10000 files allowed". Sizes are 1024-based and labelled MiB and GiB. Only a refusal of
-`kind` "bomb" with a `limit` and `allowable` true has **Allow** and **Don't allow**: Allow runs that one extraction again with
-`--allow-large` (the guard still checks every file, and refuses again, with only OK, when the caps stop it); before that run
-Minos compares the listing's total with the free space on the destination and says so instead of starting when it does not
-fit; it is never remembered, so the next archive, or this one another time, asks
-again. A name that escapes, a trick, a file the checks refused or a damaged archive (`escape`, `trick`, `scan`, `other`) show only
+size", "This archive holds more than the 10000 files and folders allowed" (`entries`, for a tar and a ZIP alike). Sizes are
+1024-based and labelled MiB and GiB. Only a refusal of `kind` "bomb" with a `limit` and `allowable` true has **Allow**
+and **Don't allow**: Allow runs that one extraction again with `--allow-large` (the guard still checks every file, and refuses
+again, with only OK, when the caps stop it; an archive already known to be over those caps, such as a ZIP of more than 100,000
+entries, has only OK from the start); before that run Minos compares the listing's total with the free space on the
+destination and says so instead of starting when it does not fit; it is never remembered, so the next archive, or this one
+another time, asks again. A name that escapes, a trick, a file the checks refused or a damaged archive (`escape`, `trick`, `scan`, `other`) show only
 the reason and **OK**. Esc is Don't allow or OK. Don't allow leaves nothing: the guard removes what it wrote and Minos its hidden
 folder, and the status line says "Not unpacked: NAME". Several refusals ask one after the other. Code: `Refusal` and `guard_extract` in
 `src/archive.rs` (the refusal also goes into `Progress::refused`), `ExtractSpec::allow_large` and `Extracted::refusal` in

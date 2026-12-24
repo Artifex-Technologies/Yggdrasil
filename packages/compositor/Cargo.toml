@@ -36,7 +36,7 @@ xcursor = "0.3"
 # code at build time; the three are already in the tree through smithay
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
-wayland-server = "0.31"
+wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 # icons.rs: the apps' icons on the window switcher's cards (SVG, as the panel draws them; no text or raster support needed)
 resvg = { version = "0.48", default-features = false }
 
@@ -95,7 +95,7 @@ lto = "thin"
 #             first, and under seatd the GPU then refused to take Night Light's tint off on a switch made from elsewhere)
 #   2cdd3e2b  XWayland's commits of an X11 window held while its frame and then the window are resized (before, a window of a
 #             picked resolution made smaller could disconnect XWayland, a wp_viewport error, and end every X11 program)
-#   HASH  a full screen X11 window given the size of the resolution its program picked (RandR), which XWayland needs to stretch
+#   fcafb2ad  a full screen X11 window given the size of the resolution its program picked (RandR), which XWayland needs to stretch
 #             it (before, a game drew in the screen's corner); the pointer's place in it sent again as a move when it comes in
 #             (XWayland takes the first unstretched, and a press right then could go to a window behind), and
 #             X11Surface::scaled_from, which tells when XWayland works with a new stretch, for a pointer that rests (state.rs)
@@ -113,4 +113,4 @@ lto = "thin"
 #             does nothing; before, it could panic the compositor)
 #   fbc8f512  a surface's render element reports the program's tearing hint (presentation_mode Async)
 [patch.crates-io]
-smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "43889d3037777640271a3b9d5c4d6d39a0669346" }
+smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "fcafb2ad5fe397e062e0060585060e4400e011d7" }

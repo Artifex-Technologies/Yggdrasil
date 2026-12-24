@@ -14,6 +14,8 @@ type libvlc_instance_t = c_void;
 type libvlc_media_t = c_void;
 #[allow(non_camel_case_types)]
 type libvlc_media_player_t = c_void;
+#[allow(non_camel_case_types)]
+type libvlc_event_manager_t = c_void;
 
 #[repr(C)]
 struct TrackDescription {
@@ -53,6 +55,7 @@ type UnlockCb = unsafe extern "C" fn(*mut c_void, *mut c_void, *const *mut c_voi
 type DisplayCb = unsafe extern "C" fn(*mut c_void, *mut c_void);
 type FormatCb = unsafe extern "C" fn(*mut *mut c_void, *mut c_char, *mut c_uint, *mut c_uint, *mut c_uint, *mut c_uint) -> c_uint;
 type CleanupCb = unsafe extern "C" fn(*mut c_void);
+type EventCb = unsafe extern "C" fn(*const c_void, *mut c_void);
 
 #[link(name = "vlc")]
 extern "C" {
@@ -64,8 +67,13 @@ extern "C" {
     fn libvlc_media_slaves_add(m: *mut libvlc_media_t, kind: c_int, priority: c_uint, uri: *const c_char) -> c_int;
     fn libvlc_media_add_option(m: *mut libvlc_media_t, option: *const c_char);
     fn libvlc_media_release(m: *mut libvlc_media_t);
+    /// a tag of the file, or null; the caller frees it
+    fn libvlc_media_get_meta(m: *mut libvlc_media_t, tag: c_int) -> *mut c_char;
+    fn libvlc_free(p: *mut c_void);
     fn libvlc_media_tracks_get(m: *mut libvlc_media_t, tracks: *mut *mut *mut MediaTrack) -> c_uint;
     fn libvlc_media_tracks_release(tracks: *mut *mut MediaTrack, n: c_uint);
+    fn libvlc_media_player_event_manager(mp: *mut libvlc_media_player_t) -> *mut libvlc_event_manager_t;
+    fn libvlc_event_attach(events: *mut libvlc_event_manager_t, kind: c_int, call: EventCb, opaque: *mut c_void) -> c_int;
     fn libvlc_media_player_new_from_media(m: *mut libvlc_media_t) -> *mut libvlc_media_player_t;
     fn libvlc_media_player_release(p: *mut libvlc_media_player_t);
     fn libvlc_media_player_play(p: *mut libvlc_media_player_t) -> c_int;
@@ -104,6 +112,14 @@ pub enum State {
     Error,
 }
 
+/// What a sound file says about itself. Without a title of its own VLC gives the file's name for it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Song {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
 /// The latest picture: RGBA, ready for the screen.
 pub struct Frame {
     pub w: usize,
@@ -113,6 +129,12 @@ pub struct Frame {
     pub rgba: Vec<u8>,
     /// A picture the window has not shown yet.
     pub fresh: bool,
+}
+
+type Over = Box<dyn Fn() + Send + Sync>;
+
+unsafe extern "C" fn over_cb(_event: *const c_void, opaque: *mut c_void) {
+    (*(opaque as *const Over))();
 }
 
 /// Shared between VLC's decoding thread and the window.
@@ -155,17 +177,24 @@ fn film_shape(tracks: &[VideoTrack], buffer: (u32, u32)) -> Option<(u32, u32)> {
     track_shape(t)
 }
 
-/// The same, asked of VLC. It only reads what the file's entry holds, so VLC's own threads may call it.
-unsafe fn ask_film_shape(media: *mut libvlc_media_t, buffer: (u32, u32)) -> Option<(u32, u32)> {
+/// The kinds of MEDIA's tracks (0 sound, 1 video, 2 text) and what its video tracks say. Nothing while VLC does not know them.
+/// It only reads what the file's entry holds, so VLC's own threads may call it.
+unsafe fn ask_tracks(media: *mut libvlc_media_t) -> (Vec<c_int>, Vec<VideoTrack>) {
     let mut list = std::ptr::null_mut();
     let n = libvlc_media_tracks_get(media, &mut list);
     if n == 0 || list.is_null() {
-        return None;
+        return (vec![], vec![]);
     }
     let all = std::slice::from_raw_parts(list, n as usize);
-    let videos: Vec<VideoTrack> = all.iter().map(|t| &**t).filter(|t| t.kind == 1 && !t.video.is_null()).map(|t| *t.video).collect();
+    let kinds = all.iter().map(|t| (**t).kind).collect();
+    let videos = all.iter().map(|t| &**t).filter(|t| t.kind == 1 && !t.video.is_null()).map(|t| *t.video).collect();
     libvlc_media_tracks_release(list, n);
-    film_shape(&videos, buffer)
+    (kinds, videos)
+}
+
+/// The film's shape, asked of VLC.
+unsafe fn ask_film_shape(media: *mut libvlc_media_t, buffer: (u32, u32)) -> Option<(u32, u32)> {
+    film_shape(&ask_tracks(media).1, buffer)
 }
 
 /// The size VLC is asked for: the video's own, but never wider than 3840 pixels (a picture that size already fills any screen,
@@ -239,6 +268,8 @@ pub struct Player {
     inst: *mut libvlc_instance_t,
     mp: *mut libvlc_media_player_t,
     pics: *mut Pictures,
+    /// What `when_over` is to call.
+    over: Vec<*mut Over>,
     /// The relay's streams this player plays from (forgotten when it stops: their downloads end, their files go).
     relayed: Vec<String>,
 }
@@ -321,8 +352,12 @@ impl Player {
         start: Option<f64>,
     ) -> Result<Player, String> {
         // YGGDRASIL_PLAYER_DEBUG=1: VLC says what it does (on standard error)
-        let args: Vec<CString> =
+        let mut args: Vec<CString> =
             vlc_args(std::env::var_os("YGGDRASIL_PLAYER_DEBUG").is_some()).iter().map(|a| CString::new(*a).unwrap()).collect();
+        if cfg!(test) {
+            // a test is never heard
+            args.push(c"--aout=dummy".into());
+        }
         let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
         let caudio = match audio {
             Some(a) => Some(CString::new(a).map_err(|_| "the address has a zero byte".to_string())?),
@@ -364,7 +399,23 @@ impl Player {
             }));
             libvlc_video_set_format_callbacks(mp, format_cb, None);
             libvlc_video_set_callbacks(mp, lock_cb, None, Some(display_cb), pics as *mut c_void);
-            Ok(Player { inst, mp, pics, relayed: vec![] })
+            Ok(Player { inst, mp, pics, over: vec![], relayed: vec![] })
+        }
+    }
+
+    /// `f` is called from VLC's thread whenever what plays has come to its end or cannot go on, also while nothing draws the
+    /// window. It may not use this player.
+    pub fn when_over(&mut self, f: Over) {
+        // libvlc_MediaPlayerEndReached and libvlc_MediaPlayerEncounteredError
+        const KINDS: [c_int; 2] = [0x109, 0x10a];
+        let f = Box::into_raw(Box::new(f));
+        self.over.push(f);
+        // SAFETY: `f` is freed after the player, and its events end with it
+        unsafe {
+            let events = libvlc_media_player_event_manager(self.mp);
+            for kind in KINDS {
+                libvlc_event_attach(events, kind, over_cb, f as *mut c_void);
+            }
         }
     }
 
@@ -426,6 +477,28 @@ impl Player {
             libvlc_video_set_spu(self.mp, id);
         }
     }
+    /// What is played when it is sound without a picture; None for a film, and while VLC does not know the file's tracks yet.
+    pub fn song(&self) -> Option<Song> {
+        // SAFETY: the pictures and the file live as long as this player, and the file's address never changes
+        unsafe {
+            let media = std::ptr::addr_of!((*self.pics).media).read();
+            let kinds = ask_tracks(media).0;
+            if !kinds.contains(&0) || kinds.contains(&1) {
+                return None;
+            }
+            let tag = |n: c_int| {
+                let said = libvlc_media_get_meta(media, n);
+                if said.is_null() {
+                    return None;
+                }
+                let text = CStr::from_ptr(said).to_string_lossy().trim().to_string();
+                libvlc_free(said as *mut c_void);
+                (!text.is_empty()).then_some(text)
+            };
+            // libvlc_meta_t: Title, Artist and Album
+            Some(Song { title: tag(0), artist: tag(1), album: tag(4) })
+        }
+    }
     /// Runs `f` on the latest picture (the window takes it from here).
     pub fn with_frame<R>(&self, f: impl FnOnce(&mut Frame) -> R) -> Option<R> {
         let pics = unsafe { &*self.pics };
@@ -453,6 +526,7 @@ impl Drop for Player {
             // stop first: it waits for VLC's threads, so nothing calls back into the pictures after they are freed
             libvlc_media_player_stop(self.mp);
             libvlc_media_player_release(self.mp);
+            self.over.iter().for_each(|f| drop(Box::from_raw(*f)));
             let pics = Box::from_raw(self.pics);
             libvlc_media_release(pics.media);
             libvlc_release(self.inst);
@@ -576,6 +650,49 @@ mod tests {
             }
             for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
                 assert!(rgba[(y * w + x) * 4 + 1] > 200, "{name}: the corner {x}, {y} is not white");
+            }
+        }
+    }
+
+    /// Real sound files: what they say about themselves, and no picture. A film is no song.
+    #[test]
+    fn a_sound_file_says_what_it_is() {
+        let some = |s: &str| Some(s.to_string());
+        let tagged = Song { title: some("Test tone"), artist: some("Nobody Known"), album: some("Made for a test") };
+        let plain = Song { title: some("plain.wav"), artist: None, album: None };
+        for (name, says) in [("sounds/tagged.mp3", Some(tagged)), ("sounds/plain.wav", Some(plain)), ("films/720p.mp4", None)] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name);
+            let Ok(mut p) = Player::open(&path, Box::new(|| {})) else {
+                eprintln!("libVLC does not start here (no plugins?): nothing can be played");
+                return;
+            };
+            assert_eq!(p.song(), None, "nothing is known before it plays");
+            let (over, is_over) = std::sync::mpsc::channel();
+            p.when_over(Box::new(move || over.send(()).unwrap()));
+            p.play();
+            let known = || unsafe { !ask_tracks((*p.pics).media).0.is_empty() };
+            for _ in 0..200 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                if known() {
+                    break;
+                }
+            }
+            if !known() {
+                eprintln!("no track of {name} is known (no decoder?): it cannot be checked here");
+                return;
+            }
+            // the tags can come a moment after the tracks
+            for _ in 0..40 {
+                if p.song() == says {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            assert_eq!(p.song(), says, "{name}");
+            if says.is_some() {
+                // a second long
+                assert_eq!(is_over.recv_timeout(std::time::Duration::from_secs(20)), Ok(()), "{name}");
+                assert_eq!(p.state(), State::Ended);
             }
         }
     }

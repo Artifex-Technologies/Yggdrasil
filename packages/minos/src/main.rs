@@ -22,6 +22,7 @@ use minos_core::cloud::{self, Badge, Link, Report};
 use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
 use minos_core::devices;
+use minos_core::glob::Glob;
 use minos_core::grouping::{self, GroupBy};
 use minos_core::listing::{self, Entry, Sort, SortKey};
 use minos_core::places::{self, CloudPlace, CloudState};
@@ -2972,11 +2973,12 @@ impl App {
         if jobs.is_empty() {
             return;
         }
+        // 7-Zip unpacks the other formats, and nothing of them is checked
+        let checked = archive::fileguard().is_some() && jobs.iter().all(|j| archive::guarded_format(&j.archive));
         for j in jobs {
             self.transfers.push_extract(ctx, j);
         }
-        self.status =
-            if archive::fileguard().is_some() { "Extracting (Heimdall checks each file)...".into() } else { "Extracting...".into() };
+        self.status = if checked { "Extracting (Heimdall checks each file)..." } else { "Extracting..." }.into();
     }
 
     /// The pop-up for an archive Heimdall refused: Allow runs that one extraction again with `--allow-large`; Don't allow and OK
@@ -3793,20 +3795,13 @@ impl App {
                     }
                     let mut errs = vec![];
                     let mut files = vec![];
+                    let mut folders = vec![];
                     for src in &paths {
                         if let Some((arc, inner)) = archive::split(src).filter(|(_, inner)| !inner.is_empty()) {
                             // Copying out of an archive extracts (an archive file itself is copied as a file). (Cut is blocked above.)
-                            let is_dir = archive::list_cached(&arc)
-                                .ok()
-                                .and_then(|l| l.into_iter().find(|e| e.path == inner))
-                                .map(|e| e.is_dir)
-                                .unwrap_or(false);
-                            let r = if is_dir {
-                                archive::extract_entry(&arc, &inner, &dest)
-                            } else {
-                                archive::extract_file_flat(&arc, &inner, &dest).map(|_| ())
-                            };
-                            if let Err(e) = r {
+                            if let Some(folder) = folder_from_archive(&arc, &inner, &dest) {
+                                folders.push(folder);
+                            } else if let Err(e) = archive::extract_file_flat(&arc, &inner, &dest) {
                                 errs.push(format!("{inner}: {e}"));
                             }
                         } else {
@@ -3816,6 +3811,7 @@ impl App {
                     if cut {
                         self.clipboard = None;
                     }
+                    self.start_extract(ctx, folders);
                     if !errs.is_empty() {
                         self.status = errs.join("; ");
                     }
@@ -4945,9 +4941,7 @@ impl eframe::App for App {
             let cur = self.panes[focus].tabs[self.panes[focus].active].dir();
             let sel: Vec<(PathBuf, bool)> =
                 self.panes[focus].tabs[self.panes[focus].active].selected.iter().map(|p| (p.clone(), p.is_dir())).collect();
-            if let Ok(mut g) = PICK_GLOBS.lock() {
-                *g = pk.filters.get(pk.filter).map(|f| f.1.clone()).unwrap_or_default();
-            }
+            pick_by(pk.filters.get(pk.filter).map_or(&[], |f| &f.1));
             let mut choose: Option<Vec<PathBuf>> = None;
             let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input();
             egui::Panel::bottom("picker").frame(egui::Frame::new().fill(pal.strip).inner_margin(egui::Margin::symmetric(14, 12))).show(
@@ -5229,6 +5223,53 @@ fn tab_with(open: &[PathBuf], folder: &Path) -> Option<usize> {
     open.iter().position(|t| same(t))
 }
 
+/// A folder copied out of an archive, as the transfer that unpacks it into `dest`: like Extract's, so what Heimdall refuses and
+/// the files not fully scanned are shown the same way. None for a single file. Many ZIPs have a folder only as the start of its
+/// files' names, without an entry of its own.
+fn folder_from_archive(arc: &Path, inner: &str, dest: &Path) -> Option<transfers::ExtractSpec> {
+    let under = format!("{inner}/");
+    let is_dir = |e: &archive::ArcEntry| (e.is_dir && e.path == inner) || e.path.starts_with(&under);
+    archive::list_cached(arc).ok()?.iter().any(is_dir).then(|| transfers::ExtractSpec {
+        archive: arc.to_path_buf(),
+        dest: dest.to_path_buf(),
+        inner: inner.to_string(),
+        here: false,
+        allow_large: false,
+    })
+}
+
+#[cfg(test)]
+mod archive_paste_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_pasted_out_of_an_archive_is_a_transfer_and_a_file_is_not() {
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        let d = std::env::temp_dir().join(format!("minos-paste-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("trip/photos")).unwrap();
+        std::fs::write(d.join("trip/photos/a.txt"), "a").unwrap();
+        let zip = d.join("trip.zip");
+        archive::create(&zip, &[d.join("trip")], Format::Zip, &mut |_| {}).unwrap();
+        let spec = folder_from_archive(&zip, "trip/photos", &d.join("to")).expect("a transfer");
+        assert_eq!((spec.archive, spec.dest, spec.inner.as_str()), (zip.clone(), d.join("to"), "trip/photos"));
+        assert!(!spec.here && !spec.allow_large);
+        assert!(folder_from_archive(&zip, "trip/photos/a.txt", &d).is_none());
+        // a folder without an entry of its own is one too
+        let made = std::process::Command::new(archive::find_7z().unwrap())
+            .args(["a", "-tzip", "bare.zip", "trip/photos/a.txt"])
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let bare = d.join("bare.zip");
+        assert!(archive::list(&bare).unwrap().iter().all(|e| !e.is_dir), "only the file is listed");
+        assert_eq!(folder_from_archive(&bare, "trip", &d).map(|s| s.inner), Some("trip".into()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 #[cfg(test)]
 mod tab_with_tests {
     use super::*;
@@ -5346,30 +5387,21 @@ impl Picker {
     }
 }
 
-/// The patterns of the chosen file type while picking, applied to the file list.
-static PICK_GLOBS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The patterns of the chosen file type while picking, applied to the file list: as they were sent, and taken apart.
+static PICK_GLOBS: std::sync::Mutex<(Vec<String>, Vec<Glob>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
 
-/// `*.png`-style match, case-insensitive (`*` any run, `?` any one character).
-fn glob_match(pat: &str, name: &str) -> bool {
-    let (p, n): (Vec<char>, Vec<char>) = (pat.to_lowercase().chars().collect(), name.to_lowercase().chars().collect());
-    fn go(p: &[char], n: &[char]) -> bool {
-        match p.split_first() {
-            None => n.is_empty(),
-            Some(('*', rest)) => (0..=n.len()).any(|k| go(rest, &n[k..])),
-            Some(('?', rest)) => !n.is_empty() && go(rest, &n[1..]),
-            Some((c, rest)) => n.first() == Some(c) && go(rest, &n[1..]),
+/// Sets the patterns the file list goes by. Called for every picture drawn: the same ones are not taken apart again.
+fn pick_by(patterns: &[String]) {
+    if let Ok(mut g) = PICK_GLOBS.lock() {
+        if g.0 != patterns {
+            *g = (patterns.to_vec(), patterns.iter().map(|p| Glob::new(p)).collect());
         }
     }
-    go(&p, &n)
 }
 
 /// Whether the picking filter hides this entry (folders always show).
 fn pick_hides(e: &Entry) -> bool {
-    if e.is_dir {
-        return false;
-    }
-    let g = PICK_GLOBS.lock().map(|g| g.clone()).unwrap_or_default();
-    !g.is_empty() && !g.iter().any(|p| glob_match(p, &e.name))
+    !e.is_dir && PICK_GLOBS.lock().is_ok_and(|g| !g.1.is_empty() && !g.1.iter().any(|p| p.matches(&e.name)))
 }
 
 /// Print the chosen paths and leave, so the portal that started Minos can read them.
@@ -5450,7 +5482,7 @@ fn main() -> eframe::Result {
                 app.st.split = false;
                 app.st.preview = false;
                 app.st_path = None;
-                PICK_GLOBS.lock().unwrap().clear();
+                pick_by(&[]);
                 app.picker = Some(pk);
             } else if let Some(p) = window_arg(&argv) {
                 // a tab torn off another window: only that folder, and this window does not keep its tabs for next time

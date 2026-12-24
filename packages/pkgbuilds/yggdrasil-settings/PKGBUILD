@@ -22,7 +22,9 @@ license=('MPL-2.0')
 depends=('gcc-libs' 'yggdrasil-spell' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig'
          'networkmanager' 'bluez-utils' 'libpulse' 'power-profiles-daemon' 'pciutils' 'polkit'
          'ttf-atkinson-hyperlegible' 'ttf-atkinson-hyperlegible-next' 'ttf-atkinson-hyperlegible-mono' 'ttf-lexend'
-         'otf-opendyslexic' 'otf-opendyslexic-mono' 'rclone' 'fuse3' 'vulkan-tools')
+         'otf-opendyslexic' 'otf-opendyslexic-mono' 'rclone' 'fuse3' 'vulkan-tools'
+         # Software Update asks the servers with it (packages/updates)
+         'fakeroot')
 optdepends=('ufw: firewall page'
             'hwdata: Wi-Fi & Network: who made each access point (the IEEE list, read offline; pciutils brings it too)'
             "cuda: the graphics card unlock's correctness check and benchmark (gpuunlock bench)"

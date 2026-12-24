@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # The compositor's headless tests with Yggdrasil's own programs (tests/apps.rs), the protocol tests (tests/behaviour.rs), the
-# tools' layer (tests/tools.rs), the session's shortcut table (tests/keys.rs), its window look (tests/look.rs), the system's
-# keyboard layout and the screens' settings (tests/outputs.rs), window places and tiling screens (tests/places.rs), the window
-# list and window pictures (tests/capture.rs), the pointer (tests/pointer.rs) and Settings > Peripherals' input.conf
-# (tests/input.rs), run in a rootless podman container: no devices (no GPU, no input), no network, no system bus, nothing of the running desktop. The way
+# session lock (tests/lock.rs), the tools' layer (tests/tools.rs), the session's shortcut table (tests/keys.rs), its window look
+# (tests/look.rs), the system's keyboard layout and the screens' settings (tests/outputs.rs), window places and tiling screens
+# (tests/places.rs), the window list and window pictures (tests/capture.rs), the pointer (tests/pointer.rs) and Settings >
+# Peripherals' input.conf (tests/input.rs), run in a rootless podman container: no devices (no GPU, no input), no network, no system bus, nothing of the running desktop. The way
 # to run them on a desktop machine; CI runs the same tests in its own container (the compositor-headless job).
 #
 #   packages/compositor/tests/apps-podman.sh [cargo test filters...]
 #
 # Builds what it needs first (debug): the compositor and its tests, the panel, Settings, yggdrasil-snap, yggdrasil-close and
-# yggdrasil-logout (packages/wm), and the lock screen with --features test-auth in a folder of its own (target/test-auth), so
-# the normal build of the lock is never the test one; and draws Yggdrasil's cursor theme with ygg-cursors (packages/theme) into
-# target/test-cursors, for the pointer test. YGGDRASIL_TEST_SHOTS=FOLDER keeps the panel's screenshots there to look at.
+# yggdrasil-logout (packages/wm), yggdrasil-idle, and the lock screen with --features test-auth in a folder of its own
+# (target/test-auth), so the normal build of the lock is never the test one, and with it the screensaver and the login screen;
+# and draws Yggdrasil's cursor theme with ygg-cursors (packages/theme) into target/test-cursors, for the pointer test.
+# YGGDRASIL_TEST_SHOTS=FOLDER keeps the panel's screenshots there to look at.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -21,19 +22,20 @@ unset CARGO_TARGET_DIR # the container is given the checkout's own target folder
 image=localhost/yggdrasil-headless-test
 # what the programs load and the tests start, as in CI's compositor-headless job without what only builds there. libinput and
 # seatd (libseat): the compositor links them for its hardware backend and does not start without them, headless neither
-packages="pixman wayland libxkbcommon libinput seatd fontconfig ttf-dejavu dbus mesa libglvnd grim"
+packages="pixman wayland libxkbcommon libinput seatd fontconfig ttf-dejavu dbus libnotify mesa libglvnd grim"
 
 command -v podman >/dev/null || { echo "apps-podman: podman is not installed" >&2; exit 2; }
 
 (cd "$repo/packages/panel" && cargo build --locked)
 (cd "$repo/packages/settings" && cargo build --locked)
 (cd "$repo/packages/wm" && cargo build --locked)
-(cd "$repo/packages/lock" && cargo build --locked --features test-auth --target-dir "$target/test-auth" --bin yggdrasil-lock)
+(cd "$repo/packages/idle" && cargo build --locked)
+(cd "$repo/packages/lock" && cargo build --locked --features test-auth --target-dir "$target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter)
 (cd "$repo/packages/theme" && cargo build --locked --bin ygg-cursors)
 [ -f "$target/test-cursors/Yggdrasil/cursors/default" ] || "$target/debug/ygg-cursors" "$target/test-cursors/Yggdrasil" >/dev/null
 cd "$repo/packages/compositor"
 cargo build --locked
-tests=$(cargo test --locked --no-run --test apps --test behaviour --test tools --test keys --test look --test outputs --test places \
+tests=$(cargo test --locked --no-run --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places \
         --test capture --test pointer --test input --message-format=json 2>/dev/null |
     grep -E '"profile":\{[^}]*"test":true' | grep -o '"executable":"[^"]*"' | sed 's/"executable":"//; s/"$//')
 [ -n "$tests" ] || { echo "apps-podman: the test programs were not built" >&2; exit 2; }
@@ -71,9 +73,12 @@ for t in $tests; do
         -e YGGDRASIL_TEST_PANEL=/target/debug/yggdrasil-panel \
         -e YGGDRASIL_TEST_SETTINGS=/target/debug/yggdrasil-settings \
         -e YGGDRASIL_TEST_LOCK=/target/test-auth/debug/yggdrasil-lock \
+        -e YGGDRASIL_TEST_SPLASH=/target/test-auth/debug/yggdrasil-splash \
+        -e YGGDRASIL_TEST_GREETER=/target/test-auth/debug/yggdrasil-greeter \
         -e YGGDRASIL_TEST_SNAP=/target/debug/yggdrasil-snap \
         -e YGGDRASIL_TEST_CLOSE=/target/debug/yggdrasil-close \
         -e YGGDRASIL_TEST_LOGOUT=/target/debug/yggdrasil-logout \
+        -e YGGDRASIL_TEST_IDLE=/target/debug/yggdrasil-idle \
         -e YGGDRASIL_TEST_CURSORS=/target/test-cursors \
         -e YGGDRASIL_TEST_APPS_REQUIRED=1 "${shots[@]}" \
         "$image" "/target/$rel" --test-threads=2 "$@" || status=1

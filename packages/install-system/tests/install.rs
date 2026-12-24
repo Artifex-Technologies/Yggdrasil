@@ -2067,7 +2067,7 @@ fn the_image_hook_is_masked_only_while_the_cleanup_runs() {
     assert_eq!(seen("/usr/local/bin/example-install-finish", None), 1, "{:?}", f.seen);
     assert_eq!(seen("mkinitcpio", Some("the kernel\n")), 2, "both builds saw the package's kernel: {:?}", f.seen);
     assert_eq!(live.read("boot/vmlinuz-linux"), "the kernel\n");
-    assert!(f.out.contains(&"INFO the kernel in /boot follows its package: linux".to_string()), "{:?}", f.out);
+    assert!(f.out.contains(&"INFO the kernel copy /boot/vmlinuz-linux follows its package".to_string()), "{:?}", f.out);
     assert!(!std::path::Path::new(&format!("{}/run/yggdrasil-install", live.target())).join("hooks").exists());
     // a kernel already in place is left alone, and one with an odd package base is passed over
     let live = Live::new();
@@ -2846,6 +2846,13 @@ fn on_systemd_boot(more: &str) -> (Live, fake::Fake) {
     (live, f)
 }
 
+/// The made-up OS as it is, which starts through GRUB.
+fn on_grub() -> (Live, fake::Fake) {
+    let live = Live::new();
+    let f = live.fake();
+    (live, f)
+}
+
 /// The programs run inside the new system, from the program's own name on (the chroot and search path left out).
 fn run_inside(f: &fake::Fake) -> Vec<String> {
     f.calls.iter().filter(|(a, _)| a[0] == "chroot").map(|(a, _)| a[4..].join(" ")).collect()
@@ -2872,7 +2879,7 @@ const SD_CMDLINE: &str = "quiet root=UUID=UUID-OF-_dev_vdz2 rootflags=subvol=@ r
 const SD_LOADER_CONF: &str = "timeout 2\neditor no\ndefault example-*.efi\n";
 const SD_ENTRY: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 
-/// The whole disk: a 2 GiB EFI partition that is /boot, bootctl beside the image builds (no firmware variable before the
+/// The whole disk: a 2 GiB EFI partition that is /boot, bootctl before the image builds (no firmware variable before the
 /// click), the menu's settings, the update unit, and systemd-boot's firmware entry; nothing of GRUB's.
 #[test]
 fn with_systemd_boot_the_whole_disk_starts_from_a_2_gib_efi_partition() {
@@ -2889,18 +2896,20 @@ fn with_systemd_boot_the_whole_disk_starts_from_a_2_gib_efi_partition() {
     assert_eq!(live.read("etc/kernel/cmdline"), SD_CMDLINE);
     let mode = std::fs::metadata(format!("{}/etc/kernel/cmdline", live.target())).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o644);
-    // bootctl inside the new system, beside the image builds, with no firmware variable
+    // bootctl inside the new system, with no firmware variable, and the menu's settings; then the images, together
     let jobs: Vec<Vec<String>> = f.together[0].iter().map(|job| job.iter().map(|a| a[4..].join(" ")).collect()).collect();
+    assert_eq!(jobs, [["mkinitcpio -p linux"], ["mkinitcpio -p linux-lts"]]);
+    let inside = run_inside(&f);
+    let first = inside.iter().position(|c| c.starts_with("bootctl")).unwrap();
     assert_eq!(
-        jobs,
+        inside[first..first + 4],
         [
-            vec!["mkinitcpio -p linux".to_string()],
-            vec!["mkinitcpio -p linux-lts".to_string()],
-            vec!["bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no".to_string()],
+            "bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no",
+            "systemctl enable systemd-boot-update.service",
+            "mkinitcpio -p linux",
+            "mkinitcpio -p linux-lts"
         ]
     );
-    assert!(f.together[0][2][0][..4] == ["chroot".to_string(), live.target(), "/usr/bin/env".into(), fake::INSIDE_PATH.into()]);
-    let inside = run_inside(&f);
     for grub in ["grub-install", "grub-mkconfig"] {
         assert!(!inside.iter().any(|c| c.starts_with(grub)), "{grub}: {inside:?}");
     }
@@ -2911,7 +2920,7 @@ fn with_systemd_boot_the_whole_disk_starts_from_a_2_gib_efi_partition() {
     assert!(inside.contains(&"systemctl enable systemd-boot-update.service".to_string()), "{inside:?}");
     let parts: Vec<String> =
         timing_of(&live, &f).at("parts").as_list().unwrap().iter().map(|p| p.at("name").as_str().unwrap().into()).collect();
-    for part in ["start-up images and boot loader, together", "start-up images (mkinitcpio)", "boot loader (bootctl)"] {
+    for part in ["boot loader (bootctl)", "start-up images", "start-up images (mkinitcpio)"] {
         assert!(parts.iter().any(|p| p == part), "{part}: {parts:?}");
     }
     // the firmware's entry for systemd-boot on the new EFI partition, after the click
@@ -2968,14 +2977,19 @@ fn presets_that_make_no_uki_stop_before_any_build() {
     let uki_needed = format!("{none}: linux.preset has no default_uki at /boot/EFI/Linux/example-<kernel>.efi");
     let image = "default_image=\"/var/lib/example/boot/initramfs-linux.img\"\n";
     for (preset, said) in [
-        (Some(format!("PRESETS=('default')\n{image}")), uki_needed.clone()),
-        (Some(format!("PRESETS=('default')\n{image}#default_uki=\"/boot/EFI/Linux/example-linux.efi\"\n")), uki_needed.clone()),
+        (Some("PRESETS=('default')\n".into()), uki_needed.clone()),
+        (Some("PRESETS=('default')\n#default_uki=\"/boot/EFI/Linux/example-linux.efi\"\n".into()), uki_needed.clone()),
+        (Some(format!("PRESETS=('default')\n#{image}")), uki_needed.clone()),
         (Some(format!("{image}default_uki=\"/boot/EFI/Linux/arch-linux.efi\"\n")), uki_needed.clone()),
         (Some(format!("{image}default_uki=\"/efi/EFI/Linux/example-linux.efi\"\n")), uki_needed.clone()),
         (Some(format!("{image}default_uki=\"/boot/EFI/Linux/example-linux.img\"\n")), uki_needed.clone()),
         (Some(format!("{image}default_uki=\"/boot/EFI/Linux/example-x/linux.efi\"\n")), uki_needed.clone()),
         (
             Some("default_image=\"/var/lib/nowhere/initramfs-linux.img\"\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n".into()),
+            "ERROR the start-up preset linux.preset puts its image in /var/lib/nowhere, which is not there".into(),
+        ),
+        (
+            Some("default_image=\"/var/lib/nowhere/initramfs-linux.img\"\n".into()),
             "ERROR the start-up preset linux.preset puts its image in /var/lib/nowhere, which is not there".into(),
         ),
         (None, format!("{none}: /etc/mkinitcpio.d has none")),
@@ -3016,8 +3030,7 @@ fn a_bootctl_that_put_nothing_there_stops_the_install() {
     f.fail.push(vec!["bootctl".into()]);
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
     assert_eq!(f.out.last().unwrap(), "ERROR bootctl install --esp-path=/boot failed: failed (made up)");
-    assert_eq!(f.program_calls("mkinitcpio").len(), 2, "the images were built");
-    assert!(f.program_calls("useradd").is_empty());
+    assert!(f.program_calls("mkinitcpio").is_empty() && f.program_calls("useradd").is_empty());
 }
 
 /// As with GRUB: systemd-boot goes onto the EFI partition before the Install click, and the firmware's entries change only
@@ -3242,9 +3255,8 @@ fn an_efi_partition_and_a_boot_partition_both_made_now() {
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
     let made: Vec<String> = f.program_calls("sfdisk").iter().filter(|(a, _)| a[1] == "--append").map(|(_, i)| i.clone().unwrap()).collect();
     assert!(made[0].ends_with("type=uefi\n") && made[1].ends_with("type=BC13C2FF-59E6-4262-A352-B275FD6F7172\n"), "{made:?}");
-    let jobs: Vec<String> = f.together[0].iter().map(|job| job[0][4..].join(" ")).collect();
     assert_eq!(
-        jobs.last().unwrap(),
+        run_inside(&f).iter().find(|c| c.starts_with("bootctl")).unwrap(),
         "bootctl install --esp-path=/efi --boot-path=/boot --variables=no --random-seed=no --make-entry-directory=no"
     );
     let fstab = live.read("etc/fstab");
@@ -3282,6 +3294,136 @@ fn a_preset_that_builds_no_uki_stops_the_install() {
     );
     assert_eq!(f.program_calls("mkinitcpio").len(), 2, "after the builds");
     assert!(f.program_calls("useradd").is_empty() && f.nvram_writes().is_empty());
+}
+
+/// Presets that name only the start-up image, for an OS whose own hook after mkinitcpio's image makes the UKI (Labyrinth OS's
+/// snapshot keeper): the images are looked for where the menu finds them, and the kernel's copy goes where the preset reads
+/// it, on / and not in /boot. systemd-boot and the menu's settings are on the EFI
+/// partition before the first build, since that hook asks the file system of /boot whether it is sound before it writes.
+#[test]
+fn the_os_s_own_hook_may_make_the_ukis() {
+    let (live, mut f) = on_systemd_boot("");
+    f.hook_presets("example");
+    let copy = "var/lib/example/boot/vmlinuz-linux";
+    for path in [copy, "boot/EFI/systemd/systemd-bootx64.efi", "boot/loader/loader.conf"] {
+        f.watch.push(("mkinitcpio".into(), path.into()));
+    }
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let seen: Vec<&str> = f.seen.iter().map(|(_, s)| s.as_deref().unwrap_or("missing")).collect();
+    assert_eq!(seen, ["the kernel\n", "MZ systemd-boot\n", SD_LOADER_CONF, "the kernel\n", "MZ systemd-boot\n", SD_LOADER_CONF]);
+    assert!(f.out.contains(&format!("INFO the kernel copy /{copy} follows its package")), "{:?}", f.out);
+    let boot: Vec<String> = files_under(&live, "boot").into_iter().map(|(p, _)| p).collect();
+    assert!(!boot.iter().any(|p| p.contains("vmlinuz")), "{boot:?}");
+    assert!(boot.contains(&"EFI/Linux/example-linux.efi".into()) && boot.contains(&"EFI/Linux/example-linux-lts.efi".into()), "{boot:?}");
+    // beside Windows too: its EFI partition gets nothing before the Install click
+    let (live, mut f) = on_systemd_boot("");
+    f.hook_presets("example");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.watch.push(("mkinitcpio".into(), "efi/EFI/systemd/systemd-bootx64.efi".into()));
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    assert!(f.seen.len() == 2 && f.seen.iter().all(|(_, s)| s.is_none()), "{:?}", f.seen);
+    assert_eq!(live.read("boot/EFI/Linux/example-linux.efi"), "MZ linux's unified kernel image\n");
+}
+
+/// The same presets on an OS whose hook made nothing (it is not there), or failed and said why: the install stops before the
+/// account, as the new system would not be in the menu.
+#[test]
+fn a_hook_that_made_no_uki_stops_the_install() {
+    let (live, mut f) = on_systemd_boot("");
+    f.hook_presets("example");
+    f.uki_hook = None;
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(
+        f.out.last().unwrap(),
+        "ERROR the start-up preset linux-lts.preset made no unified kernel image at /boot/EFI/Linux/example-linux-lts.efi"
+    );
+    assert!(f.program_calls("useradd").is_empty() && f.nvram_writes().is_empty());
+    let (live, mut f) = on_systemd_boot("");
+    f.hook_presets("example");
+    let says = "labyrinth-boot-keeper: /boot is not sound: nothing written\n";
+    f.fail_saying.push((["mkinitcpio", "-p", "linux"].map(String::from).to_vec(), "==> Image generation successful\n", says));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), &format!("ERROR mkinitcpio -p linux failed: {}", says.trim_end()));
+    assert!(f.program_calls("useradd").is_empty() && f.nvram_writes().is_empty());
+}
+
+/// Where a kernel's copy goes: where its preset reads it on systemd-boot (`default_kver` before `ALL_kver`, as mkinitcpio takes
+/// them), and to /boot when the preset names a version, the package's own file, a path with `..` in it or nothing, or when
+/// there is no preset; to /boot with GRUB whatever the preset says.
+#[test]
+fn a_kernel_s_copy_goes_where_its_preset_reads_it() {
+    let own = "/var/lib/example/boot/k";
+    let boot = "/boot/vmlinuz-linux";
+    for (kver, place) in [
+        (format!("ALL_kver='{own}'\n"), own),
+        (format!("ALL_kver={boot}\ndefault_kver=\"{own}\"\n"), own),
+        (format!("ALL_kver={own}\ndefault_kver={boot}\n"), boot),
+        (format!("ALL_kver={own}\nfallback_kver={boot}\n"), own),
+        ("ALL_kver=6.99-1-example\n".into(), boot),
+        ("ALL_kver=/usr/lib/modules/6.99-1-example/vmlinuz\n".into(), boot),
+        (format!("ALL_kver={own}/../../../../../k\n"), boot),
+        (format!("#ALL_kver={own}\n"), boot),
+    ] {
+        let (live, mut f) = on_systemd_boot("");
+        f.hook_presets("example");
+        for (path, text) in f.medium.iter_mut().filter(|(p, _)| p == "etc/mkinitcpio.d/linux.preset") {
+            let rest: String = text.lines().filter(|l| !l.starts_with("ALL_kver=")).map(|l| format!("{l}\n")).collect();
+            *text = format!("{kver}{rest}");
+            assert!(path.ends_with("linux.preset") && text.contains("default_image="));
+        }
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{kver}: {:?}", f.out);
+        let copied: Vec<&String> = f.out.iter().filter(|l| l.contains("follows its package")).collect();
+        assert_eq!(copied, [&format!("INFO the kernel copy {place} follows its package")], "{kver}");
+        assert_eq!(live.read(&place[1..]), "the kernel\n", "{kver}");
+    }
+    let live = Live::new();
+    let mut f = live.fake();
+    f.medium.retain(|(p, _)| p != "etc/mkinitcpio.d/linux.preset" && p != "boot/vmlinuz-linux");
+    f.medium.push(("etc/mkinitcpio.d/linux.preset".into(), format!("ALL_kver={own}\nPRESETS=('default')\n")));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(live.read(&boot[1..]), "the kernel\n", "GRUB starts the kernel in /boot");
+    assert!(!std::path::Path::new(&format!("{}{own}", live.target())).exists());
+}
+
+/// A kernel's copy on / may be read by all, as the package has it, whatever mode a new file of the program's gets; on FAT,
+/// which refuses a mode of a file's own, none is set: on systemd-boot's /boot and on an EFI partition at /efi. GRUB's /boot is
+/// on /. The test runs itself again in a process whose new files are its own only.
+#[test]
+fn a_kernel_s_copy_gets_a_mode_on_the_root_only() {
+    use std::os::unix::fs::PermissionsExt;
+    const AGAIN: &str = "INSTALL_SYSTEM_TEST_UMASK";
+    if std::env::var_os(AGAIN).is_none() {
+        let own = std::env::current_exe().unwrap();
+        let r = std::process::Command::new("sh")
+            .args(["-c", "umask 077; exec \"$0\" --exact a_kernel_s_copy_gets_a_mode_on_the_root_only"])
+            .arg(own)
+            .env(AGAIN, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&r.stdout);
+        assert!(r.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    for (systemd_boot, place, plan, mode) in [
+        (true, "/var/lib/example/boot/vmlinuz-linux", plan().dumps(), 0o644),
+        (true, "/boot/vmlinuz-linux", plan().dumps(), 0o600),
+        (true, "/boot/vmlinuz-linux", sd_beside_windows(), 0o600),
+        (true, "/efi/vmlinuz-linux", sd_beside_windows(), 0o600),
+        (false, "/boot/vmlinuz-linux", plan().dumps(), 0o644),
+    ] {
+        let (live, mut f) = if systemd_boot { on_systemd_boot("") } else { on_grub() };
+        if plan == sd_beside_windows() {
+            f.disks[0] = Disk::windows("/dev/vdz");
+        }
+        f.medium.retain(|(p, _)| p != "boot/vmlinuz-linux");
+        for (_, text) in f.medium.iter_mut().filter(|(p, _)| p == "etc/mkinitcpio.d/linux.preset") {
+            *text = text.replace("/boot/vmlinuz-linux", place);
+        }
+        assert_eq!(live.run(&mut f, &[], &plan), 0, "{place}: {:?}", f.out);
+        assert_eq!(live.read(&place[1..]), "the kernel\n", "{place}");
+        let is = std::fs::metadata(format!("{}{place}", live.target())).unwrap().permissions().mode() & 0o777;
+        assert_eq!(is, mode, "{place}, systemd-boot: {systemd_boot}");
+    }
 }
 
 // ------------------------------------------------ an encrypted disk on systemd-boot (YGG-454)

@@ -8,23 +8,27 @@
 //!   * The security monitor's alerts (warning and critical by default) come in as notifications under its name.
 //!   * They are shown grouped by app, the groups ordered by their newest notification; a group with several
 //!     opens to show them all. Opening one goes to the app (and asks the app to show what it is about).
-//!   * A pop-up (a "toast") shows a new one at the bottom right for a few seconds.
+//!   * A pop-up (a "toast") shows a new one at the bottom right for a few seconds; a question that waits for an answer (`asks`)
+//!     stays until it is answered, and the list has its buttons too (`Toasts`, YGG-516). A press there answers it only once it has
+//!     been in that place long enough to be read (`Seen`).
 //!   * An app that offers the `inline-reply` action (chat apps) gets a reply field on the pop-up: what is typed there goes back to
 //!     it as `NotificationReplied`.
 //!
 //! The pure parts (the store, grouping, the text clean-up, times) are tested below; the D-Bus and Wayland
 //! parts are checked on the running desktop.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::LazyCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use resvg::tiny_skia::Pixmap;
 
 use crate::paint::{self, Fonts, Icons, Rgba};
+use crate::quick::{self, Pal};
 
 pub const MAX_KEPT: usize = 200;
 const MAX_TEXT: usize = 400;
@@ -35,11 +39,34 @@ pub const MAX_REPLY: usize = 1000;
 /// The name the security monitor's alerts come under: its integration's `name`.
 pub fn security_app() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
-    NAME.get_or_init(|| yggdrasil_conf::integrations::security().and_then(|i| i.get("name")).unwrap_or("Security").to_string())
+    NAME.get_or_init(|| {
+        crate::addons::integration("security").and_then(|i| i.get("name").map(str::to_string)).unwrap_or_else(|| "Security".into())
+    })
 }
 
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The program that waits for a question's answer. The question's number is its own (`Numbers`) for as long as the question is kept,
+/// and this with it.
+#[derive(Clone, Debug)]
+pub struct Asker {
+    /// its connection's own name on the bus, ":1.42"
+    name: String,
+    waits: Arc<()>,
+}
+
+impl From<&str> for Asker {
+    fn from(name: &str) -> Asker {
+        Asker { name: name.into(), waits: Arc::default() }
+    }
+}
+
+impl PartialEq for Asker {
+    fn eq(&self, o: &Asker) -> bool {
+        self.name == o.name
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,10 +94,11 @@ pub struct Notif {
     /// The sound its pop-up plays: empty for the usual one, a file the app named (`sound-file`, `sound-name`), or "-" when
     /// the app asked for none (`suppress-sound`). Only for the arrival: not kept.
     pub sound: String,
-    /// It is a question that waits for an answer: it has two buttons or more to choose from, and its app asked for it to stay
-    /// until it is answered (an expiry of 0), as a firewall's Allow / Deny does. A message's "Mark as read", a lone "Settings"
-    /// or an offer to install something is none. Only for the arrival, as the sound.
-    pub asks: bool,
+    /// It is a question that waits for an answer, and this program waits for it: it has two
+    /// buttons or more to choose from, and its app asked for it to stay until it is answered (an expiry of 0), as a firewall's
+    /// Allow / Deny does. A message's "Mark as read", a lone "Settings" or an offer to install something is none. None again
+    /// once that program is gone (`Store::sender_gone`). In memory only: after a restart of the panel nobody is known to wait.
+    pub asks: Option<Asker>,
     /// The grey text in its reply field when the app takes a reply typed into the pop-up (see `takes_reply`): what the app
     /// asked for (`x-kde-reply-placeholder-text`), or empty for the usual one.
     pub reply: String,
@@ -90,6 +118,21 @@ impl Notif {
     /// use through libnotify and Electron). The pop-up then shows a reply field in place of a button for it.
     pub fn takes_reply(&self) -> bool {
         self.actions.iter().any(|(k, _)| k == INLINE_REPLY)
+    }
+
+    /// Whether a click beside its buttons goes to its app. On a question it does only when the app said what it means (its action
+    /// "default"): a near miss must not throw the question away.
+    fn opens(&self) -> bool {
+        self.asks.is_none() || self.actions.iter().any(|(k, _)| k == "default")
+    }
+
+    /// What a click on its row in a list does.
+    pub fn row_act(&self) -> NAct {
+        if self.opens() {
+            NAct::Open(self.id)
+        } else {
+            NAct::Row(self.id)
+        }
     }
 
     /// The grey text of the reply field while nothing is typed: the app's own, or "Reply".
@@ -121,7 +164,7 @@ impl Notif {
             link: s("link"),
             image: s("image"),
             sound: String::new(),
-            asks: false,
+            asks: None,
             reply: s("reply"),
             actions: v
                 .get("actions")
@@ -148,6 +191,11 @@ pub struct Store {
     pub expanded: HashSet<String>,
     /// How many rows the list is scrolled down.
     pub scroll: usize,
+    /// The button the keyboard is on, ringed in the accent: a question's id and which of its buttons. None until a key goes
+    /// there, and once the mouse is used.
+    pub focus: Option<(u32, usize)>,
+    /// The question the open list keeps in view (`sought`). None: the list stays where the person scrolled it.
+    pub seek: Option<u32>,
     /// Do not disturb is on (copied from the settings; shown on the list's footer button).
     pub dnd: bool,
     /// Arrived since the list was last looked at (in memory only: after a restart everything counts as seen).
@@ -172,20 +220,19 @@ impl Store {
         st
     }
 
-    pub fn save(&self) {
-        let Some(p) = &self.path else { return };
+    /// Whether it is written.
+    pub fn save(&self) -> bool {
+        let Some(p) = &self.path else { return false };
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = serde_json::Value::Array(self.items.iter().map(Notif::to_json).collect()).to_string();
         let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, p);
-        }
+        std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_ok()
     }
 
-    pub fn max_id(&self) -> u32 {
-        self.items.iter().map(|n| n.id).max().unwrap_or(0)
+    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.items.iter().map(|n| n.id)
     }
 
     pub fn len(&self) -> usize {
@@ -201,27 +248,50 @@ impl Store {
         self.items.iter().find(|n| n.id == id)
     }
 
-    /// Adds a notification; one with the same id (an app updating its own) is replaced in place.
-    pub fn add(&mut self, n: Notif) {
-        self.unread.insert(n.id);
-        if let Some(old) = self.items.iter_mut().find(|o| o.id == n.id) {
+    /// Adds a notification; one with the same id (an app updating its own) is replaced in place, and one with other buttons
+    /// takes the keyboard off them. A question with only its text changed stays where it is, with its time. A full list drops its
+    /// oldest, but no question that waits, and a further question than those is not kept. Whether it is written.
+    pub fn add(&mut self, mut n: Notif) -> bool {
+        let id = n.id;
+        let waiting = |n: &&Notif| n.asks.is_some();
+        if n.asks.is_some() && self.items.iter().filter(waiting).filter(|o| o.id != id).count() >= MAX_KEPT {
+            self.remove(id);
+            drop_image(&n);
+            return false;
+        }
+        self.unread.insert(id);
+        let goes_on = self.get(id).filter(|old| same_question(old, &n)).map(|old| old.time);
+        n.time = goes_on.unwrap_or(n.time);
+        if let Some(old) = self.items.iter_mut().find(|o| o.id == id) {
             if old.image != n.image {
                 drop_image(old);
             }
-            *old = n;
+            let old = std::mem::replace(old, n);
+            if self.focus.is_some_and(|f| f.0 == id)
+                && self.get(id).is_none_or(|n| n.asks.is_none() || toast_actions(n) != toast_actions(&old))
+            {
+                self.focus = None;
+            }
         } else {
             self.items.push(n);
-            if self.items.len() > MAX_KEPT {
-                let drop = self.items.len() - MAX_KEPT;
-                // the oldest, with their pictures, their unread marks and an opened-out group left empty
-                for o in self.items.drain(..drop).collect::<Vec<_>>() {
-                    drop_image(&o);
-                    self.unread.remove(&o.id);
-                }
-                self.forget_empty_groups();
+            while self.items.len() > MAX_KEPT {
+                let Some(oldest) = self.items.iter().position(|o| o.asks.is_none() && o.id != id) else { break };
+                let o = self.items.remove(oldest);
+                self.forget(&o);
             }
+            self.forget_empty_groups();
         }
-        self.save();
+        if self.focus.is_none() && goes_on.is_none() && self.get(id).is_some_and(|n| n.asks.is_some()) {
+            self.seek = Some(id);
+        }
+        self.save()
+    }
+
+    /// What goes with a notification that left the list: its picture, its unread mark and the keyboard's place on its buttons.
+    fn forget(&mut self, n: &Notif) {
+        drop_image(n);
+        self.unread.remove(&n.id);
+        self.focus.take_if(|f| f.0 == n.id);
     }
 
     /// An opened-out group none of whose notifications is left is forgotten (its key went into `expanded` for good before).
@@ -233,8 +303,7 @@ impl Store {
     pub fn remove(&mut self, id: u32) -> Option<Notif> {
         let i = self.items.iter().position(|n| n.id == id)?;
         let n = self.items.remove(i);
-        drop_image(&n);
-        self.unread.remove(&id);
+        self.forget(&n);
         self.forget_empty_groups();
         self.save();
         Some(n)
@@ -249,27 +318,24 @@ impl Store {
         self.unread.clear();
     }
 
-    pub fn clear_group(&mut self, key: &str) -> Vec<u32> {
-        let ids: Vec<u32> = self.items.iter().filter(|n| n.group_key() == key).map(|n| n.id).collect();
-        for id in &ids {
-            self.unread.remove(id);
-        }
-        self.items.iter().filter(|n| n.group_key() == key).for_each(drop_image);
-        self.items.retain(|n| n.group_key() != key);
-        self.expanded.remove(key);
-        self.save();
-        ids
+    pub fn clear_group(&mut self, key: &str) -> Vec<Notif> {
+        let (gone, kept): (Vec<Notif>, Vec<Notif>) = std::mem::take(&mut self.items).into_iter().partition(|n| n.group_key() == key);
+        self.items = kept;
+        self.cleared(gone)
     }
 
-    pub fn clear_all(&mut self) -> Vec<u32> {
-        let ids = self.items.iter().map(|n| n.id).collect();
-        self.items.iter().for_each(drop_image);
-        self.items.clear();
-        self.unread.clear();
-        self.expanded.clear();
+    pub fn clear_all(&mut self) -> Vec<Notif> {
+        let gone = std::mem::take(&mut self.items);
         self.scroll = 0;
+        self.cleared(gone)
+    }
+
+    /// These were cleared from the list.
+    fn cleared(&mut self, gone: Vec<Notif>) -> Vec<Notif> {
+        gone.iter().for_each(|n| self.forget(n));
+        self.forget_empty_groups();
         self.save();
-        ids
+        gone
     }
 
     /// The groups, the one with the newest notification first; inside a group the newest first too.
@@ -301,10 +367,83 @@ impl Store {
         out
     }
 
+    /// Whether a question in it waits for an answer.
+    pub fn waits(&self) -> bool {
+        self.items.iter().any(|n| n.asks.is_some())
+    }
+
+    /// The questions that wait for an answer, in the order the list shows them: each one's id and how many buttons it has.
+    pub fn questions(&self) -> Vec<(u32, usize)> {
+        self.groups().iter().flat_map(|g| &g.items).filter(|n| n.asks.is_some()).map(|n| (n.id, toast_actions(n).len())).collect()
+    }
+
+    /// The program `sender` (its name on the bus) is gone and waits for no answer any more: its questions are ordinary
+    /// notifications from now on. Their ids.
+    pub fn sender_gone(&mut self, sender: &str) -> Vec<u32> {
+        let its = self.items.iter_mut().filter(|n| n.asks.as_ref().is_some_and(|a| a.name == sender));
+        let ids: Vec<u32> = its
+            .map(|n| {
+                n.asks = None;
+                n.id
+            })
+            .collect();
+        self.focus.take_if(|f| ids.contains(&f.0));
+        ids
+    }
+
     pub fn toggle_group(&mut self, key: &str) {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.to_string());
         }
+        // the person looks at this group now
+        self.seek = None;
+    }
+
+    /// The wheel turned over the list, by so many rows: it stays where it is put (`settle` keeps it within its rows).
+    pub fn wheel(&mut self, by: i32) {
+        self.scroll = self.scroll.saturating_add_signed(by as isize);
+        self.seek = None;
+    }
+
+    /// A list of these was opened: it shows the first question that waits, wherever it is.
+    pub fn opened(&mut self) {
+        self.seek = self.questions().first().map(|q| q.0);
+    }
+
+    /// The question the open list keeps in view: the one the keyboard is on, else the one that came last; once that is answered
+    /// the first that waits.
+    pub fn sought(&self) -> Option<u32> {
+        let id = self.seek?;
+        if self.get(id).is_some_and(|n| n.asks.is_some()) {
+            return Some(id);
+        }
+        self.questions().first().map(|q| q.0)
+    }
+
+    /// Scrolls the list as `paint_list` draws it, in an area `h` high, to the question it keeps in view.
+    pub fn settle(&mut self, h: f32) {
+        let groups = self.groups();
+        let all = rows(&groups, &self.expanded);
+        self.scroll = self.scroll.min(all.len().saturating_sub(1));
+        let Some(row) = self.sought().and_then(|id| all.iter().position(|r| r.asks().is_some_and(|n| n.id == id))) else { return };
+        let heights: Vec<f32> = all.iter().map(Row::height).collect();
+        let headed = matches!(all[row], Row::Item(_)) && matches!(all[row - 1], Row::Head(_));
+        self.scroll = first_to_show(&heights, self.scroll, h - FOOT_H, row, headed);
+    }
+}
+
+/// The row a list starts at so that `row` is in view, for rows of these heights in `room`: `first`, where it starts now, when
+/// it is already. A row further up comes to the top, under the heading before it (`headed`) when both fit; one further down
+/// comes to the bottom; and one taller than the room is the first, for as much of it as fits.
+pub fn first_to_show(heights: &[f32], first: usize, room: f32, row: usize, headed: bool) -> usize {
+    let fits = |from: usize| heights[from..=row].iter().sum::<f32>() <= room + 0.5;
+    if row >= first {
+        return (first..=row).find(|&from| fits(from)).unwrap_or(row);
+    }
+    if headed && fits(row - 1) {
+        row - 1
+    } else {
+        row
     }
 }
 
@@ -358,26 +497,93 @@ pub fn ago(then: u64, now: u64) -> String {
 #[derive(Debug)]
 pub enum NMsg {
     New(Box<Notif>),
+    /// The same, and the sender waits to hear whether the list has kept it.
+    Alert(Box<Notif>, std::sync::mpsc::Sender<bool>),
     /// An app asked to take this one away.
     Close(u32),
+    /// The program with this name on the bus, which had asked something, is gone.
+    Gone(String),
 }
 
-static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+static NUMBERS: LazyLock<Mutex<Numbers>> = LazyLock::new(Mutex::default);
 static CONN: OnceLock<zbus::blocking::Connection> = OnceLock::new();
 
-pub fn set_next_id(after: u32) {
-    NEXT_ID.store(after + 1, Ordering::Relaxed);
+/// The notifications' numbers: the one given out next, and whose each waiting question is.
+#[derive(Default)]
+struct Numbers {
+    last: u32,
+    /// Never given out: a program made them up (it names one it was not given), or they were kept from before.
+    taken: HashSet<u32>,
+    /// The connection that asked, and whether the question still waits.
+    questions: HashMap<u32, (String, Weak<()>)>,
+}
+
+impl Numbers {
+    fn next(&mut self) -> u32 {
+        loop {
+            self.last = self.last.wrapping_add(1);
+            if self.last != 0 && !self.taken.contains(&self.last) {
+                return self.last;
+            }
+        }
+    }
+
+    /// The number of what the connection `sender` sends in the place of `replaces` (0: of none): that one, unless it is a question
+    /// that another connection waits for. Nobody else can put other words in its place.
+    fn number(&mut self, replaces: u32, sender: &str) -> u32 {
+        if replaces == 0 || self.anothers(replaces, sender).is_some() {
+            return self.next();
+        }
+        self.taken.insert(replaces);
+        replaces
+    }
+
+    /// The connection that waits for the question `id`, if that is another one than `sender`.
+    fn anothers(&self, id: u32, sender: &str) -> Option<&str> {
+        self.questions.get(&id).filter(|(asker, waits)| asker != sender && waits.strong_count() > 0).map(|q| &*q.0)
+    }
+
+    /// The connection `asker` is gone: it waits for nothing any more.
+    fn gone(&mut self, asker: &str) {
+        self.questions.retain(|_, q| q.0 != asker);
+    }
+
+    /// `id` is now something that `sender` sent: a question it waits for (`asks`), or anything else.
+    fn sent(&mut self, id: u32, sender: &str, asks: bool) -> Option<Asker> {
+        self.questions.remove(&id);
+        self.questions.retain(|_, q| q.1.strong_count() > 0);
+        let asker = asks.then(|| Asker::from(sender))?;
+        self.questions.insert(id, (asker.name.clone(), Arc::downgrade(&asker.waits)));
+        Some(asker)
+    }
+}
+
+fn numbers() -> MutexGuard<'static, Numbers> {
+    NUMBERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The list as it was kept has these numbers: no new notification gets one of them.
+pub fn keep_ids(ids: impl Iterator<Item = u32>) {
+    let mut n = numbers();
+    n.taken.extend(ids);
+    n.last = n.taken.iter().copied().max().unwrap_or(0);
 }
 
 pub fn next_id() -> u32 {
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    numbers().next()
 }
 
-/// Tells the sending app a notification closed (reason 2: dismissed by the user, 3: closed by a call).
-pub fn emit_closed(id: u32, reason: u32) {
+/// Who a signal about a notification goes to: the program that waits for its answer alone, else everyone (none), as scripts listen for
+/// what they sent and left.
+fn listener(to: Option<&Asker>) -> Option<&str> {
+    to.map(|a| a.name.as_str())
+}
+
+/// Tells the sending app a notification closed (reason 2: dismissed by the user, 3: closed by a call, 4: neither, it was not kept).
+pub fn emit_closed(id: u32, to: Option<&Asker>, reason: u32) {
     if let Some(c) = CONN.get() {
         let _ = c.emit_signal(
-            None::<&str>,
+            listener(to),
             "/org/freedesktop/Notifications",
             "org.freedesktop.Notifications",
             "NotificationClosed",
@@ -387,9 +593,9 @@ pub fn emit_closed(id: u32, reason: u32) {
 }
 
 /// Tells the sending app one of its actions was chosen.
-pub fn emit_action(id: u32, key: &str) {
+pub fn emit_action(id: u32, to: Option<&Asker>, key: &str) {
     if let Some(c) = CONN.get() {
-        let _ = c.emit_signal(None::<&str>, "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", &(id, key));
+        let _ = c.emit_signal(listener(to), "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", &(id, key));
     }
 }
 
@@ -406,10 +612,10 @@ pub fn replied_signal(id: u32, text: &str) -> (&'static str, (u32, String)) {
 }
 
 /// Tells the sending app what the user replied (the caller then closes the notification, reason 2).
-pub fn emit_replied(id: u32, text: &str) {
+pub fn emit_replied(id: u32, to: Option<&Asker>, text: &str) {
     if let Some(c) = CONN.get() {
         let (member, body) = replied_signal(id, text);
-        let _ = c.emit_signal(None::<&str>, "/org/freedesktop/Notifications", "org.freedesktop.Notifications", member, &body);
+        let _ = c.emit_signal(listener(to), "/org/freedesktop/Notifications", "org.freedesktop.Notifications", member, &body);
     }
 }
 
@@ -538,12 +744,12 @@ pub(crate) fn file_path(s: &str) -> Option<String> {
 
 /// A notification's picture: `image-data` (or the older `image_data` and `icon_data`) saved to a file, else `image-path`
 /// (`image_path`) when it names a file. Empty when there is none.
-fn image_of(hints: &HashMap<String, zbus::zvariant::OwnedValue>, id: u32) -> String {
+fn image_of(hints: &HashMap<String, zbus::zvariant::OwnedValue>) -> String {
     for key in ["image-data", "image_data", "icon_data"] {
         let Some(png) = hints.get(key).and_then(inline_png) else { continue };
         let dir = images_dir();
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let path = dir.join(format!("{id}-{}-{nanos}.png", now_secs()));
+        let path = dir.join(format!("{}-{nanos}.png", now_secs()));
         if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, png).is_ok() {
             return path.to_string_lossy().into_owned();
         }
@@ -560,6 +766,57 @@ fn image_of(hints: &HashMap<String, zbus::zvariant::OwnedValue>, id: u32) -> Str
 
 struct Server {
     tx: calloop::channel::Sender<NMsg>,
+    /// whether the bus says that a program is gone (`is_gone`)
+    is_gone: fn(String) -> bool,
+}
+
+/// Tells the panel when the program `sender`, which asked something, leaves the bus: it stopped waiting for the answer (the
+/// firewall ends its question's program after five minutes, and that one says nothing more). A thread asleep in `until_gone`
+/// (`wait_until_gone`), one for each such program however much it asks.
+fn watch_sender(sender: String, tx: calloop::channel::Sender<NMsg>, until_gone: impl FnOnce(&str) + Send + 'static) {
+    static WATCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let watched = || WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    if !watched().insert(sender.clone()) {
+        return;
+    }
+    std::thread::spawn(move || {
+        until_gone(&sender);
+        watched().remove(&sender);
+        let _ = tx.send(NMsg::Gone(sender));
+    });
+}
+
+/// Whether the bus says that the connection `name` is gone. Asked on a connection made for it: the thread that would read the answer
+/// on the panel's own is the one that asks. No answer in good time says nothing.
+fn is_gone(name: String) -> bool {
+    let (tx, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let there = || -> zbus::Result<bool> {
+            let conn = crate::bus::session()?.build()?;
+            Ok(zbus::blocking::fdo::DBusProxy::new(&conn)?.name_has_owner(name.as_str().try_into()?)?)
+        };
+        let _ = tx.send(there());
+    });
+    matches!(answer.recv_timeout(Duration::from_millis(300)), Ok(Ok(false)))
+}
+
+/// Returns when no program has the name `sender` on the bus (or the bus itself is gone).
+fn wait_until_gone(sender: &str) -> zbus::Result<()> {
+    let conn = CONN.wait();
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.DBus")?
+        .interface("org.freedesktop.DBus")?
+        .member("NameOwnerChanged")?
+        .add_arg(sender)?
+        .build();
+    // the watch first, then the look: a program gone in between is noticed by one of them
+    let mut gone = zbus::blocking::MessageIterator::for_match_rule(rule, conn, Some(1))?;
+    if zbus::blocking::fdo::DBusProxy::new(conn)?.name_has_owner(sender.try_into()?)? {
+        // a connection's own name is never given to another one: its first change is its end
+        gone.next().transpose()?;
+    }
+    Ok(())
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -571,6 +828,7 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     fn notify(
         &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         app_name: String,
         replaces_id: u32,
         app_icon: String,
@@ -580,19 +838,18 @@ impl Server {
         hints: HashMap<String, zbus::zvariant::OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
-        let id = if replaces_id != 0 { replaces_id } else { next_id() };
         let urgency = hints.get("urgency").and_then(|v| u8::try_from(v).ok()).unwrap_or(1).min(2);
         let entry =
             hints.get("desktop-entry").and_then(|v| <&str>::try_from(v).ok()).unwrap_or("").trim_end_matches(".desktop").to_string();
         // an image-path that is an icon's name (not a file) stands in for a missing app icon, as before
         let named = hints.get("image-path").and_then(|v| <&str>::try_from(v).ok()).filter(|p| !p.contains('/')).unwrap_or("");
         let icon = if app_icon.is_empty() { named.to_string() } else { app_icon };
-        let image = image_of(&hints, id);
+        let image = image_of(&hints);
         let sound = sound_of(&hints);
         let reply = reply_placeholder(&hints);
         let acts: Vec<(String, String)> = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), clean(&c[1]))).collect();
         let mut n = Notif {
-            id,
+            id: 0,
             app: clean(&app_name),
             entry,
             icon,
@@ -604,16 +861,34 @@ impl Server {
             link: String::new(),
             image,
             sound,
-            asks: false,
+            asks: None,
             reply,
         };
-        n.asks = expire_timeout == 0 && toast_actions(&n).len() > 1;
+        let sender = header.sender().map(|s| s.as_str()).unwrap_or_default();
+        let asks = expire_timeout == 0 && toast_actions(&n).len() > 1;
+        // (a program that ends and asks again at once is here before the panel has heard of its end)
+        let asker = numbers().anothers(replaces_id, sender).map(String::from);
+        if let Some(asker) = asker.filter(|a| (self.is_gone)(a.clone())) {
+            numbers().gone(&asker);
+        }
+        // handed on before anyone else is given a number: the panel hears them in the order of whose each number is
+        let mut numbers = numbers();
+        let id = numbers.number(replaces_id, sender);
+        (n.id, n.asks) = (id, numbers.sent(id, sender, asks));
         let _ = self.tx.send(NMsg::New(Box::new(n)));
+        drop(numbers);
+        if asks {
+            watch_sender(sender.to_string(), self.tx.clone(), |s| drop(wait_until_gone(s)));
+        }
         id
     }
 
-    fn close_notification(&self, id: u32) {
-        let _ = self.tx.send(NMsg::Close(id));
+    fn close_notification(&self, #[zbus(header)] header: zbus::message::Header<'_>, id: u32) {
+        let numbers = numbers();
+        // (nobody takes away what another program waits for)
+        if numbers.anothers(id, header.sender().map(|s| s.as_str()).unwrap_or_default()).is_none() {
+            let _ = self.tx.send(NMsg::Close(id));
+        }
     }
 
     fn get_server_information(&self) -> (String, String, String, String) {
@@ -631,7 +906,7 @@ pub fn spawn_server(tx: calloop::channel::Sender<NMsg>) {
             let built = crate::bus::session()
                 .and_then(|b| b.name("org.freedesktop.Notifications"))
                 .map(|b| b.replace_existing_names(true))
-                .and_then(|b| b.serve_at("/org/freedesktop/Notifications", Server { tx: tx.clone() }))
+                .and_then(|b| b.serve_at("/org/freedesktop/Notifications", Server { tx: tx.clone(), is_gone }))
                 .and_then(|b| b.build());
             match built {
                 Ok(conn) => {
@@ -666,6 +941,14 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
+/// One of an alert's fields: at the top of the monitor's alerts, or under "event" in older ones.
+fn alert_field<'a>(v: &'a serde_json::Value, k: &str) -> Option<&'a str> {
+    v.get("fields")
+        .or_else(|| v.get("event").and_then(|e| e.get("Fields").or_else(|| e.get("fields"))))
+        .and_then(|f| f.get(k))
+        .and_then(|x| x.as_str())
+}
+
 /// The notification for one security alert (a JSON object from the monitor's /v1/alerts), if it is at least `min`
 /// ("info", "warning", "critical"). The summary can quote what a hostile file said, so it is only ever
 /// shown as text.
@@ -674,16 +957,9 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
     if severity_rank(sev) < severity_rank(min) {
         return None;
     }
-    // the alert's fields: at the top of the monitor's alerts, or under "event" in older ones
-    let field = |k: &str| {
-        v.get("fields")
-            .or_else(|| v.get("event").and_then(|e| e.get("Fields").or_else(|| e.get("fields"))))
-            .and_then(|f| f.get(k))
-            .and_then(|x| x.as_str())
-    };
     // Sarina's evals plant hostile files and fake secrets on purpose: the monitor still catches and keeps those alerts (the evals
     // score them) but marks them practice, and they are not popped up as if they were real
-    if field("practice") == Some("1") {
+    if alert_field(v, "practice") == Some("1") {
         return None;
     }
     let detector = v.get("detector_id").and_then(|x| x.as_str()).unwrap_or("alert");
@@ -699,7 +975,7 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
     let link = if detector == "lan-watch" && v.get("event_kind").and_then(|k| k.as_str()) == Some("new_lan_device") {
         "network:devices".to_string()
     } else {
-        field("app")
+        alert_field(v, "app")
             .filter(|a| !a.is_empty() && detector == "connection-watch")
             .map(|a| format!("apps:{a}"))
             .unwrap_or_else(|| "security:monitor".into())
@@ -717,7 +993,7 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
         link,
         image: String::new(),
         sound: String::new(),
-        asks: false,
+        asks: None,
         reply: String::new(),
     })
 }
@@ -790,35 +1066,261 @@ impl AlertWatch {
     }
 }
 
-/// What makes two alerts the same one: everything but the time. The time is when the monitor saw it, so an alert it
-/// replays from its session after a restart comes back with a new time, and must not be announced again (YGG-22).
+/// What makes an alert the one already known. A critical one is its words and the moment it is about: `since` for something
+/// that stands and that the monitor finds again each time it starts (Heimdall's docs/CONTRACTS.md, "A repeat, or something
+/// new"), else its own time. The same words later are another alert, as a second pop-up does less harm than a lost alert
+/// (YGG-536). Any other is its words alone, so that a monitor that starts again does not repeat its warnings (YGG-22).
 fn alert_key(a: &serde_json::Value) -> String {
     let f = |k: &str| a.get(k).and_then(|x| x.as_str()).unwrap_or("");
-    format!("{}|{}|{}|{}|{}", f("detector_id"), f("event_kind"), f("summary"), f("event_text"), f("session_id"))
+    let words = format!("{}|{}|{}|{}|{}", f("detector_id"), f("event_kind"), f("summary"), f("event_text"), f("session_id"));
+    if !is_critical(a) {
+        return words;
+    }
+    let when = alert_field(a, "since").filter(|s| !s.is_empty()).unwrap_or(f("time"));
+    format!("critical|{when}|{words}")
 }
 
 /// The alerts of one poll not seen before, oldest first (each marked seen). On the first poll nothing is new: what is there
-/// when the panel starts was there before it.
+/// when the panel starts was there before it (`Feed::missed` looks at those).
 fn fresh_alerts(list: &[serde_json::Value], seen: &mut HashSet<String>, first: bool) -> Vec<serde_json::Value> {
     let mut fresh: Vec<serde_json::Value> = list.iter().filter(|a| seen.insert(alert_key(a)) && !first).cloned().collect();
     fresh.sort_by(|a, b| a.get("time").and_then(|x| x.as_str()).cmp(&b.get("time").and_then(|x| x.as_str())));
     fresh
 }
 
+fn is_critical(a: &serde_json::Value) -> bool {
+    a.get("severity").and_then(|x| x.as_str()) == Some("critical")
+}
+
+/// An alert in the file of the known ones: FNV-1a of its key, as an alert's words can quote a conversation.
+fn mark(a: &serde_json::Value) -> String {
+    let hash = alert_key(a).bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
+}
+
+/// How many alerts a reading asks for: all that Heimdall keeps. A critical one among many others is told too.
+const ALL_ALERTS: usize = 500;
+const KNOWN_MAX: usize = 2 * ALL_ALERTS;
+/// The file of the known alerts is never longer than this (a mark takes 19 bytes).
+const KNOWN_BYTES: u64 = 64 * 1024;
+/// How many notifications one reading makes at most.
+const AT_ONCE: usize = 5;
+
+/// The critical alerts this account was told of, or found there when it first signed in (their marks, the newest last). Kept in
+/// `file`, so that one raised while no panel ran is announced at the next sign-in, once (YGG-536).
+struct Known {
+    file: PathBuf,
+    marks: Vec<String>,
+    /// The file holds them.
+    saved: bool,
+}
+
+impl Known {
+    /// What the file holds, and whether there was none: this account's first start. One that is there and cannot be read as what
+    /// it should be tells nothing: everything is announced once more rather than never.
+    fn load(file: PathBuf) -> (Known, bool) {
+        let text = Known::read(&file);
+        let first = text.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let marks: Option<Vec<String>> = text.ok().and_then(|t| serde_json::from_slice(&t).ok());
+        (Known { file, saved: marks.is_some(), marks: marks.unwrap_or_default() }, first)
+    }
+
+    /// Only a plain file of a sane length: a pipe put in its place would hold up every alert.
+    fn read(file: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file)?;
+        let m = f.metadata()?;
+        if !m.is_file() || m.len() > KNOWN_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let mut text = vec![];
+        f.take(KNOWN_BYTES).read_to_end(&mut text)?;
+        Ok(text)
+    }
+
+    fn has(&self, a: &serde_json::Value) -> bool {
+        self.marks.contains(&mark(a))
+    }
+
+    /// These are known from now on.
+    fn note(&mut self, marks: Vec<String>) {
+        let mut all = self.marks.clone();
+        all.retain(|m| !marks.contains(m));
+        all.extend(marks);
+        all.drain(..all.len().saturating_sub(KNOWN_MAX));
+        if !self.saved || self.marks != all {
+            self.marks = all;
+            self.saved = self.save().is_ok();
+        }
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        if let Some(dir) = self.file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.file.with_extension("json.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::File::create_new(&tmp)?.write_all(serde_json::json!(self.marks).to_string().as_bytes())?;
+        std::fs::rename(&tmp, &self.file)
+    }
+}
+
+/// A notification of the feed, and the critical alerts it tells of: their marks, known once the list has kept it.
+#[derive(Debug)]
+struct Told {
+    note: Notif,
+    marks: Vec<String>,
+}
+
+impl Told {
+    /// None for an alert that is not announced (`from_alert`).
+    fn of(a: &serde_json::Value, min: &str) -> Option<Told> {
+        Some(Told { note: from_alert(a, min, next_id())?, marks: if is_critical(a) { vec![mark(a)] } else { vec![] } })
+    }
+
+    /// Several critical ones as one that opens their page.
+    fn as_one(several: Vec<Told>, title: String) -> Option<Told> {
+        let marks = several.iter().flat_map(|t| t.marks.clone()).collect();
+        let mut note = several.into_iter().next()?.note;
+        note.summary = title;
+        note.body = "Click to see them in Settings.".into();
+        note.link = "security:monitor".into();
+        Some(Told { note, marks })
+    }
+}
+
+/// What the panel knows of the monitor's alerts, and what it announces of each reading of their list.
+struct Feed {
+    /// Every alert of this run (`alert_key`).
+    seen: HashSet<String>,
+    known: Known,
+    /// The list was read.
+    started: bool,
+    /// What the first reading finds is known without a word: this account never had a panel, or announcements were off.
+    quiet: bool,
+}
+
+impl Feed {
+    fn new(file: PathBuf) -> Feed {
+        let (known, quiet) = Known::load(file);
+        Feed { seen: HashSet::new(), known, started: false, quiet }
+    }
+
+    /// Announcements are switched off. When they were off from the start, what is there once they are switched on stays silent.
+    fn off(&mut self) {
+        self.quiet |= !self.started;
+    }
+
+    /// One reading of the list: what is announced of it, oldest first. The caller hands each on and then notes its marks as
+    /// known. `judged` are the files the monitor held and a person decided about, asked for only when an alert is about a file.
+    fn read(&mut self, list: &[serde_json::Value], min: &str, judged: &dyn Fn() -> Vec<Judged>) -> Vec<Told> {
+        let first = !std::mem::replace(&mut self.started, true);
+        let fresh = fresh_alerts(list, &mut self.seen, first);
+        let mut told: Vec<Told> = if first {
+            let old = list.iter().rev().filter(|a| is_critical(a) && (self.quiet || self.known.has(a))).map(mark).collect();
+            self.known.note(old);
+            self.missed(list, judged).into_iter().collect()
+        } else {
+            fresh.iter().filter(|a| !is_critical(a) || !self.known.has(a)).filter_map(|a| Told::of(a, min)).collect()
+        };
+        if told.len() > AT_ONCE {
+            // a flood of others must not crowd out a critical one, and critical ones past the last place are told as one
+            told.sort_by_key(|t| std::cmp::Reverse(t.note.urgency));
+            let critical = told.iter().filter(|t| t.note.urgency == 2).count();
+            let rest: Vec<Told> = if critical > AT_ONCE { told.drain(AT_ONCE - 1..critical).collect() } else { vec![] };
+            told.truncate(if rest.is_empty() { AT_ONCE } else { AT_ONCE - 1 });
+            let title = format!("{} more critical alerts", rest.len());
+            told.extend(Told::as_one(rest, title));
+        }
+        if self.seen.len() > 2000 {
+            // only what is in the list now can come again in the next one
+            self.seen = list.iter().map(alert_key).collect();
+        }
+        told
+    }
+
+    /// The critical alerts raised since this account last had a panel, as one notification: the alert itself, or how many.
+    /// None for a file a person decided about since.
+    fn missed(&self, list: &[serde_json::Value], judged: &dyn Fn() -> Vec<Judged>) -> Option<Told> {
+        let mut once = HashSet::new();
+        let mut new: Vec<&serde_json::Value> =
+            list.iter().rev().filter(|a| is_critical(a) && !self.known.has(a) && once.insert(alert_key(a))).collect();
+        if new.iter().any(|a| alert_field(a, "sha256").is_some()) {
+            let judged = judged();
+            new.retain(|a| !judged.iter().any(|j| j.settles(a)));
+        }
+        let mut told: Vec<Told> = new.iter().filter_map(|a| Told::of(a, "critical")).collect();
+        if told.len() > 1 {
+            let title = format!("{} critical alerts, raised earlier", told.len());
+            return Told::as_one(told, title);
+        }
+        let mut one = told.pop()?;
+        one.note.summary.push_str(" · raised earlier");
+        Some(one)
+    }
+}
+
+/// A file the monitor held and a person decided about: its SHA-256, and when it was confirmed as malware (None: judged good).
+struct Judged {
+    sha256: String,
+    malware: Option<String>,
+}
+
+impl Judged {
+    /// Whether that decision was about this alert too. One raised after a file was confirmed as malware says it is back.
+    fn settles(&self, a: &serde_json::Value) -> bool {
+        // both in UTC, to the second: such texts sort as their times do
+        let second = |t: &str| t.strip_suffix('Z').and_then(|t| t.get(..19)).map(str::to_string);
+        let raised = a.get("time").and_then(|x| x.as_str()).and_then(second);
+        alert_field(a, "sha256") == Some(self.sha256.as_str())
+            && self.malware.as_ref().is_none_or(|t| second(t).zip(raised).is_some_and(|(judged, raised)| judged > raised))
+    }
+}
+
+/// The monitor's list of alerts, newest first; None when it did not answer with one.
+fn alert_list(addr: &str) -> Option<Vec<serde_json::Value>> {
+    let v: serde_json::Value = serde_json::from_str(&http_get(addr, &format!("/v1/alerts?n={ALL_ALERTS}"))?).ok()?;
+    Some(v.as_array().or_else(|| v.get("alerts").and_then(|a| a.as_array())).cloned().unwrap_or_default())
+}
+
+/// The files the monitor held that a person decided about (`GET /v1/quarantine`): given back (`released`), or confirmed as
+/// malware (`immune`). One that waits for its judgement (`held`, `suspect`) is not among them, nor is `reference`, which the
+/// monitor also writes by itself when ClamAV knows the file: nobody may have looked yet.
+fn judged_files(addr: &str) -> Vec<Judged> {
+    let v: serde_json::Value = http_get(addr, "/v1/quarantine").and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+    let judged = |e: &serde_json::Value| {
+        let f = |k: &str| e.get(k).and_then(|x| x.as_str()).map(str::to_string);
+        let malware = match f("status")?.as_str() {
+            "released" => None,
+            "immune" => Some(f("confirmed")?),
+            _ => return None,
+        };
+        Some(Judged { sha256: f("sha256")?, malware })
+    };
+    v.as_array().into_iter().flatten().filter_map(judged).collect()
+}
+
+/// Hands a notification on and waits until the list has kept it; false when it could not (a full disk, a panel that ends).
+fn hand_on(tx: &calloop::channel::Sender<NMsg>, n: Notif) -> bool {
+    let (kept, answer) = std::sync::mpsc::channel();
+    tx.send(NMsg::Alert(Box::new(n), kept)).is_ok() && answer.recv().unwrap_or(false)
+}
+
 /// The security monitor's alerts, from its local API (its integration's `api`), as notifications. The panel waits on the
 /// monitor for the next alert (`AlertWatch`: one request a minute while nothing happens) and reads the list when one was
-/// raised; a monitor that cannot be waited on is asked every 5 seconds, as before. What is already there when the panel
-/// starts is not announced. Nothing runs when the operating system has no security monitor.
+/// raised; a monitor that cannot be waited on is asked every 5 seconds, as before. Of what is already there when the panel
+/// starts, only critical alerts this account does not know yet are announced (`Feed`). Nothing runs when the operating system
+/// has no security monitor.
 pub fn spawn_security_alerts(tx: calloop::channel::Sender<NMsg>) {
-    let Some(addr) = yggdrasil_conf::integrations::security().and_then(|i| i.loopback("api")) else { return };
+    let api = || crate::addons::integration("security").and_then(|i| i.loopback("api"));
+    let Some(addr) = crate::quick::fixture_monitor().or_else(api) else { return };
     std::thread::spawn(move || {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut first = true;
+        let mut feed = Feed::new(yggdrasil_conf::dirs::state().join("security-alerts.json"));
         let mut watch = AlertWatch::default();
         loop {
             let min = yggdrasil_conf::PanelConf::load().security_alerts.as_str();
             if min == "off" {
                 // switched off in Settings: looked at again in a while, and nothing is asked of the monitor
+                feed.off();
                 std::thread::sleep(Duration::from_secs(30));
                 continue;
             }
@@ -827,25 +1329,16 @@ pub fn spawn_security_alerts(tx: calloop::channel::Sender<NMsg>) {
                 Next::Again => continue,
                 Next::Pause => std::thread::sleep(Duration::from_secs(5)),
             }
-            {
-                if let Some(body) = http_get(&addr, "/v1/alerts?n=60") {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-                        let list =
-                            v.as_array().cloned().or_else(|| v.get("alerts").and_then(|a| a.as_array()).cloned()).unwrap_or_default();
-                        // oldest first, so they arrive in order
-                        let fresh = fresh_alerts(&list, &mut seen, first);
-                        for a in fresh.iter().take(5) {
-                            if let Some(n) = from_alert(a, min, next_id()) {
-                                let _ = tx.send(NMsg::New(Box::new(n)));
-                            }
-                        }
-                        if seen.len() > 2000 {
-                            seen.clear();
-                            first = true; // do not re-announce the whole history after trimming
-                        } else {
-                            first = false;
-                        }
-                    }
+            let Some(list) = alert_list(&addr) else {
+                // it is read again in a moment, not only at the next alert
+                watch.count = None;
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            };
+            for told in feed.read(&list, min, &|| judged_files(&addr)) {
+                // written down as known only now: a panel that ends in between tells it again
+                if hand_on(&tx, told.note) {
+                    feed.known.note(told.marks);
                 }
             }
         }
@@ -860,14 +1353,16 @@ pub enum NAct {
     Toggle(String),
     /// Open this notification (go to the app).
     Open(u32),
+    /// A question's row beside its buttons, where a click does nothing (`Notif::opens`).
+    Row(u32),
     /// Dismiss one without opening it.
     Dismiss(u32),
     ClearGroup(String),
     ClearAll,
     /// Turn Do not disturb on or off.
     ToggleDnd,
-    /// Scroll the list by this many rows.
-    Scroll(i32),
+    /// A waiting question's button, as on its pop-up (`Action::ToastButton`).
+    Button(u32, usize),
 }
 
 pub type Rect = (f32, f32, f32, f32);
@@ -878,26 +1373,105 @@ fn dim() -> Rgba {
     paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
 }
 const RED: Rgba = (232, 84, 84, 255);
+
+/// The list's colours on the notch's card, which is black whatever the style (`quick::pal` has the pane's, which follow it).
+pub fn on_black() -> Pal {
+    let p = quick::pal(true);
+    if paint::high_contrast() {
+        return p;
+    }
+    let white = |a| (255, 255, 255, a);
+    Pal { bg: (0, 0, 0, 255), text: WHITE, dim: dim(), tile: white(16), hot: white(30), track: white(28), ..p }
+}
+
 const HEAD_H: f32 = 54.0;
 const ITEM_H: f32 = 46.0;
 const FOOT_H: f32 = 34.0;
+/// What a waiting question's buttons add to its row's height, in this list and in the notification centre's.
+pub const BUTTONS_H: f32 = 32.0;
+/// How high the list has to be to show a waiting question whole.
+pub const QUESTION_LIST_H: f32 = HEAD_H + BUTTONS_H + FOOT_H;
 
 enum Row<'a> {
     Head(&'a Group),
     Item(&'a Notif),
 }
 
+impl Row<'_> {
+    /// The question whose buttons the row shows, if it waits: a group of one is its heading.
+    fn asks(&self) -> Option<&Notif> {
+        let n = match self {
+            Row::Head(g) => g.items.first().filter(|_| g.items.len() == 1)?,
+            Row::Item(n) => n,
+        };
+        n.asks.is_some().then_some(n)
+    }
+
+    fn height(&self) -> f32 {
+        let base = match self {
+            Row::Head(_) => HEAD_H,
+            Row::Item(_) => ITEM_H,
+        };
+        base + if self.asks().is_some() { BUTTONS_H } else { 0.0 }
+    }
+}
+
+/// The list's rows: each group's heading, and under it all of its notifications when it is opened out. Folded, it still shows
+/// the questions in it that wait, with their buttons.
 fn rows<'a>(groups: &'a [Group], expanded: &HashSet<String>) -> Vec<Row<'a>> {
     let mut v = vec![];
     for g in groups {
         v.push(Row::Head(g));
-        if g.items.len() > 1 && expanded.contains(&g.key) {
-            for n in &g.items {
-                v.push(Row::Item(n));
-            }
+        if g.items.len() > 1 {
+            let open = expanded.contains(&g.key);
+            v.extend(g.items.iter().filter(|n| open || n.asks.is_some()).map(Row::Item));
         }
     }
     v
+}
+
+/// What a key does among the buttons of the questions in the list (`list_key`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKey {
+    /// The keyboard goes to this button (a question's id and which of its buttons).
+    Focus(u32, usize),
+    /// It leaves the buttons, past the first or the last.
+    Leave,
+    Press(u32, usize),
+    Nothing,
+}
+
+/// What `key` (an evdev key code, as Wayland sends it) does among the buttons of the list's `questions` (`Store::questions`)
+/// with the keyboard on button `at`: Left and Right move along a question's buttons, Up and Down to the question before and
+/// after (up from the first leaves), Tab and Shift+Tab through all the buttons and out at either end; Enter or Space presses.
+/// With the keyboard on none of them, Down and Tab go to the first button and Shift+Tab to the last.
+pub fn list_key(questions: &[(u32, usize)], at: Option<(u32, usize)>, key: u32, shift: bool) -> ListKey {
+    use crate::fylgja::{DOWN, ENTER, KP_ENTER, LEFT, RIGHT, SPACE, TAB, UP};
+    let to = |q: Option<usize>, i: usize| match q.and_then(|q| questions.get(q)) {
+        Some(&(id, n)) => ListKey::Focus(id, i.min(n.saturating_sub(1))),
+        None => ListKey::Leave,
+    };
+    let on = at.and_then(|(id, i)| questions.iter().position(|q| q.0 == id).map(|q| (q, i.min(questions[q].1.saturating_sub(1)))));
+    let Some((q, i)) = on else {
+        return match key {
+            _ if questions.is_empty() => ListKey::Nothing,
+            TAB if shift => to(Some(questions.len() - 1), usize::MAX),
+            TAB | DOWN => to(Some(0), 0),
+            _ => ListKey::Nothing,
+        };
+    };
+    match key {
+        LEFT => to(Some(q), i.saturating_sub(1)),
+        RIGHT => to(Some(q), i + 1),
+        TAB if shift && i > 0 => to(Some(q), i - 1),
+        TAB if shift => to(q.checked_sub(1), usize::MAX),
+        TAB if i + 1 < questions[q].1 => to(Some(q), i + 1),
+        TAB => to(Some(q + 1), 0),
+        UP => to(q.checked_sub(1), i),
+        DOWN => to(Some((q + 1).min(questions.len() - 1)), i),
+        ENTER | KP_ENTER | SPACE => ListKey::Press(questions[q].0, i),
+        _ => ListKey::Nothing,
+    }
 }
 
 fn over(p: (f32, f32), r: Rect) -> bool {
@@ -958,14 +1532,16 @@ fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
     crate::fylgja::fit(font, size, line, max)
 }
 
-/// Draws the grouped list inside `area` (logical px; `s` the scale) and returns what can be clicked,
-/// last drawn on top. The bottom strip holds "Clear all".
+/// Draws the grouped list inside `area` (logical px; `s` the scale) in the colours `p`, from the row it is scrolled to, and
+/// returns what can be clicked, last drawn on top. The first row is cut off where the room ends when it is taller than that; any
+/// other is drawn whole or not at all. The bottom strip holds "Clear all".
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint_list(
     pix: &mut Pixmap,
     s: f32,
     area: Rect,
     store: &Store,
+    p: &Pal,
     pointer: (f32, f32),
     now: u64,
     fonts: &Fonts,
@@ -977,206 +1553,520 @@ pub fn paint_list(
     if groups.is_empty() {
         let msg = "No notifications";
         let w = paint::text_width(&fonts.regular, 13.0 * s, msg);
-        paint::draw_text(pix, &fonts.regular, 13.0 * s, (ax + aw / 2.0) * s - w / 2.0, (ay + ah / 2.0 - 10.0) * s, dim(), msg);
+        paint::draw_text(pix, &fonts.regular, 13.0 * s, (ax + aw / 2.0) * s - w / 2.0, (ay + ah / 2.0 - 10.0) * s, p.dim, msg);
     }
-    let list_h = ah - FOOT_H;
-    let all = rows(&groups, &store.expanded);
-    let start = store.scroll.min(all.len().saturating_sub(1));
+    let end = ay + ah - FOOT_H;
     let mut y = ay;
-    let mut shown = 0;
-    for row in all.iter().skip(start) {
-        let h = match row {
-            Row::Head(_) => HEAD_H,
-            Row::Item(..) => ITEM_H,
-        };
-        if y + h > ay + list_h + 0.5 {
+    for row in rows(&groups, &store.expanded).iter().skip(store.scroll) {
+        let cut = y + row.height() > end + 0.5;
+        if cut && (y > ay || end <= y) {
             break;
         }
-        shown += 1;
-        match row {
-            Row::Head(g) => {
-                let r = (ax, y, aw, HEAD_H - 4.0);
-                let hot = over(pointer, r);
-                paint::fill_rounded(
-                    pix,
-                    r.0 * s,
-                    r.1 * s,
-                    r.2 * s,
-                    r.3 * s,
-                    12.0 * s,
-                    if hot { (255, 255, 255, 30) } else { (255, 255, 255, 16) },
-                );
-                let top = &g.items[0];
-                let urgent = g.items.iter().any(|n| n.urgency == 2);
-                draw_app_icon(pix, s, icons, fonts, &g.name, &g.icon, "", ax + 10.0, y + 9.0, 30.0, urgent, WHITE);
-                let text_x = ax + 50.0;
-                let right = ax + aw - 12.0;
-                let t = ago(top.time, now);
-                let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
-                paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (y + 15.0) * s, dim(), &t);
-                let many = g.items.len() > 1;
-                let mut name_right = right - tw - 8.0;
-                if many {
-                    let badge = g.items.len().to_string();
-                    let bw = (paint::text_width(&fonts.bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
-                    paint::fill_rounded(
-                        pix,
-                        (right - bw) * s,
-                        (y + 27.0) * s,
-                        bw * s,
-                        17.0 * s,
-                        8.5 * s,
-                        if urgent { RED } else { paint::accent(255) },
-                    );
-                    let lw = paint::text_width(&fonts.bold, 10.5 * s, &badge);
-                    paint::draw_text(pix, &fonts.bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, WHITE, &badge);
-                    name_right = name_right.min(right - 4.0);
-                }
-                paint::draw_text(
-                    pix,
-                    &fonts.bold,
-                    12.5 * s,
-                    text_x * s,
-                    (y + 15.0) * s,
-                    WHITE,
-                    &fit(&fonts.bold, 12.5 * s, &g.name, (name_right - text_x) * s),
-                );
-                let preview = match (top.summary.is_empty(), top.body.is_empty()) {
-                    (false, false) => format!("{}: {}", top.summary, top.body.lines().next().unwrap_or("")),
-                    (true, _) => top.body.clone(),
-                    _ => top.summary.clone(),
-                };
-                let pw = (right - text_x - if many { 30.0 } else { 0.0 }) * s;
-                paint::draw_text(
-                    pix,
-                    &fonts.regular,
-                    11.5 * s,
-                    text_x * s,
-                    (y + 34.0) * s,
-                    dim(),
-                    &fit(&fonts.regular, 11.5 * s, &preview, pw),
-                );
-                hits.push((r, if many { NAct::Toggle(g.key.clone()) } else { NAct::Open(top.id) }));
-                if hot {
-                    let x = (right - tw - 22.0, y + 3.0, 14.0, 14.0);
-                    // the small x on the header: clear the group
-                    let hx = over(pointer, x);
-                    paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, if hx { WHITE } else { dim() }, "×");
-                    hits.push((x, NAct::ClearGroup(g.key.clone())));
-                }
-            }
-            Row::Item(n) => {
-                let r = (ax + 14.0, y, aw - 14.0, ITEM_H - 4.0);
-                let hot = over(pointer, r);
-                paint::fill_rounded(
-                    pix,
-                    r.0 * s,
-                    r.1 * s,
-                    r.2 * s,
-                    r.3 * s,
-                    10.0 * s,
-                    if hot { (255, 255, 255, 26) } else { (255, 255, 255, 10) },
-                );
-                let right = r.0 + r.2 - 10.0;
-                let t = ago(n.time, now);
-                let tw = paint::text_width(&fonts.regular, 10.0 * s, &t) / s;
-                paint::draw_text(pix, &fonts.regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, dim(), &t);
-                if n.urgency == 2 {
-                    paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, RED);
-                }
-                let tx = r.0 + 20.0;
-                let title = if n.summary.is_empty() { &n.body } else { &n.summary };
-                paint::draw_text(
-                    pix,
-                    &fonts.bold,
-                    12.0 * s,
-                    tx * s,
-                    (y + 13.0) * s,
-                    WHITE,
-                    &fit(&fonts.bold, 12.0 * s, title, (right - tw - 8.0 - tx) * s),
-                );
-                if !n.summary.is_empty() && !n.body.is_empty() {
-                    paint::draw_text(
-                        pix,
-                        &fonts.regular,
-                        11.0 * s,
-                        tx * s,
-                        (y + 30.0) * s,
-                        dim(),
-                        &fit(&fonts.regular, 11.0 * s, &n.body, (right - tx) * s),
-                    );
-                }
-                hits.push((r, NAct::Open(n.id)));
-                if hot {
-                    let x = (right - tw - 16.0, y + 3.0, 14.0, 14.0);
-                    let hx = over(pointer, x);
-                    paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, if hx { WHITE } else { dim() }, "×");
-                    hits.push((x, NAct::Dismiss(n.id)));
-                }
-            }
+        let mut parts = vec![];
+        let mut draw = |pix: &mut Pixmap| paint_row(pix, s, row, (ax, y, aw), store.focus, p, pointer, now, fonts, icons, &mut parts);
+        if cut {
+            paint::above(pix, end * s, draw);
+        } else {
+            draw(pix);
         }
-        y += h;
+        hits.extend(parts.into_iter().filter_map(|(r, act)| Some((cut_off(r, &act, end)?, act))));
+        y += row.height();
     }
-    // scroll hints: rows above or below the ones shown
-    if start > 0 {
-        hits.push(((ax, ay, aw, 0.0), NAct::Scroll(-1)));
-    }
-    let _ = shown;
     // the foot: how many, and "Clear all"
     let fy = ay + ah - FOOT_H + 6.0;
     let count = format!("{} notification{}", store.len(), if store.len() == 1 { "" } else { "s" });
-    paint::draw_text(pix, &fonts.regular, 11.5 * s, (ax + 6.0) * s, (fy + 11.0) * s, dim(), &count);
+    paint::draw_text(pix, &fonts.regular, 11.5 * s, (ax + 6.0) * s, (fy + 11.0) * s, p.dim, &count);
     let dl = "Do not disturb";
     let dw = paint::text_width(&fonts.regular, 11.0 * s, dl) / s + 18.0;
     let db = (ax + aw / 2.0 - dw / 2.0 + 20.0, fy, dw, 22.0);
-    let dhot = over(pointer, db);
-    paint::fill_rounded(
-        pix,
-        db.0 * s,
-        db.1 * s,
-        db.2 * s,
-        db.3 * s,
-        11.0 * s,
-        if store.dnd {
-            paint::accent(255)
-        } else if dhot {
-            (255, 255, 255, 40)
-        } else {
-            (255, 255, 255, 18)
-        },
-    );
-    paint::draw_text(
-        pix,
-        &fonts.regular,
-        11.0 * s,
-        (db.0 + 9.0) * s,
-        (db.1 + 11.0) * s,
-        if store.dnd || dhot { WHITE } else { (210, 210, 222, 255) },
-        dl,
-    );
+    let (ground, ink) = match (store.dnd, over(pointer, db)) {
+        (true, _) => (paint::accent(255), paint::on_accent()),
+        (false, hot) => (if hot { p.hot } else { p.tile }, p.text),
+    };
+    paint::fill_rounded(pix, db.0 * s, db.1 * s, db.2 * s, db.3 * s, 11.0 * s, ground);
+    paint::draw_text(pix, &fonts.regular, 11.0 * s, (db.0 + 9.0) * s, (db.1 + 11.0) * s, ink, dl);
     hits.push((db, NAct::ToggleDnd));
     let label = "Clear all";
     let lw = paint::text_width(&fonts.bold, 11.5 * s, label) / s;
     let b = (ax + aw - lw - 22.0, fy, lw + 20.0, 22.0);
-    let hot = over(pointer, b);
-    paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 11.0 * s, if hot { (255, 255, 255, 40) } else { (255, 255, 255, 18) });
-    paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 10.0) * s, (b.1 + 11.0) * s, if hot { WHITE } else { (210, 210, 222, 255) }, label);
+    let ground = if over(pointer, b) { p.hot } else { p.tile };
+    paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 11.0 * s, ground);
+    paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 10.0) * s, (b.1 + 11.0) * s, p.text, label);
     hits.push((b, NAct::ClearAll));
     hits
 }
 
+/// What is left of a row's part where the row is cut off at `y`: a button takes a press only when it is drawn whole.
+pub fn cut_off((x, top, w, h): Rect, act: &NAct, y: f32) -> Option<Rect> {
+    let left = h.min(y + 0.5 - top);
+    (left > 0.0 && (left == h || !matches!(act, NAct::Button(..)))).then_some((x, top, w, left))
+}
+
+/// One row of the list from (`x`, `y`), `w` wide, and its parts that can be clicked. `focus`: the question's button the keyboard
+/// is on.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, colours, fonts and icons, then what to draw and where
+fn paint_row(
+    pix: &mut Pixmap,
+    s: f32,
+    row: &Row,
+    (ax, y, aw): (f32, f32, f32),
+    focus: Option<(u32, usize)>,
+    p: &Pal,
+    pointer: (f32, f32),
+    now: u64,
+    fonts: &Fonts,
+    icons: &mut Icons,
+    hits: &mut Vec<(Rect, NAct)>,
+) {
+    let h = row.height();
+    // a waiting question's buttons under its text
+    let question = |pix: &mut Pixmap, at: (f32, f32), right: f32, hits: &mut Vec<(Rect, NAct)>| {
+        let Some(n) = row.asks() else { return };
+        let on = focus.filter(|f| f.0 == n.id).map(|f| f.1);
+        let places = paint_buttons(pix, s, fonts, &toast_actions(n), at, right - at.0, &ButtonLook::of(p), |_, r| over(pointer, r), on);
+        hits.extend(places.into_iter().enumerate().map(|(i, r)| (r, NAct::Button(n.id, i))));
+    };
+    match row {
+        Row::Head(g) => {
+            let r = (ax, y, aw, h - 4.0);
+            let hot = over(pointer, r);
+            paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 12.0 * s, if hot { p.hot } else { p.tile });
+            let top = &g.items[0];
+            let urgent = g.items.iter().any(|n| n.urgency == 2);
+            draw_app_icon(pix, s, icons, fonts, &g.name, &g.icon, "", ax + 10.0, y + 9.0, 30.0, urgent, p.text);
+            let text_x = ax + 50.0;
+            let right = ax + aw - 12.0;
+            let t = ago(top.time, now);
+            let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
+            paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (y + 15.0) * s, p.dim, &t);
+            let many = g.items.len() > 1;
+            let mut name_right = right - tw - 8.0;
+            if many {
+                let badge = g.items.len().to_string();
+                let bw = (paint::text_width(&fonts.bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
+                let (ground, ink) = if urgent { (RED, WHITE) } else { (paint::accent(255), paint::on_accent()) };
+                paint::fill_rounded(pix, (right - bw) * s, (y + 27.0) * s, bw * s, 17.0 * s, 8.5 * s, ground);
+                let lw = paint::text_width(&fonts.bold, 10.5 * s, &badge);
+                paint::draw_text(pix, &fonts.bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, ink, &badge);
+                name_right = name_right.min(right - 4.0);
+            }
+            let name = fit(&fonts.bold, 12.5 * s, &g.name, (name_right - text_x) * s);
+            paint::draw_text(pix, &fonts.bold, 12.5 * s, text_x * s, (y + 15.0) * s, p.text, &name);
+            let preview = match (top.summary.is_empty(), top.body.is_empty()) {
+                (false, false) => format!("{}: {}", top.summary, top.body.lines().next().unwrap_or("")),
+                (true, _) => top.body.clone(),
+                _ => top.summary.clone(),
+            };
+            let preview = fit(&fonts.regular, 11.5 * s, &preview, (right - text_x - if many { 30.0 } else { 0.0 }) * s);
+            paint::draw_text(pix, &fonts.regular, 11.5 * s, text_x * s, (y + 34.0) * s, p.dim, &preview);
+            hits.push((r, if many { NAct::Toggle(g.key.clone()) } else { top.row_act() }));
+            question(pix, (text_x, y + HEAD_H - 6.0), right, hits);
+            if hot {
+                let x = (right - tw - 22.0, y + 3.0, 14.0, 14.0);
+                // the small x on the header: clear the group
+                let ink = if over(pointer, x) { p.text } else { p.dim };
+                paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, ink, "×");
+                hits.push((x, NAct::ClearGroup(g.key.clone())));
+            }
+        }
+        Row::Item(n) => {
+            let r = (ax + 14.0, y, aw - 14.0, h - 4.0);
+            let hot = over(pointer, r);
+            paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 10.0 * s, if hot { p.hot } else { p.tile });
+            let right = r.0 + r.2 - 10.0;
+            let t = ago(n.time, now);
+            let tw = paint::text_width(&fonts.regular, 10.0 * s, &t) / s;
+            paint::draw_text(pix, &fonts.regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, p.dim, &t);
+            if n.urgency == 2 {
+                paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, RED);
+            }
+            let tx = r.0 + 20.0;
+            let title = fit(&fonts.bold, 12.0 * s, if n.summary.is_empty() { &n.body } else { &n.summary }, (right - tw - 8.0 - tx) * s);
+            paint::draw_text(pix, &fonts.bold, 12.0 * s, tx * s, (y + 13.0) * s, p.text, &title);
+            if !n.summary.is_empty() && !n.body.is_empty() {
+                let body = fit(&fonts.regular, 11.0 * s, &n.body, (right - tx) * s);
+                paint::draw_text(pix, &fonts.regular, 11.0 * s, tx * s, (y + 30.0) * s, p.dim, &body);
+            }
+            hits.push((r, n.row_act()));
+            question(pix, (tx, y + ITEM_H - 6.0), right, hits);
+            if hot {
+                let x = (right - tw - 16.0, y + 3.0, 14.0, 14.0);
+                let ink = if over(pointer, x) { p.text } else { p.dim };
+                paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, ink, "×");
+                hits.push((x, NAct::Dismiss(n.id)));
+            }
+        }
+    }
+}
+
+/// How an app's buttons look: their text and ground, their outline if they have one, and the text of the one pointed at (its
+/// ground is the accent).
+pub struct ButtonLook {
+    pub ink: Rgba,
+    pub ground: Rgba,
+    pub line: Option<Rgba>,
+    pub lit: Rgba,
+}
+
+impl ButtonLook {
+    /// On a card in these colours; outlined with high contrast.
+    pub fn of(p: &Pal) -> ButtonLook {
+        let hc = paint::high_contrast();
+        ButtonLook { ink: p.text, ground: if hc { p.tile } else { p.track }, line: hc.then_some(p.border), lit: paint::on_accent() }
+    }
+}
+
+/// An app's buttons beside each other from `at`, as wide as their labels want within `room` (`button_widths`): where each one
+/// is. `lit`: whether the pointer is on one; `focus`: the one the keyboard is on, with a ring in the accent round it.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale and fonts, then what to draw, where, its look and state
+pub fn paint_buttons(
+    pix: &mut Pixmap,
+    s: f32,
+    fonts: &Fonts,
+    acts: &[&(String, String)],
+    at: (f32, f32),
+    room: f32,
+    look: &ButtonLook,
+    lit: impl Fn(usize, Rect) -> bool,
+    focus: Option<usize>,
+) -> Vec<Rect> {
+    let wanted: Vec<f32> = acts.iter().map(|(_, l)| paint::text_width(&fonts.bold, 11.5 * s, l) / s + 24.0).collect();
+    let widths = button_widths(&wanted, room - 8.0 * acts.len().saturating_sub(1) as f32);
+    let mut x = at.0;
+    let mut out = vec![];
+    for (i, (_, label)) in acts.iter().enumerate() {
+        let b = (x, at.1, widths[i], 26.0);
+        let label = if b.2 < wanted[i] { &fit(&fonts.bold, 11.5 * s, label, (b.2 - 24.0) * s) } else { label };
+        let on = lit(i, b);
+        let (ground, ink) = if on { (paint::accent(255), look.lit) } else { (look.ground, look.ink) };
+        paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 13.0 * s, ground);
+        // an outline of `width` (in units) `out` units outside the button
+        let mut line = |out: f32, width: f32, c: Rgba| {
+            let (d, r) = (out - width / 2.0, 13.0 + out - width / 2.0);
+            paint::stroke_rounded(pix, (b.0 - d) * s, (b.1 - d) * s, (b.2 + 2.0 * d) * s, (b.3 + 2.0 * d) * s, r * s, width * s, c);
+        };
+        if let Some(c) = look.line.filter(|_| !on) {
+            line(0.0, 1.0, c);
+        }
+        if focus == Some(i) {
+            line(3.0, 1.5, paint::accent(255));
+        }
+        paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, ink, label);
+        out.push(b);
+        x += b.2 + 8.0;
+    }
+    out
+}
+
+// ------------------------------------------------------------------------------------------------ one press, one question
+
+/// How long a question has to be shown in one place before a press there counts (`Seen`).
+fn seen_for() -> Duration {
+    tests_ms("YGGDRASIL_PANEL_SEEN_MS").unwrap_or(Duration::from_millis(500))
+}
+
+/// A time the tests give their panel in place of its own, in milliseconds (packages/compositor/tests/apps.rs); a release build
+/// never looks.
+fn tests_ms(var: &str) -> Option<Duration> {
+    let ms = cfg!(debug_assertions).then(|| std::env::var(var).ok()).flatten()?;
+    ms.parse().ok().map(Duration::from_millis)
+}
+
+/// A text that changed this many times, each time less than `STILL` after the last, goes on changing (a counter): from then on a
+/// change of it is nothing new, until it has stood still that long.
+const CHANGES: u32 = 3;
+const STILL: Duration = Duration::from_secs(2);
+
+/// A question as a surface shows it: what it says, where it and its buttons are, and since when that is so.
+struct Shown {
+    id: u32,
+    asks: Vec<String>,
+    text: String,
+    places: Vec<Rect>,
+    /// Since when it is where it is, whatever it says.
+    there: Instant,
+    /// Since when it is there as it is.
+    since: Instant,
+    /// When its text last changed (or it came), and how often it did, each time less than `STILL` after the last.
+    changed: Instant,
+    times: u32,
+}
+
+/// The waiting questions a surface shows. One press answers one question, and never one that was not there to be read: as one is
+/// answered the next slides into its place, a new one shifts the others, and a program changes what its own says, all of it under a
+/// finger already on its way down. So a question takes a press only when it has been where it is, as it is, for `seen_for`; one
+/// whose text goes on changing (`CHANGES`) when the rest of it has. Nothing is timed: the press is compared with when that began.
+#[derive(Default)]
+pub struct Seen(Vec<Shown>);
+
+/// What a question asks, but for its text: who asks, its app's name, its title and its buttons.
+fn asks(n: &Notif) -> Vec<&str> {
+    let buttons = toast_actions(n).into_iter().flat_map(|(k, l)| [k.as_str(), l.as_str()]);
+    let who = n.asks.as_ref().map_or("", |a| &a.name);
+    [who, n.app.as_str(), &n.summary].into_iter().chain(buttons).collect()
+}
+
+/// Whether `n` is the question `old` with only its text changed.
+pub fn same_question(old: &Notif, n: &Notif) -> bool {
+    old.asks.is_some() && asks(old) == asks(n)
+}
+
+impl Seen {
+    /// The surface was drawn at `now` with these `parts`. (The x is left out: it is there only while its row is pointed at.)
+    pub fn drawn(&mut self, store: &Store, parts: &[(Rect, NAct)], now: Instant) {
+        let mut shown: Vec<Shown> = vec![];
+        for (r, act) in parts {
+            let (NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id)) = act else { continue };
+            if let Some(q) = shown.iter_mut().find(|q| q.id == *id) {
+                q.places.push(*r);
+            } else if let Some(n) = store.get(*id).filter(|n| n.asks.is_some()) {
+                shown.push(Shown {
+                    id: *id,
+                    asks: asks(n).into_iter().map(String::from).collect(),
+                    text: n.body.clone(),
+                    places: vec![*r],
+                    there: now,
+                    since: now,
+                    changed: now,
+                    times: 0,
+                });
+            }
+        }
+        for q in &mut shown {
+            let Some(b) = self.0.iter().find(|b| b.id == q.id) else { continue };
+            let (moved, other) = (b.places != q.places, b.asks != q.asks);
+            if !moved {
+                q.there = b.there;
+            }
+            if b.text == q.text {
+                (q.changed, q.times) = (b.changed, b.times);
+            } else {
+                q.times = if now - b.changed < STILL { b.times + 1 } else { 1 };
+            }
+            if !moved && !other && (b.text == q.text || q.times > CHANGES) {
+                q.since = b.since;
+            }
+        }
+        self.0 = shown;
+    }
+
+    /// Where question `id` and its buttons are; nothing when it is not here or no question.
+    pub fn places(&self, id: u32) -> &[Rect] {
+        self.0.iter().find(|q| q.id == id).map_or(&[], |q| &q.places)
+    }
+
+    /// What lay over the places that are `under` it went at `now`: a question there counts as shown from then on.
+    pub fn uncovered(&mut self, under: impl Fn(Rect) -> bool, now: Instant) {
+        self.0.iter_mut().filter(|q| q.places.iter().any(|r| under(*r))).for_each(|q| (q.there, q.since) = (now, now));
+    }
+
+    /// Whether a press made at `at` on `act` counts. What only puts a question away (its x, and what takes several away at once, for
+    /// each that is in view) waits until it has been there that long, not for what it says: one that changes on and on can be put
+    /// away. `screen`: since when the surface's screen shows the desktop at all, asked only about a question (None: not known).
+    pub fn takes(&self, store: &Store, act: &NAct, at: Instant, screen: impl Fn() -> Option<Instant>) -> bool {
+        let long = |since: Instant| at.saturating_duration_since(since) >= seen_for();
+        let screen = LazyCell::new(screen);
+        let shown = |n: &Notif| self.0.iter().find(|q| q.id == n.id);
+        let there = |q: &Shown| long(q.there) && screen.is_none_or(long);
+        // (what it says now may not be drawn yet)
+        let going_on = |q: &Shown| q.times >= CHANGES && at.saturating_duration_since(q.changed) < STILL;
+        let read = |q: &Shown, n: &Notif| q.asks == asks(n) && (q.text == n.body || going_on(q)) && long(q.since) && there(q);
+        let mut waiting = store.items.iter().filter(|n| n.asks.is_some());
+        match act {
+            NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) => {
+                waiting.find(|n| n.id == *id).is_none_or(|n| shown(n).is_some_and(|q| read(q, n)))
+            }
+            NAct::Dismiss(id) => waiting.find(|n| n.id == *id).is_none_or(|n| shown(n).is_some_and(there)),
+            NAct::ClearGroup(key) => waiting.filter(|n| &n.group_key() == key).all(|n| shown(n).is_none_or(there)),
+            NAct::ClearAll => waiting.all(|n| shown(n).is_none_or(there)),
+            NAct::Toggle(_) | NAct::ToggleDnd => true,
+        }
+    }
+}
+
+/// When the press with this event time was made (Wayland's, in milliseconds of the computer's monotonic clock, wrapping): the panel
+/// may come to it later, busy drawing. A clock that is not that one is no help: then it is now.
+pub fn pressed_at(time: u32) -> Instant {
+    Instant::now().checked_sub(late(event_clock(), time)).unwrap_or_else(Instant::now)
+}
+
+/// How long before `clock` a press at `time` was made; nothing where the two cannot be of the same clock.
+fn late(clock: u32, time: u32) -> Duration {
+    let late = clock.wrapping_sub(time);
+    Duration::from_millis(if late < 10_000 { late.into() } else { 0 })
+}
+
+fn event_clock() -> u32 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    (now.tv_sec as u64 * 1000 + now.tv_nsec as u64 / 1_000_000) as u32
+}
+
 // ------------------------------------------------------------------------------------------------ pop-ups
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// On screen.
+    Up,
+    /// Without a place on screen: it only just came, or it is a question that waits its turn.
+    Turn,
+    /// A question that had its time where it may not stay, until it may.
+    Past,
+}
+
+/// One notification's pop-up.
+#[derive(Clone, Debug, PartialEq)]
+struct Toast {
+    id: u32,
+    /// When it was drawn after it came on screen: its time counts from there.
+    since: Option<Instant>,
+    place: Place,
+    /// It has been on screen: it makes no sound when it comes back.
+    shown: bool,
+}
+
+/// The pop-ups, oldest first. There is room for `TOAST_MAX`, and questions that wait hold at most `TOAST_ASKS` of it, so that they
+/// do not silence everything else for as long as they wait. A question without a place waits its turn and slides in when one is
+/// free; an ordinary notification without one is only kept in the list.
+#[derive(Default)]
+pub struct Toasts(Vec<Toast>);
+
+impl Toasts {
+    /// The ones on screen, oldest first.
+    pub fn up(&self) -> Vec<u32> {
+        self.0.iter().filter(|t| t.place == Place::Up).map(|t| t.id).collect()
+    }
+
+    pub fn is_up(&self, id: u32) -> bool {
+        self.0.iter().any(|t| t.id == id && t.place == Place::Up)
+    }
+
+    /// Whether this one stays for the pointer that is on pop-up `by`: that one, and those below it, or it would slide from under the
+    /// pointer as they go.
+    pub fn held(&self, id: u32, by: Option<u32>) -> bool {
+        let up = self.up();
+        let at = |id: u32| up.iter().position(|u| *u == id);
+        by.and_then(at).is_some_and(|by| at(id) >= Some(by))
+    }
+
+    /// Notification `id` pops up when there is room (`fill`), or pops up again after a change, in the place it has.
+    pub fn add(&mut self, id: u32) {
+        let place = if self.is_up(id) { Place::Up } else { Place::Turn };
+        self.remove(id);
+        self.0.push(Toast { id, since: None, place, shown: false });
+    }
+
+    /// This one's pop-up goes and does not come back.
+    pub fn remove(&mut self, id: u32) {
+        self.0.retain(|t| t.id != id);
+    }
+
+    /// Of all of them, on screen or not, only these stay. Whether one went.
+    pub fn keep(&mut self, stays: impl Fn(u32) -> bool) -> bool {
+        let before = self.0.len();
+        self.0.retain(|t| stays(t.id));
+        self.0.len() < before
+    }
+
+    /// The time of this one is up: it goes, and a question that still waits comes back when it may stay (`may_stay`).
+    pub fn time_up(&mut self, id: u32, store: &Store) {
+        match self.0.iter_mut().find(|t| t.id == id) {
+            Some(t) if store.get(id).is_some_and(|n| n.asks.is_some()) => t.place = Place::Past,
+            _ => self.remove(id),
+        }
+    }
+
+    /// Questions may stay on screen now: the ones that had their time wait their turn again.
+    pub fn may_stay(&mut self) {
+        self.0.iter_mut().filter(|t| t.place == Place::Past).for_each(|t| t.place = Place::Turn);
+    }
+
+    /// Gives out the places and returns the ones that are on screen for the first time, for their sound. The one a reply is typed
+    /// into (`typing`) keeps its place; then come the critical ones, the questions (critical ones first, then the ones on screen,
+    /// then the one that waited longest), and the rest, the newest first.
+    pub fn fill(&mut self, store: &Store, typing: Option<u32>) -> Vec<u32> {
+        // a question nobody waits for any more does not come back; one that never was on screen is like any other new one
+        self.0.retain(|t| store.get(t.id).is_some_and(|n| n.asks.is_some() || t.place == Place::Up || !t.shown));
+        let asks = |t: &Toast| store.get(t.id).is_some_and(|n| n.asks.is_some());
+        let mut order: Vec<(i32, i32, usize)> = vec![];
+        for (i, t) in self.0.iter().enumerate().filter(|(_, t)| t.place != Place::Past) {
+            let critical = store.get(t.id).is_some_and(|n| n.urgency == 2);
+            let rank = match (asks(t), critical) {
+                _ if typing == Some(t.id) => 0,
+                (false, true) => 1,
+                (true, true) => 2,
+                (true, false) => 3 + i32::from(t.place != Place::Up),
+                (false, false) => 5,
+            };
+            let age = i as i32;
+            order.push((rank, if asks(t) { age } else { -age }, i));
+        }
+        order.sort_unstable();
+        let (mut up, mut asking) = (vec![], 0);
+        for (_, _, i) in order {
+            let ask = asks(&self.0[i]);
+            if up.len() < TOAST_MAX && !(ask && asking == TOAST_ASKS) {
+                asking += usize::from(ask);
+                up.push(i);
+            }
+        }
+        let mut new = vec![];
+        for (i, t) in self.0.iter_mut().enumerate() {
+            if up.contains(&i) {
+                if t.place != Place::Up {
+                    t.since = None;
+                }
+                if !t.shown {
+                    new.push(t.id);
+                }
+                (t.place, t.shown) = (Place::Up, true);
+            } else if t.place == Place::Up {
+                t.place = Place::Turn;
+            }
+        }
+        self.0.retain(|t| t.place == Place::Up || asks(t));
+        new
+    }
+
+    /// The pop-ups were drawn at `now`: the ones that came on screen with it, whose time starts.
+    pub fn drawn(&mut self, now: Instant) -> Vec<u32> {
+        let new = self.0.iter_mut().filter(|t| t.place == Place::Up && t.since.is_none());
+        new.map(|t| {
+            t.since = Some(now);
+            t.id
+        })
+        .collect()
+    }
+
+    /// What is left at `now` of the `time` pop-up `id` has on screen; None when it is not there or not drawn yet.
+    pub fn left(&self, id: u32, time: Duration, now: Instant) -> Option<Duration> {
+        let since = self.0.iter().find(|t| t.id == id && t.place == Place::Up)?.since?;
+        Some(time.saturating_sub(now.saturating_duration_since(since)))
+    }
+}
+
+/// How long a pop-up stays by itself: 7 seconds, a critical one twice that.
+pub fn toast_time(n: &Notif) -> Duration {
+    tests_ms("YGGDRASIL_PANEL_TOAST_MS").unwrap_or(Duration::from_secs(7)) * if n.urgency == 2 { 2 } else { 1 }
+}
 
 pub const TOAST_W: u32 = 360;
 const TOAST_H: f32 = 78.0;
 const TOAST_ACTIONS_H: f32 = 36.0;
 const TOAST_GAP: f32 = 8.0;
 const TOAST_MAX: usize = 3;
+const TOAST_ASKS: usize = 2;
 
 /// The buttons a pop-up shows: the app's own actions except "default" (that is a click on the pop-up) and "inline-reply" (that
 /// is the reply field), at most three: a firewall's question has Allow, Allow all and Deny, and none of them may be missing.
 pub fn toast_actions(n: &Notif) -> Vec<&(String, String)> {
     n.actions.iter().filter(|(k, l)| k != "default" && k != INLINE_REPLY && !l.is_empty()).take(3).collect()
+}
+
+/// What a screen reader says of a notification's button: its label, and what it answers.
+pub fn button_words(n: &Notif, i: usize) -> Option<(String, String)> {
+    let (_, label) = toast_actions(n).get(i).copied()?;
+    let title = if n.summary.is_empty() { &n.body } else { &n.summary };
+    Some((label.clone(), format!("{}: {title}", n.app)))
 }
 
 /// How wide a pop-up's buttons are drawn so that they fit side by side in `room`: each as wide as its label wants, and when that
@@ -1202,10 +2092,10 @@ fn toast_height(n: &Notif) -> f32 {
     TOAST_H + rows as f32 * TOAST_ACTIONS_H
 }
 
-/// The pop-up surface is as tall as three cards with buttons, and a reply field on one of them; the cards stack up from its
-/// bottom.
+/// The pop-up surface has room for every card with buttons and a reply field; the cards stack up from its bottom. With less, the
+/// oldest question's title was cut off at the top while its buttons still answered.
 pub fn surface_h() -> u32 {
-    (TOAST_MAX as f32 * (TOAST_H + TOAST_ACTIONS_H + TOAST_GAP) + TOAST_ACTIONS_H) as u32
+    (TOAST_MAX as f32 * (TOAST_H + 2.0 * TOAST_ACTIONS_H + TOAST_GAP)) as u32
 }
 
 /// A pop-up's reply field as it is now: whose it is, what is typed in it, and whether typing goes there (the pop-up has the
@@ -1242,6 +2132,9 @@ fn tail_fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String
     }
     chars[start..].iter().collect()
 }
+
+/// The room two questions' pop-ups take from the corner up: where a question that waits is.
+pub const CORNER_H: f32 = 2.0 * (TOAST_H + TOAST_ACTIONS_H) + TOAST_GAP;
 
 /// Draws the pop-ups (oldest on top, newest at the bottom corner) and returns their hits in physical pixels: first a card's
 /// close button and its action buttons, then the card, so the buttons win where they overlap.
@@ -1334,27 +2227,9 @@ pub fn paint_toasts(
         );
         hits.push(Hit { rect: phys(x), action: Action::ToastClose(n.id) });
         // the app's buttons along the bottom
-        let mut bx = tx;
-        let wanted: Vec<f32> = acts.iter().map(|(_, l)| paint::text_width(&fonts.bold, 11.5 * s, l) / s + 24.0).collect();
-        let widths = button_widths(&wanted, right - tx - 8.0 * acts.len().saturating_sub(1) as f32);
-        for (i, (_, label)) in acts.iter().enumerate() {
-            let bw = widths[i];
-            let label = if bw < wanted[i] { &fit(&fonts.bold, 11.5 * s, label, (bw - 24.0) * s) } else { label };
-            let b = (bx, y + TOAST_H - 6.0, bw, 26.0);
-            let bl = hover == Some(first_hit + 1 + i);
-            paint::fill_rounded(
-                pix,
-                b.0 * s,
-                b.1 * s,
-                b.2 * s,
-                b.3 * s,
-                13.0 * s,
-                if bl { paint::accent(255) } else { (255, 255, 255, 28) },
-            );
-            paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, WHITE, label);
-            hits.push(Hit { rect: phys(b), action: Action::ToastButton(n.id, i) });
-            bx += bw + 8.0;
-        }
+        let lit = |i: usize, _: Rect| hover == Some(first_hit + 1 + i);
+        let places = paint_buttons(pix, s, fonts, &acts, (tx, y + TOAST_H - 6.0), right - tx, &ButtonLook::of(&on_black()), lit, None);
+        hits.extend(places.into_iter().enumerate().map(|(i, b)| Hit { rect: phys(b), action: Action::ToastButton(n.id, i) }));
         // the reply field along the bottom, with its Send button
         if n.takes_reply() {
             let ry = y + TOAST_H - 6.0 + if acts.is_empty() { 0.0 } else { TOAST_ACTIONS_H };
@@ -1425,14 +2300,22 @@ pub fn paint_toasts(
             paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, if ready { WHITE } else { dim() }, send);
             hits.push(Hit { rect: phys(b), action: Action::ToastSend(n.id) });
         }
-        hits.push(Hit { rect: phys(r), action: Action::ToastOpen(n.id) });
+        hits.push(Hit { rect: phys(r), action: if n.opens() { Action::ToastOpen(n.id) } else { Action::ToastCard(n.id) } });
     }
     hits
 }
 
-/// How many rows the list can scroll down to (for the wheel).
-pub fn max_scroll(store: &Store) -> usize {
-    rows(&store.groups(), &store.expanded).len().saturating_sub(1)
+/// A pop-up's part as the list's own (`Seen` reads both).
+pub fn toast_part(a: &crate::shell::Action) -> Option<NAct> {
+    use crate::shell::Action;
+    Some(match a {
+        Action::ToastButton(id, i) => NAct::Button(*id, *i),
+        Action::ToastOpen(id) => NAct::Open(*id),
+        // (its reply is sent on the same terms)
+        Action::ToastCard(id) | Action::ToastSend(id) => NAct::Row(*id),
+        Action::ToastClose(id) => NAct::Dismiss(*id),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -1457,6 +2340,31 @@ mod tests {
             }
         });
         (addr, asked)
+    }
+
+    #[test]
+    fn a_program_that_asks_much_is_watched_once() {
+        use std::sync::mpsc;
+        let (tx, told) = calloop::channel::channel();
+        // each watch as it begins: whose it is, and what ends it when it is dropped
+        let (begins, begun) = mpsc::channel::<(String, mpsc::Sender<()>)>();
+        let asks = |who: &str| {
+            let begins = begins.clone();
+            watch_sender(who.into(), tx.clone(), move |who| {
+                let (end, ended) = mpsc::channel();
+                begins.send((who.into(), end)).unwrap();
+                let _ = ended.recv();
+            });
+        };
+        [":test.1", ":test.1", ":test.2", ":test.1"].into_iter().for_each(asks);
+        let mut watches: Vec<_> = begun.iter().take(2).collect();
+        watches.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(watches.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), [":test.1", ":test.2"]);
+        assert!(begun.recv_timeout(std::time::Duration::from_millis(100)).is_err(), "no third one");
+        // the first program ends: the panel is told, and that alone
+        drop(watches.remove(0));
+        assert!(matches!(told.recv(), Ok(NMsg::Gone(who)) if who == ":test.1"));
+        assert!(told.try_recv().is_err());
     }
 
     #[test]
@@ -1515,9 +2423,13 @@ mod tests {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
-            asks: false,
+            asks: None,
             reply: String::new(),
         }
+    }
+
+    fn ids(gone: Vec<Notif>) -> Vec<u32> {
+        gone.iter().map(|n| n.id).collect()
     }
 
     #[test]
@@ -1564,16 +2476,24 @@ mod tests {
     }
 
     /// YGG-320: a question waits for an answer when it has two buttons or more and its app asked for no expiry; a click on the
-    /// pop-up (`default`) or a reply field is no button.
+    /// pop-up (`default`) or a reply field is no button. It is known who waits: the program that sent it.
     #[test]
     fn a_question_has_buttons_and_no_expiry() {
         let (tx, rx) = calloop::channel::channel();
-        let server = Server { tx };
+        let server = Server { tx, is_gone: |who| who == ":7.3" };
+        let call = zbus::message::Message::method_call("/org/freedesktop/Notifications", "Notify")
+            .and_then(|m| m.sender(":1.42"))
+            .and_then(|m| m.build(&()))
+            .unwrap();
         let asks = |actions: &[&str], expiry: i32| {
             let actions = actions.iter().map(|a| a.to_string()).collect();
-            server.notify("Firewall".into(), 1, String::new(), "Connect?".into(), String::new(), actions, HashMap::new(), expiry);
+            let (app, title) = ("Firewall".to_string(), "Connect?".to_string());
+            server.notify(call.header(), app, 1, String::new(), title, String::new(), actions, HashMap::new(), expiry);
             match rx.try_recv() {
-                Ok(NMsg::New(n)) => n.asks,
+                Ok(NMsg::New(n)) => {
+                    assert!(n.asks.as_ref().is_none_or(|a| a.name == ":1.42"), "{:?}", n.asks);
+                    n.asks.is_some()
+                }
                 _ => panic!("the notification is handed on"),
             }
         };
@@ -1584,6 +2504,559 @@ mod tests {
         assert!(!asks(&["read", "Mark as read"], 5000));
         assert!(!asks(&["default", "Open", INLINE_REPLY, "Reply"], 0), "a message");
         assert!(!asks(&[], 0));
+    }
+
+    /// The numbers: a waiting question's is its asker's own; every other one can be used by anybody, as notify-send -r does, which is
+    /// another connection each time. A number that a program made up is not given to another one later.
+    #[test]
+    fn a_waiting_questions_number_is_its_askers_own() {
+        let mut n = Numbers::default();
+        let asks = |n: &mut Numbers, replaces: u32, who: &str| {
+            let id = n.number(replaces, who);
+            (id, n.sent(id, who, true).unwrap())
+        };
+        let tells = |n: &mut Numbers, replaces: u32, who: &str| {
+            let id = n.number(replaces, who);
+            assert_eq!(n.sent(id, who, false), None);
+            id
+        };
+        assert_eq!((tells(&mut n, 0, ":1.1"), tells(&mut n, 1, ":1.2")), (1, 1), "an ordinary one is replaced by anybody");
+        let (id, waits) = asks(&mut n, 1, ":1.3");
+        assert_eq!((id, &waits.name[..]), (1, ":1.3"), "by a question too");
+        assert_eq!((tells(&mut n, 1, ":1.2"), asks(&mut n, 1, ":1.4").0), (2, 3), "which another program's do not replace");
+        assert_eq!((n.anothers(1, ":1.2"), n.anothers(1, ":1.3"), n.anothers(2, ":1.9")), (Some(":1.3"), None, None));
+
+        // its asker makes an ordinary message of it, and a question again
+        assert_eq!(tells(&mut n, 1, ":1.3"), 1);
+        assert_eq!(n.anothers(1, ":1.2"), None, "what is no question is anybody's, though the panel may not have heard yet");
+        let (id, again) = asks(&mut n, 1, ":1.3");
+        assert!(id == 1 && n.anothers(1, ":1.2").is_some());
+        drop(waits);
+        assert!(n.anothers(1, ":1.2").is_some(), "the earlier one gone from the list changes nothing");
+        // answered, closed, or its program gone: nothing waits
+        drop(again);
+        assert_eq!(tells(&mut n, 1, ":1.2"), 1);
+        assert!(n.questions.is_empty(), "nor is it remembered");
+        // nor what a program asked that the bus says is gone, before the panel has come to that; another one's stays
+        let (_gone, _there) = (asks(&mut n, 1, ":1.7"), asks(&mut n, 3, ":1.8"));
+        n.gone(":1.7");
+        assert_eq!((n.anothers(1, ":1.9"), n.anothers(3, ":1.9")), (None, Some(":1.8")));
+        n.gone(":1.8");
+
+        // made up: 7, which is not reached yet, and the last number there is
+        let (id, _waits) = asks(&mut n, 7, ":1.5");
+        assert_eq!((id, tells(&mut n, u32::MAX, ":1.6")), (7, u32::MAX));
+        assert_eq!([0; 5].map(|_| n.next()), [4, 5, 6, 8, 9]);
+        n.last = u32::MAX - 1;
+        assert_eq!(n.next(), 2, "round again, past 0 and what is taken");
+    }
+
+    /// What comes over the bus: the number that a program is told is the one its notification has, and a question is closed by the
+    /// program that asked it alone. The numbers here are this test's own (`NUMBERS` is every test's).
+    #[test]
+    fn another_program_neither_replaces_nor_closes_a_question() {
+        let (tx, rx) = calloop::channel::channel();
+        let server = Server { tx, is_gone: |who| who == ":7.3" };
+        let from = |who: &str| {
+            let call = zbus::message::Message::method_call("/org/freedesktop/Notifications", "Notify");
+            call.and_then(|m| m.sender(who.to_string())).and_then(|m| m.build(&())).unwrap()
+        };
+        let (firewall, other) = (from(":7.1"), from(":7.2"));
+        let sends = |call: &zbus::message::Message, id: u32, expiry: i32| {
+            let actions = ["allow", "Allow", "deny", "Deny"].map(str::to_string).to_vec();
+            let (app, title) = ("Firewall".to_string(), "Connect?".to_string());
+            let told = server.notify(call.header(), app, id, String::new(), title, String::new(), actions, HashMap::new(), expiry);
+            let Ok(NMsg::New(n)) = rx.try_recv() else { panic!("the notification is handed on") };
+            assert_eq!(n.id, told, "the number it is told");
+            n
+        };
+        let closes = |call: &zbus::message::Message, id: u32| {
+            server.close_notification(call.header(), id);
+            matches!(rx.try_recv(), Ok(NMsg::Close(i)) if i == id)
+        };
+        let asked = sends(&firewall, 70_001, 0);
+        assert_eq!((asked.id, asked.asks.clone()), (70_001, Some(":7.1".into())));
+        let its_own = sends(&other, 70_001, -1);
+        assert!(![0, 70_001].contains(&its_own.id), "a new number: {}", its_own.id);
+        assert!(!closes(&other, 70_001) && closes(&firewall, 70_001));
+        drop(asked);
+        assert_eq!(sends(&other, 70_001, -1).id, 70_001, "answered: anybody's");
+        assert!(closes(&firewall, 70_001) && closes(&other, 70_001));
+        let _ended = sends(&from(":7.3"), 70_002, 0);
+        assert_eq!(sends(&other, 70_002, -1).id, 70_002, "its program has ended, which the panel has not heard yet");
+    }
+
+    /// A question of `app`'s from the program `sender`: Allow, Allow all and Deny, as the firewall asks.
+    fn question(id: u32, app: &str, time: u64, sender: &str) -> Notif {
+        let button = |k: &str, l: &str| (k.to_string(), l.to_string());
+        let actions = vec![button("allow", "Allow"), button("all", "Allow all"), button("deny", "Deny")];
+        Notif { actions, asks: Some(sender.into()), ..n(id, app, "Connect?", time) }
+    }
+
+    /// YGG-516: the list shows a waiting question's buttons, in a folded group too, until its program is gone. After a restart
+    /// of the panel nobody is known to wait, so the kept question comes back without them.
+    #[test]
+    fn a_waiting_question_has_its_buttons_in_the_list() {
+        let dir = std::env::temp_dir().join(format!("ygg-notify-asks-{}", std::process::id()));
+        let mut s = Store::load(Some(dir.join("n.json")));
+        s.add(question(1, "Firewall", 10, ":1.5"));
+        s.add(n(2, "Mail", "a letter", 20));
+        s.add(question(3, "Backup", 30, ":1.6"));
+        s.add(n(4, "Backup", "done", 40));
+        assert_eq!(s.questions(), [(3, 3), (1, 3)], "in the list's order: Backup's group is the newest");
+        let shown = |s: &Store| {
+            let groups = s.groups();
+            let rows = rows(&groups, &s.expanded);
+            rows.iter()
+                .map(|r| {
+                    let id = match r {
+                        Row::Head(g) => g.items[0].id,
+                        Row::Item(n) => n.id,
+                    };
+                    (id, matches!(r, Row::Head(_)), r.height())
+                })
+                .collect::<Vec<_>>()
+        };
+        let folded = [(4, true, HEAD_H), (3, false, ITEM_H + BUTTONS_H), (2, true, HEAD_H), (1, true, HEAD_H + BUTTONS_H)];
+        assert_eq!(shown(&s), folded, "the question under its folded group's heading, and the one that is a group of its own");
+        s.toggle_group("backup");
+        assert_eq!(shown(&s)[..3], [(4, true, HEAD_H), (4, false, ITEM_H), (3, false, ITEM_H + BUTTONS_H)], "opened out: once");
+        s.toggle_group("backup");
+
+        // a program that asked is gone: only its own question waits no longer
+        assert_eq!(s.sender_gone(":1.6"), [3]);
+        assert!(s.sender_gone(":1.6").is_empty());
+        assert_eq!(s.questions(), [(1, 3)]);
+        assert_eq!(shown(&s), [(4, true, HEAD_H), (2, true, HEAD_H), (1, true, HEAD_H + BUTTONS_H)]);
+
+        // the panel starts again: the question is kept, its buttons are not shown
+        let back = Store::load(Some(dir.join("n.json")));
+        assert!(back.get(1).is_some() && back.questions().is_empty());
+        assert_eq!(shown(&back).last(), Some(&(1, true, HEAD_H)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The keyboard among the list's buttons: into them with Down or Tab, along one question and from one to the next, out above
+    /// the first and with Tab past either end.
+    #[test]
+    fn keys_move_along_the_lists_buttons_and_press_them() {
+        use crate::fylgja::{DOWN, ENTER, KP_ENTER, LEFT, RIGHT, SPACE, TAB, UP};
+        use ListKey::*;
+        let two = [(7, 3), (4, 2)];
+        let go = |at: Option<(u32, usize)>, key: u32| list_key(&two, at, key, false);
+        assert_eq!((go(None, DOWN), go(None, TAB)), (Focus(7, 0), Focus(7, 0)));
+        assert_eq!(list_key(&two, None, TAB, true), Focus(4, 1), "Shift+Tab: from the end");
+        assert_eq!((go(None, ENTER), go(None, RIGHT), go(None, UP)), (Nothing, Nothing, Nothing), "nothing is pressed unseen");
+        assert_eq!((go(Some((7, 0)), RIGHT), go(Some((7, 2)), RIGHT)), (Focus(7, 1), Focus(7, 2)));
+        assert_eq!((go(Some((7, 1)), LEFT), go(Some((7, 0)), LEFT)), (Focus(7, 0), Focus(7, 0)));
+        assert_eq!((go(Some((7, 2)), DOWN), go(Some((4, 1)), DOWN)), (Focus(4, 1), Focus(4, 1)), "the next has two buttons; the last");
+        assert_eq!((go(Some((4, 1)), UP), go(Some((7, 1)), UP)), (Focus(7, 1), Leave));
+        assert_eq!((go(Some((7, 1)), TAB), go(Some((7, 2)), TAB), go(Some((4, 1)), TAB)), (Focus(7, 2), Focus(4, 0), Leave));
+        let back = |at: (u32, usize)| list_key(&two, Some(at), TAB, true);
+        assert_eq!((back((4, 1)), back((4, 0)), back((7, 0))), (Focus(4, 0), Focus(7, 2), Leave));
+        assert_eq!((go(Some((7, 2)), ENTER), go(Some((4, 0)), SPACE), go(Some((4, 1)), KP_ENTER)), (Press(7, 2), Press(4, 0), Press(4, 1)));
+        assert_eq!(go(Some((7, 2)), 30), Nothing, "a letter");
+        // the question the keyboard was on is gone: Enter answers no other one in its place
+        assert_eq!((go(Some((9, 1)), ENTER), go(Some((9, 1)), DOWN)), (Nothing, Focus(7, 0)));
+        assert_eq!((list_key(&[], None, DOWN, false), list_key(&[], Some((7, 0)), TAB, true)), (Nothing, Nothing), "no question");
+    }
+
+    /// A click beside a question's buttons does nothing, unless its app said what it means (its action "default"); on any other
+    /// notification it goes to the app.
+    #[test]
+    fn a_click_beside_a_questions_buttons_does_nothing() {
+        let ask = question(1, "Firewall", 1, ":1.5");
+        assert_eq!((ask.row_act(), n(2, "Mail", "x", 2).row_act()), (NAct::Row(1), NAct::Open(2)));
+        let mut opens = ask.clone();
+        opens.actions.push(("default".into(), String::new()));
+        assert_eq!(opens.row_act(), NAct::Open(1));
+        assert_eq!(Notif { asks: None, ..ask }.row_act(), NAct::Open(1), "nobody waits for its answer any more");
+    }
+
+    /// There is room for three pop-ups, and waiting questions hold at most two of the places: an ordinary one always has the third,
+    /// a further question waits its turn, and a critical notification comes before them all.
+    #[test]
+    fn waiting_questions_hold_two_of_the_three_places() {
+        let (mut s, mut t) = (Store::default(), Toasts::default());
+        // what is on screen for the first time once this one came
+        let come = |s: &mut Store, t: &mut Toasts, n: Notif| {
+            t.add(n.id);
+            s.add(n);
+            t.fill(s, None)
+        };
+        // four ordinary ones: the oldest goes for good
+        for id in 1..=4 {
+            assert_eq!(come(&mut s, &mut t, n(id, "Mail", "x", 1)), [id]);
+        }
+        assert_eq!(t.up(), [2, 3, 4]);
+        // a question among them stays while ordinary ones come and go
+        assert_eq!(come(&mut s, &mut t, question(5, "Firewall", 5, ":1.5")), [5]);
+        for id in 6..=9 {
+            assert_eq!(come(&mut s, &mut t, n(id, "Mail", "x", 1)), [id]);
+        }
+        assert_eq!(t.up(), [5, 8, 9]);
+        // a second one has a place, a third waits its turn, and ordinary ones still come
+        assert_eq!(come(&mut s, &mut t, question(10, "Firewall", 10, ":1.6")), [10]);
+        assert!(come(&mut s, &mut t, question(11, "Firewall", 11, ":1.7")).is_empty());
+        assert_eq!(t.up(), [5, 9, 10]);
+        assert_eq!(come(&mut s, &mut t, n(12, "Monitor", "x", 12)), [12]);
+        assert_eq!(t.up(), [5, 10, 12]);
+        // one is answered: the next slides in, and is heard then
+        s.remove(5);
+        t.remove(5);
+        assert_eq!(t.fill(&s, None), [11]);
+        assert_eq!(t.up(), [10, 11, 12]);
+        // critical ones take the ordinary one's place, then the questions', the older question last; those come back unheard
+        let critical = |id| Notif { urgency: 2, ..n(id, "Battery", "nearly empty", 1) };
+        for (id, up) in [(13, [10, 11, 13]), (14, [10, 13, 14]), (15, [13, 14, 15])] {
+            assert_eq!(come(&mut s, &mut t, critical(id)), [id]);
+            assert_eq!(t.up(), up);
+        }
+        [13, 14, 15].iter().for_each(|id| t.time_up(*id, &s));
+        assert!(t.fill(&s, None).is_empty());
+        assert_eq!(t.up(), [10, 11]);
+        // put away with its x: not again
+        t.remove(10);
+        t.fill(&s, None);
+        assert_eq!(t.up(), [11]);
+        // the one a reply is typed into keeps its place whatever comes
+        come(&mut s, &mut t, n(16, "Chat", "x", 1));
+        for id in 17..=19 {
+            t.add(id);
+            s.add(critical(id));
+            t.fill(&s, Some(16));
+        }
+        assert_eq!(t.up(), [16, 18, 19]);
+        // an app was muted
+        assert!(t.keep(|id| id != 18) && !t.keep(|id| id != 18));
+        t.fill(&s, None);
+        assert_eq!(t.up(), [11, 16, 19]);
+    }
+
+    /// Of the questions that wait for a place a critical one comes first, then the one that waited longest.
+    #[test]
+    fn a_critical_question_goes_first_and_then_the_oldest() {
+        let (mut s, mut t) = (Store::default(), Toasts::default());
+        for (id, urgency) in [(1, 1), (2, 1), (3, 1), (4, 1), (5, 2)] {
+            s.add(Notif { urgency, ..question(id, "Firewall", 1, &format!(":1.{id}")) });
+            t.add(id);
+        }
+        for (answered, up) in [(None, [1, 5]), (Some(5), [1, 2]), (Some(1), [2, 3]), (Some(2), [3, 4])] {
+            answered.iter().for_each(|id| t.remove(*id));
+            t.fill(&s, None);
+            assert_eq!(t.up(), up, "{answered:?} was answered");
+        }
+        // a critical one takes a place that another question has
+        s.add(Notif { urgency: 2, ..question(6, "Heimdall", 2, ":1.6") });
+        t.add(6);
+        t.fill(&s, None);
+        assert_eq!(t.up(), [3, 6]);
+    }
+
+    /// The clock of the events starts again at zero after 49 days, and a clock that cannot be the same one says nothing.
+    #[test]
+    fn how_long_ago_a_press_was_made() {
+        for (clock, time, ms) in [(5_000, 4_700, 300), (5, u32::MAX - 4, 10), (90, 100, 0), (20_000, 5, 0), (7, 7, 0)] {
+            assert_eq!(late(clock, time), Duration::from_millis(ms), "{time} seen at {clock}");
+        }
+    }
+
+    /// A pop-up's time counts from when it was drawn. Where a question may not stay, its time is up like any other's and it is away
+    /// until it may, unless its program is gone by then.
+    #[test]
+    fn a_question_whose_time_is_up_comes_back_while_it_waits() {
+        let mut s = Store::default();
+        s.add(n(1, "Mail", "x", 1));
+        s.add(question(2, "Firewall", 2, ":1.5"));
+        s.add(question(3, "Backup", 3, ":1.6"));
+        let mut t = Toasts::default();
+        [1, 2, 3].iter().for_each(|id| t.add(*id));
+        assert_eq!(t.fill(&s, None), [1, 2, 3]);
+        let time = toast_time(s.get(2).unwrap());
+        assert_eq!(time, Duration::from_secs(7));
+        assert_eq!(toast_time(&Notif { urgency: 2, ..n(9, "A", "x", 1) }), Duration::from_secs(14));
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        assert_eq!(t.left(2, time, start), None, "not drawn yet");
+        assert_eq!(t.drawn(start), [1, 2, 3]);
+        assert!(t.drawn(at(1)).is_empty(), "their time started once");
+        assert_eq!((t.left(2, time, at(3)), t.left(2, time, at(60))), (Some(Duration::from_secs(4)), Some(Duration::ZERO)));
+        [1, 2, 3].iter().for_each(|id| t.time_up(*id, &s));
+        t.fill(&s, None);
+        assert_eq!((t.up(), t.left(2, time, at(9))), (vec![], None));
+        s.sender_gone(":1.6");
+        t.may_stay();
+        assert!(t.fill(&s, None).is_empty(), "heard once");
+        assert_eq!(t.up(), [2], "not the one nobody waits for, nor the ordinary one");
+        assert_eq!(t.drawn(at(20)), [2], "on screen again, it has its time again");
+        assert_eq!(t.left(2, time, at(22)), Some(Duration::from_secs(5)));
+        // changed by its app: heard and timed as a new one, where it is
+        t.add(2);
+        assert_eq!(t.fill(&s, None), [2]);
+        assert_eq!((t.up(), t.drawn(at(30)), t.left(2, time, at(30))), (vec![2], vec![2], Some(time)));
+        // its app changed it into something that asks nothing: like any other
+        s.add(n(2, "Firewall", "allowed", 40));
+        t.time_up(2, &s);
+        t.may_stay();
+        t.fill(&s, None);
+        assert!(t.up().is_empty());
+    }
+
+    /// One press answers one question, and none that was not there to be read: a press counts once the question has been in its place,
+    /// as it is, for half a second.
+    #[test]
+    fn a_question_takes_a_press_only_where_it_has_been_to_be_read() {
+        let mut s = Store::default();
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        s.add(question(2, "Backup", 2, ":1.6"));
+        s.add(n(3, "Mail", "x", 3));
+        // a row at `y` with a button on it
+        let row = |id: u32, y: f32| [((0.0, y, 300.0, 80.0), NAct::Row(id)), ((10.0, y + 50.0, 60.0, 26.0), NAct::Button(id, 0))];
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut seen = Seen::default();
+        let takes = |seen: &Seen, s: &Store, act: &NAct, at: Instant| seen.takes(s, act, at, || None);
+        let allow = |id: u32| NAct::Button(id, 0);
+        assert!(!takes(&seen, &s, &allow(1), at(9000)), "not on this surface");
+        seen.drawn(&s, &[row(2, 0.0), row(1, 100.0)].concat(), start);
+        assert!(!takes(&seen, &s, &allow(1), at(499)) && takes(&seen, &s, &allow(1), at(500)));
+        // drawn again where it is, and pointed at (its x is there only then), it goes on counting
+        let hot = [row(2, 0.0), row(1, 100.0)].concat().into_iter().chain([((280.0, 3.0, 14.0, 14.0), NAct::Dismiss(2))]);
+        seen.drawn(&s, &hot.collect::<Vec<_>>(), at(400));
+        assert!(takes(&seen, &s, &NAct::Dismiss(2), at(500)) && !takes(&seen, &s, &NAct::Dismiss(2), at(300)));
+        // the upper one is answered and the other slides into its place
+        s.remove(2);
+        seen.drawn(&s, &row(1, 0.0), at(1000));
+        assert!(!takes(&seen, &s, &allow(1), at(1200)), "the second click of a double click");
+        assert!(!takes(&seen, &s, &allow(1), at(900)), "pressed before it was there");
+        assert!(takes(&seen, &s, &allow(1), at(1500)));
+        // its app changes what it says: it counts from when that is drawn
+        s.add(Notif { summary: "Erase everything?".into(), ..question(1, "Firewall", 4, ":1.5") });
+        assert!(!takes(&seen, &s, &allow(1), at(3000)));
+        seen.drawn(&s, &row(1, 0.0), at(3000));
+        assert!(!takes(&seen, &s, &allow(1), at(3400)) && takes(&seen, &s, &allow(1), at(3500)));
+        // something lay over it, or elsewhere
+        seen.uncovered(|r| r.1 > 90.0, at(4000));
+        assert!(takes(&seen, &s, &allow(1), at(4100)));
+        seen.uncovered(|r| r.1 > 40.0, at(4000));
+        assert!(!takes(&seen, &s, &allow(1), at(4100)) && takes(&seen, &s, &allow(1), at(4500)));
+        // what takes it along with others waits for it too, but not for one that is out of sight
+        s.add(question(5, "Backup", 5, ":1.6"));
+        let group = |key: &str| NAct::ClearGroup(key.into());
+        assert!(!takes(&seen, &s, &NAct::ClearAll, at(4100)) && takes(&seen, &s, &NAct::ClearAll, at(4500)));
+        assert!(!takes(&seen, &s, &group("firewall"), at(4100)) && takes(&seen, &s, &group("backup"), at(4100)));
+        // its screen was dark, or covered, until later
+        let lit = |ms: u64, act: &NAct| seen.takes(&s, act, at(ms), || Some(at(5000)));
+        assert!(!lit(4900, &allow(1)) && !lit(5400, &allow(1)) && !lit(5400, &NAct::ClearAll) && lit(5500, &allow(1)));
+        // ordinary notifications are never held back
+        assert!([NAct::Open(3), NAct::Button(3, 0), NAct::Dismiss(3), group("mail"), NAct::Toggle("mail".into()), NAct::ToggleDnd]
+            .iter()
+            .all(|a| takes(&seen, &s, a, at(4100))));
+    }
+
+    /// What a question says counts too: other buttons, another title, another name or another text, and it is a new one to be read. Only
+    /// a text that goes on changing (a counter) is nothing new after its third change, until it stood still for two seconds: such a
+    /// question can be answered. To put one away is not to answer it: that waits for its place alone.
+    #[test]
+    fn a_question_that_says_something_else_is_read_anew() {
+        let (start, place) = (Instant::now(), (0.0, 0.0, 300.0, 80.0));
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let asked = || question(1, "Files", 1, ":1.5");
+        let (pause, away) = (NAct::Button(1, 0), [NAct::Dismiss(1), NAct::ClearGroup("files".into()), NAct::ClearAll]);
+        let shows = |seen: &mut Seen, s: &mut Store, n: Notif, ms: u64| {
+            s.add(n);
+            seen.drawn(s, &[(place, NAct::Row(1))], at(ms));
+        };
+        let takes = |seen: &Seen, s: &Store, ms: u64| {
+            assert!(away.iter().all(|a| seen.takes(s, a, at(ms), || None)), "it can be put away");
+            seen.takes(s, &pause, at(ms), || None)
+        };
+        let button = |k: &str, l: &str| vec![(k.to_string(), l.to_string())];
+        for (what, other) in [
+            ("title", Notif { summary: "Erase it?".into(), ..asked() }),
+            ("text", Notif { body: "/home".into(), ..asked() }),
+            ("app", Notif { app: "FILES".into(), ..asked() }),
+            ("buttons", Notif { actions: button("allow", "Erase"), ..asked() }),
+            ("answer", Notif { actions: button("erase", "Allow"), ..asked() }),
+            ("asker", Notif { asks: Some(":1.6".into()), ..asked() }),
+        ] {
+            let (mut seen, mut s) = (Seen::default(), Store::default());
+            shows(&mut seen, &mut s, asked(), 0);
+            assert!(takes(&seen, &s, 1000), "{what}");
+            s.add(other.clone());
+            assert!(!takes(&seen, &s, 1000), "{what}: not drawn yet");
+            shows(&mut seen, &mut s, other, 1000);
+            assert!(!takes(&seen, &s, 1499) && takes(&seen, &s, 1500), "{what}");
+        }
+
+        // a counter, four times a second
+        let counts = |n: u64| Notif { body: format!("{n} files left"), ..asked() };
+        let (mut seen, mut s) = (Seen::default(), Store::default());
+        shows(&mut seen, &mut s, asked(), 0);
+        for n in 1..=3 {
+            shows(&mut seen, &mut s, counts(n), 1000 + 250 * n);
+            assert!(!takes(&seen, &s, 1000 + 250 * n + 200), "change {n}");
+        }
+        for n in 4..=20 {
+            s.add(counts(n));
+            let now = 1000 + 250 * n;
+            assert_eq!(takes(&seen, &s, now), n >= 5, "change {n}, not drawn yet: half a second after the third");
+            shows(&mut seen, &mut s, counts(n), now);
+            assert_eq!(takes(&seen, &s, now), n >= 5, "change {n}");
+        }
+        // another title is read anew, and the text under it still goes on changing
+        let paused = |n: u64| Notif { summary: "Paused".into(), ..counts(n) };
+        shows(&mut seen, &mut s, paused(20), 6100);
+        shows(&mut seen, &mut s, paused(21), 6350);
+        assert!(!takes(&seen, &s, 6599) && takes(&seen, &s, 6600));
+        shows(&mut seen, &mut s, paused(24), 7300);
+        assert!(takes(&seen, &s, 7300));
+        // and so is a change after two seconds of standing still, drawn or not
+        s.add(paused(25));
+        assert!(takes(&seen, &s, 9299) && !takes(&seen, &s, 9300));
+        shows(&mut seen, &mut s, paused(25), 9300);
+        assert!(!takes(&seen, &s, 9799) && takes(&seen, &s, 9800));
+        // it waits for its place all the same
+        seen.drawn(&s, &[((0.0, 90.0, 300.0, 80.0), NAct::Row(1))], at(9900));
+        assert!(away.iter().chain([&pause]).all(|a| !seen.takes(&s, a, at(10_300), || None)));
+
+        // a copy that names each of its files in its title too, one a second: half of the time
+        let (mut seen, mut s) = (Seen::default(), Store::default());
+        shows(&mut seen, &mut s, asked(), 0);
+        for n in 2..=20 {
+            shows(&mut seen, &mut s, Notif { summary: format!("File {}", n / 4), ..counts(n) }, 250 * n);
+            assert_eq!(takes(&seen, &s, 250 * n), n > 4 && n % 4 >= 2, "change {n}");
+        }
+    }
+
+    /// Two programs' questions with a counter in each: neither moves the other in the list or takes it out of view as it counts.
+    #[test]
+    fn a_question_that_counts_stays_in_its_place() {
+        let mut s = Store::default();
+        let counts = |id: u32, app: &str, time: u64| Notif { body: format!("{time} left"), ..question(id, app, time, &format!(":1.{id}")) };
+        s.add(counts(1, "Files", 1));
+        s.add(counts(2, "Backup", 2));
+        // (the wheel turned: the list stays where the person put it)
+        s.wheel(1);
+        let order = |s: &Store| s.questions().iter().map(|q| q.0).collect::<Vec<_>>();
+        s.add(counts(1, "Files", 9));
+        assert_eq!((order(&s), s.sought(), s.get(1).unwrap().body.as_str()), (vec![2, 1], None, "9 left"));
+        s.add(Notif { summary: "Erase it?".into(), ..counts(1, "Files", 10) });
+        assert_eq!((order(&s), s.sought()), (vec![1, 2], Some(1)), "a new question");
+    }
+
+    /// A press that the panel comes to late counts from when it was made; a time of another clock is no help.
+    #[test]
+    fn a_press_is_as_old_as_its_event_says() {
+        let age = |by: i32| Instant::now() - pressed_at(event_clock().wrapping_add_signed(-by));
+        assert!(age(4000) >= Duration::from_millis(3990));
+        assert!([0, -5000, 60_000].into_iter().all(|by| age(by) < Duration::from_secs(3)));
+    }
+
+    /// The open list shows a question that waits, however far down it is and however little room there is, until the wheel is turned.
+    #[test]
+    fn the_open_list_shows_a_question_that_waits() {
+        let mut s = Store::default();
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        for id in 2..=20 {
+            s.add(n(id, &format!("App {id}"), "x", id as u64));
+        }
+        let first = |s: &Store| {
+            let groups = s.groups();
+            match rows(&groups, &s.expanded)[s.scroll] {
+                Row::Head(g) => g.items[0].id,
+                Row::Item(n) => n.id,
+            }
+        };
+        s.opened();
+        s.settle(400.0);
+        assert_eq!(first(&s), 6, "it is the last of what fits: 400 less the foot, itself and five headings");
+        s.settle(QUESTION_LIST_H);
+        assert_eq!(first(&s), 1, "room for it alone");
+        s.settle(FOOT_H + 20.0);
+        assert_eq!(first(&s), 1, "less than that: as much of it as fits");
+        // the wheel: it stays where the person put it, within its rows
+        s.wheel(-5);
+        s.settle(QUESTION_LIST_H);
+        assert_eq!(first(&s), 6);
+        s.wheel(100);
+        s.settle(400.0);
+        assert_eq!(first(&s), 1, "the last row");
+        s.wheel(-100);
+        s.settle(400.0);
+        assert_eq!(first(&s), 20);
+        // another comes while the list is open: the list goes to it; the keyboard's place goes before it
+        s.add(question(21, "App 9", 0, ":1.6"));
+        s.settle(400.0);
+        assert_eq!((first(&s), s.sought()), (13, Some(21)), "under its group's heading, the last of what fits");
+        s.focus = Some((21, 0));
+        s.seek = Some(21);
+        s.add(question(22, "App 8", 0, ":1.7"));
+        assert_eq!(s.sought(), Some(21));
+        // answered: the first of the others
+        s.remove(21);
+        assert_eq!(s.sought(), Some(22));
+        // an opened-out group is what the person looks at now
+        s.toggle_group("app 9");
+        assert_eq!(s.sought(), None);
+        s.opened();
+        s.sender_gone(":1.7");
+        assert_eq!(s.sought(), Some(1));
+        s.sender_gone(":1.5");
+        assert_eq!(s.sought(), None);
+    }
+
+    /// A list too low for a question shows as much of it as fits above its foot, and takes no press on a button that is cut off.
+    #[test]
+    fn a_question_taller_than_the_list_is_cut_off() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut s = Store::default();
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        s.add(n(2, "Mail", "newer", 2));
+        s.opened();
+        let p = quick::pal(true);
+        for (h, buttons) in [(QUESTION_LIST_H, 3), (QUESTION_LIST_H - 20.0, 0), (FOOT_H + 30.0, 0)] {
+            let mut pix = Pixmap::new(400, h as u32).unwrap();
+            s.settle(h);
+            let hits = paint_list(&mut pix, 1.0, (0.0, 0.0, 400.0, h), &s, &p, (0.0, 0.0), 9, &fonts, &mut icons);
+            let end = h - FOOT_H;
+            let row = hits.iter().find(|x| x.1 == NAct::Row(1)).expect("the question").0;
+            assert!(row.1 == 0.0 && row.3 > 0.0 && row.3 <= end + 0.5, "{h}: {row:?}");
+            assert_eq!(hits.iter().filter(|x| matches!(x.1, NAct::Button(..))).count(), buttons, "{h}");
+            let drawn = |y: f32| pix.pixel(30, y as u32).unwrap().alpha() > 0;
+            assert!(drawn(end - 5.0) && !drawn(end + 1.0), "{h}: drawn down to the foot, not over it");
+        }
+    }
+
+    /// The keyboard leaves a question whose app gives it other buttons, or asks no more; other words alone do not take it off.
+    #[test]
+    fn the_keyboard_leaves_a_question_that_gets_other_buttons() {
+        let mut s = Store::default();
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        let on = |s: &mut Store, n: Notif| {
+            s.focus = Some((1, 2));
+            s.add(n);
+            s.focus
+        };
+        assert_eq!(on(&mut s, Notif { body: "port 443".into(), ..question(1, "Firewall", 2, ":1.5") }), Some((1, 2)));
+        assert_eq!(on(&mut s, question(2, "Firewall", 2, ":1.5")), Some((1, 2)), "another one");
+        let mut fewer = question(1, "Firewall", 3, ":1.5");
+        fewer.actions.truncate(2);
+        assert_eq!(on(&mut s, fewer.clone()), None);
+        assert_eq!(on(&mut s, Notif { asks: None, ..fewer.clone() }), None);
+        s.add(question(1, "Firewall", 3, ":1.5"));
+        s.focus = Some((1, 2));
+        s.sender_gone(":1.5");
+        assert_eq!(s.focus, None);
+        for gone in
+            [|s: &mut Store| drop(s.remove(1)), |s: &mut Store| drop(s.clear_group("firewall")), |s: &mut Store| drop(s.clear_all())]
+        {
+            s.add(question(1, "Firewall", 3, ":1.5"));
+            s.focus = Some((1, 2));
+            gone(&mut s);
+            assert_eq!(s.focus, None);
+        }
     }
 
     #[test]
@@ -1615,6 +3088,349 @@ mod tests {
         let b = fresh_alerts(&[replay[0].clone(), replay[1].clone(), alert("2026-11-24T03:05:00Z", "B")], &mut seen, false);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0]["summary"], "B");
+    }
+
+    /// A folder of a test's own for the file of the known alerts; one place for each sign-in of the same account.
+    struct Account(PathBuf);
+
+    impl Account {
+        fn new(name: &str) -> Account {
+            let dir = std::env::temp_dir().join(format!("ygg-alerts-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Account(dir)
+        }
+        fn file(&self) -> PathBuf {
+            self.0.join("state/security-alerts.json")
+        }
+        /// The panel starts.
+        fn signs_in(&self) -> Feed {
+            Feed::new(self.file())
+        }
+    }
+
+    impl Drop for Account {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn alert(time: &str, severity: &str, summary: &str) -> serde_json::Value {
+        serde_json::json!({"time": time, "detector_id": "file-watch", "severity": severity, "summary": summary,
+            "event_kind": "file_created", "event_text": "x"})
+    }
+
+    /// One about something that stands since `since`, raised again at `time` by a monitor that started again.
+    fn standing(time: &str, since: &str, summary: &str) -> serde_json::Value {
+        let mut a = alert(time, "critical", summary);
+        a["fields"] = serde_json::json!({"since": since});
+        a
+    }
+
+    /// What a reading of the list (newest first, as the monitor gives it) announces; the list keeps each one.
+    fn read(feed: &mut Feed, list: &[serde_json::Value], min: &str) -> Vec<Notif> {
+        let told = feed.read(list, min, &Vec::new);
+        told.into_iter()
+            .map(|t| {
+                feed.known.note(t.marks);
+                t.note
+            })
+            .collect()
+    }
+
+    /// Each one's title.
+    fn told(feed: &mut Feed, list: &[serde_json::Value]) -> Vec<String> {
+        read(feed, list, "warning").into_iter().map(|n| n.summary).collect()
+    }
+
+    /// YGG-536: a critical alert raised while this account was not signed in is announced at the sign-in, and only then.
+    #[test]
+    fn a_critical_alert_from_before_the_sign_in_is_announced_once() {
+        let me = Account::new("once");
+        let old = alert("2026-12-20T08:00:00Z", "critical", "old");
+        // the first start ever: what is there stays silent, also when the list was empty then
+        assert!(told(&mut me.signs_in(), std::slice::from_ref(&old)).is_empty(), "the first start");
+        let warning = alert("2026-12-20T09:30:00Z", "warning", "W");
+        let new = alert("2026-12-20T09:00:00Z", "critical", "A");
+        let list = [warning, new.clone(), old.clone()];
+        let mut feed = me.signs_in();
+        let notes = read(&mut feed, &list, "warning");
+        assert_eq!(notes.len(), 1, "the critical one, neither the warning nor the one known: {notes:?}");
+        assert_eq!((notes[0].summary.as_str(), notes[0].body.as_str()), ("Critical · file-watch · raised earlier", "A"));
+        assert_eq!((notes[0].urgency, notes[0].link.as_str()), (2, "security:monitor"));
+        assert!(told(&mut feed, &list).is_empty(), "read again");
+        // the panel or the compositor starts again, then the next sign-ins
+        for _ in 0..3 {
+            assert!(told(&mut me.signs_in(), &list).is_empty(), "announced twice");
+        }
+        // one announced while I was signed in is known at the next sign-in too
+        let live = alert("2026-12-20T10:00:00Z", "critical", "B");
+        let list = [live, new, old];
+        assert_eq!(told(&mut feed, &list), ["Critical · file-watch"], "raised while the panel runs");
+        assert!(told(&mut me.signs_in(), &list).is_empty());
+
+        let empty = Account::new("empty");
+        assert!(told(&mut empty.signs_in(), &[]).is_empty());
+        assert_eq!(told(&mut empty.signs_in(), &list[..1]).len(), 1, "nothing was there at the first start: this one is new");
+    }
+
+    #[test]
+    fn several_critical_alerts_from_before_are_one_notification() {
+        let me = Account::new("several");
+        told(&mut me.signs_in(), &[]);
+        let mut list: Vec<_> = (0..7).map(|i| alert("2026-12-20T08:00:00Z", "critical", &format!("A{i}"))).collect();
+        list[3]["fields"] = serde_json::json!({"app": "x"});
+        // the same one twice, a warning, and one of the evals
+        list.push(list[0].clone());
+        list.push(alert("2026-12-20T08:00:00Z", "warning", "W"));
+        list.push(alert("2026-12-20T08:00:00Z", "critical", "planted"));
+        list[9]["fields"] = serde_json::json!({"practice": "1"});
+        let notes = read(&mut me.signs_in(), &list, "critical");
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].summary.as_str(), notes[0].urgency), ("7 critical alerts, raised earlier", 2));
+        assert_eq!((notes[0].body.as_str(), notes[0].link.as_str()), ("Click to see them in Settings.", "security:monitor"));
+        assert!(told(&mut me.signs_in(), &list).is_empty(), "announced twice");
+    }
+
+    /// Neither the clock nor the monitor's list decides what is new: the time an alert carries may be anything, and the monitor's
+    /// list may be emptied, cut or told again.
+    #[test]
+    fn a_changed_clock_or_a_new_list_announces_nothing_twice() {
+        let me = Account::new("clock");
+        told(&mut me.signs_in(), &[]);
+        let from = "2026-12-20T07:59:59.5Z";
+        let (a, b) = (standing("2026-12-20T08:00:00Z", from, "A"), standing("2026-12-20T09:00:00Z", from, "B"));
+        assert_eq!(told(&mut me.signs_in(), &[b.clone(), a.clone()]).len(), 1);
+        // the monitor starts again and raises them once more, by a clock set back or ahead, one after the sign-in
+        for year in ["1970", "2031"] {
+            let (a, b) = (standing(&format!("{year}-01-01T00:00:01Z"), from, "A"), standing(&format!("{year}-01-01T00:00:02Z"), from, "B"));
+            let mut feed = me.signs_in();
+            assert!(told(&mut feed, &[]).is_empty(), "the list is new and empty");
+            assert!(told(&mut feed, std::slice::from_ref(&a)).is_empty(), "{year}: raised again after the sign-in");
+            assert!(told(&mut me.signs_in(), &[b, a]).is_empty(), "{year}: raised again before it");
+        }
+        // one raised by a clock set back is new all the same
+        let c = alert("1970-01-01T00:00:03Z", "critical", "C");
+        assert_eq!(told(&mut me.signs_in(), &[c, b, a]), ["Critical · file-watch · raised earlier"]);
+    }
+
+    /// Known words never keep a new critical alert silent, live or at the sign-in: a watched file that changed twice, a tool that
+    /// was removed and came back. A monitor that does not say since when something stands is told twice rather than never.
+    #[test]
+    fn the_same_words_later_are_a_new_critical_alert() {
+        let me = Account::new("words");
+        told(&mut me.signs_in(), &[]);
+        let mut first = alert("2026-12-21T08:00:00.1Z", "critical", "watched file changed unexpectedly: /etc/made-up");
+        first["fields"] = serde_json::json!({"new_hash": "aa"});
+        let mut second = first.clone();
+        second["time"] = "2026-12-22T08:00:00.2Z".into();
+        second["fields"]["new_hash"] = "bb".into();
+        assert_eq!(told(&mut me.signs_in(), std::slice::from_ref(&first)).len(), 1);
+        let mut feed = me.signs_in();
+        assert!(told(&mut feed, std::slice::from_ref(&first)).is_empty(), "known");
+        let mut third = second.clone();
+        third["time"] = "2026-12-22T08:00:01Z".into();
+        let list = [third, second, first];
+        assert_eq!(told(&mut feed, &list), ["Critical · file-watch"; 2], "both live");
+        assert!(told(&mut feed, &list).is_empty(), "read again");
+        assert!(told(&mut me.signs_in(), &list).is_empty(), "announced twice");
+        let mut fourth = list[0].clone();
+        fourth["time"] = "2026-12-23T08:00:00Z".into();
+        assert_eq!(told(&mut me.signs_in(), &[fourth]).len(), 1, "at the sign-in");
+
+        let tool = |time: &str, since: &str| standing(time, since, "a made-up remote-access tool is installed");
+        let (monday, friday) = ("2026-12-14T08:00:00Z", "2026-12-18T08:00:00Z");
+        assert_eq!(told(&mut feed, &[tool(monday, monday)]).len(), 1);
+        assert!(told(&mut feed, &[tool("2026-12-15T08:00:00Z", monday)]).is_empty(), "the monitor starts again");
+        assert!(told(&mut me.signs_in(), &[tool("2026-12-16T08:00:00Z", monday)]).is_empty(), "and before a sign-in");
+        assert_eq!(told(&mut feed, &[tool(friday, friday)]).len(), 1, "removed, and installed again");
+
+        // a warning is known by its words, and never by those of a critical one
+        let warning = alert("2026-12-22T09:00:00Z", "warning", "watched file changed unexpectedly: /etc/made-up");
+        assert_eq!(told(&mut feed, std::slice::from_ref(&warning)), ["Warning · file-watch"]);
+        let mut again = warning;
+        again["time"] = "2026-12-22T10:00:00Z".into();
+        assert!(told(&mut feed, &[again]).is_empty());
+    }
+
+    /// What the notification list has not kept is not known: the panel ended first, or the disk is full.
+    #[test]
+    fn an_alert_the_list_did_not_keep_is_announced_again() {
+        let me = Account::new("kept");
+        told(&mut me.signs_in(), &[]);
+        let list = [alert("2026-12-21T08:00:00Z", "critical", "A")];
+        let marks = || std::fs::read_to_string(me.file()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(me.signs_in().read(&list, "warning", &Vec::new).len(), 1);
+            assert_eq!(marks(), "[]", "not before it is kept");
+        }
+        // the panel's side: it answers once the list is written
+        let hands_on = |store: Option<Store>| {
+            let (tx, rx) = calloop::channel::channel();
+            std::thread::spawn(move || {
+                let Ok(NMsg::Alert(n, kept)) = rx.recv() else { panic!("an alert") };
+                if let Some(mut store) = store {
+                    let _ = kept.send(store.add(*n));
+                }
+            });
+            hand_on(&tx, n(1, "Monitor", "A", 1))
+        };
+        assert!(!hands_on(None), "the panel ended");
+        assert!(!hands_on(Some(Store::load(Some(me.file().join("notifications.json"))))), "it could not be written");
+        assert!(hands_on(Some(Store::load(Some(me.0.join("notifications.json"))))));
+        assert!(std::fs::read_to_string(me.0.join("notifications.json")).unwrap().contains("Monitor"));
+    }
+
+    #[test]
+    fn alerts_from_a_time_without_announcements_stay_silent() {
+        let me = Account::new("off");
+        told(&mut me.signs_in(), &[]);
+        let list = [alert("2026-12-20T08:00:00Z", "critical", "A")];
+        // off at the sign-in, then switched on
+        let mut feed = me.signs_in();
+        feed.off();
+        assert!(told(&mut feed, &list).is_empty());
+        assert!(told(&mut me.signs_in(), &list).is_empty(), "nor at the next sign-in");
+    }
+
+    /// An alert about a file that was judged good, or confirmed as malware since, is settled. One about a file that still waits, or
+    /// that came up again after it was confirmed, is not.
+    #[test]
+    fn a_file_somebody_decided_about_is_not_announced() {
+        let me = Account::new("judged");
+        told(&mut me.signs_in(), &[]);
+        let about = |sha: &str, time: &str| {
+            let mut a = alert(time, "critical", &format!("{sha} at {time}"));
+            a["fields"] = serde_json::json!({"sha256": sha});
+            a
+        };
+        let judged = || {
+            let (addr, _) = monitor(vec![(
+                200,
+                r#"[{"sha256":"good","status":"released","released":"2026-12-20T09:00:00Z"},{"sha256":"held","status":"held"},
+                    {"sha256":"bad","status":"immune","confirmed":"2026-12-20T09:00:00Z"},{"sha256":"odd","status":"immune"},
+                    {"sha256":"known","status":"reference","confirmed":"2026-12-20T09:00:00Z"},{"status":"released"}]"#,
+            )]);
+            judged_files(&addr)
+        };
+        let announced = |a: serde_json::Value| !me.signs_in().read(&[a], "warning", &judged).is_empty();
+        assert!(!announced(about("good", "2026-12-20T08:00:00Z")));
+        assert!(!announced(about("bad", "2026-12-20T08:59:59.9Z")), "confirmed since");
+        assert!(announced(about("bad", "2026-12-20T09:00:00.1Z")), "it is back");
+        assert!(announced(about("bad", "2026-12-20T10:00:00+02:00")), "a time that cannot be compared");
+        for waits in ["held", "known", "odd", "never seen"] {
+            assert!(announced(about(waits, "2026-12-20T08:00:00Z")), "{waits}");
+        }
+        // a monitor that keeps no such list, or none that can be reached: nothing counts as settled
+        assert!(judged_files(&monitor(vec![(404, "404 page not found\n")]).0).is_empty());
+    }
+
+    #[test]
+    fn many_alerts_at_once_never_hide_a_critical_one() {
+        let me = Account::new("many");
+        let mut feed = me.signs_in();
+        told(&mut feed, &[]);
+        let mut list = vec![alert("2026-12-20T09:00:00Z", "critical", "A")];
+        list.extend((0..8).map(|i| alert("2026-12-20T08:00:00Z", "info", &format!("I{i}"))));
+        list.extend((0..8).map(|i| alert("2026-12-20T08:00:00Z", "warning", &format!("W{i}"))));
+        let notes = read(&mut feed, &list, "warning");
+        assert_eq!((notes.len(), notes[0].urgency), (5, 2), "{notes:?}");
+        // after thousands the list of the seen starts anew, and still nothing is swallowed or announced twice
+        let flood: Vec<_> = (0..2100).map(|i| alert("2026-12-20T09:00:00Z", "info", &format!("F{i}"))).collect();
+        told(&mut feed, &flood);
+        list.insert(0, alert("2026-12-20T10:00:00Z", "critical", "B"));
+        assert_eq!(told(&mut feed, &list[..2]), ["Critical · file-watch"], "B, and not A again");
+    }
+
+    /// The ones past the last place are told as one, and none counts as known that no notification told of.
+    #[test]
+    fn more_critical_alerts_than_places_are_not_known_unseen() {
+        let me = Account::new("places");
+        told(&mut me.signs_in(), &[]);
+        let mut feed = me.signs_in();
+        told(&mut feed, &[]);
+        let mut list = vec![alert("2026-12-21T09:00:00Z", "warning", "W")];
+        list.extend((0..7).rev().map(|i| alert(&format!("2026-12-21T08:00:0{i}Z"), "critical", &format!("C{i}"))));
+        let told_of = feed.read(&list, "warning", &Vec::new);
+        let bodies: Vec<&str> = told_of.iter().map(|t| t.note.body.as_str()).collect();
+        assert_eq!(bodies, ["C0", "C1", "C2", "C3", "Click to see them in Settings."]);
+        let last = &told_of[4];
+        assert_eq!((last.note.summary.as_str(), last.note.urgency, last.marks.len()), ("3 more critical alerts", 2, 3));
+        assert_eq!(last.note.link, "security:monitor");
+        // the list kept the first four only
+        told_of.into_iter().take(4).for_each(|t| feed.known.note(t.marks));
+        assert_eq!(told(&mut me.signs_in(), &list), ["3 critical alerts, raised earlier"]);
+    }
+
+    #[test]
+    fn the_file_of_the_known_alerts_is_small_and_holds_no_words() {
+        let me = Account::new("file");
+        told(&mut me.signs_in(), &[]);
+        let list: Vec<_> = (0..1500).map(|i| alert("t", "critical", &format!("a word {i}"))).collect();
+        assert_eq!(told(&mut me.signs_in(), &list), ["1500 critical alerts, raised earlier"]);
+        let text = std::fs::read_to_string(me.file()).unwrap();
+        assert!(text.len() < 20_000 && !text.contains("word"), "{}", text.len());
+        assert!(told(&mut me.signs_in(), &list[..500]).is_empty(), "the newest are the ones kept");
+        // what still stands stays known, however many others came after it
+        let stands = |i: u32| standing(&format!("2026-12-2{i}T08:00:00Z"), "2026-12-20T08:00:00Z", "stands");
+        told(&mut me.signs_in(), &[stands(0)]);
+        for i in 1..5 {
+            let mut others: Vec<_> = (0..499).map(|j| alert(&format!("{i}"), "critical", &format!("{j}"))).collect();
+            others.push(stands(i));
+            assert_eq!(told(&mut me.signs_in(), &others), ["499 critical alerts, raised earlier"]);
+        }
+    }
+
+    /// Whatever is put in the file's place holds nothing up and hides nothing: what cannot be read as the known alerts is as if
+    /// nothing were known, and an entry put in before an alert came does not name it.
+    #[test]
+    fn something_else_in_the_place_of_the_known_alerts_hides_nothing() {
+        let me = Account::new("place");
+        told(&mut me.signs_in(), &[]);
+        let (file, tmp) = (me.file(), me.file().with_extension("json.tmp"));
+        let pipe = |at: &std::path::Path| {
+            let _ = std::fs::remove_file(at);
+            let at = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(at.as_ptr(), 0o600) }, 0);
+        };
+        let a = alert("2026-12-21T08:00:00Z", "critical", "A");
+        let known = serde_json::json!([mark(&a)]).to_string();
+        // a sign-in with A in the list, in a thread that must not hang
+        let sign_in = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (file, a) = (me.file(), a.clone());
+            std::thread::spawn(move || tx.send(told(&mut Feed::new(file), &[a]).len()));
+            rx.recv_timeout(Duration::from_secs(10)).expect("the alerts wait for the file")
+        };
+        std::fs::write(&file, &known).unwrap();
+        assert_eq!(sign_in(), 0, "as it should be");
+        let elsewhere = me.0.join("elsewhere");
+        std::fs::write(&elsewhere, &known).unwrap();
+        let put: [(&str, &dyn Fn()); 5] = [
+            ("a pipe", &|| pipe(&file)),
+            ("a pipe where it is written", &|| {
+                pipe(&tmp);
+                std::fs::write(&file, "[]").unwrap();
+            }),
+            ("a link", &|| {
+                std::fs::remove_file(&file).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+            }),
+            ("damaged", &|| std::fs::write(&file, &known[..9]).unwrap()),
+            ("too long", &|| std::fs::write(&file, known.clone() + &" ".repeat(70_000)).unwrap()),
+        ];
+        for (what, put) in put {
+            put();
+            assert_eq!(sign_in(), 1, "{what}");
+            assert_eq!(sign_in(), 0, "{what}: written anew");
+        }
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), known, "nothing is written through a link");
+
+        // the words of a coming alert are known, its moment is not
+        let guess = |time: &str| mark(&alert(time, "critical", "coming"));
+        std::fs::write(&file, serde_json::json!([guess(""), guess("2026-12-22T08:00:00Z")]).to_string()).unwrap();
+        let mut feed = me.signs_in();
+        told(&mut feed, &[]);
+        assert_eq!(told(&mut feed, &[alert("2026-12-22T08:00:00.123456789Z", "critical", "coming")]).len(), 1);
     }
 
     #[test]
@@ -1650,11 +3466,11 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!(s.get(1).unwrap().summary, "new");
         s.add(n(2, "B", "x", 3));
-        assert_eq!(s.clear_group("a"), vec![1]);
+        assert_eq!(ids(s.clear_group("a")), [1]);
         assert_eq!(s.remove(2).map(|x| x.id), Some(2));
         assert!(s.is_empty());
         s.add(n(3, "C", "z", 4));
-        assert_eq!(s.clear_all(), vec![3]);
+        assert_eq!(ids(s.clear_all()), [3]);
     }
 
     #[test]
@@ -1717,7 +3533,7 @@ mod tests {
         // the reply is a field, not a button: the other buttons stay, and the card has a row for each
         assert_eq!(toast_actions(&a).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["read"]);
         assert_eq!(toast_height(&a), TOAST_H + 2.0 * TOAST_ACTIONS_H);
-        assert!(toast_height(&a) <= surface_h() as f32);
+        assert!(TOAST_MAX as f32 * (toast_height(&a) + TOAST_GAP) <= surface_h() as f32, "all of them whole");
         let mut b = n(2, "Mail", "x", 1);
         assert!(!b.takes_reply());
         assert_eq!(b.reply_hint(), "Reply");
@@ -1761,6 +3577,33 @@ mod tests {
         assert_eq!(s.unread_count(), MAX_KEPT);
     }
 
+    /// The full list drops its oldest, but no question that waits; full of those, it keeps no other one, and one ordinary
+    /// notification besides.
+    #[test]
+    fn a_full_list_keeps_the_questions_that_wait() {
+        let keeps = |s: &mut Store, n: Notif| {
+            let id = n.id;
+            s.add(n);
+            s.get(id).is_some()
+        };
+        let mut s = Store::default();
+        let max = MAX_KEPT as u32;
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        (2..=max + 1).for_each(|id| assert!(keeps(&mut s, n(id, "Mail", "x", id as u64))));
+        assert_eq!((s.len(), s.get(1).is_some(), s.get(2).is_some(), s.get(3).is_some()), (MAX_KEPT, true, false, true));
+        s.sender_gone(":1.5");
+        s.add(n(max + 2, "Mail", "x", 1));
+        assert!(s.get(1).is_none() && s.get(3).is_some(), "nobody waits for it any more: the oldest like any other");
+
+        let mut s = Store::default();
+        (1..=max).for_each(|id| assert!(keeps(&mut s, question(id, "Firewall", 1, ":1.5"))));
+        assert!(!keeps(&mut s, question(max + 1, "Firewall", 2, ":1.5")), "no room for it");
+        assert!(keeps(&mut s, question(max, "Firewall", 2, ":1.5")), "one of them, changed by its app");
+        assert_eq!((s.len(), s.get(max + 1)), (MAX_KEPT, None));
+        assert!(keeps(&mut s, n(max + 2, "Mail", "x", 3)) && keeps(&mut s, n(max + 3, "Mail", "x", 3)));
+        assert_eq!((s.len(), s.questions().len(), s.get(max + 2)), (MAX_KEPT + 1, MAX_KEPT, None));
+    }
+
     #[test]
     fn an_opened_out_group_is_forgotten_once_its_last_notification_goes() {
         let mut s = Store::default();
@@ -1788,7 +3631,7 @@ mod tests {
         s.add(a.clone());
         let back = Store::load(Some(path));
         assert_eq!(back.get(7), Some(&a));
-        assert_eq!(back.max_id(), 7);
+        assert_eq!(back.ids().collect::<Vec<_>>(), [7]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1841,6 +3684,84 @@ mod tests {
 mod render {
     use super::*;
 
+    /// The list in the right-hand pane follows the style: in the light one, the dark one and with high contrast its texts and
+    /// buttons stand out from what they are drawn on (as much as `yggdrasil_conf::contrast` wants with high contrast).
+    #[test]
+    fn the_list_is_readable_in_every_style() {
+        use yggdrasil_conf::{contrast, PanelConf};
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut s = Store::default();
+        let note = |id: u32, app: &str, asks| Notif {
+            id,
+            app: app.into(),
+            entry: String::new(),
+            icon: String::new(),
+            summary: "browser wants to connect".into(),
+            body: "example.com, port 443".into(),
+            urgency: 1,
+            time: 100 + u64::from(id),
+            actions: ["Allow", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec(),
+            link: String::new(),
+            image: String::new(),
+            sound: String::new(),
+            asks,
+            reply: String::new(),
+        };
+        s.add(note(1, "Mail", None));
+        s.add(note(2, "Firewall", None));
+        s.add(note(3, "Firewall", Some(":1.5".into())));
+        // how much the lettering in a place stands out: the most any pixel does from the colour most of them have
+        let stands_out = |pix: &Pixmap, (x, y, w, h): Rect| {
+            let mut colours: HashMap<[u8; 3], usize> = HashMap::new();
+            for py in (y * 2.0) as u32..((y + h) * 2.0) as u32 {
+                for px in (x * 2.0) as u32..((x + w) * 2.0) as u32 {
+                    let c = pix.pixel(px, py).unwrap().demultiply();
+                    *colours.entry([c.red(), c.green(), c.blue()]).or_default() += 1;
+                }
+            }
+            let ground = *colours.iter().max_by_key(|c| c.1).unwrap().0;
+            colours.keys().map(|c| contrast::ratio(*c, ground)).fold(0.0, f32::max)
+        };
+        let hc = PanelConf { high_contrast: true, ..PanelConf::default() };
+        for (name, conf, dark) in [("dark", PanelConf::default(), true), ("light", PanelConf::default(), false), ("contrast", hc, false)] {
+            paint::set_access(&conf);
+            // the faintest otherwise: the grey text, the notification centre's, on a row pointed at
+            let least = if paint::high_contrast() { contrast::TEXT } else { 3.8 };
+            let p = quick::pal(dark);
+            for pointer in [(0.0, 0.0), (60.0, 40.0), (60.0, 100.0)] {
+                let mut pix = Pixmap::new(880, 744).unwrap();
+                pix.fill(paint::color((p.bg.0, p.bg.1, p.bg.2, 255)));
+                let area = (20.0, 14.0, 400.0, 350.0);
+                let hits = paint_list(&mut pix, 2.0, area, &s, &p, pointer, 200, &fonts, &mut icons);
+                if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR").filter(|_| pointer.0 == 0.0) {
+                    pix.save_png(std::path::Path::new(&dir).join(format!("list-{name}.png"))).unwrap();
+                }
+                let reads = |place: Rect, what: &str| {
+                    let r = stands_out(&pix, place);
+                    assert!(r >= least, "{name}: {what} stands out {r:.1} to 1 with the pointer at {pointer:?}");
+                };
+                assert_eq!(hits.iter().filter(|h| matches!(h.1, NAct::Button(3, _))).count(), 2);
+                for (r, act) in &hits {
+                    match act {
+                        // the title line, and the text under it, right of the icon
+                        NAct::Toggle(_) | NAct::Open(_) => {
+                            reads((r.0 + 50.0, r.1 + 6.0, 150.0, 16.0), &format!("{act:?}'s title"));
+                            reads((r.0 + 50.0, r.1 + 26.0, 150.0, 16.0), &format!("{act:?}'s text"));
+                        }
+                        NAct::Row(_) => reads((r.0 + 20.0, r.1 + 4.0, 150.0, 34.0), "the question"),
+                        NAct::Button(..) | NAct::ToggleDnd | NAct::ClearAll => {
+                            reads((r.0 + 6.0, r.1 + 4.0, r.2 - 12.0, r.3 - 8.0), &format!("{act:?}"));
+                        }
+                        _ => {}
+                    }
+                }
+                reads((area.0, area.1 + area.3 - 28.0, 90.0, 22.0), "how many there are");
+            }
+        }
+        paint::set_access(&PanelConf::default());
+    }
+
     /// Writes what the list and the pop-ups look like to $NOTIFY_PNG_DIR (run by hand to see them).
     #[test]
     fn draws_the_list_and_toasts() {
@@ -1861,7 +3782,7 @@ mod render {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
-            asks: false,
+            asks: None,
             reply: String::new(),
         };
         s.add(mk(1, "Mail", "Alice", "Are we still on for lunch?", 600, 1));
@@ -1872,7 +3793,7 @@ mod render {
         let hits = {
             let mut pix = Pixmap::new(880, 744).unwrap();
             pix.fill(paint::color((0, 0, 0, 255)));
-            let h = paint_list(&mut pix, 2.0, (20.0, 14.0, 400.0, 350.0), &s, (0.0, 0.0), now, &fonts, &mut icons);
+            let h = paint_list(&mut pix, 2.0, (20.0, 14.0, 400.0, 350.0), &s, &on_black(), (0.0, 0.0), now, &fonts, &mut icons);
             if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
                 pix.save_png(std::path::Path::new(&dir).join("list.png")).unwrap();
             }
@@ -1880,6 +3801,36 @@ mod render {
         };
         assert!(hits.iter().any(|(_, a)| *a == NAct::ClearAll));
         assert!(hits.iter().any(|(_, a)| matches!(a, NAct::Open(_))));
+        assert!(!hits.iter().any(|(_, a)| matches!(a, NAct::Button(..))), "no question, no buttons");
+        // a question that waits: its buttons under its text, side by side in its row, on top of the row's own click; the keyboard
+        // on Deny draws a ring round it
+        let mut asked = mk(5, "Firewall", "browser wants to connect", "example.com, port 443", 5, 1);
+        asked.actions = vec![("allow".into(), "Allow".into()), ("all".into(), "Allow all".into()), ("deny".into(), "Deny".into())];
+        asked.asks = Some(":1.5".into());
+        s.add(asked);
+        let mut draw = |s: &Store, name: &str| {
+            let mut pix = Pixmap::new(880, 744).unwrap();
+            pix.fill(paint::color((0, 0, 0, 255)));
+            let h = paint_list(&mut pix, 2.0, (20.0, 14.0, 400.0, 350.0), s, &on_black(), (0.0, 0.0), now, &fonts, &mut icons);
+            if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
+                pix.save_png(std::path::Path::new(&dir).join(name)).unwrap();
+            }
+            (pix, h)
+        };
+        let (plain, hits) = draw(&s, "list-question.png");
+        let row = hits.iter().position(|(_, a)| *a == NAct::Row(5)).unwrap();
+        let places: Vec<Rect> = (0..3).filter_map(|i| hits[row..].iter().find(|(_, a)| *a == NAct::Button(5, i))).map(|h| h.0).collect();
+        assert_eq!(places.len(), 3);
+        let card = hits[row].0;
+        assert!(places.windows(2).all(|p| p[0].0 + p[0].2 < p[1].0) && places[2].0 + places[2].2 <= card.0 + card.2, "{places:?}");
+        assert!(places[0].1 >= card.1 + 40.0 && places[0].1 + places[0].3 <= card.1 + card.3, "{places:?} in {card:?}");
+        s.focus = Some((5, 2));
+        let (ringed, _) = draw(&s, "list-question-focus.png");
+        let px = |p: &Pixmap, x: f32, y: f32| p.pixel((x * 2.0) as u32, (y * 2.0) as u32).unwrap().demultiply();
+        let above = |b: Rect| (b.0 + b.2 / 2.0, b.1 - 2.2);
+        let (on, off) = (above(places[2]), above(places[1]));
+        assert_ne!(px(&ringed, on.0, on.1), px(&plain, on.0, on.1), "the ring above Deny");
+        assert_eq!(px(&ringed, off.0, off.1), px(&plain, off.0, off.1), "none above Allow all");
         let mut pix = Pixmap::new(720, 2 * surface_h()).unwrap();
         let mut with_buttons = s.get(2).unwrap().clone();
         with_buttons.actions = vec![("allow".into(), "Allow".into()), ("all".into(), "Allow all".into()), ("deny".into(), "Deny".into())];

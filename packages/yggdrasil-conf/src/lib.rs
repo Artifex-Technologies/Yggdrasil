@@ -6,6 +6,7 @@
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;
+pub mod base64;
 pub mod bootscreen;
 pub mod contrast;
 
@@ -325,7 +326,7 @@ pub struct PanelConf {
     pub drive_status: bool,
     /// Developer options are on (Settings > About, the logo clicked five times): extra, more technical settings show.
     pub developer: bool,
-    /// A new notification pops up at the bottom right for a few seconds.
+    /// A new notification pops up at the bottom right for a few seconds, a question until it is answered.
     pub notify_toasts: bool,
     /// The Notification Center is a pane on the right edge (opened with the calendar) instead of a section of Fylgja.
     pub notify_pane: bool,

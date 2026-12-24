@@ -2035,6 +2035,7 @@ dependencies = [
  "trash",
  "yggdrasil-clouddrives",
  "yggdrasil-conf",
+ "yggdrasil-trash",
  "yggdrasil-ui",
 ]
 
@@ -4696,6 +4697,13 @@ dependencies = [
 
 [[package]]
 name = "yggdrasil-conf"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "yggdrasil-trash"
 version = "0.1.0"
 dependencies = [
  "libc",

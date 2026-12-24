@@ -4,7 +4,8 @@
 //! macOS-style layout macOS traffic lights in the Windows order (minimize, maximize, close); in the Windows-style layout
 //! Windows 11's plain buttons (a line, a square, or two squares while maximized, an X) the full height of the strip and in the
 //! window's top right corner. A change of layout reaches open windows at once: `theme::apply_accessibility` reads panel.conf
-//! again when the settings folder changes and hands the layout to `set_layout`, so nothing is read per frame.
+//! again when the settings folder changes and hands the layout to `set_layout`, so nothing is read per frame. For the keyboard
+//! and screen readers they come last: Tab goes through the window's own controls first (`window_controls`).
 //!
 //! Without a system frame the window manager offers no edges to resize by, so `resize_edges`
 //! turns the outer few pixels of the window into resize handles.
@@ -15,6 +16,7 @@ use eframe::egui::viewport::ResizeDirection;
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, ViewportCommand};
 use yggdrasil_conf::DesktopLayout;
 
+use crate::focus;
 use crate::theme::Palette;
 
 const BUTTON: f32 = 13.0; // diameter of a traffic light
@@ -122,14 +124,72 @@ fn width(layout: DesktopLayout) -> f32 {
 
 /// Minimize, maximize (or restore) and close, as the desktop's layout draws them: traffic lights whose symbols show while the
 /// group is hovered, or Windows 11's buttons. Either way each is a button to screen readers, named as its tooltip.
+///
+/// The strip gives them their room here; they are added by `outline`, at the end of the frame, so that they come last for Tab
+/// (egui's order is the order controls are added in) and in a screen reader's tree. A window that does not end its frames with
+/// `outline` gets them at once.
 pub fn window_controls(ui: &mut egui::Ui, pal: &Palette) {
     controls_for(ui, pal, layout());
 }
 
+/// The window buttons, with the room their strip gave them.
+#[derive(Clone, Copy)]
+struct Controls {
+    /// The frame they belong to.
+    pass: u64,
+    layout: DesktopLayout,
+    pal: Palette,
+    area: Rect,
+    clip: Rect,
+    layer: egui::LayerId,
+    strip: egui::Id,
+    enabled: bool,
+}
+
+/// This window's buttons between the strip and the end of the frame, and the last frame that `outline` ended.
+#[derive(Clone, Copy, Default)]
+struct Ending {
+    waiting: Option<Controls>,
+    ended: Option<u64>,
+}
+
+fn ending<R>(ctx: &egui::Context, change: impl FnOnce(&mut Ending) -> R) -> R {
+    let id = egui::Id::unique(("window-buttons", ctx.viewport_id()));
+    ctx.data_mut(|d| change(d.get_temp_mut_or_default(id)))
+}
+
 fn controls_for(ui: &mut egui::Ui, pal: &Palette, layout: DesktopLayout) {
-    match layout {
-        DesktopLayout::MacOs => traffic_lights(ui),
-        DesktopLayout::Windows => windows_buttons(ui, pal),
+    let height = match layout {
+        DesktopLayout::MacOs => 30.0,
+        DesktopLayout::Windows => ui.available_height().max(30.0),
+    };
+    let (area, _) = ui.allocate_exact_size(vec2(width(layout), height), Sense::hover());
+    let ctx = ui.ctx();
+    let pass = ctx.cumulative_pass_nr();
+    let (clip, layer, strip, enabled) = (ui.clip_rect(), ui.layer_id(), ui.scope_id(), ui.is_enabled());
+    let controls = Controls { pass, layout, pal: *pal, area, clip, layer, strip, enabled };
+    let later = ending(ctx, |e| {
+        let later = e.ended.is_some_and(|last| last + 1 >= pass);
+        e.waiting = later.then_some(controls);
+        later
+    });
+    if !later {
+        controls.add(ctx);
+    }
+}
+
+impl Controls {
+    fn add(&self, ctx: &egui::Context) {
+        let builder = egui::UiBuilder::new().layer_id(self.layer).max_rect(self.area);
+        let mut ui = egui::Ui::new(ctx.clone(), self.strip.with("window-buttons"), builder);
+        ui.set_clip_rect(self.clip);
+        if !self.enabled {
+            ui.disable();
+        }
+        match self.layout {
+            DesktopLayout::MacOs => traffic_lights(&mut ui, self),
+            DesktopLayout::Windows => windows_buttons(&mut ui, self),
+        }
     }
 }
 
@@ -157,20 +217,22 @@ fn light_rects(area: Rect) -> [Rect; 3] {
 }
 
 /// The macOS-style buttons: traffic lights, the symbol showing while hovering the group.
-fn traffic_lights(ui: &mut egui::Ui) {
-    let (area, group) = ui.allocate_exact_size(vec2(width(DesktopLayout::MacOs), 30.0), Sense::hover());
-    let hover_group = group.hovered() || ui.rect_contains_pointer(area);
+fn traffic_lights(ui: &mut egui::Ui, w: &Controls) {
+    let hover_group = ui.rect_contains_pointer(w.area);
     let ctx = ui.ctx().clone();
     let tips = names(maximized(&ctx));
     let colours = [MINIMIZE, MAXIMIZE, CLOSE];
-    for (i, rect) in light_rects(area).into_iter().enumerate() {
+    for (i, rect) in light_rects(w.area).into_iter().enumerate() {
         let tip = tips[i];
-        let resp = ui.interact(rect.expand(3.0), ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_text(tip);
+        let resp = ui.interact(rect.expand(3.0), w.strip.with(("window-button", i)), Sense::click()).on_hover_text(tip);
         // a button to screen readers, named as its tooltip
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         let p = ui.painter();
         p.circle_filled(rect.center(), BUTTON / 2.0, colours[i]);
         p.circle_stroke(rect.center(), BUTTON / 2.0, Stroke::new(0.5, Color32::from_black_alpha(60)));
+        if resp.has_focus() {
+            p.circle_stroke(rect.center(), BUTTON / 2.0 + 2.5, focus::stroke(&w.pal));
+        }
         if hover_group {
             let ink = Stroke::new(1.4, Color32::from_black_alpha(150));
             let c = rect.center();
@@ -281,8 +343,8 @@ fn glyph(i: usize, maximized: bool, center: Pos2, ppp: f32, ink: Color32) -> Vec
 }
 
 /// The Windows-style buttons: plain, the full height of the strip, in the window's top right corner.
-fn windows_buttons(ui: &mut egui::Ui, pal: &Palette) {
-    let (area, _) = ui.allocate_exact_size(vec2(width(DesktopLayout::Windows), ui.available_height().max(30.0)), Sense::hover());
+fn windows_buttons(ui: &mut egui::Ui, w: &Controls) {
+    let area = w.area;
     let ctx = ui.ctx().clone();
     let screen = ctx.viewport_rect();
     let max = maximized(&ctx);
@@ -290,33 +352,35 @@ fn windows_buttons(ui: &mut egui::Ui, pal: &Palette) {
     let (touch, focused) = ctx.input(|i| (i.any_touches(), i.focused));
     let cells = windows_cells(area, screen);
     // the buttons reach past the strip's own room, onto the window's edges: paint and take the pointer there too
-    let clip = ui.clip_rect();
-    ui.set_clip_rect(clip.union(cells[0].union(cells[2])).intersect(screen));
+    ui.set_clip_rect(w.clip.union(cells[0].union(cells[2])).intersect(screen));
     // what the buttons moved away from, between the strip's drag area and them, still moves the window
     let gap = Rect::from_min_max(area.min, pos2(cells[0].left().min(area.right()), area.bottom()));
     if gap.width() >= 1.0 {
-        let resp = ui.interact(gap, ui.scope_id().with("window-buttons-gap"), Sense::CLICK | Sense::DRAG);
+        let resp = ui.interact(gap, w.strip.with("window-buttons-gap"), Sense::CLICK | Sense::DRAG);
         drag(&ctx, &resp);
     }
     let tips = names(max);
     for (i, cell) in cells.into_iter().enumerate() {
         let tip = tips[i];
         let hit = hit_rect(cell, screen, !(max || full), touch, ui.style().interaction.interact_radius);
-        let resp = ui.interact(hit, ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_text(tip);
+        let resp = ui.interact(hit, w.strip.with(("window-button", i)), Sense::click()).on_hover_text(tip);
         // a button to screen readers, named as its tooltip
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         let pressed = resp.is_pointer_button_down_on() && resp.contains_pointer();
-        let (bg, ink) = windows_look(i == 2, pal, resp.hovered(), pressed, focused);
+        let (bg, ink) = windows_look(i == 2, &w.pal, resp.hovered(), pressed, focused);
         let p = ui.painter();
         if let Some(bg) = bg {
             p.rect_filled(cell, CornerRadius::ZERO, bg);
         }
         p.extend(glyph(i, max, cell.center(), ctx.pixels_per_point(), ink));
+        if resp.has_focus() {
+            // inside: the cells sit in the window's corner
+            p.rect_stroke(cell.shrink(2.0), CornerRadius::same(4), focus::stroke(&w.pal), StrokeKind::Inside);
+        }
         if resp.clicked() {
             press(&ctx, i);
         }
     }
-    ui.set_clip_rect(clip);
 }
 
 /// Minimizes the window: the standard request to the compositor (xdg_toplevel's set_minimized).
@@ -348,7 +412,10 @@ pub fn resize_edges(ctx: &egui::Context) {
         return;
     }
     let screen = ctx.viewport_rect();
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let Some(now) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    // a press is for the edge it went down on, though a slow picture sees it only where it has gone since
+    let pressed = ctx.input(|i| i.pointer.primary_pressed());
+    let pos = ctx.input(|i| i.pointer.press_origin()).filter(|_| pressed).unwrap_or(now);
     // a fingertip needs a wider edge than a pointer; the top edge stays thin, so the title bar still moves the window
     let side = if touch { TOUCH_EDGE } else { EDGE };
     let (l, r) = (pos.x - screen.left() < side, screen.right() - pos.x < side);
@@ -366,7 +433,7 @@ pub fn resize_edges(ctx: &egui::Context) {
     };
     if let Some((d, cursor)) = dir {
         ctx.set_cursor_icon(cursor);
-        if ctx.input(|i| i.pointer.primary_pressed()) {
+        if pressed {
             if touch {
                 crate::touchmove::begin(
                     crate::touchmove::Edges { left: l, right: r, top: t, bottom: b },
@@ -390,10 +457,19 @@ fn names_yggdrasil(desktop: &str) -> bool {
     desktop.split(':').any(|d| d.eq_ignore_ascii_case("yggdrasil") || d.eq_ignore_ascii_case("yggdrasil-compositor"))
 }
 
-/// A hairline around the window, so its edge stays visible against a dark background where nothing else draws one (a
-/// window in another compositor, the login screen's cage). Under Yggdrasil's own compositor it draws nothing: its square
-/// line there doubled the compositor's rounded border, ran across the close button and was cut off at the rounded corners.
+/// The end of the window's frame: the window buttons, last of all its controls (`window_controls`), and a hairline around the
+/// window, so its edge stays visible against a dark background where nothing else draws one (a window in another compositor,
+/// the login screen's cage). Under Yggdrasil's own compositor there is no hairline: its square line there doubled the
+/// compositor's rounded border, ran across the close button and was cut off at the rounded corners.
 pub fn outline(ctx: &egui::Context, pal: &Palette) {
+    let pass = ctx.cumulative_pass_nr();
+    let waiting = ending(ctx, |e| {
+        e.ended = Some(pass);
+        e.waiting.take()
+    });
+    if let Some(controls) = waiting.filter(|c| c.pass == pass) {
+        controls.add(ctx);
+    }
     if own_compositor() || maximized(ctx) || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
         return;
     }
@@ -506,6 +582,55 @@ mod tests {
         buttons.iter().map(|n| n.label().unwrap_or_default().to_string()).collect()
     }
 
+    /// Tab goes through a window's own controls first and the window buttons last, in both layouts, and each shows that it has
+    /// the keyboard. The window's strip (with a control of its own) is laid out first, as every app does. A window that does
+    /// not end its frames with `outline` still has its buttons.
+    #[test]
+    fn the_window_buttons_come_last_for_tab_and_show_the_keyboard() {
+        let walk = |layout: DesktopLayout, ends: bool| {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let pal = crate::theme::palette(true);
+            let draw = |events: Vec<egui::Event>| {
+                let input = egui::RawInput { screen_rect: Some(SCREEN), events, focused: true, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.horizontal(|ui| {
+                        let _ = ui.button("Menu");
+                        drag_area(ui, ui.available_width() - width(layout));
+                        controls_for(ui, &pal, layout);
+                    });
+                    let _ = ui.button("Next");
+                    if ends {
+                        outline(ui.ctx(), &pal);
+                    }
+                });
+                out.textures_delta.clear();
+                out
+            };
+            draw(vec![]);
+            let ringed = |s: &egui::epaint::ClippedShape| match &s.shape {
+                Shape::Circle(c) => c.stroke == focus::stroke(&pal),
+                Shape::Rect(r) => r.stroke == focus::stroke(&pal),
+                _ => false,
+            };
+            let mut stops = vec![];
+            for _ in 0..5 {
+                let (key, modifiers) = (egui::Key::Tab, egui::Modifiers::NONE);
+                draw(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+                let out = draw(vec![]);
+                let update = out.platform_output.accesskit_update.expect("AccessKit is on");
+                let node = update.nodes.iter().find(|(id, _)| *id == update.focus).expect("something has the keyboard");
+                stops.push((node.1.label().unwrap_or_default().to_string(), out.shapes.iter().filter(|s| ringed(s)).count()));
+            }
+            stops
+        };
+        let stops = |list: [&str; 5]| list.map(|n| (n.to_string(), usize::from(!["Menu", "Next"].contains(&n)))).to_vec();
+        for layout in [DesktopLayout::MacOs, DesktopLayout::Windows] {
+            assert_eq!(walk(layout, true), stops(["Menu", "Next", "Minimize", "Maximize", "Close"]), "{layout:?}");
+            assert_eq!(walk(layout, false), stops(["Menu", "Minimize", "Maximize", "Close", "Next"]), "{layout:?}, without outline");
+        }
+    }
+
     /// The macOS-style layout keeps the traffic lights as they were: 65 points for the group, 13-point lights 21 apart from 5
     /// points in, each taking clicks 3 points around it, and the same three requests.
     #[test]
@@ -595,6 +720,25 @@ mod tests {
         assert!(dragged.contains(&ViewportCommand::StartDrag), "{dragged:?}");
         assert_eq!(named_buttons(win, false), ["Minimize", "Maximize", "Close"]);
         assert_eq!(named_buttons(win, true), ["Minimize", "Restore", "Close"]);
+    }
+
+    /// One picture that sees a press and what the pointer did since: the edge it went down on resizes the window, wherever it is by
+    /// then, and one that went down inside does not.
+    #[test]
+    fn a_press_is_for_the_edge_it_went_down_on() {
+        let edge = |from: Pos2, to: Pos2| {
+            let ctx = egui::Context::default();
+            let events = vec![egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)];
+            let input = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| resize_edges(ui.ctx()));
+            out.textures_delta.clear();
+            let asked = out.viewport_output[&egui::ViewportId::ROOT].commands.clone();
+            asked.into_iter().filter(|c| matches!(c, ViewportCommand::BeginResize(_))).collect::<Vec<_>>()
+        };
+        let (left, inside) = (pos2(2.0, 300.0), pos2(80.0, 300.0));
+        assert_eq!(edge(left, left), [ViewportCommand::BeginResize(ResizeDirection::West)]);
+        assert_eq!(edge(left, inside), [ViewportCommand::BeginResize(ResizeDirection::West)], "moved on since");
+        assert_eq!(edge(inside, left), [], "pressed inside");
     }
 
     /// The glyphs: a 10-point line, a 10-point square, or for restore an 8-point square with the corner of one behind it, and an

@@ -132,11 +132,16 @@ pub fn proc_root() -> PathBuf {
     std::env::var_os("YGGDRASIL_PANEL_PROC").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/proc"))
 }
 
-/// Whether a game runs now (game time: Steam's game launcher, gamescope, Lutris, or a program named in
+/// The game that runs now, if one does (game time: Steam's game launcher, gamescope, Lutris, or a program named in
 /// /etc/yggdrasil/gametime.conf).
-pub fn game_running() -> bool {
+pub fn game() -> Option<yggdrasil_gametime::Game> {
     let names = yggdrasil_gametime::game_names(&std::fs::read_to_string(yggdrasil_gametime::CONFIG).unwrap_or_default());
-    yggdrasil_gametime::find_game(&proc_root(), &names, std::process::id()).is_some()
+    yggdrasil_gametime::find_game(&proc_root(), &names, std::process::id())
+}
+
+/// Whether a game runs now.
+pub fn game_running() -> bool {
+    game().is_some()
 }
 
 /// The slideshow's one timer: fires once at the time it was set to, on the wall clock (after a suspend as soon as the computer

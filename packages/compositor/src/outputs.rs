@@ -20,22 +20,29 @@
 //! on it move to the first screen, keeping their place on it as far as it fits, and windows on a screen that moves go with it.
 //! At least one screen always stays on. A screen whose link goes (unplugged, or a monitor hunting between its inputs, which
 //! drops and brings back its link within a second) is kept for `UNPLUG_GRACE` with its windows and panels, and goes only when
-//! it has not come back by then (`output_unplugged`, `output_back`).
+//! it has not come back by then. The last one (a monitor that drops its link while it sleeps) is kept for as long as it takes:
+//! back, it is the screen it was, and it goes, with its windows moved, as soon as another one is on (`Leaving`). Another monitor
+//! on its connector is another screen (`kept_for`) and takes its place in one step, so no two screens ever have one name.
+//! When no screen that is on has a link, one that Settings has off stands in for it: a laptop's own, and one plugged in then.
+//! The backends tell what their connectors did (`connectors_changed`).
 //!
 //! A mode asked for (monitors.lua, wlr-output-management) is matched to the screen's own modes within half a hertz
 //! (`closest_mode`): Settings writes 60 for a panel's 60.003 Hz.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use smithay::desktop::{layer_map_for_output, LayerSurface};
 use smithay::output::{Mode, Output, Scale};
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::utils::{Logical, Point, Rectangle, Transform};
+use smithay::wayland::shell::wlr_layer::Layer;
 
 use crate::state::{self, App};
 
 /// One screen the compositor knows, on or off.
+#[derive(Clone)]
 pub struct Head {
     pub output: Output,
     pub enabled: bool,
@@ -45,6 +52,10 @@ pub struct Head {
     pub default_scale: f64,
     /// placed where Settings' file or a program said; None: to the right of the others
     pub fixed_at: Option<Point<i32, Logical>>,
+    /// on although Settings' file has it off, since no other screen had a link (`stand_in`)
+    stands_in: bool,
+    /// since when it shows the session; None: it does not (`note_shown`)
+    pub shown_since: Option<Instant>,
 }
 
 /// What one screen is to be.
@@ -122,6 +133,24 @@ pub fn transform_from(n: u32) -> Option<Transform> {
 /// hardware backend (udev.rs) for `mounted`; a screen without one sits upright.
 pub struct Mounted(pub Transform);
 
+/// Which monitor a screen is, from its EDID (udev.rs): how one that comes back is told from another on the same connector
+/// (`kept_for`). Kept on its `Output` by the backend and told to no program: a serial number tells one computer from another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Monitor {
+    pub make: String,
+    pub model: String,
+    /// the EDID's serial number, and the one it has in words (0 and empty: none)
+    pub serial: (u32, String),
+}
+
+/// The screen of `kept` (`App::leaving_outputs`) that is on the connector `name`, when the monitor there now is the one it had.
+/// One whose EDID could not be read, then or now, counts as the same.
+pub fn kept_for<'a>(kept: &'a [Output], name: &str, monitor: Option<&Monitor>) -> Option<&'a Output> {
+    let o = kept.iter().find(|o| o.name() == name)?;
+    let same = |had: &Monitor| monitor.is_none_or(|m| m == had);
+    o.user_data().get::<Monitor>().is_none_or(same).then_some(o)
+}
+
 /// A turn's wl_output number.
 pub fn transform_number(t: Transform) -> u32 {
     (0..8).find(|&n| transform_from(n) == Some(t)).unwrap_or(0)
@@ -135,8 +164,15 @@ pub struct Heads {
     rules_stamp: Option<crate::configs::Stamp>,
     /// wlr-output-management's managers (outputmgmt.rs)
     pub mgmt: crate::outputmgmt::Mgmt,
-    /// screens whose link went a moment ago, kept until UNPLUG_GRACE has passed: name, and the timer that then removes it
-    pub leaving: Vec<(String, RegistrationToken)>,
+    leaving: Vec<Leaving>,
+}
+
+/// A screen that has no link any more, or that the lid took off, and is still in the list.
+struct Leaving {
+    output: Output,
+    /// what removes it when UNPLUG_GRACE is over. None: it is over and no other screen is on, so this one stays until it is back
+    /// or another one is on
+    timer: Option<RegistrationToken>,
 }
 
 /// How long a screen whose link went may stay away and come back as if it had never gone (its windows, panels and wl_output
@@ -294,6 +330,15 @@ impl Head {
             transform: Some(self.output.current_transform()),
         }
     }
+
+    /// `w` as this screen can be it: its mode matched to one of its own within half a hertz (`closest_mode`).
+    fn fit(&self, mut w: Want) -> Result<Want, String> {
+        if let Some(m) = closest_mode(&self.output.modes(), w.mode) {
+            w.mode = m;
+        }
+        check(&w).map_err(|e| format!("{}: {e}", self.output.name()))?;
+        Ok(w)
+    }
 }
 
 fn check(w: &Want) -> Result<(), String> {
@@ -311,76 +356,200 @@ fn check(w: &Want) -> Result<(), String> {
 }
 
 impl App {
-    /// A screen appears (at start, or plugged in): its wl_output, and the mode, scale and place Settings' file gives it.
+    /// A screen appears (at start, or plugged in): its wl_output, and the mode, scale and place Settings' file gives it. One of
+    /// the same name goes: another monitor was on the connector.
     /// A laptop's own screen is listed before the others (Settings > Displays numbers it 1) and, unless placed elsewhere, laid
     /// out first, at the left: also when it comes back after the lid.
     pub fn add_output(&mut self, output: Output, default_scale: f64) {
         let name = output.name();
-        let at = match crate::laptop::is_internal(&name) {
-            true => self.heads.list.iter().position(|h| !crate::laptop::is_internal(&h.output.name())).unwrap_or(self.heads.list.len()),
-            false => self.heads.list.len(),
+        let mut new = Head { output, enabled: false, global: None, default_scale, fixed_at: None, stands_in: false, shown_since: None };
+        let mut to_be = self.as_they_are();
+        let at = match to_be.iter().position(|(h, _)| h.output.name() == name) {
+            Some(i) => {
+                to_be.remove(i);
+                i
+            }
+            None if crate::laptop::is_internal(&name) => {
+                to_be.iter().position(|(h, _)| !crate::laptop::is_internal(&h.output.name())).unwrap_or(to_be.len())
+            }
+            None => to_be.len(),
         };
-        self.heads.list.insert(at, Head { output, enabled: false, global: None, default_scale, fixed_at: None });
-        let preferred = self.heads.list[at].preferred();
-        let modes = self.heads.list[at].output.modes();
-        let want = want_from_rules(&self.heads.rules, &name, preferred, &modes, default_scale);
+        let preferred = new.preferred();
+        let mut want = want_from_rules(&self.heads.rules, &name, preferred, &new.output.modes(), default_scale);
+        if want.enabled {
+            self.stand_ins_off(&mut to_be);
+        }
         // the rules may not switch the only screen off
-        let want = if self.heads.list.iter().any(|h| h.enabled) { want } else { Want { enabled: true, ..want } };
-        if let Err(e) = self.configure_outputs(vec![(name.clone(), want.clone())], false) {
-            eprintln!("yggdrasil-compositor: {name}: {e}; it keeps its own mode and scale");
-            let plain = Want { enabled: true, mode: preferred, scale: 1.0, at: None, transform: None };
-            let _ = self.configure_outputs(vec![(name, plain)], false);
+        new.stands_in = !want.enabled && !to_be.iter().any(|(_, w)| w.enabled);
+        want.enabled |= new.stands_in;
+        let off = (!want.enabled).then(|| new.output.clone());
+        let want = new.fit(want).unwrap_or_else(|e| {
+            eprintln!("yggdrasil-compositor: {e}; it keeps its own mode and scale");
+            Want { enabled: true, mode: preferred, scale: 1.0, at: None, transform: None }
+        });
+        to_be.insert(at, (new, want));
+        // (never refused: a screen is on)
+        let _ = self.set_outputs(to_be, false);
+        // the one that is on may be without a link, and gets its time to come back
+        if let Some(o) = off.filter(|_| !self.heads.leaving.is_empty()) {
+            use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+            let _ = self.loop_handle.insert_source(Timer::from_duration(UNPLUG_GRACE), move |_, _, app| {
+                app.stand_in(&o);
+                TimeoutAction::Drop
+            });
         }
     }
 
-    /// A screen goes (unplugged): as switched off, then forgotten. The last one stays.
-    pub fn remove_output(&mut self, name: &str) -> Result<(), String> {
-        let i = self.heads.list.iter().position(|h| h.output.name() == name).ok_or_else(|| format!("no output {name}"))?;
-        self.output_back(name);
-        let mut off = self.heads.list[i].now();
-        off.enabled = false;
-        self.configure_outputs(vec![(name.to_string(), off)], false)?;
-        self.heads.list.remove(i);
-        self.output_list_changed();
-        Ok(())
+    /// After every pass of the loop: since when each screen shows the session (`shown` on the control socket). It does not while it
+    /// is off or another terminal has it, or covered by the lock screen or by a program of ours that covers all of it: the idle watch
+    /// (dimmed or black), the splash (after sign-in, or as the screensaver), and the screenshot and the colour picker, which show it
+    /// frozen. Nor does it with something drawn over every panel (`scene`): the window switcher, its hint, the question of an empty
+    /// desktop, what is being dragged, or an X11 menu where it lies over the Overlay layer (alerts; some menus stay for hours).
+    pub fn note_shown(&mut self) {
+        let covers =
+            |l: &LayerSurface| matches!(l.namespace(), "yggdrasil-dim" | "yggdrasil-splash" | "yggdrasil-shot" | "yggdrasil-colorpicker");
+        let away = self.locked || self.session_paused || self.drag_icons().next().is_some();
+        let own = [self.switcher.as_ref().map(|s| &s.output), self.hint.as_ref().map(|h| &h.output), self.chooser.map(|_| &self.output)];
+        let menus: Vec<_> = self.overlays.iter().filter(|x| x.wl_surface().is_some()).map(|x| x.last_configure()).collect();
+        for h in &mut self.heads.list {
+            let lit = h.enabled && self.power.is_on(&h.output);
+            let (map, at) = (layer_map_for_output(&h.output), h.output.current_location());
+            let alerts = || map.layers_on(Layer::Overlay).filter_map(|l| map.layer_geometry(l));
+            let under_menu = || alerts().any(|a| menus.iter().any(|m| m.overlaps(Rectangle::new(a.loc + at, a.size))));
+            let shows = lit && !away && !own.contains(&Some(&h.output)) && !map.layers().any(covers) && !under_menu();
+            h.shown_since = shows.then(|| h.shown_since.unwrap_or_else(Instant::now));
+        }
     }
 
-    /// A screen's link went (its connector disconnected): it stays, with its windows and panels, for UNPLUG_GRACE, and is
-    /// removed then unless it came back (`output_back`). Nothing changes for programs meanwhile.
-    pub fn output_unplugged(&mut self, name: &str) {
-        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-        if self.head(name).is_none() || self.heads.leaving.iter().any(|(n, _)| n == name) {
+    /// `o`, which Settings' file has off, goes on when no screen that is on has a link: nobody could see anything otherwise, nor
+    /// sign in at the lock. It goes off again as soon as one that is to be on is there (`stand_ins_off`).
+    fn stand_in(&mut self, o: &Output) {
+        let without_link = self.leaving_outputs();
+        let mut to_be = self.as_they_are();
+        if without_link.contains(o) || to_be.iter().any(|(h, w)| w.enabled && !without_link.contains(&h.output)) {
             return;
         }
-        let n = name.to_string();
-        let timer = self.loop_handle.insert_source(Timer::from_duration(UNPLUG_GRACE), move |_, _, app| {
-            app.heads.leaving.retain(|(x, _)| *x != n);
-            eprintln!("yggdrasil-compositor: {n} did not come back: removed");
-            if let Err(e) = app.remove_output(&n) {
-                eprintln!("yggdrasil-compositor: {n}: {e}");
+        let Some((h, w)) = to_be.iter_mut().find(|(h, _)| h.output == *o) else { return };
+        eprintln!("yggdrasil-compositor: {} goes on: no other screen is connected", o.name());
+        h.stands_in = true;
+        w.enabled = true;
+        let _ = self.set_outputs(to_be, false);
+    }
+
+    /// (One that Settings switched on meanwhile stays.)
+    fn stand_ins_off(&self, to_be: &mut [(Head, Want)]) {
+        for (h, w) in to_be.iter_mut().filter(|(h, _)| h.stands_in) {
+            w.enabled = self.settings_has_on(h);
+        }
+    }
+
+    fn settings_has_on(&self, h: &Head) -> bool {
+        want_from_rules(&self.heads.rules, &h.output.name(), h.preferred(), &h.output.modes(), h.default_scale).enabled
+    }
+
+    /// A screen goes: as switched off, then forgotten. The last one that is on stays.
+    pub fn remove_output(&mut self, o: &Output) -> Result<(), String> {
+        let mut to_be = self.as_they_are();
+        to_be.retain(|(h, _)| h.output != *o);
+        self.set_outputs(to_be, false)
+    }
+
+    /// The connectors changed, as the backend found them: `came` are the screens whose link is there now, one of
+    /// `leaving_outputs` that is back or a new one (with the scale it has when nothing says another), `gone` those that lost
+    /// theirs, and `at_once` the names of those that have no time to come back: a laptop's closed lid takes them off, or their
+    /// GPU went.
+    pub fn connectors_changed(&mut self, came: Vec<(Output, f64)>, gone: &[Output], at_once: &[String]) {
+        let kept = self.leaving_outputs();
+        let (back, new): (Vec<_>, Vec<_>) = came.into_iter().partition(|(o, _)| kept.contains(o));
+        // the ones that are back first: a new one takes the place of the last screen, when that is still gone
+        for (o, _) in back {
+            self.output_back(&o);
+        }
+        for (o, scale) in new {
+            self.add_output(o, scale);
+        }
+        for o in gone {
+            match at_once.contains(&o.name()) {
+                true => self.let_go(o),
+                false => self.output_unplugged(o),
             }
+        }
+    }
+
+    /// A screen's link went: it stays, with its windows and panels, for UNPLUG_GRACE. Nothing changes for programs meanwhile.
+    fn output_unplugged(&mut self, o: &Output) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        if self.leaving_outputs().contains(o) {
+            return;
+        }
+        let gone = o.clone();
+        let timer = self.loop_handle.insert_source(Timer::from_duration(UNPLUG_GRACE), move |_, _, app| {
+            app.let_go(&gone);
             TimeoutAction::Drop
         });
         match timer {
-            Ok(t) => self.heads.leaving.push((name.to_string(), t)),
+            Ok(t) => {
+                self.heads.leaving.push(Leaving { output: o.clone(), timer: Some(t) });
+                // nothing is shown on it: a lock does not wait for it
+                self.settle_lock();
+            }
+            Err(_) => self.let_go(o),
+        }
+    }
+
+    /// A screen without a link has had its time, or gets none: it goes, unless it is the last one (`Leaving`).
+    fn let_go(&mut self, o: &Output) {
+        self.heads.leaving.retain(|l| l.output != *o);
+        let name = o.name();
+        match self.remove_output(o) {
+            Ok(()) => eprintln!("yggdrasil-compositor: {name} is gone: removed"),
             Err(_) => {
-                let _ = self.remove_output(name);
+                eprintln!("yggdrasil-compositor: {name} is gone and the only screen: kept until it is back or another one is on");
+                self.heads.leaving.push(Leaving { output: o.clone(), timer: None });
+                self.settle_lock();
+                // a laptop taken from its dock: its own screen, off while a monitor is used
+                let own = self.heads.list.iter().find(|h| !h.enabled && crate::laptop::is_internal(&h.output.name()));
+                if let Some(own) = own.map(|h| h.output.clone()) {
+                    self.stand_in(&own);
+                }
             }
         }
     }
 
-    /// A screen whose link went is back within UNPLUG_GRACE: it is kept as it was (true). False when it was not leaving.
-    pub fn output_back(&mut self, name: &str) -> bool {
-        let Some(i) = self.heads.leaving.iter().position(|(n, _)| n == name) else { return false };
-        let (_, t) = self.heads.leaving.remove(i);
-        self.loop_handle.remove(t);
+    /// A screen whose link went is back: it is as it was.
+    fn output_back(&mut self, o: &Output) {
+        self.forget_leaving(|x| x == o);
+        eprintln!("yggdrasil-compositor: {} came back: kept as it was", o.name());
+        if self.heads.list.iter().any(|h| h.output == *o && h.enabled && !h.stands_in) && self.heads.list.iter().any(|h| h.stands_in) {
+            let mut to_be = self.as_they_are();
+            self.stand_ins_off(&mut to_be);
+            let _ = self.set_outputs(to_be, false);
+        }
+        // its mode may be a slightly different one now, which Smithay has told XWayland in the screen's own pixels
+        self.follow_scale();
         self.wake();
-        true
     }
 
-    /// The screens whose link went and that are still kept (the hardware backend gives one back its CRTC when it returns).
+    fn forget_leaving(&mut self, which: impl Fn(&Output) -> bool) {
+        let (forgotten, left) = std::mem::take(&mut self.heads.leaving).into_iter().partition(|l| which(&l.output));
+        self.heads.leaving = left;
+        let forgotten: Vec<Leaving> = forgotten;
+        for t in forgotten.into_iter().filter_map(|l| l.timer) {
+            self.loop_handle.remove(t);
+        }
+    }
+
+    /// The screens without a link that are still kept (the hardware backend gives one its CRTC again when it is back).
     pub fn leaving_outputs(&self) -> Vec<Output> {
-        self.heads.leaving.iter().filter_map(|(n, _)| self.head(n)).map(|h| h.output.clone()).collect()
+        self.heads.leaving.iter().map(|l| l.output.clone()).collect()
+    }
+
+    /// Whether the screen on the connector `name` is on, or would be once it is set up, as Settings' file has it.
+    pub fn on_once_set_up(&self, name: &str) -> bool {
+        match self.head(name) {
+            Some(h) => h.enabled,
+            None => want_from_rules(&self.heads.rules, name, Mode { size: (1, 1).into(), refresh: 0 }, &[], 1.0).enabled,
+        }
     }
 
     /// The hardware backend could not set the mode asked for a screen (its GPU refused it, or the screen has no such mode): the
@@ -420,23 +589,32 @@ impl App {
     /// Set screens to what `changes` says (the others stay as they are). With `test_only` nothing changes: only whether it could.
     /// A mode is matched to the screen's own within half a hertz (`closest_mode`).
     pub fn configure_outputs(&mut self, changes: Vec<(String, Want)>, test_only: bool) -> Result<(), String> {
-        let mut changes = changes;
-        for (name, w) in &mut changes {
-            let Some(h) = self.heads.list.iter().find(|h| h.output.name() == *name) else {
-                return Err(format!("no output {name}"));
-            };
-            if let Some(m) = closest_mode(&h.output.modes(), w.mode) {
-                w.mode = m;
-            }
-            check(w).map_err(|e| format!("{name}: {e}"))?;
+        if let Some((name, _)) = changes.iter().find(|(n, _)| self.head(n).is_none()) {
+            return Err(format!("no output {name}"));
         }
-        let wants: Vec<Want> = self
-            .heads
-            .list
-            .iter()
-            .map(|h| changes.iter().rev().find(|(n, _)| *n == h.output.name()).map(|(_, w)| w.clone()).unwrap_or_else(|| h.now()))
-            .collect();
-        if !wants.iter().any(|w| w.enabled) {
+        let mut to_be = self.as_they_are();
+        for (h, w) in &mut to_be {
+            if let Some((_, want)) = changes.iter().rev().find(|(n, _)| *n == h.output.name()) {
+                *w = h.fit(want.clone())?;
+            }
+        }
+        self.set_outputs(to_be, test_only)
+    }
+
+    /// Every screen, and what it is now: what `set_outputs` is given, with the changes made to it.
+    fn as_they_are(&self) -> Vec<(Head, Want)> {
+        self.heads.list.iter().map(|h| (h.clone(), h.now())).collect()
+    }
+
+    /// The one place the screens change: `to_be` is every screen there is to be, and what it is to be. One that it leaves out
+    /// goes, and so does the last screen kept without a link once another one is on. They are told apart by their `Output`: a
+    /// new one may have the name of one that goes.
+    fn set_outputs(&mut self, mut to_be: Vec<(Head, Want)>, test_only: bool) -> Result<(), String> {
+        let without_link = self.leaving_outputs();
+        if to_be.iter().any(|(h, w)| w.enabled && !without_link.contains(&h.output)) {
+            to_be.retain(|(h, _)| !self.heads.leaving.iter().any(|l| l.timer.is_none() && l.output == h.output));
+        }
+        if !to_be.iter().any(|(_, w)| w.enabled) {
             return Err("at least one screen stays on".into());
         }
         if test_only {
@@ -450,15 +628,18 @@ impl App {
         // `tell_x11_mode`), and Smithay's `done` gives it that with the screen's new size. Smithay is given the mode only when
         // it is another: it tells every client the mode it is given, and Xwayland 26.1 would make the X screen that large
         // for a moment
-        let x11 = crate::xwayland::x11_scale_now(wants.iter().filter(|w| w.enabled).map(|w| w.scale));
-        for (h, w) in self.heads.list.iter().zip(&wants) {
+        let x11 = crate::xwayland::x11_scale_now(to_be.iter().filter(|(_, w)| w.enabled).map(|(_, w)| w.scale));
+        for (h, w) in &to_be {
             if h.output.current_mode() == Some(w.mode) && h.output.current_scale().fractional_scale() != w.scale {
                 self.tell_x11_mode(&h.output, w.scale, x11, true, false);
             }
         }
-        let dh = self.display_handle.clone();
-        let mut gone = vec![];
-        for (h, w) in self.heads.list.iter_mut().zip(wants) {
+        let was = std::mem::take(&mut self.heads.list);
+        // the screens that go, removed or switched off, with their wl_output, and the ones that come
+        let removed = was.into_iter().filter(|h| h.enabled && !to_be.iter().any(|(x, _)| x.output == h.output));
+        let mut gone: Vec<(Output, Option<GlobalId>)> = removed.map(|h| (h.output, h.global)).collect();
+        let mut came = vec![];
+        for (mut h, w) in to_be {
             let new_mode = h.output.current_mode() != Some(w.mode);
             if new_mode || h.output.current_scale().fractional_scale() != w.scale {
                 h.output.change_current_state(new_mode.then_some(w.mode), None, Some(Scale::Fractional(w.scale)), None);
@@ -468,28 +649,32 @@ impl App {
             }
             h.fixed_at = w.at;
             if w.enabled && !h.enabled {
-                h.global = Some(h.output.create_global::<App>(&dh));
-                h.enabled = true;
+                came.push(h.output.clone());
             } else if !w.enabled && h.enabled {
-                h.enabled = false;
-                gone.push(h.output.clone());
-                if let Some(id) = h.global.take() {
-                    // programs are told it went; the global itself goes a little later, so one binding it just now does not fail
-                    dh.disable_global::<App>(id.clone());
-                    let _ = self.loop_handle.insert_source(
-                        smithay::reexports::calloop::timer::Timer::from_duration(Duration::from_secs(10)),
-                        move |_, _, app| {
-                            app.display_handle.remove_global::<App>(id.clone());
-                            smithay::reexports::calloop::timer::TimeoutAction::Drop
-                        },
-                    );
-                }
+                gone.push((h.output.clone(), h.global.take()));
             }
+            h.enabled = w.enabled;
+            h.stands_in &= w.enabled;
+            self.heads.list.push(h);
         }
-        for o in &gone {
-            self.output_gone(o);
+        let list: Vec<Output> = self.heads.list.iter().map(|h| h.output.clone()).collect();
+        self.forget_leaving(|o| !list.contains(o));
+        // programs hear of a new screen before another goes, so none is left without any; one with the name of a screen that
+        // goes comes after it, as no two have one name
+        let (after, first): (Vec<Output>, Vec<Output>) = came.into_iter().partition(|o| gone.iter().any(|(g, _)| g.name() == o.name()));
+        for o in &first {
+            self.announce_output(o, true);
         }
         self.layout_outputs();
+        for (o, global) in gone {
+            if let Some(id) = global {
+                self.end_global(id);
+            }
+            self.output_gone(&o);
+        }
+        for o in &after {
+            self.announce_output(o, true);
+        }
         self.windows_follow_outputs(&before);
         self.keep_pointer_on_screens(&before);
         self.output_resized();
@@ -497,7 +682,31 @@ impl App {
         self.output_list_changed();
         // X11 programs follow the screens' scale (xwayland.rs)
         self.follow_scale();
+        // a lock waits for the screens that are on now
+        self.settle_lock();
         Ok(())
+    }
+
+    /// Tell programs that a screen is there (its wl_output), or that it went.
+    pub fn announce_output(&mut self, o: &Output, there: bool) {
+        let dh = self.display_handle.clone();
+        let Some(h) = self.heads.list.iter_mut().find(|h| h.output == *o) else { return };
+        if there {
+            h.global.get_or_insert_with(|| h.output.create_global::<App>(&dh));
+        } else if let Some(id) = h.global.take() {
+            self.end_global(id);
+        }
+    }
+
+    /// Programs are told that a screen's wl_output went. The global itself goes a little later, so a program binding it just now
+    /// does not fail.
+    fn end_global(&mut self, id: GlobalId) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        self.display_handle.disable_global::<App>(id.clone());
+        let _ = self.loop_handle.insert_source(Timer::from_duration(Duration::from_secs(10)), move |_, _, app| {
+            app.display_handle.remove_global::<App>(id.clone());
+            TimeoutAction::Drop
+        });
     }
 
     /// The screens that are on, in the space: each where it was put, the others side by side to the right of them all.

@@ -13,8 +13,13 @@ use std::os::unix::fs::OpenOptionsExt;
 pub const FILE: &str = "/run/yggdrasil-install-system.lock";
 
 /// The lock, held as long as this value (and so this process) lives.
-pub struct Held {
-    _file: File,
+pub struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // not only closed: a program that is being started at this moment has the open file too
+        let _ = self.0.unlock();
+    }
 }
 
 pub enum Taken {
@@ -40,7 +45,7 @@ pub fn take(path: &str) -> std::io::Result<Taken> {
                 file.set_len(0)?;
                 file.write_all(format!("{}\n", std::process::id()).as_bytes())?;
                 file.flush()?;
-                return Ok(Taken::Ours(Held { _file: file }));
+                return Ok(Taken::Ours(Held(file)));
             }
             Err(TryLockError::WouldBlock) if attempt < 19 => std::thread::sleep(std::time::Duration::from_millis(10)),
             Err(TryLockError::WouldBlock) => break,
@@ -55,7 +60,10 @@ pub fn take(path: &str) -> std::io::Result<Taken> {
 pub fn holder(path: &str) -> Option<Option<u32>> {
     let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
     match file.try_lock_shared() {
-        Ok(()) => None,
+        Ok(()) => {
+            let _ = file.unlock();
+            None
+        }
         Err(TryLockError::WouldBlock) => Some(read_pid(&mut file)),
         Err(TryLockError::Error(_)) => None,
     }

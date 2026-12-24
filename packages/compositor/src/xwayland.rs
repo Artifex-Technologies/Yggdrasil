@@ -233,31 +233,22 @@ pub fn fit_in(zone: Rectangle<i32, Logical>, want: Rectangle<i32, Logical>) -> R
     Rectangle::new((x, y).into(), (w, h).into())
 }
 
-/// A surface, and how XWayland stretches it when it is an X11 window at a resolution its program picked (YGG-481).
+/// How XWayland stretches an X11 window at a resolution its program picked (YGG-481).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Stretched(WlSurface, Option<Stretch>);
-
-#[derive(Clone, Debug, PartialEq)]
-enum Stretch {
+pub enum Stretch {
     /// From this place and size on the X screen, as XWayland works with it: known before the game's next picture.
     Window(Rectangle<f64, Logical>),
     /// The picture's part and its size: old games' override-redirect windows, which XWayland stretches without the window manager.
     Picture(Option<Rectangle<f64, Logical>>, Size<i32, Logical>),
 }
 
-impl Stretched {
-    pub fn of(focus: &PtrFocus) -> Stretched {
-        let how = match focus {
-            PtrFocus::X11(x, s) => x.scaled_from().map(Stretch::Window).or_else(|| {
-                let v = s.alive().then(|| with_states(s, |st| *st.cached_state.get::<ViewportCachedState>().current()))?;
-                Some(Stretch::Picture(v.src, v.dst?))
-            }),
-            _ => None,
-        };
-        Stretched(focus.surface().clone(), how)
-    }
-    pub fn is_stretched(&self) -> bool {
-        self.1.is_some()
+impl Stretch {
+    pub fn of(focus: &PtrFocus) -> Option<Stretch> {
+        let PtrFocus::X11(x, s) = focus else { return None };
+        x.scaled_from().map(Stretch::Window).or_else(|| {
+            let v = s.alive().then(|| with_states(s, |st| *st.cached_state.get::<ViewportCachedState>().current()))?;
+            Some(Stretch::Picture(v.src, v.dst?))
+        })
     }
 }
 
@@ -670,6 +661,7 @@ impl XwmHandler for App {
         }
         // the X window as the program made it (with the shadow it draws, if any)
         let geo = window.last_configure();
+        state::x11_took(&window, geo);
         if helper {
             let _ = window.configure(geo);
             if !self.overlays.iter().any(|x| same(x, &window)) {
@@ -817,17 +809,19 @@ impl XwmHandler for App {
         }
     }
 
-    /// Something moved or changed size in the X server. Managed windows are placed by the compositor and already known; menus
-    /// and tooltips are drawn from their own geometry (Smithay's), so only a new frame is needed; and XWayland hears again where
-    /// the pointer is in a game it stretches, which it did not do for a moment (`x11_pointer_check`).
+    /// Something moved or changed size in the X server. Managed windows are placed by the compositor and already known (what is
+    /// new is that the X server has them there); menus and tooltips are drawn from their own geometry (Smithay's), so only a new
+    /// frame is needed.
     fn configure_notify(&mut self, _xwm: XwmId, window: X11Surface, geometry: Rectangle<i32, Logical>, _above: Option<u32>) {
         debug(|| {
             let (at, size) = (geometry.loc, geometry.size);
             format!("window {} is at {},{} {}x{}", window.window_id(), at.x, at.y, size.w, size.h)
         });
+        state::x11_took(&window, geometry);
         self.wake();
-        if let Some(told) = self.x11_pointer.as_mut().filter(|_| window.scaled_from().is_some()) {
-            told.1 = None;
+        if window.scaled_from().is_some() {
+            // (XWayland did not stretch it for a moment: what the pointer was told then is told again, `renew_pointer`)
+            self.pointed_stretch = None;
         }
     }
 
