@@ -141,13 +141,13 @@ it for as long as it is asked:
   - `one_press_answers_no_question_that_only_just_came_there` (clicks, taps and Enter over and over, on the pop-ups and in all
     three lists), `a_press_on_a_screen_that_does_not_show_the_question_answers_nothing` (dark, black, locked),
     `a_question_that_was_hidden_takes_no_press_at_once` (under a card, a list, a screen's number, the switcher and a pop-up),
-    `a_reply_is_not_sent_to_a_title_that_only_just_came`, `a_question_stays_as_it_is_while_the_taskbar_comes_and_goes` and
-    `a_press_is_for_what_is_under_the_pointer_now`.
+    `a_reply_is_not_sent_to_a_title_that_only_just_came`, `a_question_stays_as_it_is_while_the_taskbar_comes_and_goes` (and a message
+    that the pointer holds) and `a_press_is_for_what_is_under_the_pointer_now`.
   - `a_question_that_counts_is_answered_and_put_away` and `a_pointer_at_rest_holds_the_pop_up_it_is_on` (a finger and typing too).
   - `waiting_questions_leave_a_place_for_everything_else` and `a_warning_of_the_security_monitor_pops_up` (with two questions up).
   - `a_question_over_a_full_screen_window_goes_and_comes_back_after_it` (one screen and two, minimized, another desktop, the film's
-    end), `a_question_is_answered_in_a_list_over_a_full_screen_window` (all three lists) and
-    `a_question_makes_way_for_what_the_panel_opens_in_its_corner`.
+    end), `a_question_is_answered_in_a_list_over_a_full_screen_window` (all three lists),
+    `a_question_makes_way_for_what_the_panel_opens_in_its_corner` and `a_pop_up_is_in_front_of_the_dock_that_comes_out_over_a_film`.
   - `a_waiting_question_has_room_in_every_list` (1366x768 with text at 150 %, 1920x1080 at 175 %, and a screen too low for it).
   - `a_question_is_answered_in_the_notchs_list` and `a_question_is_answered_in_the_list_at_the_right_edge` (mouse, keyboard, its
     program ended, other buttons given, the panel restarted, the light and the high-contrast colours).
@@ -180,8 +180,9 @@ quiet hours, a full-screen window and muted apps:
   screen, that is what I work in: pop-ups come as usual, also while the game or video stays full screen beside it (the bar
   and the dock follow the focus the same way). How long a question stays goes by the main display alone (above).
 - Tested: the rule in `notifyrules.rs`, what counts as a question in `packages/panel/src/notify.rs`, and end to end on the headless
-  compositor with two screens, a full-screen stand-in window and a stand-in player
-  (`a_full_screen_window_keeps_notifications_quiet` in `packages/compositor/tests/apps.rs`).
+  compositor (`packages/compositor/tests/apps.rs`) with two screens, a full-screen stand-in window and a stand-in player
+  (`a_full_screen_window_keeps_notifications_quiet`), and with the main display chosen anew
+  (`pop_ups_go_to_the_main_display_chosen_in_settings`).
 
 ## Replying from a pop-up
 Chat apps (through libnotify or Electron) can ask for a reply typed into the notification: they offer the action `inline-reply`,

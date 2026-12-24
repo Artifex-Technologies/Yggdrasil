@@ -787,14 +787,18 @@ fn watch_sender(sender: String, tx: calloop::channel::Sender<NMsg>, until_gone: 
 }
 
 /// Whether the bus says that the connection `name` is gone. Asked on a connection made for it: the thread that would read the answer
-/// on the panel's own is the one that asks. No answer in good time says nothing.
+/// on the panel's own is the one that asks.
 fn is_gone(name: String) -> bool {
+    says_gone(move || {
+        let conn = crate::bus::session()?.build()?;
+        Ok(zbus::blocking::fdo::DBusProxy::new(&conn)?.name_has_owner(name.as_str().try_into()?)?)
+    })
+}
+
+/// Whether `there`, which asks the bus for a program, hears that it is not there. No answer in good time says nothing.
+fn says_gone(there: impl FnOnce() -> zbus::Result<bool> + Send + 'static) -> bool {
     let (tx, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let there = || -> zbus::Result<bool> {
-            let conn = crate::bus::session()?.build()?;
-            Ok(zbus::blocking::fdo::DBusProxy::new(&conn)?.name_has_owner(name.as_str().try_into()?)?)
-        };
         let _ = tx.send(there());
     });
     matches!(answer.recv_timeout(Duration::from_millis(300)), Ok(Ok(false)))
@@ -3027,6 +3031,20 @@ mod tests {
             let drawn = |y: f32| pix.pixel(30, y as u32).unwrap().alpha() > 0;
             assert!(drawn(end - 5.0) && !drawn(end + 1.0), "{h}: drawn down to the foot, not over it");
         }
+    }
+
+    /// YGG-566: only a bus that says so makes a program gone, and its question anybody's: one that does not answer, or cannot be asked,
+    /// does not.
+    #[test]
+    fn a_bus_that_does_not_answer_makes_no_program_gone() {
+        assert!(says_gone(|| Ok(false)) && !says_gone(|| Ok(true)));
+        assert!(!says_gone(|| Err(zbus::Error::InvalidReply)), "it cannot be asked");
+        let (_open, never) = std::sync::mpsc::channel::<()>();
+        let silent = move || {
+            let _ = never.recv();
+            Ok(false)
+        };
+        assert!(!says_gone(silent), "it does not answer");
     }
 
     /// The keyboard leaves a question whose app gives it other buttons, or asks no more; other words alone do not take it off.
