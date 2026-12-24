@@ -1501,7 +1501,7 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/Artifex-Technologies/smithay-yggdrasil?rev=fcafb2ad5fe397e062e0060585060e4400e011d7#fcafb2ad5fe397e062e0060585060e4400e011d7"
+source = "git+https://github.com/Artifex-Technologies/smithay-yggdrasil?rev=7fe64c4992aac5f53dc68d26a70deec33efa134b#7fe64c4992aac5f53dc68d26a70deec33efa134b"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",

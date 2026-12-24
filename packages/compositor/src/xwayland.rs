@@ -525,12 +525,18 @@ impl App {
         }
         // (a client-side shadow is counted in those pixels too: the window keeps its place and size, the X window is placed
         // around it)
-        for w in self.space.elements() {
+        for (w, _) in self.all_windows() {
             if let Some(x) = w.x11_surface() {
                 let r = state::x11_rect(x);
-                state::x11_place(w, r.loc, r.size);
+                state::x11_place(&w, r.loc, r.size);
             }
         }
+        // (as is a menu or a splash screen the window manager placed; one that places itself does so again)
+        for x in self.overlays.iter().filter(|x| !x.is_override_redirect()) {
+            let _ = x.configure(x.last_configure());
+        }
+        // where the pointer is was counted at the old scale
+        self.pointed_early = matches!(self.pointer.current_focus(), Some(state::PtrFocus::X11(..)));
         self.x11_resources(true);
     }
 
@@ -661,7 +667,7 @@ impl XwmHandler for App {
         }
         // the X window as the program made it (with the shadow it draws, if any)
         let geo = window.last_configure();
-        state::x11_took(&window, geo);
+        self.x11_took(&window, geo);
         if helper {
             let _ = window.configure(geo);
             if !self.overlays.iter().any(|x| same(x, &window)) {
@@ -817,7 +823,7 @@ impl XwmHandler for App {
             let (at, size) = (geometry.loc, geometry.size);
             format!("window {} is at {},{} {}x{}", window.window_id(), at.x, at.y, size.w, size.h)
         });
-        state::x11_took(&window, geometry);
+        self.x11_took(&window, geometry);
         self.wake();
         if window.scaled_from().is_some() {
             // (XWayland did not stretch it for a moment: what the pointer was told then is told again, `renew_pointer`)

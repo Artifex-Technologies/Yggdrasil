@@ -3,10 +3,13 @@
 
 mod common;
 
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::*;
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
 use x11rb::connection::Connection;
@@ -961,7 +964,7 @@ fn a_click_at_rest_lands_where_it_is_in_an_x11_window_that_came_or_moved() {
         return;
     }
     let _l = limit(60, "clicks at rest in an X11 window");
-    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
     let mut c = comp.connect();
     c.input();
     let below = c.layer_with(0, Layer::Background, "test-below", Anchor::Top | Anchor::Left, (1000, 600), 0, KeyboardInteractivity::None);
@@ -1025,11 +1028,13 @@ fn a_click_at_rest_lands_where_it_is_in_an_x11_window_that_came_or_moved() {
     assert_eq!(clicked((150, 100), &drag, "dragged"), (vec![(160, 110)], vec![(150, 100)]), "dragged");
     comp.must("pointer 250 200");
 
-    // it comes under the mouse from elsewhere: the X server takes its place soon, or takes longer than it is waited for, or the
-    // click does not wait (it goes to the window all the same, and the next one lands where it is)
+    // it comes under the mouse from elsewhere: the X server takes its place soon, or takes longer than it is waited for, or a
+    // click comes first (which waits as well)
     for (ms, at_once) in [(20, false), (300, false), (0, true)] {
+        let from = comp.log_len();
         place(600, 380);
         comp.wait(10, "the window elsewhere", |c| c.screenshot("HEADLESS-1").count((610, 500, 100, 50), (0, 255, 0)) == 100 * 50);
+        heard_of(&comp, from, (600, 380, 300, 200));
         c.until("the pointer on what is below", |s| s.pointer_on.is_some());
         while_stopped(xwayland, || {
             place(180, 120);
@@ -1038,13 +1043,12 @@ fn a_click_at_rest_lands_where_it_is_in_an_x11_window_that_came_or_moved() {
                 click();
             }
             c.roundtrip();
-            assert!(ms == 20 || c.state.pointer_on.is_none(), "{ms} ms: the pointer is on the window");
+            assert!(ms != 300 || c.state.pointer_on.is_none(), "{ms} ms: the pointer is on the window");
             assert_eq!(c.state.buttons.len(), 0, "what is below hears no click");
         });
         if at_once {
-            comp.wait(10, "the click at once", |_| {
-                matches!(conn.poll_for_event().expect("the X11 connection"), Some(x11rb::protocol::Event::ButtonRelease(_)))
-            });
+            let pressed = clicked((70, 80), &|| (), "the click that came first").1;
+            assert!(pressed == [(70, 80)] || waited_out(&comp, from), "the click that came first: {pressed:?}");
         }
         assert_eq!(clicked((70, 80), &click, "from elsewhere").1, [(70, 80)], "from elsewhere, after {ms} ms");
     }
@@ -1088,6 +1092,541 @@ fn a_click_at_rest_lands_where_it_is_in_an_x11_menu_that_moved_as_it_came() {
         conn.flush().unwrap();
         comp.wait(10, "the menu gone", |c| red(c) == 0);
     }
+}
+
+/// An X11 window that comes under a mouse at rest gets it once the X server has its place there, and a tenth of a second later when
+/// that takes long, though nothing else happens on the desktop meanwhile. So the mouse leaves what was there neither before that nor
+/// much later. XWayland stands still all the time.
+#[test]
+fn the_mouse_goes_to_an_x11_window_that_came_under_it_after_a_tenth_of_a_second_at_the_latest() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "the mouse and an X11 window that came under it");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let mut c = comp.connect();
+    c.input();
+    let below = c.layer_with(0, Layer::Background, "test-below", Anchor::Top | Anchor::Left, (1000, 600), 0, KeyboardInteractivity::None);
+    c.draw_layer(&below, 0xff0000ff);
+    let _prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let id = client_of(&comp, "Prog");
+    let place = |x: i32, y: i32| comp.must(&format!("place {id} {x} {y} 300 200"));
+    comp.must("pointer 250 200");
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    for _ in 0..5 {
+        let from = comp.log_len();
+        place(600, 380);
+        heard_of(&comp, from, (600, 380, 300, 200));
+        c.until("the pointer on what is below", |s| s.pointer_on.is_some());
+        while_stopped(xwayland, || {
+            let placed = Instant::now();
+            place(180, 120);
+            // (no request of this program's own: that would wake the compositor)
+            while c.state.pointer_on.is_some() {
+                assert!(placed.elapsed() < Duration::from_secs(5), "the mouse is still on what was there");
+                c.read();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let after = placed.elapsed();
+            assert!(after >= Duration::from_millis(100), "the X server was waited for {after:?} only");
+        });
+    }
+}
+
+/// An X11 window shown under a mouse at rest, for the first time and again, where the window manager puts it or full screen at once (a
+/// game that starts): a click lands in it where the mouse is. Also on a busy computer, where XWayland shows the window
+/// before it has it at that place.
+#[test]
+fn a_click_at_rest_lands_where_it_is_in_an_x11_window_just_shown() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "clicks at rest in an X11 window just shown");
+    let (comp, display) = with_xwayland_env(&["--size", "1280x800"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    comp.must("pointer 700 500");
+    let shown = |n: usize| {
+        let full = n.is_multiple_of(3);
+        let mut prog = Game::new(&display, "Prog", if full { (1280, 800) } else { (1000, 600) });
+        for again in [false, true] {
+            if again && n.is_multiple_of(2) {
+                prog.new_window((900, 640));
+            }
+            if full {
+                prog.map_full_screen();
+            } else {
+                prog.map();
+            }
+            comp.wait(10, "the window", |c| in_front(c, "Prog", (0x80, 0x80, 0x80)));
+            let what = format!("window {n}, full screen {full}, again {again}");
+            let (from, at) = (comp.log_len(), comp.window("Prog").unwrap().at);
+            let at = ("Prog", (700 - at.0, 500 - at.1));
+            comp.must("click");
+            let heard = presses(&comp, &what, &[&prog]);
+            assert!(heard == at || waited_out(&comp, from), "{what}: {heard:?}, wanted {at:?}\n{}", comp.log_tail(20));
+            // and soon a click waits for nothing, also in one that is where its program made it: the X server never says that it moved
+            comp.wait(10, &format!("{what}: a click that does not wait"), |c| {
+                let from = c.log_len();
+                c.must("click");
+                presses(c, &what, &[&prog]) == at && !c.logged(from, "input waited")
+            });
+            prog.conn.unmap_window(prog.win).unwrap();
+            prog.conn.flush().unwrap();
+            comp.wait(10, "the window gone", |c| c.window("Prog").is_none());
+        }
+    };
+    (0..6).for_each(shown);
+    while_xwayland_is_slow(xwayland_of(&comp).expect("an Xwayland"), &display, || (0..18).for_each(shown));
+}
+
+/// The screen's scale changes while the mouse lies still on an X11 window. X11 programs draw at that scale, so the window and the
+/// mouse in it are elsewhere on the X screen then: a click right after the change lands where the mouse is, as does a later one.
+/// A window on a workspace that is not shown goes with the scale too, and hears a click in its far corner later.
+#[test]
+fn a_click_at_rest_lands_where_it_is_after_the_screens_scale_changed() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "clicks at rest after the scale changed");
+    let (comp, display) = with_xwayland_env(&["--size", "1280x800"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let away = Game::open(&comp, &display, "Away", (300, 200));
+    comp.must(&format!("place {} 200 100 300 200", client_of(&comp, "Away")));
+    comp.must(&format!("send {} 2", client_of(&comp, "Away")));
+    let prog = Game::open(&comp, &display, "Prog", (300, 200));
+    comp.must(&format!("place {} 20 20 300 200", client_of(&comp, "Prog")));
+    comp.must("pointer 220 170");
+    for scale in [1.5, 1.0, 2.0, 1.25, 1.0, 1.5] {
+        let from = comp.log_len();
+        comp.must(&format!("scale HEADLESS-1 {scale}"));
+        let on_x = |n: i32| (n as f64 * scale) as i32;
+        let at = ("Prog", (on_x(200), on_x(150)));
+        for when in ["at once", "later"] {
+            let what = format!("the scale now {scale}, {when}");
+            comp.must("click");
+            let heard = presses(&comp, &what, &[&prog]);
+            assert!(heard == at || when == "at once" && waited_out(&comp, from), "{what}: {heard:?}, wanted {at:?}\n{}", comp.log_tail(20));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let x = (on_x(200), on_x(100), on_x(300), on_x(200));
+        away.settles(&comp, &format!("the scale now {scale}, not shown"), false, (200, 100, 300, 200), x);
+    }
+    comp.must("workspace 2");
+    comp.must("pointer 480 280");
+    comp.must("click");
+    assert_eq!(presses(&comp, "shown again", &[&prog, &away]), ("Away", (420, 270)));
+}
+
+/// A click in the part that an X11 window just became larger by is the window's, though its picture is the smaller one for a moment
+/// more, and so is a turn of the wheel. They went to what is behind the window. XWayland does not get on just then.
+#[test]
+fn a_click_where_an_x11_window_just_grew_to_is_the_windows() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "clicks where an X11 window just grew to");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let behind = Game::open(&comp, &display, "Behind", (800, 500));
+    comp.must(&format!("place {} 50 50 800 500", client_of(&comp, "Behind")));
+    let prog = Game::open(&comp, &display, "Prog", (200, 150));
+    let id = client_of(&comp, "Prog");
+    comp.must("pointer 500 380");
+    for (round, what) in ["click", "wheel 1"].into_iter().cycle().enumerate().take(8) {
+        // (in the last rounds with a shadow of its own around the window, as GTK draws one: its X window begins that far out)
+        let shadow = if round < 4 { 0 } else { 20 };
+        prog.conn.change_property32(PropMode::REPLACE, prog.win, prog.atom("_GTK_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[shadow as u32; 4]).unwrap();
+        let from = comp.log_len();
+        comp.must(&format!("place {id} 180 120 200 150"));
+        let x = (180 - shadow, 120 - shadow, 200 + 2 * shadow, 150 + 2 * shadow);
+        prog.settles(&comp, "small", false, (180, 120, 200, 150), x);
+        heard_of(&comp, from, x);
+        while_stopped(xwayland_of(&comp).expect("an Xwayland"), || {
+            comp.must(&format!("place {id} 180 120 400 300"));
+            comp.must(what);
+        });
+        let heard = presses(&comp, "grown", &[&prog, &behind]);
+        let there = heard == ("Prog", (320 + shadow, 260 + shadow)) || waited_out(&comp, from);
+        assert!(there && comp.focus().contains("Prog"), "{what}, round {round}: {heard:?}, {}\n{}", comp.focus(), comp.log_tail(20));
+    }
+}
+
+/// A click on an X11 menu, notification, splash screen or tooltip waits for nothing, whether it placed itself or the window manager
+/// placed it, also when the scale X11 programs draw at changed while it was open.
+#[test]
+fn a_click_on_an_x11_menu_or_splash_screen_does_not_wait() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "clicks on X11 menus and splash screens");
+    let (comp, display) = with_xwayland_env(&["--size", "1500x900"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let shown: Vec<Game> = ["Itself", "MENU", "NOTIFICATION", "SPLASH", "TOOLTIP"]
+        .into_iter()
+        .zip([100, 300, 500, 700, 900])
+        .map(|(kind, x)| {
+            let prog = Game::new(&display, kind, (140, 100));
+            if kind == "Itself" {
+                let own = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().override_redirect(1);
+                prog.conn.change_window_attributes(prog.win, &own).unwrap();
+            } else {
+                let (kinds, kind) = (prog.atom("_NET_WM_WINDOW_TYPE"), prog.atom(&format!("_NET_WM_WINDOW_TYPE_{kind}")));
+                prog.conn.change_property32(PropMode::REPLACE, prog.win, kinds, AtomEnum::ATOM, &[kind]).unwrap();
+            }
+            prog.conn.configure_window(prog.win, &ConfigureWindowAux::new().x(x).y(300)).unwrap();
+            prog.map();
+            let there = |c: &Compositor| c.screenshot("HEADLESS-1").at(x as usize + 70, 350) == (0x80, 0x80, 0x80);
+            comp.wait(10, "the X11 window", there);
+            prog
+        })
+        .collect();
+    for scale in [1.0, 1.5, 1.0] {
+        let from = comp.log_len();
+        comp.must(&format!("scale HEADLESS-1 {scale}"));
+        for (prog, x) in shown.iter().zip([100, 300, 500, 700, 900]) {
+            // (one that places itself stays where it is in the X server's pixels)
+            let itself = prog.class == "Itself";
+            if scale != 1.0 && !itself {
+                heard_of(&comp, from, (x, 300, 140, 100));
+            }
+            let (s, x_scale) = if itself { (scale, 1.0) } else { (1.0, scale) };
+            comp.must(&format!("pointer {} {}", (x + 70) as f64 / s, 350.0 / s));
+            let from = comp.log_len();
+            while prog.heard().is_some() {}
+            comp.must("click");
+            prog.will_hear(&comp, &format!("{} at {scale}", prog.class), Heard::Pressed((70.0 * x_scale) as i32, (50.0 * x_scale) as i32));
+            // (the log is read a moment after it is written)
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!comp.logged(from, "input waited"), "{} at {scale}: the click waited\n{}", prog.class, comp.log_tail(20));
+        }
+    }
+}
+
+/// A click that waits for the X server is for the window it was made on, as a finger's tap is: when that one is gone by then (minimized
+/// here), or something came over it, nobody hears any of it, and what comes next is heard as always.
+#[test]
+fn a_click_that_waits_is_nobodys_once_its_window_is_gone_or_covered() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "clicks that wait on a window that goes");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let mut c = comp.connect();
+    c.input();
+    let behind = c.window("behind", "Behind");
+    c.draw(&behind, (700, 450), 0xff0000ff);
+    comp.wait(10, "the Wayland window", |c| c.window("behind").is_some());
+    comp.must(&format!("place {} 50 50 700 450", client_of(&comp, "behind")));
+    let prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let (id, xwayland) = (client_of(&comp, "Prog"), xwayland_of(&comp).expect("an Xwayland"));
+    // (the first finger ever gives the seat its touchscreen)
+    comp.must("touch-down 0 900 580");
+    comp.must("touch-up 0");
+    c.touch();
+    for (what, finger) in ["stays", "minimized", "covered"].into_iter().flat_map(|w| [(w, false), (w, true)]) {
+        let from = comp.log_len();
+        comp.must(&format!("activate {id}"));
+        comp.must(&format!("place {id} 150 120 300 200"));
+        heard_of(&comp, from, (150, 120, 300, 200));
+        comp.must("pointer 300 250");
+        let [down, up] = if finger { ["touch-down 0 300 250", "touch-up 0"] } else { ["press", "release"] };
+        c.roundtrip();
+        while prog.heard().is_some() {}
+        (c.state.buttons, c.state.released, c.state.touches) = Default::default();
+        let mut cover = None;
+        while_stopped(xwayland, || {
+            comp.must(&format!("place {id} 180 150 300 200"));
+            comp.must(down);
+            comp.must(up);
+            match what {
+                "minimized" => _ = comp.must(&format!("minimize {id}")),
+                "covered" => {
+                    let l = c.layer_with(0, Layer::Overlay, "cover", Anchor::Top | Anchor::Left, (500, 400), 0, KeyboardInteractivity::None);
+                    c.draw_layer(&l, 0xff303030);
+                    cover = Some(l);
+                }
+                _ => {}
+            }
+            // as long as it may wait, and longer
+            std::thread::sleep(Duration::from_millis(150));
+        });
+        c.roundtrip();
+        let others = (c.state.buttons.len(), c.state.released.len(), c.state.touches.len());
+        assert_eq!(others, (0, 0, 0), "{what}, a finger: {finger}: heard by what is there now\n{}", comp.log_tail(20));
+        if what == "stays" {
+            prog.will_hear(&comp, what, Heard::Pressed(120, 100));
+            continue;
+        }
+        // the next one is what is there now's
+        comp.must(down);
+        comp.must(up);
+        c.until("the next one", |s| if finger { s.touches.iter().any(|t| t.0 == "up") } else { s.released.len() == 1 });
+        let downs = if finger { c.state.touches.iter().filter(|t| t.0 == "down").count() } else { c.state.buttons.len() };
+        assert_eq!(downs, 1, "{what}, a finger: {finger}: the next one\n{}", comp.log_tail(20));
+        if let Some(l) = cover {
+            l.layer.destroy();
+            l.surface.destroy();
+            c.roundtrip();
+        }
+    }
+}
+
+/// A program that leaves full screen and closes its window while a button is held on it (it quits as it is clicked): the desktop
+/// answers right after the button is let go. It stood still for the tenth of a second the X server may take.
+#[test]
+fn a_button_let_go_over_a_window_that_went_does_not_hold_up_the_desktop() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a button let go over a window that went");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let _other = Game::open(&comp, &display, "Other", (300, 200));
+    // (a computer that is busy is late for its own reasons now and then: once in time is enough)
+    let answers = (0..6).map(|_| {
+        let game = Game::open(&comp, &display, "Game", (640, 400));
+        game.full_screen(true);
+        game.settles(&comp, "full screen", true, (0, 0, 1000, 600), (0, 0, 1000, 600));
+        comp.must("pointer 700 500");
+        while game.heard().is_some() {}
+        comp.must("press");
+        game.will_hear(&comp, "the press", Heard::Pressed(700, 500));
+        game.full_screen(false);
+        game.conn.destroy_window(game.win).unwrap();
+        game.conn.flush().unwrap();
+        comp.wait(10, "the game gone", |c| c.window("Game").is_none());
+        comp.must("release");
+        let asked = Instant::now();
+        comp.must("clock");
+        asked.elapsed()
+    });
+    let soonest = answers.min().unwrap();
+    assert!(soonest < Duration::from_millis(50), "the desktop's next answer took {soonest:?} at the least");
+}
+
+/// A click waits until the X server has its window where it is seen, but not longer than a tenth of a second, as the X server may be
+/// held up for long; and one on a window that did not change does not wait at all.
+#[test]
+fn a_click_waits_for_the_x_server_a_tenth_of_a_second_at_most() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "how long a click waits for the X server");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let _prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let mut c = comp.connect();
+    let other = c.window("other", "Other");
+    c.draw(&other, (300, 200), 0xff0000ff);
+    comp.wait(10, "the other window", |c| c.window("other").is_some());
+    let (id, id_other) = (client_of(&comp, "Prog"), client_of(&comp, "other"));
+    let place = |id: &str, x: i32, y: i32| comp.must(&format!("place {id} {x} {y} 300 200"));
+    place(&id_other, 600, 350);
+    let from = comp.log_len();
+    place(&id, 180, 120);
+    heard_of(&comp, from, (180, 120, 300, 200));
+    comp.must("pointer 250 200");
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    // (the click gives the window the keyboard as it goes out)
+    let clicked = || comp.focus().contains("Prog");
+    for moved in [false, true, false] {
+        comp.must(&format!("activate {id_other}"));
+        comp.wait(10, "the keyboard elsewhere", |_| !clicked());
+        let from = comp.log_len();
+        while_stopped(xwayland, || {
+            if moved {
+                place(&id, 200, 150);
+            }
+            let sent = Instant::now();
+            comp.must("click");
+            if !moved {
+                return assert!(clicked(), "a click on a window that did not change waits");
+            }
+            std::thread::sleep(Duration::from_millis(80));
+            let already = clicked();
+            assert!(!already || sent.elapsed() >= Duration::from_millis(100), "not waited for the X server");
+            // (nothing else happens on the desktop, and to be asked would wake it: the first answer after that says it)
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(clicked(), "the click is still waiting");
+        });
+        if moved {
+            heard_of(&comp, from, (200, 150, 300, 200));
+        }
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore ZwpVirtualKeyboardManagerV1);
+wayland_client::delegate_noop!(State: ignore ZwpVirtualKeyboardV1);
+
+/// An on-screen keyboard (tests/vkbd.rs) with the session's keymap.
+fn on_screen_keyboard(c: &mut Client) -> ZwpVirtualKeyboardV1 {
+    c.input();
+    c.until("the keymap", |s| !s.keymap_text.is_empty());
+    let mgr: ZwpVirtualKeyboardManagerV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("zwp_virtual_keyboard_manager_v1");
+    let keyboard = mgr.create_virtual_keyboard(&c.seat, &c.qh, ());
+    let (file, text) = (c.dir.join("osk-keymap"), format!("{}\0", c.state.keymap_text));
+    std::fs::write(&file, &text).unwrap();
+    // (1: XKB_KEYMAP_FORMAT_TEXT_V1)
+    keyboard.keymap(1, std::fs::File::open(&file).unwrap().as_fd(), text.len() as u32);
+    c.roundtrip();
+    keyboard
+}
+
+/// What the hands do after a press that waits for the X server comes after it, each once and in its order: the mouse moved with the
+/// button held, the button let go, the wheel, also over another window, a key; a finger moved and lifted, one that the touchscreen
+/// cancels, a key of the on-screen keyboard, a finger on a Wayland panel. All of it is where the windows are seen, on the X screen
+/// too; in the same order when the X server is held up for longer than it is waited for.
+#[test]
+fn what_follows_a_press_that_waits_comes_after_it() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::Event::{ButtonPress, ButtonRelease, KeyPress, MotionNotify};
+    let _l = limit(90, "what follows a press that waits");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let open = |name: &str| {
+        let prog = Game::open(&comp, &display, name, (300, 200));
+        let events = EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::KEY_PRESS;
+        let events = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(events);
+        prog.conn.change_window_attributes(prog.win, &events).unwrap().check().unwrap();
+        prog
+    };
+    // (the second one has the keyboard)
+    let (other, prog) = (open("Other"), open("Prog"));
+    let place = |g: &Game, x: i32, y: i32| comp.must(&format!("place {} {x} {y} 300 200", client_of(&comp, &g.class)));
+    // what one heard, `wanted` or more, from the first that is no movement on: which button or key, where in it and on the X screen
+    type Heard = (&'static str, u8, (i16, i16), (i16, i16));
+    let heard = |g: &Game, wanted: usize| {
+        let (mut last, mut heard) = (Instant::now(), Vec::<Heard>::new());
+        while heard.len() < wanted || last.elapsed() < Duration::from_millis(50) {
+            let what = match g.conn.poll_for_event().unwrap() {
+                Some(MotionNotify(e)) => ("moved", 0, (e.event_x, e.event_y), (e.root_x, e.root_y)),
+                Some(ButtonPress(e)) => ("press", e.detail, (e.event_x, e.event_y), (e.root_x, e.root_y)),
+                Some(ButtonRelease(e)) => ("release", e.detail, (e.event_x, e.event_y), (e.root_x, e.root_y)),
+                Some(KeyPress(e)) => ("key", e.detail, (e.event_x, e.event_y), (e.root_x, e.root_y)),
+                Some(_) => continue,
+                None if last.elapsed() > Duration::from_secs(5) => break,
+                None => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+            };
+            last = Instant::now();
+            // (a movement to where it is already is none)
+            if what.0 != "moved" || heard.last().is_some_and(|l| l.2 != what.2) {
+                heard.push(what);
+            }
+        }
+        heard
+    };
+    let mut osk = comp.connect();
+    let keyboard = on_screen_keyboard(&mut osk);
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    // (XWayland drops the very first tap when it is over at once)
+    comp.must("touch-down 0 900 100");
+    std::thread::sleep(Duration::from_millis(20));
+    comp.must("touch-up 0");
+    let corner = (Anchor::Bottom | Anchor::Right, (50, 50));
+    let panel = osk.layer_with(0, Layer::Top, "test-panel", corner.0, corner.1, 0, KeyboardInteractivity::None);
+    osk.draw_layer(&panel, 0xff0000ff);
+    osk.touch();
+    // the place of the mouse or the finger in each window, and on the screen
+    let at = |x: i16, y: i16| ((x - 180, y - 120), (x, y));
+    let at_other = |x: i16, y: i16| ((x - 180, y - 350), (x, y));
+    for (finger, held) in [(false, 3), (true, 3), (false, 300), (true, 300)] {
+        let from = comp.log_len();
+        for (g, y) in [(&prog, 20), (&other, 380)] {
+            place(g, 600, y);
+            g.settles(&comp, "elsewhere", false, (600, y, 300, 200), (600, y, 300, 200));
+            heard_of(&comp, from, (600, y, 300, 200));
+        }
+        // (the mouse is not where the finger comes down: X has one pointer for both)
+        comp.must(if finger { "pointer 540 300" } else { "pointer 250 200" });
+        while prog.heard().or(other.heard()).is_some() {}
+        while_stopped(xwayland, || {
+            place(&prog, 180, 120);
+            place(&other, 180, 350);
+            let mouse = ["press", "pointer 260 210", "pointer-move 10 10", "release", "wheel 1"];
+            let further = ["pointer 250 400", "wheel 1", "pointer 260 410", "wheel 1", "key a"];
+            let touch = ["touch-down 0 250 200", "touch-move 0 260 210", "touch-up 0", "touch-down 0 260 210", "touch-cancel"];
+            for what in if finger { touch.to_vec() } else { [mouse, further].concat() } {
+                comp.must(what);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if finger {
+                // (A, as the kernel counts the keys; X adds 8)
+                keyboard.key(1, 30, 1);
+                keyboard.key(2, 30, 0);
+                osk.roundtrip();
+                comp.must("touch-down 1 975 575");
+                comp.must("touch-up 1");
+            }
+            std::thread::sleep(Duration::from_millis(held));
+        });
+        let wheel = |at| [("press", 5, at), ("release", 5, at)];
+        let wanted = if finger {
+            let touch = [("press", 1, at(250, 200)), ("moved", 0, at(260, 210)), ("release", 1, at(260, 210))];
+            let cancelled = [("press", 1, at(260, 210)), ("release", 1, at(260, 210)), ("key", 38, at(260, 210))];
+            vec![(&prog, [touch, cancelled].concat())]
+        } else {
+            let mouse = [("press", 1, at(250, 200)), ("moved", 0, at(260, 210)), ("moved", 0, at(270, 220)), ("release", 1, at(270, 220))];
+            let further = [&wheel(at_other(250, 400))[..], &[("moved", 0, at_other(260, 410))], &wheel(at_other(260, 410))];
+            vec![(&prog, [&mouse[..], &wheel(at(270, 220)), &[("key", 38, at(260, 410))]].concat()), (&other, further.concat())]
+        };
+        for (g, wanted) in wanted {
+            let heard = heard(g, wanted.len());
+            let same = heard.iter().map(|h| (h.0, h.1)).eq(wanted.iter().map(|w| (w.0, w.1)));
+            // (XWayland cuts fractions off, a finger's twice)
+            let near = |a: (i16, i16), b: (i16, i16)| (b.0 - 2..=b.0).contains(&a.0) && (b.1 - 2..=b.1).contains(&a.1);
+            // (a key goes to its window wherever the pointer is)
+            let in_it = heard.iter().zip(&wanted).all(|(h, w)| h.0 == "key" || near(h.2, w.2 .0));
+            let on_screen = heard.iter().zip(&wanted).all(|(h, w)| near(h.3, w.2 .1)) || waited_out(&comp, from);
+            let what = format!("a finger {finger}, held up {held} ms, {}", g.class);
+            assert!(same && in_it && on_screen, "{what}: {heard:?}, wanted {wanted:?}\n{}", comp.log_tail(40));
+        }
+        if finger {
+            osk.until("the finger on the panel", |s| s.touches.len() >= 4);
+            let heard: Vec<&str> = osk.state.touches.drain(..).map(|t| t.0).collect();
+            assert_eq!(heard, ["down", "frame", "up", "frame"], "the panel");
+        }
+    }
+}
+
+/// A click that waits for the X server as the screen is locked goes to its window (to XWayland, as its Wayland messages say) before
+/// that: it was made on the desktop, and the lock screen hears nothing of it.
+#[test]
+fn a_click_that_waits_as_the_screen_is_locked_is_the_windows() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a click that waits as the screen is locked");
+    let (comp, display) =
+        with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1"), ("WAYLAND_DEBUG", "client")], |_| {});
+    let prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let id = client_of(&comp, "Prog");
+    comp.must(&format!("place {id} 600 380 300 200"));
+    prog.settles(&comp, "elsewhere", false, (600, 380, 300, 200), (600, 380, 300, 200));
+    comp.must("pointer 250 200");
+    // (its left button)
+    let pressed = |c: &Compositor| c.logged(0, ", 272, 1)");
+    let mut lock = None;
+    while_stopped(xwayland_of(&comp).expect("an Xwayland"), || {
+        comp.must(&format!("place {id} 180 120 300 200"));
+        comp.must("click");
+        lock = Some(Locker::ask(&comp));
+    });
+    let mut lock = lock.unwrap();
+    lock.c.input();
+    lock.draw(0, 0xffff0000);
+    lock.until_told();
+    comp.wait(5, "the window's press", pressed);
+    comp.must("click right");
+    lock.c.until("a click on the lock screen", |s| !s.released.is_empty());
+    assert_eq!(lock.c.state.buttons, [0x111], "what the lock screen hears");
 }
 
 /// X11 menus and tooltips are drawn over every panel: while one lies over an alert (the Overlay layer), the screen does not count as
@@ -2144,7 +2683,7 @@ fn xwayland_stays_when_a_window_of_a_picked_resolution_is_resized() {
     // no window decorations, as games ask (Motif: flags MWM_HINTS_DECORATIONS, decorations 0): all of the window is its picture
     let motif = conn.intern_atom(false, b"_MOTIF_WM_HINTS").unwrap().reply().unwrap().atom;
     conn.change_property32(PropMode::REPLACE, game.win, motif, motif, &[2, 0, 0, 0, 0]).unwrap().check().unwrap();
-    comp.wait(10, "the game's window", |c| c.window("Game").is_some());
+    comp.wait(10, "the game's window", |c| in_front(c, "Game", (255, 0, 0)));
     let id = client_of(&comp, "Game");
     // the game picks 1920x1080
     let root = conn.setup().roots[0].root;
@@ -2223,6 +2762,36 @@ fn while_xwayland_is_slow(xwayland: u32, display: &str, then: impl FnOnce()) {
         });
         then();
     });
+}
+
+/// Soon one of these programs hears a press: which, and where in its window.
+fn presses<'a>(comp: &Compositor, what: &str, programs: &[&'a Game]) -> (&'a str, (i32, i32)) {
+    let start = Instant::now();
+    loop {
+        for p in programs {
+            while let Some(h) = p.heard() {
+                if let Heard::Pressed(x, y) = h {
+                    return (&p.class, (x, y));
+                }
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{what}: no press\n{}", comp.log_tail(20));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The compositor has heard from the X server that a window is here, since its log had `from` lines (`YGGDRASIL_COMPOSITOR_DEBUG` set): no
+/// older word of it is on its way any more, that could pass for the answer to what is asked next.
+fn heard_of(comp: &Compositor, from: usize, (x, y, w, h): Rect) {
+    comp.wait(10, "the X server's word", |c| c.logged(from, &format!(" is at {x},{y} {w}x{h}")));
+}
+
+/// Has input waited for the X server as long as it may, since the compositor's log had `from` lines (`YGGDRASIL_COMPOSITOR_DEBUG`
+/// set)? This computer has too much to do then for a test to say where it lands.
+fn waited_out(comp: &Compositor, from: usize) -> bool {
+    // (the log is read a moment after it is written)
+    std::thread::sleep(Duration::from_millis(50));
+    comp.logged(from, "input waited 100ms ")
 }
 
 /// A game as SDL, GLFW and SFML make one: on a connection of its own, a window without decorations (Motif) that picks a
@@ -2404,9 +2973,6 @@ impl Game {
             let place = format!("{} {}", at.0 as f64 + px, at.1 as f64 + py);
             if finger {
                 comp.must(&format!("touch-down 0 {place}"));
-                // (a real finger's shortest tap; XWayland drops its very first one when it is over at once)
-                std::thread::sleep(Duration::from_millis(20));
-                comp.must("touch-up 0");
             } else {
                 comp.must(&format!("pointer {place}"));
                 comp.must("click");
@@ -2424,6 +2990,10 @@ impl Game {
                     }
                 }
             };
+            if finger {
+                // (only now: XWayland drops its very first tap when that is over at once)
+                comp.must("touch-up 0");
+            }
             let heard = (pressed.event_x as i32, pressed.event_y as i32);
             // (XWayland cuts fractions off, a finger's twice: a pixel or two less, never one outside of the picture)
             let less = if finger { 2 } else { 1 };
@@ -2843,6 +3413,212 @@ fn a_press_with_a_resting_pointer_is_the_stretched_games() {
     });
 }
 
+/// A game puts the pointer into its window as it starts, before any X11 program showed one (GLFW does): XWayland emulates that with
+/// a lock once the resting pointer is on the window, and drops the place it is told until that is over. A press landed nowhere,
+/// until the mouse moved: the X server had the pointer outside of the game's smaller window.
+#[test]
+fn a_press_with_a_resting_pointer_is_a_games_that_put_the_pointer_into_its_window() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a press on a game that put the pointer into its window");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    comp.must("pointer 900 600");
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.conn.warp_pointer(x11rb::NONE, game.win, 0, 0, 0, 0, 320, 200).unwrap().check().unwrap();
+    game.pick("HEADLESS-1", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "full screen", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 640, 400));
+    comp.must("click");
+    game.will_hear(&comp, "a press at rest", Heard::Pressed(450, 300));
+}
+
+/// A press right after a game picked another resolution, before XWayland works with its window at that size, is the game's too, as
+/// is a finger put down then: they wait for it (YGG-481). They went to the launcher behind the game, or to the wrong place in it: the
+/// X server still had the pointer where the game's larger window was, and that window is smaller now.
+#[test]
+fn a_press_as_a_game_changes_its_resolution_is_the_games() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "presses as a game changes its resolution");
+    let (comp, display) = with_xwayland_env(&["--size", "1280x800"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let launcher = Game::open(&comp, &display, "Launcher", (1000, 700));
+    comp.must(&format!("place {} 100 50 1000 700", client_of(&comp, "Launcher")));
+    launcher.settles(&comp, "the launcher", false, (100, 50, 1000, 700), (100, 50, 1000, 700));
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "full screen", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 1280, 800));
+    comp.must("pointer 900 600");
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    let (sizes, mut before) = ([(640, 400), (1280, 800), (800, 600), (640, 400), (800, 600), (1280, 800)], (1280, 800));
+    // how many came at a time that says something: with XWayland held up as a stretch begins, as one changes or ends, and without
+    let mut judged = [0, 0, 0];
+    for n in 0..72 {
+        // half of the time XWayland does not get on just then, as on a busy computer; else the press is 0 to 8 ms after the
+        // resolution. A third of them are a finger's.
+        let (size, held, ms, finger) = (sizes[n % 6], n / 6 % 2 == 1, n as u64 * 5 % 9, n / 12 % 3 == 2);
+        let what = format!("press {n}, XWayland held up: {held}, {ms} ms after {before:?} became {size:?}, a finger: {finger}");
+        let from = comp.log_len();
+        let press = || drop(comp.must(if finger { "touch-down 0 900 600" } else { "click" }));
+        game.pick("HEADLESS-1", size);
+        let known = if held {
+            while_stopped(xwayland, || {
+                press();
+                std::thread::sleep(Duration::from_millis(3));
+            });
+            false
+        } else {
+            // (the window manager hears of the resolution, then of the name: before that a press is one on the old window)
+            let name = format!("Game {n}");
+            game.conn.change_property8(PropMode::REPLACE, game.win, AtomEnum::WM_NAME, AtomEnum::STRING, name.as_bytes()).unwrap();
+            game.conn.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(ms));
+            let known = comp.window("Game").is_some_and(|w| w.title == name);
+            press();
+            known
+        };
+        let (who, (x, y)) = presses(&comp, &what, &[&launcher, &game]);
+        if finger {
+            comp.must("touch-up 0");
+        }
+        // (XWayland cuts fractions off, a finger's twice, and a mouse pressed after a finger is where that was for X11 programs)
+        let want = (900 * i32::from(size.0) / 1280, 600 * i32::from(size.1) / 800);
+        let right = who == "Game" && (want.0 - 2..=want.0).contains(&x) && (want.1 - 2..=want.1).contains(&y);
+        let says = (known || comp.logged(from, "input waited")) && (right || !waited_out(&comp, from));
+        assert!(right || !says, "{what}: {who} at {x},{y}, wanted {want:?}\n{}", comp.log_tail(20));
+        judged[if !held { 2 } else { usize::from(before != (1280, 800)) }] += says as usize;
+        if who != "Game" {
+            comp.must(&format!("activate {}", client_of(&comp, "Game")));
+        }
+        before = size;
+    }
+    assert!(
+        judged[0] >= 8 && judged[1] >= 12 && judged[2] >= 18,
+        "of 12, 24 and 36 presses {judged:?} at a time that says something\n{}",
+        comp.log_tail(20)
+    );
+}
+
+/// A press that the compositor finds together with a stretched game's picked resolution, made just before or just after it, as on a
+/// busy computer, is the game's too, at the pointer's place in the new picture (YGG-481). The X server's word of the resolution comes
+/// later still, but XWayland stretches the game no longer.
+#[test]
+fn a_press_found_together_with_a_picked_resolution_is_the_games() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "presses found together with a resolution");
+    let (comp, display) = with_xwayland_env(&["--size", "1280x800"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let launcher = Game::open(&comp, &display, "Launcher", (1000, 700));
+    comp.must(&format!("place {} 100 50 1000 700", client_of(&comp, "Launcher")));
+    launcher.settles(&comp, "the launcher", false, (100, 50, 1000, 700), (100, 50, 1000, 700));
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.full_screen(true);
+    comp.must("pointer 900 600");
+    game.pick("HEADLESS-1", (640, 400));
+    game.covers(&comp, "640x400 picked", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 640, 400));
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    for n in 0..16 {
+        let (size, first, finger) = ([(800, 600), (640, 400)][n % 2], n / 2 % 2 == 0, n / 4 % 2 == 1);
+        let what = format!("press {n}, before {size:?} was picked: {first}, a finger: {finger}");
+        while game.heard().is_some() {}
+        let from = comp.log_len();
+        std::thread::scope(|threads| {
+            while_stopped(comp.child.id(), || {
+                let press = || {
+                    threads.spawn(|| comp.must(if finger { "touch-down 0 900 600" } else { "click" }));
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                if first {
+                    press();
+                }
+                game.pick("HEADLESS-1", size);
+                if n >= 8 {
+                    game.draw((size.0.into(), size.1.into()));
+                }
+                // (XWayland tells the compositor of it just before it has nothing left to do)
+                while !std::fs::read_to_string(format!("/proc/{xwayland}/stat")).unwrap().contains(") S ") {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if !first {
+                    press();
+                }
+            });
+        });
+        let (who, (x, y)) = presses(&comp, &what, &[&launcher, &game]);
+        if finger {
+            comp.must("touch-up 0");
+        }
+        // (XWayland cuts fractions off, a finger's twice, and a mouse pressed after a finger is where that was for X11 programs)
+        let want = (900 * i32::from(size.0) / 1280, 600 * i32::from(size.1) / 800);
+        let right = who == "Game" && (want.0 - 2..=want.0).contains(&x) && (want.1 - 2..=want.1).contains(&y);
+        assert!(right || waited_out(&comp, from), "{what}: {who} at {x},{y}, wanted {want:?}\n{}", comp.log_tail(20));
+        game.settles(&comp, &what, true, (0, 0, 1280, 800), (0, 0, size.0.into(), size.1.into()));
+    }
+}
+
+/// XWayland stretches a game no longer though its window stays where it is, as big as it is: one of the size it picked, in the screen's
+/// corner, that was full screen for a while, and then sets the screen's own resolution back. A press lands where the pointer rests;
+/// it landed where that was in the stretched picture, as the end of the stretching was never told.
+#[test]
+fn a_press_lands_where_the_pointer_rests_once_a_game_is_no_longer_stretched_in_place() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a resting pointer as a stretching ends in place");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    let corner = (0, 0, 640, 400);
+    comp.must(&format!("place {} 0 0 640 400", client_of(&comp, "Game")));
+    game.settles(&comp, "in the corner", false, corner, corner);
+    comp.must("pointer 300 200");
+    for round in 0..3 {
+        game.pick("HEADLESS-1", (640, 400));
+        game.full_screen(true);
+        game.covers(&comp, "full screen", ("HEADLESS-1", (0, 0, 1280, 800)), corner);
+        game.full_screen(false);
+        game.settles(&comp, "full screen left", false, corner, corner);
+        while game.heard().is_some() {}
+        game.pick("HEADLESS-1", (1280, 800));
+        // (until it draws, the picture stretched last is what is seen)
+        game.draw((640, 400));
+        let what = format!("the screen's own resolution back, round {round}");
+        game.will_hear(&comp, &what, Heard::Moved(300, 200));
+        while game.heard().is_some() {}
+        comp.must("click");
+        game.will_hear(&comp, &what, Heard::Pressed(300, 200));
+    }
+}
+
+/// The screen itself gets another resolution while a game is stretched over it: its X window stays as it is, and the pointer that rests on
+/// the screen is at another place of its picture. The game hears that, and a press lands there.
+#[test]
+fn a_press_lands_where_the_pointer_rests_after_the_screen_changed_under_a_stretched_game() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a resting pointer as the screen changes under a game");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.pick("HEADLESS-1", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "full screen", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 640, 400));
+    comp.must("pointer 900 600");
+    for (size, at) in [("1920x1080", (300, 222)), ("1280x800", (450, 300))] {
+        while game.heard().is_some() {}
+        comp.must(&format!("resize HEADLESS-1 {size}"));
+        game.will_hear(&comp, &format!("the screen now {size}"), Heard::Moved(at.0, at.1));
+        comp.must("click");
+        game.will_hear(&comp, &format!("the screen now {size}"), Heard::Pressed(at.0, at.1));
+    }
+}
+
 /// The same while the game has the pointer: with a button held on it, confined to its window (a strategy game), and locked (a
 /// first person game), when it hears the pointer's movements alone: no place is one of them, until the lock ends.
 #[test]
@@ -2917,6 +3693,20 @@ fn a_pointer_a_game_has_follows_its_resolution_without_a_jump() {
     game.conn.flush().unwrap();
     is("free");
     game.rests_at(&comp, "the lock ended", (460, 300), &launcher);
+
+    // at the screen's own resolution it is told nothing as a lock ends: XWayland knew where the pointer is
+    game.pick("HEADLESS-1", (1280, 800));
+    game.covers(&comp, "at 1280x800", screen, screen.1);
+    held(cursor);
+    is("locked");
+    while game.heard().is_some() {}
+    game.conn.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+    game.conn.flush().unwrap();
+    is("free");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(game.heard(), None, "told of the pointer as a lock ended, though it is not stretched");
+    game.pick("HEADLESS-1", (800, 600));
+    game.covers(&comp, "at 800x600 again", screen, (0, 0, 800, 600));
 
     // a button held on the game as it is minimized, and as it ends: once it is let go the window behind the game has the pointer,
     // a Wayland program's here (736,400 on the screen, by where the lock left the pointer)
@@ -3181,6 +3971,32 @@ fn a_full_screen_game_covers_the_screen_when_it_comes_back() {
     game.covers(&comp, "the game started again", ("HEADLESS-1", at), at);
 }
 
+/// A full screen X11 window that was minimized and brought back goes back to its own place and size as it leaves full screen. That place
+/// was lost with the minimizing, and the window stayed as big as the screen.
+#[test]
+fn a_full_screen_x11_window_minimized_and_back_keeps_its_own_place() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "an X11 window's own place after full screen");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    let (id, own, screen) = (client_of(&comp, "Game"), (200, 100, 640, 400), (0, 0, 1280, 800));
+    comp.must(&format!("place {id} 200 100 640 400"));
+    game.settles(&comp, "placed", false, own, own);
+    for round in 0..2 {
+        game.full_screen(true);
+        game.settles(&comp, "full screen", true, screen, screen);
+        comp.must(&format!("minimize {id}"));
+        comp.wait(10, "minimized", |c| c.window("Game").is_some_and(|w| w.has("minimized")));
+        comp.must(&format!("activate {id}"));
+        game.settles(&comp, "brought back", true, screen, screen);
+        game.full_screen(false);
+        game.settles(&comp, &format!("full screen left, round {round}"), false, own, own);
+    }
+}
+
 /// XWayland names a program's picked resolutions in a property of its windows (_XWAYLAND_RANDR_EMU_MONITOR_RECTS), and any program
 /// can write that on its own: too few or too many values, of another type or format, thousands of them, no size, a size beyond
 /// any window's, another place. None of that is believed: a full screen window stays as big as the screen, the compositor and
@@ -3229,6 +4045,9 @@ fn picked_resolutions_a_program_makes_up_are_ignored() {
         &[0, 0, 0, 400],
         &[0, 0, 32768, 400],
         &[0, 0, 640, 32768],
+        // (more pixels than XWayland can make a picture of)
+        &[0, 0, 32767, 32767],
+        &[0, 0, 23171, 23170],
         &[0, 0, 65535, 65535],
         &[0, 0, 65536 + 640, 65536 + 400],
         &[0, 0, i32::MAX as u32, i32::MAX as u32],
@@ -3250,13 +4069,68 @@ fn picked_resolutions_a_program_makes_up_are_ignored() {
     let shorts = [0, 0, 640, 400];
     game.conn.change_property16(PropMode::REPLACE, game.win, rects, AtomEnum::CARDINAL, &shorts).unwrap();
     settled("16 bit values written", true, at);
-    // and what XWayland would write is believed, whoever wrote it: also a size larger than the screen, up to a window's largest
+    // and what XWayland would write is believed, whoever wrote it: also a size larger than the screen, up to a window's largest. (It
+    // did stretch the window once, but does not for that: a click does not wait for it)
+    game.pick("HEADLESS-1", (640, 400));
+    game.settles(&comp, "640x400 picked", true, at, (0, 0, 640, 400));
+    game.pick("HEADLESS-1", (1280, 800));
+    game.settles(&comp, "the screen's own picked", true, at, at);
+    comp.must("pointer 100 0");
     for (w, h) in [(640, 400), (1400, 1050), (32767, 1)] {
         write(AtomEnum::CARDINAL, &[0, 0, w, h]);
         game.conn.flush().unwrap();
-        game.settles(&comp, &format!("{w}x{h} written"), true, at, (0, 0, w as i32, h as i32));
+        let what = format!("{w}x{h} written");
+        game.settles(&comp, &what, true, at, (0, 0, w as i32, h as i32));
+        comp.wait(10, &format!("{what}: a click that does not wait"), |c| {
+            let start = Instant::now();
+            c.must("click");
+            presses(c, &what, &[&game]);
+            start.elapsed() < Duration::from_millis(100)
+        });
     }
     assert_eq!(xwayland_of(&comp), Some(xwayland), "the same XWayland all along");
+}
+
+/// A program may write its picked resolution anew thousands of times a second: that slows down its own window, not the desktop, which
+/// answers all the while. Each of them had it wait for the X server, for 20 seconds in a row (YGG-481).
+#[test]
+fn a_program_that_writes_its_resolution_all_the_time_does_not_hold_up_the_desktop() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a resolution written all the time");
+    let (comp, display) = with_xwayland_on(&["--size", "1280x800"], |_| {});
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    let (screen, rects) = (("HEADLESS-1", (0, 0, 1280, 800)), game.atom("_XWAYLAND_RANDR_EMU_MONITOR_RECTS"));
+    game.full_screen(true);
+    game.covers(&comp, "full screen", screen, (0, 0, 1280, 800));
+    let write = |(w, h): (u32, u32)| {
+        game.conn.change_property32(PropMode::REPLACE, game.win, rects, AtomEnum::CARDINAL, &[0, 0, w, h]).unwrap();
+        game.conn.flush().unwrap();
+    };
+    let over = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        let _end = Over(&over);
+        threads.spawn(|| {
+            for size in [(640, 400), (800, 600)].into_iter().cycle().take_while(|_| !over.load(Ordering::Relaxed)) {
+                write(size);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            let asked = Instant::now();
+            comp.must("focus");
+            assert!(asked.elapsed() < Duration::from_secs(1), "no answer for {:?}", asked.elapsed());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    // and the last of them counts, as does one it picks
+    write((1024, 640));
+    game.settles(&comp, "the last one written", true, screen.1, (0, 0, 1024, 640));
+    game.pick("HEADLESS-1", (640, 400));
+    game.covers(&comp, "640x400 picked", screen, (0, 0, 640, 400));
 }
 
 /// YGG-223: XWayland's list of who may connect, as the first X11 program finds it: this account, and root for programs started
