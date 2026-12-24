@@ -699,7 +699,8 @@ impl State {
             ui.add_space(6.0);
             match pct {
                 Some(p) => {
-                    ui.add(egui::ProgressBar::new(p / 100.0).text(format!("{what}{status} {p:.0}%")));
+                    ui.label(RichText::new(format!("{what}{status} {p:.0}%")).color(pal.dim));
+                    ui.add(egui::ProgressBar::new(p / 100.0));
                 }
                 None => {
                     ui.label(RichText::new(format!("{what}{status}")).color(pal.dim));

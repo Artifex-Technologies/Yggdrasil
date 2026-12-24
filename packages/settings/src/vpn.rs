@@ -405,6 +405,7 @@ impl App {
                                     .desired_width(f32::INFINITY)
                                     .font(egui::TextStyle::Monospace),
                             )
+                            .accessible_name("Configuration")
                         });
                     ui.add_space(6.0);
                 });

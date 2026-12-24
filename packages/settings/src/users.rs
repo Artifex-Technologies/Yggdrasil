@@ -195,9 +195,11 @@ pub fn all() -> (Vec<Account>, Vec<(String, String)>) {
     let accounts = match list.as_ref().and_then(|v| v.as_array()) {
         Some(a) => a.iter().filter_map(account_from_json).collect(),
         None => {
-            let p = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-            let g = std::fs::read_to_string("/etc/group").unwrap_or_default();
-            parse_accounts(&p, &g)
+            let read = |path| match crate::fixture::get() {
+                Some(f) => f.file(path),
+                None => std::fs::read_to_string(path).ok(),
+            };
+            parse_accounts(&read("/etc/passwd").unwrap_or_default(), &read("/etc/group").unwrap_or_default())
         }
     };
     let groups = crate::sys::run(helper, &["groups"]).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
