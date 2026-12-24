@@ -208,8 +208,8 @@ jobs:
           # egui apps (eframe's AccessKit), drawn in software as in the headless tests above
           tests/a11y/settings_a11y.sh target/debug/yggdrasil-settings target/debug/minos
           tests/a11y/installer_a11y.sh target/debug/yggdrasil-installer
-      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, the default picture, its accessibility copy)
-        timeout-minutes: 10
+      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, what stands in the way of a restart, the default picture, its accessibility copy)
+        timeout-minutes: 15
         run: |
           cd packages/lock
           YGGDRASIL_TEST_CAGE_REQUIRED=1 cargo test --locked --test greeter_screens

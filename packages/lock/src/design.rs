@@ -115,18 +115,18 @@ const BLACK: Rgba = (0, 0, 0, 255);
 const HC_DIM: Rgba = (230, 230, 230, 255);
 
 /// The colours of one frame: the design's own, or high contrast's.
-struct Ink {
+pub struct Ink {
     hc: bool,
-    text: Rgba,
-    dim: Rgba,
+    pub text: Rgba,
+    pub dim: Rgba,
     hint: Rgba,
     error: Rgba,
-    accent: Rgba,
+    pub accent: Rgba,
     /// Text and signs on the accent.
     on_accent: Rgba,
 }
 
-fn ink(s: &Scene) -> Ink {
+pub fn ink(s: &Scene) -> Ink {
     if s.look.high_contrast {
         // the error colour: 10:1 on black
         Ink {
@@ -145,7 +145,7 @@ fn ink(s: &Scene) -> Ink {
 
 impl Ink {
     /// The design's own colour, or `hc` in high contrast.
-    fn or(&self, own: Rgba, hc: Rgba) -> Rgba {
+    pub fn or(&self, own: Rgba, hc: Rgba) -> Rgba {
         if self.hc {
             hc
         } else {

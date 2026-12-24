@@ -2,7 +2,8 @@
 
 **Lock screen:** type your password, Enter unlocks, Backspace deletes a letter, Esc clears what was typed.
 
-**Login screen:** the same, plus Tab or ↓ / Shift + Tab or ↑ for another user (while nothing is typed) and F2 for another session.
+**Login screen:** the same, plus ↓ / ↑ for another user (while nothing is typed), F2 for another session, and Tab / Shift + Tab for
+the power buttons: Enter or Space on one asks, once more does it, and Esc or typing takes the question back.
 
 **Screenshot** (Print Screen or Win + Shift + S; the screen freezes first):
 
