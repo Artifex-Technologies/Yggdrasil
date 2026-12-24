@@ -86,6 +86,13 @@ impl App {
             self.tap_on_dark_screen(slot, std::time::Instant::now());
             return;
         }
+        if self.waits(self.target_under(pos).map(|(f, _)| f)) {
+            let made_on = self.waits_for();
+            return self.later(move |app| match made_on {
+                Some(x) if !app.target_under(pos).is_some_and(|(on, _)| on.is_x11(&x)) => app.touch_swallowed.push(slot),
+                _ => app.touch_down(slot, pos, time),
+            });
+        }
         self.idle_state.notify_activity(&self.seat);
         let touch = match self.seat.get_touch() {
             Some(t) => t,
@@ -103,6 +110,9 @@ impl App {
     }
 
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.touch_motion(slot, pos, time));
+        }
         self.wake();
         if self.touch_swallowed.contains(&slot) {
             return;
@@ -116,6 +126,9 @@ impl App {
     }
 
     pub fn touch_up(&mut self, slot: TouchSlot, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.touch_up(slot, time));
+        }
         self.wake();
         if let Some(i) = self.touch_swallowed.iter().position(|s| *s == slot) {
             self.touch_swallowed.remove(i);
@@ -156,12 +169,18 @@ impl App {
 
     /// The end of a group of touch changes (libinput says when; the headless commands after each one).
     pub fn touch_frame(&mut self) {
+        if self.waits(None) {
+            return self.later(App::touch_frame);
+        }
         if let Some(touch) = self.seat.get_touch() {
             touch.frame(self);
         }
     }
 
     pub fn touch_cancel(&mut self) {
+        if self.waits(None) {
+            return self.later(App::touch_cancel);
+        }
         self.touch_swallowed.clear();
         self.fingers.clear();
         if let Some(touch) = self.seat.get_touch() {

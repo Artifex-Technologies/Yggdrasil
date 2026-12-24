@@ -13,7 +13,9 @@
 use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::{PanelConf, TaskbarAlign, TaskbarEdge};
 
+use crate::barplan::{self, Item, Plan, Show, Which};
 use crate::paint::{self, Fonts, Icons, Rgba};
+use crate::pills;
 use crate::shell::{self, Action, Hit, Model};
 
 pub type Rect = (f32, f32, f32, f32);
@@ -26,9 +28,8 @@ pub const THICK_SIDE: f32 = 64.0;
 const BTN: f32 = 40.0;
 const ICON: f32 = 24.0;
 const GAP: f32 = 4.0;
-/// A tray icon's box, and the chevron that opens the hidden ones.
+/// A tray icon's box.
 const TRAY: f32 = 28.0;
-const MORE: f32 = 18.0;
 /// The room kept at both ends.
 const END: f32 = 8.0;
 /// How far the menus and cards it opens stay from it and from the screen's sides.
@@ -174,76 +175,32 @@ fn short_date(date: &str) -> &str {
     date.split_once(' ').map(|(_, d)| d).unwrap_or(date)
 }
 
-/// One of the far end's pieces before it is placed: what it does, how long it is along the taskbar, and how it is drawn.
-enum Tail {
-    Clock {
-        time: String,
-        date: String,
-    },
-    /// The status button: the network's and the sound's icons, and the battery (its add-on's index) on a laptop.
-    Status {
-        battery: Option<usize>,
-    },
-    Tray(usize),
-    More(Vec<String>),
-    Addon(usize),
-}
-
-/// The far end's pieces, from the end inwards, and their lengths: the clock, the status button, the tray's icons (as many as
-/// `room` leaves place for, the rest behind the chevron with the ones the apps keep hidden) and the bar add-ons. The battery's
-/// add-on is not among them: the status button shows the battery.
-fn tail(m: &Model, edge: TaskbarEdge, fonts: &Fonts, room: f32) -> Vec<(Tail, f32)> {
+/// The far end's things for the plan (barplan.rs), from the end inwards: the clock, the status button (it shows the battery, which has
+/// no place of its own here), the tray's icons, the arrow and the bar add-ons.
+fn far_end(m: &Model, s: f32, edge: TaskbarEdge, fonts: &Fonts, icons: &mut Icons, ink: Rgba) -> Vec<Item> {
     let vertical = edge.vertical();
-    let mut out: Vec<(Tail, f32)> = vec![];
-    let (time, date) = (m.clock.clone(), if vertical { short_date(&m.date).to_string() } else { m.date.clone() });
+    let wide = |size: f32, text: &str| paint::text_width(&fonts.regular, size, text);
     // the bell beside the time (under it on a side taskbar)
-    let clock_len = if vertical {
-        BTN + 4.0 + BELL_SLOT
+    let clock = if vertical {
+        Item::new(Which::Clock, BTN + 4.0 + BELL_SLOT)
     } else {
-        paint::text_width(&fonts.regular, 12.0, &time).max(paint::text_width(&fonts.regular, 11.5, &date)) + 20.0 + BELL_SLOT
+        let time = wide(12.0, &m.clock) + 20.0 + BELL_SLOT;
+        Item { small: Some(time), ..Item::new(Which::Clock, time.max(wide(11.5, &m.date) + 20.0 + BELL_SLOT)) }
     };
-    out.push((Tail::Clock { time, date }, clock_len));
-    let battery = m.addons.iter().position(|a| a.id == shell::BATTERY_ADDON && shell::battery_pill(a).is_some());
-    let status_len = status_len(vertical, battery.is_some());
-    out.push((Tail::Status { battery }, status_len));
-    let used = clock_len + GAP + status_len + GAP;
-    // the add-ons go nearest the middle, but their room is set aside before the tray's icons are counted
-    let addons: Vec<(usize, f32)> = m
-        .addons
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| a.id != shell::BATTERY_ADDON && !(a.off || (a.text.is_empty() && a.icon.is_empty())))
-        .map(|(i, a)| {
-            let len = if vertical || a.text.is_empty() {
-                TRAY
-            } else {
-                let icon = if a.icon.is_empty() { 0.0 } else { 20.0 };
-                paint::text_width(&fonts.regular, 12.0, &a.display(m.now_secs)) + 20.0 + icon
-            };
-            (i, len)
-        })
-        .collect();
-    let addons_len: f32 = addons.iter().map(|(_, l)| l + GAP).sum();
-    let in_tray = |t: &&crate::tray::TrayItem| crate::addons::stands_for(&m.addons, &t.id).is_none();
-    let shown: Vec<(usize, &crate::tray::TrayItem)> = m.tray.iter().enumerate().filter(|(_, t)| in_tray(t) && t.shown()).collect();
-    let any_hidden = m.tray.iter().filter(in_tray).any(|t| !t.shown());
-    let mut fit = shown.len().min(8);
-    let fits = |n: usize, chevron: bool| used + n as f32 * (TRAY + GAP) + if chevron { MORE + GAP } else { 0.0 } + addons_len <= room;
-    while fit > 0 && !fits(fit, any_hidden || fit < shown.len()) {
-        fit -= 1;
-    }
-    for (i, _) in shown.iter().take(fit) {
-        out.push((Tail::Tray(*i), TRAY));
-    }
-    if any_hidden || fit < shown.len() {
-        let mut keys: Vec<String> = shown[fit..].iter().map(|(_, t)| t.key.clone()).collect();
-        keys.extend(m.tray.iter().filter(in_tray).filter(|t| !t.shown()).map(|t| t.key.clone()));
-        out.push((Tail::More(keys), MORE));
-    }
-    for (i, len) in addons.into_iter().rev() {
-        out.push((Tail::Addon(i), len));
-    }
-    out
+    let mut v = vec![clock, Item::new(Which::Status, status_len(vertical, pills::battery(m).is_some()))];
+    v.extend(pills::tray_items(m, TRAY));
+    v.push(Item::new(Which::Arrow, pills::ARROW));
+    v.extend(pills::with_pill(m).map(|a| {
+        let icon = pills::icon_there(a, s, icons, STATUS_ICON, a.level.colour(ink));
+        if vertical || a.text.is_empty() {
+            // its icon alone, if it has one: no countdown is to be seen then
+            return Item { counts: a.counts().filter(|_| !icon), ..pills::addon_item(a, TRAY, None) };
+        }
+        let before = if a.icon.is_empty() { 0.0 } else { 20.0 };
+        let full = wide(12.0, &pills::measured(a, m.now_secs, &fonts.regular)) + 20.0 + before;
+        pills::addon_item(a, full, icon.then_some(TRAY))
+    }));
+    v
 }
 
 /// The room for the bell in the date and time button, and its size.
@@ -264,8 +221,19 @@ fn status_len(vertical: bool, battery: bool) -> f32 {
     }
 }
 
-/// The taskbar on a surface of `pix`'s size (`s` pixels to its units) along `edge`. Returns its click areas in pixels.
-pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fonts, icons: &mut Icons, hover: Option<usize>) -> Vec<Hit> {
+/// The taskbar on a surface of `pix`'s size (`s` pixels to its units) along `edge`. Returns its click areas in pixels. `end` keeps what
+/// its far end showed last.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap and scale, then what to draw, with what, and how it was
+pub fn paint(
+    pix: &mut Pixmap,
+    s: f32,
+    m: &Model,
+    edge: TaskbarEdge,
+    fonts: &Fonts,
+    icons: &mut Icons,
+    hover: Option<usize>,
+    end: &mut Plan,
+) -> Vec<Hit> {
     let vertical = edge.vertical();
     let (w, h) = (pix.width() as f32 / s, pix.height() as f32 / s);
     let (len, thick) = if vertical { (h, w) } else { (w, h) };
@@ -294,43 +262,49 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fon
         }
     };
 
-    // ---- the far end, from the end inwards: the clock, the tray, the add-ons
+    // ---- the far end, from the end inwards: the clock, the status button, the tray, the arrow, the add-ons
     let items = shell::dock_items(m);
     let apps: Vec<&shell::DockItem> = items.iter().filter(|it| it.app_id != shell::TRASH_ID).collect();
-    // the start button and at least a few apps keep their room
-    let room = (len - END * 2.0 - group_len(apps.len().min(4))).max(BTN);
-    let pieces = tail(m, edge, fonts, room);
-    let mut at = len - END;
-    for (p, l) in &pieces {
-        at -= l;
-        let across = match p {
-            Tail::Clock { .. } | Tail::Status { .. } if vertical => thick - 8.0,
-            Tail::Clock { .. } | Tail::Status { .. } => BTN,
+    // the start button and a few apps keep their room; what may not give way takes the apps', never the start button's
+    let room = |apps: usize| len - 2.0 * END - group_len(apps) - GAP;
+    *end = barplan::plan(&far_end(m, s, edge, fonts, icons, lk.text), room(apps.len().min(4)), room(0), GAP, end);
+    let battery = pills::battery(m);
+    for slot in end.shown() {
+        let across = match &slot.which {
+            Which::Clock | Which::Status if vertical => thick - 8.0,
+            Which::Clock | Which::Status => BTN,
             // its text across a side taskbar when it has no icon
-            Tail::Addon(i) if vertical && m.addons[*i].icon.is_empty() => thick - 8.0,
+            Which::Addon(id) if vertical && pills::addon(m, id).is_some_and(|(_, a)| a.icon.is_empty()) => thick - 8.0,
             _ => TRAY,
         };
-        let r = piece(edge, at, *l, thick, across);
+        let r = piece(edge, len - END - slot.at - slot.len, slot.len, thick, across);
         // the status button is two areas (its battery and the rest): pointing at either lights it whole
-        let hot = lit(&hits) || matches!(p, Tail::Status { battery: Some(_) }) && hover == Some(hits.len() + 1);
+        let hot = lit(&hits) || slot.which == Which::Status && battery.is_some() && hover == Some(hits.len() + 1);
         button(pix, r, false, hot);
         let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
-        match p {
-            Tail::Clock { time, date } => {
+        let action = match &slot.which {
+            Which::Clock => {
                 // the time and the date, and the bell after them (the moon while Do not disturb is on) with the unread count
                 let ((tx, ty), (bx, by)) = if vertical {
                     ((cx, r.1 + (r.3 - BELL_SLOT) / 2.0 + 2.0), (cx, r.1 + r.3 - BELL_SLOT / 2.0 - 4.0))
                 } else {
                     ((r.0 + (r.2 - BELL_SLOT) / 2.0 + 2.0, cy), (r.0 + r.2 - BELL_SLOT / 2.0 - 6.0, cy))
                 };
-                let (tw, dw) = (paint::text_width(&fonts.regular, 12.0 * s, time), paint::text_width(&fonts.regular, 11.5 * s, date));
-                paint::draw_text(pix, &fonts.regular, 12.0 * s, tx * s - tw / 2.0, (ty - 7.5) * s, lk.text, time);
-                paint::draw_text(pix, &fonts.regular, 11.5 * s, tx * s - dw / 2.0, (ty + 8.0) * s, lk.dim, date);
+                let mut line = |size: f32, y: f32, c: Rgba, text: &str| {
+                    let w = paint::text_width(&fonts.regular, size * s, text);
+                    paint::draw_text(pix, &fonts.regular, size * s, tx * s - w / 2.0, y * s, c, text);
+                };
+                if slot.show == Show::Small {
+                    line(12.0, ty, lk.text, &m.clock);
+                } else {
+                    line(12.0, ty - 7.5, lk.text, &m.clock);
+                    line(11.5, ty + 8.0, lk.dim, if vertical { short_date(&m.date) } else { &m.date });
+                }
                 crate::centre::bell(pix, s, icons, (bx, by), BELL, m.conf.notify_dnd, lk.text);
                 crate::centre::badge(pix, s, fonts, (bx + 8.5, by - 7.5), m.notifs.unread_count());
-                hits.push(Hit { rect: px(r), action: Action::Clock });
+                Action::Clock
             }
-            Tail::Status { battery } => {
+            Which::Status => {
                 let (vol, muted) = m.fylgja.snap.master.unwrap_or((100, false));
                 let names = [m.status.net.icon(), crate::quick::volume_icon(vol, muted)];
                 let isz = (STATUS_ICON * s) as u32;
@@ -346,60 +320,50 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fon
                     }
                     a += STATUS_SLOT;
                 }
-                if let Some(i) = *battery {
-                    if let Some((pct, charging, level)) = crate::quick::battery(m) {
-                        let slot = if vertical { STATUS_SLOT } else { BATTERY_SLOT };
-                        let (bx, by) = if vertical { (cx - 12.5, a + slot / 2.0) } else { (a + (slot - 25.0) / 2.0, cy) };
-                        shell::draw_battery(pix, s, bx, by, pct, charging, level, lk.text);
-                        let br = if vertical { (r.0, a, r.2, slot) } else { (a, r.1, slot, r.3) };
-                        hits.push(Hit { rect: px(br), action: Action::QuickBattery(i) });
-                    }
+                if let Some((i, v, pct, charging)) = battery {
+                    let slot = if vertical { STATUS_SLOT } else { BATTERY_SLOT };
+                    let (bx, by) = if vertical { (cx - 12.5, a + slot / 2.0) } else { (a + (slot - 25.0) / 2.0, cy) };
+                    shell::draw_battery(pix, s, bx, by, pct, charging, v.level, lk.text);
+                    let br = if vertical { (r.0, a, r.2, slot) } else { (a, r.1, slot, r.3) };
+                    hits.push(Hit { rect: px(br), action: Action::QuickBattery(i) });
                 }
-                hits.push(Hit { rect: px(r), action: Action::QuickSettings });
+                Action::QuickSettings
             }
-            Tail::Tray(i) => {
-                let it = &m.tray[*i];
+            Which::Tray(key) => {
+                let Some(it) = m.tray.iter().find(|t| &t.key == key) else { continue };
                 let tsz = (16.0 * s) as u32;
                 let (ix, iy) = ((cx * s - tsz as f32 / 2.0).round() as i32, (cy * s - tsz as f32 / 2.0).round() as i32);
                 match crate::tray::icon_pixmap(it, icons, tsz) {
                     Some(pm) => paint::draw_pixmap(pix, &pm, ix, iy),
                     None => {
-                        let letter: String =
-                            it.title.chars().chain(it.id.chars()).next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+                        let letter = it.letter();
                         let lw = paint::text_width(&fonts.bold, 11.0 * s, &letter);
                         paint::draw_text(pix, &fonts.bold, 11.0 * s, cx * s - lw / 2.0, cy * s, lk.text, &letter);
                     }
                 }
-                hits.push(Hit { rect: px(r), action: Action::Tray(it.key.clone()) });
+                Action::Tray(key.clone())
             }
-            Tail::More(keys) => {
-                // the chevron points to where the list opens: away from the screen's edge
-                let mark = match edge {
-                    TaskbarEdge::Bottom => "˄",
-                    TaskbarEdge::Top => "˅",
-                    TaskbarEdge::Left => "›",
-                    TaskbarEdge::Right => "‹",
+            Which::Arrow => {
+                // it points to where the list opens: away from the screen's edge. Two lines, as our fonts have no sign for up and down
+                let (dx, dy) = match edge {
+                    TaskbarEdge::Bottom => (0.0, -1.0),
+                    TaskbarEdge::Top => (0.0, 1.0),
+                    TaskbarEdge::Left => (1.0, 0.0),
+                    TaskbarEdge::Right => (-1.0, 0.0),
                 };
-                let mw = paint::text_width(&fonts.bold, 13.0 * s, mark);
-                paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - mw / 2.0, cy * s, lk.dim, mark);
-                hits.push(Hit { rect: px(r), action: Action::TrayMore(keys.clone()) });
+                let at = |along: f32, across: f32| ((cx + dx * along - dy * across) * s, (cy + dy * along + dx * across) * s);
+                paint::stroke_lines(pix, &[at(-2.0, -4.0), at(2.0, 0.0), at(-2.0, 4.0)], 1.6 * s, lk.dim);
+                pills::draw_dot(pix, s, m, end, (r.0 + r.2 - 5.0, r.1 + 6.0));
+                Action::Fold
             }
-            Tail::Addon(i) => {
-                let a = &m.addons[*i];
-                let col = match a.level {
-                    crate::addons::Level::Alert => (240, 96, 96, 255),
-                    crate::addons::Level::Warn => (232, 176, 72, 255),
-                    crate::addons::Level::Ok => lk.text,
-                };
-                let isz = (16.0 * s) as u32;
+            Which::Addon(id) => {
+                let Some((i, a)) = pills::addon(m, id) else { continue };
+                let col = a.level.colour(lk.text);
                 let text = a.display(m.now_secs);
-                let only_icon = vertical || text.is_empty();
-                let icon_x = if only_icon { cx - 8.0 } else { r.0 + 10.0 };
-                let drawn = !a.icon.is_empty()
-                    && icons.get_tinted(&a.icon, isz, col).is_some_and(|ic| {
-                        paint::draw_pixmap(pix, ic, (icon_x * s).round() as i32, (cy * s - isz as f32 / 2.0).round() as i32);
-                        true
-                    });
+                let only_icon = vertical || text.is_empty() || slot.show == Show::Small;
+                let icon_x = if only_icon { cx - STATUS_ICON / 2.0 } else { r.0 + 10.0 };
+                let drawn =
+                    !a.icon.is_empty() && pills::draw_icon(pix, s, icons, a, ((icon_x * s).round() as i32, cy * s), STATUS_ICON, col);
                 if !only_icon {
                     let tx = if drawn { r.0 + 30.0 } else { r.0 + 10.0 };
                     paint::draw_text(pix, &fonts.regular, 12.0 * s, tx * s, cy * s, col, &text);
@@ -409,12 +373,14 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fon
                     let sw = paint::text_width(&fonts.regular, 10.5 * s, &short);
                     paint::draw_text(pix, &fonts.regular, 10.5 * s, cx * s - sw / 2.0, cy * s, col, &short);
                 }
-                hits.push(Hit { rect: px(r), action: Action::Addon(*i) });
+                Action::Addon(i)
             }
-        }
-        at -= GAP;
+            // these stand elsewhere, or have no place on a taskbar
+            Which::Start | Which::Desktops | Which::Name | Which::Battery | Which::Unread | Which::Bluetooth | Which::Network => continue,
+        };
+        hits.push(Hit { rect: px(r), action });
     }
-    let tail_len = len - END - at;
+    let tail_len = end.used + GAP;
 
     // ---- the start button and the apps, from the start or in the middle
     let start = group_start(m.conf.taskbar_align, len, group_len(apps.len()), tail_len);
@@ -705,7 +671,7 @@ mod tests {
             let size = if edge.vertical() { (64, 900) } else { (1600, 48) };
             let paint_with = |m: &Model, icons: &mut Icons| {
                 let mut pix = Pixmap::new(size.0, size.1).unwrap();
-                paint(&mut pix, 1.0, m, edge, &fonts, icons, None)
+                paint(&mut pix, 1.0, m, edge, &fonts, icons, None, &mut Plan::default())
             };
             let hits = paint_with(&m, &mut icons);
             assert!(
@@ -722,6 +688,83 @@ mod tests {
             assert_eq!(b + 1, q, "the battery first, then the whole button");
             let (br, qr) = (hits[b].rect, hits[q].rect);
             assert!(br.0 >= qr.0 && br.1 >= qr.1 && br.0 + br.2 <= qr.0 + qr.2 + 0.01 && br.1 + br.3 <= qr.1 + qr.3 + 0.01, "{edge:?}");
+        }
+    }
+
+    /// YGG-585: on a crowded taskbar the add-ons were drawn on over the start button and off the screen. Now they give way, and the apps
+    /// keep their room as long as there is something that can.
+    #[test]
+    fn nothing_on_the_taskbar_is_over_another_or_off_it() {
+        use pills::tests::{faults, model, sets, TEXT_SIZES};
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut bad = vec![];
+        for (name, addons, trays) in sets() {
+            for (text_scale, edge) in TEXT_SIZES.into_iter().flat_map(|t| TaskbarEdge::ALL.map(|e| (t, e))) {
+                let conf =
+                    PanelConf { text_scale, layout: yggdrasil_conf::DesktopLayout::Windows, taskbar_edge: edge, ..PanelConf::default() };
+                let m = model(conf, addons.clone(), trays);
+                let battery = pills::battery(&m).unwrap().0;
+                let mut all = vec![Action::Logo, Action::Clock, Action::QuickSettings, Action::QuickBattery(battery)];
+                all.extend((0..m.addons.len()).filter(|i| *i != battery).map(Action::Addon));
+                all.extend(m.tray.iter().map(|t| Action::Tray(t.key.clone())));
+                for (w, h) in [(1024, 600), (1280, 720), (1366, 768), (1920, 1080), (3440, 1440)] {
+                    let (wide, high) = if edge.vertical() { (thickness(&conf), h) } else { (w, thickness(&conf)) };
+                    let mut pix = Pixmap::new(wide, high).unwrap();
+                    let mut end = Plan::default();
+                    let hits = paint(&mut pix, paint::zoom(&conf), &m, edge, &fonts, &mut icons, None, &mut end);
+                    let mut found = faults(&m, &hits, &end, &pix, &all);
+                    let sign = m.addons.iter().position(|a| yggdrasil_conf::signs::of(&a.id).is_some());
+                    if sign.is_some_and(|i| !hits.iter().any(|h| h.action == Action::Addon(i))) {
+                        found.push("the sign is not on the taskbar".into());
+                    }
+                    let apps = hits.iter().filter(|h| matches!(h.action, Action::Dock(_))).count();
+                    let may_go = |w: &Which| matches!(w, Which::Tray(_) | Which::Addon(_)) && *w != Which::Addon("screen-sharing".into());
+                    if apps < 4 && end.shown().any(|s| may_go(&s.which)) {
+                        found.push(format!("only {apps} apps have room"));
+                    }
+                    bad.extend(found.into_iter().map(|f| format!("{name}, {w} x {h}, {edge:?} at {text_scale} %: {f}")));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} faults, the first: {}", bad.len(), bad[0]);
+    }
+
+    /// Along a side an add-on is its icon alone, so no countdown is to be seen there; one without an icon shows its text.
+    #[test]
+    fn a_countdown_is_to_be_seen_but_for_an_icon_on_a_side() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut counts = |taskbar_edge: TaskbarEdge, icon: &str| {
+            let timer = pills::tests::addon("timer", "Timer", r#"{"text":"Tea {countdown}","until":299}"#, icon);
+            let m = pills::tests::model(PanelConf { taskbar_edge, ..PanelConf::default() }, vec![timer], 0);
+            let size = if taskbar_edge.vertical() { (64, 1200) } else { (1600, 48) };
+            let (mut pix, mut end) = (Pixmap::new(size.0, size.1).unwrap(), Plan::default());
+            paint(&mut pix, 1.0, &m, taskbar_edge, &fonts, &mut icons, None, &mut end);
+            end.counting()
+        };
+        assert_eq!([TaskbarEdge::Bottom, TaskbarEdge::Left].map(|e| counts(e, "timer")), [true, false]);
+        assert_eq!([TaskbarEdge::Bottom, TaskbarEdge::Left].map(|e| counts(e, "")), [true, true]);
+    }
+
+    /// The arrow points away from the screen's edge, to where its list opens: there is ink at its tip and none across from it.
+    #[test]
+    fn the_arrow_points_to_its_list() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        use TaskbarEdge::{Bottom, Left, Right, Top};
+        for (edge, (dx, dy)) in [(Bottom, (0.0, -1.0)), (Top, (0.0, 1.0)), (Left, (1.0, 0.0)), (Right, (-1.0, 0.0))] {
+            let conf = PanelConf { text_scale: 175, taskbar_edge: edge, ..PanelConf::default() };
+            let m = pills::tests::model(conf, vec![], 12);
+            let size = if edge.vertical() { (thickness(&conf), 1200) } else { (1600, thickness(&conf)) };
+            let mut pix = Pixmap::new(size.0, size.1).unwrap();
+            let hits = paint(&mut pix, 1.75, &m, edge, &fonts, &mut icons, None, &mut Plan::default());
+            let r = hits.iter().find(|h| h.action == Action::Fold).unwrap().rect;
+            let at = |along: f32| {
+                let (x, y) = (r.0 + r.2 / 2.0 + dx * along * 1.75, r.1 + r.3 / 2.0 + dy * along * 1.75);
+                pix.pixel(x as u32, y as u32).unwrap().red()
+            };
+            assert!(at(1.4) > at(-2.0) + 60, "{edge:?}: {} at the tip, {} across from it", at(1.4), at(-2.0));
         }
     }
 

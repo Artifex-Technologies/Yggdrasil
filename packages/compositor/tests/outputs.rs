@@ -331,8 +331,12 @@ fn screens_plugged_in_and_out_and_the_windows_move_off() {
     let names: Vec<&str> = c2.state.outputs.iter().map(|o| o.name.as_str()).collect();
     assert_eq!(names, ["HEADLESS-1", "HEADLESS-2"]);
 
-    // on the new screen: a window maximized there, and a floating one in front of it
+    // on the new screen: a window minimized there, one maximized, and a floating one in front of it
     comp.must("pointer 1700 300");
+    let m = c2.window("test.m", "M");
+    c2.draw(&m, (200, 100), RED);
+    let (mx, my, mw, mh) = comp.window("test.m").unwrap().rect();
+    comp.must(&format!("minimize {}", number_of(&comp, "test.m")));
     let b = c2.window("test.b", "B");
     c2.draw(&b, (300, 200), YELLOW);
     comp.must("key super+up");
@@ -345,11 +349,15 @@ fn screens_plugged_in_and_out_and_the_windows_move_off() {
     comp.must("remove-output HEADLESS-2");
     assert_eq!(comp.must("outputs"), ["HEADLESS-1 1280x720 scale=1 at=0,0 logical=1280x720"]);
     assert_eq!(comp.window("test.a").unwrap().rect(), (312, 234, 400, 300));
+    let there = (mx - 1280, my, mw, mh);
+    assert_eq!(comp.window("test.m").unwrap().rect(), there, "the place the minimized one has when it comes back");
     let info = settle(&comp, &mut c2, &b, "test.b", YELLOW);
     assert_eq!(info.rect(), maximized_in((0, 32, 1280, 688)), "maximized in the first screen's free room");
     assert!(info.has("maximized"));
     assert!(comp.ctl("remove-output HEADLESS-1").is_err(), "the last screen stays");
     snapshot!(comp.screenshot("HEADLESS-1"), "outputs-unplugged");
+    comp.must(&format!("activate {}", number_of(&comp, "test.m")));
+    assert_eq!(comp.window("test.m").unwrap().rect(), there, "and has then");
 
     // plugged back in: a name not used before, and the windows stay where they are
     assert_eq!(comp.must("add-output 1024x768@2"), ["HEADLESS-3"]);

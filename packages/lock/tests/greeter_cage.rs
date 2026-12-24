@@ -1,10 +1,11 @@
-//! greeter-cage (src/greeter_cage.rs) with a stand-in `cage` alone on its PATH: a script that only prints its arguments and
-//! the XKB_* variables it was given, so neither the real cage nor the greeter can start. greeter-cage becomes cage (exec: its
-//! exit status is cage's) with the login screen's command line and this machine's layout as yggdrasil_conf::keyboard reads it
-//! from /etc, or US when greeter-cage's standard error says xkb cannot build that layout, and inherited XKB_* variables are
-//! replaced or taken out. The layout expected comes from /etc and that line, never from what cage was given, so on a machine
-//! set up with a layout other than US a greeter-cage that ignores /etc fails here; on one set up with US, or with neither
-//! keyboard file, US is expected and such a greeter-cage cannot be told apart.
+//! greeter-cage (src/greeter_cage.rs) with a stand-in `cage` alone on its PATH: a script that only prints its arguments, the
+//! XKB_* variables and the PATH it was given, so neither the real cage nor the greeter can start. greeter-cage becomes cage
+//! (exec: its exit status is cage's) with the login screen's command line and this machine's layout as yggdrasil_conf::keyboard
+//! reads it from /etc, or US when greeter-cage's standard error says xkb cannot build that layout, and inherited XKB_* variables
+//! are replaced or taken out. PATH stays as it was: the login screen finds busctl and fc-match there. The layout expected comes
+//! from /etc and that line, never from what cage was given, so on a machine set up with a layout other than US a greeter-cage
+//! that ignores /etc fails here; on one set up with US, or with neither keyboard file, US is expected and such a greeter-cage
+//! cannot be told apart.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -12,14 +13,15 @@ use std::process::Command;
 
 use yggdrasil_conf::keyboard::{self, Layout};
 
-/// What the stand-in prints for `l`: its arguments, then the three variables (`-` for one that is not set).
-fn printed(l: &Layout) -> String {
+/// What the stand-in prints for `l`: its arguments, then the three variables (`-` for one that is not set) and its PATH.
+fn printed(l: &Layout, path: &Path) -> String {
     let or_unset = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
     format!(
-        "-s\n--\n/usr/bin/yggdrasil-greeter\nXKB_DEFAULT_LAYOUT={}\nXKB_DEFAULT_VARIANT={}\nXKB_DEFAULT_OPTIONS={}\n",
+        "-s\n--\n/usr/bin/yggdrasil-greeter\nXKB_DEFAULT_LAYOUT={}\nXKB_DEFAULT_VARIANT={}\nXKB_DEFAULT_OPTIONS={}\nPATH={}\n",
         l.layout,
         or_unset(&l.variant),
-        or_unset(&l.options)
+        or_unset(&l.options),
+        path.display()
     )
 }
 
@@ -32,8 +34,8 @@ fn greeter_cage_starts_cage_with_the_greeter_and_the_systems_layout() {
     // builtins only: the PATH holds nothing but this folder
     std::fs::write(
         &stand_in,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\"\nprintf 'XKB_DEFAULT_LAYOUT=%s\\nXKB_DEFAULT_VARIANT=%s\\nXKB_DEFAULT_OPTIONS=%s\\n' \
-         \"${XKB_DEFAULT_LAYOUT--}\" \"${XKB_DEFAULT_VARIANT--}\" \"${XKB_DEFAULT_OPTIONS--}\"\nexit 7\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\"\nprintf 'XKB_DEFAULT_LAYOUT=%s\\nXKB_DEFAULT_VARIANT=%s\\nXKB_DEFAULT_OPTIONS=%s\\nPATH=%s\\n' \
+         \"${XKB_DEFAULT_LAYOUT--}\" \"${XKB_DEFAULT_VARIANT--}\" \"${XKB_DEFAULT_OPTIONS--}\" \"$PATH\"\nexit 7\n",
     )
     .unwrap();
     std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -54,7 +56,7 @@ fn greeter_cage_starts_cage_with_the_greeter_and_the_systems_layout() {
     let system = keyboard::system(Path::new("/etc"));
     let fallback = format!("greeter-cage: xkb cannot build the system's keyboard layout {system:?}; the login screen types with US\n");
     let want = if stderr.contains(&fallback) { Layout::us() } else { system };
-    assert_eq!(String::from_utf8_lossy(&out.stdout), printed(&want), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), printed(&want, &dir), "stderr: {stderr}");
 }
 
 #[test]

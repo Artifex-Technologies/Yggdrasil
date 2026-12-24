@@ -1,7 +1,7 @@
 //! What keeps the computer on: a program that holds logind's shutdown or sleep (a "block" inhibitor). Above all the operating
 //! system's hold while programs are updated (docs/CONTRACTS.md, "A hold while programs are updated"): a computer switched off in
-//! the middle of that may not start any more. The log-out, the session's end, Safe Mode, the start menu's Sleep, the idle watch
-//! and the battery watch ask here, so all of them know the same holds and say the same.
+//! the middle of that may not start any more. The log-out, the session's end, Safe Mode, the login screen, the start menu's Sleep,
+//! the idle watch and the battery watch ask here, so all of them know the same holds and say the same.
 //!
 //! logind alone says whether something holds, asked through `busctl`. How far an update is stands in the file of the operating
 //! system's bar item for it; a file that is missing, damaged or odd means only that this is not known. How the last one ended the
@@ -81,6 +81,15 @@ pub fn others(held: &[Hold]) -> String {
         [_, h] if h.who.is_empty() => "Another program keeps the computer on too.".into(),
         [_, h] => format!("{} keeps the computer on too.", h.who),
         _ => format!("{} other programs keep the computer on too.", held.len() - 1),
+    }
+}
+
+/// What holds, for a box: its title, and what stands under that.
+pub fn titled(held: &[Hold]) -> (&'static str, String) {
+    match held {
+        [h, ..] if h.update => ("Programs are being updated", [h.how_far(), others(held)].join(" ").trim().to_string()),
+        [_, _, ..] => ("Programs are still busy", says(held)),
+        _ => ("A program is still busy", says(held)),
     }
 }
 
@@ -347,7 +356,7 @@ fn words(line: &str) -> Vec<String> {
 /// Another program's words on one line of at most `max` characters, without control characters and without those that are not
 /// seen or turn the writing direction round (they could make a line read as something else).
 pub fn plain(text: &str, max: usize) -> String {
-    let hidden = |c: char| matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
     let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !hidden(*c)).collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= max {
@@ -502,6 +511,7 @@ mod tests {
         assert_eq!((held[0].who.chars().count(), held[0].why.chars().count()), (60, 160));
         assert!(held[0].who.ends_with('\u{2026}'));
         assert_eq!(plain(" \u{202e}a\u{2066}\u{200f}b\r\n\0c ", 10), "ab c");
+        assert_eq!(plain("run0 re\u{ad}pair", 20), "run0 repair", "a hyphen that is there only where a line breaks");
         // no name and no reason
         assert_eq!(shutdown(&[r#""shutdown" "" " " "block" 1000 5"#])[0].says(), "A program keeps the computer on.");
     }

@@ -6,7 +6,8 @@
 //! A job is one command, or a few run one after the other (`Step`): removing an app with its add-ons removes the add-ons
 //! first. The first step that does not end well ends the job. A full update (`update_steps`) is the repositories' update, by
 //! pacman alone, whose end is the job's; then what joined the operating system (`install_joined`); then the apps from the AUR
-//! (`update_aur`). What the last two cannot do is said, and the update before them is still done.
+//! (`update_aur`). What the last two cannot do is said, and the update before them is still done. A job that runs has a note of
+//! its own (again.rs): when Agora ends in the middle, the next one goes on from there.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 use pkg_root::{broker, sudo};
 use yggdrasil_updates::history;
 
+use crate::again::{Note, Place};
 use crate::catalog::{Entry, Joined, Outside, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +89,7 @@ pub struct Names {
 
 impl Names {
     /// The step that ran ended well: what it removes is gone.
-    fn step_done(&mut self) {
+    pub fn step_done(&mut self) {
         if !self.left.is_empty() {
             self.gone.extend(self.left.remove(0));
         }
@@ -130,6 +132,8 @@ pub struct Job {
     pub note: String,
     /// Whether that was the AUR's part, its last step: the next press may begin there (`again`).
     pub aur_left: bool,
+    /// Its Agora ended before all of it was begun (again.rs): the rest, from `step` on once it is over, waits for a Retry.
+    pub cut: bool,
     /// Progress of the downloading part and of the installing part (pacman does them one after the other).
     pub dl: Option<f32>,
     pub inst: Option<f32>,
@@ -144,6 +148,8 @@ pub struct Job {
     /// The apps from the AUR that yay said it would update, with the version each had.
     pub aur_updates: Vec<(String, String)>,
     pub started: Instant,
+    /// When it was over, in seconds since 1970.
+    pub ended: i64,
     /// When the progress last moved (the bar creeps on slowly while a build gives no numbers).
     pub moved: Instant,
     /// When it last printed anything (YGG-194: a step that stops printing for STALL is shown as stalled).
@@ -251,6 +257,14 @@ mod held {
 
     static HELD: Mutex<Option<Held>> = Mutex::new(None);
 
+    /// Held while the helper does a request.
+    static ASKING: Mutex<()> = Mutex::new(());
+
+    /// Waits until the helper is done with the request that it does.
+    pub(super) fn settled() {
+        drop(ASKING.lock());
+    }
+
     /// The kept helper let go (its input closed, so it ends): tests start from none.
     #[cfg(test)]
     pub(super) fn forget() {
@@ -274,6 +288,11 @@ mod held {
                 }
             }
             let h = g.as_mut()?;
+            let _asking = ASKING.lock();
+            // maybe while the password was asked for
+            if cur.job.lock().unwrap().cancel_requested {
+                return Some(130);
+            }
             match ask(h, args, cur) {
                 Some(code) => return Some(code),
                 None => *g = None,
@@ -344,7 +363,7 @@ mod held {
 
 /// What a job's program prints, read into the job line by line on a thread of its own (programs redraw progress with carriage
 /// returns: both end a "line").
-fn read_into(st: Box<dyn Read + Send>, j: Shared, repaint: Arc<dyn Fn() + Send + Sync>) -> std::thread::JoinHandle<()> {
+pub fn read_into(st: Box<dyn Read + Send>, j: Shared, repaint: Arc<dyn Fn() + Send + Sync>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut r = BufReader::new(st);
         let mut buf = Vec::new();
@@ -393,8 +412,8 @@ const ROOT_HELPER: &str = "/usr/lib/agora/pkg-root";
 /// Replaced by the job's cancel file when it starts.
 const CANCEL: &str = "{CANCEL}";
 /// Stands for what installs what joined the operating system, and for the update of the apps from the AUR (`update_steps`).
-const JOINED: &str = "{JOINED}";
-const AUR: &str = "{AUR}";
+pub const JOINED: &str = "{JOINED}";
+pub const AUR: &str = "{AUR}";
 
 /// One command of a job: the program and its arguments.
 pub type Step = (String, Vec<String>);
@@ -434,7 +453,12 @@ pub fn update_steps(joined: Vec<String>, aur: Vec<String>) -> Vec<Step> {
 
 /// The full update of the repositories' packages.
 fn repositories_update() -> Step {
-    ("pkexec".into(), [ROOT_HELPER, CANCEL, "pacman", "-Syu", "--noconfirm"].map(String::from).to_vec())
+    request(&["pacman", "-Syu", "--noconfirm"].map(String::from))
+}
+
+/// The step that asks the root helper for one thing.
+pub fn request(words: &[String]) -> Step {
+    ("pkexec".into(), [ROOT_HELPER, CANCEL].map(String::from).iter().chain(words).cloned().collect())
 }
 
 /// `joined_install`, or a test's own.
@@ -449,17 +473,32 @@ fn joined_install(names: &[String], snapshots: bool) -> Option<Step> {
     Some((prog, args))
 }
 
-/// What the steps of `update_steps` need of this computer; the tests have their own.
-struct System {
-    joined: Box<dyn Fn() -> Vec<Joined> + Send>,
+/// What the steps of `update_steps` and the job's note need of this computer; the tests have their own.
+pub struct System {
+    pub joined: Box<dyn Fn() -> Vec<Joined> + Send>,
     install: Install,
     /// `catalog::from_outside`
-    outside: Box<dyn Fn() -> Option<Outside> + Send>,
+    pub outside: Box<dyn Fn() -> Option<Outside> + Send>,
     yay: String,
-    /// the program asked how it words an error (`error_word`) and what is installed (`still_there`)
+    /// the program asked what is installed (`still_there`)
     pacman: PathBuf,
     /// what pacman writes down of all it does
     log: PathBuf,
+    place: Place,
+}
+
+impl System {
+    pub fn here() -> System {
+        System {
+            joined: Box::new(crate::catalog::joined),
+            install: Box::new(joined_install),
+            outside: Box::new(crate::catalog::from_outside),
+            yay: "yay".into(),
+            pacman: "pacman".into(),
+            log: history::LOG.into(),
+            place: Place::here(),
+        }
+    }
 }
 
 /// pacman's log from where a job began: what the job did to the packages so far.
@@ -491,30 +530,22 @@ impl Since {
     }
 }
 
-/// What pacman's errors begin with in the session's language, which the root helper's pacman speaks too ("error:", "Fehler:"):
-/// the start of its answer about a package no computer has (in French an empty line follows it).
-fn error_word(pacman: &Path) -> String {
-    let said = Command::new(pacman).args(["-Q", "?"]).stdin(Stdio::null()).output();
-    let said = said.map(|o| plain(&String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
-    said.lines().rfind(|l| !l.is_empty()).and_then(|l| l.split_inclusive([':', '：']).next()).unwrap_or_default().to_string()
-}
+/// What pacman's errors begin with. The root helper's pacman speaks English, whatever the session does.
+const ERROR: &str = "error:";
 
 /// pacman's own short reason in what it printed: what the brackets of its last error hold ("failed to commit transaction
 /// (conflicting files)"), else that error's words ("target not found: x"). An error can follow a question on the same line.
-fn pacmans_reason(said: &[String], error: &str) -> Option<String> {
-    if error.is_empty() {
-        return None;
-    }
-    let errors: Vec<&str> = said.iter().filter_map(|l| l.rsplit_once(error)).map(|(_, words)| words.trim()).collect();
+fn pacmans_reason(said: &[String]) -> Option<String> {
+    let errors: Vec<&str> = said.iter().filter_map(|l| l.rsplit_once(ERROR)).map(|(_, words)| words.trim()).collect();
     let reason = errors.iter().rev().find_map(|e| in_brackets(e)).or(errors.last().copied());
     reason.filter(|r| !r.is_empty()).map(str::to_string)
 }
 
-/// Whether a try failed because no server answered. pacman has a line for each file and server, with the reason in curl's own words,
-/// which are English in every language; no other error names a package's file without its folder.
-fn no_answer(said: &[String], error: &str) -> bool {
+/// Whether a try failed because no server answered. pacman has a line for each file and server, with the reason in curl's own
+/// words; no other error names a package's file without its folder.
+fn no_answer(said: &[String]) -> bool {
     let file = |l: &&String| {
-        let end = l.find(".pkg.tar").filter(|_| !error.is_empty() && l.contains(error));
+        let end = l.find(".pkg.tar").filter(|_| l.contains(ERROR));
         end.is_some_and(|end| !l[..end].rsplit([' ', '\'', '"']).next().is_some_and(|name| name.contains('/')))
     };
     let failed: Vec<_> = said.iter().filter(file).collect();
@@ -523,7 +554,7 @@ fn no_answer(said: &[String], error: &str) -> bool {
 
 /// What the brackets at the end of a line hold, others inside them kept ("invalid or corrupted package (checksum)").
 fn in_brackets(line: &str) -> Option<&str> {
-    let line = line.trim_end_matches('.').strip_suffix(')')?;
+    let line = line.strip_suffix(')')?;
     let mut open = 1;
     let start = line.char_indices().rev().find(|(_, c)| {
         open += match c {
@@ -574,12 +605,11 @@ fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step)
             Ok(code @ Some(126 | 127)) => (why(code), true),
             Err(e) => (e, true),
             Ok(code) => {
-                let error = error_word(&system.pacman);
                 let g = j.lock().unwrap();
                 let from = g.log.iter().rposition(|l| *l == heading).map_or(0, |i| i + 1);
                 let said = &g.log[from..];
-                unanswered = if no_answer(said, &error) { unanswered + 1 } else { 0 };
-                (pacmans_reason(said, &error).unwrap_or_else(|| why(code)), unanswered > 2)
+                unanswered = if no_answer(said) { unanswered + 1 } else { 0 };
+                (pacmans_reason(said).unwrap_or_else(|| why(code)), unanswered > 2)
             }
         };
         if !hopeless && group.len() > 1 {
@@ -993,7 +1023,7 @@ pub fn request_cancel(job: &Shared) {
         return;
     }
     g.cancel_requested = true;
-    g.phase = "Cancelling and cleaning up...".into();
+    g.phase = "Cancelling and cleaning up. A package that is being installed right now is finished first...".into();
     let _ = std::fs::write(&g.cancel_file, b"cancel");
     if let Some(pid) = g.pid {
         // the user-level programs (yay, makepkg, flatpak ...) are in their own group
@@ -1038,6 +1068,7 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         status: Status::Queued,
         note: String::new(),
         aur_left: false,
+        cut: false,
         dl: None,
         inst: None,
         dl_files: 1,
@@ -1048,6 +1079,7 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         aur_current: String::new(),
         aur_updates: vec![],
         started: now,
+        ended: 0,
         moved: now,
         heard: now,
         cancel_requested: false,
@@ -1065,15 +1097,22 @@ pub fn run(
     repaint: impl Fn() + Send + Sync + 'static,
     done: impl FnOnce(Status) + Send + 'static,
 ) {
-    let system = System {
-        joined: Box::new(crate::catalog::joined),
-        install: Box::new(joined_install),
-        outside: Box::new(crate::catalog::from_outside),
-        yay: "yay".into(),
-        pacman: "pacman".into(),
-        log: history::LOG.into(),
-    };
-    run_on(job, steps, undo, system, repaint, done)
+    run_on(job, steps, undo, System::here(), repaint, done)
+}
+
+/// A job of these steps begins.
+pub fn begin(g: &mut Job, steps: &[Step]) {
+    g.status = Status::Running;
+    g.phase = format!("{}...", g.op.verb());
+    g.started = Instant::now();
+    g.moved = g.started;
+    g.heard = g.started;
+    g.step = 0;
+    // what a full update brings besides the repositories' has a share of the bar only when some is known by now
+    g.shares = steps.iter().map(|(prog, known)| ![JOINED, AUR].contains(&prog.as_str()) || !known.is_empty()).collect();
+    if !g.shares.contains(&true) {
+        g.shares.fill(true);
+    }
 }
 
 /// `run` on the computer given.
@@ -1087,17 +1126,7 @@ fn run_on(
 ) {
     let cancel_file = {
         let mut g = job.lock().unwrap();
-        g.status = Status::Running;
-        g.phase = format!("{}...", g.op.verb());
-        g.started = Instant::now();
-        g.moved = g.started;
-        g.heard = g.started;
-        g.step = 0;
-        // what a full update brings besides the repositories' has a share of the bar only when some is known by now
-        g.shares = steps.iter().map(|(prog, known)| ![JOINED, AUR].contains(&prog.as_str()) || !known.is_empty()).collect();
-        if !g.shares.contains(&true) {
-            g.shares.fill(true);
-        }
+        begin(&mut g, &steps);
         g.cancel_file.clone()
     };
     let j = job;
@@ -1107,20 +1136,25 @@ fn run_on(
         if socket.is_some() {
             *own::CURRENT.lock().unwrap() = Some(own::Current { job: j.clone(), cancel: cancel_file.clone(), repaint: repaint.clone() });
         }
+        let mut note = cancel_file.file_stem().and_then(|name| Note::take(&system.place, name.to_str()?));
         let since = Since::now(&system.log);
         let run = |step: Step| run_step(&j, step, &cancel_file, socket, &repaint);
         let mut end = Ok(Some(0));
         let last = steps.len().saturating_sub(1);
-        for (n, step) in steps.into_iter().enumerate() {
+        for (n, step) in steps.iter().enumerate() {
+            let now = j.lock().unwrap().clone();
             // cancelled between two steps: the next one never starts
-            if j.lock().unwrap().cancel_requested {
+            if now.cancel_requested {
                 break;
+            }
+            if let Some(note) = &mut note {
+                note.step(&now, &steps, &undo);
             }
             match step.0.as_str() {
                 JOINED => install_joined(&j, &system, &since, run),
                 AUR => update_aur(&j, &system, run),
                 _ => {
-                    end = run(step);
+                    end = run(step.clone());
                     if end != Ok(Some(0)) {
                         break;
                     }
@@ -1135,45 +1169,59 @@ fn run_on(
         if socket.is_some() {
             *own::CURRENT.lock().unwrap() = None;
         }
-        let cancelled = j.lock().unwrap().cancel_requested;
-        let status = if cancelled {
-            // what the administrator helper could not reach: the build folders in the user's cache, a Flatpak
-            for d in &undo.dirs {
-                let _ = std::fs::remove_dir_all(d);
-            }
-            if let Some(app) = &undo.flatpak {
-                let _ = Command::new("flatpak").args(["uninstall", "--user", "-y", "--noninteractive", app]).stdin(Stdio::null()).output();
-            }
-            Status::Cancelled
-        } else {
-            let g = j.lock().unwrap();
-            match end {
-                Ok(Some(0)) => Status::Done,
-                Ok(code @ Some(126 | 127)) => g.failed(format!("Cancelled: {}", why(code))),
-                Ok(code) => g.failed(why(code)),
-                Err(e) => g.failed(e),
-            }
-        };
-        let _ = std::fs::remove_file(&cancel_file);
-        {
-            let mut g = j.lock().unwrap();
-            g.status = status.clone();
-            match status {
-                Status::Done => {
-                    g.frac = Some(1.0);
-                    g.phase = "Done".into();
-                }
-                Status::Cancelled => g.phase = format!("Cancelled; {}", g.cancelled()),
-                _ => {}
-            }
+        // the helper looks for the cancel file now and then, and takes away what it did: both before the file goes
+        if j.lock().unwrap().cancel_requested {
+            held::settled();
         }
-        // what it printed, kept for Activity after Agora closes (YGG-194)
-        if let Ok(g) = j.lock() {
-            keep_output(&g, &jobs_dir(), unix_now());
+        let status = finish(&j, end, &undo, unix_now());
+        if let Some(note) = note {
+            note.over();
         }
         repaint();
         done(status);
     });
+}
+
+/// A job is over, since `ended`: `end` is the exit code of the step that ran last, or why there is none. What a cancel leaves
+/// behind is taken away.
+pub fn finish(j: &Shared, end: Result<Option<i32>, String>, undo: &Undo, ended: i64) -> Status {
+    let (cancelled, cancel_file) = {
+        let g = j.lock().unwrap();
+        (g.cancel_requested, g.cancel_file.clone())
+    };
+    let status = if cancelled {
+        // what the administrator helper could not reach: the build folders in the user's cache, a Flatpak
+        for d in &undo.dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        if let Some(app) = &undo.flatpak {
+            let _ = Command::new("flatpak").args(["uninstall", "--user", "-y", "--noninteractive", app]).stdin(Stdio::null()).output();
+        }
+        Status::Cancelled
+    } else {
+        let g = j.lock().unwrap();
+        match end {
+            Ok(Some(0)) => Status::Done,
+            Ok(code @ Some(126 | 127)) => g.failed(format!("Cancelled: {}", why(code))),
+            Ok(code) => g.failed(why(code)),
+            Err(e) => g.failed(e),
+        }
+    };
+    let _ = std::fs::remove_file(&cancel_file);
+    let mut g = j.lock().unwrap();
+    g.status = status.clone();
+    g.ended = ended;
+    match status {
+        Status::Done => {
+            g.frac = Some(1.0);
+            g.phase = "Done".into();
+        }
+        Status::Cancelled => g.phase = format!("Cancelled; {}", g.cancelled()),
+        _ => {}
+    }
+    // what it printed, kept for Activity after Agora closes (YGG-194)
+    keep_output(&g, &jobs_dir(), g.ended);
+    status
 }
 
 /// Runs one command of a job to its end and reads what it prints into the job: its exit code (None: a signal ended it), or why
@@ -1325,7 +1373,7 @@ impl Job {
     }
 
     /// The next step begins: what was read of the one before (its downloads, its counts) is not the new one's.
-    fn next_step(&mut self) {
+    pub fn next_step(&mut self) {
         self.step += 1;
         self.frac = None;
         self.dl = None;
@@ -1350,21 +1398,26 @@ impl Job {
 /// How many jobs' output is kept.
 pub const KEEP_JOBS: usize = 20;
 
-/// Where each job's output is kept: ~/.local/state/yggdrasil/agora/jobs.
+/// Where Agora keeps what it needs of its jobs: ~/.local/state/yggdrasil/agora.
 #[cfg(not(test))]
-pub fn jobs_dir() -> PathBuf {
-    yggdrasil_conf::dirs::state().join("agora/jobs")
+pub fn state_dir() -> PathBuf {
+    yggdrasil_conf::dirs::state().join("agora")
 }
 
 /// In the tests: a folder of their own, so the jobs they run leave nothing in the account's state folder (where they
 /// would show under Activity, and push real jobs' outputs out of the KEEP_JOBS kept). One folder for every run, so it
 /// never holds more than KEEP_JOBS files.
 #[cfg(test)]
-pub fn jobs_dir() -> PathBuf {
-    std::env::temp_dir().join("agora-test-jobs")
+pub fn state_dir() -> PathBuf {
+    std::env::temp_dir().join("agora-test")
 }
 
-fn unix_now() -> i64 {
+/// Where each job's output is kept.
+pub fn jobs_dir() -> PathBuf {
+    state_dir().join("jobs")
+}
+
+pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -1501,6 +1554,7 @@ mod tests {
             status: Status::Running,
             note: String::new(),
             aur_left: false,
+            cut: false,
             dl: None,
             inst: None,
             dl_files: 1,
@@ -1511,6 +1565,7 @@ mod tests {
             aur_current: String::new(),
             aur_updates: vec![],
             started: now,
+            ended: 0,
             moved: now,
             heard: now,
             cancel_requested: false,
@@ -1589,6 +1644,40 @@ mod tests {
         // an older pkg-root without --serve takes it for a cancel file and refuses: plain pkexec asks instead
         let old = script("old", "#!/bin/sh\necho 'agora pkg-root: the cancel file must be in ...' >&2\nexit 2\n");
         assert_eq!(held::run(&old, &args, &cur), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A job that is cancelled is over when the helper has seen the cancel file and is done, and no request comes after that.
+    #[test]
+    fn a_cancel_is_over_when_the_helper_is_done_with_it() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        held::forget();
+        let d = std::env::temp_dir().join(format!("agora-settled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // it looks for the cancel file now and then, as the helper does, and needs a while to take away what it did
+        let look = "for i in 1 2 3 4 5 6 7 8 9; do sleep 0.2; [ -e \"$d/x.cancel\" ] && break; done";
+        let body = "while IFS= read -r l; do dd bs=1 count=${l#R } >/dev/null 2>&1; echo asked >> \"$d/did\"";
+        let serve = format!("#!/bin/sh\nd='{}'\necho READY\n{body}; {look}; echo undone >> \"$d/did\"; echo 'X 130'; done\n", d.display());
+        let serve = program(&d, "pkexec", &serve).to_string_lossy().into_owned();
+        let did = || std::fs::read_to_string(d.join("did")).unwrap_or_default();
+        let job = queued("x", "X", Op::Install);
+        job.lock().unwrap().cancel_file = d.join("x.cancel");
+        run(job.clone(), vec![("sleep".into(), vec!["20".into()])], Undo::default(), || {}, |_| {});
+        let cur = own::Current { job: job.clone(), cancel: d.join("x.cancel"), repaint: Arc::new(|| {}) };
+        let ask = move || held::run(&serve, &["x.cancel".into(), "pacman".into()], &cur);
+        std::thread::scope(|s| {
+            let asked = s.spawn(&ask);
+            while did().is_empty() || job.lock().unwrap().pid.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            request_cancel(&job);
+            assert_eq!(wait(&job).status, Status::Cancelled);
+            assert_eq!(did(), "asked\nundone\n", "what the card says is so");
+            assert_eq!(asked.join().unwrap(), Some(130));
+        });
+        assert_eq!((ask(), did().as_str()), (Some(130), "asked\nundone\n"), "the password was given after the cancel");
+        held::forget();
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2098,6 +2187,7 @@ log '[ALPM] transaction started'
                 yay: self.0.join("yay").to_string_lossy().into_owned(),
                 pacman: self.0.join("pacman"),
                 log: self.0.join("pacman.log"),
+                place: Place { run: self.0.join("run"), state: self.0.join("state"), uid: 1000 },
             }
         }
 
@@ -2272,10 +2362,8 @@ log '[ALPM] transaction started'
         }
         // one server without an answer and one that has it not: the network is there
         let mixed = file("limbo", slow) + &file("limbo", "The requested URL returned error: 404");
-        assert!(!no_answer(&mixed.lines().map(String::from).collect::<Vec<_>>(), "error:"));
-        let german = format!("Fehler: Konnte Datei 'limbo-1-1-any.pkg.tar.zst' nicht von mirror.example übertragen: {slow}");
-        assert!(no_answer(&[german], "Fehler:"));
-        assert!(!no_answer(&[], "error:") && !no_answer(&[file("limbo", slow)], ""));
+        assert!(!no_answer(&mixed.lines().map(String::from).collect::<Vec<_>>()));
+        assert!(no_answer(&[file("limbo", slow)]) && !no_answer(&[]));
     }
 
     /// YGG-353: `run` and the look for updates ask the computer itself: what its own integration files name is found and
@@ -2543,17 +2631,11 @@ log '[ALPM] transaction started'
         assert_eq!(j.cancelled(), "what it had downloaded or installed was removed, the update of the system before it stays");
     }
 
-    /// YGG-353: pacman's own short reason, from what the real one printed when an install failed: in English and other
-    /// languages, after a question on the same line, before details that end in brackets too, with brackets inside.
+    /// YGG-353: pacman's own short reason, from what the real one printed when an install failed: after a question on the same
+    /// line, before details that end in brackets too, with brackets inside.
     #[test]
     fn a_failed_install_gives_pacmans_own_reason() {
-        let c = Computer::new("reason");
-        let word = |said: &str| error_word(&program(&c.0, "word", &format!("#!/bin/sh\nprintf '{said}' >&2\nexit 1\n")));
-        assert_eq!(word("error: package ?? was not found\\n"), "error:");
-        assert_eq!(word("erreur\u{a0}: le paquet « ? » n’a pas été trouvé\\n\\n"), "erreur\u{a0}:");
-        assert_eq!(word("错误：软件包 ? 未找到\\n"), "错误：");
-        assert_eq!((word("").as_str(), error_word(Path::new("/nowhere/pacman")).as_str()), ("", ""));
-        let reason = |said: &str, word: &str| pacmans_reason(&said.lines().map(String::from).collect::<Vec<_>>(), word);
+        let reason = |said: &str| pacmans_reason(&said.lines().map(String::from).collect::<Vec<_>>());
         for (said, why) in [
             (
                 "checking for file conflicts...\nerror: failed to commit transaction (conflicting files)\n\
@@ -2582,15 +2664,9 @@ log '[ALPM] transaction started'
             ),
             ("error: target not found: notes", "target not found: notes"),
         ] {
-            assert_eq!(reason(said, "error:").as_deref(), Some(why));
+            assert_eq!(reason(said).as_deref(), Some(why));
         }
-        let german = "Fehler: Der Vorgang konnte nicht durchgeführt werden (In Konflikt stehende Dateien)";
-        assert_eq!(reason(german, "Fehler:").as_deref(), Some("In Konflikt stehende Dateien"));
-        // Catalan ends with a full stop
-        assert_eq!(reason("Error: No s’ha pogut fer (fitxers en conflicte).", "Error:").as_deref(), Some("fitxers en conflicte"));
-        for (said, word) in [("agora pkg-root: refused", "error:"), ("error:", "error:"), ("error: x (y)", "")] {
-            assert_eq!(reason(said, word), None, "{said:?} {word:?}");
-        }
+        assert_eq!((reason("agora pkg-root: refused"), reason("error:")), (None, None));
     }
 
     /// YGG-353: what joined the operating system is one install of plain names that the root helper accepts, asked of the

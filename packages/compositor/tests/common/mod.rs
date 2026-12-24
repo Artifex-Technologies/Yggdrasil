@@ -292,6 +292,16 @@ impl Compositor {
         l[l.len().saturating_sub(n)..].join("\n")
     }
 
+    /// How many lines the log has now (each is read a moment after it is written), and whether one since the first `from` holds this.
+    pub fn log_len(&self) -> usize {
+        std::thread::sleep(Duration::from_millis(50));
+        self.log.lock().unwrap().len()
+    }
+
+    pub fn logged(&self, from: usize, what: &str) -> bool {
+        self.log.lock().unwrap()[from..].iter().any(|l| l.contains(what))
+    }
+
     pub fn screenshot(&self, output: &str) -> Picture {
         static N: AtomicUsize = AtomicUsize::new(0);
         let path = self.dir.join(format!("shot-{}.png", N.fetch_add(1, Ordering::SeqCst)));
@@ -749,12 +759,17 @@ impl Client {
                 return e;
             }
             assert!(Instant::now() < deadline, "no protocol error for {what}");
-            if let Some(guard) = self.conn.prepare_read() {
-                let _ = guard.read();
-            }
-            let _ = self.queue.dispatch_pending(&mut self.state);
+            self.read();
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Takes what has come for this client, and neither writes anything nor waits.
+    pub fn read(&mut self) {
+        if let Some(guard) = self.conn.prepare_read() {
+            let _ = guard.read();
+        }
+        let _ = self.queue.dispatch_pending(&mut self.state);
     }
 
     /// Take the touch (once the seat has one; the events land in `state.touches`).

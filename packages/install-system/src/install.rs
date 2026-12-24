@@ -1149,12 +1149,21 @@ impl<'a> Ctx<'a> {
             let dev = arg(dev)?;
             let dst = format!("{target}{mount}");
             py::makedirs(&dst)?;
-            self.run(&strings(&["mount", &dev, &dst]), None, true)?;
-            self.mounted.push(dst.clone());
             let fs = match fmt.as_deref().filter(|f| !f.is_empty()) {
                 Some(f) => f.to_string(),
-                None => pycompat::strip(&self.capture(&["blkid", "-s", "TYPE", "-o", "value", &dev], true)?).to_string(),
+                None => {
+                    let kept = pycompat::strip(&self.capture(&["blkid", "-s", "TYPE", "-o", "value", &dev], true)?).to_string();
+                    // The check that each start of the new system gives it (fstab's last field), before anything is written to it. On a
+                    // FAT file system that a power cut has damaged, two files can have the same clusters, and the check cuts one of
+                    // them short: that must not be one that the install has written. (It ends with 1 for small things too.)
+                    if kept == "vfat" {
+                        self.run(&strings(&["fsck.fat", "-a", &dev]), None, false)?;
+                    }
+                    kept
+                }
             };
+            self.run(&strings(&["mount", &dev, &dst]), None, true)?;
+            self.mounted.push(dst.clone());
             // FAT keeps no owner or mode of its own: only root reads the EFI partition and the boot partition
             let opts = if role == ESP_ROLE || role == BOOT_ROLE {
                 "umask=0077"

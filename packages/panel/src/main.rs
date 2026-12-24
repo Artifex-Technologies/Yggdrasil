@@ -14,6 +14,7 @@ mod apps;
 mod appwatch;
 mod assist;
 mod assistant;
+mod barplan;
 mod bus;
 mod calendar;
 mod capture;
@@ -25,11 +26,13 @@ mod convo;
 mod devices;
 mod finder;
 mod folders;
+mod foldlist;
 mod fylgja;
 mod lowspace;
 mod notify;
 mod osd;
 mod paint;
+mod pills;
 mod previews;
 mod quick;
 mod shell;
@@ -254,7 +257,7 @@ enum PopupKind {
         offset: i32,
     },
     Start(StartState),
-    /// The tray: an app's menu, or the hidden icons.
+    /// An app's menu, or the list of what is behind the bar's arrow.
     Tray(trayui::TrayPop),
     /// Fylgja, the notch, on this section.
     Fylgja(fylgja::FyState),
@@ -420,6 +423,8 @@ struct State {
     assets: Assets,
     surfs: Vec<Surf>,
     next_surf: usize,
+    /// What each bar and taskbar (by its `Surf::id`) had room for when it was last drawn, and what is behind its arrow.
+    folds: HashMap<usize, barplan::Fold>,
     outputs: HashMap<u32, Out>,
     layout: Layout,
     /// The screens changed (a Wayland event) or the tiling file did: read the layout again before the next draw.
@@ -538,11 +543,11 @@ struct State {
     /// The Notification Center pane (when on): what can be clicked in its list, and where the list starts.
     pane_hits: Vec<(notify::Rect, notify::NAct)>,
     pane_top: f32,
-    /// The notification centre (the Windows-style layout): what can be clicked, its calendar card while it shows a month (the wheel
-    /// turns it), how far its list may scroll, and what it keeps between openings (the month shown or folded, Focus's minutes).
+    /// The notification centre (the Windows-style layout): what can be clicked, where its list is, its calendar card while it shows a
+    /// month (the wheel turns it), and what it keeps between openings (the month shown or folded, Focus's minutes).
     centre_hits: Vec<centre::CHit>,
+    centre_list: centre::Rect,
     centre_month: Option<centre::Rect>,
-    centre_max: usize,
     centre_keep: centre::Keep,
     /// The notifications' pop-ups; `toast_hide_tx` is how their timers report.
     toasts: notify::Toasts,
@@ -557,8 +562,12 @@ struct State {
     /// The reply field of a pop-up (a notification that takes a typed reply) once it was clicked: what is typed, and whether
     /// typing goes there (the pop-up has the keyboard only then).
     reply: Option<notify::Reply>,
-    /// What can be clicked in the tray pop-up, and the sender the tray threads report through.
+    /// What can be clicked in the tray pop-up, the row of it that the keys have reached, and the sender the tray threads report
+    /// through.
     tray_hits: Vec<(trayui::Rect, trayui::RowAct)>,
+    key_row: Option<trayui::RowAct>,
+    /// The app whose menu was asked for in the arrow's list: it goes on with the keyboard, which the list had.
+    menu_from_list: Option<String>,
     tray_tx: Option<calloop::channel::Sender<tray::TrayMsg>>,
     /// The menu entries of the tray icons a bar add-on stands in for, as its card's buttons, by the icon's key (an empty
     /// list: asked for and not read yet).
@@ -596,6 +605,10 @@ struct State {
     /// The surface the finger in `touch_id` went down on (its `Surf::id`). When that surface goes while the finger is down (a tap
     /// outside a popover closes it), the compositor sends no `up` for it, and without this the next touch was ignored.
     touch_surf: Option<usize>,
+    /// The finger on the open list of the kept notifications.
+    list_touch: Option<ListTouch>,
+    /// When and where a caret of that list was pressed: a second press there right after it is for the caret alone.
+    whole_at: Option<(Instant, (f32, f32))>,
     /// Where the mouse is on one of the panel's surfaces (its `Surf::id`, and the place in it), as a finger does not move it: a
     /// finger's taps go through `pointer_pos` as the mouse's do.
     mouse_at: Option<(usize, f64, f64)>,
@@ -1311,7 +1324,7 @@ impl State {
         }
         self.hold_toast(self.toast_held.filter(|_| self.pointer_surface.is_some()));
         self.popup = None;
-        self.model.notifs.focus = None;
+        self.model.notifs.closed();
         self.bar_move = None;
         let dock_out = self.dock_output();
         let mut sorted = ready;
@@ -1764,10 +1777,17 @@ impl State {
         // 0, not -1: the surface keeps out of the bar's reserved strip. With -1 it is laid out over the bar (what the protocol
         // says), where the notch's card hid Fylgja's section titles.
         layer.set_exclusive_zone(0);
-        // The start menu takes the keyboard at once, so you can type as soon as it opens; the calendar only with the notifications
-        // under it, for the buttons of a question.
+        // The start menu takes the keyboard at once, so you can type as soon as it opens, and so do the lists of the bar's buttons;
+        // the calendar only with the notifications under it, for the buttons of a question. An app's menu leaves it to the window in
+        // front, but for one from the arrow's list, which had it.
+        let from_list = self.menu_from_list.take();
+        let takes_keys = |mode: &trayui::TrayMode| match mode {
+            trayui::TrayMode::Menu { key, .. } if key != foldlist::DESKTOPS => from_list.as_ref() == Some(key),
+            mode => mode.has_keys(),
+        };
         layer.set_keyboard_interactivity(
             if matches!(&kind, PopupKind::Start(_) | PopupKind::Assist(_) | PopupKind::Quick(_) | PopupKind::Centre(_))
+                || matches!(&kind, PopupKind::Tray(p) if takes_keys(&p.mode))
                 || matches!(&kind, PopupKind::Fylgja(f) if f.pinned)
                 || matches!(&kind, PopupKind::Calendar { .. } if self.model.conf.notify_pane)
             {
@@ -1816,6 +1836,7 @@ impl State {
             self.dirty = true;
         }
         self.popup = Some(Popup { kind });
+        self.key_row = None;
     }
 
     /// Where a menu or card opened now hangs beside the taskbar (the Windows-style layout; None in the macOS-style one): at the
@@ -1845,6 +1866,7 @@ impl State {
                 PopupKind::Start(_) => Some(Action::Logo),
                 PopupKind::Calendar { .. } | PopupKind::Centre(_) => Some(Action::Clock),
                 PopupKind::Quick(_) => Some(Action::QuickSettings),
+                PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Folded(_), .. }) => Some(Action::Fold),
                 _ => None,
             };
             let hit = opener.and_then(|a| self.surfs[bar?].hits.iter().find(|h| h.action == a));
@@ -2786,7 +2808,8 @@ impl State {
                     if let Some(f) = paint::Fonts::load() {
                         self.assets.fonts = f;
                         self.assets.font_sig = sig;
-                        self.dirty = true;
+                        self.model.notifs.unmeasure();
+                        self.toasts_changed();
                     }
                 }
                 let dark = system_dark();
@@ -3061,7 +3084,8 @@ impl State {
             self.toasts.may_stay();
         }
         let typing = self.reply.as_ref().filter(|r| r.typing).map(|r| r.id);
-        let new = self.toasts.fill(&self.model.notifs, typing);
+        let (room, fonts) = (self.toast_room(), &self.assets.fonts);
+        let new = self.toasts.fill(&self.model.notifs, typing, room, |n| notify::toast_heights(n, fonts));
         self.hold_toast(self.toast_held.filter(|id| self.toasts.is_up(*id)));
         // one that comes is heard, and several at once as one
         if let Some(n) = new.last().and_then(|id| self.model.notifs.get(*id)).filter(|_| self.model.conf.notify_sound) {
@@ -3071,6 +3095,17 @@ impl State {
         }
         self.sync_toasts();
         self.dirty = true;
+    }
+
+    /// How high the pop-ups' surface is, in its own units: as the compositor said, or will say, which keeps it off the bars.
+    fn toast_room(&self) -> f32 {
+        let is = self.surfs.iter().find(|s| s.kind == Kind::Toast && s.configured).map(|s| s.h);
+        let will_be = || {
+            let out = self.dock_output()?;
+            let bars = self.reserved(out);
+            Some(self.area_of(out)?.3.saturating_sub(bars.top + bars.bottom + TOAST_MARGIN as u32))
+        };
+        is.or_else(will_be).map_or(f32::MAX, |h| h as f32 / paint::zoom(&self.model.conf))
     }
 
     /// Whether pop-up `id` stays by itself: a question that waits.
@@ -3284,19 +3319,18 @@ impl State {
         }
     }
 
-    /// A tray icon was clicked: tell its app (the screen position is just under the icon).
-    fn tray_click(&mut self, key: &str, kind: &'static str) {
+    /// A tray icon was clicked at `at` along the bar: tell its app (the screen position is just under the icon).
+    fn tray_click(&mut self, key: &str, kind: &'static str, at: f32) {
         let Some(it) = self.model.tray.iter().find(|t| t.key == key).cloned() else { return };
-        let (x, y) = ((self.pointer_pos.0 * paint::zoom(&self.model.conf)) as i32, shell::bar_h(&self.model.conf) as i32);
+        let (x, y) = ((at * paint::zoom(&self.model.conf)) as i32, shell::bar_h(&self.model.conf) as i32);
         // an item with a dbusmenu gets the desktop's own menu (themed, placed under the bar); the rest are asked to show theirs.
         // A left click opens it too: many apps (Solaar, Sunshine, Vivaldi's background icon) do nothing on Activate, and their
         // menu is what there is to click (as on Windows and in GNOME's tray)
         if (kind == "ContextMenu" || kind == "Activate") && !it.menu_path.is_empty() {
             if let Some(tx) = self.tray_tx.clone() {
-                let ax = self.pointer_pos.0;
                 std::thread::spawn(move || match tray::fetch_menu(&it.bus, &it.menu_path) {
                     Some(items) if !items.is_empty() => {
-                        let _ = tx.send(tray::TrayMsg::Menu(it.key.clone(), items, ax));
+                        let _ = tx.send(tray::TrayMsg::Menu(it.key.clone(), items, at));
                     }
                     _ => tray::call(&it, kind, x, y),
                 });
@@ -3319,9 +3353,27 @@ impl State {
     fn tray_row(&mut self, act: trayui::RowAct) {
         use trayui::RowAct;
         match act {
-            RowAct::Activate(key) => {
+            RowAct::Press(action) => {
+                let along = match &self.popup {
+                    Some(Popup { kind: PopupKind::Tray(p), .. }) => p.anchor_x,
+                    _ => 0.0,
+                };
                 self.close_popup();
-                self.tray_click(&key, "Activate");
+                match action {
+                    Action::Tray(key) => {
+                        self.tray_click(&key, "Activate", along);
+                        self.menu_from_list = Some(key);
+                    }
+                    action => self.click(action),
+                }
+                // an add-on's card opens at the arrow its pill is behind, not in the corner
+                if self.model.hang.is_none() && matches!(self.popup, Some(Popup { kind: PopupKind::Addon(_), .. })) {
+                    self.model.hang = Some(taskbar::Hang { edge: TaskbarEdge::Top, along, inset: 0.0 });
+                }
+            }
+            RowAct::Choose(key, id) if key == foldlist::DESKTOPS => {
+                self.close_popup();
+                self.click(foldlist::desktop_choice(id));
             }
             RowAct::Choose(key, id) if key.starts_with("ws:") => {
                 self.close_popup();
@@ -3391,6 +3443,82 @@ impl State {
         }
     }
 
+    /// Where the pointer is on the open pop-up. Nowhere while it is on the bar: its place there would light a row of the list.
+    fn pointer_on_popup(&self) -> (f32, f32) {
+        let on = self.pointer_surface.and_then(|i| self.surfs.get(i)).is_some_and(|s| s.kind == Kind::Popup);
+        if on {
+            self.pointer_pos
+        } else {
+            (-1.0, -1.0)
+        }
+    }
+
+    /// A key in the arrow's list or in a menu of the bar's: to another row, or Enter or Space on the one that is lit.
+    fn row_key(&mut self, key: u32, shift: bool) {
+        let (pointer, row) = (self.pointer_on_popup(), self.key_row.as_ref());
+        let at = self.tray_hits.iter().position(|(rect, act)| trayui::lit(*rect, act, pointer, row));
+        if let (28 | 96 | 57, Some(i)) = (key, at) {
+            let act = self.tray_hits[i].1.clone();
+            self.row_by_key(act);
+        } else if let Some(i) = trayui::step(key, shift, at, self.tray_hits.len()) {
+            self.key_row = Some(self.tray_hits[i].1.clone());
+            self.dirty = true;
+        }
+    }
+
+    /// A row was chosen by a key or by a screen reader: what opens in the list's place has the keyboard as the list had, for Escape.
+    fn row_by_key(&mut self, act: trayui::RowAct) {
+        self.tray_row(act);
+        if let Some(s) = self.surfs.iter().find(|s| s.kind == Kind::Popup) {
+            s.layer.iter().for_each(|l| l.set_keyboard_interactivity(KeyboardInteractivity::Exclusive));
+            s.wl.commit();
+        }
+    }
+
+    /// The list that a button of the bar opens (the arrow, the one desktop where there is no room for all), under that button, or
+    /// closed when it is what is open. The button is the one under the pointer, else (a screen reader pressed it) the first there is.
+    fn toggle_list(&mut self, button: Action) {
+        let at = |i: usize, h: usize| self.surfs[i].hits.get(h).filter(|h| h.action == button).map(|h| (i, h.rect));
+        let first = || (0..self.surfs.len()).find_map(|i| (0..self.surfs[i].hits.len()).find_map(|h| at(i, h)));
+        let Some((i, rect)) = self.pointer_surface.and_then(|i| at(i, self.surfs[i].hover?)).or_else(first) else { return };
+        let bar = &self.surfs[i];
+        let mode = match button {
+            Action::Fold => trayui::TrayMode::Folded(bar.id),
+            _ => {
+                let items = foldlist::desktops(&self.model);
+                trayui::TrayMode::Menu { key: foldlist::DESKTOPS.into(), items, path: vec![] }
+            }
+        };
+        // the pop-up starts beside a dock down the left side
+        let anchor_x = (rect.0 + rect.2 / 2.0) / self.scale_of(bar) - self.reserved(bar.output).left as f32 / self.zoom_of(bar);
+        self.click_output = Some(bar.output);
+        let open = matches!(&self.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.same_list(&mode));
+        if open {
+            self.close_popup();
+        } else {
+            self.open_tray_popup(trayui::TrayPop { anchor_x, mode });
+        }
+    }
+
+    /// Whether the text of an add-on that counts down is to be seen, on a bar or in the open list.
+    fn counts_down(&self) -> bool {
+        self.folds.values().any(|f| f.end.counting()) || foldlist::counting(&self.folded_rows(), &self.model)
+    }
+
+    /// The rows of the list behind a bar's arrow; none while it is not open.
+    fn folded_rows(&self) -> Vec<foldlist::Row> {
+        match &self.popup {
+            Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Folded(bar), .. }), .. }) => {
+                self.rows_behind(*bar)
+            }
+            _ => vec![],
+        }
+    }
+
+    fn rows_behind(&self, bar: usize) -> Vec<foldlist::Row> {
+        self.folds.get(&bar).map(|f| foldlist::rows(f.end.folded(), &self.model)).unwrap_or_default()
+    }
+
     /// The person cleared these from the list: their apps are told, and their pop-ups go.
     fn cleared(&mut self, gone: Vec<notify::Notif>) {
         for n in gone {
@@ -3408,6 +3536,10 @@ impl State {
             NAct::Open(id) => {
                 self.open_notification(id);
                 self.close_popup();
+            }
+            NAct::Whole(id) => {
+                self.model.notifs.toggle_whole(id);
+                self.whole_at = Some((Instant::now(), self.pointer_pos));
             }
             NAct::Dismiss(id) => self.remove_notif(id, 2),
             NAct::ClearGroup(key) => {
@@ -3526,7 +3658,7 @@ impl State {
             Some(Popup { kind: PopupKind::Fylgja(st), .. }) => st.focus.take().is_some(),
             _ => false,
         };
-        if self.model.notifs.focus.take().is_some() || title {
+        if self.model.notifs.leave() || title {
             self.dirty = true;
         }
     }
@@ -3557,12 +3689,14 @@ impl State {
             Some(Popup { kind: PopupKind::Fylgja(st), .. }) if fylgja::titles(st) => (Some(st.section), st.focus),
             _ => (None, None),
         };
-        // looking at the notification list reads it, and one just opened shows a question that waits
+        // looking at the notification list reads it; one just opened shows a question that waits
         let list = tab == Some(fylgja::NOTIFS)
             || (self.model.conf.notify_pane && matches!(self.popup, Some(Popup { kind: PopupKind::Calendar { .. }, .. })))
             || matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. }));
         if list && !self.list_shown {
             self.model.notifs.opened();
+        } else if !list && self.list_shown {
+            self.model.notifs.closed();
         }
         self.list_shown = list;
         if list && self.model.notifs.unread_count() > 0 {
@@ -3802,7 +3936,7 @@ impl State {
         self.tab_on = false;
         self.drop_popup_surfaces();
         self.popup = None;
-        self.model.notifs.focus = None;
+        self.model.notifs.closed();
         self.list_shown = false;
         self.covered_stale = true;
         self.fy_active.store(false, Ordering::Relaxed);
@@ -3850,8 +3984,7 @@ impl State {
                 if self.centre_month.is_some_and(|c| quick::over(pointer, c)) {
                     st.offset = (st.offset + by).clamp(-1200, 1200);
                 } else {
-                    st.first = (st.first as i32 + by).clamp(0, self.centre_max as i32) as usize;
-                    self.model.notifs.seek = None;
+                    self.model.notifs.wheel(by);
                 }
             }
             Some(PopupKind::Tray(_)) | Some(PopupKind::Addon(_)) | Some(PopupKind::Zones(_)) | None => return,
@@ -4413,50 +4546,45 @@ impl State {
         self.addon_press(i, &id, Some(text), false);
     }
 
-    /// A key while the notification list shows (Fylgja's section, the pane, the notification centre): it goes to the buttons of
-    /// the questions that wait (`notify::list_key`). From the notch's titles only Down goes there: Tab moves along the titles.
-    /// Whether the key, pressed at `at`, was the list's.
+    /// A key while the notification list shows (Fylgja's section, the pane, the notification centre): it goes to the carets of its rows
+    /// and the buttons of the questions that wait (`notify::Store::key`). From the notch's titles only Down goes there: Tab moves
+    /// along the titles. Whether the key, pressed at `at`, was the list's.
     fn list_key(&mut self, key: u32, shift: bool, at: Instant) -> bool {
+        use notify::{ListKey, NAct, On};
         let notch = match &self.popup {
             Some(Popup { kind: PopupKind::Fylgja(st), .. }) if fylgja::titles(st) && st.section == fylgja::NOTIFS => true,
             Some(Popup { kind: PopupKind::Calendar { .. }, .. }) if self.model.conf.notify_pane => false,
             Some(Popup { kind: PopupKind::Centre(_), .. }) => false,
             _ => return false,
         };
-        let questions = self.model.notifs.questions();
-        let on = self.model.notifs.focus.filter(|f| questions.iter().any(|q| q.0 == f.0));
-        if notch && on.is_none() && key != fylgja::DOWN {
-            return false;
-        }
-        let act = notify::list_key(&questions, on, key, shift);
-        // an answer just before this key may not have been drawn yet: where the questions are now counts
-        if self.dirty && matches!(act, notify::ListKey::Press(..)) {
+        // an answer just before this key may not have been drawn yet: what is in the list now counts
+        if self.dirty {
             self.redraw();
         }
-        let title = match act {
-            notify::ListKey::Nothing => return false,
+        if notch && self.model.notifs.focus.is_none() && key != fylgja::DOWN {
+            return false;
+        }
+        let mut title = None;
+        match self.model.notifs.key(key, shift) {
+            ListKey::Nothing => return false,
+            ListKey::Turn(by) => self.model.notifs.turn(by),
+            ListKey::Focus(id, on) => self.model.notifs.go(id, on),
+            ListKey::Press(id, On::Caret) => self.notif_act(NAct::Whole(id)),
             // a button that is out of sight, or only just came there, is not pressed: the list shows it, with the keyboard on it
-            notify::ListKey::Press(id, i) if !self.shows(&notify::NAct::Button(id, i), at) => {
-                self.model.notifs.seek = Some(id);
-                self.dirty = true;
-                return true;
-            }
-            notify::ListKey::Focus(id, i) => {
-                self.model.notifs.focus = Some((id, i));
-                self.model.notifs.seek = Some(id);
-                None
-            }
+            ListKey::Press(id, on @ On::Button(i)) if !self.shows(&NAct::Button(id, i), at) => self.model.notifs.go(id, on),
             // answered: the keyboard goes back to the title, not on to the next question, so Enter pressed twice answers one
-            notify::ListKey::Leave | notify::ListKey::Press(..) => {
+            ListKey::Press(id, On::Button(i)) => {
                 self.model.notifs.focus = None;
-                Some(fylgja::NOTIFS)
+                title = Some(fylgja::NOTIFS);
+                self.notif_act(NAct::Button(id, i));
             }
-        };
+            ListKey::Leave => {
+                self.model.notifs.leave();
+                title = Some(fylgja::NOTIFS);
+            }
+        }
         if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
             st.focus = title;
-        }
-        if let notify::ListKey::Press(id, i) = act {
-            self.notif_act(notify::NAct::Button(id, i));
         }
         self.dirty = true;
         true
@@ -4533,7 +4661,7 @@ impl State {
             return;
         }
         let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
-        // the buttons of the questions in the notification list
+        // the carets and the questions' buttons in the notification list
         if self.list_key(key, shift, at) {
             return;
         }
@@ -4544,12 +4672,12 @@ impl State {
             match act {
                 fylgja::KeyAct::Focus(i) => {
                     st.focus = Some(i);
-                    self.model.notifs.focus = None;
+                    self.model.notifs.leave();
                 }
                 fylgja::KeyAct::Open(i) => {
                     st.section = i;
                     st.focus = Some(i);
-                    self.model.notifs.focus = None;
+                    self.model.notifs.leave();
                 }
                 fylgja::KeyAct::CloseDropDown => {
                     st.picker = false;
@@ -4567,6 +4695,10 @@ impl State {
         }
         if key == 1 {
             self.close_popup(); // Escape
+            return;
+        }
+        if matches!(&self.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys()) {
+            self.row_key(key, shift);
             return;
         }
         if let Some(Popup { kind: PopupKind::Addon(i), .. }) = self.popup {
@@ -4777,6 +4909,12 @@ impl State {
         }
         let _ = self.conn.flush();
         self.dirty = false;
+        // there is room again for all that was behind the arrow, or its app went: the arrow is gone, and its list with it
+        if matches!(&self.popup, Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Folded(_), .. }), .. }))
+            && self.folded_rows().is_empty()
+        {
+            self.close_popup();
+        }
         // what a screen reader is told follows what was drawn (it sends only what changed)
         self.a11y_sync();
     }
@@ -4868,10 +5006,8 @@ impl State {
                 vec![]
             }
             Kind::Toast => {
-                let list: Vec<notify::Notif> = self.toasts.up().iter().filter_map(|id| self.model.notifs.get(*id).cloned()).collect();
-                let mut paint = |hover| {
-                    notify::paint_toasts(&mut pix, s, &list, hover, self.reply.as_ref(), &self.assets.fonts, &mut self.assets.icons)
-                };
+                let (store, toasts, reply, fonts) = (&self.model.notifs, &self.toasts, self.reply.as_ref(), &self.assets.fonts);
+                let mut paint = |hover| notify::paint_toasts(&mut pix, s, store, toasts, hover, reply, fonts, &mut self.assets.icons);
                 let mut hits = paint(hover);
                 // the cards moved under a pointer that did not: what is under it now lights up
                 if hover.is_some() && self.pointer_surface == Some(i) {
@@ -4954,7 +5090,7 @@ impl State {
                             fy.thumbs.ask(&want, (94 * k, 53 * k));
                         }
                         if st.open && st.section == fylgja::NOTIFS {
-                            self.model.notifs.settle(fylgja::notifs_h(pix.height() as f32 / s));
+                            self.model.notifs.settle(fylgja::notifs_size(pix.height() as f32 / s), &self.assets.fonts);
                         }
                         let (card, hits) = fylgja::paint(
                             &mut pix,
@@ -4978,12 +5114,16 @@ impl State {
                     Some(Popup { kind: PopupKind::Centre(st), .. }) => {
                         let now = notify::now_secs();
                         let fonts = &self.assets.fonts;
-                        let out = centre::paint(&mut pix, s, &self.model, st, self.pointer_pos, now, fonts, &mut self.assets.icons);
+                        let out = centre::paint(&mut pix, s, &mut self.model, st, self.pointer_pos, now, fonts, &mut self.assets.icons);
                         self.popup_card = out.card;
-                        st.first = out.first;
+                        self.centre_list = out.list;
                         self.centre_month = out.month;
-                        self.centre_max = out.max_first;
                         self.centre_hits = out.hits;
+                    }
+                    Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Folded(_), anchor_x }), .. }) => {
+                        let at = (*anchor_x, self.pointer_on_popup(), self.key_row.as_ref());
+                        let (rows, icons) = (self.folded_rows(), &mut self.assets.icons);
+                        (self.popup_card, self.tray_hits) = foldlist::paint(&mut pix, s, at, &rows, &self.model, &self.assets.fonts, icons);
                     }
                     Some(Popup { kind: PopupKind::Tray(pop), .. }) => {
                         let pop = pop.clone();
@@ -4993,7 +5133,7 @@ impl State {
                             &pop,
                             &self.model,
                             &self.thumbs,
-                            self.pointer_pos,
+                            (self.pointer_on_popup(), self.key_row.as_ref()),
                             &self.assets.fonts,
                             &mut self.assets.icons,
                         );
@@ -5054,7 +5194,7 @@ impl State {
                         if pane {
                             self.popup_card = shell::pane_rect(w, h);
                             let area = shell::pane_list(w, h, month);
-                            self.model.notifs.settle(area.3);
+                            self.model.notifs.settle((area.2, area.3), fonts);
                             self.pane_hits = notify::paint_list(
                                 &mut pix,
                                 s,
@@ -5076,10 +5216,14 @@ impl State {
                 }
                 vec![]
             }
-            Kind::Bar { slim } => shell::paint_bar(&mut pix, s, slim, &self.model, &self.assets.fonts, &mut self.assets.icons, hover),
+            Kind::Bar { slim } => {
+                let fold = self.folds.entry(self.surfs[i].id).or_default();
+                shell::paint_bar(&mut pix, s, slim, &self.model, &self.assets.fonts, &mut self.assets.icons, hover, fold)
+            }
             Kind::Taskbar => {
                 let edge = self.model.conf.taskbar_edge;
-                taskbar::paint(&mut pix, s, &self.model, edge, &self.assets.fonts, &mut self.assets.icons, hover)
+                let end = &mut self.folds.entry(self.surfs[i].id).or_default().end;
+                taskbar::paint(&mut pix, s, &self.model, edge, &self.assets.fonts, &mut self.assets.icons, hover, end)
             }
             Kind::TaskbarDrop => {
                 taskbar::paint_drop(&mut pix, bs);
@@ -5153,11 +5297,23 @@ impl State {
 
     /// Describe the bar, dock and pop-ups to screen readers (only sent when something a reader can see changed).
     fn a11y_sync(&mut self) {
+        let rows = self.folded_rows();
+        let behind = foldlist::entries(&rows, &self.model);
+        let focus = self.key_row.as_ref().and_then(|at| match at {
+            trayui::RowAct::Press(act) => rows.iter().find(|r| &r.act == act).map(foldlist::Row::id),
+            trayui::RowAct::Choose(_, id) | trayui::RowAct::Sub(id) => Some(*id),
+            _ => None,
+        });
         // the open menu, at the level shown, named after what it belongs to
         let menu = match &self.popup {
+            Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Folded(_), .. }), .. }) => {
+                Some(a11y::MenuView { name: "More items".into(), key: foldlist::MENU, items: &behind, focus })
+            }
             Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Menu { key, items, path }, .. }), .. }) => {
                 let name = if key == taskbar::MENU {
                     "Taskbar menu".to_string()
+                } else if key == foldlist::DESKTOPS {
+                    "Desktops".to_string()
                 } else if let Some(id) = key.strip_prefix("dock:") {
                     let app = self.model.apps.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.to_string());
                     format!("{app} menu")
@@ -5167,10 +5323,15 @@ impl State {
                     let t = self.model.tray.iter().find(|t| &t.key == key);
                     format!("{} menu", t.map(|t| if t.title.is_empty() { t.id.as_str() } else { t.title.as_str() }).unwrap_or("App"))
                 };
-                Some(a11y::MenuView { name, key, items: trayui::current(items, path) })
+                Some(a11y::MenuView { name, key, items: trayui::current(items, path), focus })
             }
             _ => None,
         };
+        // the arrow of the first bar that has one: the one a reader's press opens
+        let arrow = self.surfs.iter().find(|s| s.hits.iter().any(|h| h.action == Action::Fold)).map(|s| {
+            let open = menu.as_ref().is_some_and(|m| m.key == foldlist::MENU);
+            foldlist::arrow(&self.rows_behind(s.id), &self.model, open)
+        });
         let Some(a) = self.a11y.as_mut() else { return };
         let mut parts: Vec<(a11y::Part, Vec<Hit>)> = vec![];
         for s in &self.surfs {
@@ -5203,10 +5364,24 @@ impl State {
                 .collect();
             parts.push((a11y::Part::Quick, hits));
         }
-        a.sync(&self.model, &parts, menu.as_ref());
+        a.sync(&self.model, &parts, menu.as_ref(), arrow);
     }
 
     fn click(&mut self, action: Action) {
+        // what is chosen beside an open list or menu that has the keyboard gets it: the list closes
+        let beside = matches!(
+            action,
+            Action::Dock(_)
+                | Action::DockWin(..)
+                | Action::Workspace(_)
+                | Action::NewWorkspace
+                | Action::Network
+                | Action::Bluetooth
+                | Action::Notch
+        );
+        if beside && matches!(&self.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys()) {
+            self.close_popup();
+        }
         match action {
             Action::ConfirmNow => self.end_confirm(true),
             Action::ConfirmCancel => self.end_confirm(false),
@@ -5289,11 +5464,8 @@ impl State {
                 }
                 self.remove_notif(id, 2);
             }
-            Action::Tray(key) => self.tray_click(&key, "Activate"),
-            Action::TrayMore(keys) => {
-                let x = self.pointer_pos.0;
-                self.open_tray_popup(trayui::TrayPop { anchor_x: x, mode: trayui::TrayMode::Overflow(keys) });
-            }
+            Action::Tray(key) => self.tray_click(&key, "Activate", self.pointer_pos.0),
+            Action::Fold | Action::Desktops => self.toggle_list(action),
             Action::Notifications => {
                 if self.windows_layout() {
                     self.toggle_centre();
@@ -5310,6 +5482,11 @@ impl State {
             Action::ToastReply(id) => self.reply_start(id),
             Action::ToastSend(id) => self.reply_send(id),
             Action::Wallpaper(p) => self.fylgja_act(fylgja::FHit { rect: (0.0, 0.0, 0.0, 0.0), act: fylgja::FAct::Wall(p) }, 0.0),
+            Action::MenuEntry(key, id) if key == foldlist::MENU => {
+                if let Some(row) = self.folded_rows().into_iter().find(|r| r.id() == id) {
+                    self.row_by_key(trayui::RowAct::Press(row.act));
+                }
+            }
             Action::MenuEntry(key, id) => {
                 // as a click on its row: an entry with entries of its own opens them, the others are chosen
                 let opens = match &self.popup {
@@ -5515,9 +5692,58 @@ impl State {
         }
     }
 
-    /// Whether a press made at `at` on this part of a notification, under the pointer, counts.
+    /// Whether a press made at `at` on this part of a notification, under the pointer, counts. The second of a double click on a caret
+    /// does not count on what the opened row brought there: that would put the notification away instead.
     fn counts(&self, part: &notify::NAct, at: Instant) -> bool {
-        self.pointer_surface.is_some_and(|i| self.takes(i, part, at))
+        let again = |(pressed, (x, y)): (Instant, (f32, f32))| {
+            let there = (self.pointer_pos.0 - x).hypot(self.pointer_pos.1 - y) <= 8.0;
+            there && at.saturating_duration_since(pressed) < notify::seen_for()
+        };
+        !self.whole_at.is_some_and(again) && self.pointer_surface.is_some_and(|i| self.takes(i, part, at))
+    }
+
+    /// Whether the pointer is on the open list of the kept notifications.
+    fn on_list(&self) -> bool {
+        let at = self.pointer_pos;
+        let popup = self.pointer_surface.is_some_and(|i| self.surfs[i].kind == Kind::Popup) && quick::over(at, self.popup_card);
+        popup
+            && match &self.popup {
+                Some(Popup { kind: PopupKind::Fylgja(st), .. }) => st.open && st.section == fylgja::NOTIFS,
+                Some(Popup { kind: PopupKind::Calendar { .. }, .. }) => self.model.conf.notify_pane && at.1 >= self.pane_top,
+                Some(Popup { kind: PopupKind::Centre(_), .. }) => quick::over(at, self.centre_list),
+                _ => false,
+            }
+    }
+
+    /// What of the open list is under the pointer (the last drawn is on top).
+    fn list_part(&self) -> Option<notify::NAct> {
+        self.list_hits().into_iter().rev().find(|(r, _)| quick::over(self.pointer_pos, *r)).map(|(_, a)| a)
+    }
+
+    /// The finger on the list moved: once it is no tap any more the list scrolls with it, a step at a time.
+    fn list_dragged(&mut self) {
+        let Some(t) = &mut self.list_touch else { return };
+        let y = self.pointer_pos.1;
+        if !t.scrolls && (y - t.y).abs() <= 8.0 {
+            return;
+        }
+        t.scrolls = true;
+        let by = ((t.y - y) / notify::STEP) as i32;
+        t.y -= by as f32 * notify::STEP;
+        if by != 0 {
+            self.notch_mouse();
+            self.model.notifs.wheel(by);
+            self.dirty = true;
+        }
+    }
+
+    /// The finger on the list was lifted: a tap presses what it came down on, if that is still under it.
+    fn list_tapped(&mut self, t: ListTouch) {
+        let Some(part) = t.part.filter(|p| !t.scrolls && self.list_part().as_ref() == Some(p)) else { return };
+        self.notch_mouse();
+        if self.counts(&part, t.at) {
+            self.notif_act(part);
+        }
     }
 
     /// What of surface `i`, where the pointer is, is under it.
@@ -5733,11 +5959,18 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for State {
                 if width > 0 {
                     s.w = width;
                 }
+                // (a new surface may have more room than the one before it)
+                let other = height > 0 && s.h != height || !s.configured;
                 if height > 0 {
                     s.h = height;
                 }
                 s.configured = true;
-                state.draw(i);
+                if s.kind == Kind::Toast && other {
+                    // more or less room for the pop-ups than was reckoned with (they are drawn after this)
+                    state.toasts_changed();
+                } else {
+                    state.draw(i);
+                }
                 let _ = state.conn.flush();
             }
             zwlr_layer_surface_v1::Event::Closed => {
@@ -5866,6 +6099,15 @@ impl Dispatch<WlPointer, ()> for State {
     }
 }
 
+/// A finger on the open list of the kept notifications: when it came down, where the list is scrolled from, what it is on, which is
+/// pressed when it is lifted, and whether it scrolls the list instead.
+struct ListTouch {
+    at: Instant,
+    y: f32,
+    part: Option<notify::NAct>,
+    scrolls: bool,
+}
+
 /// A finger on a touch screen (a tablet or a 2-in-1): a tap is the pointer arriving there, pressing and letting go; a drag moves it. Only the
 /// first finger counts. Wayland does not turn touches into clicks by itself, so without this nothing on the bar, dock or menus answered a tap.
 impl Dispatch<WlTouch, ()> for State {
@@ -5890,6 +6132,12 @@ impl Dispatch<WlTouch, ()> for State {
                     state.start_pull(state.pointer_pos.1);
                     return;
                 }
+                // on the list of notifications: it may be a tap or scroll the list
+                if state.on_list() {
+                    let (at, y, part) = (notify::pressed_at(time), state.pointer_pos.1, state.list_part());
+                    state.list_touch = Some(ListTouch { at, y, part, scrolls: false });
+                    return;
+                }
                 pointer_event(
                     state,
                     wl_pointer::Event::Button { serial, time, button: 272, state: WEnum::Value(wl_pointer::ButtonState::Pressed) },
@@ -5901,6 +6149,7 @@ impl Dispatch<WlTouch, ()> for State {
                     return;
                 }
                 pointer_event(state, wl_pointer::Event::Motion { time, surface_x: x, surface_y: y });
+                state.list_dragged();
             }
             wl_touch::Event::Up { serial, time, id } if state.touch_id == Some(id) => {
                 state.touch_id = None;
@@ -5908,6 +6157,9 @@ impl Dispatch<WlTouch, ()> for State {
                     state.pull_released();
                     state.touch_lifted();
                     return;
+                }
+                if let Some(t) = state.list_touch.take() {
+                    state.list_tapped(t);
                 }
                 pointer_event(
                     state,
@@ -6016,6 +6268,7 @@ impl State {
         let hid = std::mem::take(&mut self.surfs[i].hides);
         self.uncover(i, &hid);
         self.pointer_surface = shifted(self.pointer_surface, i);
+        self.folds.remove(&self.surfs[i].id);
         self.surfs.remove(i)
     }
 }
@@ -6033,6 +6286,7 @@ impl State {
     /// one of the panel's surfaces is where it was: its next click is for what is under it, not for where the finger was.
     fn touch_lifted(&mut self) {
         self.dock_hold = None;
+        self.list_touch = None;
         self.hold_toast(None);
         if self.popup.is_none() {
             self.tab_hover = false;
@@ -6085,7 +6339,8 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                     }
                 }
                 if let Some(i) = state.pointer_surface.take() {
-                    if state.surfs.get_mut(i).map(|s| s.hover.take().is_some()).unwrap_or(false) {
+                    let list = matches!(&state.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys());
+                    if state.surfs.get_mut(i).map(|s| s.hover.take().is_some()).unwrap_or(false) || list {
                         state.dirty = true;
                     }
                 }
@@ -6118,6 +6373,10 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 }
                 if matches!(state.popup, Some(Popup { kind: PopupKind::Assist(_) | PopupKind::Quick(_) | PopupKind::Centre(_), .. })) {
                     state.dirty = true; // the tile or the row under the pointer lights up
+                }
+                if matches!(&state.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys()) {
+                    state.key_row = None; // the pointer lights its rows now, not the keys
+                    state.dirty = true;
                 }
                 state.hover_at()
             }
@@ -6385,7 +6644,13 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                     if let Some(i) = state.pointer_surface {
                         let hit = state.surfs.get(i).and_then(|s| s.hover.and_then(|h| s.hits.get(h).cloned().map(|hit| (hit, s.output))));
                         if let Some((hit, out)) = hit {
-                            if let Action::Workspace(w) = hit.action {
+                            let desktop = match hit.action {
+                                Action::Workspace(w) => Some(w),
+                                // the one that is shown, where there is no room for all
+                                Action::Desktops => Some(state.model.status.current),
+                                _ => None,
+                            };
+                            if let Some(w) = desktop {
                                 let s = state.scale_of(&state.surfs[i]);
                                 let x = (hit.rect.0 + hit.rect.2 / 2.0) / s;
                                 state.open_workspace_menu(w, x, out);
@@ -6407,7 +6672,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                     if let Some(i) = state.pointer_surface {
                         if let Some(h) = state.surfs.get(i).and_then(|s| s.hover) {
                             if let Some(Hit { action: Action::Tray(key), .. }) = state.surfs[i].hits.get(h).cloned() {
-                                state.tray_click(&key, "ContextMenu");
+                                state.tray_click(&key, "ContextMenu", state.pointer_pos.0);
                             }
                         }
                     }
@@ -6671,6 +6936,7 @@ fn main() {
         a11y: None,
         assets: Assets { fonts, font_sig: yggdrasil_conf::fonts::signature(), icons: paint::Icons::new() },
         surfs: vec![],
+        folds: HashMap::new(),
         next_surf: 0,
         outputs: HashMap::new(),
         layout: read_layout(),
@@ -6739,8 +7005,8 @@ fn main() {
         pane_hits: vec![],
         pane_top: 0.0,
         centre_hits: vec![],
+        centre_list: Default::default(),
         centre_month: None,
-        centre_max: 0,
         centre_keep: centre::Keep::default(),
         toasts: Default::default(),
         toasts_pass: false,
@@ -6749,6 +7015,8 @@ fn main() {
         list_shown: false,
         reply: None,
         tray_hits: vec![],
+        key_row: None,
+        menu_from_list: None,
         tray_tx: None,
         tray_menus: HashMap::new(),
         addon_tabs: HashMap::new(),
@@ -6770,6 +7038,8 @@ fn main() {
         touch: None,
         touch_id: None,
         touch_surf: None,
+        list_touch: None,
+        whole_at: None,
         mouse_at: None,
         fy_pull: None,
         tab_output: 0,
@@ -7226,8 +7496,9 @@ fn main() {
         }
         if st.dirty {
             st.redraw();
-            // where an open card reaches is known once it is drawn
+            // where an open card reaches is known once it is drawn, and whether a countdown is to be seen
             st.check_toasts();
+            st.arm_timers();
         }
         if st.dirty {
             st.redraw();
@@ -7384,7 +7655,7 @@ impl State {
                     | Some(Popup { kind: PopupKind::Quick(_), .. })
                     | Some(Popup { kind: PopupKind::Addon(_), .. })
             )
-            || self.model.addons.iter().any(|a| a.until.is_some() && a.text.contains("{countdown}"))
+            || self.counts_down()
     }
 
     /// After every pass of the event loop: the short timers that should run are armed, the ones whose interaction has ended are
@@ -7495,7 +7766,7 @@ impl State {
             self.close_identify();
         }
         // add-on countdowns tick by themselves (`model.now_secs`, read with the time)
-        if self.model.addons.iter().any(|a| a.until.is_some() && a.text.contains("{countdown}")) {
+        if self.counts_down() {
             self.dirty = true;
         }
         // an open card is redrawn each second (its clock, its bar) and read again when it asked to be (codes rolling over)

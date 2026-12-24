@@ -35,6 +35,19 @@ impl TrayItem {
     pub fn shown(&self) -> bool {
         self.status != "Passive"
     }
+
+    pub fn name(&self) -> &str {
+        if self.title.is_empty() {
+            &self.id
+        } else {
+            &self.title
+        }
+    }
+
+    /// What stands in its place on the bar when there is no icon to draw.
+    pub fn letter(&self) -> String {
+        self.name().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
+    }
 }
 
 #[derive(Debug)]

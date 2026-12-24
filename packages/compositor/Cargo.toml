@@ -16,7 +16,8 @@ yggdrasil-wm = { path = "../wm" }
 smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "backend_drm", "backend_gbm", "backend_udev", "backend_libinput", "backend_session_libseat", "renderer_gl", "renderer_pixman", "desktop", "wayland_frontend", "use_system_lib", "xwayland"] }
 tiny-skia = "0.12"
 # x11asked.rs and xwayland.rs: X11 properties read and written on connections of their own (the active window and the input
-# focus, programs' own icons, WM_STATE, XWayland's X resources); the 0.14 Smithay main and winit use, one copy in the build.
+# focus, programs' own icons, WM_STATE, XWayland's X resources, who may connect); the 0.14 Smithay main and winit use, one copy
+# in the build.
 # RandR for tests/x11.rs (the resolutions XWayland offers), as Smithay's xwayland already builds it
 x11rb = { version = "0.14", features = ["randr"] }
 ab_glyph = "0.2"
@@ -26,7 +27,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 png = "0.17"
 # udev.rs: the signals that end the hardware backend, taken through a signalfd; already in the tree
 libc = "0.2"
-# configs.rs: the config files' folders watched with inotify (rustix's safe calls); already in the tree through calloop
+# configs.rs: the config files' folders watched with inotify (rustix's safe calls); xwayland.rs: a socket handed to XWayland;
+# already in the tree through calloop
 rustix = { version = "1", features = ["fs"] }
 # pointer.rs: the cursor theme's pictures (libXcursor's lookup and file format, in Rust); already in the tree through smithay
 xcursor = "0.3"
@@ -46,14 +48,16 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # tests/vkbd.rs: an on-screen keyboard's zwp_virtual_keyboard_v1
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
+# tests/x11.rs: a game that reads the mouse's own movements (XInput 2's raw motion)
+x11rb = { version = "0.14", features = ["xinput"] }
 
 [profile.release]
 opt-level = 2
 lto = "thin"
 
 # Smithay's main branch (907cdaa7, merged in by 43889d30; its version is still 0.7.0, so it stands in for the 0.7 above) with
-# twenty-three commits of ours and six taken from Smithay's open pull requests:
-# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (835b3094).
+# twenty-five commits of ours and six taken from Smithay's open pull requests:
+# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (7fe64c49).
 #   514b9ae1  the X11 sockets bound apart from starting XWayland (X11Sockets, XWayland::spawn_with_sockets), so XWayland
 #             starts on the first X11 program (xwayland.rs)
 #   3c8ca3a4  close left an X11 client that cannot be asked running without its window, and now ends it with XKillClient (its
@@ -91,6 +95,14 @@ lto = "thin"
 #             first, and under seatd the GPU then refused to take Night Light's tint off on a switch made from elsewhere)
 #   2cdd3e2b  XWayland's commits of an X11 window held while its frame and then the window are resized (before, a window of a
 #             picked resolution made smaller could disconnect XWayland, a wp_viewport error, and end every X11 program)
+#   fcafb2ad  a full screen X11 window given the size of the resolution its program picked (RandR), which XWayland needs to stretch
+#             it (before, a game drew in the screen's corner); the pointer's place in it sent again as a move when it comes in
+#             (XWayland takes the first unstretched, and a press right then could go to a window behind), and
+#             X11Surface::scaled_from, which tells when XWayland works with a new stretch, for a pointer that rests (state.rs)
+#   8278a48a  that resolution asked for without waiting as it changes, once at a time, and the monitors kept until they change
+#             (before, a program that wrote it all the time held up the desktop); the end of a stretch noticed also when the
+#             window stays as it is; none believed that is too large for an X window; and X11Surface::is_scaling_pending, for a
+#             press that has to wait until XWayland works with a new one (state/waiting.rs)
 #   22150559  an X11 window that is unmapped no longer waits for the surface of that mapping (before, one hidden and shown again
 #             while that surface was on its way got it as well as its own, and the panel kept an icon for it for good)
 # For tearing (YGG-157), from Smithay's open pull requests with their authors kept (merged in by eee1f0c1):
@@ -107,4 +119,4 @@ lto = "thin"
 #             does nothing; before, it could panic the compositor)
 #   fbc8f512  a surface's render element reports the program's tearing hint (presentation_mode Async)
 [patch.crates-io]
-smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "835b3094d03a56b538610d67d4a43456642c660d" }
+smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "7fe64c4992aac5f53dc68d26a70deec33efa134b" }

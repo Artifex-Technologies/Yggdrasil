@@ -26,7 +26,7 @@ use smithay::utils::{FrameExtents, Logical, Point, Rectangle};
 use smithay::wayland::shell::wlr_layer::Layer;
 use smithay::xwayland::X11Surface;
 
-use super::{win_has, window_geometry, App, PtrFocus};
+use super::{win_has, window_geometry, x11_rect, App, PtrFocus};
 use crate::deco::{self, Hit};
 
 /// How far out from its window an X11 program's surface takes clicks. A program that draws its own shadow (GTK, Chromium) keeps
@@ -169,6 +169,12 @@ impl App {
             if let Some((s, p)) = w.surface_under(pos - render.to_f64(), WindowSurfaceType::ALL) {
                 return Some(Under::Window(w.clone(), s, (p + render).to_f64()));
             }
+        }
+        // an X11 window has all of the place it was given, as for the X server: with a new resolution (YGG-481) or a new scale its
+        // picture is smaller than that for a moment, and a press there went to what was behind it
+        let placed = w.x11_surface().filter(|x| x11_rect(x).to_f64().contains(pos));
+        if let Some(s) = placed.and_then(|x| x.wl_surface()) {
+            return Some(Under::Window(w.clone(), s, render.to_f64()));
         }
         // grips around a decorated window, and around any floating one where its own surface does not reach (a program that
         // draws its own frame without a shadow to resize by, as Chromium and Electron programs do, would have no edge to drag

@@ -15,7 +15,7 @@ use crate::state::{App, PtrFocus};
 use smithay::input::pointer::{PointerHandle, RelativeMotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point};
-use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint, PointerConstraintsHandler};
+use smithay::wayland::pointer_constraints::{with_pointer_constraint, ConstraintRemove, PointerConstraint, PointerConstraintsHandler};
 
 /// What a constraint does to a movement.
 enum Hold {
@@ -31,6 +31,9 @@ impl App {
     /// A mouse or touchpad moved by `delta` (libinput's, after its acceleration; `raw` before it), at `time`: the
     /// program under the pointer is told the relative motion, and the pointer moves unless a constraint holds it.
     pub fn pointer_moved_by(&mut self, delta: Point<f64, Logical>, raw: Point<f64, Logical>, time: smithay::backend::input::InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.pointer_moved_by(delta, raw, time));
+        }
         let pointer = self.pointer.clone();
         let under = self.pointer_target();
         pointer.relative_motion(self, under.clone(), &RelativeMotionEvent { delta, delta_unaccel: raw, time });
@@ -114,6 +117,14 @@ impl PointerConstraintsHandler for App {
     fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>) {
         // active at once when the pointer is already over it
         self.constraint_check();
+    }
+
+    fn remove_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>, removed: ConstraintRemove) {
+        // XWayland locks the pointer itself when a program that shows none (yet) puts it into its window, as GLFW does at its start,
+        // and drops the place it is told until the lock ends: a game it stretches (YGG-481) is told it once more (`renew_pointer`)
+        if matches!(removed, ConstraintRemove::Destroyed(PointerConstraint::Locked(_))) && self.pointed_stretch.is_some() {
+            self.pointed_early = true;
+        }
     }
 
     fn cursor_position_hint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>, location: Point<f64, Logical>) {
