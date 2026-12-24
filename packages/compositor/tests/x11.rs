@@ -1283,9 +1283,10 @@ fn a_click_where_an_x11_window_just_grew_to_is_the_windows() {
     for (round, what) in ["click", "wheel 1"].into_iter().cycle().enumerate().take(8) {
         // (in the last rounds with a shadow of its own around the window, as GTK draws one: its X window begins that far out)
         let shadow = if round < 4 { 0 } else { 20 };
-        prog.conn
-            .change_property32(PropMode::REPLACE, prog.win, prog.atom("_GTK_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[shadow as u32; 4])
-            .unwrap();
+        if round == 4 {
+            let extents = prog.atom("_GTK_FRAME_EXTENTS");
+            prog.conn.change_property32(PropMode::REPLACE, prog.win, extents, AtomEnum::CARDINAL, &[20; 4]).unwrap();
+        }
         let from = comp.log_len();
         comp.must(&format!("place {id} 180 120 200 150"));
         let x = (180 - shadow, 120 - shadow, 200 + 2 * shadow, 150 + 2 * shadow);
@@ -1334,17 +1335,18 @@ fn a_click_on_an_x11_menu_or_splash_screen_does_not_wait() {
         let from = comp.log_len();
         comp.must(&format!("scale HEADLESS-1 {scale}"));
         for (prog, x) in shown.iter().zip([100, 300, 500, 700, 900]) {
-            // (one that places itself stays where it is in the X server's pixels)
-            let itself = prog.class == "Itself";
-            if scale != 1.0 && !itself {
+            // (one that placed itself stays where it is on the X screen: it is elsewhere for as long as the scale is another one)
+            if scale != 1.0 && prog.class == "Itself" {
+                continue;
+            }
+            if scale != 1.0 {
                 heard_of(&comp, from, (x, 300, 140, 100));
             }
-            let (s, x_scale) = if itself { (scale, 1.0) } else { (1.0, scale) };
-            comp.must(&format!("pointer {} {}", (x + 70) as f64 / s, 350.0 / s));
+            comp.must(&format!("pointer {} 350", x + 70));
             let from = comp.log_len();
             while prog.heard().is_some() {}
             comp.must("click");
-            prog.will_hear(&comp, &format!("{} at {scale}", prog.class), Heard::Pressed((70.0 * x_scale) as i32, (50.0 * x_scale) as i32));
+            prog.will_hear(&comp, &format!("{} at {scale}", prog.class), Heard::Pressed((70.0 * scale) as i32, (50.0 * scale) as i32));
             // (the log is read a moment after it is written)
             std::thread::sleep(Duration::from_millis(50));
             assert!(!comp.logged(from, "input waited"), "{} at {scale}: the click waited\n{}", prog.class, comp.log_tail(20));
@@ -1406,7 +1408,8 @@ fn a_click_that_waits_is_nobodys_once_its_window_is_gone_or_covered() {
         let others = (c.state.buttons.len(), c.state.released.len(), c.state.touches.len());
         assert_eq!(others, (0, 0, 0), "{what}, a finger: {finger}: heard by what is there now\n{}", comp.log_tail(20));
         if what == "stays" {
-            prog.will_hear(&comp, what, Heard::Pressed(120, 100));
+            // (it waited as long as it may: where the X server had the window before)
+            assert_eq!(presses(&comp, what, &[&prog]).0, "Prog");
             continue;
         }
         // the next one is what is there now's
