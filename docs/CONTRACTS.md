@@ -198,15 +198,41 @@ the GNOME names by GTK 4, libadwaita and Electron programs and the desktop porta
 
 Settings > Cloud Storage writes it and Minos reads it (it watches the folder, so its Cloud Storage section follows
 without a restart); both through `packages/clouddrives`. `[remote NAME]` sections (`type` = rclone's type, `mount` = the
-folder) are rclone remotes; `[folder NAME]` sections (`path`) are folders a sync app keeps. A remote is mounted by the user unit
-`~/.config/systemd/user/yggdrasil-cloud-NAME.service` (written when Mount or "Mount at sign-in" is first used), except Proton
-Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. Format and rules: [packages/clouddrives/README.md](../packages/clouddrives/README.md).
-`~/ProtonDrive` belongs to that service. Whether the drive is on is read from the mount table (`fuse.rclone`, source `proton:`),
-never from files in the folder: what a program saves there while it is off goes into the drive at the next start, and waits
-in `~/.local/share/minos/proton-waiting` until the cloud has it (or in `.ProtonDrive waiting` beside the folder, or in
-`~/.cache/minos-proton-waiting`, when one of those is on another disk). There waits too what the cloud has something against of the
-uploads in rclone's cache; the others stay in the cache. Minos sends what waits by the control connection of the service's rclone,
-`$XDG_RUNTIME_DIR/rclone-proton.sock`. How: [keys/minos.md](keys/minos.md).
+folder) are rclone remotes; `[folder NAME]` sections (`path`) are folders a sync app keeps. A remote is mounted by the
+user unit `~/.config/systemd/user/yggdrasil-cloud-NAME.service` (written when Mount or "Mount at sign-in" is first
+used), except Proton Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. Format and rules:
+[packages/clouddrives/README.md](../packages/clouddrives/README.md). The folder belongs to the unit. Whether a drive is
+on is read from the mount table (`fuse.rclone`, source `NAME:`), never from files in the folder: what a program saves
+there while it is off goes into the cloud at the next start. How: [keys/minos.md](keys/minos.md).
+
+- **The steps around the mount** come from Minos, as a drop-in for all these units:
+  `/usr/lib/systemd/user/yggdrasil-cloud-.service.d/50-minos.conf`. It runs `minos-cloud park-uploads UNIT` before the
+  mount, `resume-uploads UNIT` after it and `put-back UNIT` at the end (`UNIT` without `.service`; without a unit they
+  are for Proton Drive, whose own unit has the same steps). `park-uploads` fails when the drive has to stay off. The
+  drop-in sets no start time, and `park-uploads` keeps within systemd's minute and a half. For a unit that the list does
+  not have, or that somebody changed by hand, the steps do nothing. A unit starts without Minos too.
+- **In `$XDG_RUNTIME_DIR`**, for one session: `yggdrasil-cloud-NAME.sock` is the control connection of the mount's
+  rclone (its remote control, without a password, that only this account can open); by it Minos sends what waits.
+  `yggdrasil-cloud-NAME.ahead.sock` is that of the rclone that asks the cloud before the mount, and is gone when the
+  mount starts. `yggdrasil-cloud-NAME.env` has rclone's flags for the mount as variables, among them the control
+  connection. `yggdrasil-cloud-NAME.why` says in one sentence why the drive stays off when its files are the reason.
+  Proton Drive's are `rclone-proton.sock`, `rclone-proton-ahead.sock` and `proton-drive.env`.
+- **Files wait** in `~/.local/share/minos/cloud-waiting/NAME` and `~/.local/share/minos/proton-waiting` until the cloud
+  has them; what comes from another disk waits on that one, in `.waiting for NAME` (`.ProtonDrive waiting`) beside the
+  drive's folder or in `~/.cache/rclone/minos-cloud-waiting/NAME` (`~/.cache/minos-proton-waiting`). They may be the
+  only copy, so nothing but Minos deletes there. What is known of a drive from one start to the next is in
+  `~/.local/state/yggdrasil/minos-drive-NAME.json`.
+- **`minos-cloud not-in NAME TYPE FOLDER`** prints how many files are not in the cloud, and the folders they would go
+  to: `{"files": 3, "to": ["/home/me/Cloud/NAME (not uploaded)"]}`. **`minos-cloud move-out NAME TYPE FOLDER`** moves
+  them there and forgets the drive; it fails while the drive is mounted. Settings calls both when it removes a drive,
+  and when it adds one under the name of an earlier one. An older Minos does not know them and fails; the files stay
+  where they are then.
+- **`packages/clouddrives`**: `add` and `remove` return what was moved out (`Left`: how many files, and the folders).
+  `add` takes the system it runs programs on, and refuses a folder with something in it and the folder of another drive
+  (`check_folder`, `clash`). `unmount` and `remove` also clear a unit that ended as failed. `not_in` asks Minos as
+  above, `why` reads the sentence above, `own_unit` says whether the unit is as Settings writes it, `valid_new_name`
+  which name a new drive may have, and `files_wait` whether something is in the two waiting places of the data folder.
+
 Used by: Minos, Settings.
 
 ### File tags (`user.xdg.tags`, `~/.local/share/yggdrasil/tags`)

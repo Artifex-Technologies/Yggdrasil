@@ -160,11 +160,10 @@ fn may_pass(dir: &Path) -> bool {
     CString::new(dir.as_os_str().as_bytes()).is_ok_and(|dir| unsafe { libc::access(dir.as_ptr(), libc::X_OK) } == 0)
 }
 
-/// Who runs the program that keeps the folder with the device number `dev` (FUSE says so in its mount options).
+/// Who runs the program that keeps the folder with the device number `dev`.
 fn keeper(mountinfo: &str, dev: u64) -> Option<u32> {
     let dev = format!("{}:{}", libc::major(dev), libc::minor(dev));
-    let mount = mountinfo.lines().find(|l| l.split(' ').nth(2) == Some(&dev))?;
-    mount.rsplit(' ').next()?.split(',').find_map(|o| o.strip_prefix("user_id="))?.parse().ok()
+    places::mounts(mountinfo).find(|m| m.dev == dev)?.user
 }
 
 /// What kind of place `dir` is on: Far by its file system, Removable when it is mounted from a drive that the sidebar shows with an

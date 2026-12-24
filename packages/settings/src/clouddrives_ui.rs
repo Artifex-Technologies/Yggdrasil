@@ -7,6 +7,8 @@
 //!   WebDAV / Nextcloud and S3 want a user name and a password or keys: rclone's own questions (`... --all`) in a terminal, so the
 //!   password is typed into rclone and never passes through Settings or a command line; the page waits for the remote to appear.
 //!   No account of ours is involved. An existing rclone remote, or a folder a sync app keeps, can be added too.
+//! - Each drive is changed by itself: while one is being mounted or removed, the others and Add can be used. A mount that is under way can
+//!   be stopped.
 //! - Remove asks first, and removes the remote and the mount unit only, never files in the cloud.
 //! - When rclone is missing the page says so and shows the install command; nothing is installed.
 //!
@@ -14,6 +16,7 @@
 //! mount table and one `systemctl --user show`); rclone's remotes when the page opens, after a change, and while a sign-in is
 //! awaited. A debug build with a fixture answers from it (fixture.rs) and changes nothing.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -22,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use yggdrasil_clouddrives::{self as cd, Drive, Kind, Provider, Remote, SignIn, State, Sys};
+use yggdrasil_clouddrives::{self as cd, Drive, Kind, Left, Provider, Remote, SignIn, State, Sys};
 use yggdrasil_ui::theme::Palette;
 
 use crate::ui;
@@ -62,19 +65,32 @@ impl cd::Sys for SettingsSys {
 /// A change asked for on a drive's page: the drive, and on (mount, mount at sign-in) or off.
 type Change = (Drive, bool);
 
-/// One drive as shown: the drive, its state, and whether it is mounted at sign-in.
+/// One drive as shown: the drive, its state, why it stays off when that is known, and whether it is mounted at sign-in.
 #[derive(Clone, Debug)]
 struct Shown {
     drive: Drive,
     state: State,
+    why: Option<String>,
     at_login: bool,
 }
 
 enum Msg {
     /// The drives read again; with rclone's remotes when they were asked for too.
     Loaded { drives: Vec<Shown>, remotes: Option<Result<Vec<Remote>, String>>, rclone: bool },
+    /// Before a drive is removed: what is not in it yet, when that is known.
+    Ask(u64, Drive, Option<Left>),
     /// A change finished: what to say.
-    Done(Result<String, String>),
+    Done(u64, Result<String, String>),
+}
+
+/// A change of a drive that is under way.
+struct Work {
+    /// Its answer comes with this number.
+    id: u64,
+    /// "Mounting Google Drive"
+    what: String,
+    /// It is being mounted, which can be stopped.
+    start: bool,
 }
 
 /// What is being added.
@@ -114,10 +130,13 @@ pub struct Panel {
     rclone: bool,
     loaded: Instant,
     loading: bool,
-    pub busy: Option<String>,
-    status: Result<String, String>,
+    /// What is under way, one change at a time for each drive (by its name).
+    busy: BTreeMap<String, Work>,
+    works: u64,
+    /// What the last change of each drive did, or what went wrong.
+    status: BTreeMap<String, Result<String, String>>,
     add: Option<AddForm>,
-    confirm_remove: Option<Drive>,
+    confirm_remove: Option<(Drive, Option<Left>)>,
     home: PathBuf,
     /// The drive whose own page is open (its name), from its row or its (i).
     open: Option<String>,
@@ -145,7 +164,7 @@ fn load(cached: Option<Result<Vec<Remote>, String>>) -> Msg {
                 _ => None,
             };
             let state = cd::state_of(&d, &mounts, unit.as_ref(), signed_in, &|p| p.is_dir());
-            Shown { at_login: unit.is_some_and(|u| u.enabled), drive: d, state }
+            Shown { at_login: unit.is_some_and(|u| u.enabled), why: cd::why(&paths, &d), drive: d, state }
         })
         .collect();
     Msg::Loaded { drives: shown, remotes: asked, rclone }
@@ -168,6 +187,18 @@ fn short(home: &Path, p: &Path) -> String {
     }
 }
 
+/// Several folders, as they are read out.
+fn places(home: &Path, to: &[PathBuf]) -> String {
+    to.iter().map(|p| short(home, p)).collect::<Vec<_>>().join(" and ")
+}
+
+/// After "NAME is removed": the files that waited for `whom`, and where they are now.
+fn moved(home: &Path, left: Option<Left>, whom: &str) -> String {
+    let Some(Left { files, to }) = left else { return String::new() };
+    let (s, are) = if files == 1 { ("", "is") } else { ("s", "are") };
+    format!(". {files} file{s} that waited for {whom} {are} in {}", places(home, &to))
+}
+
 impl Panel {
     pub fn new(ctx: &egui::Context) -> Panel {
         let (tx, rx) = channel();
@@ -179,8 +210,9 @@ impl Panel {
             rclone: true,
             loaded: Instant::now(),
             loading: false,
-            busy: None,
-            status: Ok(String::new()),
+            busy: BTreeMap::new(),
+            works: 0,
+            status: BTreeMap::new(),
             add: None,
             confirm_remove: None,
             home: cd::Paths::user().home,
@@ -209,33 +241,52 @@ impl Panel {
         self.loading = true;
         self.loaded = Instant::now();
         let cached = if full { None } else { self.remotes.clone() };
+        self.thread(ctx, move || load(cached));
+    }
+
+    /// Does what is slow on a thread, and takes what came of it.
+    fn thread(&self, ctx: &egui::Context, job: impl FnOnce() -> Msg + Send + 'static) {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(load(cached));
+            let _ = tx.send(job());
             ctx.request_repaint();
         });
     }
 
-    /// Runs a change on a thread; the page reads everything again when it is done.
-    fn act(&mut self, ctx: &egui::Context, what: String, job: impl FnOnce() -> Result<String, String> + Send + 'static) {
-        if self.busy.is_some() {
+    /// Something begins to be done with a drive; its answer comes with the number returned.
+    pub fn begin(&mut self, drive: &str, what: String, start: bool) -> u64 {
+        self.works += 1;
+        self.status.remove(drive);
+        self.busy.insert(drive.into(), Work { id: self.works, what, start });
+        self.works
+    }
+
+    /// It is over: the drive's name. None when something else was begun meanwhile (a mount that was stopped).
+    fn over(&mut self, id: u64) -> Option<String> {
+        self.busy.extract_if(.., |_, w| w.id == id).next().map(|(drive, _)| drive)
+    }
+
+    /// Runs a change of a drive on a thread; the page reads everything again when it is done. A mount gives way to what comes after it.
+    fn act<F>(&mut self, ctx: &egui::Context, d: Drive, doing: &str, start: bool, job: F)
+    where
+        F: FnOnce(Drive) -> Result<String, String> + Send + 'static,
+    {
+        if self.busy.get(&d.name).is_some_and(|w| !w.start) {
             return;
         }
         if crate::fixture::get().is_some() {
-            self.status = Err("A made-up system (a fixture): nothing is changed.".into());
+            self.status.insert(d.name, Err("A made-up system (a fixture): nothing is changed.".into()));
             return;
         }
-        self.busy = Some(what);
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(Msg::Done(job()));
-            ctx.request_repaint();
-        });
+        let id = self.begin(&d.name, format!("{doing} {}", d.label()), start);
+        self.thread(ctx, move || Msg::Done(id, job(d)));
     }
 
     fn names_taken(&self) -> Vec<String> {
         let mut v: Vec<String> = self.drives.iter().flatten().map(|s| s.drive.name.clone()).collect();
         v.extend(self.remotes.iter().flatten().flatten().map(|r| r.name.clone()));
+        // (one that is being added is in neither yet)
+        v.extend(self.busy.keys().cloned());
         v
     }
 
@@ -250,11 +301,18 @@ impl Panel {
                         self.remotes = remotes;
                     }
                 }
-                Msg::Done(r) => {
-                    self.busy = None;
-                    self.status = r;
-                    self.loading = false;
-                    self.refresh(ctx, true);
+                Msg::Ask(id, d, left) => {
+                    // (not over another page, when this one was left meanwhile)
+                    if self.over(id).is_some() && self.open.as_ref() == Some(&d.name) {
+                        self.confirm_remove = Some((d, left));
+                    }
+                }
+                Msg::Done(id, r) => {
+                    if let Some(drive) = self.over(id) {
+                        self.status.insert(drive, r);
+                        self.loading = false;
+                        self.refresh(ctx, true);
+                    }
                 }
             }
         }
@@ -300,7 +358,7 @@ impl Panel {
             Some(s) => {
                 let (mount, login) = self.drive_page(ui, pal, &s);
                 self.apply(ctx, mount, login);
-                self.status_line(ui, pal);
+                self.status_line(ui, pal, Some(&s.drive.name));
                 self.remove_window(ctx, pal);
                 return;
             }
@@ -347,45 +405,43 @@ impl Panel {
                     });
                     self.refresh(ctx, true);
                 }
-                if let Some(b) = &self.busy {
-                    ui.add_space(8.0);
-                    ui.spinner();
-                    ui.label(RichText::new(format!("{b}...")).color(pal.dim));
-                }
             });
         } else {
             self.add_form(ui, pal, ctx);
         }
-        self.status_line(ui, pal);
+        self.status_line(ui, pal, None);
         self.remove_window(ctx, pal);
     }
 
-    /// What the last change did, or what went wrong.
-    fn status_line(&self, ui: &mut egui::Ui, pal: &Palette) {
-        match &self.status {
-            Ok(s) if !s.is_empty() => {
-                ui.add_space(8.0);
-                ui.label(RichText::new(s).color(pal.dim));
-            }
-            Err(e) => {
-                ui.add_space(8.0);
-                ui.label(RichText::new(e).color(pal.red));
-            }
-            _ => {}
+    /// What is under way, and what the last change did or what went wrong: with `drive`, or with each.
+    fn status_line(&self, ui: &mut egui::Ui, pal: &Palette, drive: Option<&str>) {
+        let shown = |name: &str| drive.is_none_or(|d| d == name);
+        for (_, w) in self.busy.iter().filter(|(name, _)| shown(name)) {
+            ui.add_space(8.0);
+            ui::line(ui, |ui| {
+                ui.spinner();
+                ui.label(RichText::new(format!("{}...", w.what)).color(pal.dim));
+            });
+        }
+        for (_, said) in self.status.iter().filter(|(name, _)| shown(name)) {
+            ui.add_space(8.0);
+            ui.label(match said {
+                Ok(s) => RichText::new(s).color(pal.dim),
+                Err(e) => RichText::new(e).color(pal.red),
+            });
         }
     }
 
     /// Runs a Mount / Unmount and an At sign-in change asked for on a drive's page.
     fn apply(&mut self, ctx: &egui::Context, mount: Option<Change>, login: Option<Change>) {
         if let Some((d, up)) = mount {
-            let what = format!("{} {}", if up { "Mounting" } else { "Unmounting" }, d.label());
-            self.act(ctx, what, move || {
+            self.act(ctx, d, if up { "Mounting" } else { "Unmounting" }, up, move |d| {
                 let r = if up { cd::mount(&SettingsSys, &cd::Paths::user(), &d) } else { cd::unmount(&SettingsSys, &d) };
                 r.map(|()| format!("{} is {}", d.label(), if up { "mounted" } else { "unmounted" }))
             });
         }
         if let Some((d, on)) = login {
-            self.act(ctx, format!("Changing {}", d.label()), move || {
+            self.act(ctx, d, "Changing", false, move |d| {
                 cd::set_at_login(&SettingsSys, &cd::Paths::user(), &d, on).map(|()| {
                     if on {
                         format!("{} is mounted whenever you sign in", d.label())
@@ -401,7 +457,8 @@ impl Panel {
     /// remotes), and Remove. Returns the Mount / Unmount and At sign-in asked for.
     fn drive_page(&mut self, ui: &mut egui::Ui, pal: &Palette, s: &Shown) -> (Option<Change>, Option<Change>) {
         let d = &s.drive;
-        let busy = self.busy.is_some();
+        let work = self.busy.get(&d.name);
+        let (busy, starting) = (work.is_some(), work.is_some_and(|w| w.start));
         let rclone = self.rclone;
         let remote = matches!(d.kind, Kind::Remote { .. });
         let (mut mount, mut login) = (None, None);
@@ -416,7 +473,8 @@ impl Panel {
                     let _ = Command::new("minos").arg(d.path()).spawn();
                 }
             });
-            ui::row(ui, pal, false, "State", None, |ui| {
+            let why = s.why.as_deref().filter(|_| s.state != State::Mounted);
+            ui::row(ui, pal, false, "State", why, |ui| {
                 let colour = match s.state {
                     State::Mounted | State::Ready => pal.green,
                     st if st.is_error() => pal.red,
@@ -429,20 +487,18 @@ impl Panel {
         // mounting is rclone's: without it there is no Mounting group
         if remote && rclone {
             ui::group(ui, pal, Some("Mounting"), |ui| {
-                let up = s.state == State::Mounted;
-                ui::row(
-                    ui,
-                    pal,
-                    true,
-                    if up { "Mounted" } else { "Not mounted" },
-                    Some("Mounted, its files show in Minos; rclone fetches each one when it is opened"),
-                    |ui| {
-                        let label = if up { "Unmount" } else { "Mount" };
-                        if ui.add_enabled_ui(!busy && s.state != State::Starting, |ui| ui::quiet(ui, pal, label)).inner.clicked() {
-                            mount = Some((d.clone(), !up));
-                        }
-                    },
-                );
+                let (now, label) = match s.state {
+                    State::Mounted => ("Mounted", "Unmount"),
+                    State::Starting => ("Mounting...", "Stop"),
+                    _ => ("Not mounted", "Mount"),
+                };
+                let up = matches!(s.state, State::Mounted | State::Starting);
+                ui::row(ui, pal, true, now, Some("Mounted, its files show in Minos; rclone fetches each one when it is opened"), |ui| {
+                    // (systemd has the start by now, so that stopping the unit ends it)
+                    if ui.add_enabled_ui(!busy || starting && up, |ui| ui::quiet(ui, pal, label)).inner.clicked() {
+                        mount = Some((d.clone(), !up));
+                    }
+                });
                 ui::row(ui, pal, false, "At sign-in", Some("Mount it whenever you sign in"), |ui| {
                     let mut on = s.at_login;
                     if ui.add_enabled_ui(!busy, |ui| ui::switch(ui, pal, &mut on)).inner.changed() {
@@ -463,7 +519,12 @@ impl Panel {
             });
         });
         if remove {
-            self.confirm_remove = Some(d.clone());
+            let id = self.begin(&d.name, format!("Looking for files that are not in {} yet", d.label()), false);
+            let d = d.clone();
+            self.thread(ui.ctx(), move || {
+                let left = cd::not_in(&SettingsSys, &d);
+                Msg::Ask(id, d, left)
+            });
         }
         ui::footnote(
             ui,
@@ -634,6 +695,15 @@ impl Panel {
                 if ui.add_enabled_ui(ok, |ui| ui::action(ui, pal, label)).inner.clicked() {
                     f.error.clear();
                     let name = f.name.trim().to_string();
+                    let remote = |name: &str, provider| {
+                        let d = Drive { name: name.into(), kind: Kind::Remote { provider, mount: folder.clone() } };
+                        // Proton Drive's folder is always its own
+                        if d.is_proton() {
+                            Ok(d)
+                        } else {
+                            cd::check_folder(&SettingsSys, &cd::Paths::user(), &d).map(|()| d)
+                        }
+                    };
                     match &choice {
                         Choice::Folder => {
                             if name.is_empty() || name.chars().any(char::is_control) || taken.contains(&name) {
@@ -646,23 +716,29 @@ impl Panel {
                         }
                         Choice::Existing(r) => {
                             let provider = existing.iter().find(|x| x.name == *r).map(|x| x.provider.clone()).unwrap_or_default();
-                            if !cd::valid_name(r) {
-                                f.error = "This remote's name has characters a mount cannot use (only letters, digits, - and _); rename \
-                                           it in rclone first"
+                            if !cd::valid_new_name(r) {
+                                f.error = "This remote's name has characters a mount cannot use (only letters, digits, - and _, and no - \
+                                           at the end); rename it in rclone first"
                                     .into();
                             } else if !cd::valid_path(&folder) {
                                 f.error = "Give the folder as a full path (~/ for your home folder)".into();
                             } else {
-                                add_now = Some(Drive { name: r.clone(), kind: Kind::Remote { provider, mount: folder.clone() } });
+                                match remote(r, provider) {
+                                    Ok(d) => add_now = Some(d),
+                                    Err(e) => f.error = e,
+                                }
                             }
                         }
                         Choice::Provider(p) => {
-                            if !proton && (!cd::valid_name(&name) || taken.iter().any(|t| t.eq_ignore_ascii_case(&name))) {
-                                f.error = "Give it a name that is not used yet: letters, digits, - and _".into();
+                            if !proton && (!cd::valid_new_name(&name) || taken.iter().any(|t| t.eq_ignore_ascii_case(&name))) {
+                                f.error = "Give it a name that is not used yet: letters, digits, - and _, and no - at the end".into();
                             } else if !cd::valid_path(&folder) {
                                 f.error = "Give the folder as a full path (~/ for your home folder)".into();
                             } else {
-                                start = Some((p, name, folder.clone()));
+                                match remote(&name, p.kind.into()) {
+                                    Ok(_) => start = Some((p, name, folder.clone())),
+                                    Err(e) => f.error = e,
+                                }
                             }
                         }
                     }
@@ -698,12 +774,8 @@ impl Panel {
             ui.add_space(8.0);
         });
         if let Some(d) = add_now {
-            let label = d.label().to_string();
-            let r = cd::add(&cd::Paths::user(), d);
-            self.status = r.map(|()| format!("{label} added: it is in Minos under Cloud Storage"));
+            self.add_drive(ctx, d, "added: it is in Minos under Cloud Storage");
             close = true;
-            self.loading = false;
-            self.refresh(ctx, true);
         }
         if let Some((p, name, mount)) = start {
             self.start_sign_in(ctx, p, name, mount);
@@ -715,6 +787,16 @@ impl Panel {
                 let _ = run.child.wait();
             }
         }
+    }
+
+    /// Puts a drive into the list, and says so: its name, and `then`.
+    fn add_drive(&mut self, ctx: &egui::Context, d: Drive, then: &'static str) {
+        let home = self.home.clone();
+        self.act(ctx, d, "Adding", false, move |d| {
+            let label = d.label().to_string();
+            let left = cd::add(&SettingsSys, &cd::Paths::user(), d)?;
+            Ok(format!("{label} {then}{}", moved(&home, left, "an earlier drive of that name")))
+        });
     }
 
     fn start_sign_in(&mut self, ctx: &egui::Context, p: &'static Provider, name: String, mount: PathBuf) {
@@ -798,18 +880,18 @@ impl Panel {
         f.run = None;
         self.add = None;
         if provider.kind == cd::PROTON_TYPE {
-            self.status = Ok("Proton Drive is added: Mount it to see its files".into());
+            self.status.insert(cd::PROTON_REMOTE.into(), Ok("Proton Drive is added: Mount it to see its files".into()));
+            self.loading = false;
+            self.refresh(ctx, true);
         } else {
-            let d = Drive { name: name.clone(), kind: Kind::Remote { provider: provider.kind.into(), mount } };
-            self.status = cd::add(&cd::Paths::user(), d).map(|()| format!("{name} is added: Mount it to see its files"));
+            let d = Drive { name, kind: Kind::Remote { provider: provider.kind.into(), mount } };
+            self.add_drive(ctx, d, "is added: Mount it to see its files");
         }
-        self.loading = false;
-        self.refresh(ctx, true);
     }
 
     /// "Remove NAME?": what goes and what stays, then the removal on a thread.
     fn remove_window(&mut self, ctx: &egui::Context, pal: &Palette) {
-        let Some(d) = self.confirm_remove.clone() else { return };
+        let Some((d, left)) = self.confirm_remove.clone() else { return };
         let (mut go, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
         ui::dialog(format!("Remove {}?", d.label())).width(420.0).show(ctx, |ui| {
             let what = match d.kind {
@@ -821,6 +903,12 @@ impl Panel {
                 Kind::Folder { .. } => format!("{} leaves the list. The folder and its files stay where they are.", d.label()),
             };
             ui.add(egui::Label::new(what).wrap());
+            if let Some(Left { files, to }) = left.filter(|l| l.files > 0) {
+                let (s, are, they) = if files == 1 { ("", "is", "It is") } else { ("s", "are", "They are") };
+                let to = places(&self.home, &to);
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(format!("{files} file{s} {are} not in {} yet. {they} moved to {to}.", d.label())).wrap());
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new("Remove").color(egui::Color32::WHITE)).fill(pal.red)).clicked() {
@@ -836,8 +924,10 @@ impl Panel {
         }
         if go {
             self.confirm_remove = None;
-            self.act(ctx, format!("Removing {}", d.label()), move || {
-                cd::remove(&SettingsSys, &cd::Paths::user(), &d).map(|()| format!("{} is removed", d.label()))
+            let home = self.home.clone();
+            self.act(ctx, d, "Removing", false, move |d| {
+                let left = cd::remove(&SettingsSys, &cd::Paths::user(), &d)?;
+                Ok(format!("{} is removed{}", d.label(), moved(&home, left, "it")))
             });
         }
     }
@@ -858,46 +948,298 @@ impl Drop for Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::headless;
+
+    fn panel(rclone: bool) -> Panel {
+        let (tx, rx) = channel();
+        Panel {
+            tx,
+            rx,
+            drives: None,
+            remotes: None,
+            rclone,
+            loaded: Instant::now(),
+            loading: false,
+            busy: BTreeMap::new(),
+            works: 0,
+            status: BTreeMap::new(),
+            add: None,
+            confirm_remove: None,
+            home: "/home/me".into(),
+            open: None,
+        }
+    }
+
+    fn shown() -> Shown {
+        Shown {
+            drive: Drive { name: "GoogleDrive".into(), kind: Kind::Remote { provider: "drive".into(), mount: "/home/me/Cloud/G".into() } },
+            state: State::NotMounted,
+            why: None,
+            at_login: false,
+        }
+    }
+
+    fn one_drive() -> Shown {
+        let mount = "/home/me/Cloud/O".into();
+        Shown { drive: Drive { name: "OneDrive".into(), kind: Kind::Remote { provider: "onedrive".into(), mount } }, ..shown() }
+    }
+
+    fn form(choice: Choice, name: &str, folder: &Path) -> AddForm {
+        AddForm {
+            choice: Some(choice),
+            name: name.into(),
+            folder: folder.display().to_string(),
+            folder_edited: true,
+            run: None,
+            error: String::new(),
+        }
+    }
+
+    /// `test` with a home folder of its own, and with these programs (name, what a shell does) in front of the real ones: nothing real is
+    /// asked or changed.
+    fn with_programs(programs: &[(&str, &str)], test: impl FnOnce(&Path)) {
+        let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("yggdrasil-settings-drives-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        for (name, does) in programs {
+            let text = home.join("text");
+            std::fs::write(&text, format!("#!/bin/sh\ncd {}\n{does}\n", home.display())).unwrap();
+            // by a program of its own: one that a thread here has open for writing cannot be run
+            assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(home.join("bin").join(name)).status().unwrap().success());
+        }
+        let path = format!("{}/bin:{}", home.display(), std::env::var("PATH").unwrap_or_default());
+        let new = [
+            ("HOME", home.clone()),
+            ("XDG_CONFIG_HOME", home.join("config")),
+            ("XDG_RUNTIME_DIR", home.join("run")),
+            ("PATH", path.into()),
+        ];
+        let old = new.map(|(name, value)| {
+            let old = std::env::var_os(name);
+            std::env::set_var(name, value);
+            (name, old)
+        });
+        test(&home);
+        for (name, old) in old {
+            match old {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The page drawn, with what the system says read again each time, until `label` is on it; then a click there, and what is drawn next.
+    fn click(p: &mut Panel, ctx: &egui::Context, label: &str) -> Vec<String> {
+        let pal = yggdrasil_ui::theme::palette(true);
+        let mut frame = |events| {
+            let ctx = ctx.clone();
+            p.refresh(&ctx, false);
+            headless::frame(&ctx, events, |ui| p.show(ui, &pal, &ctx))
+        };
+        let asked = Instant::now();
+        let at = loop {
+            let texts = frame(vec![]);
+            if let Some((_, at)) = texts.iter().find(|(t, _)| t == label) {
+                break at.center();
+            }
+            assert!(asked.elapsed() < Duration::from_secs(20), "{label:?} not drawn: {texts:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        headless::click(at).into_iter().for_each(|e| _ = frame(e));
+        frame(vec![]).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// The words in it.
+    fn words(mut draw: impl FnMut(&mut egui::Ui, &Palette)) -> Vec<String> {
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let mut frame = || headless::frame(&ctx, vec![], |ui| draw(ui, &pal));
+        // (a window shows from its second frame on)
+        frame();
+        frame().into_iter().map(|(t, _)| t).collect()
+    }
 
     /// A drive's own page: Mount and At sign-in are rclone's, so without rclone there is no Mounting group (nothing greyed out).
     #[test]
     fn without_rclone_a_drive_has_no_mounting() {
-        let ctx = egui::Context::default();
-        let pal = yggdrasil_ui::theme::palette(true);
-        let s = Shown {
-            drive: Drive { name: "GoogleDrive".into(), kind: Kind::Remote { provider: "drive".into(), mount: "/home/me/Cloud/G".into() } },
-            state: State::NotMounted,
-            at_login: false,
-        };
-        let draw = |rclone| -> Vec<String> {
-            let (tx, rx) = channel();
-            let mut p = Panel {
-                tx,
-                rx,
-                drives: None,
-                remotes: None,
-                rclone,
-                loaded: Instant::now(),
-                loading: false,
-                busy: None,
-                status: Ok(String::new()),
-                add: None,
-                confirm_remove: None,
-                home: "/home/me".into(),
-                open: None,
-            };
-            crate::ui::headless::frame(&ctx, vec![], |ui| {
-                p.drive_page(ui, &pal, &s);
-            })
-            .into_iter()
-            .map(|(t, _)| t)
-            .collect()
+        let draw = |rclone| {
+            let mut p = panel(rclone);
+            words(|ui, pal| _ = p.drive_page(ui, pal, &shown()))
         };
         let with = draw(true);
         assert!(with.iter().any(|t| t == "Mounting") && with.iter().any(|t| t == "At sign-in"), "{with:?}");
         let without = draw(false);
         assert!(!without.iter().any(|t| t == "Mounting" || t == "Mount" || t == "At sign-in"), "{without:?}");
         assert!(without.iter().any(|t| t == "Remove"), "the drive's own page is there: {without:?}");
+    }
+
+    #[test]
+    fn why_a_drive_stays_off_is_under_its_state() {
+        let mut p = panel(true);
+        for (state, there) in [(State::Failed, true), (State::NotMounted, true), (State::Mounted, false)] {
+            let s = Shown { state, why: Some("~/Cloud/G is not empty.".into()), ..shown() };
+            let said = words(|ui, pal| _ = p.drive_page(ui, pal, &s));
+            assert_eq!(said.iter().any(|t| t == "~/Cloud/G is not empty."), there, "{state:?} {said:?}");
+        }
+    }
+
+    /// What a click on this button of the drive's page asks for: that it is mounted, or not.
+    fn asked(p: &mut Panel, s: &Shown, button: &str) -> Option<bool> {
+        let (ctx, pal, mut mount) = (egui::Context::default(), yggdrasil_ui::theme::palette(true), None);
+        let mut frame = |events| headless::frame(&ctx, events, |ui| mount = p.drive_page(ui, &pal, s).0.or(mount.take()));
+        let at = headless::at(&frame(vec![]), button);
+        headless::click(at).into_iter().for_each(|e| _ = frame(e));
+        mount.map(|(d, up)| {
+            assert_eq!(d, s.drive);
+            up
+        })
+    }
+
+    /// One that is slow to answer holds up no other.
+    #[test]
+    fn each_drive_is_changed_by_itself() {
+        let mut p = panel(true);
+        p.drives = Some(vec![shown(), one_drive()]);
+        p.begin("GoogleDrive", "Removing GoogleDrive".into(), false);
+        assert_eq!((asked(&mut p, &shown(), "Mount"), asked(&mut p, &one_drive(), "Mount")), (None, Some(true)));
+        // a mount can be stopped from when systemd has it, and there is no second one
+        p.begin("GoogleDrive", "Mounting GoogleDrive".into(), true);
+        for (state, button, stopped) in
+            [(State::NotMounted, "Mount", None), (State::Starting, "Stop", Some(false)), (State::Mounted, "Unmount", Some(false))]
+        {
+            assert_eq!(asked(&mut p, &Shown { state, ..shown() }, button), stopped, "{button}");
+        }
+        // what is done with it is said on its own page and in the list
+        let mut on = |open: Option<&str>| {
+            p.open = open.map(String::from);
+            words(|ui, pal| p.show(ui, pal, &ui.ctx().clone())).iter().any(|t| t == "Mounting GoogleDrive...")
+        };
+        assert_eq!([on(Some("GoogleDrive")), on(None), on(Some("OneDrive"))], [true, true, false]);
+        // the name of one that is being added is taken
+        p.drives = None;
+        assert_eq!(p.names_taken(), ["GoogleDrive"]);
+    }
+
+    #[test]
+    fn a_mount_that_is_under_way_can_be_stopped() {
+        let systemctl = r#"case $2 in
+            show) echo Id=yggdrasil-cloud-GoogleDrive.service; [ -e starting ] && echo ActiveState=activating || echo ActiveState=inactive;;
+            start) : > starting; while [ ! -e stop ]; do sleep 0.01; done; echo 'Job canceled.' >&2; rm starting; exit 1;;
+            stop) : > stop; while [ -e starting ]; do sleep 0.01; done;;
+            esac"#;
+        with_programs(
+            &[("rclone", r#"echo '{"GoogleDrive": {"type": "drive", "token": "made-up"}}'"#), ("systemctl", systemctl)],
+            |home| {
+                let kind = Kind::Remote { provider: "drive".into(), mount: home.join("Cloud/G") };
+                cd::save(&cd::Paths::user(), &[Drive { kind, ..shown().drive }]).unwrap();
+                let (mut p, ctx) = (panel(true), egui::Context::default());
+                p.open = Some("GoogleDrive".into());
+                let said = click(&mut p, &ctx, "Mount");
+                assert!(said.iter().any(|t| t == "Mounting GoogleDrive..."), "{said:?}");
+                click(&mut p, &ctx, "Stop");
+                let said = click(&mut p, &ctx, "GoogleDrive is unmounted");
+                assert!(said.iter().any(|t| t == "Mount") && !said.iter().any(|t| t.contains("canceled")), "{said:?}");
+            },
+        );
+        // what a mount says that was stopped is no news, also when it says it late
+        let mut p = panel(true);
+        p.drives = Some(vec![shown()]);
+        let start = p.begin("GoogleDrive", "Mounting GoogleDrive".into(), true);
+        let stop = p.begin("GoogleDrive", "Unmounting GoogleDrive".into(), false);
+        p.tx.send(Msg::Done(start, Err("Job canceled.".into()))).unwrap();
+        let said = words(|ui, pal| p.show(ui, pal, &ui.ctx().clone()));
+        assert!(said.iter().any(|t| t == "Unmounting GoogleDrive...") && !said.iter().any(|t| t == "Job canceled."), "{said:?}");
+        assert_eq!(p.over(stop).as_deref(), Some("GoogleDrive"));
+    }
+
+    #[test]
+    fn a_drive_that_was_signed_in_to_is_added_while_another_is_being_mounted() {
+        with_programs(&[("rclone", "echo {}"), ("systemctl", ""), ("minos-cloud", "exit 2")], |home| {
+            let (mut p, ctx) = (panel(true), egui::Context::default());
+            p.begin("OneDrive", "Mounting OneDrive".into(), true);
+            let (provider, mount) = (cd::provider("drive").unwrap(), home.join("Cloud/work"));
+            let child = Command::new("true").spawn().unwrap();
+            let run = SignInRun { child, name: "work".into(), provider, mount, lines: Default::default(), started: Instant::now() };
+            p.add = Some(AddForm { run: Some(run), ..form(Choice::Provider(provider), "work", home) });
+            click(&mut p, &ctx, "work is added: Mount it to see its files");
+            assert_eq!(cd::load(&cd::Paths::user()).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["work"]);
+            assert!(p.add.is_none() && p.busy.contains_key("OneDrive"));
+        });
+    }
+
+    /// rclone mounts none with such a name.
+    #[test]
+    fn a_name_that_ends_in_a_dash_is_refused() {
+        with_programs(&[("rclone", "exit 1")], |home| {
+            let mut p = panel(true);
+            p.remotes = Some(Ok(vec![Remote { name: "work-".into(), provider: "drive".into(), signed_in: true }]));
+            let ways = [(Choice::Provider(cd::provider("drive").unwrap()), "Sign in"), (Choice::Existing("work-".into()), "Add")];
+            for (choice, button) in ways {
+                // (as a new one it is no longer taken)
+                p.add = Some(form(choice, if button == "Add" { "work-" } else { "new-" }, &home.join("new")));
+                let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+                let mut frame = |events| headless::frame(&ctx, events, |ui| p.add_form(ui, &pal, &ctx));
+                let at = headless::at(&frame(vec![]), button);
+                headless::click(at).into_iter().for_each(|e| _ = frame(e));
+                let said = frame(vec![]);
+                assert!(said.iter().any(|(t, _)| t.contains("no - at the end")), "{button} {said:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn what_is_not_in_the_cloud_yet_is_said_before_a_drive_is_removed_and_after() {
+        let d = shown().drive;
+        let left = |files, to: &[&str]| Some(Left { files, to: to.iter().map(PathBuf::from).collect() });
+        let asks_on = |page: &str, left| {
+            let mut p = panel(true);
+            (p.drives, p.open) = (Some(vec![shown(), one_drive()]), Some(page.into()));
+            let id = p.begin("GoogleDrive", "Looking for files that are not in GoogleDrive yet".into(), false);
+            p.tx.send(Msg::Ask(id, d.clone(), left)).unwrap();
+            let said = words(|ui, pal| p.show(ui, pal, &ui.ctx().clone()));
+            assert!(p.busy.is_empty(), "the buttons work again");
+            said
+        };
+        let asks = |left| asks_on("GoogleDrive", left);
+        let (one, two) = ("/home/me/Cloud/GoogleDrive (not uploaded)", "/data/GoogleDrive (not uploaded)");
+        let said = asks(left(3, &[one, two]));
+        let line = "3 files are not in GoogleDrive yet. They are moved to ~/Cloud/GoogleDrive (not uploaded) and /data/GoogleDrive (not uploaded).";
+        assert!(said.iter().any(|t| t == line), "{said:?}");
+        let said = asks(left(1, &[one]));
+        assert!(
+            said.iter().any(|t| t == "1 file is not in GoogleDrive yet. It is moved to ~/Cloud/GoogleDrive (not uploaded)."),
+            "{said:?}"
+        );
+        for none in [None, left(0, &[])] {
+            let said = asks(none);
+            assert!(said.iter().any(|t| t == "Remove GoogleDrive?") && !said.iter().any(|t| t.contains("yet")), "{said:?}");
+        }
+        assert!(!asks_on("OneDrive", None).iter().any(|t| t == "Remove GoogleDrive?"), "its page was left meanwhile");
+        let home = Path::new("/home/me");
+        assert_eq!(moved(home, left(3, &[one]), "it"), ". 3 files that waited for it are in ~/Cloud/GoogleDrive (not uploaded)");
+        assert_eq!(moved(home, left(1, &[one]), "it"), ". 1 file that waited for it is in ~/Cloud/GoogleDrive (not uploaded)");
+        assert_eq!(moved(home, None, "it"), "");
+    }
+
+    /// What a person keeps in a folder is for no cloud.
+    #[test]
+    fn a_drive_is_not_added_on_a_folder_that_has_something_in_it() {
+        let folder = std::env::temp_dir().join(format!("yggdrasil-settings-cloud-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("mine")).unwrap();
+        let mut p = panel(true);
+        p.remotes = Some(Ok(vec![Remote { name: "work".into(), provider: "drive".into(), signed_in: true }]));
+        p.add = Some(form(Choice::Existing("work".into()), "work", &folder));
+        // (another drive that is being mounted keeps nobody from adding one)
+        p.begin("OneDrive", "Mounting OneDrive".into(), true);
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let mut frame = |events| headless::frame(&ctx, events, |ui| p.add_form(ui, &pal, &ctx));
+        let add = headless::at(&frame(vec![]), "Add");
+        headless::click(add).into_iter().for_each(|e| _ = frame(e));
+        let said = frame(vec![]);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(said.iter().any(|(t, _)| t.starts_with("That folder has something in it.")), "{said:?}");
+        assert_eq!(p.busy.len(), 1, "nothing is done");
     }
 
     #[test]
