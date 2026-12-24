@@ -22,14 +22,17 @@ mod cheatsheet;
 mod clock;
 mod confirm;
 mod convo;
+mod covers;
 mod devices;
 mod finder;
 mod folders;
 mod fylgja;
 mod lowspace;
+mod media;
 mod notify;
 mod osd;
 mod paint;
+mod players;
 mod previews;
 mod quick;
 mod shell;
@@ -135,7 +138,7 @@ enum Kind {
 
 /// The panel's own D-Bus service, so a key press elsewhere (the Super key, through yggdrasil-panelctl) can reach it:
 /// `busctl --user call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ToggleStart`.
-struct PanelBus(calloop::channel::Sender<BusMsg>);
+struct PanelBus(calloop::channel::Sender<BusMsg>, media::Players);
 
 /// What a request over D-Bus asks the panel to do.
 #[derive(Clone, Debug)]
@@ -232,6 +235,12 @@ impl PanelBus {
     /// Controls section, or anything open closed (Super+A, as Win+A).
     fn toggle_quick_settings(&self) {
         let _ = self.0.send(BusMsg::ToggleQuick);
+    }
+
+    /// The bus name of the music player that Fylgja and quick settings show, for the media keys (yggdrasil-mediakey); empty when
+    /// there is none.
+    fn media_player(&self) -> String {
+        self.1.counts()
     }
 }
 
@@ -519,8 +528,10 @@ struct State {
     dock_hold: Option<(String, Instant, f32, u32)>,
     /// Night Light's thread: it keeps the screens' tint as the settings and the clock say (yggdrasil_conf::nightlight).
     night_tx: std::sync::mpsc::Sender<nightlight::Cmd>,
-    /// Nothing was playing when the small card was last asked for: do not ask again for a few seconds.
-    peek_blocked: Option<std::time::Instant>,
+    /// The music players, what plays (as last told, and the place in it goes on by the clock), and the covers being read.
+    players: media::Players,
+    song: Option<media::Song>,
+    covers: covers::Covers,
     /// The volume or brightness pop-up being shown, and a count that tells its hide timer if it is the latest.
     osd: Option<osd::OsdState>,
     /// A log-out, restart or shut-down waiting for its countdown.
@@ -649,7 +660,6 @@ struct State {
     slide_timer: Option<(slideshow::Timer, calloop::RegistrationToken)>,
     slide_seen: Option<(bool, u32)>,
     slide_set: Option<String>,
-    art_for: Option<String>,
     /// When the app folders last changed: the apps are read again when this does (an install or removal; looked at only without
     /// the folder watch).
     apps_stamp: Vec<Option<std::time::SystemTime>>,
@@ -952,7 +962,6 @@ impl State {
         if self.popup.is_some() {
             self.close_popup();
         }
-        self.art_for = None; // the cover of what is playing, loaded again at the new size
         let bar = shell::bar_h(&self.model.conf);
         for i in 0..self.surfs.len() {
             let want = match self.surfs[i].kind {
@@ -1801,6 +1810,13 @@ impl State {
             seen: Default::default(),
             hides: vec![],
         });
+        if matches!(kind, PopupKind::Fylgja(_) | PopupKind::Quick(_)) {
+            // the card opens with what plays as far as it is known, and the players are asked where they are
+            self.players.look();
+            self.show_song();
+            let fy = &mut self.model.fylgja;
+            self.covers.opens(&mut fy.art, fy.media.as_ref().and_then(|m| m.art.as_deref()));
+        }
         if matches!(kind, PopupKind::Quick(_)) {
             // Fylgja's Controls readings, and quick settings' own, while it is open
             self.fy_active.store(true, Ordering::Relaxed);
@@ -1945,6 +1961,28 @@ impl State {
         if self.popup.is_none() {
             self.click_output = Some(output);
             self.toggle_popup(PopupKind::Fylgja(fylgja::FyState::default()));
+        }
+    }
+
+    /// Whether what plays is on screen, or can be: Fylgja or quick settings is open.
+    fn song_shows(&self) -> bool {
+        matches!(self.popup, Some(Popup { kind: PopupKind::Fylgja(_) | PopupKind::Quick(_), .. }))
+    }
+
+    /// What plays, and how far into it that is by now.
+    fn show_song(&mut self) {
+        // (nothing moves under a slider that is being dragged)
+        if self.drag.is_some() {
+            return;
+        }
+        let media = self.song.as_ref().map(|s| s.now(Instant::now()));
+        if media != self.model.fylgja.media {
+            self.model.fylgja.media = media;
+            self.dirty |= self.song_shows();
+        }
+        // the small card with nothing playing has nothing to show: put it away
+        if matches!(&self.popup, Some(Popup { kind: PopupKind::Fylgja(f), .. }) if !f.pinned && !fylgja::visible(&self.model, f)) {
+            self.close_popup();
         }
     }
 
@@ -3963,15 +4001,13 @@ impl State {
                 }
             }
             FAct::Prev | FAct::PlayPause | FAct::Next => {
-                if let Some(m) = self.model.fylgja.snap.media.clone() {
-                    fylgja::media_control(
-                        &m.bus,
-                        match hit.act {
-                            FAct::Prev => "Previous",
-                            FAct::Next => "Next",
-                            _ => "PlayPause",
-                        },
-                    );
+                if let Some(m) = &self.model.fylgja.media {
+                    let what = match hit.act {
+                        FAct::Prev => "Previous",
+                        FAct::Next => "Next",
+                        _ => "PlayPause",
+                    };
+                    self.players.press(&m.bus, what);
                 }
             }
             FAct::Slide(who) => {
@@ -4917,6 +4953,10 @@ impl State {
                 hits
             }
             Kind::Popup => {
+                if self.song_shows() {
+                    let fy = &mut self.model.fylgja;
+                    self.covers.wants(&mut fy.art, fy.media.as_ref().and_then(|m| m.art.as_deref()), s);
+                }
                 match &mut self.popup {
                     Some(Popup { kind: PopupKind::Start(st), .. }) => {
                         let sp = if self.model.conf.start_theme == StartTheme::Folders {
@@ -6719,6 +6759,16 @@ fn main() {
     let (heard_tx, heard_rx) = calloop::channel::channel::<String>();
     let (say_tx, say_rx) = calloop::channel::channel::<String>();
     let (viz_tx, viz_rx) = calloop::channel::channel::<()>();
+    let (song_tx, song_rx) = calloop::channel::channel::<Option<media::Song>>();
+    let (cover_tx, cover_rx) = calloop::channel::channel::<covers::Cover>();
+    let song = quick::fixture_media().map(media::Song::still);
+    let players = if song.is_some() {
+        media::Players::default()
+    } else {
+        media::follow(bus::session_async, move |song| {
+            let _ = song_tx.send(song);
+        })
+    };
     let main_choice = yggdrasil_conf::display::load();
     hand_main_display_to_login_screen(main_choice.as_ref());
     let shown_at = clock::now();
@@ -6816,7 +6866,9 @@ fn main() {
         dock_tap: None,
         dock_hold: None,
         night_tx: nightlight::spawn(Box::new(|m| yggdrasil_wm::Desk::detect().is_some_and(|d| d.set_tint(m)))),
-        peek_blocked: None,
+        players: players.clone(),
+        song,
+        covers: covers::Covers::new(cover_tx),
         osd: None,
         confirm: None,
         osd_gen: 0,
@@ -6891,7 +6943,6 @@ fn main() {
         slide_timer: None,
         slide_seen: None,
         slide_set: None,
-        art_for: None,
         apps_stamp: apps::stamp(),
         appwatch: None,
         fy_anim: None,
@@ -6918,7 +6969,7 @@ fn main() {
     std::thread::spawn(move || {
         let conn = crate::bus::session()
             .and_then(|b| b.name("org.yggdrasil.Panel"))
-            .and_then(|b| b.serve_at("/Panel", PanelBus(bus_tx)))
+            .and_then(|b| b.serve_at("/Panel", PanelBus(bus_tx, players)))
             .and_then(|b| b.build());
         match conn {
             Ok(_conn) => {
@@ -6961,17 +7012,35 @@ fn main() {
         .handle()
         .insert_source(tab_rx, |event, _, st| {
             if let calloop::channel::Event::Msg(g) = event {
-                let blocked = st.peek_blocked.map(|t| t.elapsed() < Duration::from_secs(4)).unwrap_or(false);
+                st.show_song();
                 // only when it has something to show (the playing media): resting on the notch with nothing playing opened a
                 // full-size popover that drew nothing, took the clicks under it and, on a click, the keyboard
                 let shows = fylgja::visible(&st.model, &fylgja::FyState::default());
-                if g == st.tab_gen && st.tab_on && st.popup.is_none() && !blocked && shows {
+                if g == st.tab_gen && st.tab_on && st.popup.is_none() && shows {
                     let out = st.tab_output;
                     st.open_fylgja(out);
                 }
             }
         })
         .expect("tab channel");
+    // another song, or it goes on otherwise; a cover was read
+    event_loop
+        .handle()
+        .insert_source(song_rx, |event, _, st| {
+            if let calloop::channel::Event::Msg(song) = event {
+                st.song = song;
+                st.show_song();
+            }
+        })
+        .expect("song channel");
+    event_loop
+        .handle()
+        .insert_source(cover_rx, |event, _, st| {
+            if let calloop::channel::Event::Msg(cover) = event {
+                st.dirty |= st.covers.came(&mut st.model.fylgja.art, cover);
+            }
+        })
+        .expect("cover channel");
     // the volume or brightness changed: show the pop-up; its timer ran out: put it away
     let (osd_tx, osd_rx) = calloop::channel::channel::<osd::OsdState>();
     osd::spawn_watchers(osd_tx);
@@ -7634,29 +7703,14 @@ impl State {
                 self.model.fylgja.snap = snap;
                 self.dirty = true;
             }
-            // the small card with nothing playing has nothing to show: put it away
-            let nothing = matches!(&self.popup, Some(Popup { kind: PopupKind::Fylgja(f), .. }) if !f.open && !f.pinned)
-                && self.model.fylgja.snap.ready
-                && self.model.fylgja.snap.media.is_none();
-            if nothing {
-                self.peek_blocked = Some(std::time::Instant::now());
-                self.close_popup();
-            }
+            self.show_song();
+            self.dirty |= self.covers.late(&mut self.model.fylgja.art, now);
             if self.model.notch_tab == Some(2) {
                 let stats = self.stats_shared.lock().map(|g| g.clone()).unwrap_or_default();
                 if stats != self.model.fylgja.stats {
                     self.model.fylgja.stats = stats;
                 }
                 self.dirty = true; // the speed test's progress shows on the next draw
-            }
-            // the cover of what is playing, loaded when the song changes
-            let want = self.model.fylgja.snap.media.as_ref().and_then(|m| m.art.clone());
-            if want != self.art_for {
-                let scale =
-                    self.surfs.iter().find(|x| x.kind == Kind::Popup).map(|x| self.scale_of(x)).unwrap_or(1.0).ceil().max(1.0) as u32;
-                self.model.fylgja.art = want.as_deref().and_then(|p| fylgja::load_image(p, 58 * scale, 58 * scale, 8.0 * scale as f32));
-                self.art_for = want;
-                self.dirty = true;
             }
         }
     }

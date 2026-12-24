@@ -1458,12 +1458,17 @@ dependencies = [
  "ab_glyph",
  "accesskit",
  "accesskit_unix",
+ "async-channel",
+ "async-io",
  "calloop",
  "calloop-wayland-source",
+ "futures-lite",
+ "image-webp",
  "libc",
  "memmap2",
  "resvg",
  "rustix",
+ "serde",
  "serde_json",
  "wayland-client",
  "wayland-protocols",
@@ -1474,6 +1479,7 @@ dependencies = [
  "yggdrasil-netjoin",
  "yggdrasil-wm",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

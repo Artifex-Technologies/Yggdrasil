@@ -100,9 +100,9 @@ held key, the dock's peek over a full-screen window, a drag to the notch, the do
 the clock wakes on the minute (every second only while seconds show), on a wall-clock timer armed each time for the first
 minute after the time shown, and reads the time from that timer's own clock (`packages/panel/src/clock.rs`: time(2) reads a
 coarser copy a kernel tick behind it, which kept the bar a minute late); the desktops, network and Bluetooth are read again when
-the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume and the brightness wait for theirs. A
-program the panel starts and leaves alone (an app, a notification's sound) wakes it once, when it ends, to be collected
-(`packages/panel/src/started.rs`).
+the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume, the brightness and what plays
+([FYLGJA.md](FYLGJA.md), "What is playing") wait for theirs. A program the panel starts and leaves alone (an app, a
+notification's sound) wakes it once, when it ends, to be collected (`packages/panel/src/started.rs`).
 Measured headless (the compositor's `--headless`, a private D-Bus, voluntary context switches from /proc): all its threads
 wake about 200 times a minute (about 100 with the screen-reader support off).
 `the_panel_ticks_only_while_something_goes_on` (`packages/compositor/tests/apps.rs`) holds it there. What still wakes it:
@@ -213,9 +213,10 @@ size.
   More Wi-Fi settings and a fresh look for networks. **Bluetooth page**: the switch, the paired devices (a click connects or
   disconnects one), Add a new device and More Bluetooth settings. **Sound output page**: the outputs (a click makes one the one in
   use), the volume mixer (each app that plays, with its own volume) and More volume settings. Each page has a back arrow;
-  Escape closes it. It reads Fylgja's Controls (the same readings, every second while it is open) and the brightness, the
-  radios, the power profile, and the networks or the devices while their page shows; nothing is read while it is closed. The
-  status button's sound icon follows the volume as the volume pop-up hears it change, without looking.
+  Escape closes it. It reads Fylgja's Controls (the same readings, every second while it is open; what plays the players tell by
+  themselves) and the brightness, the radios, the power profile, and the networks or the devices while their page shows; nothing
+  is read while it is closed. The status button's sound icon follows the volume as the volume pop-up hears it change, without
+  looking.
 - **The notification centre** (`packages/panel/src/centre.rs`): the date and time button opens it beside the taskbar as quick
   settings opens (above a bottom taskbar, beside a side one, below a top one); so do Super+N (as Win+N) and the panel's
   `ToggleCalendar` on D-Bus. A second click, Escape or a click elsewhere closes it. Two cards, in Windows 11's arrangement:
