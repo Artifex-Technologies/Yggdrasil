@@ -13,7 +13,6 @@ use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesT
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::backend::renderer::PresentationMode;
 use smithay::desktop::Window;
-use smithay::input::pointer::{Focus, GrabStartData};
 use smithay::output::Output;
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
@@ -39,8 +38,7 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Family, HostMode, In
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::grabs::ByButton;
-use crate::state::{self, App, KbFocus, PtrFocus};
+use crate::state::{self, App, KbFocus, Press, PtrFocus};
 
 /// Make X11 programs possible: XWayland starts when the first X11 program connects, not with the compositor (about 23 MB and
 /// its start-up saved while none runs). The display's sockets are bound now, so DISPLAY is known at once (printed as
@@ -218,10 +216,16 @@ fn same(a: &X11Surface, b: &X11Surface) -> bool {
     a.xwm_id() == b.xwm_id() && a.window_id() == b.window_id()
 }
 
-/// Did the held button go down on this X11 window? Only such a press may become its move or resize: not another program's press,
-/// a press on the desktop, nor the compositor's own Super+drag.
-fn pressed_on(start: &GrabStartData<App>, window: &X11Surface) -> bool {
-    matches!(&start.focus, Some((PtrFocus::X11(x, _), _)) if same(x, window))
+/// The button held, or the pen's tip, when it went down on this X11 window. Only such a press may become its move or resize: not
+/// another program's press, a press on the desktop, nor the compositor's own Super+drag.
+fn pressed_on(app: &App, window: &X11Surface) -> Option<Press> {
+    let on_it = |focus: &Option<(PtrFocus, _)>| matches!(focus, Some((PtrFocus::X11(x, _), _)) if same(x, window));
+    if let Some(start) = app.pointer.grab_start_data().filter(|s| on_it(&s.focus)) {
+        return Some(Press::Button(start));
+    }
+    let tool = app.pen.tool.clone()?;
+    let start = tool.grab_start_data().filter(|s| on_it(&s.focus))?;
+    Some(Press::Pen(tool, start))
 }
 
 /// `want` made to fit in `zone`: no bigger than it, and moved so that all of it is on it.
@@ -536,7 +540,7 @@ impl App {
             let _ = x.configure(x.last_configure());
         }
         // where the pointer is was counted at the old scale
-        self.pointed_early = matches!(self.pointer.current_focus(), Some(state::PtrFocus::X11(..)));
+        self.pointed_early = matches!(self.has_pointer(), Some(state::PtrFocus::X11(..)));
         self.x11_resources(true);
     }
 
@@ -553,10 +557,12 @@ impl App {
             return None;
         }
         // While an X11 program drags, the icon it moves under the pointer (a window like these) is passed over (Smithay's
-        // surface_under), so the window beneath it is where the drag goes. Only while a button or a finger is held: Smithay
-        // can think a drag still goes on after the program gave it up (XdndLeave), and then every menu would let the pointer
+        // surface_under), so the window beneath it is where the drag goes. Only while a button, a finger or the tip is held:
+        // Smithay can think a drag still goes on after the program gave it up (XdndLeave), and then every menu would let the pointer
         // through. (is_grabbed takes the grab's lock: no grab looks up what is under the pointer.)
-        let held = self.pointer.is_grabbed() || self.seat.get_touch().is_some_and(|t| t.is_grabbed());
+        let held = self.pointer.is_grabbed()
+            || self.seat.get_touch().is_some_and(|t| t.is_grabbed())
+            || self.pen.tool.as_ref().is_some_and(|t| t.is_grabbed());
         for x in self.overlays.iter().rev() {
             // the X window's place (its surface starts there, a shadow it draws included)
             let loc = x.last_configure().loc;
@@ -592,15 +598,15 @@ impl App {
 
 /// With YGGDRASIL_COMPOSITOR_DEBUG set, an X11 window's steps go to the log: a menu that is never drawn (seen in CI only,
 /// YGG-115) then shows which step did not come.
-/// What a press (the pointer's grab) is on, for the debug log: an X11 window's id, a Wayland surface, nothing, or no press.
-fn press_of(start: &Option<GrabStartData<App>>) -> String {
-    match start {
+/// What a press (the pointer's grab, or the pen's) is on, for the debug log: an X11 window's id, a Wayland surface, nothing, or
+/// no press.
+fn press_of(app: &App) -> String {
+    let pen = || app.pen.tool.as_ref().and_then(|t| t.grab_start_data()).map(|s| s.focus);
+    match app.pointer.grab_start_data().map(|s| s.focus).or_else(pen) {
         None => "none".into(),
-        Some(s) => match &s.focus {
-            Some((PtrFocus::X11(x, _), _)) => format!("on X11 window {}", x.window_id()),
-            Some((PtrFocus::Wl(w), _)) => format!("on Wayland surface {w:?}"),
-            None => "on nothing".into(),
-        },
+        Some(Some((PtrFocus::X11(x, _), _))) => format!("on X11 window {}", x.window_id()),
+        Some(Some((PtrFocus::Wl(w), _))) => format!("on Wayland surface {w:?}"),
+        Some(None) => "on nothing".into(),
     }
 }
 
@@ -916,22 +922,20 @@ impl XwmHandler for App {
         }
     }
 
-    /// The program's own title bar or edge is dragged (it holds the button down on that window): the same grabs as for Wayland
-    /// windows. Any X11 program may ask this for any window at any time; without a press on the window it is ignored.
+    /// The program's own title bar or edge is dragged (it holds the button or the pen's tip down on that window): the same grabs
+    /// as for Wayland windows. Any X11 program may ask this for any window at any time; without a press on the window it is ignored.
     fn move_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32) {
-        let pointer = self.pointer.clone();
-        debug(|| format!("move asked by {}, the press {}", window.window_id(), press_of(&pointer.grab_start_data())));
-        let (Some(start), Some(w)) = (pointer.grab_start_data().filter(|s| pressed_on(s, &window)), self.x11_window(&window)) else {
+        debug(|| format!("move asked by {}, the press {}", window.window_id(), press_of(self)));
+        let (Some(press), Some(w)) = (pressed_on(self, &window), self.x11_window(&window)) else {
             return;
         };
-        let Some(what) = self.move_of(w, start.location) else { return };
-        pointer.set_grab(self, ByButton { start, what }, SERIAL_COUNTER.next_serial(), Focus::Clear);
+        let Some(what) = self.move_of(w, press.at()) else { return };
+        self.follow_press(press, SERIAL_COUNTER.next_serial(), what);
     }
 
     fn resize_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32, edge: X11Edge) {
-        let pointer = self.pointer.clone();
-        debug(|| format!("resize {edge:?} asked by {}, the press {}", window.window_id(), press_of(&pointer.grab_start_data())));
-        let (Some(start), Some(w)) = (pointer.grab_start_data().filter(|s| pressed_on(s, &window)), self.x11_window(&window)) else {
+        debug(|| format!("resize {edge:?} asked by {}, the press {}", window.window_id(), press_of(self)));
+        let (Some(press), Some(w)) = (pressed_on(self, &window), self.x11_window(&window)) else {
             return;
         };
         let edges = match edge {
@@ -945,7 +949,7 @@ impl XwmHandler for App {
             X11Edge::BottomRight => ResizeEdge::BottomRight,
         };
         let Some(what) = self.resize_of(w, edges) else { return };
-        pointer.set_grab(self, ByButton { start, what }, SERIAL_COUNTER.next_serial(), Focus::Clear);
+        self.follow_press(press, SERIAL_COUNTER.next_serial(), what);
     }
 
     // The clipboard and the middle-click selection between X11 and Wayland programs. An X11 program may read them only while

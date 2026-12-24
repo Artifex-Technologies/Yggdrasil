@@ -1227,8 +1227,9 @@ fn a_click_at_rest_lands_where_it_is_in_an_x11_window_just_shown() {
     while_xwayland_is_slow(xwayland_of(&comp).expect("an Xwayland"), &display, || (0..18).for_each(shown));
 }
 
-/// The screen's scale changes while the mouse lies still on an X11 window. X11 programs draw at that scale, so the window and the
-/// mouse in it are elsewhere on the X screen then: a click right after the change lands where the mouse is, as does a later one.
+/// The screen's scale changes while the mouse lies still on an X11 window, or the pen rests over it. X11 programs draw at that scale,
+/// so the window and the mouse in it are elsewhere on the X screen then: a click (a tap) right after the change lands where the mouse
+/// (the pen) is, as does a later one.
 /// A window on a workspace that is not shown goes with the scale too, and hears a click in its far corner later.
 #[test]
 fn a_click_at_rest_lands_where_it_is_after_the_screens_scale_changed() {
@@ -1243,22 +1244,29 @@ fn a_click_at_rest_lands_where_it_is_after_the_screens_scale_changed() {
     comp.must(&format!("send {} 2", client_of(&comp, "Away")));
     let prog = Game::open(&comp, &display, "Prog", (300, 200));
     comp.must(&format!("place {} 20 20 300 200", client_of(&comp, "Prog")));
-    comp.must("pointer 220 170");
-    for scale in [1.5, 1.0, 2.0, 1.25, 1.0, 1.5] {
-        let from = comp.log_len();
-        comp.must(&format!("scale HEADLESS-1 {scale}"));
-        let on_x = |n: i32| (n as f64 * scale) as i32;
-        let at = ("Prog", (on_x(200), on_x(150)));
-        for when in ["at once", "later"] {
-            let what = format!("the scale now {scale}, {when}");
-            comp.must("click");
-            let heard = presses(&comp, &what, &[&prog]);
-            assert!(heard == at || when == "at once" && waited_out(&comp, from), "{what}: {heard:?}, wanted {at:?}\n{}", comp.log_tail(20));
-            std::thread::sleep(Duration::from_millis(100));
+    // (XWayland cuts fractions off, where the pen is)
+    for (rests, click, less) in [("pointer 220 170", &["click"][..], 0), ("pen-in 220 170", &["pen-down", "pen-up"], 1)] {
+        comp.must(rests);
+        for scale in [1.5, 1.0, 2.0, 1.25, 1.0, 1.5] {
+            let from = comp.log_len();
+            comp.must(&format!("scale HEADLESS-1 {scale}"));
+            let on_x = |n: i32| (n as f64 * scale) as i32;
+            let at = (on_x(200), on_x(150));
+            for when in ["at once", "later"] {
+                let what = format!("{rests}, the scale now {scale}, {when}");
+                for c in click {
+                    comp.must(c);
+                }
+                let (_, heard) = presses(&comp, &what, &[&prog]);
+                let there = (at.0 - less..=at.0).contains(&heard.0) && (at.1 - less..=at.1).contains(&heard.1);
+                assert!(there || when == "at once" && waited_out(&comp, from), "{what}: {heard:?}, wanted {at:?}\n{}", comp.log_tail(20));
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let x = (on_x(200), on_x(100), on_x(300), on_x(200));
+            away.settles(&comp, &format!("the scale now {scale}, not shown"), false, (200, 100, 300, 200), x);
         }
-        let x = (on_x(200), on_x(100), on_x(300), on_x(200));
-        away.settles(&comp, &format!("the scale now {scale}, not shown"), false, (200, 100, 300, 200), x);
     }
+    comp.must("pen-out");
     comp.must("workspace 2");
     comp.must("pointer 480 280");
     comp.must("click");
@@ -2847,14 +2855,6 @@ fn heard_of(comp: &Compositor, from: usize, (x, y, w, h): Rect) {
     comp.wait(10, "the X server's word", |c| c.logged(from, &format!(" is at {x},{y} {w}x{h}")));
 }
 
-/// Has input waited for the X server as long as it may, since the compositor's log had `from` lines (`YGGDRASIL_COMPOSITOR_DEBUG`
-/// set)? This computer has too much to do then for a test to say where it lands.
-fn waited_out(comp: &Compositor, from: usize) -> bool {
-    // (the log is read a moment after it is written)
-    std::thread::sleep(Duration::from_millis(50));
-    comp.logged(from, "input waited 100ms ")
-}
-
 /// A game as SDL, GLFW and SFML make one: on a connection of its own, a window without decorations (Motif) that picks a
 /// screen's resolution with RandR (XWayland leaves the screen as it is and emulates the resolution for this program alone) and
 /// asks for full screen with _NET_WM_STATE. Its picture is as big as the resolution it draws at: grey, and in each corner a
@@ -3481,6 +3481,49 @@ fn a_press_with_a_resting_pointer_is_the_stretched_games() {
             game.will_hear(&comp, &format!("{size:?} picked, XWayland slow"), Heard::Moved(at.0, at.1));
         }
     });
+}
+
+/// A game picks another resolution in the middle of a stroke of the pen on it: it hears at once where the pen is in the new picture, as
+/// with a mouse's button held, and the next stroke begins there. A pen at rest is told of it once, and no more.
+#[test]
+fn a_stroke_goes_on_as_a_game_changes_its_resolution() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "a stroke as a game changes its resolution");
+    let (comp, display) = with_xwayland_env(&["--size", "1280x800"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let launcher = Game::open(&comp, &display, "Launcher", (1000, 700));
+    comp.must(&format!("place {} 100 50 1000 700", client_of(&comp, "Launcher")));
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.pick("HEADLESS-1", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "full screen", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 640, 400));
+    comp.must("pen-in 900 600");
+    let mut at = (450, 300);
+    game.will_hear(&comp, "the pen near", Heard::Moved(at.0, at.1));
+    while launcher.heard().is_some() {}
+    for (size, there) in [((800, 600), (562, 450)), ((1280, 800), (900, 600)), ((640, 400), (450, 300))].repeat(2) {
+        comp.must("pen-down");
+        game.will_hear(&comp, "the tip", Heard::Pressed(at.0, at.1));
+        game.pick("HEADLESS-1", size);
+        game.will_hear(&comp, &format!("{size:?} picked in the stroke"), Heard::Moved(there.0, there.1));
+        comp.must("pen-up");
+        at = there;
+    }
+    game.pick("HEADLESS-1", (800, 600));
+    game.will_hear(&comp, "800x600 picked, the pen at rest", Heard::Moved(562, 450));
+    game.settles(&comp, "800x600", true, (0, 0, 1280, 800), (0, 0, 800, 600));
+    let from = comp.log_len();
+    for _ in 0..5 {
+        comp.must("cursor");
+    }
+    // (the log is read a moment after it is written)
+    comp.log_len();
+    assert!(!comp.logged(from, "pointer "), "a pen at rest is told of again and again\n{}", comp.log_tail(10));
+    // (it may hear the pen over it for the moment until XWayland is at the new resolution)
+    let pressed = std::iter::from_fn(|| launcher.heard()).any(|h| matches!(h, Heard::Pressed(..)));
+    assert!(!pressed, "a press heard by the launcher");
 }
 
 /// A game puts the pointer into its window as it starts, before any X11 program showed one (GLFW does): XWayland emulates that with

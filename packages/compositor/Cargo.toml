@@ -56,8 +56,8 @@ opt-level = 2
 lto = "thin"
 
 # Smithay's main branch (907cdaa7, merged in by 43889d30; its version is still 0.7.0, so it stands in for the 0.7 above) with
-# twenty-five commits of ours and six taken from Smithay's open pull requests:
-# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (7fe64c49).
+# twenty-eight commits of ours and six taken from Smithay's open pull requests:
+# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (6dd56159).
 #   514b9ae1  the X11 sockets bound apart from starting XWayland (X11Sockets, XWayland::spawn_with_sockets), so XWayland
 #             starts on the first X11 program (xwayland.rs)
 #   3c8ca3a4  close left an X11 client that cannot be asked running without its window, and now ends it with XKillClient (its
@@ -105,6 +105,10 @@ lto = "thin"
 #             press that has to wait until XWayland works with a new one (state/waiting.rs)
 #   22150559  an X11 window that is unmapped no longer waits for the surface of that mapping (before, one hidden and shown again
 #             while that surface was on its way got it as well as its own, and the panel kept an icon for it for good)
+#   cf71d990  a drag started with a tablet tool's tip, beside a button's and a finger's: start_drag takes the tip's serial, the
+#             drag goes where the tool goes and drops as the tip lifts, on X11 windows and from them too (before, a program that
+#             hears the pen itself, as GTK's do, could not drag with it); TabletToolHandle::current_focus, as a pointer has it
+#   2f490859  a program whose window goes under the tool still hears it leave (before, an X11 program's next press was lost)
 # For tearing (YGG-157), from Smithay's open pull requests with their authors kept (merged in by eee1f0c1):
 #   35a8a6e7  #1948 (Christian Meissl, PolyMeilex): asynchronous page flips in DrmCompositor, and the pending and queued
 #   9874628f  frames readable (with_pending_frame); frame_submitted returns an error when no frame is pending
@@ -119,4 +123,4 @@ lto = "thin"
 #             does nothing; before, it could panic the compositor)
 #   fbc8f512  a surface's render element reports the program's tearing hint (presentation_mode Async)
 [patch.crates-io]
-smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "7fe64c4992aac5f53dc68d26a70deec33efa134b" }
+smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "6dd5615978c66c2ac0d919447d978500b5f2cdcb" }

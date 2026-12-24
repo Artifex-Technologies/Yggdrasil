@@ -40,6 +40,7 @@ mod outputmgmt;
 mod outputpower;
 mod outputs;
 mod pacing;
+mod pen;
 mod placement;
 mod places;
 mod pointer;

@@ -83,8 +83,12 @@ impl App {
         })
     }
 
-    /// The constraint of the surface under the pointer becomes active when the pointer is inside its region.
+    /// The constraint of the surface under the pointer becomes active when the pointer is inside its region (and in the surface: a
+    /// program that hears the pen itself has no pointer to hold, pen.rs).
     pub fn constraint_check(&mut self) {
+        if self.pen.is_pen() {
+            return;
+        }
         let pointer = self.pointer.clone();
         let Some((surface, origin)) = self.surface_under(self.pointer_location) else { return };
         let at = (self.pointer_location - origin).to_i32_round();

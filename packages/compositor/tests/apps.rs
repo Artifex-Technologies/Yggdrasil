@@ -5917,6 +5917,28 @@ fn a_press_on_a_screen_that_does_not_show_the_question_answers_nothing() {
     t.pressed((&mut behind, "Behind the lock"), shown, MOMENT, "a click after the lock screen", &click);
 }
 
+/// The pen answers a question as the mouse does (the panel takes no pens, so the pen is the pointer to it): its tip counts on a
+/// button only once the question has been there for the moment, also when the pen was at rest there before the question came.
+#[test]
+fn the_pens_tip_answers_a_question_as_a_click_does() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(90, "a question answered with the pen");
+    const MOMENT: Duration = Duration::from_millis(1000);
+    let mut t = Asked::start_on(ONE_SCREEN, &panel, NOTCH.conf, &[("YGGDRASIL_PANEL_SEEN_MS", "1000")], |_| {});
+    let tap = |t: &Asked| ["pen-down", "pen-up"].iter().for_each(|c| drop(t.comp.must(c)));
+    let came = Instant::now();
+    let mut first = t.ask("Firewall", "Before the pen", &ALLOW_OR_DENY);
+    t.wait(5, "its pop-up", |t| t.shows(&[true]));
+    let allow = t.card_buttons()[0][0];
+    t.comp.must(&format!("pen-in {} {}", allow.0, allow.1));
+    t.pressed((&mut first, "Before the pen"), came, MOMENT, "the tip on its button", &tap);
+
+    t.wait(5, "its pop-up gone", |t| t.cards().is_empty());
+    let came = Instant::now();
+    let mut second = t.ask("Firewall", "Under the pen", &ALLOW_OR_DENY);
+    t.pressed((&mut second, "Under the pen"), came, MOMENT, "the tip of a pen at rest", &tap);
+}
+
 /// The auto-hidden taskbar that comes out and goes again leaves the pop-ups as they are: a question that was in sight all the time
 /// takes a press as soon as the taskbar is gone, from a pointer that rests on it, and what is typed into its reply field goes on. A
 /// pointer on a message goes on holding it.
