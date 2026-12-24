@@ -87,7 +87,8 @@ first line is read once when that file is not there yet.
 
 The section (YGG-214) says which picture is in use, takes folders of my own, and has a slideshow. Settings >
 Appearance > Wallpaper has the same choices; both write `~/.config/yggdrasil/wallpapers.conf` (`key = value` lines,
-`packages/yggdrasil-conf/src/wallpapers.rs`), and the panel takes up a change from either as it is written.
+`packages/yggdrasil-conf/src/wallpapers.rs`), and the panel takes up a change from either as it is written. How it makes the
+picture for the screens, beside everything else: [PANEL.md](PANEL.md), "The wallpaper".
 
 - **The one in use.** Its thumbnail has an outline in the accent just outside it and a tick in its top right corner (the mark
   Settings puts on it too); the others get a thin light outline only under the pointer. The section opens on the page with the

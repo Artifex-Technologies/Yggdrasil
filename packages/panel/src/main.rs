@@ -32,6 +32,7 @@ mod osd;
 mod paint;
 mod previews;
 mod quick;
+mod scaler;
 mod shell;
 mod sleep;
 mod slideshow;
@@ -43,6 +44,7 @@ mod taskbar;
 mod tray;
 mod trayui;
 mod voicewave;
+mod wallpaper;
 mod wm;
 mod zones;
 
@@ -327,8 +329,8 @@ struct Surf {
     frac: Option<(WpFractionalScaleV1, WpViewport)>,
     /// The scale the compositor prefers for this surface (0 until it says).
     fscale: f32,
-    /// What the wallpaper surface last drew (picture, width, height), so it is not redrawn for nothing.
-    stamp: Option<(String, u32, u32)>,
+    /// What the wallpaper's surface shows (wallpaper.rs).
+    stamp: Option<wallpaper::Shown>,
     /// The waiting questions it shows (the pop-ups, or an open list), each since when it is where it is.
     seen: notify::Seen,
     /// What it hides of the surfaces made before it, as it was last drawn (`State::hides`).
@@ -565,9 +567,7 @@ struct State {
     tray_menus: HashMap<String, Vec<addons::Button>>,
     /// The tab chosen on each add-on's card that has tabs, by the add-on's id (the first one until one is chosen).
     addon_tabs: HashMap<String, usize>,
-    /// Wallpaper pictures already scaled to a screen's size: the ones the screens show now (a surface made again for a screen
-    /// takes its picture from here).
-    wall_cache: Vec<((String, u32, u32), Pixmap)>,
+    walls: wallpaper::Walls,
     toast_hide_tx: calloop::channel::Sender<u32>,
     /// The pop-up the pointer was moved onto: it stays while the pointer does (one that came up under it does not).
     toast_held: Option<u32>,
@@ -1321,6 +1321,11 @@ impl State {
         let mut sorted = ready;
         sorted.sort_by(|a, b| a.1.cmp(&b.1));
         let own_wall = (self.model.conf.own_wallpaper || yggdrasil_conf::own_session()) && yggdrasil_conf::wallpaper().is_some();
+        if own_wall {
+            self.walls.try_again();
+        } else {
+            self.walls.forget();
+        }
         for (key, name) in sorted {
             let slim = self.layout.tiling.contains(&name);
             if own_wall {
@@ -1382,7 +1387,6 @@ impl State {
         let region = self.compositor.create_region(&self.qh, ());
         wl.set_input_region(Some(&region));
         region.destroy();
-        wl.commit();
         self.surfs.push(Surf {
             id,
             kind: Kind::Wallpaper,
@@ -1403,6 +1407,10 @@ impl State {
             seen: Default::default(),
             hides: vec![],
         });
+        // the scale is asked for first, and so known with the size: the picture is made once
+        let i = self.surfs.len() - 1;
+        self.scale_surface(i);
+        self.surfs[i].wl.commit();
     }
 
     fn add_surface(&mut self, output: u32, kind: Kind) {
@@ -2857,21 +2865,21 @@ impl State {
         fy.wall_page = fy.wall_page.min(fy.walls.len().div_ceil(fylgja::WALL_PAGE).max(1) - 1);
     }
 
-    /// Another picture was chosen: the notch marks it and the wallpaper is drawn again with it (a screen that had no wallpaper,
-    /// because none was chosen, gets one).
+    /// Another picture was chosen: the notch marks it and the wallpaper follows (a screen that had no wallpaper, because none was
+    /// chosen, gets one, and the other way round). The same one chosen again is tried again if it could not be shown.
     fn wallpaper_changed(&mut self) {
         let cur = yggdrasil_conf::wallpaper().map(std::path::PathBuf::from);
+        // (at every choice: the one that could not be shown may be chosen again after another one)
+        let again = self.walls.try_again();
         if cur == self.model.fylgja.wall_current {
+            self.dirty |= again;
             return;
         }
-        self.model.fylgja.wall_current = cur;
-        for s in &mut self.surfs {
-            s.stamp = None; // redraw the wallpaper with the new picture
-        }
         let drawn_here = self.model.conf.own_wallpaper || yggdrasil_conf::own_session();
-        if drawn_here && !self.surfs.iter().any(|s| s.kind == Kind::Wallpaper) {
+        if drawn_here && cur.is_some() != self.surfs.iter().any(|s| s.kind == Kind::Wallpaper) {
             self.built_for = None;
         }
+        self.model.fylgja.wall_current = cur;
         self.dirty = true;
     }
 
@@ -4807,6 +4815,9 @@ impl State {
         if !configured || w == 0 || h == 0 {
             return;
         }
+        if kind == Kind::Wallpaper {
+            return self.draw_wallpaper();
+        }
         // A popup surface with no popover to show would be drawn empty and still take every click over the screen (YGG-79,
         // after touch use on the laptop): it goes instead, and the journal says so.
         if kind == Kind::Popup && self.popup.is_none() {
@@ -4820,38 +4831,11 @@ impl State {
         let bs = self.buffer_scale_of(&self.surfs[i]);
         let s = self.scale_of(&self.surfs[i]);
         let (pw, ph) = ((w as f32 * bs).round() as u32, (h as f32 * bs).round() as u32);
-        let wall_path = if kind == Kind::Wallpaper { yggdrasil_conf::wallpaper() } else { None };
-        let stamp = (kind == Kind::Wallpaper).then(|| (wall_path.clone().unwrap_or_default(), pw, ph));
-        if stamp.is_some() && self.surfs[i].stamp == stamp {
-            return; // already showing this picture at this size
-        }
         // the buffer first: without one the old picture stays, and what can be clicked stays that picture's
         let Some(idx) = self.free_buffer(i, pw, ph) else { return };
-        self.surfs[i].stamp = stamp;
         let Some(mut pix) = Pixmap::new(pw, ph) else { return };
         let mut start_scroll: Option<(i32, i32)> = None;
         let hits = match kind {
-            Kind::Wallpaper => {
-                let path = wall_path.unwrap_or_default();
-                let cached = self.wall_cache.iter().position(|(k, _)| k.0 == path && k.1 == pw && k.2 == ph);
-                let idx = match cached {
-                    Some(i) => Some(i),
-                    None => fylgja::load_cover(&path, pw, ph).map(|pm| {
-                        // only what the screens show now is kept, one picture a screen: the last four were kept, each the size
-                        // of a screen (about 20 MB at 3440x1440), so a slideshow held three that no screen showed any more
-                        let shown: Vec<&(String, u32, u32)> =
-                            self.surfs.iter().filter(|s| s.kind == Kind::Wallpaper).filter_map(|s| s.stamp.as_ref()).collect();
-                        self.wall_cache.retain(|(k, _)| shown.contains(&k));
-                        self.wall_cache.push(((path.clone(), pw, ph), pm));
-                        self.wall_cache.len() - 1
-                    }),
-                };
-                match idx {
-                    Some(i) => paint::draw_pixmap(&mut pix, &self.wall_cache[i].1, 0, 0),
-                    None => pix.fill(paint::color((12, 12, 17, 255))),
-                }
-                vec![]
-            }
             Kind::Confirm => match self.confirm {
                 Some(c) => confirm::paint(&mut pix, s, &c, hover, &self.assets.fonts),
                 None => vec![],
@@ -5099,8 +5083,8 @@ impl State {
                 taskbar::paint_drop(&mut pix, bs);
                 vec![]
             }
-            // see-through: it only takes the pointer
-            Kind::AutohideEdge => vec![],
+            // see-through: it only takes the pointer (and the wallpaper is not drawn here)
+            Kind::AutohideEdge | Kind::Wallpaper => vec![],
             Kind::Dock => shell::paint_dock(&mut pix, s, &self.model, &self.assets.fonts, &mut self.assets.icons, hover),
         };
         if let Some((sc, ssc)) = start_scroll {
@@ -5805,6 +5789,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for State {
                 if s.kind == Kind::Toast && other {
                     // more or less room for the pop-ups than was reckoned with (they are drawn after this)
                     state.toasts_changed();
+                } else if s.kind == Kind::Wallpaper {
+                    // (drawn after this too: a new scale may come with the next event, and the picture is made for both)
+                    state.dirty = true;
                 } else {
                     state.draw(i);
                 }
@@ -6711,6 +6698,7 @@ fn main() {
 
     let (tab_tx, tab_rx) = calloop::channel::channel::<u64>();
     let (thumb_tx, thumb_rx) = calloop::channel::channel::<(String, Pixmap)>();
+    let (wall_tx, wall_rx) = calloop::channel::channel::<wallpaper::News>();
     let (anim_tx, anim_rx) = calloop::channel::channel::<()>();
     let (osd_hide_tx, osd_hide_rx) = calloop::channel::channel::<u64>();
     let (finder_tick_tx, finder_tick_rx) = calloop::channel::channel::<()>();
@@ -6842,7 +6830,7 @@ fn main() {
         tray_tx: None,
         tray_menus: HashMap::new(),
         addon_tabs: HashMap::new(),
-        wall_cache: vec![],
+        walls: wallpaper::Walls::new(wall_tx),
         toast_hide_tx,
         toast_held: None,
         icon_stamp: None,
@@ -7086,6 +7074,15 @@ fn main() {
             }
         })
         .expect("window picture channel");
+    // a finished wallpaper
+    event_loop
+        .handle()
+        .insert_source(wall_rx, |event, _, st| {
+            if let calloop::channel::Event::Msg(news) = event {
+                st.wallpaper_news(news);
+            }
+        })
+        .expect("wallpaper channel");
     // each step of Fylgja sliding: redraw, and finish a close once it has gone up
     event_loop
         .handle()
@@ -7814,15 +7811,15 @@ mod cleanup_tests {
     // the tests bind globals by hand, without the registry's list
     delegate_noop!(State: ignore WlRegistry);
 
-    struct Wire {
+    pub struct Wire {
         conn: Connection,
         peer: UnixStream,
-        qh: QueueHandle<State>,
-        registry: WlRegistry,
+        pub qh: QueueHandle<State>,
+        pub registry: WlRegistry,
         _queue: wayland_client::EventQueue<State>,
     }
 
-    fn wire() -> Wire {
+    pub fn wire() -> Wire {
         let (ours, peer) = UnixStream::pair().unwrap();
         let conn = Connection::from_socket(ours).unwrap();
         let queue = conn.new_event_queue::<State>();
@@ -7833,7 +7830,7 @@ mod cleanup_tests {
 
     impl Wire {
         /// Every request sent so far, as (object id, opcode).
-        fn sent(&mut self) -> Vec<(u32, u16)> {
+        pub fn sent(&mut self) -> Vec<(u32, u16)> {
             self.conn.flush().unwrap();
             self.peer.set_nonblocking(true).unwrap();
             let mut bytes = vec![];
@@ -7857,7 +7854,7 @@ mod cleanup_tests {
     }
 
     /// Where in `sent` the request `name` on `p` is (it must be there).
-    fn at(sent: &[(u32, u16)], p: &impl Proxy, name: &str) -> usize {
+    pub fn at(sent: &[(u32, u16)], p: &impl Proxy, name: &str) -> usize {
         let op = p.id().interface().requests.iter().position(|m| m.name == name).unwrap() as u16;
         sent.iter().position(|r| *r == (p.id().protocol_id(), op)).unwrap_or_else(|| panic!("{} {name} was not sent", p.id()))
     }

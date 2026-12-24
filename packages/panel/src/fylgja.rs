@@ -548,7 +548,8 @@ pub fn load_image(path: &str, w: u32, h: u32, radius: f32) -> Option<Pixmap> {
     load_image_k(path, w, h, radius, k)
 }
 
-/// A picture scaled to fill the whole of a screen (cropped to fit), drawn once at that size: for the wallpaper.
+/// A picture scaled to fill the whole of a screen (cropped to fit), drawn once at that size: for a wallpaper of a kind that
+/// wallpaper.rs does not read itself.
 pub fn load_cover(path: &str, w: u32, h: u32) -> Option<Pixmap> {
     load_image_k(path, w, h, 0.0, 1)
 }
