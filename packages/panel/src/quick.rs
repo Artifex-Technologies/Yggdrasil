@@ -278,14 +278,15 @@ pub fn fixture_snapshot(snap: &mut crate::fylgja::Snapshot) {
             })
             .collect();
     }
-    if let Some(m) = f.get("media") {
-        snap.media = Some(crate::fylgja::Media {
-            title: m.get("title").map(text).unwrap_or_default(),
-            artist: m.get("artist").map(text).unwrap_or_default(),
-            playing: m.get("playing").and_then(|p| p.as_bool()).unwrap_or(false),
-            ..Default::default()
-        });
-    }
+}
+
+/// What the fixture says is playing (`fixture`): then no player is looked for.
+pub fn fixture_media() -> Option<crate::media::Media> {
+    let f = fixture()?;
+    let m = f.get("media")?;
+    let text = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let playing = m.get("playing").and_then(|p| p.as_bool()).unwrap_or(false);
+    Some(crate::media::Media { title: text("title"), artist: text("artist"), playing, ..Default::default() })
 }
 
 /// Fylgja's Stats from the fixture (`fixture`): its "Top apps" (`"top_apps": [[PROGRAM, CPU %, RAM MB], ...]`) and its number
@@ -504,7 +505,7 @@ fn rows(m: &Model, page: Page) -> usize {
 
 /// The whole flyout's size: the card and, while something plays, the card of what is playing over it.
 pub fn size(m: &Model, st: &QState) -> (f32, f32) {
-    let media = if m.fylgja.snap.media.is_some() { MEDIA_H + GAP } else { 0.0 };
+    let media = if m.fylgja.media.is_some() { MEDIA_H + GAP } else { 0.0 };
     (CARD_W, media + card_h(m, st))
 }
 
@@ -635,7 +636,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, st: &QState, pointer: (f32, f3
     let mut y = y0;
 
     // ---- what is playing, on a card of its own over the flyout
-    if let Some(media) = &m.fylgja.snap.media {
+    if let Some(media) = &m.fylgja.media {
         let r = (x, y, CARD_W, MEDIA_H);
         card(pix, r);
         let art = (x + PAD, y + (MEDIA_H - 58.0) / 2.0);
@@ -1052,7 +1053,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
             (format!("{name}, {v}%"), String::new())
         }
         FAct::Prev | FAct::PlayPause | FAct::Next => {
-            let media = snap.media.as_ref()?;
+            let media = m.fylgja.media.as_ref()?;
             let name = match a {
                 FAct::Prev => "Previous",
                 FAct::Next => "Next",
@@ -1242,9 +1243,9 @@ mod tests {
         m.fylgja.quick.networks =
             (0..12).map(|i| Net { ssid: format!("n{i}"), signal: 50, secure: true, in_use: false, known: false }).collect();
         assert_eq!(card_h(&m, &wifi), one + (ROWS_SHOWN - 1) as f32 * ROW_H, "at most {ROWS_SHOWN} rows");
-        m.fylgja.snap.media = None;
+        m.fylgja.media = None;
         assert_eq!(size(&m, &st).1, card_h(&m, &st));
-        m.fylgja.snap.media = Some(Default::default());
+        m.fylgja.media = Some(Default::default());
         assert_eq!(size(&m, &st).1, card_h(&m, &st) + MEDIA_H + GAP, "the card of what plays on top");
     }
 

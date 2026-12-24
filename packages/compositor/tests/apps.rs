@@ -41,6 +41,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -2478,6 +2479,339 @@ fn the_notch_is_used_with_the_keyboard_alone() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// A value of a player as D-Bus writes it: a text, a number, or several values by name.
+enum Value<'a> {
+    Text(&'a str),
+    Number(i64),
+    Named(&'a [(&'a str, Value<'a>)]),
+}
+
+fn put_named(m: &mut Vec<u8>, all: &[(&str, Value)]) {
+    put_num(m, 0);
+    let len_at = m.len() - 4;
+    m.resize(m.len().next_multiple_of(8), 0);
+    let start = m.len();
+    for (name, value) in all {
+        m.resize(m.len().next_multiple_of(8), 0);
+        put_text(m, name);
+        let kind = match value {
+            Value::Text(_) => "s",
+            Value::Number(_) => "x",
+            Value::Named(_) => "a{sv}",
+        };
+        m.extend([&[kind.len() as u8], kind.as_bytes(), &[0]].concat());
+        match value {
+            Value::Text(t) => put_text(m, t),
+            Value::Number(n) => {
+                m.resize(m.len().next_multiple_of(8), 0);
+                m.extend(n.to_le_bytes());
+            }
+            Value::Named(all) => put_named(m, all),
+        }
+    }
+    let len = (m.len() - start) as u32;
+    m[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
+}
+
+/// A music player on the test's bus: it answers what it plays, tells when that changes, and writes down what it is asked to do.
+struct Player {
+    bus: UnixStream,
+    /// its status, and the address of its cover
+    now: Arc<Mutex<(&'static str, String)>>,
+    told: Arc<Mutex<Vec<String>>>,
+}
+
+impl Player {
+    fn start(bus: &Bus, name: &str, status: &'static str, cover: &str) -> Player {
+        let mut c = Caller::new(bus);
+        let mut ask = vec![];
+        put_text(&mut ask, &format!("org.mpris.MediaPlayer2.{name}"));
+        put_num(&mut ask, 0);
+        c.on_bus("RequestName", "su", ask);
+        c.bus.get_ref().set_read_timeout(None).unwrap();
+        let p = Player {
+            bus: c.bus.get_ref().try_clone().unwrap(),
+            now: Arc::new(Mutex::new((status, cover.to_string()))),
+            told: Default::default(),
+        };
+        let (now, told) = (p.now.clone(), p.told.clone());
+        std::thread::spawn(move || {
+            while let Ok((kind, serial, fields, _)) = next_message(&mut c.bus) {
+                if kind != 1 {
+                    continue;
+                }
+                let (mut body, mut signature) = (vec![], "");
+                // (held until it is said, so that an answer does not come after a later word of its own)
+                let now = now.lock().unwrap();
+                if fields[3] == "GetAll" {
+                    signature = "a{sv}";
+                    Player::state(&mut body, &now);
+                } else {
+                    told.lock().unwrap().push(fields[3].clone());
+                }
+                c.serial += 1;
+                let head = [(5, b'u', &serial.to_string()[..]), (6, b's', &fields[7]), (8, b'g', signature)];
+                if c.bus.get_mut().write_all(&message(2, c.serial, &head, &body)).is_err() {
+                    return;
+                }
+            }
+        });
+        p
+    }
+
+    fn state(m: &mut Vec<u8>, (status, cover): &(&str, String)) {
+        let song = [
+            ("xesam:title", Value::Text("Northern Lights")),
+            ("mpris:artUrl", Value::Text(cover)),
+            ("mpris:length", Value::Number(200_000_000)),
+        ];
+        put_named(
+            m,
+            &[("PlaybackStatus", Value::Text(status)), ("Metadata", Value::Named(&song)), ("Position", Value::Number(60_000_000))],
+        );
+    }
+
+    /// From now on it plays or is paused in this song, and says so to everyone, as players do.
+    fn is(&self, status: &'static str, cover: &str) {
+        const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+        let mut now = self.now.lock().unwrap();
+        *now = (status, cover.to_string());
+        let mut m = vec![];
+        put_text(&mut m, PLAYER);
+        Player::state(&mut m, &now);
+        put_num(&mut m, 0);
+        let head = [
+            (1, b'o', "/org/mpris/MediaPlayer2"),
+            (2, b's', "org.freedesktop.DBus.Properties"),
+            (3, b's', "PropertiesChanged"),
+            (8, b'g', "sa{sv}as"),
+        ];
+        (&self.bus).write_all(&message(4, u32::MAX, &head, &m)).unwrap();
+    }
+
+    /// What it was asked to do since the last look.
+    fn told(&self) -> Vec<String> {
+        std::mem::take(&mut self.told.lock().unwrap())
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.bus.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// What plays reaches the notch by itself (YGG-587). A player that played before the panel started is in the small card when the
+/// pointer rests on the notch; the card follows it, shows of several the one that counts, and the media keys' program moves that
+/// same one, whichever comes first on the bus. No program is started for any of it but for a cover on the web, and that one only
+/// while somebody looks. Once nobody does, nothing wakes although the song goes on; whoever looks again sees what plays by then.
+#[test]
+fn a_player_from_before_the_panel_is_in_the_notch() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "a player in the notch");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    let cover = |name: &str, colour: (u8, u8, u8)| {
+        let path = comp.dir.join(name);
+        solid_png(&path, (64, 64), colour);
+        (format!("file://{}", path.display()), colour)
+    };
+    let (red, blue) = (cover("red.png", (220, 40, 40)), cover("blue.png", (40, 60, 220)));
+    // one that never comes, and the card's colour where none is
+    let web = ("https://stand-in.invalid/cover".to_string(), (30, 30, 38));
+    // the one that plays is the last on the bus, by name and by when it came
+    let abba = Player::start(&bus, "abba", "Paused", &blue.0);
+    let zither = Player::start(&bus, "zither", "Playing", &red.0);
+    // the programs the panel once used for this would still work, and each start of one is written down; the web never answers
+    let (bin, started) = (comp.dir.join("bin"), comp.dir.join("started"));
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["busctl", "curl", "playerctl", "dbus-send", "gdbus"] {
+        let goes_on = if name == "curl" { "sleep 100".to_string() } else { format!("/usr/bin/{name} \"$@\"") };
+        write_script(&bin.join(name), &format!("#!/bin/sh\necho {name} >> '{}'\nexec {goes_on}\n", started.display()));
+    }
+    let programs = || std::fs::read_to_string(&started).unwrap_or_default();
+    let path = format!("{}:/usr/bin", bin.display());
+    let own = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("PATH", path.as_str())];
+    let mut p = App::start(&comp, &panel, Some(&bus), &own);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|l| l.size.0 > 0));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !bus.has("org.yggdrasil.Panel") {
+        assert!(Instant::now() < deadline, "the panel's bus name: {}", p.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // the pointer rests on the notch (again, until the panel has heard of the player)
+    let card = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0);
+    let rests = |c: &Compositor| {
+        c.must("pointer 800 300");
+        c.must("pointer 797 12");
+        c.must("pointer 800 12");
+        std::thread::sleep(Duration::from_millis(400));
+        card(c)
+    };
+    wait_for(&comp, &mut p, 15, "the small card, the pointer at rest on the notch", rests);
+    let top = layer(&comp.layers(), "yggdrasil-popup").unwrap().at.1 as usize;
+    // the middle of the cover (the card is 380 wide, in the middle)
+    let shows = |c: &Compositor, (_, colour): &(String, (u8, u8, u8))| {
+        let (r, g, b) = c.screenshot("HEADLESS-1").at(800 - 190 + 20 + 29, top + 14 + 29);
+        r.abs_diff(colour.0).max(g.abs_diff(colour.1)).max(b.abs_diff(colour.2)) < 8
+    };
+    wait_for(&comp, &mut p, 10, "the cover of the one that plays", |c| shows(c, &red));
+
+    // the key moves the one that is shown, and so does the card's own button (a panel that does not answer within half a second is
+    // not waited for, and a busy computer can stand still for that long: so three tries)
+    let key = |what: &str, wanted: [&str; 2]| {
+        for left in (0..3).rev() {
+            let mut k = App::start_with(&comp, &panel.with_file_name("yggdrasil-mediakey"), Some(&bus), &own, &[what]);
+            assert_eq!(k.wait_exit(10), Some(0), "{what}: {}", k.log());
+            let told = [&abba, &zither].map(|p| p.told().join(" "));
+            if told == wanted {
+                return;
+            }
+            assert!(left > 0, "{what}: {told:?}, and not {wanted:?}");
+        }
+    };
+    key("play-pause", ["", "PlayPause"]);
+    comp.must(&format!("pointer {} {}", 800 + 190 - 20 - 108 + 72 + 17, top + 26 + 17));
+    comp.must("click");
+    comp.wait(10, "the card's button", |_| zither.told() == ["Next"]);
+    assert!(abba.told().is_empty());
+
+    // its next song; then the other one plays too: of several the one that began last; when neither plays, the one that played last
+    zither.is("Playing", &blue.0);
+    wait_for(&comp, &mut p, 10, "the next song's cover", |c| shows(c, &blue));
+    abba.is("Playing", &red.0);
+    wait_for(&comp, &mut p, 10, "the one that began last", |c| shows(c, &red));
+    key("next", ["Next", ""]);
+    zither.is("Paused", &blue.0);
+    abba.is("Paused", &red.0);
+    key("previous", ["Previous", ""]);
+    assert!(shows(&comp, &red), "the one that played last");
+    // it goes, and the other takes its place
+    drop(abba);
+    wait_for(&comp, &mut p, 10, "the one that is left", |c| shows(c, &blue));
+    zither.is("Playing", &blue.0);
+
+    // nobody looks: nothing wakes while it plays, and its next cover, which is on the web, is not fetched, not for another card either
+    comp.must("pointer 800 300");
+    wait_for(&comp, &mut p, 5, "the card gone with the pointer", |c| !card(c));
+    zither.is("Playing", &web.0);
+    let before = comp.screenshot("HEADLESS-1").rgb;
+    for open in [true, false] {
+        bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "ToggleCalendar"]).expect("ToggleCalendar");
+        wait_for(&comp, &mut p, 10, "the calendar", |c| card(c) == open && (c.screenshot("HEADLESS-1").rgb != before || !open));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let still = wakeups_of_all(&p, 4000);
+    assert!(still <= 6, "a song nobody looks at: {still} wake-ups in 4 s");
+    assert_eq!(programs(), "", "started for what plays");
+    // somebody looks: now it is, and the cover of the song before is not shown for it
+    wait_for(&comp, &mut p, 15, "the small card again", rests);
+    assert!(!shows(&comp, &blue), "the cover of the song before");
+    wait_for(&comp, &mut p, 10, "the web asked for the cover", |c| programs() == "curl\n" && shows(c, &web));
+
+    // it is at another song by now and did not say so: it is asked when somebody looks again
+    comp.must("pointer 800 300");
+    wait_for(&comp, &mut p, 5, "the card gone once more", |c| !card(c));
+    zither.now.lock().unwrap().1.clone_from(&red.0);
+    wait_for(&comp, &mut p, 15, "the small card once more", rests);
+    wait_for(&comp, &mut p, 10, "the cover it has by now", |c| shows(c, &red));
+    // the next song's takes long: this one goes all the same
+    zither.is("Playing", &web.0);
+    wait_for(&comp, &mut p, 10, "the last cover gone", |c| shows(c, &web));
+    // with the last player the card goes, although the pointer rests there still
+    drop(zither);
+    wait_for(&comp, &mut p, 10, "the card gone with the player", |c| !card(c));
+    assert_eq!(programs(), "curl\n", "started for what plays");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// The song in the open notch and in quick settings (YGG-587): the place in it goes on, and a cover is drawn once it is read. Under
+/// a slider that is held nothing moves; a notch that is put away in the middle of that knows all the same what began meanwhile.
+#[test]
+fn an_open_card_follows_the_song_but_not_under_a_slider_that_is_held() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "a song in an open card");
+    let comp = Compositor::start_with(&["--size", "1600x900"], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\n").unwrap();
+    });
+    let bus = Bus::start(&comp.dir);
+    let [red, blue, web] = ["red.png", "blue.png", "web.png"].map(|name| comp.dir.join(name));
+    let colours = [(220, 40, 40), (40, 60, 220)];
+    solid_png(&red, (64, 64), colours[0]);
+    solid_png(&blue, (64, 64), colours[1]);
+    let fixture = comp.dir.join("fixture.json");
+    std::fs::write(&fixture, r#"{"volume": [50, false]}"#).unwrap();
+    // a PATH of fc-match alone, so no volume of this computer is set, and a web that answers once the cover is there
+    let bin = comp.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/fc-match", bin.join("fc-match")).unwrap();
+    let web_answers = format!("[ -e '{0}' ] && exec /usr/bin/cat '{0}'", web.display());
+    write_script(&bin.join("curl"), &format!("#!/bin/sh\nfor _ in $(/usr/bin/seq 600); do {web_answers}; /usr/bin/sleep 0.1; done\n"));
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", bin.to_str().unwrap()),
+        ("YGGDRASIL_PANEL_FIXTURE", fixture.to_str().unwrap()),
+    ];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|l| l.size.0 > 0));
+    wait_for(&comp, &mut p, 10, "the panel's bus name", |_| bus.has("org.yggdrasil.Panel"));
+    let call = |args: &[&str]| bus.call(&[&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel"], args].concat()).unwrap();
+    let card = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0);
+    let shows = |c: &Compositor, colour| c.screenshot("HEADLESS-1").count((0, 0, 1600, 900), colour) > 2000;
+
+    // the notch's Controls (440 wide, in the middle): how far the volume is, of 400, and the place in the song, of 292
+    call(&["ShowFylgja", "u", "0"]);
+    wait_for(&comp, &mut p, 10, "the notch", card);
+    let top = layer(&comp.layers(), "yggdrasil-popup").unwrap().at.1;
+    let volume = |c: &Compositor| 400 - c.screenshot("HEADLESS-1").count((600, top + 134, 400, 1), (30, 30, 38));
+    let place = |c: &Compositor| 292 - c.screenshot("HEADLESS-1").count((654, top + 264, 292, 1), (60, 60, 72));
+    wait_for(&comp, &mut p, 10, "the volume", |c| (180..220).contains(&volume(c)));
+    // the volume is held; one begins to play, which the panel knows; and the volume goes on
+    comp.must(&format!("pointer 700 {}", top + 145));
+    comp.must("press");
+    wait_for(&comp, &mut p, 10, "the volume set", |c| volume(c) < 120);
+    let player = Player::start(&bus, "one", "Playing", &format!("file://{}", red.display()));
+    comp.wait(10, "the player known", |_| call(&["MediaPlayer"]).contains(".one"));
+    comp.must(&format!("pointer 900 {}", top + 145));
+    wait_for(&comp, &mut p, 10, "the volume further up", |c| volume(c) > 280);
+    assert_eq!(place(&comp), 292, "no song came under the slider");
+
+    // put away like that, and let go: the song is in the small card when the pointer rests on the notch, and in the full one
+    call(&["ShowFylgja", "u", "0"]);
+    wait_for(&comp, &mut p, 10, "the notch closed", |c| !card(c));
+    comp.must("release");
+    wait_for(&comp, &mut p, 15, "the small card", |c| {
+        c.must("pointer 800 300");
+        c.must("pointer 797 12");
+        c.must("pointer 800 12");
+        std::thread::sleep(Duration::from_millis(400));
+        card(c)
+    });
+    wait_for(&comp, &mut p, 10, "its cover", |c| shows(c, colours[0]));
+    comp.must(&format!("pointer 800 {}", top + 80));
+    comp.must("click");
+    wait_for(&comp, &mut p, 10, "the place in the song", |c| (50..250).contains(&place(c)));
+    let was = place(&comp);
+    wait_for(&comp, &mut p, 10, "the place goes on", |c| place(c) > was);
+
+    // while a slider of quick settings is held nothing draws it again and again: a cover from the web shows once it is there
+    call(&["ShowFylgja", "u", "0"]);
+    player.is("Paused", "https://stand-in.invalid/cover");
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nlayout = windows\n").unwrap();
+    wait_for(&comp, &mut p, 10, "the taskbar", |c| taskbar(c).is_some() && !card(c));
+    call(&["ToggleQuickSettings"]);
+    let volume = |c: &Compositor| c.screenshot("HEADLESS-1").at(1380, 763);
+    wait_for(&comp, &mut p, 10, "quick settings", |c| card(c) && volume(c).2 > volume(c).1 + 60);
+    comp.must("pointer 1320 763");
+    comp.must("press");
+    wait_for(&comp, &mut p, 10, "the volume set there", |c| volume(c).2 < volume(c).1 + 60);
+    std::fs::rename(&blue, &web).unwrap();
+    wait_for(&comp, &mut p, 10, "the cover from the web", |c| shows(c, colours[1]));
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 /// A picture of one colour.
 fn solid_png(path: &Path, (w, h): (u32, u32), (r, g, b): (u8, u8, u8)) {
     let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), w, h);
@@ -4189,6 +4523,52 @@ fn put_text(m: &mut Vec<u8>, s: &str) {
     m.push(0);
 }
 
+/// A message of this kind (1 a call, 2 an answer, 4 a signal): its number, its fields (code, type and value) and its body.
+fn message(kind: u8, serial: u32, fields: &[(u8, u8, &str)], body: &[u8]) -> Vec<u8> {
+    let mut head = vec![];
+    for (code, kind, value) in fields {
+        head.resize(head.len().next_multiple_of(8), 0);
+        head.extend([*code, 1, *kind, 0]);
+        match kind {
+            b'g' => head.extend([&[value.len() as u8], value.as_bytes(), &[0]].concat()),
+            b'u' => put_num(&mut head, value.parse().unwrap()),
+            _ => put_text(&mut head, value),
+        }
+    }
+    let mut m = vec![b'l', kind, 0, 1];
+    [body.len() as u32, serial, head.len() as u32].into_iter().for_each(|n| put_num(&mut m, n));
+    m.extend(head);
+    m.resize(m.len().next_multiple_of(8), 0);
+    m.extend(body);
+    m
+}
+
+/// The next message on this connection: its kind, its number, its fields as text (each at its code) and its body.
+fn next_message(bus: &mut impl Read) -> std::io::Result<(u8, u32, [String; 10], Vec<u8>)> {
+    let num = |m: &[u8], at: usize| u32::from_le_bytes(m[at..at + 4].try_into().unwrap());
+    let mut head = [0; 16];
+    bus.read_exact(&mut head)?;
+    let len = num(&head, 12) as usize;
+    let mut m = vec![0; len.next_multiple_of(8) + num(&head, 4) as usize];
+    bus.read_exact(&mut m)?;
+    let body = m.split_off(len.next_multiple_of(8));
+    let (mut at, mut fields) = (0_usize, <[String; 10]>::default());
+    while at < len {
+        at = at.next_multiple_of(8);
+        let (code, kind) = (m[at] as usize, m[at + 2]);
+        at += 4;
+        (fields[code], at) = match kind {
+            b'u' => (num(&m, at).to_string(), at + 4),
+            b'g' => (String::new(), at + m[at] as usize + 2),
+            _ => {
+                let end = at + 4 + num(&m, at) as usize;
+                (String::from_utf8(m[at + 4..end].to_vec()).unwrap(), end + 1)
+            }
+        };
+    }
+    Ok((head[1], num(&head, 8), fields, body))
+}
+
 /// Ended for the bus at once: a program another test is starting just now holds a copy of the socket for a moment.
 impl Drop for Caller {
     fn drop(&mut self) {
@@ -4229,21 +4609,8 @@ impl Caller {
     fn call(&mut self, [name, path]: [&str; 2], method: &str, signature: &str, body: Vec<u8>) -> Vec<u8> {
         self.serial += 1;
         // the fields: where to, which method and of what, and the body's types
-        let mut fields = vec![];
-        for (code, kind, value) in [(1, b'o', path), (2, b's', name), (3, b's', method), (6, b's', name), (8, b'g', signature)] {
-            fields.resize(fields.len().next_multiple_of(8), 0);
-            fields.extend([code, 1, kind, 0]);
-            match kind {
-                b'g' => fields.extend([&[value.len() as u8], value.as_bytes(), &[0]].concat()),
-                _ => put_text(&mut fields, value),
-            }
-        }
-        let mut m = vec![b'l', 1, 0, 1];
-        [body.len() as u32, self.serial, fields.len() as u32].into_iter().for_each(|n| put_num(&mut m, n));
-        m.extend(fields);
-        m.resize(m.len().next_multiple_of(8), 0);
-        m.extend(body);
-        self.bus.get_mut().write_all(&m).unwrap();
+        let fields = [(1, b'o', path), (2, b's', name), (3, b's', method), (6, b's', name), (8, b'g', signature)];
+        self.bus.get_mut().write_all(&message(1, self.serial, &fields, &body)).unwrap();
         loop {
             if let Some(answer) = self.read(method) {
                 return answer;
@@ -4254,35 +4621,17 @@ impl Caller {
     /// The next message: the answer to the last call, or a signal, which is written down.
     fn read(&mut self, method: &str) -> Option<Vec<u8>> {
         let num = |m: &[u8], at: usize| u32::from_le_bytes(m[at..at + 4].try_into().unwrap());
-        let mut head = [0; 16];
-        self.bus.read_exact(&mut head).unwrap();
-        let fields = num(&head, 12) as usize;
-        let mut m = vec![0; fields.next_multiple_of(8) + num(&head, 4) as usize];
-        self.bus.read_exact(&mut m).unwrap();
-        let body = m.split_off(fields.next_multiple_of(8));
-        let text = |m: &[u8], at: usize| String::from_utf8(m[at + 4..at + 4 + num(m, at) as usize].to_vec()).unwrap();
+        let (kind, _, fields, body) = next_message(&mut self.bus).unwrap();
         // the fields: the signal's name, and which call it answers
-        let (mut at, mut name, mut answers) = (0_usize, String::new(), 0);
-        while at < fields {
-            at = at.next_multiple_of(8);
-            let (code, kind) = (m[at], m[at + 2]);
-            at += 4;
-            match (code, kind) {
-                (3, _) => name = text(&m, at),
-                (5, _) => answers = num(&m, at),
-                _ => {}
-            }
-            at += match kind {
-                b'u' => 4,
-                b'g' => m[at] as usize + 2,
-                _ => num(&m, at) as usize + 5,
-            };
-        }
-        match head[1] {
-            2 if answers == self.serial => return Some(body),
-            3 if answers == self.serial => panic!("{method}: {name} {}", String::from_utf8_lossy(&body)),
+        let (name, answers) = (fields[3].clone(), fields[5].parse() == Ok(self.serial));
+        match kind {
+            2 if answers => return Some(body),
+            3 if answers => panic!("{method}: {name} {}", String::from_utf8_lossy(&body)),
             4 if name == "NotificationClosed" => self.heard.push((name, num(&body, 0), num(&body, 4).to_string())),
-            4 if ["ActionInvoked", "NotificationReplied"].contains(&&name[..]) => self.heard.push((name, num(&body, 0), text(&body, 4))),
+            4 if ["ActionInvoked", "NotificationReplied"].contains(&&name[..]) => {
+                let text = String::from_utf8(body[8..8 + num(&body, 4) as usize].to_vec()).unwrap();
+                self.heard.push((name, num(&body, 0), text));
+            }
             _ => {}
         }
         None
