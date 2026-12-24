@@ -38,7 +38,6 @@ mod pills;
 mod players;
 mod previews;
 mod quick;
-mod scaler;
 mod shell;
 mod sleep;
 mod slideshow;
@@ -2918,6 +2917,7 @@ impl State {
     fn list_wallpapers(&mut self) {
         let fy = &mut self.model.fylgja;
         fy.walls = yggdrasil_conf::wallpapers::pictures(&fy.wall_conf);
+        fy.wall_names = fy.walls.iter().map(|p| yggdrasil_conf::wallfacts::name(p)).collect();
         fy.wall_page = fy.wall_page.min(fy.walls.len().div_ceil(fylgja::WALL_PAGE).max(1) - 1);
     }
 

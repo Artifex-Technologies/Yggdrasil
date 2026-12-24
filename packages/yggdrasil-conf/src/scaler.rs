@@ -1,19 +1,25 @@
-//! A picture made to fill a screen: as large as it must be to leave no edge, and cut evenly on the two sides that are over. Where
-//! it gets smaller each point of the screen is the average of what lies under it (nothing of a photo of 24 million points is
-//! passed over, so thin lines stay and nothing shimmers); where it gets larger it goes through the bicubic filter resvg uses, a
-//! third and a third of Mitchell and Netravali's; at its own size it is copied.
+//! A picture made to fill a screen, from the place where it lies on it (`wallfacts::Facts::place`): as large as it must be to leave
+//! no edge, and cut on the two sides that are over. Where it gets smaller each point of the screen is the average of what lies
+//! under it (nothing of a photo of 24 million points is passed over, so thin lines stay and nothing shimmers); where it gets larger
+//! it goes through the bicubic filter resvg uses, a third and a third of Mitchell and Netravali's; at its own size it is copied.
+//!
+//! A picture of painter's points is averaged where it gets larger too, and never filtered. That is the same as enlarging each of
+//! its points to the next whole number of the screen's and making that smaller: all of them stay equally large and sharp, and by a
+//! whole number each is copied as it is.
 //!
 //! Whole numbers only, first down the columns and then along each row, with the weights of both worked out beforehand. The two
 //! loops that do the work are plain ones over rows of numbers that the compiler turns into the processor's own instructions for
 //! many at once (SSE2 on every PC, NEON on a Raspberry Pi).
 
+use crate::wallfacts::Place;
+
 /// A decoded picture, row after row: red, green and blue for each point, and with `alpha` how solid the point is, its colours
 /// already multiplied by that.
-pub struct Picture {
+pub struct Picture<D = Vec<u8>> {
     pub w: usize,
     pub h: usize,
     pub alpha: bool,
-    pub data: Vec<u8>,
+    pub data: D,
 }
 
 /// A weight of one.
@@ -32,18 +38,19 @@ struct Parts {
 }
 
 impl Parts {
-    /// For `d` points of the screen, `s` of the picture, the middle of the one on the middle of the other, and one of the screen
-    /// as wide as `n / q` of the picture.
-    fn new(s: usize, d: usize, n: usize, q: usize) -> Parts {
-        let (s, d, n, q) = (s as i64, d as i64, n as i64, q as i64);
+    /// For `d` points of the screen and `s` of the picture; the first of the screen begins at `left` (`Place`).
+    fn new(s: usize, d: usize, left: i64, place: &Place) -> Parts {
+        let (s, d, n, q) = (s as i64, d as i64, place.n, place.q);
         // where point `x` of the screen begins, counted in the 2q-th parts of a point of the picture
-        let start = |x: i64| s * q + (2 * x - d) * n;
+        let start = |x: i64| left + 2 * x * n;
         let parts = |x: i64| -> Vec<(i64, i64)> {
-            let (from, to) = (start(x), start(x + 1));
-            if n == q {
-                return vec![(x + (s - d + 1) / 2, ONE)];
+            // (where the screen has a point more than the picture, the last one is there twice)
+            let from = start(x).min(2 * (s * q - n));
+            let to = from + 2 * n;
+            if n == q && !place.points {
+                return vec![((from + q) / (2 * q), ONE)];
             }
-            if n > q {
+            if n > q || place.points {
                 let (mut under, mut given) = (0, 0);
                 let one = |i: i64| {
                     under += to.min((i + 1) * 2 * q) - from.max(i * 2 * q);
@@ -101,24 +108,31 @@ fn across(rows: &[[[i16; 4]; BLOCK]; 4], weights: &[[i16; NUMBERS]; 4], sum: &mu
     }
 }
 
-/// Fills `out` with the picture, `w` x `h` points of blue, green, red and alpha (what a screen's shared memory holds), row by row.
-/// False when `stop` said so before it was done: it is asked at each row.
-pub fn cover(pic: &Picture, out: &mut [u8], w: usize, h: usize, stop: impl Fn() -> bool) -> bool {
+/// Fills `out` with the picture as it lies at `place`, `w` x `h` points of blue, green, red and alpha (what a screen's shared
+/// memory holds), row by row. False when `stop` said so before it was done: it is asked at each row.
+pub fn cover<D: AsRef<[u8]>>(pic: &Picture<D>, place: &Place, out: &mut [u8], w: usize, h: usize, stop: impl Fn() -> bool) -> bool {
+    let size = (pic.w, pic.h);
     if pic.alpha {
-        fill::<4>(pic, out, w, h, stop)
+        fill::<4>(size, pic.data.as_ref(), place, out, w, h, stop)
     } else {
-        fill::<3>(pic, out, w, h, stop)
+        fill::<3>(size, pic.data.as_ref(), place, out, w, h, stop)
     }
 }
 
-/// `N` numbers for each point of the picture.
-fn fill<const N: usize>(pic: &Picture, out: &mut [u8], w: usize, h: usize, stop: impl Fn() -> bool) -> bool {
-    // the side of the picture that just fits: the other one is cut
-    let (n, q) = if w * pic.h >= h * pic.w { (pic.w, w) } else { (pic.h, h) };
-    let (columns, rows) = (Parts::new(pic.w, w, n, q), Parts::new(pic.h, h, n, q));
+/// `N` numbers for each point of the picture, which is `pw` x `ph` points large.
+fn fill<const N: usize>(
+    (pw, ph): (usize, usize),
+    data: &[u8],
+    place: &Place,
+    out: &mut [u8],
+    w: usize,
+    h: usize,
+    stop: impl Fn() -> bool,
+) -> bool {
+    let (columns, rows) = (Parts::new(pw, w, place.left, place), Parts::new(ph, h, place.top, place));
     let from = columns.first[0];
-    let to = (columns.first[w - 1] + 4 * columns.fours).min(pic.w);
-    let row = |y: usize| &pic.data[y * pic.w * N..][from * N..to * N];
+    let to = (columns.first[w - 1] + 4 * columns.fours).min(pw);
+    let row = |y: usize| &data[y * pw * N..][from * N..to * N];
     // the weights along a row, again for each number, block by block; a solid picture's alpha is not worked out
     let numbers = |x: usize, w: i16| [w, w, w, if N == 4 { w } else { 0 }].into_iter().enumerate().map(move |(i, w)| (x * 4 + i, w));
     let mut wide = vec![[[0i16; NUMBERS]; 4]; w.div_ceil(BLOCK) * columns.fours];
@@ -133,15 +147,21 @@ fn fill<const N: usize>(pic: &Picture, out: &mut [u8], w: usize, h: usize, stop:
 
     // one row of the screen, still with the picture's columns (and some more that weigh nothing, for the last points)
     let mut narrow = vec![0i16; (to - from + 4 * columns.fours + 1) * N];
-    for (y, out) in out.chunks_exact_mut(w * 4).enumerate() {
+    for y in 0..h {
         if stop() {
             return false;
         }
+        let (done, out) = out[..(y + 1) * w * 4].split_at_mut(y * w * 4);
         let (first, weights) = rows.of(y);
+        // (a large point of the painter's is the same for some rows)
+        if y > 0 && rows.of(y - 1) == (first, weights) {
+            out.copy_from_slice(&done[(y - 1) * w * 4..]);
+            continue;
+        }
         let sum = &mut narrow[..(to - from) * N];
         sum.fill(0);
         for (g, weights) in weights.iter().enumerate() {
-            let four = std::array::from_fn(|i| row((first + 4 * g + i).min(pic.h - 1)));
+            let four = std::array::from_fn(|i| row((first + 4 * g + i).min(ph - 1)));
             // (another place to round at for each four, or a hundred of them would all lose, or win, the same)
             down(four, *weights, (32 + 37 * g as u16) % 64, sum);
         }
@@ -175,6 +195,7 @@ fn fill<const N: usize>(pic: &Picture, out: &mut [u8], w: usize, h: usize, stop:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wallfacts::Facts;
 
     /// The same worked out the plain way, point by point and in both directions at once: each point of the screen is the
     /// average of what lies under it where the picture gets smaller, and today's bicubic filter (Mitchell and Netravali's, a
@@ -220,9 +241,14 @@ mod tests {
         out
     }
 
+    /// As a photo with no facts.
     fn scaled(pic: &Picture, w: usize, h: usize) -> Vec<u8> {
+        laid(pic, &Facts::default(), w, h)
+    }
+
+    fn laid(pic: &Picture, facts: &Facts, w: usize, h: usize) -> Vec<u8> {
         let mut out = vec![1; w * h * 4];
-        assert!(cover(pic, &mut out, w, h, || false));
+        assert!(cover(pic, &facts.place((pic.w, pic.h), (w, h)), &mut out, w, h, || false));
         out
     }
 
@@ -328,25 +354,121 @@ mod tests {
     }
 
     #[test]
-    fn it_is_cut_and_placed_as_resvg_draws_it() {
-        // (the kinds of picture that are still drawn by resvg must not sit elsewhere than the same picture as a PNG)
-        let dir = std::env::temp_dir().join(format!("panel-scaler-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (pw, ph, w, h) in [(60, 40, 120, 80), (60, 40, 200, 90), (40, 60, 130, 90), (61, 41, 100, 77)] {
-            let mut pic = made_up(pw, ph, false);
-            pic.data = pic.data.iter().enumerate().map(|(i, v)| if i / 3 % pw % 9 < 4 { 20 } else { *v }).collect();
-            let mut png = resvg::tiny_skia::Pixmap::new(pw as u32, ph as u32).unwrap();
-            for (to, from) in png.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(pic.data.as_chunks::<3>().0) {
-                *to = [from[0], from[1], from[2], 255];
+    fn a_photo_comes_out_as_it_always_did() {
+        // every byte of all of them, as they were before a picture could say how it lies on a screen
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for ((pw, ph), (w, h)) in PICTURES.iter().flat_map(|p| SCREENS.map(|s| (*p, s))) {
+            for alpha in [false, true] {
+                for byte in scaled(&made_up(pw, ph, alpha), w, h) {
+                    sum = (sum ^ byte as u64).wrapping_mul(0x100_0000_01b3);
+                }
             }
-            let file = dir.join("p.png");
-            png.save_png(&file).unwrap();
-            let drawn = crate::fylgja::load_cover(file.to_str().unwrap(), w as u32, h as u32).unwrap();
-            let drawn = drawn.data().as_chunks::<4>().0.iter().flat_map(|[r, g, b, a]| [*b, *g, *r, *a]);
-            let most = apart(numbers(&scaled(&pic, w, h)), drawn.map(|v| v as f64));
-            assert!(most <= 2.0, "{pw}x{ph} on {w}x{h}: up to {most} steps away");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(sum, 0xfaa6_c7a6_fcff_ec31);
+    }
+
+    fn painted(middle: u32, middle_down: u32) -> Facts {
+        Facts { whole: true, middle: Some(middle), middle_down: Some(middle_down), ..Facts::default() }
+    }
+
+    #[test]
+    fn by_a_whole_number_every_point_is_copied() {
+        for alpha in [false, true] {
+            let pic = made_up(86, 36, alpha);
+            // (the width of an even number of points, an odd one, and more than one block of them; upright; at its own size)
+            for (w, h, k) in [(344, 144, 4), (192, 108, 3), (193, 107, 3), (108, 192, 6), (86, 36, 1), (40, 36, 1), (256, 160, 5)] {
+                for (middle, down) in [(0, 0), (55, 14), (85, 35)] {
+                    let facts = painted(middle, down);
+                    let place = facts.place((86, 36), (w, h));
+                    assert_eq!((place.n, place.q), (1, k as i64), "{w}x{h}");
+                    let [left, top, ..] = place.part((w, h));
+                    let n = if alpha { 4 } else { 3 };
+                    for (i, point) in laid(&pic, &facts, w, h).as_chunks::<4>().0.iter().enumerate() {
+                        let at = (top as usize + i / w / k) * 86 + left as usize + i % w / k;
+                        let from = &pic.data[at * n..][..n];
+                        let solid = if alpha { from[3] } else { 255 };
+                        assert_eq!(*point, [from[2], from[1], from[0], solid], "{w}x{h} around {middle}, {down}: point {i}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_screen_with_a_point_more_shows_the_last_one_twice() {
+        let pic = made_up(86, 36, false);
+        for ((w, h), (sw, sh)) in [((345, 144), (344, 144)), ((193, 181), (192, 180))] {
+            let (larger, screen) = (laid(&pic, &painted(43, 18), w, h), laid(&pic, &painted(43, 18), sw, sh));
+            for (row, wanted) in larger.chunks_exact(w * 4).zip(screen.chunks_exact(sw * 4)) {
+                assert_eq!(row[..sw * 4], *wanted, "{w}x{h}");
+                assert!(w == 193 || row[sw * 4..] == wanted[(sw - 1) * 4..], "{w}x{h}: the last column");
+            }
+            assert!(h == sh || larger[sh * w * 4..] == larger[(sh - 1) * w * 4..sh * w * 4], "{w}x{h}: the last row");
+        }
+    }
+
+    /// Screens that no whole number suits.
+    const BETWEEN: [(usize, usize); 6] = [(1366, 768), (1920, 1200), (1600, 900), (800, 600), (1200, 750), (1281, 801)];
+
+    #[test]
+    fn between_whole_numbers_it_is_the_next_one_averaged_down() {
+        let pic = made_up(860, 360, false);
+        let facts = painted(558, 143);
+        for (w, h) in BETWEEN {
+            let place = facts.place((860, 360), (w, h));
+            let k = (place.q + place.n - 1) / place.n;
+            assert!(place.n > 1 && k > 1, "{w}x{h}: no whole number");
+            let out = laid(&pic, &facts, w, h);
+            // the picture `k` times as large: a point of the screen is `n * k / q` of its points wide, in 2q-th parts of them
+            let spread = |left: i64, x: usize| -> Vec<(usize, f64)> {
+                let (from, to) = ((left + 2 * x as i64 * place.n) * k, (left + 2 * (x as i64 + 1) * place.n) * k);
+                let one = |i: i64| (to.min((i + 1) * 2 * place.q) - from.max(i * 2 * place.q)) as f64 / (to - from) as f64;
+                (from / (2 * place.q)..=(to - 1) / (2 * place.q)).map(|i| ((i / k) as usize, one(i))).collect()
+            };
+            let columns: Vec<_> = (0..w).map(|x| spread(place.left, x)).collect();
+            let mut most = 0.0f64;
+            for y in (0..h).step_by(23) {
+                let rows = spread(place.top, y);
+                for (x, column) in columns.iter().enumerate() {
+                    for c in 0..3 {
+                        let point = |(i, u): &(usize, f64), (j, v): &(usize, f64)| pic.data[(j * 860 + i) * 3 + c] as f64 * u * v;
+                        let sum: f64 = rows.iter().flat_map(|r| column.iter().map(move |p| point(p, r))).sum();
+                        most = most.max((out[(y * w + x) * 4 + 2 - c] as f64 - sum).abs());
+                    }
+                }
+            }
+            assert!(most < 0.54, "{w}x{h}: up to {most:.2} steps away");
+        }
+    }
+
+    #[test]
+    fn no_row_and_no_column_is_thinner_than_another() {
+        // one white line in the dark, at each place in turn: however it falls on the screen there is as much of it
+        let facts = painted(43, 18);
+        for (w, h) in BETWEEN.map(|(w, h)| (w / 10, h / 10)) {
+            let place = facts.place((86, 36), (w, h));
+            let [left, top, wide, high] = place.part((w, h));
+            let scale = place.q as f64 / place.n as f64;
+            for (across, lines) in
+                [(true, left.ceil() as usize..(left + wide) as usize), (false, top.ceil() as usize..(top + high) as usize)]
+            {
+                for line in lines {
+                    let white = |i: usize| if across { i % 86 == line } else { i / 86 == line };
+                    let data = (0..86 * 36).flat_map(|i| [if white(i) { 255 } else { 0 }; 3]).collect();
+                    let out = laid(&Picture { w: 86, h: 36, alpha: false, data }, &facts, w, h);
+                    let all: Vec<f64> = if across {
+                        (0..w).map(|x| out[x * 4] as f64 / 255.0).collect()
+                    } else {
+                        (0..h).map(|y| out[y * w * 4] as f64 / 255.0).collect()
+                    };
+                    let (light, lit) = (all.iter().sum::<f64>(), all.iter().filter(|v| **v > 0.0).count());
+                    assert!((light - scale).abs() < 0.02, "{w}x{h}: line {line} is {light:.2} points wide, not {scale:.2}");
+                    // and it is sharp: only the points at its two edges are neither white nor dark
+                    let grey = all.iter().filter(|v| **v > 0.0 && **v < 1.0).count();
+                    assert!(grey <= 2 && lit <= scale.ceil() as usize + 1, "{w}x{h}: line {line}: {all:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -354,7 +476,7 @@ mod tests {
         let (pic, asked) = (made_up(40, 30, false), std::cell::Cell::new(0));
         let mut out = vec![1; 80 * 60 * 4];
         let stop = || asked.replace(asked.get() + 1) == 7;
-        assert!(!cover(&pic, &mut out, 80, 60, stop));
+        assert!(!cover(&pic, &Facts::default().place((40, 30), (80, 60)), &mut out, 80, 60, stop));
         assert_eq!(out[7 * 80 * 4..], vec![1; 53 * 80 * 4]);
         assert_ne!(out[6 * 80 * 4..7 * 80 * 4], vec![1; 80 * 4]);
     }

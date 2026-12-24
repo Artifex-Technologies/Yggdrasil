@@ -115,10 +115,12 @@ ctl() { "${in_test[@]}" "$comp" ctl --socket "$ctl_sock" "$@"; }
 # the dock: one app pinned, the test's own
 printf 'ygg-a11y-test\n' > "$W/home/.config/yggdrasil/dock"
 printf '[Desktop Entry]\nType=Application\nName=Test App\nExec=true\n' > "$W/home/.local/share/applications/ygg-a11y-test.desktop"
-# the notch's wallpapers: a folder of the test's own (its pictures need not load: a reader hears their names), one in use
+# the notch's wallpapers: a folder of the test's own (its pictures need not load: a reader hears their names), one in use, which
+# has a title
 mkdir -p "$W/home/Walls"
 : > "$W/home/Walls/a-test.png"
 : > "$W/home/Walls/b-test.png"
+printf 'title = The Castle\n' > "$W/home/Walls/b-test.txt"
 printf 'folder = %s\n' "$W/home/Walls" > "$W/home/.config/yggdrasil/wallpapers.conf"
 printf '%s\n' "$W/home/Walls/b-test.png" > "$W/home/.config/yggdrasil/wallpaper"
 # the bar: one add-on, the test's own, with a fixed text (nothing run)
@@ -215,7 +217,7 @@ for _ in $(seq 50); do
     walk > "$W/tree" 2> /dev/null && grep -q 'list "Fylgja, Wallpaper"' "$W/tree" && break
     sleep 0.1
 done
-check "the wallpaper in use says so" under 'list "Fylgja, Wallpaper"' 'list item "b-test, current" - Wallpaper actions=click'
+check "the wallpaper in use says so" under 'list "Fylgja, Wallpaper"' 'list item "The Castle, current" - Wallpaper actions=click'
 check "another wallpaper does not" under 'list "Fylgja, Wallpaper"' 'list item "a-test" - Wallpaper actions=click'
 ctl key Escape > /dev/null
 

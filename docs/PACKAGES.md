@@ -55,5 +55,6 @@ Every folder under `packages/`, the programs it builds and what they are. Each i
 | `packages/pycompat` | | the few Python behaviours the Rust ports keep (how json.dumps prints, int() and strip() on text ...), so they print and decide as the scripts did |
 | `packages/yggdrasil-ui`, `packages/yggdrasil-conf` | | the shared look (egui theme, icons, window chrome, the ring around what has the keyboard) and the shared settings and integration files |
 | `packages/liki` | `liki-build` and others | **Liki**, the icon pack ([docs/LIKI.md](LIKI.md)) |
+| `packages/wallpapers` | | Yggdrasil's own wallpapers: twelve Japanese places in painter's points, each with a text file that says what it shows ([docs/PANEL.md](PANEL.md), "The wallpaper") |
 | `packages/theme` | `ygg-theme`, `ygg-cursors` | the look of GTK and Qt programs (dark mode included) and the mouse pointer ([docs/THEME.md](THEME.md)) |
 | `packages/pkgbuilds` | | an Arch package recipe for each program, built from this repository |

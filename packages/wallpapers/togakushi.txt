@@ -1,0 +1,16 @@
+title = Togakushi
+place = Togakushi, Nagano Prefecture
+figure = Kuzuryu, the dragon of rain and water
+about = A thatched gate among old cedars and a pond that mirrors the mountains; in Togakushi a path through the wood leads from one to the other. People there once asked the dragon Kuzuryu for rain, and only the water shows him.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://www.togakushi-jinja.jp/seiryuden/bottom/togakushiwoaruku/memo/zuijinmon.html
+source = https://togakushi-21.jp/kodo/
+source = https://www.mlit.go.jp/tagengo-db/en/R1-01526.html
+source = https://tenki.jp/kouyou/3/23/35141.html
+enlarge = whole
+middle = 525
+middle_down = 185
+tint = #14283e
+accent = #ffd98a
+strong = #f0642f

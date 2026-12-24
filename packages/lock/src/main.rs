@@ -27,7 +27,9 @@ mod design;
 mod draw;
 mod events;
 mod osk;
+mod real;
 mod state;
+mod wall;
 
 use std::os::fd::AsFd;
 use std::sync::mpsc;
@@ -45,7 +47,7 @@ use wayland_client::protocol::{
     wl_callback::{self, WlCallback},
     wl_compositor::WlCompositor,
     wl_keyboard::{self, WlKeyboard},
-    wl_output::WlOutput,
+    wl_output::{self, WlOutput},
     wl_pointer::{self, WlPointer},
     wl_registry,
     wl_seat::{self, WlSeat},
@@ -78,12 +80,21 @@ struct LockSurf {
     role: ExtSessionLockSurfaceV1,
     w: u32,
     h: u32,
+    real: real::Real,
     /// Something changed: it is painted at the end of the loop's turn, once for all that the turn brought.
     due: bool,
     /// Pictures handed to the compositor that it has not given back yet.
     in_flight: Vec<WlBuffer>,
     /// Where its keyboard button and keys were last drawn, for clicks and taps.
     hits: design::Hits,
+}
+
+impl LockSurf {
+    /// What its wallpaper is kept by.
+    fn wall_key(&self) -> [u32; 4] {
+        let (w, h) = self.real.points((self.w, self.h));
+        [self.w, self.h, w, h]
+    }
 }
 
 /// A new picture every second, each in a buffer of its own that is destroyed when the compositor gives it back. One that does not
@@ -123,10 +134,10 @@ struct App {
     design: design::Design,
     /// The text size and high contrast this account chose in Settings > Accessibility (its own panel.conf, read as it locks).
     look: design::Look,
-    wallpaper: Option<tiny_skia::Pixmap>,
+    wallpaper: Option<wall::Wall>,
     avatar: Option<Pixmap>,
-    /// The wallpaper scaled to a screen's size, with its blurred copy, by size.
-    walls: std::collections::HashMap<(u32, u32), (Pixmap, Pixmap)>,
+    /// The wallpaper scaled to a screen's size, with its blurred copy, by size and by the screen's own points.
+    walls: std::collections::HashMap<[u32; 4], (Pixmap, Pixmap)>,
     /// Set when the program should end, with its exit status.
     done: Option<i32>,
     /// The lock screen for screen readers (YGG-27).
@@ -163,8 +174,15 @@ delegate_noop!(App: WlCompositor);
 delegate_noop!(App: ignore WlShm);
 delegate_noop!(App: ignore WlShmPool);
 delegate_noop!(App: ignore WlSurface);
-delegate_noop!(App: ignore WlOutput);
 delegate_noop!(App: ExtSessionLockManagerV1);
+
+impl Dispatch<WlOutput, ()> for App {
+    fn event(app: &mut Self, o: &WlOutput, e: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let Some(s) = app.surfaces.iter_mut().find(|s| s.output == *o) {
+            s.real.hear(&e);
+        }
+    }
+}
 
 impl Dispatch<wl_buffer::WlBuffer, u64> for App {
     fn event(app: &mut Self, b: &WlBuffer, e: wl_buffer::Event, id: &u64, _: &Connection, _: &QueueHandle<Self>) {
@@ -337,7 +355,19 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let role = self.lock.get_lock_surface(&wl, &output, &self.qh, id);
-        self.surfaces.push(LockSurf { id, name, output, wl, role, w: 0, h: 0, due: false, in_flight: vec![], hits: Default::default() });
+        self.surfaces.push(LockSurf {
+            id,
+            name,
+            output,
+            wl,
+            role,
+            w: 0,
+            h: 0,
+            real: Default::default(),
+            due: false,
+            in_flight: vec![],
+            hits: Default::default(),
+        });
     }
 
     /// A screen went: its lock surface and everything kept for it go too, and the first one left is what screen readers see. With
@@ -361,7 +391,7 @@ impl App {
     /// The wallpaper is kept at the sizes of the screens that are there.
     fn drop_old_walls(&mut self) {
         let surfaces = &self.surfaces;
-        self.walls.retain(|size, _| surfaces.iter().any(|s| (s.w, s.h) == *size));
+        self.walls.retain(|size, _| surfaces.iter().any(|s| s.wall_key() == *size));
     }
 
     fn key(&mut self, code: u32) {
@@ -496,7 +526,8 @@ impl App {
             return;
         }
         let Some(mut pix) = Pixmap::new(w, h) else { return };
-        self.surfaces[idx].hits = self.paint(&mut pix);
+        let key = self.surfaces[idx].wall_key();
+        self.surfaces[idx].hits = self.paint(&mut pix, key);
         if idx == 0 {
             // (sent on only when it changed)
             let shown = self.shown();
@@ -557,10 +588,9 @@ impl App {
         }
     }
 
-    fn paint(&mut self, pix: &mut Pixmap) -> design::Hits {
-        let key = (pix.width(), pix.height());
+    fn paint(&mut self, pix: &mut Pixmap, key: [u32; 4]) -> design::Hits {
         if !self.walls.contains_key(&key) {
-            if let Some(w) = self.wallpaper.as_ref().and_then(|w| design::cover(w, key.0, key.1)) {
+            if let Some(w) = self.wallpaper.as_ref().and_then(|w| w.cover(key[0], key[1], (key[2], key[3]))) {
                 if let Some(b) = design::blur(&w) {
                     self.walls.insert(key, (w, b));
                 }
@@ -618,8 +648,8 @@ fn preview(args: &[String]) -> ! {
     let wall = get("--wallpaper")
         .map(std::path::PathBuf::from)
         .or_else(design::wallpaper_path)
-        .and_then(|p| design::load_picture(&p))
-        .and_then(|p| design::cover(&p, w, h));
+        .and_then(|p| wall::Wall::load(&p))
+        .and_then(|p| p.cover(w, h, (w, h)));
     let blurred = wall.as_ref().and_then(design::blur);
     let avatar = design::avatar_path().and_then(|p| design::load_picture(&p));
     let (time, date) = design::clock_text();
@@ -722,7 +752,7 @@ fn main() {
         fonts,
         design: design::chosen(),
         look: design::Look::own(),
-        wallpaper: design::wallpaper_path().and_then(|p| design::load_picture(&p)),
+        wallpaper: design::wallpaper_path().and_then(|p| wall::Wall::load(&p)),
         avatar: design::avatar_path().and_then(|p| design::load_picture(&p)),
         walls: Default::default(),
         done: None,

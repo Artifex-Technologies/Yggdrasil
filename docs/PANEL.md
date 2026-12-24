@@ -81,7 +81,8 @@ more. Now a thread of its own makes it (`packages/panel/src/wallpaper.rs`), and 
 
 - **One thread for one picture file.** It reads the file once, however many screens there are (an SVG or a GIF, which resvg draws,
   once more for each size), makes the picture for each of them in the screen's own points (at a scale of 1.5 too, so nothing scales
-  it a second time), and ends. The picture fills the screen and is cut evenly on the two sides that are over, as always.
+  it a second time), and ends. The picture fills the screen and is cut evenly on the two sides that are over, as always, unless
+  a text file beside it says otherwise (below).
 - **What is up stays** until the new picture is there, and then it changes in one step. At the start nothing is up yet: the bar
   and the dock are there at once, over the compositor's own dark ground, and the picture follows. No other colour is shown first.
 - **The newest choice counts.** Its picture is begun at once. The work on an older one is given up at the next row of the picture or
@@ -97,11 +98,33 @@ more. Now a thread of its own makes it (`packages/panel/src/wallpaper.rs`), and 
   again (a game ends). One that no screen shows any more goes when the next one is there; what the work itself takes (the whole
   picture as it was read, 72 MB for 24 million points) goes with the thread.
 
-The scaling (`packages/panel/src/scaler.rs`) is my own, in whole numbers, and the compiler turns its loops into the processor's
+The scaling (`packages/yggdrasil-conf/src/scaler.rs`) is my own, in whole numbers, and the compiler turns its loops into the processor's
 instructions for many numbers at once, on a PC and on a Raspberry Pi. When a picture gets smaller, each point of the screen is the
 average of all that lies under it: thin lines stay even and a large photo does not look grainy. When it gets larger, it goes
 through the filter it went through before (Mitchell and Netravali's) and comes out the same to one step of colour in 255. At the
 screen's own size it is copied.
+
+**A picture can bring a text file** with the same name (`himeji.txt` beside `himeji.png`): what it is called, what it shows, who
+made it, and how it lies on a screen. [CONTRACTS.md](CONTRACTS.md), "A wallpaper's text file", has its lines, and
+`packages/yggdrasil-conf/src/wallfacts.rs` reads it and works out the place of the picture. The panel, the notch's small
+pictures, the lock screen, the login screen and the preview in Settings all go by that, so they show the same part of it.
+
+- **The middle.** `middle` names the column that stays in the middle of a screen that is narrower than the picture, `middle_down` the
+  row for one that is wider. Where the picture ends before that, it stops at its edge: nothing beside it is ever shown.
+- **Painter's points.** A picture with `enlarge = whole` was painted point by point, and none of its points may get blurred. It is
+  enlarged by a whole number wherever that costs no more than an eighth of its height or width besides what has to be cut
+  anyway, and then each point is copied as it is: 860x360 points are four times as large on 3440x1440, three times on 1920x1080,
+  four on 2560x1440, six on 3840x2160 and on an upright 1080x1920. Between two whole numbers (1366x768, 1600x900, 1920x1200) it
+  is enlarged by the next one and averaged down to the size it needs, in one step: all points stay equally large, and only a
+  point of the screen that lies on the border of two of them has a color of both. It never goes through the filter for photos.
+  What counts are the screen's own points, at a scale of 1.25 or 1.5 too.
+
+A picture without a text file looks as it always did, byte for byte. The text file is read with the picture, so a change in it
+shows when the panel starts, or when the picture comes back after another one; choosing the one in use again changes nothing.
+
+My own wallpapers are in `packages/wallpapers`, twelve places in Japan (one of them imagined) of 860x360 points each, and the package
+yggdrasil-wallpapers puts them into `/usr/share/yggdrasil/wallpapers`, one of the folders of the built-in pictures. Which picture
+a new account starts with is the operating system's choice ([INTEGRATIONS.md](INTEGRATIONS.md), "branding").
 
 From the file to the finished picture on my PC, optimised build, in ms; the time on the clock and the processor's are the same,
 for it is one thread:
@@ -121,10 +144,13 @@ All of the time before was the main thread's. Now a change of wallpaper costs th
 With a screen of 3440x1440, over 40 large pictures one after the other, the panel stays at 17 MB resident (73 MB before) and the
 compositor at 72 MB (92 MB before): there were three finished pictures for a screen, and now there is one.
 
-Checked in `packages/panel`: the scaler against a slow one that does the sums as they are written down, at whole and at odd
-scales (`scaler.rs`), and the thread with files that are read when the test says so (`wallpaper.rs`). On the headless compositor
+Checked in `packages/yggdrasil-conf`: the scaler against a slow one that does the sums as they are written down, at whole and at
+odd scales (`scaler.rs`), the text file and the place of a picture on thirty screens from 800x600 to 7680x4320 (`wallfacts.rs`),
+and that each picture of the package has a complete one (`tests/wallpapers_package.rs`). In `packages/panel`: the thread with
+files that are read when the test says so (`wallpaper.rs`). On the headless compositor
 (`packages/compositor/tests/apps.rs`): `the_bar_and_the_dock_do_not_wait_for_a_wallpaper` holds the thread in the middle of its
-work, and the dock answers the pointer all the same; `each_screen_has_the_wallpaper_in_its_own_points_from_one_reading`; and
+work, and the dock answers the pointer all the same; `each_screen_has_the_wallpaper_in_its_own_points_from_one_reading`;
+`a_picture_of_points_is_cut_around_its_middle_on_every_screen`; and
 `a_newer_wallpaper_overtakes_an_older_one_and_a_broken_one_changes_nothing`, which also looks at what is left afterwards: no
 thread, no wake-up, one picture.
 
