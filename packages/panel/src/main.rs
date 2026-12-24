@@ -6290,12 +6290,16 @@ impl State {
     /// Takes a surface out of the list, keeping track of the one the pointer is on. Forgetting it whenever any surface went
     /// (a popover closing, the volume pop-up going) left the pointer on the dock or bar unknown: the compositor sends no new
     /// Enter while the pointer stays put, so every click there was ignored until the pointer left and came back (the dock and
-    /// the calendar "froze" on the laptop, 2026-11-20). What it hid is in sight from now on.
+    /// the calendar "froze" on the laptop, 2026-11-20). What it hid is in sight from now on. A slider that is held on it is let go:
+    /// nobody hears of the release any more.
     fn take_surf(&mut self, i: usize) -> Surf {
         let hid = std::mem::take(&mut self.surfs[i].hides);
         self.uncover(i, &hid);
         self.pointer_surface = shifted(self.pointer_surface, i);
         self.folds.remove(&self.surfs[i].id);
+        if self.surfs[i].kind == Kind::Popup {
+            self.drag = None;
+        }
         self.surfs.remove(i)
     }
 }

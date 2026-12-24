@@ -3,7 +3,8 @@
 //! session bus of the computer.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,9 +13,13 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use async_io::Async;
+use futures_lite::{future, StreamExt};
 use zbus::blocking::{connection, Connection, MessageIterator};
-use zbus::message::{Message, Type};
-use zbus::zvariant::{ObjectPath, SerializeValue, Value};
+use zbus::connection::socket::{ReadHalf, WriteHalf};
+use zbus::message::{Flags, Message, Type};
+use zbus::zvariant::{Endian, ObjectPath, SerializeValue, Value};
+use zbus::MessageStream;
 
 #[allow(dead_code)]
 #[path = "../src/media.rs"]
@@ -182,14 +187,17 @@ struct Player {
     /// so often it was asked what it plays, and what it was told to do
     asked: Arc<AtomicUsize>,
     told: Arc<Mutex<Vec<String>>>,
+    /// so many of these would have started it, had it been gone
+    starts: Arc<AtomicUsize>,
 }
 
 impl Player {
     fn new(bus: &Bus, name: &str, now: Now, manner: Manner) -> Player {
         let name = if name.starts_with("org.") { name.to_string() } else { format!("org.mpris.MediaPlayer2.{name}") };
         let conn = bus.connect().build().unwrap();
-        let p = Player { conn: conn.clone(), now: Arc::new(Mutex::new(now)), asked: Default::default(), told: Default::default(), name };
-        let (now, asked, told) = (p.now.clone(), p.asked.clone(), p.told.clone());
+        let now = Arc::new(Mutex::new(now));
+        let p = Player { conn: conn.clone(), now, asked: Default::default(), told: Default::default(), starts: Default::default(), name };
+        let (now, asked, told, starts) = (p.now.clone(), p.asked.clone(), p.told.clone(), p.starts.clone());
         let heard = MessageIterator::from(&conn);
         std::thread::spawn(move || {
             for m in heard.map_while(Result::ok).filter(|m| m.message_type() == Type::MethodCall) {
@@ -198,6 +206,7 @@ impl Player {
                 let question = head.interface().is_some_and(|i| i.as_str() == PROPERTIES);
                 // (held until it is said, so that an answer does not come after a later word of its own)
                 let now = now.lock().unwrap();
+                starts.fetch_add(usize::from(!m.primary_header().flags().contains(Flags::NoAutoStart)), Ordering::SeqCst);
                 if question {
                     asked.fetch_add(1, Ordering::SeqCst);
                 } else {
@@ -392,6 +401,25 @@ fn a_player_is_asked_when_somebody_looks() {
     assert_eq!(player.asked(), 2);
 }
 
+/// A player is asked one thing at a time. What it says before it answers may be newer than the answer, so it is asked once more
+/// then; and one that owes an answer is asked anew when somebody looks, as it may be back.
+#[test]
+fn a_player_that_owes_an_answer_is_asked_again() {
+    let bus = Bus::new();
+    let player = Player::proper(&bus, "one", "Paused", "First");
+    let mut panel = Panel::new(&bus);
+    panel.hears("the player", |m| m.title == "First");
+    let holds = player.now.lock().unwrap();
+    panel.players.look();
+    player.says("PropertiesChanged", PROPERTIES, &(PLAYER, Is::new(), vec!["Metadata"]));
+    drop(holds);
+    player.waits_for_question(2);
+    let stuck = Player::new(&bus, "stuck", Now::new("Playing", "Never told"), Manner::NeverAnswers);
+    stuck.waits_for_question(0);
+    panel.players.look();
+    stuck.waits_for_question(1);
+}
+
 /// A player that goes takes its song with it, also one that goes instead of an answer; the next one with its name is another.
 #[test]
 fn a_player_that_goes_is_gone() {
@@ -399,6 +427,9 @@ fn a_player_that_goes_is_gone() {
     let first = Player::proper(&bus, "one", "Playing", "First");
     let mut panel = Panel::new(&bus);
     panel.hears("the player", |m| m.title == "First");
+    panel.players.press(&first.name, "Next");
+    waits("a button", || !first.told.lock().unwrap().is_empty());
+    assert_eq!(first.starts.load(Ordering::SeqCst), 0, "a question or a button that comes too late would start it again");
     drop(first);
     panel.waits("it is gone", |m| m.is_none());
     let goes = Player::new(&bus, "one", Now::new("Playing", "Never told"), Manner::GoesInstead);
@@ -472,21 +503,97 @@ fn what_cannot_be_read_is_passed_over() {
         bytes[2] |= flag;
         odd.write_all(&bytes).unwrap();
     };
-    let hello = Message::method_call("/org/freedesktop/DBus", "Hello").unwrap().destination("org.freedesktop.DBus").unwrap();
-    sends(hello.build(&()), 0);
-    waits("the odd one", || names(&player.conn).iter().filter(|n| !known.contains(n)).count() == 2);
+    let bus_call = |what| Message::method_call("/org/freedesktop/DBus", what).unwrap().destination("org.freedesktop.DBus").unwrap();
+    sends(bus_call("Hello").build(&()), 0);
+    sends(bus_call("RequestName").build(&("org.example.Here", 4_u32)), 0);
+    waits("the odd one", || names(&player.conn).iter().any(|n| n == "org.example.Here"));
     for to in names(&player.conn).into_iter().filter(|n| !known.contains(n)) {
         sends(Message::signal(OBJECT, PLAYER, "Seeked").unwrap().destination(to).unwrap().build(&5_i64), 0x80);
     }
-    let there = Message::method_call("/org/freedesktop/DBus", "RequestName").unwrap().destination("org.freedesktop.DBus").unwrap();
-    sends(there.build(&("org.example.Done", 4_u32)), 0);
+    sends(bus_call("RequestName").build(&("org.example.Done", 4_u32)), 0);
     waits("all that is passed on", || names(&player.conn).iter().any(|n| n == "org.example.Done"));
     player.plays("Second");
     assert_eq!(panel.next("its next song").map(|m| m.title).as_deref(), Some("Second"));
 }
 
+/// A bus that is the test itself: what a connection to it hears of these messages, which come in one go with the last answer of
+/// the beginning, and with this file.
+fn hears_at_once(all: &[Vec<u8>], file: UnixStream) -> mpsc::Receiver<zbus::Result<i64>> {
+    let (theirs, ours) = UnixStream::pair().unwrap();
+    let (tell, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let conn = zbus::block_on(media::over(theirs).unwrap().internal_executor(false).build()).unwrap();
+        let mut messages = MessageStream::from(&conn);
+        let reads = async {
+            loop {
+                conn.executor().tick().await
+            }
+        };
+        let hears = async {
+            while let Some(m) = messages.next().await {
+                let _ = tell.send(m.and_then(|m| m.body().deserialize()));
+            }
+        };
+        zbus::block_on(future::or(hears, reads))
+    });
+    let mut asked = Vec::new();
+    let mut reads = |end: &[u8]| {
+        while !asked.windows(end.len()).any(|w| w == end) {
+            let mut part = [0; 1024];
+            let read = (&ours).read(&mut part).unwrap();
+            asked.extend_from_slice(&part[..read]);
+        }
+    };
+    reads(b"\r\n");
+    (&ours).write_all(b"OK 0123456789abcdef0123456789abcdef\r\n").unwrap();
+    reads(b"Hello");
+    let hello = Message::method_call("/", "Hello").unwrap().build(&()).unwrap();
+    let name = Message::method_return(&hello.header()).unwrap().build(&":1.7").unwrap();
+    let all = [b"AGREE_UNIX_FD\r\n", &name.data()[..], &all.concat()].concat();
+    let mut ours = Arc::new(Async::new(ours).unwrap());
+    let sent = zbus::block_on(ours.sendmsg(&all, &[file.as_fd()])).unwrap();
+    assert_eq!(sent, all.len());
+    // (as long as somebody listens the bus is there)
+    std::thread::spawn(move || zbus::block_on(ReadHalf::recvmsg(&mut ours, &mut [0])));
+    heard
+}
+
+fn seeked(us: i64) -> Vec<u8> {
+    Message::signal(OBJECT, PLAYER, "Seeked").unwrap().build(&us).unwrap().data().to_vec()
+}
+
+/// A file that comes while the connection is still being made is closed like any other. zbus would keep it for the next message
+/// that says it has one, and read none that has none until then: when its own was passed over that was for ever.
+#[test]
+fn a_file_that_comes_early_is_closed_too() {
+    let mut odd = seeked(1);
+    odd[2] |= 0x80;
+    let (mut kept, sent) = UnixStream::pair().unwrap();
+    let heard = hears_at_once(&[odd, seeked(2), seeked(3)], sent);
+    for us in [2, 3] {
+        assert_eq!(heard.recv_timeout(LONG).expect("what comes after it").unwrap(), us);
+    }
+    kept.set_read_timeout(Some(LONG)).unwrap();
+    assert_eq!(kept.read(&mut [0]).unwrap(), 0, "nobody has the file");
+}
+
+/// The length of a message is read in its own byte order. One that has none, or that is longer than any may be, is the end of the
+/// connection: nobody knows where the next one begins.
+#[test]
+fn a_message_without_a_length_ends_the_connection() {
+    // (the first says in either order that much more belongs to it, and that never comes; the second is a byte too long)
+    for odd in [b"x\x04\0\x01\0\x01\0\0\x01\0\0\0\0\0\0\0", b"l\x04\0\x01\xf1\xff\xff\x07\x01\0\0\0\0\0\0\0"] {
+        let other = Message::signal(OBJECT, PLAYER, "Seeked").unwrap().endian(Endian::Big).build(&2_i64).unwrap();
+        let heard = hears_at_once(&[seeked(1), other.data().to_vec(), odd.to_vec(), seeked(3)], UnixStream::pair().unwrap().0);
+        for us in [1, 2] {
+            assert_eq!(heard.recv_timeout(LONG).unwrap().unwrap(), us);
+        }
+        assert!(heard.recv_timeout(LONG).expect("an end").is_err());
+    }
+}
+
 /// Between two songs many players say for a moment that they stopped, or name no song: the last one stays, and the card with it.
-/// One that stops for good is told of all the same.
+/// One that stops for good is told of all the same, and at once when another one plays.
 #[test]
 fn between_two_songs_the_last_one_stays() {
     let bus = Bus::new();
@@ -499,6 +606,14 @@ fn between_two_songs_the_last_one_stays() {
         player.plays(next);
         assert_eq!(panel.next("the next song").map(|m| m.title).as_deref(), Some(next), "nothing in between");
     }
+    let other = Player::proper(&bus, "other", "Playing", "Other");
+    panel.hears("the one that began last", |m| m.title == "Other");
+    other.becomes(Now::new("Stopped", "Other"), &["PlaybackStatus"]);
+    other.plays("Another");
+    for title in ["Third", "Another"] {
+        assert_eq!(panel.next("the one that plays").map(|m| m.title).as_deref(), Some(title));
+    }
+    drop(other);
     player.becomes(Now::new("Stopped", ""), &["PlaybackStatus", "Metadata"]);
     panel.waits("it stopped", |m| m.is_none());
 }
@@ -512,10 +627,14 @@ fn a_program_is_one_player_and_a_stand_in_for_all_is_none() {
     let mut panel = Panel::new(&bus);
     let shown = panel.hears("the player", |m| m.title == "First").bus;
     let stand_in = Player::proper(&bus, "playerctld", "Playing", "First, repeated");
+    stand_in.conn.request_name("org.mpris.MediaPlayer2.playerctld.instance7").unwrap();
     stand_in.plays("Second, repeated");
     player.plays("Second");
     assert_eq!(panel.next("its next song").unwrap().title, "Second");
-    assert_eq!(stand_in.asked(), 0, "nobody asked the stand-in");
+    // (a question to the stand-in would be there before the one to the player, and be counted before this one is answered)
+    player.waits_for_question(1);
+    player.conn.call_method(Some(stand_in.name.as_str()), OBJECT, Some(PROPERTIES), "GetAll", &PLAYER).unwrap();
+    assert_eq!(stand_in.asked(), 1, "nobody else asked the stand-in");
     // it gives up one of its names, and is the same one with the other
     player.conn.release_name(shown.as_str()).unwrap();
     assert!(panel.next("its other name").is_some_and(|m| m.bus != shown && m.title == "Second"));
@@ -632,13 +751,18 @@ fn a_bad_player_costs_nothing_but_itself() {
 }
 
 /// A browser tells some twenty things of each video, so whoever looks through short ones is past what one may say again and again.
-/// It is never left out for long, however often that happens.
+/// It is never left out for long, however often that happens. A large message counts for many.
 #[test]
 fn one_that_says_much_is_soon_heard_again() {
     let bus = Bus::new();
     let player = Player::proper(&bus, "one", "Playing", "First");
     let mut panel = Panel::new(&bus);
     panel.hears("the player", |m| m.title == "First");
+    // (once it is listened to again it is asked how it stands)
+    for _ in 0..3 {
+        player.says("Much", PLAYER, &"a".repeat(8_000_000));
+    }
+    player.waits_for_question(1);
     let since = Instant::now();
     for round in 0..8 {
         for n in 0..300 {

@@ -2692,10 +2692,15 @@ fn a_player_from_before_the_panel_is_in_the_notch() {
     wait_for(&comp, &mut p, 10, "the one that is left", |c| shows(c, &blue));
     zither.is("Playing", &blue.0);
 
-    // nobody looks: nothing wakes while it plays, and its next cover, which is on the web, is not fetched
+    // nobody looks: nothing wakes while it plays, and its next cover, which is on the web, is not fetched, not for another card either
     comp.must("pointer 800 300");
     wait_for(&comp, &mut p, 5, "the card gone with the pointer", |c| !card(c));
     zither.is("Playing", &web.0);
+    let before = comp.screenshot("HEADLESS-1").rgb;
+    for open in [true, false] {
+        bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "ToggleCalendar"]).expect("ToggleCalendar");
+        wait_for(&comp, &mut p, 10, "the calendar", |c| card(c) == open && (c.screenshot("HEADLESS-1").rgb != before || !open));
+    }
     std::thread::sleep(Duration::from_secs(1));
     let still = wakeups_of_all(&p, 4000);
     assert!(still <= 6, "a song nobody looks at: {still} wake-ups in 4 s");
@@ -2718,6 +2723,92 @@ fn a_player_from_before_the_panel_is_in_the_notch() {
     drop(zither);
     wait_for(&comp, &mut p, 10, "the card gone with the player", |c| !card(c));
     assert_eq!(programs(), "curl\n", "started for what plays");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// The song in the open notch and in quick settings (YGG-587): the place in it goes on, and a cover is drawn once it is read. Under
+/// a slider that is held nothing moves; a notch that is put away in the middle of that knows all the same what began meanwhile.
+#[test]
+fn an_open_card_follows_the_song_but_not_under_a_slider_that_is_held() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "a song in an open card");
+    let comp = Compositor::start_with(&["--size", "1600x900"], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\n").unwrap();
+    });
+    let bus = Bus::start(&comp.dir);
+    let [red, blue, web] = ["red.png", "blue.png", "web.png"].map(|name| comp.dir.join(name));
+    let colours = [(220, 40, 40), (40, 60, 220)];
+    solid_png(&red, (64, 64), colours[0]);
+    solid_png(&blue, (64, 64), colours[1]);
+    let fixture = comp.dir.join("fixture.json");
+    std::fs::write(&fixture, r#"{"volume": [50, false]}"#).unwrap();
+    // a PATH of fc-match alone, so no volume of this computer is set, and a web that answers once the cover is there
+    let bin = comp.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/fc-match", bin.join("fc-match")).unwrap();
+    let web_answers = format!("[ -e '{0}' ] && exec /usr/bin/cat '{0}'", web.display());
+    write_script(&bin.join("curl"), &format!("#!/bin/sh\nfor _ in $(/usr/bin/seq 600); do {web_answers}; /usr/bin/sleep 0.1; done\n"));
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", bin.to_str().unwrap()),
+        ("YGGDRASIL_PANEL_FIXTURE", fixture.to_str().unwrap()),
+    ];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|l| l.size.0 > 0));
+    wait_for(&comp, &mut p, 10, "the panel's bus name", |_| bus.has("org.yggdrasil.Panel"));
+    let call = |args: &[&str]| bus.call(&[&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel"], args].concat()).unwrap();
+    let card = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0);
+    let shows = |c: &Compositor, colour| c.screenshot("HEADLESS-1").count((0, 0, 1600, 900), colour) > 2000;
+
+    // the notch's Controls (440 wide, in the middle): how far the volume is, of 400, and the place in the song, of 292
+    call(&["ShowFylgja", "u", "0"]);
+    wait_for(&comp, &mut p, 10, "the notch", card);
+    let top = layer(&comp.layers(), "yggdrasil-popup").unwrap().at.1;
+    let volume = |c: &Compositor| 400 - c.screenshot("HEADLESS-1").count((600, top + 134, 400, 1), (30, 30, 38));
+    let place = |c: &Compositor| 292 - c.screenshot("HEADLESS-1").count((654, top + 264, 292, 1), (60, 60, 72));
+    wait_for(&comp, &mut p, 10, "the volume", |c| (180..220).contains(&volume(c)));
+    // the volume is held; one begins to play, which the panel knows; and the volume goes on
+    comp.must(&format!("pointer 700 {}", top + 145));
+    comp.must("press");
+    wait_for(&comp, &mut p, 10, "the volume set", |c| volume(c) < 120);
+    let player = Player::start(&bus, "one", "Playing", &format!("file://{}", red.display()));
+    comp.wait(10, "the player known", |_| call(&["MediaPlayer"]).contains(".one"));
+    comp.must(&format!("pointer 900 {}", top + 145));
+    wait_for(&comp, &mut p, 10, "the volume further up", |c| volume(c) > 280);
+    assert_eq!(place(&comp), 292, "no song came under the slider");
+
+    // put away like that, and let go: the song is in the small card when the pointer rests on the notch, and in the full one
+    call(&["ShowFylgja", "u", "0"]);
+    wait_for(&comp, &mut p, 10, "the notch closed", |c| !card(c));
+    comp.must("release");
+    wait_for(&comp, &mut p, 15, "the small card", |c| {
+        c.must("pointer 800 300");
+        c.must("pointer 797 12");
+        c.must("pointer 800 12");
+        std::thread::sleep(Duration::from_millis(400));
+        card(c)
+    });
+    wait_for(&comp, &mut p, 10, "its cover", |c| shows(c, colours[0]));
+    comp.must(&format!("pointer 800 {}", top + 80));
+    comp.must("click");
+    wait_for(&comp, &mut p, 10, "the place in the song", |c| (50..250).contains(&place(c)));
+    let was = place(&comp);
+    wait_for(&comp, &mut p, 10, "the place goes on", |c| place(c) > was);
+
+    // while a slider of quick settings is held nothing draws it again and again: a cover from the web shows once it is there
+    call(&["ShowFylgja", "u", "0"]);
+    player.is("Paused", "https://stand-in.invalid/cover");
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nlayout = windows\n").unwrap();
+    wait_for(&comp, &mut p, 10, "the taskbar", |c| taskbar(c).is_some() && !card(c));
+    call(&["ToggleQuickSettings"]);
+    let volume = |c: &Compositor| c.screenshot("HEADLESS-1").at(1380, 763);
+    wait_for(&comp, &mut p, 10, "quick settings", |c| card(c) && volume(c).2 > volume(c).1 + 60);
+    comp.must("pointer 1320 763");
+    comp.must("press");
+    wait_for(&comp, &mut p, 10, "the volume set there", |c| volume(c).2 < volume(c).1 + 60);
+    std::fs::rename(&blue, &web).unwrap();
+    wait_for(&comp, &mut p, 10, "the cover from the web", |c| shows(c, colours[1]));
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 

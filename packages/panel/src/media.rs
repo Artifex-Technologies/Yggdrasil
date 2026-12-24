@@ -177,13 +177,18 @@ impl ReadHalf for PassesOver {
                 Ok((io::Read::read(&mut self.0, bytes)?, vec![]))
             }
         }
+        // (what came with the beginning: zbus would keep it for a later message, and read none without files until then)
+        files.clear();
         loop {
             // its first bytes say how long it is
             self.fills(had, 16).await?;
-            let long = |at: usize| {
-                let four = [had[at], had[at + 1], had[at + 2], had[at + 3]];
-                (if had[0] == b'l' { u32::from_le_bytes(four) } else { u32::from_be_bytes(four) }) as usize
+            let reads = match had[0] {
+                b'l' => u32::from_le_bytes,
+                b'B' => u32::from_be_bytes,
+                // nobody knows then where the next one begins
+                _ => return Err(zbus::Error::IncorrectEndian),
             };
+            let long = |at: usize| reads([had[at], had[at + 1], had[at + 2], had[at + 3]]) as usize;
             let long = (16 + long(12)).next_multiple_of(8) + long(4);
             if long > 128 << 20 {
                 return Err(zbus::Error::ExcessData);
