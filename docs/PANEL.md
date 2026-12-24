@@ -74,9 +74,10 @@ is surely over by now, hold the power button until the computer is off." That is
 console or Ctrl+Alt+Del still works depends on what broke.
 
 The console asks no question, since nobody may be there. When that update leaves something to repair, the computer stays on, and
-the console shows the note and its command for up to twenty seconds before the login screen comes back. (That screen's own
-buttons do not look for the note; the start menu's do, once I have signed in.) A restart that I chose in spite of the note
-happens, also when something else holds it up for a moment first; only another update may leave a new note, which counts. Safe Mode's menu on a text screen shows the note too, and restarts when I type yes.
+the console shows the note and its command for up to twenty seconds before the login screen comes back. That screen's Restart
+and Shut down show the note too, and ask ([LOGIN_SCREEN.md](LOGIN_SCREEN.md), "What stands in the way of a restart"). A restart
+that I chose in spite of the note happens, also when something else holds it up for a moment first; only another update may leave
+a new note, which counts. Safe Mode's menu on a text screen shows the note too, and restarts when I type yes.
 
 **Sleep** and **Hibernate** are refused while something holds them. A notification says why, and nothing waits. The idle watch
 and a closed lid lock the computer instead and try again every minute (`packages/idle/README.md`).
