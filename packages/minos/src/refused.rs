@@ -8,9 +8,7 @@
 use std::collections::VecDeque;
 
 use eframe::egui::{self, vec2, Align2, Key, RichText};
-use minos_core::archive::Refusal;
-
-use crate::transfers::ExtractSpec;
+use minos_core::archive::{ExtractSpec, Refusal};
 
 /// The refusals waiting for an answer, the first one shown.
 #[derive(Default)]
@@ -26,10 +24,6 @@ pub enum Answer {
     Dismissed(String),
 }
 
-fn archive_name(spec: &ExtractSpec) -> String {
-    spec.archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| spec.archive.display().to_string())
-}
-
 impl Refusals {
     pub fn push(&mut self, spec: ExtractSpec, refusal: Refusal) {
         self.q.push_back((spec, refusal));
@@ -37,7 +31,7 @@ impl Refusals {
 
     /// The one being asked about: the archive's name, the reason in plain words, and whether Allow is offered.
     pub fn current(&self) -> Option<(String, String, bool)> {
-        self.q.front().map(|(s, r)| (archive_name(s), r.plain(), r.can_allow()))
+        self.q.front().map(|(s, r)| (s.name(), r.plain(), r.can_allow()))
     }
 
     /// Answers the one being asked about. Allow counts only when Allow was offered.
@@ -47,7 +41,7 @@ impl Refusals {
             spec.allow_large = true;
             Some(Answer::Allow(spec))
         } else {
-            Some(Answer::Dismissed(archive_name(&spec)))
+            Some(Answer::Dismissed(spec.name()))
         }
     }
 
@@ -105,7 +99,7 @@ mod tests {
     }
 
     fn spec(name: &str) -> ExtractSpec {
-        ExtractSpec { archive: format!("/x/{name}").into(), dest: "/x/out".into(), inner: String::new(), here: false, allow_large: false }
+        ExtractSpec::all(format!("/x/{name}").into(), minos_core::archive::Put::Here)
     }
 
     #[test]
@@ -139,6 +133,7 @@ mod tests {
             (refusal("bomb", Some("file-size"), true), true),
             (refusal("bomb", Some("file-size"), false), false),
             (refusal("bomb", Some("size"), false), false),
+            (refusal("bomb", Some("entries"), false), false),
             (refusal("bomb", None, true), false),
             (refusal("escape", None, true), false),
             (refusal("trick", Some("size"), true), false),
@@ -160,7 +155,7 @@ mod tests {
         assert_eq!(r.plain(), "This archive unpacks to more than 100 times its own size");
         let mut r = refusal("bomb", Some("entries"), true);
         (r.value, r.max) = (2_000_000, 1_000_000);
-        assert_eq!(r.plain(), "This archive holds more than the 1000000 files allowed");
+        assert_eq!(r.plain(), "This archive holds more than the 1000000 files and folders allowed");
         let mut r = refusal("escape", None, false);
         r.why = "a name leaves the folder (zip slip).".into();
         assert!(r.plain().starts_with("This archive has a name that would unpack outside its folder"), "{}", r.plain());

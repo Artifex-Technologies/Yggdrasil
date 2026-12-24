@@ -1,5 +1,9 @@
 [Unit]
 Description=Game time: catch up on this account's chores after a game, checked every 5 minutes (Yggdrasil)
+# timers.target.wants starts it in every account's user manager, the login screen's greeter too (a system account): no
+# chore that waits runs there, so it only woke every 5 minutes for nothing (YGG-487). People's accounts only; not on the
+# system manager's timer, as the condition fails for root too
+ConditionUser=!@system
 
 [Timer]
 OnStartupSec=5min

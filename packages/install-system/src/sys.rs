@@ -1,5 +1,5 @@
 //! What the program asks of the computer besides files: running programs (as subprocess.run with captured text output did),
-//! following unsquashfs's progress, sleeping, random bytes, the account database, a FAT's free space, who it runs as, and its
+//! following a program as it prints, sleeping, random bytes, the account database, a FAT's free space, who it runs as, and its
 //! two outputs.
 //! `Real` is the computer; the tests use stand-ins that write down what they were asked.
 
@@ -42,12 +42,21 @@ pub trait System {
     /// Several jobs at the same time, each a list of programs run one after the other (the next only when the one before it
     /// exited 0); waits for every job. The programs read nothing (standard input is /dev/null). Each job's outputs and time.
     fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>>;
-    /// A program whose standard output is followed line by line: `line` gets each as it comes, and what it gives back is
-    /// printed there and then (as out() prints); then its exit code and standard error.
-    fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)>;
+    /// A program whose standard output is followed line by line: `line` gets each as it comes, and None each time `quiet_ms`
+    /// went by without one (when given, YGG-280); what it gives back is printed there and then (as out() prints). Then its exit
+    /// code and standard error. It runs in English, whatever the session's language: its lines are read.
+    fn stream(
+        &mut self,
+        argv: &[String],
+        quiet_ms: Option<u64>,
+        line: &mut dyn FnMut(Option<&str>) -> R<Option<String>>,
+    ) -> R<(i32, String)>;
     fn sleep_ms(&mut self, ms: u64);
     /// From now on this program (its thread) runs at the lowest priority: nice 19 and the idle I/O class.
     fn lower_priority(&mut self);
+    /// From now on this program (its thread, and every thread and program it starts) has a mount namespace of its own, each
+    /// mount in it a slave of the live system's: what the live system mounts still comes in, nothing mounted here goes out.
+    fn own_mounts(&mut self) -> std::io::Result<()>;
     /// Whether a partition's device node is ready: a block device whose number is the kernel's for that partition (in
     /// /sys/class/block), not a stale node udev has yet to replace.
     fn node_ready(&mut self, node: &str) -> bool;
@@ -128,6 +137,17 @@ fn journal(line: &str) {
     unsafe { libc::syslog(libc::LOG_NOTICE, c"%s".as_ptr(), text.as_ptr()) };
 }
 
+/// Whether a pipe has something to read, or has ended, within `ms` milliseconds.
+fn readable(pipe: &impl std::os::fd::AsRawFd, ms: u64) -> bool {
+    let mut fd = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    match unsafe { libc::poll(&mut fd, 1, ms as libc::c_int) } {
+        0 => false,
+        n if n > 0 => true,
+        // an error the read will meet too
+        _ => std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted,
+    }
+}
+
 /// One program, its output captured: `stdin` its text, or (None) this program's own standard input when `share`, else
 /// /dev/null.
 fn run_one(argv: &[String], stdin: Option<&str>, share: bool) -> R<Output> {
@@ -183,9 +203,14 @@ impl System for Real {
         done.into_iter().collect()
     }
 
-    fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
+    fn stream(
+        &mut self,
+        argv: &[String],
+        quiet_ms: Option<u64>,
+        line: &mut dyn FnMut(Option<&str>) -> R<Option<String>>,
+    ) -> R<(i32, String)> {
         let mut c = command(argv)?;
-        c.stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.env("LC_ALL", "C.UTF-8").stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| oserror(&e, &argv[0]))?;
         let mut err_pipe = child.stderr.take().unwrap();
         let errors = std::thread::spawn(move || {
@@ -198,6 +223,13 @@ impl System for Real {
         let mut buf = vec![];
         let mut follow = || -> R<()> {
             loop {
+                if let Some(ms) = quiet_ms {
+                    while out.buffer().is_empty() && !readable(out.get_ref(), ms) {
+                        if let Some(said) = line(None)? {
+                            self.out(&said)?;
+                        }
+                    }
+                }
                 let mut byte = [0u8; 1];
                 let n = out.read(&mut byte).map_err(|e| oserror(&e, &argv[0]))?;
                 let end = n == 0;
@@ -217,7 +249,7 @@ impl System for Real {
                     buf.push(b'\n');
                 }
                 if !buf.is_empty() {
-                    if let Some(said) = line(&decode(&buf)?)? {
+                    if let Some(said) = line(Some(&decode(&buf)?))? {
                         self.out(&said)?;
                     }
                     buf.clear();
@@ -250,6 +282,20 @@ impl System for Real {
             libc::setpriority(libc::PRIO_PROCESS, 0, 19);
             libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
         }
+    }
+
+    fn own_mounts(&mut self) -> std::io::Result<()> {
+        // unshare moves this thread only; a thread started earlier (the one reading the rest of a two-part plan) mounts and
+        // starts nothing. Right after it, before anything is mounted, every mount is made a slave: a shared one would otherwise
+        // stay a peer of the live system's and carry this namespace's mounts back to it.
+        if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let flags = libc::MS_REC | libc::MS_SLAVE;
+        if unsafe { libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), flags, std::ptr::null()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     fn node_ready(&mut self, node: &str) -> bool {
@@ -404,12 +450,30 @@ mod tests {
         let pid_file = dir.join("pid");
         let script = format!("echo $$ > '{}'; echo 10; exec sleep 60", pid_file.display());
         let from = std::time::Instant::now();
-        let r = Real.stream(&argv(&["sh", "-c", &script]), &mut |_| Err(Fail::Crash("[Errno 32] Broken pipe".into())));
+        let r = Real.stream(&argv(&["sh", "-c", &script]), None, &mut |_| Err(Fail::Crash("[Errno 32] Broken pipe".into())));
         assert!(matches!(r, Err(Fail::Crash(_))));
         assert!(from.elapsed() < std::time::Duration::from_secs(10), "{:?}", from.elapsed());
         let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "the program is gone");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// YGG-280: a followed program that prints nothing for a while: its silences are told, its lines come whole and in order (one
+    /// it had not ended is waited for), with its exit code and standard error, and it runs in English.
+    #[test]
+    fn a_followed_programs_silences_are_told() {
+        let script = "echo \"one $LC_ALL\"; sleep 0.5; printf 'half a '; sleep 0.3; echo line; echo oops >&2; exit 3";
+        let mut heard: Vec<Option<String>> = vec![];
+        let r = Real.stream(&argv(&["sh", "-c", script]), Some(100), &mut |l| {
+            heard.push(l.map(str::to_string));
+            Ok(None)
+        });
+        assert_eq!(r.unwrap(), (3, "oops\n".to_string()));
+        let lines: Vec<&str> = heard.iter().flatten().map(String::as_str).collect();
+        assert_eq!(lines, ["one C.UTF-8\n", "half a line\n"]);
+        let quiet = heard.iter().skip_while(|h| h.is_none()).skip(1).take_while(|h| h.is_none()).count();
+        // 8 on an idle computer; a busy one may be late, but it never asks without waiting
+        assert!((2..=40).contains(&quiet), "0.8 s of silence, told every 0.1 s: {heard:?}");
     }
 
     /// Harmless programs only: the first bytes of a long output and the program stopped, or all of a short one with its exit

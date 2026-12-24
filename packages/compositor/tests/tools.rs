@@ -143,6 +143,89 @@ fn the_tools_read_a_screens_turn() {
     assert_eq!((all[0].width, all[0].height), (1600, 900));
 }
 
+/// How long a screen has shown the desktop, which the panel asks before a press answers a question (YGG-516): no time while it is
+/// off, locked, covered by one of our own programs or another terminal's, or while the compositor shows something of its own over
+/// it (the window switcher, its hint, the question of an empty desktop), and from the start once it shows again. Another program's
+/// panel over all of it changes nothing, nor does what covers another screen.
+#[test]
+fn the_tools_know_how_long_a_screen_has_shown_the_desktop() {
+    let _l = limit(60, "how long a screen shows the desktop");
+    let comp = Compositor::start(&["--output", "800x600", "--output", "640x480"]);
+    let mut c = comp.connect();
+    let d = desk(&comp);
+    let shown = |screen: &str| d.shown_for(screen).unwrap_or_else(|| panic!("{screen}: no answer"));
+    let (one, two) = (|| shown("HEADLESS-1"), || shown("HEADLESS-2"));
+    // it shows again since `at`
+    let again = |at: Instant, what: &str| {
+        assert!(one() <= at.elapsed(), "{what}: from the start");
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(one() >= Duration::from_millis(20), "{what}: it counts");
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let before = two();
+    assert!(one() >= Duration::from_millis(300) && before >= Duration::from_millis(300));
+    assert_eq!(d.shown_for("HEADLESS-9"), None, "no such screen");
+
+    comp.must("power HEADLESS-1 off");
+    assert_eq!(one(), Duration::ZERO, "off");
+    let at = Instant::now();
+    comp.must("power HEADLESS-1 on");
+    again(at, "lit");
+
+    let ours = ["dim", "splash", "shot", "colorpicker"].map(|n| (format!("yggdrasil-{n}"), true));
+    for (namespace, covers) in ours.iter().chain(&[("test-over".to_string(), false)]) {
+        let (all, still) = (Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right, one());
+        let l = c.layer_with(0, Layer::Overlay, namespace, all, (0, 0), -1, KeyboardInteractivity::None);
+        c.draw_layer(&l, BLUE);
+        assert_eq!(one() == Duration::ZERO, *covers, "{namespace}");
+        let at = Instant::now();
+        l.layer.destroy();
+        l.surface.destroy();
+        c.roundtrip();
+        match covers {
+            true => again(at, namespace),
+            false => assert!(one() > still, "{namespace}: it went on showing"),
+        }
+    }
+
+    // the compositor's own pictures, over every panel: the hint, for a moment, the switcher, and an empty desktop's question
+    comp.must("pointer 100 100");
+    comp.must("key alt+Tab");
+    assert_eq!(one(), Duration::ZERO, "no window to switch to: the hint");
+    comp.wait(5, "the hint gone", |_| one() > Duration::ZERO);
+    let w = c.window("test.a", "A");
+    c.draw(&w, (400, 300), BLUE);
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    assert_eq!(one(), Duration::ZERO, "the switcher");
+    let at = Instant::now();
+    comp.must("key-up alt");
+    again(at, "a window chosen");
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/workspaces.conf"), "default = ask\n").unwrap();
+    comp.must("reload");
+    comp.must("workspace 2");
+    assert_eq!(one(), Duration::ZERO, "an empty desktop's question");
+    let at = Instant::now();
+    comp.must("key Return");
+    again(at, "answered");
+    assert!(two() > before + Duration::from_millis(60), "the other screen showed all the time");
+
+    let mgr: ExtSessionLockManagerV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-session-lock");
+    let lock = mgr.lock(&c.qh, ());
+    c.until("locked", |s| s.locked);
+    assert_eq!((one(), two()), (Duration::ZERO, Duration::ZERO), "locked");
+    let at = Instant::now();
+    lock.unlock_and_destroy();
+    c.roundtrip();
+    again(at, "unlocked");
+
+    comp.must("away on");
+    assert_eq!((one(), two()), (Duration::ZERO, Duration::ZERO), "another terminal has the screens");
+    let at = Instant::now();
+    comp.must("away off");
+    again(at, "back from it");
+}
+
 #[test]
 fn the_tools_place_maximize_minimize_and_close_windows() {
     let _l = limit(60, "acting through the layer");
@@ -232,6 +315,61 @@ fn a_tiled_window_is_floated_where_it_is_put() {
     d.place(&w.id, (100, 100, 600, 400));
     let info = settle(&comp, &mut c, &a, "test.a", BLUE);
     assert!(info.has("floating") && info.rect() == (100, 100, 600, 400), "{info:?}");
+}
+
+/// YGG-500: one of our programs, dragged by a finger, asks for its window to follow it (`finger-move`): as for a program's own
+/// request, a maximized window goes back to its earlier size under the finger, and follows it until it lifts. Refused with no
+/// finger down on the window, and for a full screen one.
+#[test]
+fn a_window_follows_the_finger_on_it_until_it_lifts() {
+    let _l = limit(60, "finger-move");
+    let comp = Compositor::start(&["--size", "1000x600"]);
+    let mut c = comp.connect();
+    let a = c.window("test.a", "A");
+    c.draw(&a, (400, 300), BLUE);
+    let d = desk(&comp);
+    let id = d.active_window().unwrap().id;
+    d.place(&id, (100, 100, 400, 300));
+    let mut other = comp.connect();
+    let b = other.window("test.b", "B");
+    other.draw(&b, (100, 100), GREEN);
+    let b_id = d.active_window().unwrap().id;
+    d.place(&b_id, (850, 450, 100, 100));
+    assert!(!d.move_with_finger(&id), "no finger is down");
+    comp.must("touch-down 0 900 500");
+    assert!(!d.move_with_finger(&id), "the finger is on another program's window");
+    comp.must("touch-up 0");
+
+    // floating: as far as the finger has gone since it touched
+    comp.must("touch-down 0 200 110");
+    comp.must("touch-move 0 210 115");
+    assert!(d.move_with_finger("active"));
+    comp.must("touch-move 0 250 150");
+    assert_eq!(comp.window("test.a").unwrap().rect(), (150, 140, 400, 300));
+    comp.must("touch-up 0");
+    assert!(!d.move_with_finger(&id), "the finger has lifted");
+    comp.must("touch-down 0 300 200");
+    comp.must("touch-move 0 400 300");
+    assert_eq!(comp.window("test.a").unwrap().rect(), (150, 140, 400, 300), "the next finger is the program's again");
+    comp.must("touch-up 0");
+
+    // maximized: its earlier size, the finger still 70 % along it and 12 pixels down
+    comp.must("key super+Up");
+    assert_eq!(settle(&comp, &mut c, &a, "test.a", BLUE).rect(), maximized_in((0, 0, 1000, 600)));
+    comp.must("touch-down 0 696 21");
+    assert!(d.move_with_finger("active"));
+    comp.must("touch-move 0 750 200");
+    let info = settle(&comp, &mut c, &a, "test.a", BLUE);
+    assert_eq!(info.rect(), (470, 188, 400, 300));
+    assert!(!info.has("maximized"), "{info:?}");
+    comp.must("touch-up 0");
+
+    c.roundtrip();
+    a.toplevel.set_fullscreen(None);
+    settle(&comp, &mut c, &a, "test.a", BLUE);
+    comp.must("touch-down 0 500 300");
+    assert!(!d.move_with_finger("active"), "a full screen window stays");
+    comp.must("touch-up 0");
 }
 
 #[test]

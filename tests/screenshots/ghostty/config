@@ -1,0 +1,53 @@
+# Ghostty for the "fastfetch" picture (scripts/screenshots.sh): Labyrinth OS's terminal with Labyrinth's colours and title
+# bar (copied from Labyrinth_OS's profile/airootfs/home/live/.config/ghostty/config; labyrinth.css beside this file is a copy
+# of the one beside it there), and what the picture needs on top: a size and font that read well at 1920x1080, bash as an
+# interactive shell that is not a login shell (the host's /etc/profile stays out; Arch's own /etc/bash.bashrc and the account's
+# .bashrc give the prompt) with no shell integration, a cursor that does not blink (the picture is taken once two frames are
+# alike), and no single-instance D-Bus service or systemd scope (the sandbox has neither).
+
+# Labyrinth's title bar: tabs and the window buttons share one row, drawn by Ghostty itself
+window-decoration = client
+gtk-titlebar-style = tabs
+window-show-tab-bar = always
+gtk-wide-tabs = false
+gtk-toolbar-style = flat
+gtk-custom-css = labyrinth.css
+
+# Labyrinth's purple
+window-theme = ghostty
+background = #170d26
+foreground = #e8e0f5
+background-opacity = 0.94
+cursor-color = #c9b2f5
+selection-background = #7c54d6
+selection-foreground = #ffffff
+palette = 0=#281c3c
+palette = 1=#eb6478
+palette = 2=#78d296
+palette = 3=#f0c86e
+palette = 4=#7c8cff
+palette = 5=#c9b2f5
+palette = 6=#6ed2dc
+palette = 7=#e8e0f5
+palette = 8=#605080
+palette = 9=#ff8296
+palette = 10=#96ebaf
+palette = 11=#ffe18c
+palette = 12=#9baaff
+palette = 13=#e0d0ff
+palette = 14=#91e8f0
+palette = 15=#ffffff
+window-padding-x = 8
+window-padding-y = 6
+confirm-close-surface = false
+
+# the picture's own
+font-size = 13
+window-width = 106
+window-height = 32
+cursor-style-blink = false
+command = /usr/bin/bash --noprofile
+working-directory = home
+shell-integration = none
+gtk-single-instance = false
+linux-cgroup = never

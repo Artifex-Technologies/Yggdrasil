@@ -54,6 +54,9 @@ fn the_chosen_packages_one_at_a_time_into_its_own_folder() {
     assert_eq!(g.out.last().unwrap(), "DONE");
 }
 
+/// The `-Sy` fetches the lists the mirrors have newer ones of because the private database's copies keep the times of the
+/// medium's lists (YGG-496): copies dated now would be newer than every mirror's list, each "up to date", and the fallback
+/// would work out nothing.
 #[test]
 fn when_the_mirrors_moved_on_fresh_lists_and_the_updates() {
     let live = Live::new();
@@ -66,6 +69,8 @@ fn when_the_mirrors_moved_on_fresh_lists_and_the_updates() {
     assert_eq!(ops, ["-Sp", "-Swdd", "-Sy", "-Sup", "-Swdd", "-Swdd", "-Swdd", "-Swdd"], "as the install's pacman -Syu would");
     assert!(f.out.contains(&"PREFETCH 4 4".to_string()) && f.out.last().unwrap() == "DONE");
     assert_eq!(calls.last().unwrap().last().unwrap(), "core/systemd-update");
+    let dir = live.dir.path("prefetch");
+    assert_eq!(std::fs::read_to_string(format!("{dir}/db/sync/core.db")).unwrap(), "the mirror's core list");
 }
 
 #[test]

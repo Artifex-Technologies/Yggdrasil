@@ -1,0 +1,3 @@
+button.titlebutton:not(.appmenu), button.titlebutton:not(.appmenu):hover, button.titlebutton:not(.appmenu):active, button.titlebutton:not(.appmenu):backdrop { min-width: 16px; min-height: 16px; padding: 4px; }
+button.titlebutton:not(.appmenu) > image, button.titlebutton:not(.appmenu):hover > image, button.titlebutton:not(.appmenu):backdrop > image { margin: 0; border-radius: 9999px; box-shadow: inset 0 0 0 1px @theme_fg_color; color: #000000; }
+button.titlebutton:not(.appmenu):backdrop:not(:hover) { background-color: #a0a0ac; }

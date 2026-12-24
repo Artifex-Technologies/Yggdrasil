@@ -19,6 +19,10 @@ The pages in the order they come, each as the window shows it (`yggdrasil-instal
 disk that holds Windows, a sample account, made-up networks; nothing is installed). What each page does in detail is under
 "The pages" below.
 
+The window opens at 1100 by 620 points, so it fits a 1366 by 768 screen. A page or list with more than fits scrolls, and its
+scroll bar shows all the time, beside the content, not only under the pointer; Back and Next stay in place
+(`a_page_with_more_below_shows_its_scroll_bar`).
+
 1. **Welcome**: the language the installer and the new system speak.
 
    ![The installer's Welcome page](../assets/screenshots/installer-welcome.png)
@@ -74,23 +78,48 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
     page; the question before the disk work says so); the others can still be changed with Back. No box has to be ticked: that
     question was the confirmation. Install finishes the work, then Installing shows the progress and Done offers Restart now and
     Save the log. `--demo summary` shows the page in that state; test: `the_summary_marks_the_rows_the_disk_step_fixed`.
+    `--demo summary-started` shows it while the system is still copied, `--demo installing`, `done` and `failed` (the copy
+    stopped, no space left) the pages after Install: the lines the install program writes by then, taken in as its own are, but
+    no program runs, Restart now does nothing and Save the log writes nothing
+    (`the_sample_install_pages_are_what_a_real_install_shows` compares each with a stand-in program writing the same lines).
+    On a laptop running on its battery a note above the choices says to plug in the charger first; Install does not wait on it,
+    and the note goes within a few seconds of plugging in. It shows with a battery of the computer's own and no charger online in
+    `/sys/class/power_supply` (`yggdrasil_conf::power_supply`, read every 4 seconds while it can show), so never on a desktop, on
+    a laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. The Disk page's question before the disk
+    work shows the same note, as the disk is changed from there on; it waits on nothing either. `--demo summary-battery` and
+    `disk-erase-battery` show it; tests: `a_laptop_on_its_battery_is_told_to_plug_in`,
+    `the_battery_note_fits_in_the_question_and_leaves_the_keyboard_alone`,
+    `on_battery_means_a_battery_of_its_own_and_no_charger`.
 
     ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
+
+    ![The Summary page while the system is still copied](../assets/screenshots/installer-summary-started.png)
+
+    ![The Installing page](../assets/screenshots/installer-installing.png)
+
+    ![The Done page](../assets/screenshots/installer-done.png)
+
+    ![The Installing page after the copy stopped (sample)](../assets/screenshots/installer-failed.png)
 
 ## yggdrasil-install-system
 
 It partitions (the
-whole disk: a 1 GiB EFI partition and the rest; or the partitions chosen by hand), encrypts / with LUKS2 if asked (one password,
-typed in GRUB), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand), copies the medium's system,
-sets up language, keyboard, time zone, the computer's name and the account (an administrator through sudo; root stays locked),
-switches on greetd, builds the start-up image and installs GRUB. The networks joined in the live session (NetworkManager's
+whole disk: a 1 GiB EFI partition (2 GiB on systemd-boot) and the rest; or the partitions chosen by hand), encrypts / with LUKS2
+if asked (one password, typed in GRUB, or on systemd-boot at the start-up image's prompt), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand),
+copies the medium's system, sets up language, keyboard, time zone, the computer's name and the account (an administrator
+through sudo; root stays locked), switches on greetd, builds the start-up image and installs the boot loader: GRUB, or
+systemd-boot for an OS whose integration file names it ("On systemd-boot", below). The networks joined in the live session (NetworkManager's
 `/etc/NetworkManager/system-connections`, the Wi-Fi with its password) go to the new system as they are, so it is online at its first
 start (as Calamares' networkcfg does): the folder root's alone (0700), each file 0600, plain files only (a link is
 never followed), and a profile only the live account could use (`permissions=user:live:;`) becomes the new account's; the log says
 how many, never a network's name. The live system's /dev and /run/udev are bound into the new system one way
 only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everything under the new system a slave before
 `umount -R` (and unmounts nothing if it cannot): unmounting the new system must never unmount the live system's /dev/pts or
-/dev/shm. What belongs to the OS comes from the same integration file and
+/dev/shm. The new system itself is mounted in a mount namespace of the install program's own, which only the programs it
+starts share, so no sandboxed service of the live system, started before the install or during it, gets a copy that would
+keep it mounted, and its encryption open, after the install; the cleanup writes its file systems to the disks first, and a
+WARN line says when an encryption it opened stays open until the restart. What belongs to the OS comes from the same
+integration file and
 `/etc/os-release`; every key is optional:
 
 | Key | What it is | Without it |
@@ -99,8 +128,9 @@ only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everyth
 | `medium` | the squashfs to copy | `/run/archiso/bootmnt/<ID>/x86_64/airootfs.sfs` (`ID` from os-release, archiso's `install_dir`); when archiso copied it into memory at boot (`copytoram`) and unmounted the stick, `/run/archiso/copytoram/airootfs.sfs`, and the stick is still kept off the disk list (found by `archisosearchuuid`) |
 | `cleanup` | a program run inside the new system first, taking away what belongs to the live medium (its account, its automatic sign-in, its no-password rules); a failure stops the install, a `WARNING:` line in its output becomes a note. While it runs, the start-up image's pacman hook is masked (below) | a warning: the new system keeps them |
 | `finish` | a program run inside the new system last; a failure stops the install, a `WARNING:` line in its output becomes a note | nothing |
-| `boot_menu_theme` | a program run inside after the plain boot menu is written | the plain menu |
-| `kernel_options` | the kernel's options in GRUB | `quiet` |
+| `boot_loader` | `systemd-boot`: the system starts through systemd-boot and unified kernel images ("On systemd-boot", below); any other value is GRUB | GRUB |
+| `boot_menu_theme` | a program run inside after the plain boot menu is written (GRUB only) | the plain menu |
+| `kernel_options` | the kernel's options: in GRUB's settings, or on systemd-boot the start of `/etc/kernel/cmdline` | `quiet` |
 | `groups` | the account's groups (those the system has) | users, lp, video, network, storage, wheel, audio, kvm |
 | `reserved_logins` | account names not offered, beyond every account the medium already has and root, live and greeter | |
 | `min_size_gb` | the smallest disk | 30 |
@@ -110,6 +140,7 @@ only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everyth
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 | `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |
+| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, everything the firmware starts signed (on GRUB a GRUB built for it, GRUB, the kernels and memtest; on systemd-boot its program, the unified kernel images and memtest), the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`) | nothing of it, and the same with any other value, such as `no`: no sbctl program runs, the boot loader is installed as above and neither the window nor the log says anything of a set-up |
 | `boot_files_from_medium` | packages (names, space between) whose files in /boot the system image lacks and the install medium carries at the same path: copied from the medium and checked against the package's record (below) | such a package stays without its /boot files until its next update |
 
 Paths are absolute, without `..`.
@@ -132,7 +163,7 @@ was); below) → Your account (name,
 account name made from it, computer's name, password twice) → Browsers (only when the OS offers a list: choose one or more,
 and which is the default; none is allowed, with a note that Agora has them) → the optional parts (only when the OS offers some,
 e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; Install finishes from step 8) → Installing
-(progress, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete (to a screen reader, the reason is Next's description;
+(progress, what is being done, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete (to a screen reader, the reason is Next's description;
 "Screen readers" below).
 
 ### Disk
@@ -153,21 +184,30 @@ Choosing another disk starts over.
 **Install beside Windows** (YGG-66) is the first way to install when the chosen disk holds Windows: a GPT
 disk with an EFI partition and an NTFS partition that is not only Windows' recovery partition, or a BitLocker one (what lsblk
 shows the live user; a Windows started the old way, from an MBR disk without an EFI partition, is not offered it). The new
-system goes into the largest free space on the disk (on MiB boundaries, as the install program counts it), as one partition
-for / (btrfs, encrypted when encryption is on; no swap, as Erase makes it), and Windows' EFI partition is used as it is (its
-free space checked as for any kept EFI partition, below). Nothing on the disk is deleted or formatted; the only file written
-on the EFI partition is GRUB's own. It is a manual plan made for the person, so the install program runs it as it runs one
+system goes into the largest free space on the disk (on MiB boundaries, as the install program counts it), on GRUB as one
+partition for / (btrfs, encrypted when encryption is on; no swap, as Erase makes it; on systemd-boot a boot partition comes
+before it, below), and Windows' EFI partition is used as it is (its free space checked as for any kept EFI partition,
+below). Nothing on the disk is deleted or formatted; on GRUB the only file written on the EFI partition is GRUB's own. It is
+a manual plan made for the person, so the install program runs it as it runs one
 chosen by hand. The button's description says what it does ("Labyrinth OS goes into the 530 GB of free space after Windows;
 Windows and its files are kept"), the page says it again once chosen, with where the boot menu goes ("onto Windows' EFI
 partition (/dev/nvme0n1p1) beside Windows' own"), and the question before the disk work and the Summary's "Changes to the
 disk" start with the same line. Windows is then in the new system's boot menu ("Windows in the boot menu", below). The free
 space needed is what Erase needs of a whole disk (the OS's `min_size_gb`, 30 GB by default, and never less than the 20 GB /
-needs). `--demo disk-beside` shows it chosen, `--demo summary-beside` its Summary. Tests:
+needs). On systemd-boot the free space holds a 1 GiB boot partition (`/boot`, FAT, for the start-up images) first and /
+after it, so 1 GiB more is needed; systemd-boot's program, its `loader/loader.conf` and `loader/entries.srel` are what the
+install writes on Windows' EFI partition, after the Install click (step 9, "On systemd-boot", below). The line on the page
+says "A 1 GB boot partition is made for Labyrinth OS's start-up files, and its boot loader goes onto Windows' EFI partition
+(/dev/nvme0n1p1) beside Windows' own. To choose Windows, hold the space bar while the computer starts.", and the question
+before the disk work says "A 1 GB boot partition and the new partition are made now, ... its boot loader goes onto Windows'
+EFI partition beside Windows' own when you click Install." `--demo disk-beside` shows it chosen,
+`--demo summary-beside` its Summary. Tests:
 `install_beside_windows_is_offered_only_for_a_disk_that_holds_windows` (sample disks and `--disks` output: Windows, BitLocker,
 an MBR Windows, NTFS without an EFI partition, an NTFS stick, a recovery partition alone, Linux, empty),
 `beside_windows_the_plan_takes_the_largest_free_space_and_the_install_accepts_it` (the plan passes the install program's own
-checks, `check_plan` and `manual_fits`), `beside_windows_the_page_the_question_and_the_summary_say_what_happens`, and in
-install-system's `beside.rs`, `the_largest_free_space_on_mib_boundaries_and_big_enough`. An NTFS data partition beside an EFI
+checks, `check_plan` and `manual_fits`), `beside_windows_the_page_the_question_and_the_summary_say_what_happens`,
+`beside_windows_on_systemd_boot_a_boot_partition_comes_first`, and in install-system's `beside.rs`,
+`the_largest_free_space_on_mib_boundaries_and_big_enough` and `with_systemd_boot_the_free_space_also_holds_the_boot_partition`. An NTFS data partition beside an EFI
 partition counts as Windows too (lsblk tells the live user no more); the boot menu entry is only written when Windows' boot
 manager is on the EFI partition.
 
@@ -237,6 +277,14 @@ with BitLocker is the one chosen, erased or changed by hand. Tested on the sampl
 `disk-bitlocker-erase` show it) through the accessibility tree of the page and of the question
 (`the_bitlocker_recovery_key_note_where_windows_is_encrypted`).
 
+**No disk found.** When the list of disks is read and is empty, the page says why that is likely on a computer sold with
+Windows: its firmware keeps the drive behind "RAID On", Intel RST or VMD, where Linux cannot see it. It names the switch (the
+storage mode to AHCI, VMD off) and, for a Windows that is to stay, the step before it, since Windows set up under RAID does not
+start after the switch otherwise: `bcdedit /set {current} safeboot minimal` in Windows, the switch, one start in Safe Mode,
+`bcdedit /deletevalue {current} safeboot`; with BitLocker, the recovery key first. "Look again" stays, and Next waits. A list
+that could not be read at all says only that. `--demo disk-none` shows it
+(`no_disk_found_names_the_ahci_switch_and_what_windows_needs_first`).
+
 **An EFI partition kept as it is** (Windows' own, often 100 MB) needs free space, not a size: 18 MB free on its FAT file
 system, 2 MB for GRUB's EFI program (`EFI/<OS>/grubx64.efi`, the only file the install writes on a kept EFI partition: GRUB 2.16
 builds it at 360 KiB, 656 KiB with the LUKS2 modules, 1.14 MiB with every module it could take in) and 16 MB left free after it,
@@ -247,7 +295,12 @@ FAT32: `install-system/src/esp.rs`), which only root can read: the window, as th
 partition /dev/nvme0n1p1 has 12 MB free; installing beside what is on it needs 18 MB free ..."; Back on the error returns to
 the Disk page). Where the free space is known the window refuses too, with the same words. One whose FAT cannot be read is
 used only when it is at least 260 MB. An EFI partition formatted or made for the install needs 260 MB (FAT32 on a disk with
-4 KiB sectors needs 256 MiB and its FATs); the one Erase makes is 1 GiB. The count was
+4 KiB sectors needs 256 MiB and its FATs); the one Erase makes is 1 GiB, 2 GiB on systemd-boot, where it holds the start-up
+images too. On systemd-boot a kept EFI partition takes systemd-boot's program instead of GRUB's (157 KiB in systemd 262), its
+`loader/loader.conf` and `loader/entries.srel`, and (from the first systemd-boot update on) bootctl's backup of the program it
+replaced (`EFI/systemd/systemd-boot-fallbackx64.efi`, as large: step 7), within the same 18 MB (the refusal then says "2 MB for
+the boot loader"); the start-up images go on a boot partition (`/boot`)
+beside it, which such a plan needs (the manual plan, below). The count was
 checked against mkfs.fat and mtools: on a 100 MiB FAT32 with 1 KiB clusters and about 36 MB of Windows-like files (255 files
 and folders) it read 66,432,000 bytes free, as `mdir` and `fsck.fat -n` did; with 46 MiB of firmware updates added, 18,196,480
 (refused); and the same as both on FAT16, FAT12 and a FAT32 with 4 KiB sectors. Tests: `free_space_counted_in_the_fat`,
@@ -257,7 +310,7 @@ contents and too much on it), `windows_own_100_mb_efi_partition_is_used_when_it_
 computer: installed, or stopped in step 1 with nothing changed) and, in the window, `a_small_efi_partition_kept_by_its_free_space`.
 
 The erase question shows the same line under its title. For a screen reader it is a dialog named after its question, and its
-buttons sit right-aligned with Cancel first, so the first Tab focuses Cancel, not the button that erases. Checked by the
+buttons sit right-aligned with Cancel first, which has the keyboard as the question opens, not the button that erases. Checked by the
 installer's tests on sample disks (Windows, BitLocker, empty, Linux, encrypted Linux with swap, a USB stick) and on the
 accessibility tree of the dialog (`the_erase_question_is_a_named_dialog_and_tab_reaches_cancel_first`).
 
@@ -269,8 +322,20 @@ root, live and greeter; the OS's `reserved_logins` (Labyrinth: sarina, heimdall)
 install program reads it; every account the system's account database has (getpwnam, the same function the install program
 calls: on the live medium these are the image's accounts, which the new system has too, and the install program asks the
 live system's database as well, never the copied one); a password without line breaks; a full name without `:`; the
-computer's name. What is wrong shows in amber right under its field once something is typed there, and beside Next, which
-stays greyed out. The answer for an account name is kept, so the database is asked once per name, not every frame. Tested on
+computer's name. What is wrong with a field shows in amber right under it, the field outlined in the same amber, and beside
+Next, which stays greyed out (the topmost one, when several fields have something). Each field is checked on its own, so one
+field's fault does not hide another's. A page just opened marks nothing: a field is marked once something is typed in it, or
+once it was left empty ("Type your name", "The account needs a password"); an account name that the full name gives no letters
+for is marked at once. Enter goes from a field to the next one, and in the last one it is Next: the Browsers page opens when all of it
+is sound, and otherwise every field says what it still needs and the first of those has the keyboard
+(`enter_goes_through_the_account_page_and_on_only_when_it_is_complete`). The Disk page's encryption password is marked the same way
+(at least 8 characters; the two the same), and what a
+layout by hand still misses ("Choose a partition for /, the system") is in amber right under the list of partitions.
+`--demo error-account-passwords-differ` shows a second password that is not the same. Tests:
+`what_is_wrong_with_a_field_is_under_it_in_amber_and_the_field_is_marked` (every message of both pages: its colour, its place
+under the field, the outline and the description), `a_field_is_marked_once_left_and_typing_goes_on_under_a_new_message`,
+`what_the_partitions_miss_is_under_their_list`. The answer for an account name is kept, so the database is asked once per name,
+not every frame. Tested on
 `--demo account` (whose sample OS reserves sarina and heimdall): "sarina", "root", "live" and an account the system has are
 refused with the reason under the field, and the install program's check of the page's plan says the same
 (`the_account_page_refuses_what_the_install_would`); the shared check's rules: `the_account_check_the_window_shares`.
@@ -299,7 +364,26 @@ The wired connection when a cable is in, and the Wi-Fi networks in range (name, 
 connected one marked, Scan again). Choosing a secured network opens a password box under it; Join hands the password to
 NetworkManager in a D-Bus message (AddAndActivateConnection, through `packages/netjoin`, the same code as Settings' Wi-Fi join),
 never on a command line, and shows the progress and the outcome: a wrong password says so, and the profile it made is deleted
-again. An open network is joined with one click. Wi-Fi switched off has a Turn on button. The adapters and the list are read
+again. A password of a length no WPA or WPA2 network has is told apart before NetworkManager is asked: "This password is too short:
+a Wi-Fi password has at least 8 characters.", or "This password is too long for a Wi-Fi network." The length is counted in bytes, 8 to
+63 (or the 64 hex digits of a key), and a letter with an accent has two, so a short password with such letters is only said to be too
+short, without a number. What was typed stays in the field then, to be put right. A network with WPA3 alone takes a password of any
+length, so there nothing is refused beforehand.
+These are NetworkManager's own rules, read from the real one (1.58.1) with WPA2, WPA3, mixed and hidden networks. It gives no
+error for such a password: it makes the profile, and then asks for another one without a word of why,
+so the join says it (`never_taken` in `packages/netjoin/src/join.rs`). Test:
+`a_password_of_a_length_networkmanager_never_takes_is_named_so_and_nothing_else_is`, with a stand-in that answers as the real one did.
+While a join with a password waits, NetworkManager asks nobody for another one: it asks the program that joins first, and that one says no
+(`packages/netjoin/src/nobody.rs`, as nmcli does it). Without that a refused password would open the desktop's password box over the
+page, and the page would wait for it.
+A refused password says so under the password's field, which stays open to try another, marked as on the Account page (the message in
+amber, the field outlined in the same amber) until something is typed in it, and the page scrolls to it; a password field left
+empty asks for the network's password the same way. Enter goes from a hidden network's name to the password, and in the password's field
+it joins. What belongs to no field (no Wi-Fi adapter, a network that did not answer in time) is said in red at the
+end of the page. `--demo error-network-password-refused` shows a refused password, `--demo error-network-password-short` one that is too short; tests:
+`a_refused_password_and_an_empty_hidden_name_are_marked_at_their_fields`, `a_network_is_joined_and_a_password_too_short_is_put_right`.
+
+An open network is joined with one click. Wi-Fi switched off has a Turn on button. The adapters and the list are read
 with `nmcli -t` (read only) every 4 seconds while the page is open, so a USB Wi-Fi adapter plugged in meanwhile shows up with
 its networks. With two Wi-Fi adapters the list is what either one hears (the page says so), and a join goes to the adapter
 that hears the chosen network best.
@@ -326,7 +410,7 @@ adapter plugged in at the summary), the step comes back and the summary offers "
 Below the list, **Hidden network…** opens a form for a network that does not broadcast its name: the name, the security (None,
 or WPA/WPA2/WPA3 Personal) and the password. The profile is marked hidden (`802-11-wireless.hidden`), so NetworkManager asks
 for the network by name, and it is activated without an access point in hand (`/` as the specific object); a refused one is
-deleted like any other.
+deleted like any other. A name left empty is asked for under its field, a password as above; a form just opened marks nothing.
 
 **Hardware addresses (MAC).** For networks that reserve addresses or only let known ones in, the page shows each Wi-Fi
 adapter's own address, labelled (built in, or USB with the adapter's name), with a Copy button, and the wired adapter's address
@@ -403,7 +487,7 @@ From the Disk page's confirmation until the install program has ended, closing t
 taskbar, also while it is minimized) does not close it at once. While the disk part runs, a question says what is happening
 ("... is being installed onto Sample NVMe 1TB (1.0 TB): copying the system (step 5 of 10).") and that stopping leaves the disk
 half-written: an erased disk holds no working system until the next install, and partitions changed by hand stay changed with
-a new system on them that does not start. "Keep installing" comes first for Tab (Escape and a click beside the question keep
+a new system on them that does not start. "Keep installing" has the keyboard (Escape and a click beside the question keep
 installing too); "Stop and close" closes the install program's standard input, the way the program is told to stop (the
 contract below): it then stops before its next step (or at
 `READY`), says why and unmounts, and the window shows "Stopping the install" until the program has ended, then closes. When
@@ -455,6 +539,45 @@ ended; Close (`--demo still-installing` shows it). Tests: `a_second_install_refu
 holder then killed), `one_install_at_a_time_and_the_window_sees_it` (src/lock.rs) and the window's
 `an_install_still_running_is_said_instead_of_starting`.
 
+### With the keyboard alone
+
+Every page can be used without a mouse. Whatever has the keyboard has the same ring around it, a line in the accent colour with a
+little room between the two: buttons, fields, disks, Wi-Fi networks, partitions, layout and font cards, the lines of a list, drop-downs
+and the window buttons. It is drawn in one place for the whole page (`packages/yggdrasil-ui/src/focus.rs`; the window buttons draw it
+in `chrome.rs`), so nothing on a page can be without it, and the page scrolls to what has it, also after the window was made
+smaller or the page grew above it (a larger font chosen), until I scroll away from it myself. A list that scrolls by itself moves only to its own lines. Pressing the mouse hides the ring until the next key.
+
+- **Tab** goes through the page's own controls first, then Back, then Next, then Minimize, Maximize and Close; Shift+Tab the other
+  way. A screen reader finds them in that order too.
+- **A list** (languages, keyboards, time zones) is one stop, not one for each of its lines: the arrow keys, Page Up and Down, Home and
+  End go through it, Enter or Space picks the line they are on. Going past a line picks nothing.
+- **An open drop-down** closes when Tab goes on from it, so nothing under it is changed unseen. The arrow keys stay in it.
+- **Page Up and Down** scroll the page, and a question longer than the window, where Tab has nothing to stop at (the Summary's
+  list, a long note).
+- **A page opens** with the keyboard where a person begins: the language chosen, the layout chosen, the first Wi-Fi network (Next
+  when the computer is online already), the keyboard's arrangement, the time zone search, the disk chosen, "Your name", the first
+  browser, the first optional part. What a button takes away with it (a partition removed, a network's form closed) hands the keyboard on
+  to what is there now, never to nothing. Zoom out, greyed out at the whole map, hands it to Zoom in, and a hidden network without
+  a password that could not be joined to its name.
+- **Enter in a text field** goes to the next one. In the last one of the Account page it is Next, in a Wi-Fi password it joins, in the
+  time zone search it picks the first zone found.
+- **Enter never erases or installs by itself.** After the encryption password it only goes to Next and does not press it. The question
+  before the disk work opens at Cancel, the question when the window is closed at Keep installing, and the Summary at Back:
+  Install is pressed only by someone who went to it. Done and the failure page open at Save the log, so the key that wakes a dark
+  screen restarts nothing. Enter and Space held down count once, so a key held a moment too long does not run through the pages.
+
+Tests, all with made-up disks, partitions, networks and fonts (`packages/installer/src/keyboard.rs`):
+`everything_the_keyboard_stops_at_shows_it` walks Tab through every page, its questions and its other states until it comes
+round, in the dark, the light and both high contrast looks, and in windows of 620x520 (the smallest one), 1100x620, 1366x768 and
+1920x1080 with the text at its normal size and at one and a half times that. It names the page and the control for each one that looks
+the same with the keyboard as without it, is cut off or out of sight, or is greyed out; it checks the order and the first control
+as well, and that a question keeps Tab and the arrow keys on its own buttons. A page that is not in its list does not compile.
+`enter_erases_nothing_by_itself`, `enter_held_down_does_not_run_through_the_pages`,
+`the_arrow_keys_go_through_a_list_and_enter_picks`, `the_keyboard_is_not_lost_with_what_goes_away`,
+`a_failed_join_without_a_password_gives_the_keyboard_back`, `a_drop_down_closes_as_the_keyboard_leaves_it`,
+`a_look_at_the_networks_takes_the_keyboard_from_nothing`, `a_page_that_grows_keeps_the_keyboard_in_sight` and
+`the_small_windows_show_the_keyboard_too` are the rest.
+
 ### Screen readers
 
 A screen reader (Orca, over AT-SPI) hears every page by name and state, also what the installer
@@ -470,8 +593,8 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   the description, the one chosen checked (its name, sample and line are not read a second time).
 - **Network**: each Wi-Fi network is a button named after it, "Secured, 3 of 4 bars" or "Connected, open, 2 of 4 bars" its
   description, expanded while its form is open under it; "Hidden network…" is a button too. In the form the name field is
-  "Network name", the password field is named after what it asks ("Password for “NAME”"), and the security is a choice of
-  two radio buttons, the one chosen checked.
+  "Network name", the password field is named after what it asks ("Password for “NAME”"), what is wrong with either, shown under
+  it, is its description, and the security is a choice of two radio buttons, the one chosen checked.
 - **Time zone**: the search field is "Search time zones"; the list "Time zones" has the rows as items named after the zone,
   their UTC offset, cities and time now the description ("UTC-07:00 · Denver, Boise, ... · 14:05"), the zone chosen
   selected; the map's zoom buttons are "Zoom in" and "Zoom out" (greyed out when there is nothing to zoom out of). The map
@@ -482,9 +605,9 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   greyed out and says so. Install beside Windows, Erase the disk and Choose partitions are radio buttons, none checked until one
   is chosen. With Windows shrunk, the room for the new system is a slider "Space for Labyrinth OS" (its value and range in GB,
   what the shrink does its description); a reason Windows cannot be shrunk is in Install beside Windows' description. The
-  encryption password fields are "Encryption password" (the keyboard warning, when there is one, its description) and
-  "Encryption password, the same again". Install beside Windows, when offered, is the first of the ways to install, what it does
-  (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions", each item named after its
+  encryption password fields are "Encryption password" (what is wrong with it, then the keyboard warning, when there is one, its
+  description) and "Encryption password, the same again" (what is wrong with it its description). Install beside Windows, when offered, is the first of the ways to install, what it does
+  (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions" (what the layout still misses its description), each item named after its
   device (or "New partition", "Free space") and size, what is on it and its use the description ("EFI system partition
   (FAT32), as /boot/efi, kept"), the one chosen selected; the drop-downs are combo boxes "Use as", "File system" and "File
   system if formatted", and a new partition's size is "Size". The question before the disk work is a dialog named after it
@@ -494,18 +617,26 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 - **Browsers** and the **optional parts**: each is a check box named after it, its note the description, checked when chosen;
   "Default browser", shown when more than one is chosen, is a radio button named after its browser ("Vivaldi as the default
   browser").
+- **Installing**: a progress bar "Installing" with its value, the step and what it is doing as text; no step any more ("Step N
+  of 10" ends with the Summary), as on **Done**. The question when the window is closed is a dialog named after it.
 
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
-(CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden, keyboard, timezone,
-disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused,
-disk-manual-full, account, browsers, extras, summary, summary-beside, summary-beside-shrink) on Yggdrasil's compositor in its headless mode with an
+(CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden,
+error-network-password-refused, error-network-password-short, keyboard, timezone, disk, disk-manual, disk-erase, disk-erase-battery, disk-beside,
+disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused, disk-manual-full, account,
+error-account-passwords-differ, browsers, extras, summary, summary-beside, summary-beside-shrink, summary-battery,
+summary-started, installing, done, failed, close, already-running) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
 password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
-the page's number, that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
+the page's number (and not there on Installing, Done, a failure and the second window), that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
 browser and optional part are checked or selected, that a greyed-out Next says why, that Install beside Windows says what it
 does and the `-full` pages show how to make room in Windows, that the shrink's slider has its name, value and range (`walk_atspi.py
---states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why; and that a reader's click on Firefox
-checks it and on Erase the disk chooses it and lets Next go on: 190 checks, about 30 seconds. The tree before this change had
+--states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why, that the second password
+that is not the same and a refused or too short Wi-Fi password say so in their description and on the page, and a hidden network's name once
+it was left empty, not before; that the note to plug in the charger is on the Summary and in the question before the disk work
+on a battery only; and that a reader's click on Firefox
+checks it, on Erase the disk chooses it and lets Next go on, and on the second window's Show it is answered: 284 checks,
+about a minute. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
 installer's tests: every sample page in a whole window (`every_page_says_its_step_names_its_controls_and_what_is_chosen`), the
@@ -519,11 +650,12 @@ yet.
 - `COMMAND --prefetch` (as root, when the integration says `prefetch = yes`) fetches beforehand what the install will
   download for the choices on the first line of its standard input, and stops when standard input is closed. The Rust
   program: the chosen browsers' packages the medium lacks and the repository packages of the chosen optional parts it lacks
-  (with their dependencies), first with the medium's package lists (copied into a private database), as the install's own
-  `pacman -S` would get them; when the mirrors have moved on, with fresh lists (in the private database only) and the updates,
-  as its `pacman -Syu` fallback would. One package at a time (`pacman -Swdd`), one download at a time (its own pacman.conf
-  with `ParallelDownloads = 1`), under `nice -n 19 ionice -c 3`, into `/run/yggdrasil-install/prefetch/pkg` (memory on the
-  live medium), and only when the packages fit with 256 MB to spare. The live system's own package database is never
+  (with their dependencies), first with the medium's package lists (copied into a private database, each with its time), as
+  the install's own `pacman -S` would get them; when the mirrors have moved on, with fresh lists (in the private database
+  only: pacman asks with each copy's time, so it fetches every list the mirrors have a newer one of) and the updates, as its
+  `pacman -Syu` fallback would. One package at a time (`pacman -Swdd`), one download at a time (its own pacman.conf with
+  `ParallelDownloads = 1`), under `nice -n 19 ionice -c 3`, into `/run/yggdrasil-install/prefetch/pkg` (memory on the live
+  medium), and only when the packages fit with 256 MB to spare. The live system's own package database is never
   written (the private one links its installed list read only), and nothing is installed. It says `PREFETCH done total` as
   each package is in, `DONE`, `STOPPED`, or `WARN`/`ERROR` with why (exit code 3: not done, the install downloads as usual).
   The window keeps what it writes on standard output and standard error in the installer's log (`prefetch: ...`, `prefetch
@@ -567,11 +699,26 @@ yet.
   `a_disk_check_answers_only_for_the_disk_and_page_it_was_asked_for`.
 - Before the install's first download (a chosen browser the medium lacks), the new system's pacman gets the live system's
   package lists (`/var/lib/pacman/sync`, where an OS puts the lists its image was built from; mkarchiso removes them from the
-  image) unless it has its own, and the live system's keyring (`/etc/pacman.d/gnupg`, folders and files with their modes,
-  never the agent's sockets) once archiso's `pacman-init.service` is active, as it is minutes after the live start. Without
-  it, a keyring is made in the new system (`pacman-key --init`, `--populate`). So `pacman -S` installs the browser from the
-  medium's lists, with every signature checked, and the `pacman -Syu` fallback runs only when the mirrors have moved on.
-  With nothing to download, the new system's pacman stays as the image has it (its keyring is made at its first start).
+  image; the `.db` and `.db.sig` files, each with its time) unless it has its own, and the live system's keyring
+  (`/etc/pacman.d/gnupg`, folders and files with their modes, never the agent's sockets) once archiso's `pacman-init.service`
+  is active, as it is minutes after the live start. Without it, a keyring is made in the new system (`pacman-key --init`,
+  `--populate`). So `pacman -S` installs the browser from the medium's lists, with every signature checked, and the
+  `pacman -Syu` fallback runs only when the mirrors have moved on; it fetches each list the mirrors have a newer one of
+  (pacman asks with the file's time, so the copies keep the live system's: dated at the copy, every list would be "up to
+  date"). The lists are for the install's own downloads only (YGG-494): at the end of step 8, after the optional parts (the
+  install's last pacman) and before the OS's last checks (whose snapshot would keep them), the lists at the places it copied
+  them to go again, whether the fallback replaced some of them or not:
+  `INFO package lists: removed again (the new system fetches its own)`. So the installed system has none, as a system that
+  never fetched its own. They stay only when the fallback worked: then the new system has synced and its packages are up to
+  date with its lists: `INFO package lists: the new system's own, fetched during the install`. A fallback that fetched lists
+  and then failed (a conflict, a download, a signature from a key newer than the medium's keyring) leaves packages as old as
+  the medium beside them, and `pacman -S` from such lists would be a partial upgrade. A list that cannot be removed is a
+  `WARN` that says to run `sudo pacman -Syu` once, never a stop. What this leaves in the installed system is a contract
+  ([CONTRACTS.md](CONTRACTS.md), "The new system's package lists"). Tests:
+  `a_download_gets_the_package_lists_and_the_live_keyring`, `the_lists_of_a_pacman_syu_fallback_that_worked_stay`,
+  `the_lists_of_a_pacman_syu_fallback_that_failed_go`, `no_internet_never_stops_the_install`,
+  `package_lists_that_cannot_be_removed_are_a_warning`. With nothing to download, the new system's pacman stays as the image
+  has it, without lists (its keyring is made at its first start; `nothing_to_download_leaves_pacman_as_the_image_has_it`).
 - `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "transport",
   "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted", "fs_free",
   "ntfs"}], "free": [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the
@@ -609,8 +756,8 @@ yet.
            {"part": "new:p1", "mount": "/", "format": "btrfs"}]}
   ```
 
-  `delete` comes first, then `create` (bytes, on MiB boundaries, in free space; `kind` linux, efi or swap), then `use`: mount points
-  /, /home, /var, /srv, /opt, /boot/efi and swap; `format` is the file system to make (btrfs, ext4, xfs; vfat for /boot/efi; swap)
+  `delete` comes first, then `create` (bytes, on MiB boundaries, in free space; `kind` linux, efi, xbootldr or swap), then `use`: mount points
+  /, /home, /var, /srv, /opt, /boot/efi, /boot (systemd-boot only, below) and swap; `format` is the file system to make (btrfs, ext4, xfs; vfat for /boot/efi; swap)
   or null to keep what is there (never for /). Exactly one / (at least 20 GB) and one /boot/efi are needed: kept as it is, with
   18 MB free on its FAT (or, when that cannot be read, at least 260 MB big); formatted or new, at least 260 MB.
   `new_table` is true or false (or left out); partition numbers are numbers, not true or false; the ids of new partitions are
@@ -618,16 +765,35 @@ yet.
   Encryption applies to / only. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is
   on it, and its firmware fallback file is left alone; when it holds Windows' boot manager, the boot menu gets an entry for
   Windows ("Windows in the boot menu", below).
+  A kept partition with a FAT file system is checked before it is mounted (`fsck.fat -a`), as each start of the new system does it
+  by its line in fstab. A power cut can leave two files there that have the same clusters, and the check cuts one of them short: it
+  must not find that later in a file that the install has written. A sound file system is not changed
+  (`a_kept_fat_partition_is_checked_before_it_is_mounted`).
+
+  On systemd-boot a plan may also have a boot partition: mount point `/boot`, format vfat, `kind` xbootldr for a new one, and
+  that kind for nothing else ("a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot";
+  on GRUB the kind is refused, as before), since systemd-boot finds the boot partition by its type. An existing partition used
+  for it gets the XBOOTLDR type, `BC13C2FF-59E6-4262-A352-B275FD6F7172`, and the install stops when sfdisk cannot set it. It is always formatted
+  ("the boot partition (/boot) has to be formatted (it holds only the start-up files, made new)"), at least 1 GiB ("needs at least 1 GB"), and needed
+  beside an EFI partition kept as it is ("an EFI partition kept as it is needs a boot partition (/boot) beside it for the
+  start-up files"). `/boot/efi` still names the EFI partition in the plan; it is mounted at `/efi` beside a boot partition, and
+  at `/boot` without one, when it then needs at least 1 GiB itself. On GRUB the plan's check refuses a `/boot` ("/boot
+  cannot have a partition of its own: this system starts from /boot inside /").
+  The window offers `/boot (boot partition)` among the mount points only on systemd-boot. Tests:
+  `a_boot_partition_only_with_systemd_boot_and_always_made_new` (plan.rs), `with_systemd_boot_the_boot_partition_needs_a_gigabyte`
+  (install.rs), `a_boot_partition_or_an_efi_partition_holding_boot_needs_a_gigabyte` (esp.rs), `with_systemd_boot_a_boot_partition`
+  (the window's partitions.rs).
 - What it refuses before it changes anything (exit code 2, one `ERROR` line): anything that is not a JSON object, a value of the
   wrong kind (it gets that value's message), a name, language or keyboard with a line break at the end, a password with a line
-  break in it (chpasswd reads one account per line; GRUB ends the disk's password at Enter), a time zone that is not a name under
+  break in it (chpasswd reads one account per line; the disk's password ends at Enter where it is typed at start-up), a time zone that is not a name under
   /usr/share/zoneinfo, and text that is not Unicode (a lone surrogate) or a plan nested deeper than 20 levels ("the plan is not
   JSON").
 - A two-part plan: the window sends a first line at the Disk page's confirmation, the plan so far (no `user`, `hostname`,
   browsers or extras) with `"stage": "disk"`, checked without the account. Steps 1 to 7 run on it (partitions, encryption with
-  both key slots, formatting, the copy, the system's language, keyboard, font and time zone, the start-up images, and GRUB on
-  the EFI partition, but not its firmware boot entry: that is written in step 9, so an install stopped before the Install
-  click leaves the firmware's boot entries as they were); then the
+  both key slots, formatting, the copy, the system's language, keyboard, font and time zone, the start-up images, and GRUB
+  on the EFI partition (systemd-boot on one made or formatted now; one kept as it is gets it in step 9), but not its firmware
+  boot entry: that is written in step 9, so an install stopped before the Install click leaves the firmware's boot entries as
+  they were); then the
   program says `READY` and reads the second line, the whole plan, checked in full, every value of the first line unchanged
   (otherwise it stops: "the disk's choices changed after it was prepared"). Standard input ending first (the window closed)
   stops it before its next step, from step 2 to 7 ("stopped before step 5 (copying the system): the installer was closed
@@ -637,8 +803,10 @@ yet.
   `the_first_part_alone_stops_after_the_copy_and_unmounts`). Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
   in one go.
 - It reports one line each, and the window shows them: `STEP n N ms text` (step n of N started, ms milliseconds after the
-  program did; the window also reads `STEP n N text` from a program that does not time its steps), `INFO text`, `WARN text`
-  (shown as a note, the install goes on), `ERROR text` (it stopped), `READY` (a two-part plan's first part is done),
+  program did; the window also reads `STEP n N text` from a program that does not time its steps), `PROGRESS n P text`
+  (P percent of step n is done, and what it is doing: "Step 8's progress" below), `INFO text`, `WARN text`
+  (shown as a note, the install goes on), `SAID program: line` (for the log only: "A failed download in step 8" below),
+  `ERROR text` (it stopped), `READY` (a two-part plan's first part is done),
   `TIMING {...}` (the timing record below; not shown), `DONE ms` (the milliseconds since it started). The window keeps every
   line, and what the program writes on standard error, as the install's log (above).
 - `COMMAND --check` (with the plan on stdin) checks the plan without changing anything.
@@ -676,20 +844,22 @@ made ("Windows' partition shrunk", below). Not supported: partitions on more tha
 step, says Secure Boot's state in plain words (`INFO Secure Boot is on`, `is off`, `is in setup mode (no keys enrolled, so
 nothing is checked at start-up)`, `this computer's firmware has no Secure Boot`, or that it could not be read), from the
 firmware's variables `SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c` and `SetupMode-8be4df61-...` under
-`/sys/firmware/efi/efivars` (src/secure_boot.rs; setup mode first, since nothing is checked then). The line is in the window's
-log and the new system's `/var/log/installer.log`, where a start-up problem is looked into; the install does the same either
-way (`step_one_says_secure_boots_state_and_installs_the_same_either_way`; each state from made-up variables:
+`/sys/firmware/efi/efivars` (`yggdrasil_conf::secure_boot`, packages/yggdrasil-conf/src/secure_boot.rs, which the fingerprint reader and the graphics card unlock read too; setup mode first, since nothing is checked then). The line is in the window's
+log and the new system's `/var/log/installer.log`, where a start-up problem is looked into; for an OS that does not ask for Secure Boot's
+set-up (`secure_boot`, below) the install does the same either
+way (`step_one_says_secure_boots_state_and_installs_the_same_either_way`; each state from made-up variables, in yggdrasil-conf:
 `secure_boot_on_off_and_setup_mode_from_the_firmwares_variables`). Then it writes a GPT with a 1 GiB EFI
-partition and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
+partition (2 GiB on systemd-boot) and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
 up to 10 s, until its device is the kernel's; no fixed wait), optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since
 neither luksFormat nor mkfs's TRIM inside the encryption clears them; two key slots, made before the copy, as the next
-paragraph says; the key file waits in a root-only folder in `/run` until the new system has it), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
+paragraph says; the key file waits in a root-only folder in `/run` until the new system has it, on systemd-boot until its slot
+is removed at the end of step 9), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
 medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language (built with `localedef` only when the image's
 `localedef --list-archive` lacks it, and then only that one; `/etc/locale.gen` still lists it), keyboard, time zone, name, the account in `wheel`
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
-system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
-code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has
-it), installs GRUB and the firmware's fallback copy of it while the images build (its settings written first, since grub-install
+system's mkinitcpio uses; `sd-encrypt` on systemd-boot; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
+code checked, `mkinitcpio -P` where there is no preset; first every kernel's copy is made anew as its package has it, in
+`/boot`, or on systemd-boot where its preset reads it), installs GRUB and the firmware's fallback copy of it while the images build (its settings written first, since grub-install
 reads `GRUB_ENABLE_CRYPTODISK`; its two calls one after the other, as they share `/boot/grub/x86_64-efi`; GRUB's own with
 `--no-nvram`, since in a two-part plan this comes before the Install click), writes the boot menu once both are done
 (`grub-mkconfig`, then the OS's `boot_menu_theme` if it names one), then GRUB's firmware boot entry as grub-install 2.16 would
@@ -698,6 +868,126 @@ label and folder, N the EFI partition's number; none when an entry the firmware 
 and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
+
+**On systemd-boot** (YGG-443). An OS whose integration file says `boot_loader = systemd-boot` starts through systemd-boot and
+unified kernel images (UKIs: the kernel, its start-up image and its command line in one EFI program, which mkinitcpio
+builds from the OS's own presets, or the OS's own hook after mkinitcpio's image). `/boot` is where they live: the EFI
+partition itself (Erase makes it 2 GiB, since it holds every image), or a boot partition (XBOOTLDR, FAT) with the EFI
+partition at `/efi` (beside Windows, or chosen by hand). Both are mounted with `umask=0077`. What differs from the steps
+above:
+
+- Step 1, for an encrypted disk: the medium's `/etc/mkinitcpio.conf` must name the `systemd` hook, since `sd-encrypt` opens the
+  disk; otherwise the plan is refused before anything changes ("encryption with systemd-boot needs start-up images built with
+  systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk"), also by
+  `--preflight`. bash reads the file as mkinitcpio does (it sources it), so a comment that names systemd, or a `HOOKS=` line
+  that a later one replaces, does not count, and an array over several lines or one grown with `HOOKS+=` does. Its drop-ins
+  are not read: the live medium's own build its image with busybox, and the OS's `cleanup` removes them; step 7 reads the new
+  system's.
+- Step 3, for an encrypted disk: the password's key slot is Argon2id calibrated to 2 s with cryptsetup's own threads and
+  memory (`--pbkdf argon2id --iter-time 2000`), since GRUB never reads it ("The encrypted disk's key slots", below).
+- Step 6, right after fstab: `/etc/kernel/cmdline`, one line (0644): the OS's `kernel_options`, `root=UUID=<uuid>` (on an
+  encrypted disk `root=/dev/mapper/<id>-root`, the name the disk is opened under, and no `rd.luks` words),
+  `rootflags=subvol=@` on btrfs, and `rw`. It is there before anything can build an image (the OS's `cleanup` may), so no
+  image ever carries the live medium's line, and a `kernel_options` word of the live medium's (`archiso...`, `copytoram`,
+  `copytoram=...`) stops the install. Only the installer writes this file (the contract in CONTRACTS.md, "systemd-boot
+  installs").
+- Step 6, after the OS's `cleanup`, for an encrypted disk: `/etc/crypttab` (0600) is written anew, a comment line and the
+  disk's line `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (whatever the image's file held goes). `sd-encrypt` copies
+  the lines marked `x-initrd.attach` into every start-up image, where systemd asks for the password (with `sd-vconsole`
+  among the hooks, as in mkinitcpio's own `mkinitcpio.conf`, in the keyboard layout chosen: the new system's
+  `vconsole.conf`). No key file goes into the new system, and the drop-in `/etc/mkinitcpio.conf.d/<id>-encrypt.conf` places
+  `sd-encrypt` before `resume` and `filesystems` without a `FILES` line.
+- Step 7, before any image: every `/etc/mkinitcpio.d/*.preset` sets `default_uki` to `/boot/EFI/Linux/<id>-<kernel>.efi`
+  (`<id>` is os-release's `ID`), where loader.conf's default finds it, or sets none but a `default_image`, from which the OS's
+  own hook makes the UKI there (YGG-457; the contract in CONTRACTS.md); and the folder of its `default_image` is there
+  (mkinitcpio refuses an image whose folder is missing). Otherwise the install stops before any image is built ("the
+  system's start-up presets make no unified kernel image: ..."). The installer never writes presets: the OS's `cleanup` does.
+  Each kernel's copy goes where its preset reads it (`default_kver`, else `ALL_kver`), so an OS can keep it on `/`, which is
+  encrypted with the disk, and not in `/boot`.
+- Step 7, before any image, for an encrypted disk, once `<id>-encrypt.conf` is written: every image the presets name
+  (`PRESETS`) must have the `systemd` and `sd-encrypt` hooks, as mkinitcpio would read them for it: the preset's own
+  configuration file (`<image>_config` or `ALL_config`) alone, or else `/etc/mkinitcpio.conf` and then the drop-ins in
+  `/etc/mkinitcpio.conf.d` in mkinitcpio's order. bash reads them inside the new system, where the OS's drop-ins may decide
+  by what they find. Otherwise the install stops there, with the install key's slot still on the disk ("the new system's
+  start-up images would not open the encrypted disk, which needs the systemd and sd-encrypt hooks (...): linux.preset
+  (default): HOOKS=(base udev ...)"): the OS's `cleanup` or a drop-in of its own (one that sets `HOOKS` after ours, or a
+  busybox list) may have changed what step 1 read, and once that slot is gone an image without them could not ask for the
+  password. A preset's default image whose settings could not be read counts as one without them.
+- Step 7, before the images are built and not beside them: on an EFI partition made or formatted now, `bootctl install
+  --esp-path=ESP [--boot-path=/boot] --variables=no --random-seed=no --make-entry-directory=no` inside the new system
+  (the firmware's entry waits for step 9). An OS's hook that makes the UKIs may ask the file system of `/boot` whether
+  it is sound before it writes there, and gets no true answer while another program writes. On an EFI partition kept as
+  it is nothing changes before the Install click, as another system may start from it (step 9), except that a damaged one
+  is repaired before it is mounted (`fsck.fat -a`, above). On the one made or formatted now
+  `EFI/systemd/systemd-bootx64.efi` must be what bootctl copies, the new system's
+  `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` when it has one (bootctl(1), "SIGNED .EFI FILES") and else its
+  `systemd-bootx64.efi` (bootctl inside the new system may exit 0 having done nothing, or leave an older one), or the
+  install stops; `loader/loader.conf` on the EFI partition (`/boot/loader/loader.conf`, or `/efi/loader/loader.conf`
+  beside a boot partition: systemd-boot reads it only there) gets `timeout 2`, `editor no` and `default <id>-*.efi`;
+  `systemd-boot-update.service` is enabled, so a newer systemd-boot reaches the EFI partition after systemd is updated
+  (a `WARN` when it cannot be). That update first copies the program it replaces to
+  `EFI/systemd/systemd-boot-fallbackx64.efi`, on this EFI partition and on one kept as it is (step 9) alike, unless that
+  copy already holds the version the computer started with (systemd 262.2's `bootctl update`,
+  src/bootctl/bootctl-install.c `copy_one_file`; bootctl(1) does not say it, and `bootctl install` never writes it): a
+  file of the system's that no boot entry starts ("Secure Boot", below).
+- Step 7, after the images: every preset has its UKI (one whose `PRESETS` leaves out `default` makes none, and mkinitcpio
+  exits 0 all the same; so does one that names none on an OS without a hook that makes it), or the install stops ("the
+  start-up preset linux.preset made no unified kernel image at /boot/EFI/Linux/<id>-linux.efi").
+- Step 9, after the Install click, on an EFI partition kept as it is: no bootctl runs, since it would also replace the
+  firmware's fallback copy (`EFI/BOOT/BOOTX64.EFI`), which is the other system's. What an earlier install of the same OS left
+  there goes first: `EFI/Linux/<id>-*.efi`, and the snapshot entries `loader/entries/snapshot-*.conf` whose `sort-key` starts
+  with `<id>-snapshot-`, with the files under `snapshots/` they name (one `INFO` line names them all). Another system's files
+  stay, its snapshot entries and their files too. systemd-boot's program is copied to `EFI/systemd/systemd-bootx64.efi` as
+  bootctl would copy it (the `.efi.signed` file when there is one; a temporary file, written out to the disk, then renamed),
+  `loader/entries.srel` says `type1`, and the check, loader.conf and the update unit follow as in step 7; the EFI partition's
+  own loader.conf is kept first as `loader/loader.conf.before-<id>`, with an `INFO` line.
+- Step 9, then: the firmware's boot entry starts `\EFI\systemd\systemd-bootx64.efi`, with the same label. None is written when the
+  firmware already lists that file on this EFI partition (its PARTUUID, read with blkid): another disk's systemd-boot does
+  not count. There is no GRUB menu and no Windows script: systemd-boot lists Windows' boot manager by itself, and with it on
+  the EFI partition one `INFO` line says Windows is in the boot menu (hold the space bar while the computer starts).
+- Step 9, for an OS with `secure_boot = yes` on a computer that allows it: systemd-boot's program, its signed copy, the
+  unified kernel images and memtest are signed after the boot entry ("Secure Boot", below). Until then the program on the EFI
+  partition is unsigned, and nothing checks it: the firmware stays in setup mode until the new system's first start.
+- The end of step 9, for an encrypted disk, after the boot entry and Secure Boot's signatures and before the OS's `finish`
+  program: `cryptsetup luksRemoveKey --batch-mode --key-file <install key> <LUKS partition>` removes the install key's slot,
+  and the key is forgotten (`INFO the install's own key removed from the encrypted disk: only the password opens it`). The
+  password's slot is then the disk's only one. A failure stops the install ("the install's own key could not be removed from
+  the encrypted disk ..."); an install that stops earlier forgets the key too (its slot stays, and nothing has the key).
+- A package's files in /boot from the medium are checked by size and SHA-256 only: FAT keeps no owner, mode or time.
+- The window says nothing about the keyboard layout at a boot prompt: that note is GRUB's.
+
+Tests on the made-up computer (`tests/install.rs`, the systemd-boot section): `with_systemd_boot_the_whole_disk_starts_from_a_2_gib_efi_partition`,
+`the_command_line_comes_before_any_image`, `presets_that_make_no_uki_stop_before_any_build`,
+`a_bootctl_that_put_nothing_there_stops_the_install`, `with_systemd_boot_the_firmware_entry_waits_for_the_install_click`,
+`only_an_entry_on_our_efi_partition_is_left_as_it_is`, `with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_as_it_is`,
+`an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition`, `an_existing_partition_formatted_as_boot_gets_xbootldrs_type`,
+`an_efi_partition_and_a_boot_partition_both_made_now`, `a_preset_that_builds_no_uki_stops_the_install`,
+`the_os_s_own_hook_may_make_the_ukis`, `a_hook_that_made_no_uki_stops_the_install`,
+`a_kernel_s_copy_goes_where_its_preset_reads_it`, `a_kernel_s_copy_gets_a_mode_on_the_root_only`,
+`an_encrypted_disk_on_systemd_boot_opens_with_the_password_alone` (the exact cryptsetup calls, crypttab when the images are
+built, the key there while the boot entry is written and gone before the OS's last checks, no copy of it in the new system),
+`a_stopped_encrypted_systemd_boot_install_forgets_the_install_key`, `an_encrypted_disk_on_systemd_boot_needs_images_built_with_systemd`,
+`an_encrypted_disk_on_systemd_boot_beside_windows`, `the_medium_s_hooks_are_read_as_mkinitcpio_reads_them`,
+`an_encrypted_disk_on_systemd_boot_stops_before_images_that_would_not_open_it` (a drop-in after ours or before it, the new
+system's own mkinitcpio.conf, a preset with its own configuration file; an OS's conditional drop-ins pass),
+`grub_s_encrypt_drop_in_is_as_before` (GRUB's drop-in, word for word, for both hooks),
+`systemd_boot_s_signed_copy_is_what_the_efi_partition_gets_and_is_checked_against` (bootctl's copy and the installer's are
+the `.efi.signed` file and pass the check; the unsigned program a bootctl that did nothing left does not) and
+`on_systemd_boot_a_packages_boot_files_are_checked_by_size_and_sha256`; Secure Boot on systemd-boot in `tests/secure_boot.rs`;
+`an_os_s_settings_make_its_install`, run with an OS's own files (install-system's README), installs it, encrypted, on the boot
+loader its integration file names.
+
+Tested in a QEMU/OVMF virtual machine with two Labyrinth OS test images of 2026-12-18, the firmware in setup mode: Erase,
+unencrypted (with a TPM and without) and encrypted (one password prompt, the start-up image's, in the keyboard layout chosen;
+the password's slot the disk's only one; no key file in any image), each with Secure Boot set up, its keys enrolled at the
+first start and Secure Boot on from the second; and beside a made-up Windows (its EFI partition kept at `/efi`, a boot
+partition at `/boot`), encrypted and not, with Windows' files unchanged and its boot manager in systemd-boot's menu.
+
+Known limitations on systemd-boot: it has not run on real hardware, beside a real Windows (with BitLocker or without), or with
+a firmware that has keys of its own to enroll (OVMF has none: the enrollment's first try, with `--firmware-builtin`, always
+failed there, and only the second, without it, enrolled). A real systemd update (sbctl's hook signing the new
+`.efi.signed` copy, `systemd-boot-update.service` putting it on the EFI partition at the next start) has not run, only the
+update unit with a newer copy signed by hand; nor has a firmware (capsule) update through fwupd: OVMF has no capsule device.
 
 **Windows' partition shrunk** (YGG-309). With `shrink` in the plan, step 1 reads Windows' partition again as root before
 anything on the disk changes (`INFO checking Windows' partition /dev/nvme0n1p3 before shrinking it (ntfsresize --info)`: the
@@ -752,8 +1042,9 @@ grub-mkconfig runs; only the new partition is made, no program names Windows' ow
 partition are as they were; the script, run as grub-mkconfig runs it, gives the entry, or nothing with os-prober on and
 installed) and `no_windows_entry_without_windows_boot_manager` (the whole disk erased, an EFI partition with another system's
 files only, Windows' EFI partition formatted); in `beside.rs`, `windows_boot_manager_found_without_case` and
-`the_menu_entry_starts_windows_boot_manager_by_the_efi_partitions_uuid`. Known limitation: it has not been started in a virtual
-machine with Windows on its disk.
+`the_menu_entry_starts_windows_boot_manager_by_the_efi_partitions_uuid`. On systemd-boot none of this is written: systemd-boot
+lists Windows' boot manager on its EFI partition by itself ("On systemd-boot", above). Known limitation: GRUB's entry has not
+been started in a virtual machine with Windows on its disk.
 
 **The encrypted disk's key slots.** GRUB opens the disk at every start to read `/boot`, with the password typed there, and the
 start-up image opens it again with a key file, so the password is typed once. Slot 0 is that key file: 4096 random bytes the
@@ -765,11 +1056,22 @@ guess at a stolen disk's password then costs half a gibibyte of memory as well a
 which speeds PBKDF2 up many times over, gains little. GRUB (2.14 and later) runs Argon2 on one thread; measured in a VM on my
 PC (GRUB 2.16, KVM), it opened this slot in 3.5 s, a PBKDF2 slot calibrated to 2 s in 3.9 s, and cryptsetup's default
 Argon2id (four threads, 1 GiB) in 10.6 s. grub-install needs no `--modules` for it: it builds `luks2` into its image for a
-disk it finds encrypted, and `luks2` brings `argon2` (with `gcry_kdf` and `gcry_blake2`), so the recipe depends on GRUB 2.14
-or later. Memory: at the password prompt GRUB needs the slot's memory free in one piece below 4 GiB; a VM with 1 GiB of
+disk it finds encrypted, and `luks2` brings `argon2` (with `gcry_kdf` and `gcry_blake2`), so an OS on GRUB lists GRUB 2.14
+or later in its own image (grub-install runs inside the new system; the installer's recipe names grub only as optional, so a
+system on systemd-boot gets no GRUB). Memory: at the password prompt GRUB needs the slot's memory free in one piece below 4 GiB; a VM with 1 GiB of
 memory opened it in the same 3.5 s, the least I tested. The 512 MiB is a ceiling: cryptsetup lowers it on a computer with
 too little memory free while it installs. Systems installed by an earlier installer keep the PBKDF2 password slot they were
 made with: nothing changes an installed disk's slots.
+
+On systemd-boot GRUB never reads the disk: the start-up image opens it (`sd-encrypt`, from `/etc/crypttab`) with the password
+typed at its prompt. The key file's slot is made the same way, but the key never leaves the root-only folder in memory: it
+opens the disk during the install and its slot is removed at the end of step 9, so the password's slot is the only one. That
+slot has no GRUB limits: Argon2id calibrated to 2 s with cryptsetup's own threads and memory (`--pbkdf argon2id --iter-time
+2000`; up to four threads and 1 GiB). The sequence was run with cryptsetup 2.8.9 on a LUKS2 image file (`luksFormat` with
+a 4096-byte random key file and the arguments above, `luksAddKey` of a password with these, `luksRemoveKey --batch-mode
+--key-file KEY IMAGE`): `luksDump` then listed one key slot, slot 1, Argon2id with 1048576 KiB and four threads; `cryptsetup
+open --test-passphrase` opened it with the password, typed as a line or given whole, and refused the key file and a wrong
+password; a second `luksRemoveKey` with the key exited 2.
 
 **The image hook while the OS cleans up.** The OS's `cleanup` program may remove or install packages (Labyrinth removes the
 graphics drivers the computer does not need there). Each such pacman run would rebuild every start-up image through
@@ -779,8 +1081,8 @@ an OS program that finds that folder gives its pacman `--hookdir /etc/pacman.d/h
 (the second folder's hook of the same name wins, and a link to `/dev/null` masks it). The folder is removed when `cleanup`
 ends, so no later pacman skips the hook: the browsers and optional parts of step 8 come after the images, and a change there
 to the kernel or what an image holds rebuilds them as usual. `60-mkinitcpio-remove.hook` is never masked. Since that hook
-would also have copied an updated kernel into `/boot`, the install puts every kernel's `vmlinuz` back right before the images
-are built.
+would also have copied an updated kernel to where its preset reads it, the install puts every kernel's copy there right before
+the images are built.
 
 **A package's files in /boot from the medium.** mkarchiso empties the system image's /boot (the live medium starts its kernel
 from the medium itself), so a package with files there comes into the new system recorded but without them: Labyrinth's
@@ -790,7 +1092,9 @@ there. mkarchiso also puts memtest86+'s .efi files on the medium, in its own `/b
 is written (step 9), every plain file under /boot in the package's record (its mtree in `/var/lib/pacman/local`, gzip as
 pacman keeps it) that the new system lacks is copied from the same path under `/run/archiso/bootmnt` (no link followed),
 given the record's owner, mode and time, and checked as `pacman -Qkk` checks it (size, SHA-256, mode, owner, time) before it
-takes its name; a folder it needs is made with the record's owner and mode. An `INFO` line names the files copied. A file
+takes its name; a folder it needs is made with the record's owner and mode. On systemd-boot /boot is FAT, which keeps no
+owner, mode or time: a file is checked by its size and SHA-256 only, and setting the rest may fail without a word. An `INFO`
+line names the files copied (and what they were checked by). A file
 that is not the record's keeps none of the package's files (those already copied and the folders made for them are removed
 again), and a file the medium lacks is left out: both are `WARN` lines, so the window keeps them as notes, and they say how
 the files come later (the package's next update, or `sudo pacman -S NAME` now). Started with archiso's `copytoram` (the image
@@ -799,6 +1103,142 @@ for it. Tested on the made-up computer (the files copied and checked before the 
 start from memory, a file that is not the record's, a record that cannot be read), and with memtest86+-efi 9.00's own record
 and files in a user namespace: afterwards `pacman --root NEW -Qkk memtest86+-efi` found both .efi files as the package has
 them.
+
+**Secure Boot.** An OS that says `secure_boot = yes` has it set up by the install, on the computers that allow it, on GRUB and
+on systemd-boot; for any other OS nothing here runs and the log says nothing of it. The decision is made once, at the start of
+step 7, before the boot loader is installed (GRUB's options depend on it, and on systemd-boot an `EFI/systemd` found then is
+another system's), and said in one line: `INFO Secure Boot is set up: ...`, or `INFO Secure Boot is not set up: REASON`. It is
+set up only when all of this holds:
+
+- the firmware is in setup mode (no platform key enrolled: a firmware's "clear the Secure Boot keys" or "reset to setup mode"). The install
+  never changes the firmware's keys itself during the install, and a computer with its factory keys enrolled is left as it is, with the reason;
+- on GRUB, the computer has a TPM 2.0 (`/sys/class/tpm/tpm0/tpm_version_major` is 2): GRUB 2.16 needs one under Secure Boot (below).
+  systemd-boot needs none: the firmware checks each unified kernel image's file, with the kernel, start-up image and command line inside it.
+  What the image's stub takes from outside that file is not checked: the OS's presets name the stub (Labyrinth's takes no start-up image, credentials or add-ons);
+- the new system has `sbctl` and no sbctl keys (`/var/lib/sbctl/keys`, or the older `/usr/share/secureboot/keys`; keys that came with the image
+  are never reused, and a `WARN` says so). The folder `/var/lib/sbctl` alone is no sign of keys: sbctl's package hook makes it, with empty
+  lists, in every image that has sbctl;
+- no other system's boot loader is on the EFI partition (a folder under `EFI/` other than `BOOT`, `Microsoft` and the OS's own, compared
+  without case): it is not signed with these keys and may stop starting unless Microsoft signed it (a distribution's shim still starts, since
+  Microsoft's keys stay). Other disks cannot be checked. On systemd-boot an `EFI/systemd` or `EFI/Linux` already there counts (another
+  system's systemd-boot and images, or an earlier install's), and so does the OS's own folder: it is GRUB's, which systemd-boot never
+  writes, so there it is an earlier install's GRUB, whose system may still be there. Such an EFI partition is shared, without Secure Boot.
+
+A firmware that has no Secure Boot, or whose state cannot be read, says so as its reason. One that is on or off but not in setup mode is
+told how to have it set up (clear its Secure Boot keys before installing).
+
+*GRUB.* Both `grub-install` calls (GRUB's own copy and the firmware's fallback copy) then end with `--disable-shim-lock --modules=tpm`;
+without the decision they are exactly as in the steps above. Under Secure Boot (setup mode off, Secure Boot on) GRUB 2.16 locks itself
+down and refuses every file it loads ("verification requested but nobody cares") unless a verifier takes it. There is no shim here, and
+the `tpm` module is the one verifier that needs no signature file for each file: with a TPM present it takes and measures every file, every
+GRUB command and the kernel command line. `--disable-shim-lock` stops GRUB asking a shim that is not there. The kernel itself is then
+checked by the firmware, against the enrolled keys (GRUB hands a modern kernel to the firmware's `LoadImage`). The initramfs, `grub.cfg`
+and the command line are not verified, and a kernel that is not a PE image (or an old stub) is started by GRUB's legacy loader without a
+check. On an encrypted install the disk's encryption keeps those files from being changed without the password; on an unencrypted one
+nothing does, and anyone with the disk can change them. A TPM switched off in the firmware afterwards stops the computer from starting under Secure
+Boot until it is switched on or Secure Boot is off. `GRUB_OPTIONS` in src/secure_boot.rs is the one place the two options are written.
+
+*systemd-boot.* Nothing of the boot loader's install changes: bootctl (or the installer's copy on a kept EFI partition) puts the
+program there as in the steps above, unsigned until the end of step 9; nothing checks it before the keys are enrolled at the first
+start. Signed then (`systemd_boot_files` in src/secure_boot.rs, in this order):
+
+- systemd-boot's program on the EFI partition (`EFI/systemd/systemd-bootx64.efi`), and the firmware's fallback copy
+  (`EFI/BOOT/BOOTX64.EFI`) on an EFI partition made or formatted now, each with `sbctl sign -s` (kept in sbctl's list of signed
+  files, which `sbctl sign-all`, run by sbctl's package hook after a package changed a boot file, signs again);
+- the new system's own program, `sbctl sign -s -o /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+  /usr/lib/systemd/boot/efi/systemd-bootx64.efi`: bootctl install and update copy the `.efi.signed` file whenever it is there
+  (bootctl(1), "SIGNED .EFI FILES"), so after systemd is updated sbctl's hook signs the new program to it and
+  `systemd-boot-update.service` puts that signed copy on the EFI partition at the next start. The program signed on the EFI
+  partition and this copy are both signed with the system's keys, but they need not be the same file: sbctl writes the signing
+  time (to the second) into each signature, so two signings of the same program differ in their signatures;
+- every unified kernel image in `/boot/EFI/Linux`, with `sbctl sign` and no `-s`: mkinitcpio's sbctl hook
+  (`/usr/lib/initcpio/post/sbctl`) signs every image it builds once the keys exist, and an image in sbctl's list that its
+  kernel's removal deletes would make every later `sbctl sign-all` fail;
+- `/boot/memtest86+/memtest86x64.efi` when it is there, with `sbctl sign -s`.
+
+A `/boot/vmlinuz-*` is never signed: a signed kernel would start with any start-up image and command line, while a unified
+kernel image holds all three under one signature. The images of an OS's snapshot entries under `/boot/snapshots` are the OS's
+to sign, with `sbctl sign -o` and never `-s` (CONTRACTS.md, "systemd-boot installs").
+
+bootctl's backup of the program it replaced, `EFI/systemd/systemd-boot-fallbackx64.efi` (step 7), is neither signed by the
+install nor in sbctl's list, and need not be. It is a copy of the program that was on the EFI partition, which is in the list,
+so it carries the signature that program had; it is not there at the install (the first systemd-boot update writes it), so
+`sbctl sign -s` could not list it then; and nothing starts it: the firmware's boot entry names `EFI/systemd/systemd-bootx64.efi`,
+bootctl adds its own entry for the backup ("Fallback" and the label) only when it may write the firmware's variables, which it
+may not at the install or in `systemd-boot-update.service` (`--variables=no`), and systemd-boot's menu lists nothing of
+`EFI/systemd`. After a key change (new keys enrolled, the old ones taken out of db, sbctl's list signed again) the backup keeps
+the old signature, so the firmware refuses it and the older program in it no longer starts; the next systemd-boot update copies
+the program then on the EFI partition, signed with the new keys, over it (unless, as in step 7, the backup already holds the
+version the computer started with: then the first update after a restart does). Until then a plain `sbctl verify` lists it as not
+signed.
+
+*Keys and signatures,* at the end of step 9 after the Install click and the firmware's boot entry, and before the OS's `finish` program, so
+the "fresh install" snapshot it takes holds them: `sbctl create-keys`, then on GRUB one `sbctl sign -s FILE` for GRUB's own file in its folder on the
+EFI partition (`EFI/<name>/grubx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when it is there (it is not written on an EFI partition kept as it
+was, and its writing may fail without stopping the install), every
+`/boot/vmlinuz-*` and `/boot/memtest86+/memtest86x64.efi` when it is there (never a file of Windows' or of another system), and on
+systemd-boot the signatures above, then `ESP_PATH=ESP sbctl --disable-landlock verify --json` of every signed file (ESP is where the EFI
+partition is mounted: `/boot/efi` on GRUB, `/boot` or `/efi` on systemd-boot; on systemd-boot the program's `.efi.signed` copy is checked, not
+the program it came from). `--disable-landlock` turns sbctl's sandbox off for this check, which only reads: with it on, sbctl 0.18's verify
+reads only the EFI partition and the files in its own list and leaves every other file it is given out of its JSON, so the unified kernel
+images on a boot partition beside an EFI partition at `/efi` (signed without `-s`) would never be found signed. Only the JSON counts: sbctl
+exits 0 for an unsigned file and prints nothing for a file
+that is not a program, so every wanted file must be reported with `is_signed` 1, and empty or unreadable JSON is a failure. Every failure is
+one `WARN Secure Boot is not set up: WHY; the system starts as before` (WHY ends with what sbctl said when one of its runs failed; the not-signed form names the files), and the install goes on to `DONE`: Secure Boot stays off in the
+firmware and nothing is checked, as before. The signing keys are plain files in `/var/lib/sbctl/keys`, protected by the disk's encryption
+(an install onto an unencrypted disk is set up the same way, and the keys are readable by anyone holding the disk).
+
+*The certificate for every account.* Once every file is found signed, the install copies the public certificate they are
+signed with (sbctl's `/var/lib/sbctl/keys/db/db.pem`, for root only) to `/var/lib/yggdrasil-install/secure-boot.pem` (0644,
+its folder 0755), before the OS's `finish` program, so the "fresh install" snapshot holds it too. With it a program without
+root can tell whether Secure Boot can be switched on for this system (`yggdrasil_conf::secure_boot::keys_enrolled`): the
+file is there, so the boot files were signed, and the firmware's `db` holds that very certificate and is not in setup mode,
+so the enrollment below worked and nobody has changed the firmware's keys since. Where the firmware cannot be asked, the
+answer is "not known", never "enrolled". sbctl's key folder tells neither: it is
+there after a failed signature or enrollment too. Not seen this way: a boot file changed or built unsigned after the
+install, and on GRUB a TPM switched off later. Settings' fingerprint page is what asks (docs/LAPTOP.md, "Fingerprint
+reader"). A copy that fails is one `WARN The certificate the boot files are signed with could not be left for Settings:
+WHY`, and Secure Boot is set up all the same. An install from before this file has none, and Settings does not ask for
+Secure Boot there.
+
+*Enrolling the keys* is the new system's first start, not the install's. Once the signatures check out and the OS's `finish` program has
+succeeded, the install writes a root-only marker (`/var/lib/yggdrasil-install/secure-boot-pending`, 0600: empty on GRUB; on systemd-boot
+the lines `loader=systemd-boot` and `esp=/boot` or `esp=/efi`) and enables
+`yggdrasil-secure-boot-enroll.service` (shipped in the `yggdrasil-installer` package, which stays on the installed system): an install that stops at
+its last checks arms nothing, and the "fresh install" snapshot holds neither the marker nor the unit's link. When the new system has reached
+`graphical.target`, so the signed boot loader and kernel have started on this computer, the unit runs `yggdrasil-install-system --secure-boot-enroll`:
+it reads the marker, takes it away and writes the removal out to the disk (one try only; when either cannot be done, or the marker says
+anything else, nothing else runs; an empty marker on a system with `/etc/kernel/cmdline`, one on systemd-boot, is not the install's
+either), checks again
+that the firmware is still in setup mode and, on GRUB, has its TPM, and that every file in sbctl's own list of signed files (`/var/lib/sbctl/files.json`: the
+`output_file` of each entry, the file `sbctl verify` checks) is signed by the same `sbctl --disable-landlock verify --json`, told the EFI partition the marker names;
+on systemd-boot also every `.efi` file under `/boot/EFI/Linux` and `/boot/snapshots`, at any depth: the images the menu may start, none
+of them in sbctl's list, so one left unsigned stops the enrollment, and so does a `/boot/EFI/Linux` with none (the system started from
+one of them, so none there means the folder cannot be read: a boot partition not mounted, say). Then it runs
+`sbctl enroll-keys --microsoft --ignore-immutable --firmware-builtin=db,KEK` and, when enrolling with the firmware's own keys fails (for whatever cause), says so and runs it once
+more without the last option. `--microsoft` keeps Microsoft's keys (Windows' boot manager and graphics cards' firmware are signed by them); with it, as with `-t`, `-a` or `--yolo`, sbctl skips its
+check of the firmware's event log for option ROMs, since Microsoft's Option ROM CA is then in db. `--ignore-immutable` skips only sbctl's
+check of efivarfs' immutable flag on the keys (sbctl clears the flag where it writes). It never uses `--yolo` or
+`--yes-this-might-brick-my-machine`, `-t`/`--tpm-eventlog` or `-a`/`--append`. The journal says either `INFO Secure Boot keys enrolled ...` or
+`WARN Secure Boot keys not enrolled: WHY` (exit code 1; the system keeps starting as before). Secure Boot's checks begin at the next start, when the
+firmware's Secure Boot option is on; `sbctl status` shows the real state after that start.
+
+What a person should know: the install medium (its boot loader is not signed with these keys) starts only with Secure Boot off; reinstalling
+over a computer whose keys these are means clearing the firmware's Secure Boot keys first, since the medium only starts with Secure Boot off, and the install then finds the old keys still
+enrolled (the firmware not in setup mode, Secure Boot off) and sets nothing up; other systems on other disks that Microsoft did not sign stop starting; clearing the
+firmware's keys can also empty its revocation list (dbx) on some computers, which this does not manage. Tests: `tests/secure_boot.rs` (the decision and each reason, the
+files, the order against the Install click and the finish program, every failure, the certificate left for every account and before the
+snapshot, the first start's enrollment; on systemd-boot what is
+signed and how, with no TPM, beside Windows (whose fallback copy is never signed), an EFI partition kept with a systemd-boot or the OS's
+GRUB of before, the Install click, a failed signing, and the enrollment's check of every image, of an empty image folder and of its
+marker) and the module's own (`decide` with and without a TPM on each boot loader,
+`systemd_boot_files` for an EFI partition made now or kept, with and without memtest, never a kernel; the marker's round trip;
+`efi_programs`). What these rely on of sbctl 0.18 I checked with throwaway keys and a configuration file of their own (`sbctl --config`),
+on copies of systemd-boot's program, never with the computer's keys: `sign -s -o OUT IN` lists IN with OUT as its `output_file`, `sign`
+without `-s` lists nothing, `verify --json` names each file asked about with `is_signed` 1 or 0 (the unsigned input 0), a file signed
+again is left as it is, and so is a signed `-o` output while its input is unchanged (`sign-all` signed it anew once the input had
+changed), and two signings of the same program a second or more apart differ, in the signature only (about 500 bytes after the
+program's own end), each carrying its own signing time: both verify.
 
 **Timing.** The program's clock starts when it does. Each `STEP` line carries the milliseconds since then and `DONE` the
 total. Right before the new system is unmounted, the program writes `/var/log/yggdrasil-install-timing.json` into it (0644)
@@ -812,12 +1252,63 @@ and prints the same record as a `TIMING` line:
 
 Step names and milliseconds only: no disk, size, account, computer name or anything else of the person or the computer. The
 parts are timed inside their steps: the OS's clean-up, the language, the start-up images, the account, the browsers, the
-optional parts, the boot loader, the boot menu and its theme, and the OS's last checks. With a two-part plan the program starts
+optional parts, the boot files from the install medium, the boot loader, the boot menu and its theme, the firmware boot entry, Secure Boot's keys
+and signatures (an OS that asks for it), and the OS's last checks. With a two-part plan the program starts
 at the Disk page's confirmation and the person then answers the later pages: it reads the rest of the plan on a thread of its
 own as soon as the window sends it, so `waiting_ms` is the time from `READY` until the rest came (counted in no step) and
 `install_to_done_ms` runs from the Install click to the record (when Install was clicked before `READY`, the rest of steps 1
 to 7 is in it). With a whole plan the program starts at the Install click and both totals are the same. The unmount after
 the record (about a second) is only in `DONE`'s milliseconds.
+
+**Step 8's progress.** Step 8 downloads what the medium lacks (`pacman -S`, the `pacman -Syu` fallback, Flathub), which can
+take many minutes. The program follows every program it runs in that step, line by line, and says `PROGRESS 8 P text`: P percent
+of the step (four decimals) is done, and what is being done (YGG-280, src/progress.rs). A line comes with each package
+(`PROGRESS 8 71.2000 installing firefox (3 of 12)`), and while a program prints nothing, one every four seconds: "downloading
+firefox-146.0-1-x86_64 (download 1, 1 package in all), still working (1 min 20 s)". The first one, `PROGRESS 8 0.0000`, comes just
+before the step's `STEP` line. The window's bar gives each step an equal tenth and fills step 8's with P; a step without
+`PROGRESS` lines counts as half done, as before.
+
+What P is made of: the account is the first 5 % of the step, removing the browsers not chosen goes up to 15 %, the downloads up to 85 %
+(the packages together, then each app from Flathub, an equal part each) and the optional parts the rest. With its output in a
+pipe pacman (7.1.0) prints no percentages or sizes, only how many packages there are, each download's start (not its end) and
+each package and hook as it comes to it; `flatpak install --noninteractive` (1.18.6) prints only each part's start. So of the
+downloads begun only those that can no longer be under way count (all but the last eight), and flatpak's parts, whose number is not
+said, each take less of the bar than the one before. In a silence the bar goes on, ever more slowly, towards what the next line can
+say but never as far: that is not a measure of the download, and the text says since when nothing was heard. P never goes back and
+never reaches the end of its part. Packages that have to be removed one at a time share what is left of theirs. Both programs
+translate those lines, so the programs read line by line (this step's, and the copy's `unsquashfs` in step 5) run with
+`LC_ALL=C.UTF-8`.
+Tests: `step_8_moves_at_least_every_ten_seconds` (the made-up computer, with a failed `-S`, the fallback, 25 minutes without a line
+and an app from Flathub), `a_failure_in_step_8_keeps_its_words`, the module's own, `a_followed_programs_silences_are_told` (src/sys.rs)
+and `the_bar_moves_with_the_program` (the window).
+
+**A failed download in step 8.** A browser that cannot be installed never stops the install: it is one `WARN` line, `could not
+install firefox: WHY; you can try again from Agora`. WHY is what pacman or flatpak said (YGG-507, src/failure.rs), never a guess:
+
+| WHY | When |
+|---|---|
+| there is not enough free space on the disk | pacman's check of the free space, flatpak's, or the system's "No space left on device" |
+| it could not be written to the disk | pacman could not write a download or unpack a file, and does not say why (a full disk, when it fetches its lists) |
+| the signature check failed | a signature that is wrong, missing, or from a key the keyring lacks or does not trust, on a package, a list or an app |
+| some packages conflict with each other | pacman's conflicting dependencies |
+| a package's files conflict with files already there or another package's | pacman's conflicting files |
+| the download server NAME could not be reached (or: the download servers A, B, C and N more) | every failed download that pacman or flatpak reports is of a server that could not be looked up or connected to, or that never answered |
+| the download failed | any other failed download: a server's answer such as 404, one cut off or too slow, a server that went silent once connected; flatpak's timeouts too, as it has the same words for each |
+| pacman (or flatpak) stopped with an error (see the installer's log) | anything else |
+
+The servers that were not reached are named, and nothing is said about the internet: pacman does not say on standard error that another
+server answered, so its words cannot show that none did. When a server redirects to one that is not reached, pacman names that one,
+but flatpak, and pacman when it never answers, name only the first.
+
+When `pacman -S` and the `pacman -Syu` fallback both failed, WHY is the fallback's. When Flathub could not be added, `flatpak install`
+only says that the remote is not there, so WHY is what `flatpak remote-add` said. Each of these runs that fails also leaves its own
+last lines in the log, a failed `pacman -S` whose fallback then worked too: `SAID pacman -Syu failed (exit code 1)`, then `SAID pacman -Syu:
+LINE` for each, eight at most (the last error among them), a line of more than 400 characters without its middle. They are what it
+wrote on standard error, and pacman's lines on standard output that name the packages in conflict or the damaged file. A name, password
+or query in an address is left out, as every account can read the log. The window shows no `SAID` line; its log has them.
+The words are those of pacman 7.1.0 and flatpak 1.18.6, tried on throwaway roots with made-up repositories. Tests: the module's own,
+`a_failed_pacman_says_why_and_the_log_has_its_words`, `a_failed_flatpak_says_why_and_the_log_has_its_words` and
+`no_internet_never_stops_the_install` (the made-up computer).
 
 **When the window is gone.** Standard output is the window's pipe. When the window is killed during the install, a line the
 program writes there fails (EPIPE; Rust ignores SIGPIPE, so the program is not killed by it). That is not an error of the
@@ -831,8 +1322,8 @@ from the middle of step 4: the new system unmounted, its encryption closed, noth
 `a_closed_standard_output_is_not_an_error` (the program itself, its standard output closed).
 
 **The log.** Right after the timing record, the program writes `/var/log/installer.log` into the new system (0644, root's):
-every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`), the last 5000
-at most. No password is in it: the plan's passwords only go to chpasswd's and cryptsetup's standard input, and the program
+every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`) and step 8's (`PROGRESS`),
+the last 5000 at most. No password is in it: the plan's passwords only go to chpasswd's and cryptsetup's standard input, and the program
 never says them. When it cannot be written, a `WARN` line says so and the install goes on. Tested on the made-up computer
 (`passwords_only_on_standard_input`: the file holds exactly what the program printed up to `TIMING`, without the progress, is
 0644, and no file in the new system holds a password).
@@ -842,7 +1333,7 @@ language, time zone and sudo as chosen) and encrypted (GRUB asks the password on
 Windows-like layout (its EFI partition kept, a new 40 GB / in the free space, encrypted): the EFI partition was not formatted,
 GRUB went into EFI/Labyrinth without a fallback copy, and the system started to the login screen after one password in GRUB.
 
-Known limit: GRUB reads the encryption password with a US keyboard layout. With another layout (AZERTY, QWERTZ, Dvorak ...)
+Known limit (GRUB): GRUB reads the encryption password with a US keyboard layout. With another layout (AZERTY, QWERTZ, Dvorak ...)
 the same keys give other characters there. The disk page says so in amber under the password fields when the
 chosen keyboard is not plain US. A GRUB keymap (`grub-kbdcomp`, with `ckbcomp` from CachyOS's repository) only works with GRUB's
 `at_keyboard` input, which on many UEFI computers cannot read a USB keyboard at all: that would lock the person out, so it waits

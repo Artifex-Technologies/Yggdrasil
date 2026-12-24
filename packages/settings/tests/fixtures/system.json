@@ -1,5 +1,12 @@
 {
   "run": {
+    "/usr/bin/yggdrasil-gpu-run list --json": "[{\"number\":1,\"name\":\"GeForce RTX 2080 Ti\",\"driver\":\"nvidia\",\"boot\":true,\"screens\":2},{\"number\":2,\"name\":\"UHD Graphics 630\",\"driver\":\"i915\",\"boot\":false,\"screens\":0}]\n",
+    "/usr/lib/yggdrasil/game-fix list --json": "[{\"appid\":\"367520\",\"name\":\"Hollow Knight\",\"title\":\"Ultrawide\",\"about\":\"The game draws at 16:9; this lets it use the whole screen.\",\"tip\":\"\",\"state\":\"applied\",\"screen\":\"3440x1440\"},{\"appid\":\"620\",\"name\":\"Portal 2\",\"title\":\"Screen size\",\"about\":\"Sets the game to the screen size.\",\"tip\":\"\",\"state\":\"start once\",\"screen\":\"\"}]\n",
+    "/usr/bin/labyrinth-sarina-setting voice list": "Amber\nRowan\nSlate\n",
+    "/usr/bin/labyrinth-sarina-setting voice get": "Amber\n",
+    "/usr/bin/labyrinth-sarina-setting tone status": "on\n",
+    "/usr/bin/labyrinth-quarantine list --json": "[]\n",
+    "/usr/bin/labyrinth-security-setting auto-quarantine status": "on\n",
     "wpctl status": "PipeWire 'pipewire-0' [1.4.0, example@example-pc, cookie:1]\n\nAudio\n ├─ Sources:\n │  *   40. Example Microphone [vol: 0.60]\n │\n\nVideo\n ├─ Devices:\n │      58. Example Webcam                       [v4l2]\n │\n ├─ Sinks:\n │\n ├─ Sources:\n │  *   62. Example Webcam (V4L2)\n │\n └─ Streams:\n\nSettings\n └─ Default Configured Devices:\n",
     "nmcli -t -f NAME,UUID,TYPE,STATE connection show": "Home:6b0c1f2e-0000-4000-8000-00000000a001:802-11-wireless:activated\nOffice:6b0c1f2e-0000-4000-8000-00000000b001:vpn:\nTravel:6b0c1f2e-0000-4000-8000-00000000b002:wireguard:activated\n",
     "tailscale status --json": "{\"BackendState\": \"Stopped\", \"CurrentTailnet\": {\"Name\": \"example.ts.net\"}}",
@@ -7,7 +14,7 @@
     "localectl status": "   System Locale: LANG=en_US.UTF-8\n                  LC_TIME=en_GB.UTF-8\n       VC Keymap: us\n      X11 Layout: us\n",
     "localectl list-locales": "C.UTF-8\nde_DE.UTF-8\nen_GB.UTF-8\nen_US.UTF-8\nes_ES.UTF-8\nfr_FR.UTF-8\nnl_NL.UTF-8\n",
     "df -B1 --output=size,avail /": "     1B-blocks         Avail\n1999844147200 1287458000896\n",
-    "lspci -mm": "01:00.0 \"VGA compatible controller\" \"NVIDIA Corporation\" \"AD104 [GeForce RTX 4070]\" -ra1 \"\" \"\"\n",
+    "lspci -mm": "00:02.0 \"VGA compatible controller\" \"Intel Corporation\" \"CoffeeLake-S GT2 [UHD Graphics 630]\" -r02 \"\" \"\"\n01:00.0 \"VGA compatible controller\" \"NVIDIA Corporation\" \"TU102 [GeForce RTX 2080 Ti Rev. A]\" -ra1 \"\" \"\"\n",
     "uname -r": "6.17.8-2-cachyos\n",
     "/usr/lib/yggdrasil/device-offers --json": "[{\"id\":\"razer\",\"name\":\"Razer\",\"note\":\"OpenRazer: lights, DPI and polling rate for Razer mice and keyboards.\",\"components\":[\"razer\"],\"never\":false},{\"id\":\"ckb-next\",\"name\":\"Corsair keyboards and mice\",\"note\":\"\",\"components\":[\"ckb-next\"],\"never\":true}]",
     "bluetoothctl show": "Controller 5A:00:00:B7:00:01 (public)\n\tName: example-pc\n\tAlias: example-pc\n\tPowered: yes\n\tDiscoverable: no\n\tPairable: yes\n",
@@ -78,6 +85,7 @@
     "heimdall-strip",
     "heimdalld",
     "labyrinth-appnet",
+    "limbo",
     "rclone",
     "yggdrasil-taskmanager",
     "yggdrasil-events"
@@ -86,8 +94,32 @@
     "Example Webcam"
   ],
   "files": {
+    "/etc/passwd": "root:x:0:0::/root:/usr/bin/bash\nexample:x:1000:1000:Example User:/home/example:/usr/bin/bash\nnobody:x:65534:65534:Kernel Overflow User:/:/usr/bin/nologin\n",
+    "/etc/group": "root:x:0:root\nwheel:x:998:example\nexample:x:1000:\nnobody:x:65534:\n",
     "/etc/snapper/configs/root": "SUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n",
     "/usr/lib/systemd/system/heimdall-respond.path": "[Path]\nDirectoryNotEmpty=/var/lib/heimdall/hold-requests\n",
     "/usr/share/polkit-1/actions/org.heimdall.respond.policy": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<policyconfig><action id=\"org.heimdall.respond\"/></policyconfig>\n"
-  }
+  },
+  "cleanup": [
+    {"kind": "caches", "name": "Vivaldi", "bytes": 5100000000, "folder": "~/.cache/vivaldi", "open": true},
+    {"kind": "caches", "name": "VS Code", "bytes": 4600000000, "folder": "~/.config/Code", "parts": true},
+    {"kind": "caches", "name": "Firefox", "bytes": 3900000000, "folder": "~/.cache/mozilla/firefox"},
+    {"kind": "caches", "name": "yay", "bytes": 1700000000, "folder": "~/.cache/yay", "parts": true},
+    {"kind": "caches", "name": "npm", "bytes": 800000000, "folder": "~/.npm", "parts": true},
+    {"kind": "caches", "name": "pip", "bytes": 310000000, "folder": "~/.cache/pip"},
+    {"kind": "caches", "name": "Discord", "bytes": 90000000, "folder": "~/.config/discord", "parts": true},
+    {"kind": "previews", "name": "Picture previews", "bytes": 212000000, "folder": "~/.cache/thumbnails"},
+    {"kind": "shaders", "name": "Steam", "bytes": 398000000, "folder": "~/.local/share/Steam/steamapps/shadercache"},
+    {"kind": "shaders", "name": "Graphics driver (NVIDIA)", "bytes": 29000000, "folder": "~/.cache/nvidia/GLCache"},
+    {"kind": "trash", "name": "Holiday video, first cut.mkv", "bytes": 9200000000, "folder": "~/.local/share/Trash/files", "day": "2026-12-03"},
+    {"kind": "trash", "name": "old-laptop-backup.tar.zst", "bytes": 4100000000, "folder": "~/.local/share/Trash/files", "day": "2026-12-09"},
+    {"kind": "trash", "name": "Screen recording.mp4", "bytes": 760000000, "folder": "~/.local/share/Trash/files", "day": "2026-12-14"},
+    {"kind": "trash", "name": "Photos to sort", "bytes": 310000000, "folder": "~/.local/share/Trash/files", "day": "2026-12-14"},
+    {"kind": "trash", "name": "Draft.odt", "bytes": 48000, "folder": "~/.local/share/Trash/files", "day": "2026-12-18"},
+    {"kind": "trash", "name": "notes (copy).txt", "bytes": 4096, "folder": "~/.local/share/Trash/files", "day": "2026-12-20"},
+    {"kind": "downloads", "name": "example-distro-1.0.iso", "bytes": 940000000, "folder": "~/Downloads", "day": "2026-06-11"},
+    {"kind": "downloads", "name": "printer-driver.zip", "bytes": 180000000, "folder": "~/Downloads", "day": "2026-04-02"},
+    {"kind": "downloads", "name": "Manual.pdf", "bytes": 62000000, "folder": "~/Downloads", "day": "2026-08-19"},
+    {"kind": "downloads", "name": "fonts", "bytes": 18000000, "folder": "~/Downloads", "day": "2026-07-30"}
+  ]
 }

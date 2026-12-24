@@ -324,7 +324,10 @@ impl App {
         }
         let mut open: Option<Page> = None;
         ui::group(ui, pal, None, |ui| {
-            if ui::nav_row(ui, pal, true, "Apps", Some("How much space each app and its data take"), |_| {}) {
+            if ui::nav_row(ui, pal, true, crate::cleanup_ui::TITLE, Some("App caches, the trash and old downloads"), |_| {}) {
+                self.free_up = true;
+            }
+            if ui::nav_row(ui, pal, false, "Apps", Some("How much space each app and its data take"), |_| {}) {
                 open = Some(Page::Apps);
             }
             if crate::restore::set_up()
@@ -368,7 +371,22 @@ impl App {
         let now = yggdrasil_updates::pause::now();
         let approved = matches!(s.validation, sysupdate::Validation::Approved(_)) && !s.updates.is_empty();
         let mut check = false;
+        let (head, last) = (sysupdate::headline(&s, self.sys_checking), sysupdate::last_checked(&s, now, self.sys_clock24));
+        let mut button = |ui: &mut egui::Ui| {
+            if self.sys_checking {
+                ui.spinner();
+            } else if approved {
+                if ui::action(ui, pal, "Install updates").clicked() {
+                    open_updates();
+                }
+            } else if ui::action(ui, pal, "Check for updates").clicked() {
+                check = true;
+            }
+        };
         ui.add_space(4.0);
+        // the button at the right, or under the words where it has no room beside them
+        let words = ui::width_of(ui, &head, 20.0).max(ui::width_of(ui, &last, 14.0));
+        let beside = 72.0 + 12.0 + words + ui::width_of(ui, "Check for updates", 14.0) + 60.0 < ui.available_width();
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(72.0, 72.0), egui::Sense::hover());
             crate::icons::paint(ui.painter(), rect.shrink(8.0), Icon::Restart, pal.accent);
@@ -376,10 +394,10 @@ impl App {
             let badge = egui::Rect::from_center_size(rect.right_bottom() - egui::vec2(14.0, 14.0), egui::vec2(26.0, 26.0));
             let (fill, mark) = if approved {
                 (pal.accent, Some(Icon::Shield))
-            } else if s.updates.is_empty() && s.checked > 0 {
-                (pal.green, Some(Icon::Check))
-            } else if !s.updates.is_empty() {
+            } else if !s.updates.is_empty() || s.joined > 0 {
                 (pal.accent, None)
+            } else if s.checked > 0 && s.asked == yggdrasil_updates::Asked::Answered {
+                (pal.green, Some(Icon::Check))
             } else {
                 (egui::Color32::TRANSPARENT, None)
             };
@@ -393,20 +411,15 @@ impl App {
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.add_space(12.0);
-                ui.label(RichText::new(sysupdate::headline(&s, self.sys_checking)).size(20.0).strong());
-                ui.label(RichText::new(sysupdate::last_checked(&s, now, self.sys_clock24)).color(pal.dim));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.sys_checking {
-                    ui.spinner();
-                } else if approved {
-                    if ui::action(ui, pal, "Install updates").clicked() {
-                        open_updates();
-                    }
-                } else if ui::action(ui, pal, "Check for updates").clicked() {
-                    check = true;
+                ui.label(RichText::new(head).size(20.0).strong());
+                ui.label(RichText::new(last).color(pal.dim));
+                if !beside {
+                    button(ui);
                 }
             });
+            if beside {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button);
+            }
         });
         if let Some(note) = s.validation.note() {
             ui::footnote(ui, pal, &note);
@@ -418,11 +431,13 @@ impl App {
         ui::group(ui, pal, Some("More options"), |ui| {
             let n = s.updates.len();
             let sub = match n {
-                0 => "None right now".to_string(),
+                0 => sysupdate::none_line(&s).to_string(),
                 _ if s.download == 0 => format!("{n} to install, already downloaded"),
                 _ => format!("{n} to install, {} to download", sysupdate::size(s.download)),
             };
-            if option_row(ui, pal, true, Icon::Info, "Available Updates", Some(&sub), &n.to_string()) {
+            // as the head: without an update, the new packages are what waits
+            let waiting = if n == 0 { s.joined } else { n };
+            if option_row(ui, pal, true, Icon::Info, "Available Updates", Some(&sub), &waiting.to_string()) {
                 go = Some(sysupdate::Sub::Available);
             }
             let (title, sub) = match paused {
@@ -508,7 +523,13 @@ impl App {
     fn page_available_updates(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(s) = self.data.sys_updates.clone() else { return loading(ui) };
         if s.updates.is_empty() {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "No updates right now", None, |_| {}));
+            ui::group(ui, pal, None, |ui| {
+                ui::row(ui, pal, true, sysupdate::none_line(&s), s.asked.note(), |ui| {
+                    if s.joined > 0 && ui::action(ui, pal, "Update in Agora").clicked() {
+                        open_updates();
+                    }
+                });
+            });
             return;
         }
         ui::group(ui, pal, None, |ui| {
@@ -527,7 +548,7 @@ impl App {
             ui.add_space(8.0);
             ui::group(ui, pal, Some(&format!("{g} ({})", list.len())), |ui| {
                 for (i, u) in list.iter().enumerate() {
-                    let mut sub = vec![format!("{} -> {}", u.old, u.new)];
+                    let mut sub = vec![u.change()];
                     if !u.repo.is_empty() {
                         sub.push(u.repo.clone());
                     }
@@ -553,12 +574,19 @@ impl App {
                     ui.separator();
                 }
                 let counts: Vec<String> = t.counts().iter().map(|(c, n)| format!("{n} {}", c.word())).collect();
-                let mut head = format!("{}  ·  {}", t.started.get(..16).unwrap_or(&t.started).replace('T', " "), counts.join(", "));
-                match t.outcome {
-                    yggdrasil_updates::history::Outcome::Completed => {}
-                    yggdrasil_updates::history::Outcome::Failed => head.push_str("  ·  failed"),
-                    yggdrasil_updates::history::Outcome::Unfinished => head.push_str("  ·  did not finish"),
-                }
+                let when = t.started.get(..16).unwrap_or(&t.started).replace('T', " ");
+                let ended = match t.outcome {
+                    yggdrasil_updates::history::Outcome::Completed => "",
+                    yggdrasil_updates::history::Outcome::Failed => "failed",
+                    yggdrasil_updates::history::Outcome::Unfinished => "did not finish",
+                };
+                let head = |dot: &str, comma: &str| {
+                    let parts = [when.clone(), counts.join(comma), ended.to_string()];
+                    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(dot)
+                };
+                // (egui does not wrap it)
+                let one = head("  ·  ", ", ");
+                let head = if ui::width_of(ui, &one, 14.0) + 30.0 < ui.available_width() { one } else { head("\n", ",\n") };
                 egui::CollapsingHeader::new(RichText::new(head).strong()).id_salt(("upd-hist", i)).show(ui, |ui| {
                     if !t.command.is_empty() {
                         ui.label(RichText::new(&t.command).monospace().size(12.0).color(pal.dim));
@@ -571,10 +599,10 @@ impl App {
                             yggdrasil_updates::history::Change::Removed => p.old.clone(),
                             _ => p.new.clone(),
                         };
-                        ui.horizontal(|ui| {
+                        ui::line(ui, |ui| {
                             ui.label(RichText::new(p.change.word()).size(12.0).color(pal.dim));
                             ui.label(&p.name);
-                            ui.label(RichText::new(v).color(pal.dim));
+                            ui::words(ui, RichText::new(v).color(pal.dim));
                         });
                     }
                 });
@@ -589,13 +617,21 @@ impl App {
         let mut pick: Option<String> = None;
         ui::group(ui, pal, None, |ui| {
             ui::row(ui, pal, true, "Language and region", Some(&l.lang), |ui| {
-                egui::ComboBox::from_id_salt("lang").selected_text(locale_name(&l.lang)).width(260.0).height(360.0).show_ui(ui, |ui| {
-                    for c in &l.available {
-                        if ui.selectable_label(*c == l.lang, format!("{}  ·  {c}", locale_name(c))).clicked() && *c != l.lang {
-                            pick = Some(c.clone());
+                if l.available.is_empty() {
+                    return;
+                }
+                egui::ComboBox::from_id_salt("lang")
+                    .selected_text(locale_name(&l.lang))
+                    .width(260.0_f32.min(ui.available_width()))
+                    .height(360.0)
+                    .show_ui(ui, |ui| {
+                        ui::long_names(ui);
+                        for c in &l.available {
+                            if ui.selectable_label(*c == l.lang, format!("{}  ·  {c}", locale_name(c))).clicked() && *c != l.lang {
+                                pick = Some(c.clone());
+                            }
                         }
-                    }
-                });
+                    });
             });
             if let Some(f) = &l.formats {
                 ui::row(ui, pal, false, "Dates and times", Some(f), |ui| {
@@ -628,6 +664,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// YGG-353: with only packages that joined the operating system waiting, Software Update does not say up to date, and its
+    /// list of updates leads to Agora, which installs them.
+    #[test]
+    fn software_update_says_that_new_packages_wait() {
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let page = |sub, joined| {
+            let mut app = App::bare();
+            app.upd_sub = sub;
+            let checked = yggdrasil_updates::pause::now();
+            app.data.sys_updates = Some(sysupdate::State { checked, joined, ..Default::default() });
+            let mut ticks = 0;
+            let mut out = ctx.run_ui(Default::default(), |ui| app.page_software_update(ui, &pal, &ctx));
+            out.textures_delta.clear();
+            let mut texts = vec![];
+            for s in out.shapes {
+                match s.shape {
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    egui::Shape::Circle(c) if c.fill == pal.green => ticks += 1,
+                    _ => {}
+                }
+            }
+            (texts, ticks)
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
+        let (texts, ticks) = page(sysupdate::Sub::Main, 0);
+        assert!(has(&texts, "You're up to date") && ticks == 1, "{texts:?}");
+        let (texts, ticks) = page(sysupdate::Sub::Main, 1);
+        assert!(has(&texts, "1 new package available") && ticks == 0, "{texts:?}");
+        assert!(has(&texts, "1") && !has(&texts, "0"), "the row counts what its head does: {texts:?}");
+        assert!(has(&page(sysupdate::Sub::Available, 1).0, "Update in Agora"));
+        assert!(!has(&page(sysupdate::Sub::Available, 0).0, "Update in Agora"), "nothing waits");
+    }
 
     #[test]
     fn df_lists_each_disk_once_system_first() {

@@ -4,12 +4,13 @@
 //!
 //! What is fetched is what the install would download: the chosen browsers' packages the medium does not have, and the
 //! repository packages of the chosen optional parts it lacks (installed at the first login), with their dependencies. First
-//! as the install's own `pacman -S` would get them, with the medium's package lists (a copy, in a private database); when the
-//! mirrors have moved on, as its `pacman -Syu` fallback would: fresh lists (in the private database only) and the updates too.
-//! One package at a time (`pacman -Swdd`, one download at a time, nice and idle I/O), into `DIR/pkg`. Nothing is installed and
-//! the live system's own package database is never written. The install copies what is there into the new system's package
-//! cache before it installs (`Ctx::use_prefetched`), and pacman checks each package's signature then, as always; anything that
-//! is missing or has moved on is downloaded as before. It needs root (the window runs it with pkexec, as the install).
+//! as the install's own `pacman -S` would get them, with the medium's package lists (a copy with their times, in a private
+//! database); when the mirrors have moved on, as its `pacman -Syu` fallback would: fresh lists (in the private database only)
+//! and the updates too. One package at a time (`pacman -Swdd`, one download at a time, nice and idle I/O), into `DIR/pkg`.
+//! Nothing is installed and the live system's own package database is never written. The install copies what is there into
+//! the new system's package cache before it installs (`Ctx::use_prefetched`), and pacman checks each package's signature then,
+//! as always; anything that is missing or has moved on is downloaded as before. It needs root (the window runs it with pkexec,
+//! as the install).
 //!
 //! Lines: `PREFETCH done total` (as each package is in), `INFO`, `WARN` (not done: the install downloads as usual), `ERROR`,
 //! `DONE`; `STOPPED` when standard input closed first.
@@ -112,7 +113,8 @@ impl Ctx<'_> {
     }
 
     /// The private database: the live system's installed list as it is (linked, never written), and its package lists copied
-    /// the first time (the medium's, as the install starts from them).
+    /// the first time (the medium's, as the install starts from them), each with its time (yggdrasil_updates::copy_list), so
+    /// that the `-Sy` fallback fetches every list the mirrors have a newer one of (a copy dated now would be "up to date").
     fn prefetch_db(&mut self, dir: &str) -> R<()> {
         let db = py::join(dir, "db");
         py::makedirs(&py::join(&db, "sync"))?;
@@ -125,7 +127,8 @@ impl Ctx<'_> {
         if py::listdir(&py::join(&db, "sync"))?.is_empty() && py::isdir(&sync) {
             for f in py::listdir(&sync)? {
                 if f.ends_with(".db") {
-                    std::fs::copy(py::join(&sync, &f), py::join(&py::join(&db, "sync"), &f)).map_err(|e| py::oserror(&e, &f))?;
+                    yggdrasil_updates::copy_list(py::join(&sync, &f), py::join(&py::join(&db, "sync"), &f))
+                        .map_err(|e| py::oserror(&e, &f))?;
                 }
             }
         }
@@ -248,6 +251,7 @@ impl Ctx<'_> {
                 std::fs::copy(&src, py::join(&to, f)).map_err(|e| py::oserror(&e, f))?;
                 n += usize::from(!f.ends_with(".sig"));
             }
+            self.still_working()?;
         }
         self.say(
             "INFO",

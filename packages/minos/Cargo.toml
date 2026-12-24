@@ -19,6 +19,8 @@ dirs = "7.0.0"
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 yggdrasil-ui = { path = "../yggdrasil-ui" }
 yggdrasil-conf = { path = "../yggdrasil-conf" }
+# the trash: listing and emptying it, and removing for good (shared with Settings > Storage > Free up space)
+yggdrasil-trash = { path = "../trash" }
 # Cloud Storage in the sidebar: the cloud drives Settings > Cloud Storage keeps, and mounting them
 yggdrasil-clouddrives = { path = "../clouddrives" }
 egui_extras = { version = "0.38.0", features = ["file", "image"] }
@@ -28,5 +30,4 @@ notify = "8.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sysinfo = { version = "0.39.6", default-features = false, features = ["disk"] }
-trash = "5.2.9"
 libc = "0.2"

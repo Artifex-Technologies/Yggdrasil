@@ -127,7 +127,8 @@ fn passwords_only_on_standard_input() {
     // progress, readable by all; the walk below finds no password in it either
     use std::os::unix::fs::PermissionsExt;
     let log = format!("{}{}", live.target(), install_system::install::LOG_FILE);
-    let printed: Vec<&str> = f.out.iter().map(String::as_str).filter(|l| !l.starts_with("INFO copied ")).collect();
+    let printed: Vec<&str> =
+        f.out.iter().map(String::as_str).filter(|l| !l.starts_with("INFO copied ") && !l.starts_with("PROGRESS ")).collect();
     let upto = printed.iter().position(|l| l.starts_with("TIMING ")).expect("a TIMING line");
     let written = std::fs::read_to_string(&log).expect("the install's log");
     assert_eq!(written.lines().collect::<Vec<_>>(), printed[..=upto]);
@@ -261,14 +262,14 @@ fn beside_windows_the_boot_menu_starts_windows_from_its_efi_partition() {
     assert!(f.program_calls("mkfs.vfat").is_empty() && f.program_calls("wipefs").is_empty());
     assert_eq!(f.program_calls("cryptsetup")[0].0.last().map(String::as_str), Some("/dev/vdz4"));
     // Windows' own partitions are named by no program; its EFI partition is only read and mounted, and only grub-install
-    // writes on it (GRUB's folder, no fallback copy over Windows' own)
+    // writes on it (GRUB's folder, no fallback copy over Windows' own); the cleanup's sync -f only finishes those writes
     for (a, _) in &f.calls {
         assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
         if a.iter().any(|x| x == "/dev/vdz1") {
-            assert!(a[0] == "blkid" || (a[0] == "mount" && a.len() == 3), "{a:?}");
+            assert!(a[0] == "blkid" || a[..2] == ["fsck.fat", "-a"] || (a[0] == "mount" && a.len() == 3), "{a:?}");
         }
         let own = if a[0] == "chroot" { &a[4..] } else { &a[..] };
-        if own.iter().any(|x| x.contains("boot/efi")) && own[0] != "mount" {
+        if own.iter().any(|x| x.contains("boot/efi")) && own[0] != "mount" && own[..2] != ["sync", "-f"] {
             assert_eq!(own[0], "grub-install", "{a:?}");
             assert!(own.contains(&"--efi-directory=/boot/efi".to_string()) && !own.contains(&"--removable".to_string()), "{a:?}");
         }
@@ -511,6 +512,19 @@ fn the_disks_it_offers() {
     assert!(f.out[0].starts_with("[{\"path\": \"/dev/vdz\", \"size\": 536870912000, \"model\": \"TEST DISK 0001\""), "{}", f.out[0]);
 }
 
+#[test]
+fn an_unexpected_error_outside_the_install_is_one_line_after_its_name() {
+    // it added "the Python script stopped here with a traceback" (YGG-487): there is no script
+    let live = Live::new();
+    let conf = live.dir.path("share/integrations/example-installer.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{text}min_size_gb = \u{b2}\n")).unwrap();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &["--disks"], ""), 1);
+    assert!(f.out.is_empty() && f.calls.is_empty(), "{:?} {:?}", f.out, f.calls);
+    assert_eq!(f.err, ["yggdrasil-install-system: unexpected error: invalid literal for int() with base 10: '\u{b2}'"]);
+}
+
 /// archiso's copytoram (by itself for an image under 4 GiB when memory allows): the image in /run/archiso/copytoram and the
 /// stick unmounted, so its path on the stick is gone (LAB-63).
 fn copied_into_memory() -> (Live, fake::Fake) {
@@ -552,7 +566,7 @@ fn an_image_named_by_the_os_is_never_swapped_for_the_copy_in_memory() {
 /// install runs the same programs whatever it is (YGG-266: reported only).
 #[test]
 fn step_one_says_secure_boots_state_and_installs_the_same_either_way() {
-    let guid = install_system::secure_boot::GLOBAL;
+    let guid = yggdrasil_conf::secure_boot::GLOBAL;
     let mut runs = vec![];
     for (secure, setup, said) in [
         (Some(1u8), Some(0u8), "INFO Secure Boot is on"),
@@ -598,7 +612,10 @@ fn a_two_part_plan_prepares_the_disk_before_the_account_comes() {
     assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
     let out = plain(&f.out);
     let ready = out.iter().position(|l| l == "READY").expect("READY");
-    assert_eq!(out[ready - 1..ready + 2], ["STEP 7 10 Making the start-up image", "READY", "STEP 8 10 Setting up your account and apps"]);
+    assert_eq!(
+        out[ready - 1..ready + 3],
+        ["STEP 7 10 Making the start-up image", "READY", "PROGRESS 8 0.0000", "STEP 8 10 Setting up your account and apps"]
+    );
     assert_eq!(out.last().unwrap(), "DONE");
     let unsquash = f.calls.iter().position(|(a, _)| a[0] == "unsquashfs").unwrap();
     let useradd = f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some("useradd")).unwrap();
@@ -794,8 +811,26 @@ fn browsers_and_extras() {
     assert_eq!(f.installed, ["firefox"]);
 }
 
+/// Everything in the new system's /var/lib/pacman/sync, by name (nothing when the folder is not there).
+fn sync_folder(live: &Live) -> Vec<(String, String)> {
+    let dir = format!("{}/var/lib/pacman/sync", live.target());
+    let mut found: Vec<(String, String)> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap_or_default()))
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+const LISTS_REMOVED: &str = "INFO package lists: removed again (the new system fetches its own)";
+
 /// A browser the medium lacks (LAB-64): the new system's pacman gets the medium's package lists and the live system's keyring
-/// (modes kept, never the agent's socket) before it downloads, so `pacman -S` alone installs it.
+/// (modes kept, never the agent's socket) before it downloads, so `pacman -S` alone installs it. The lists go again after the
+/// install's last pacman (the optional parts' at the end of step 8) and before the OS's last checks (YGG-494): the installed
+/// system has none, as a system that never fetched its own.
 #[test]
 fn a_download_gets_the_package_lists_and_the_live_keyring() {
     use std::os::unix::fs::PermissionsExt;
@@ -804,9 +839,10 @@ fn a_download_gets_the_package_lists_and_the_live_keyring() {
     let mut f = live.fake();
     f.installed = vec!["vivaldi".into()];
     f.live_keyring = true;
+    f.watch.push(("pacman".into(), "var/lib/pacman/sync/core.db".into()));
+    f.watch.push(("/usr/local/bin/example-install-finish".into(), "var/lib/pacman/sync/core.db".into()));
     let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
-    assert_eq!(live.read("var/lib/pacman/sync/core.db"), "the medium's core list");
     assert_eq!(live.read("etc/pacman.d/gnupg/pubring.gpg"), "the live keys");
     let key = format!("{}/etc/pacman.d/gnupg/private-keys-v1.d", live.target());
     assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o700);
@@ -816,6 +852,97 @@ fn a_download_gets_the_package_lists_and_the_live_keyring() {
     let pacman: Vec<&[String]> = f.program_calls("pacman").iter().map(|(a, _)| &a[5..]).collect();
     assert!(pacman.contains(&&["-S".to_string(), "--needed".into(), "--noconfirm".into(), "firefox".into()][..]), "{pacman:?}");
     assert!(pacman.iter().all(|a| a[0] != "-Syu"), "no full upgrade");
+    // the lists: there for the download and the install's last pacman, gone before the OS's last checks and afterwards
+    let seen = |prog: &str| f.seen.iter().filter(|(p, _)| p == prog).map(|(_, s)| s.as_deref()).collect::<Vec<_>>();
+    let by_pacman = seen("pacman");
+    let download = pacman.iter().position(|a| a[0] == "-S").unwrap();
+    assert_eq!(by_pacman[download], Some("the medium's core list"));
+    assert_eq!(by_pacman.last(), Some(&Some("the medium's core list")), "{pacman:?}");
+    assert_eq!(seen("/usr/local/bin/example-install-finish"), [None]);
+    assert_eq!(sync_folder(&live), []);
+    let out = plain(&f.out);
+    let at = |line: &str| out.iter().position(|l| l == line).unwrap_or_else(|| panic!("{line}: {out:?}"));
+    assert!(at("INFO package lists: the medium's") < at(LISTS_REMOVED) && at(LISTS_REMOVED) < at("STEP 9 10 Installing the boot menu"));
+}
+
+/// The medium's lists older than the mirrors (`pacman -S` fails): the `pacman -Syu` fallback fetches the new system's own,
+/// as the copies keep the times of the live system's lists, the medium's build (a copy dated now would be newer than every
+/// mirror's list, and pacman would find each "up to date"). It worked, so the new system has synced and is up to date, and its
+/// lists stay: the one it fetched and the one the mirrors had nothing newer of (YGG-494).
+#[test]
+fn the_lists_of_a_pacman_syu_fallback_that_worked_stay() {
+    let live = Live::new();
+    fake::set_time(&live.dir.path("pacman/sync/extra.db"), fake::mirror_lists_time());
+    let mut f = live.fake();
+    f.installed = vec!["vivaldi".into()];
+    f.fail.push(vec!["pacman".into(), "-S".into()]);
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let pacman: Vec<&[String]> = f.program_calls("pacman").iter().map(|(a, _)| &a[5..]).collect();
+    assert!(pacman.contains(&&["-Syu".to_string(), "--needed".into(), "--noconfirm".into(), "firefox".into()][..]), "{pacman:?}");
+    let lists: Vec<(String, String)> =
+        [("core.db", "the mirror's core list"), ("extra.db", "the medium's extra list")].map(|(a, b)| (a.into(), b.into())).to_vec();
+    assert_eq!(sync_folder(&live), lists);
+    assert!(f.out.contains(&"INFO package lists: the new system's own, fetched during the install".to_string()), "{:?}", f.out);
+    assert!(!f.out.contains(&LISTS_REMOVED.to_string()), "{:?}", f.out);
+    assert!(!f.out.iter().any(|l| l.starts_with("WARN")), "{:?}", f.out);
+}
+
+/// A `pacman -Syu` fallback that fetched lists and then failed (a conflict, a download, a signature from a key newer than the
+/// medium's keyring): the new system's packages are as old as the medium, and `pacman -S` from those lists would be a partial
+/// upgrade, so the lists at the copies' places go, the one it fetched and the one it found up to date alike (YGG-494).
+#[test]
+fn the_lists_of_a_pacman_syu_fallback_that_failed_go() {
+    let live = Live::new();
+    fake::set_time(&live.dir.path("pacman/sync/extra.db"), fake::mirror_lists_time());
+    let mut f = live.fake();
+    f.installed = vec!["vivaldi".into()];
+    f.fail.push(vec!["pacman".into(), "-S".into()]);
+    f.fail.push(vec!["pacman".into(), "-Syu".into()]);
+    f.during.push((vec!["pacman".into(), "-Syu".into()], fake::sync_lists));
+    f.watch.push(("pacman".into(), "var/lib/pacman/sync/core.db".into()));
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let pacman: Vec<&[String]> = f.program_calls("pacman").iter().map(|(a, _)| &a[5..]).collect();
+    let syu = pacman.iter().position(|a| a[0] == "-Syu").unwrap_or_else(|| panic!("{pacman:?}"));
+    // the install's pacman after the failed -Syu saw the list it fetched
+    let seen: Vec<Option<&str>> = f.seen.iter().filter(|(p, _)| p == "pacman").map(|(_, s)| s.as_deref()).collect();
+    assert!(seen.len() > syu + 1, "{pacman:?}");
+    assert_eq!(seen.last(), Some(&Some("the mirror's core list")), "{pacman:?}");
+    // the made-up failure's words are none pacman says: nothing is guessed from them (YGG-507)
+    assert_eq!(
+        warnings(&f),
+        ["WARN could not install firefox: pacman stopped with an error (see the installer's log); you can try again from Agora"]
+    );
+    assert_eq!(sync_folder(&live), []);
+    assert!(f.out.contains(&LISTS_REMOVED.to_string()), "{:?}", f.out);
+    assert!(!f.out.iter().any(|l| l.contains("the new system's own")), "{:?}", f.out);
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+}
+
+/// A list that cannot be removed (made up: by then the folder of lists is a file) is one warning that says what to do, never a
+/// reason to stop.
+#[test]
+fn package_lists_that_cannot_be_removed_are_a_warning() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.installed = vec!["vivaldi".into()];
+    f.during.push((vec!["pacman".into(), "-S".into()], |target| {
+        let sync = format!("{target}/var/lib/pacman/sync");
+        std::fs::rename(&sync, format!("{sync}.elsewhere")).unwrap();
+        std::fs::write(&sync, "not a folder").unwrap();
+    }));
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
+    assert_eq!(warns.len(), 1, "{:?}", f.out);
+    assert!(
+        warns[0].starts_with("WARN the package lists the install copied in could not all be removed from the new system (")
+            && warns[0].ends_with("): update it once (sudo pacman -Syu) before installing anything"),
+        "{warns:?}"
+    );
+    assert!(!f.out.contains(&LISTS_REMOVED.to_string()), "{:?}", f.out);
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
 }
 
 #[test]
@@ -840,11 +967,140 @@ fn nothing_to_download_leaves_pacman_as_the_image_has_it() {
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
     assert!(!std::path::Path::new(&format!("{}/var/lib/pacman/sync", live.target())).exists());
     assert!(!std::path::Path::new(&format!("{}/etc/pacman.d/gnupg", live.target())).exists());
+    assert!(!f.out.iter().any(|l| l.contains("package lists")), "{:?}", f.out);
+}
+
+/// A program that fails (tests/fake) with these words on standard output and on standard error.
+fn failing(argv: &[&str], stdout: &'static str, stderr: &'static str) -> (Vec<String>, &'static str, &'static str) {
+    (argv.iter().map(|s| s.to_string()).collect(), stdout, stderr)
+}
+
+/// The warnings the person reads.
+fn warnings(f: &fake::Fake) -> Vec<&str> {
+    f.out.iter().filter(|l| l.starts_with("WARN ")).map(String::as_str).collect()
+}
+
+/// pacman 7.1.0 where no server's name can be looked up: a package's download, and the lists'.
+const NO_HOST_PACKAGE: &str =
+    "error: failed retrieving file 'firefox-1-1-any.pkg.tar.zst' from mirror.invalid : Could not resolve host: mirror.invalid
+warning: fatal error from mirror.invalid, skipping for the remainder of this transaction
+warning: failed to retrieve some files
+error: failed to commit transaction (invalid url for server)
+";
+const NO_HOST_LIST: &str = "error: failed retrieving file 'core.db' from mirror.invalid : Could not resolve host: mirror.invalid
+warning: fatal error from mirror.invalid, skipping for the remainder of this transaction
+error: failed to synchronize all databases (invalid url for server)
+";
+const NOT_REACHED: &str =
+    "WARN could not install firefox: the download server mirror.invalid could not be reached; you can try again from Agora";
+
+/// YGG-507: a browser that cannot be installed is one warning that says why, from pacman's last run (the `-Syu` fallback), or
+/// that the reason is not known. A server that was not reached is named, with no word about the internet: pacman does not say
+/// whether another one answered. Both runs' own last lines are in the install's log in the new system, and the install goes on
+/// to its end.
+#[test]
+fn a_failed_pacman_says_why_and_the_log_has_its_words() {
+    // the lists the medium has are older than the mirrors: another failure than the fallback's
+    let gone = "error: failed retrieving file 'firefox-1-1-any.pkg.tar.zst' from mirror.invalid : The requested URL returned error: 404
+warning: failed to retrieve some files
+error: failed to commit transaction (failed to retrieve some files)
+";
+    for (stdout, stderr, why, logged) in [
+        (
+            "",
+            "error: Partition / too full: 7938 blocks needed, 5117 blocks free\nerror: failed to commit transaction (not enough free disk space)\n",
+            "there is not enough free space on the disk",
+            "error: Partition / too full: 7938 blocks needed, 5117 blocks free",
+        ),
+        (
+            ":: File /var/cache/pacman/pkg/firefox-2-1-any.pkg.tar.zst is corrupted (invalid or corrupted package (PGP signature)).\n",
+            "error: firefox: signature from \"Made Up <a@x.invalid>\" is invalid\nerror: failed to commit transaction (invalid or corrupted package (PGP signature))\n",
+            "the signature check failed",
+            "error: firefox: signature from \"Made Up <a@x.invalid>\" is invalid",
+        ),
+        (
+            ":: nss-2-1 and nss-git-1-1 are in conflict\n",
+            "error: unresolvable package conflicts detected\nerror: failed to prepare transaction (conflicting dependencies)\n",
+            "some packages conflict with each other",
+            ":: nss-2-1 and nss-git-1-1 are in conflict",
+        ),
+        (
+            "",
+            NO_HOST_LIST,
+            "the download server mirror.invalid could not be reached",
+            "error: failed retrieving file 'core.db' from mirror.invalid : Could not resolve host: mirror.invalid",
+        ),
+        (
+            "",
+            "error: target not found: firefox\n",
+            "pacman stopped with an error (see the installer's log)",
+            "error: target not found: firefox",
+        ),
+    ] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.installed = vec!["vivaldi".into()];
+        f.fail_saying = vec![failing(&["pacman", "-S"], "", gone), failing(&["pacman", "-Syu"], stdout, stderr)];
+        let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        assert_eq!(warnings(&f), [format!("WARN could not install firefox: {why}; you can try again from Agora")]);
+        assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+        let log = live.read(install_system::install::LOG_FILE.trim_start_matches('/'));
+        let said: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("SAID ")).collect();
+        let first: Vec<String> = gone.lines().map(|l| format!("pacman -S: {l}")).collect();
+        assert_eq!(said[0], "pacman -S failed (exit code 1)");
+        assert_eq!(said[1..4], first);
+        assert_eq!(said[4], "pacman -Syu failed (exit code 1)");
+        assert!(said.contains(&format!("pacman -Syu: {logged}").as_str()), "{said:?}");
+        let end = stderr.lines().last().unwrap();
+        assert_eq!(*said.last().unwrap(), format!("pacman -Syu: {end}"));
+    }
+}
+
+/// YGG-507: the same for an app from Flathub. When Flathub could not even be added, the install after it only says that the
+/// remote is not there: the reason is what adding it said.
+#[test]
+fn a_failed_flatpak_says_why_and_the_log_has_its_words() {
+    let add_failed = "error: Can't load uri https://dl.flathub.org/repo/flathub.flatpakrepo: While fetching https://dl.flathub.org/repo/flathub.flatpakrepo: [6] Could not resolve hostname\n\n";
+    let no_key = "error: Unable to load summary from remote flathub: Signature made Tue Dec 22 13:09:46 2026 using EdDSA key ID 15C5983ADB60C162\nCan't check signature: public key not found\n";
+    let full = "Error: Failed to install org.example.Platform: Not enough disk space to complete this operation\n";
+    for (added, install, why) in [
+        (Some(add_failed), "error: No remote refs found for ‘flathub’\n", "the download server dl.flathub.org could not be reached"),
+        (None, full, "there is not enough free space on the disk"),
+        (None, no_key, "the signature check failed"),
+        // the remote was there already, and the internet came back between the two
+        (Some(add_failed), full, "there is not enough free space on the disk"),
+        (None, "error: Nothing matches org.example.App in remote flathub\n", "flatpak stopped with an error (see the installer's log)"),
+    ] {
+        let live = Live::new();
+        live.dir.write(
+            "os/browsers.json",
+            r#"{"browsers": [{"id": "firefox", "packages": ["firefox"], "desktop": ["firefox.desktop"]}, {"id": "app", "flatpak": "org.example.App", "desktop": ["org.example.App.desktop"]}]}"#,
+        );
+        let mut f = live.fake();
+        f.installed = vec!["firefox".into()];
+        f.fail_saying = vec![failing(&["flatpak", "install"], "", install)];
+        f.fail_saying.extend(added.map(|said| failing(&["flatpak", "remote-add"], "", said)));
+        let p = plan_with(&[("browsers", r#"["firefox", "app"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        assert_eq!(warnings(&f), [format!("WARN could not install org.example.App from Flathub: {why}; you can try again from Agora")]);
+        assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+        let log = live.read(install_system::install::LOG_FILE.trim_start_matches('/'));
+        let said: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("SAID ")).collect();
+        let lines = |program: &str, stderr: &str| {
+            let words = stderr.lines().filter(|l| !l.is_empty()).map(|l| format!("{program}: {l}"));
+            std::iter::once(format!("{program} failed (exit code 1)")).chain(words).collect::<Vec<_>>()
+        };
+        let mut expected = added.map(|said| lines("flatpak remote-add", said)).unwrap_or_default();
+        expected.extend(lines("flatpak install", install));
+        assert_eq!(said, expected);
+    }
 }
 
 /// No internet at all (every download fails): the install still finishes from the medium alone. A browser that is not on it is
 /// left for Agora with a warning; device software that is not on it waits in the first-login list for the new user, who gets it
-/// once online (Labyrinth's labyrinth-first-components, Yggdrasil's yggdrasil-device-offers).
+/// once online (Labyrinth's labyrinth-first-components, Yggdrasil's yggdrasil-device-offers). The `pacman -Syu` fallback failed,
+/// so the medium's lists go again (YGG-494).
 #[test]
 fn no_internet_never_stops_the_install() {
     let live = Live::new();
@@ -861,13 +1117,11 @@ fn no_internet_never_stops_the_install() {
     );
     let mut f = live.fake();
     f.installed = vec!["vivaldi".into()];
-    for p in [&["pacman", "-S"][..], &["pacman", "-Syu"], &["flatpak"]] {
-        f.fail.push(p.iter().map(|s| s.to_string()).collect());
-    }
+    f.fail_saying = vec![failing(&["pacman", "-S"], "", NO_HOST_PACKAGE), failing(&["pacman", "-Syu"], "", NO_HOST_LIST)];
     let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", r#"["razer"]"#)]);
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
     assert_eq!(plain(&f.out).last().unwrap(), "DONE");
-    assert!(f.out.contains(&"WARN could not install firefox (no internet?); Agora can install them later".to_string()), "{:?}", f.out);
+    assert_eq!(warnings(&f), [NOT_REACHED]);
     assert!(
         f.out.contains(&"INFO not on the installer, installed at the first login (needs the internet): razer".to_string()),
         "{:?}",
@@ -875,6 +1129,8 @@ fn no_internet_never_stops_the_install() {
     );
     assert_eq!(live.read("var/lib/example/first-login.json"), r#"{"user": "ada", "components": ["razer"]}"#);
     assert!(f.failed.iter().filter(|x| **x).count() >= 2, "the downloads were tried and failed");
+    assert_eq!(sync_folder(&live), []);
+    assert!(f.out.contains(&LISTS_REMOVED.to_string()), "{:?}", f.out);
 }
 
 /// What may never happen to the live system's mounts in one run: a bind of its /dev or /run/udev that is not made a slave in
@@ -932,25 +1188,166 @@ fn a_failure_anywhere_never_unmounts_the_live_dev() {
 
 #[test]
 fn left_mounted_rather_than_unmounted_unsafely() {
-    let live = Live::new();
-    let mut f = live.fake();
-    f.fail.push(vec!["mount".into(), "--make-rslave".into()]);
-    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0);
-    let out = plain(&f.out);
-    let n = out.len();
-    assert_eq!(
-        out[n - 2..],
-        [format!("WARN the new system stays mounted at {} until the computer restarts", live.target()), "DONE".to_string()]
-    );
-    assert!(
-        !f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"] || a[..2] == ["cryptsetup", "close"]),
-        "nothing unmounted, nothing closed"
-    );
+    // nothing is unmounted or closed then; the new system's mounts go when the install ends (its own mount namespace with
+    // them), and what stays until a restart is an encryption it opened
+    let encrypted = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    let open = "WARN the new system's encryption (example-root) stays open until the computer restarts".to_string();
+    for (p, said) in [(plan().dumps(), vec!["DONE".to_string()]), (encrypted, vec![open, "DONE".to_string()])] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.fail.push(vec!["mount".into(), "--make-rslave".into()]);
+        assert_eq!(live.run(&mut f, &[], &p), 0);
+        let out = plain(&f.out);
+        let warns = out.iter().filter(|l| l.starts_with("WARN")).count();
+        assert_eq!(out[out.len() - said.len()..], said, "{out:?}");
+        assert_eq!(warns, said.len() - 1, "{out:?}");
+        assert!(
+            !f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"] || a[..2] == ["cryptsetup", "close"]),
+            "nothing unmounted, nothing closed"
+        );
+    }
     // a failure before the live /dev is bound: nothing to make a slave
+    let live = Live::new();
     let mut f = live.fake();
     f.fail.push(vec!["mkfs.btrfs".into()]);
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
     assert!(!f.calls.iter().any(|(a, _)| a[..2] == ["mount", "--make-rslave"]));
+}
+
+/// YGG-468: every mount of the new system is made in a mount namespace of the program's own, taken after step 1's checks and
+/// before anything on the disk changes, so no service of the live system, started before the install or during it, gets a
+/// copy that keeps the new system mounted and its encryption open. The cleanup writes the new system's own file systems to
+/// the disks first (sync -f), then unmounts and closes.
+#[test]
+fn the_install_mounts_in_a_namespace_of_its_own() {
+    let encrypted = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    for p in [plan().dumps(), encrypted] {
+        let live = Live::new();
+        let mut f = live.fake();
+        assert_eq!(live.run(&mut f, &[], &p), 0);
+        let target = live.target();
+        let taken = f.own_mounts_at.expect("a mount namespace of its own");
+        let changes = |a: &[String]| matches!(a[0].as_str(), "wipefs" | "sfdisk" | "cryptsetup" | "mount") || a[0].starts_with("mkfs");
+        let first = f.calls.iter().position(|(a, _)| changes(a)).unwrap();
+        assert!(taken <= first, "taken only after {:?}", f.calls[first].0);
+        let at = |want: &[&str]| f.calls.iter().rposition(|(a, _)| a.len() >= want.len() && a[..want.len()] == *want).unwrap();
+        let sync = at(&["sync", "-f"]);
+        assert_eq!(f.calls[sync].0[2..], [target.clone(), format!("{target}/boot/efi")], "its / and its EFI partition");
+        assert!(f.calls.iter().rposition(|(a, _)| a[0] == "chroot").unwrap() < sync, "after the new system's last program");
+        assert!(sync < at(&["mount", "--make-rslave", &target]));
+        assert!(at(&["mount", "--make-rslave", &target]) < at(&["umount", "-R", &target]));
+        assert!(at(&["umount", "-R", &target]) < at(&["cryptsetup", "close"]));
+        let out = plain(&f.out);
+        assert_eq!(out.last().unwrap(), "DONE");
+        assert!(!out.iter().any(|l| l.starts_with("WARN the new system")), "{out:?}");
+    }
+    // a manual plan beside Windows: an ext4 /, an xfs /home, Windows' EFI partition kept; each of its file systems once, / first
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows("/dev/vdz");
+    let p = manual_plan(&[
+        (
+            "create",
+            r#"[{"id": "r", "start": 322122547200, "size": 64424509440, "kind": "linux"},
+                {"id": "h", "start": 386547056640, "size": 64424509440, "kind": "linux"}]"#,
+        ),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:r", "mount": "/", "format": "ext4"},
+                {"part": "new:h", "mount": "/home", "format": "xfs"}]"#,
+        ),
+    ]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let target = live.target();
+    let synced = f.program_calls("sync");
+    assert_eq!(synced.len(), 1, "{synced:?}");
+    assert_eq!(synced[0].0[..3], ["sync".to_string(), "-f".to_string(), target.clone()]);
+    let mut rest = synced[0].0[3..].to_vec();
+    rest.sort();
+    assert_eq!(rest, [format!("{target}/boot/efi"), format!("{target}/home")]);
+}
+
+/// LAB-143: a FAT partition that is kept gets the file check before it is mounted, whatever the check says; one that was just
+/// formatted gets none, and no other file system does.
+#[test]
+fn a_kept_fat_partition_is_checked_before_it_is_mounted() {
+    for code in [0, 1] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.disks[0] = Disk::windows("/dev/vdz");
+        f.disks[0].parts[2].fstype = "ext4".into();
+        if code == 1 {
+            f.fail.push(vec!["fsck.fat".into()]);
+        }
+        let p = manual_plan(&[(
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "/dev/vdz3", "mount": "/home", "format": null},
+                {"part": "new:r", "mount": "/", "format": "btrfs"}]"#,
+        )]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        let on = |dev: &str| {
+            let calls = f.calls.iter().map(|(a, _)| a).filter(|a| a.iter().any(|x| x == dev));
+            calls.map(|a| a[0].as_str()).filter(|a| *a != "blkid").collect::<Vec<_>>()
+        };
+        assert_eq!(on("/dev/vdz1"), ["fsck.fat", "mount"]);
+        assert_eq!(on("/dev/vdz3"), ["mount"]);
+        let fstab = live.read("etc/fstab");
+        assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /boot/efi vfat umask=0077 0 2\n"), "{fstab}");
+        assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz3 /home ext4 noatime 0 2\n"), "{fstab}");
+    }
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(f.program_calls("fsck.fat").is_empty(), "made now");
+}
+
+/// YGG-468: without a mount namespace of its own the install stops at step 1, before anything on the disk changes.
+#[test]
+fn no_namespace_of_its_own_stops_before_the_disk_changes() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.own_mounts_fail = true;
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    let out = plain(&f.out);
+    assert!(out.last().unwrap().starts_with("ERROR the install could not get a mount namespace of its own: "), "{out:?}");
+    assert!(out.iter().all(|l| !l.starts_with("STEP 2")), "{out:?}");
+    // only looked at the disks, then the clean-up every stop runs (nothing mounted, so nothing to sync)
+    let changed = |a: &[String]| !matches!(a[0].as_str(), "lsblk" | "findmnt" | "umount") && a[..2] != ["cryptsetup", "close"];
+    assert!(!f.calls.iter().any(|(a, _)| changed(a)), "{:?}", f.calls);
+}
+
+/// YGG-468: an encryption the install opened and could not close is said, after an install and after a stop; without
+/// encryption nothing was opened, and the cleanup's close (which then finds nothing) says nothing. A sync that fails stops
+/// nothing that follows it.
+#[test]
+fn an_encryption_left_open_is_said() {
+    let encrypted = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    let open = "WARN the new system's encryption (example-root) stays open until the computer restarts".to_string();
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(vec!["cryptsetup".into(), "close".into()]);
+    f.fail.push(vec!["sync".into()]);
+    assert_eq!(live.run(&mut f, &[], &encrypted), 0);
+    let out = plain(&f.out);
+    assert_eq!(out[out.len() - 2..], [open.clone(), "DONE".to_string()]);
+    assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted after the failed sync");
+    // a stop once the encryption was open
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(vec!["cryptsetup".into(), "close".into()]);
+    f.fail.push(vec!["mkfs.btrfs".into()]);
+    assert_eq!(live.run(&mut f, &[], &encrypted), 1);
+    let out = plain(&f.out);
+    assert!(out[out.len() - 2].starts_with("ERROR mkfs.btrfs"), "{out:?}");
+    assert_eq!(out[out.len() - 1], open);
+    // not encrypted
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(vec!["cryptsetup".into(), "close".into()]);
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0);
+    let out = plain(&f.out);
+    assert!(!out.iter().any(|l| l.starts_with("WARN") && l.contains("encryption")), "{out:?}");
+    assert_eq!(out.last().unwrap(), "DONE");
 }
 
 const WIFI_PW: &str = "pw-WIFI-3";
@@ -1287,7 +1684,8 @@ impl OsFiles {
     }
 
     /// The made-up computer with the OS's live system: its integration file (its lists in the image) and os-release, and on
-    /// the medium its default applications, its dock and the clean-up and finishing programs it names; its groups exist.
+    /// the medium its default applications, its dock and the clean-up and finishing programs it names; its groups exist; on
+    /// systemd-boot its start-up presets name unified kernel images.
     fn live(&self) -> (Live, fake::Fake) {
         let live = Live::new();
         let conf: String = self.rooted().0.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
@@ -1305,10 +1703,15 @@ impl OsFiles {
                 f.medium.push((p[1..].to_string(), "#!/bin/sh\n".into()));
             }
         }
-        for g in self.configured().groups {
-            if !f.groups.contains(&g) {
-                f.groups.push(g);
+        let os = self.configured();
+        for g in &os.groups {
+            if !f.groups.contains(g) {
+                f.groups.push(g.clone());
             }
+        }
+        // on systemd-boot the start-up presets the OS's clean-up writes, made up as in the other tests
+        if os.boot_loader == install_system::conf::Loader::SystemdBoot {
+            f.uki_presets(&os.id);
         }
         (live, f)
     }
@@ -1367,8 +1770,9 @@ fn an_os_s_own_lists_never_take_its_base_system() {
 /// An OS's settings make its install (OsFiles): its name, system image, target and encrypted system's name follow its
 /// integration file and os-release (docs/INSTALLER.md); its reserved accounts and the live medium's own account (the person's
 /// account its sysusers.d makes, whose saved networks the install hands to the new account) are refused for the new account;
-/// and an encrypted install on the made-up computer names the boot menu after it, starts the kernel with its options, opens
-/// the disk under that name and gives the new account its groups.
+/// and an install on the made-up computer starts the kernel with its options and gives the new account its groups: an
+/// encrypted one, which on GRUB names the boot menu after it and opens the disk under that name, and on systemd-boot puts its
+/// options first on the line every start-up image carries, with / by that name, and the disk in /etc/crypttab under it.
 #[test]
 fn an_os_s_settings_make_its_install() {
     let Some(files) = OsFiles::from_env() else {
@@ -1418,16 +1822,34 @@ fn an_os_s_settings_make_its_install() {
         );
     }
     let (live, mut f) = files.live();
-    let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
-    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
-    let grub = live.read("etc/default/grub");
-    assert!(grub.lines().any(|l| l == format!("GRUB_DISTRIBUTOR={}", os.name)), "{grub}");
-    let cmdline = grub.lines().find_map(|l| l.strip_prefix("GRUB_CMDLINE_LINUX_DEFAULT=")).unwrap_or_else(|| panic!("{grub}"));
-    let cmdline = cmdline.trim_matches('\'');
-    assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
-    assert!(cmdline.split(' ').any(|w| w == format!("root=/dev/mapper/{}", os.mapper)), "{cmdline}");
-    let cryptsetup = f.program_calls("cryptsetup");
-    assert!(cryptsetup.iter().any(|(a, _)| a[1] == "open" && a.last() == Some(&os.mapper)), "{cryptsetup:?}");
+    match os.boot_loader {
+        install_system::conf::Loader::Grub => {
+            let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+            assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+            let grub = live.read("etc/default/grub");
+            assert!(grub.lines().any(|l| l == format!("GRUB_DISTRIBUTOR={}", os.name)), "{grub}");
+            let cmdline = grub.lines().find_map(|l| l.strip_prefix("GRUB_CMDLINE_LINUX_DEFAULT=")).unwrap_or_else(|| panic!("{grub}"));
+            let cmdline = cmdline.trim_matches('\'');
+            assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
+            assert!(cmdline.split(' ').any(|w| w == format!("root=/dev/mapper/{}", os.mapper)), "{cmdline}");
+            let cryptsetup = f.program_calls("cryptsetup");
+            assert!(cryptsetup.iter().any(|(a, _)| a[1] == "open" && a.last() == Some(&os.mapper)), "{cryptsetup:?}");
+        }
+        // systemd-boot (YGG-443, YGG-454): encrypted, opened with the password alone
+        install_system::conf::Loader::SystemdBoot => {
+            assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{:?}", f.out);
+            let cmdline = live.read("etc/kernel/cmdline");
+            assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
+            assert!(cmdline.split(' ').any(|w| w == format!("root=/dev/mapper/{}", os.mapper)), "{cmdline}");
+            assert!(cmdline.ends_with(" rw\n"), "{cmdline}");
+            let crypttab = live.read("etc/crypttab");
+            assert!(
+                crypttab.lines().any(|l| l.starts_with(&format!("{} UUID=", os.mapper)) && l.ends_with(" none x-initrd.attach")),
+                "{crypttab}"
+            );
+            assert_eq!(live.read("boot/loader/loader.conf"), format!("timeout 2\neditor no\ndefault {}-*.efi\n", os.id));
+        }
+    }
     let useradd = &f.program_calls("useradd")[0].0;
     let groups = useradd.iter().position(|a| a == "-G").map(|i| useradd[i + 1].clone());
     assert_eq!(groups, Some(os.groups.join(",")), "{useradd:?}");
@@ -1679,7 +2101,7 @@ fn the_image_hook_is_masked_only_while_the_cleanup_runs() {
     assert_eq!(seen("/usr/local/bin/example-install-finish", None), 1, "{:?}", f.seen);
     assert_eq!(seen("mkinitcpio", Some("the kernel\n")), 2, "both builds saw the package's kernel: {:?}", f.seen);
     assert_eq!(live.read("boot/vmlinuz-linux"), "the kernel\n");
-    assert!(f.out.contains(&"INFO the kernel in /boot follows its package: linux".to_string()), "{:?}", f.out);
+    assert!(f.out.contains(&"INFO the kernel copy /boot/vmlinuz-linux follows its package".to_string()), "{:?}", f.out);
     assert!(!std::path::Path::new(&format!("{}/run/yggdrasil-install", live.target())).join("hooks").exists());
     // a kernel already in place is left alone, and one with an odd package base is passed over
     let live = Live::new();
@@ -2442,4 +2864,1126 @@ fn an_install_lock_holder_for_the_test_beside_it() {
     println!("\nlock held");
     std::io::stdout().flush().unwrap();
     let _ = std::io::stdin().read_to_end(&mut vec![]);
+}
+
+// ------------------------------------------------ systemd-boot (YGG-443)
+
+/// An OS that starts through systemd-boot (`boot_loader = systemd-boot`, and the integration file's `more` lines): its image's
+/// presets make UKIs where the menu finds them, and it has systemd-boot's program (fake::Fake::uki_presets).
+fn on_systemd_boot(more: &str) -> (Live, fake::Fake) {
+    let live = Live::new();
+    let conf = live.dir.path("share/integrations/example-installer.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{text}boot_loader = systemd-boot\n{more}")).unwrap();
+    let mut f = live.fake();
+    f.uki_presets("example");
+    (live, f)
+}
+
+/// The made-up OS as it is, which starts through GRUB.
+fn on_grub() -> (Live, fake::Fake) {
+    let live = Live::new();
+    let f = live.fake();
+    (live, f)
+}
+
+/// The programs run inside the new system, from the program's own name on (the chroot and search path left out).
+fn run_inside(f: &fake::Fake) -> Vec<String> {
+    f.calls.iter().filter(|(a, _)| a[0] == "chroot").map(|(a, _)| a[4..].join(" ")).collect()
+}
+
+/// Every file under a folder of the new system (its path below that folder) and its text.
+fn files_under(live: &Live, dir: &str) -> Vec<(String, String)> {
+    let root = format!("{}/{dir}/", live.target());
+    let mut found = vec![];
+    let mut todo = vec![std::path::PathBuf::from(&root)];
+    while let Some(p) = todo.pop() {
+        if p.is_dir() {
+            todo.extend(std::fs::read_dir(&p).unwrap().flatten().map(|e| e.path()));
+        } else {
+            found.push((p.strip_prefix(&root).unwrap().display().to_string(), std::fs::read_to_string(&p).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The line every start-up image of the made-up install carries: the OS's options, / by its file system's UUID, btrfs's @.
+const SD_CMDLINE: &str = "quiet root=UUID=UUID-OF-_dev_vdz2 rootflags=subvol=@ rw\n";
+const SD_LOADER_CONF: &str = "timeout 2\neditor no\ndefault example-*.efi\n";
+const SD_ENTRY: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
+
+/// The whole disk: a 2 GiB EFI partition that is /boot, bootctl before the image builds (no firmware variable before the
+/// click), the menu's settings, the update unit, and systemd-boot's firmware entry; nothing of GRUB's.
+#[test]
+fn with_systemd_boot_the_whole_disk_starts_from_a_2_gib_efi_partition() {
+    use std::os::unix::fs::PermissionsExt;
+    let (live, mut f) = on_systemd_boot("");
+    let grub_before = fake::medium().into_iter().find(|(p, _)| p == "etc/default/grub").unwrap().1;
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let layout = f.program_calls("sfdisk").iter().find(|(a, _)| a[1] == "--wipe").and_then(|(_, stdin)| stdin.clone()).unwrap();
+    assert_eq!(layout, "label: gpt\nsize=2GiB, type=uefi, name=EFI\ntype=linux, name=Example\n");
+    let fstab = live.read("etc/fstab");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /boot vfat umask=0077 0 2\n"), "{fstab}");
+    assert!(!fstab.contains("/boot/efi"), "{fstab}");
+    assert!(f.calls.iter().any(|(a, _)| *a == ["mount".to_string(), "/dev/vdz1".into(), format!("{}/boot", live.target())]));
+    assert_eq!(live.read("etc/kernel/cmdline"), SD_CMDLINE);
+    let mode = std::fs::metadata(format!("{}/etc/kernel/cmdline", live.target())).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
+    // bootctl inside the new system, with no firmware variable, and the menu's settings; then the images, together
+    let jobs: Vec<Vec<String>> = f.together[0].iter().map(|job| job.iter().map(|a| a[4..].join(" ")).collect()).collect();
+    assert_eq!(jobs, [["mkinitcpio -p linux"], ["mkinitcpio -p linux-lts"]]);
+    let inside = run_inside(&f);
+    let first = inside.iter().position(|c| c.starts_with("bootctl")).unwrap();
+    assert_eq!(
+        inside[first..first + 4],
+        [
+            "bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no",
+            "systemctl enable systemd-boot-update.service",
+            "mkinitcpio -p linux",
+            "mkinitcpio -p linux-lts"
+        ]
+    );
+    for grub in ["grub-install", "grub-mkconfig"] {
+        assert!(!inside.iter().any(|c| c.starts_with(grub)), "{grub}: {inside:?}");
+    }
+    assert_eq!(live.read("etc/default/grub"), grub_before, "GRUB's settings as the image has them");
+    assert_eq!(live.read("boot/loader/loader.conf"), SD_LOADER_CONF);
+    assert_eq!(live.read("boot/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
+    assert_eq!(live.read("boot/EFI/Linux/example-linux.efi"), "MZ linux's unified kernel image\n");
+    assert!(inside.contains(&"systemctl enable systemd-boot-update.service".to_string()), "{inside:?}");
+    let parts: Vec<String> =
+        timing_of(&live, &f).at("parts").as_list().unwrap().iter().map(|p| p.at("name").as_str().unwrap().into()).collect();
+    for part in ["boot loader (bootctl)", "start-up images", "start-up images (mkinitcpio)"] {
+        assert!(parts.iter().any(|p| p == part), "{part}: {parts:?}");
+    }
+    // the firmware's entry for systemd-boot on the new EFI partition, after the click
+    let writes = f.nvram_writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(&writes[0].0[4..], ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p", "1", "-w", "-L", "Example", "-l", SD_ENTRY]);
+    assert!(f.nvram.last().unwrap().ends_with(&format!("HD(1,GPT,PARTUUID-OF-_dev_vdz1)/{SD_ENTRY}")), "{:?}", f.nvram);
+    assert!(!std::path::Path::new(&format!("{}/etc/grub.d/26_windows", live.target())).exists());
+    assert!(!f.out.iter().any(|l| l.contains("Windows")), "{:?}", f.out);
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+}
+
+/// The command line is in place before anything in the new system can build an image (the OS's clean-up may), and for every
+/// image built in step 7; a word of the live medium's in the OS's options stops the install before either. GRUB's installs
+/// get no such file.
+#[test]
+fn the_command_line_comes_before_any_image() {
+    let (live, mut f) = on_systemd_boot("");
+    f.watch.push(("/usr/local/bin/example-install-cleanup".into(), "etc/kernel/cmdline".into()));
+    f.watch.push(("mkinitcpio".into(), "etc/kernel/cmdline".into()));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let line = Some(SD_CMDLINE.to_string());
+    assert_eq!(
+        f.seen,
+        [
+            ("/usr/local/bin/example-install-cleanup".to_string(), line.clone()),
+            ("mkinitcpio".to_string(), line.clone()),
+            ("mkinitcpio".to_string(), line)
+        ]
+    );
+    for word in ["archisobasedir=x", "archisolabel=EXAMPLE", "copytoram", "copytoram=y"] {
+        let (live, mut f) = on_systemd_boot(&format!("kernel_options = quiet {word}\n"));
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{word}");
+        assert_eq!(
+            f.out.last().unwrap(),
+            &format!(
+                "ERROR the kernel options hold {word}, a word of the live medium's: the installed system would look for the medium at every start"
+            )
+        );
+        assert!(f.program_calls("/usr/local/bin/example-install-cleanup").is_empty() && f.program_calls("mkinitcpio").is_empty());
+        assert!(!std::path::Path::new(&format!("{}/etc/kernel/cmdline", live.target())).exists());
+    }
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(!std::path::Path::new(&format!("{}/etc/kernel/cmdline", live.target())).exists(), "GRUB's line is its own");
+}
+
+/// Presets that make no UKI where loader.conf's default finds it, or whose image has no folder to go in, stop the install
+/// before any image is built.
+#[test]
+fn presets_that_make_no_uki_stop_before_any_build() {
+    let none = "ERROR the system's start-up presets make no unified kernel image";
+    let uki_needed = format!("{none}: linux.preset has no default_uki at /boot/EFI/Linux/example-<kernel>.efi");
+    let image = "default_image=\"/var/lib/example/boot/initramfs-linux.img\"\n";
+    for (preset, said) in [
+        (Some("PRESETS=('default')\n".into()), uki_needed.clone()),
+        (Some("PRESETS=('default')\n#default_uki=\"/boot/EFI/Linux/example-linux.efi\"\n".into()), uki_needed.clone()),
+        (Some(format!("PRESETS=('default')\n#{image}")), uki_needed.clone()),
+        (Some(format!("{image}default_uki=\"/boot/EFI/Linux/arch-linux.efi\"\n")), uki_needed.clone()),
+        (Some(format!("{image}default_uki=\"/efi/EFI/Linux/example-linux.efi\"\n")), uki_needed.clone()),
+        (Some(format!("{image}default_uki=\"/boot/EFI/Linux/example-linux.img\"\n")), uki_needed.clone()),
+        (Some(format!("{image}default_uki=\"/boot/EFI/Linux/example-x/linux.efi\"\n")), uki_needed.clone()),
+        (
+            Some("default_image=\"/var/lib/nowhere/initramfs-linux.img\"\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n".into()),
+            "ERROR the start-up preset linux.preset puts its image in /var/lib/nowhere, which is not there".into(),
+        ),
+        (
+            Some("default_image=\"/var/lib/nowhere/initramfs-linux.img\"\n".into()),
+            "ERROR the start-up preset linux.preset puts its image in /var/lib/nowhere, which is not there".into(),
+        ),
+        (None, format!("{none}: /etc/mkinitcpio.d has none")),
+    ] {
+        let (live, mut f) = on_systemd_boot("");
+        f.medium.retain(|(p, _)| p != "etc/mkinitcpio.d/linux.preset" && (preset.is_some() || !p.starts_with("etc/mkinitcpio.d/")));
+        if let Some(text) = &preset {
+            f.medium.push(("etc/mkinitcpio.d/linux.preset".into(), text.clone()));
+        }
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{preset:?}");
+        assert_eq!(f.out.last().unwrap(), &said, "{preset:?}");
+        let inside = run_inside(&f);
+        assert!(!inside.iter().any(|c| c.starts_with("mkinitcpio") || c.starts_with("bootctl")), "{preset:?}: {inside:?}");
+    }
+}
+
+/// bootctl in a chroot may exit 0 having done nothing (--graceful): systemd-boot's program must be on the EFI partition and
+/// be the new system's (not one that was there before), or the install stops before the account; a bootctl that fails stops
+/// it too.
+#[test]
+fn a_bootctl_that_put_nothing_there_stops_the_install() {
+    for older in [None, Some("MZ an older systemd-boot\n")] {
+        let (live, mut f) = on_systemd_boot("");
+        f.answers.push((vec!["bootctl".into()], String::new()));
+        if let Some(older) = older {
+            f.medium.push(("boot/EFI/systemd/systemd-bootx64.efi".into(), older.into()));
+        }
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+        assert_eq!(
+            f.out.last().unwrap(),
+            "ERROR systemd-boot is not on the EFI partition: EFI/systemd/systemd-bootx64.efi is missing there, or is not the new system's",
+            "{older:?}"
+        );
+        assert!(f.program_calls("useradd").is_empty() && f.program_calls("efibootmgr").is_empty());
+        assert!(!std::path::Path::new(&format!("{}/boot/loader/loader.conf", live.target())).exists());
+    }
+    let (live, mut f) = on_systemd_boot("");
+    f.fail.push(vec!["bootctl".into()]);
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR bootctl install --esp-path=/boot failed: failed (made up)");
+    assert!(f.program_calls("mkinitcpio").is_empty() && f.program_calls("useradd").is_empty());
+}
+
+/// As with GRUB: systemd-boot goes onto the EFI partition before the Install click, and the firmware's entries change only
+/// after it.
+#[test]
+fn with_systemd_boot_the_firmware_entry_waits_for_the_install_click() {
+    let (live, mut f) = on_systemd_boot("");
+    let before = f.nvram.clone();
+    let full = plan().dumps();
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
+    let (click, at_ready) = f.at_ready.clone().expect("READY");
+    assert_eq!(at_ready, before, "nothing written to the firmware before the Install click");
+    let early: Vec<String> = f.calls[..click].iter().filter(|(a, _)| a[0] == "chroot").map(|(a, _)| a[4].clone()).collect();
+    assert!(early.contains(&"bootctl".to_string()) && !early.contains(&"efibootmgr".to_string()), "{early:?}");
+    let write = f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some("efibootmgr") && a.contains(&"-c".to_string()));
+    assert!(write.unwrap() > click);
+    assert_eq!(f.nvram.len(), before.len() + 1);
+    assert_eq!(f.nvram[..before.len()], before[..], "the other entries as they were");
+}
+
+/// systemd-boot's file has the same path on every EFI partition: only an entry that names this one (its PARTUUID) is ours.
+#[test]
+fn only_an_entry_on_our_efi_partition_is_left_as_it_is() {
+    // another disk's systemd-boot: ours is written all the same
+    let (live, mut f) = on_systemd_boot("");
+    f.nvram.push(format!("Boot0001* Linux Boot Manager\tHD(1,GPT,PARTUUID-OF-_dev_sdx1)/{SD_ENTRY}"));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(f.nvram_writes().len(), 1);
+    assert!(f.calls.iter().any(|(a, _)| *a == ["blkid", "-s", "PARTUUID", "-o", "value", "/dev/vdz1"]));
+    // one on this EFI partition (its case changed by the firmware): left as it is
+    let (live, mut f) = on_systemd_boot("");
+    f.nvram.push("Boot0001* Example\tHD(1,GPT,partuuid-of-_dev_vdz1)/\\EFI\\SYSTEMD\\SYSTEMD-BOOTX64.EFI".into());
+    let before = f.nvram.clone();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(f.nvram_writes().is_empty());
+    assert_eq!(f.nvram, before);
+    assert!(f.out.contains(&format!("INFO the firmware already has a boot entry for {SD_ENTRY}: left as it is")), "{:?}", f.out);
+}
+
+/// The plan the window makes beside Windows for an OS on systemd-boot: Windows' EFI partition kept, a new 1 GiB boot partition
+/// and / after it, in the free space.
+fn sd_beside_windows() -> String {
+    manual_plan(&[
+        (
+            "create",
+            r#"[{"id": "1", "start": 322122547200, "size": 1073741824, "kind": "xbootldr"},
+                {"id": "2", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#,
+        ),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:1", "mount": "/boot", "format": "vfat"},
+                {"part": "new:2", "mount": "/", "format": "btrfs"}]"#,
+        ),
+    ])
+}
+
+/// Beside Windows: the boot partition (XBOOTLDR) and / are the only partitions made; Windows' EFI partition is /efi and gets
+/// only systemd-boot's program, its marker and its settings (no bootctl, which would replace Windows' fallback copy), every
+/// file of Windows' as it was; systemd-boot lists Windows by itself, so there is no GRUB script, and one line says so.
+#[test]
+fn with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_as_it_is() {
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    let made: Vec<String> = f.program_calls("sfdisk").iter().filter(|(a, _)| a[1] == "--append").map(|(_, i)| i.clone().unwrap()).collect();
+    assert_eq!(made.len(), 2, "{made:?}");
+    assert!(made[0].contains("type=BC13C2FF-59E6-4262-A352-B275FD6F7172"), "the boot partition first, XBOOTLDR's type: {made:?}");
+    assert!(made[1].contains("type=linux"), "{made:?}");
+    assert!(f.program_calls("wipefs").is_empty() && f.program_calls("sfdisk").iter().all(|(a, _)| a[1] != "--part-type"));
+    let fstab = live.read("etc/fstab");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /efi vfat umask=0077 0 2\n"), "{fstab}");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz4 /boot vfat umask=0077 0 2\n"), "{fstab}");
+    assert!(fstab.contains("UUID=UUID-OF-_dev_vdz5 / btrfs"), "{fstab}");
+    assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=UUID=UUID-OF-_dev_vdz5 rootflags=subvol=@ rw\n");
+    assert_eq!(f.program_calls("mkfs.vfat").iter().map(|(a, _)| a.last().unwrap().as_str()).collect::<Vec<_>>(), ["/dev/vdz4"]);
+    assert!(f.program_calls("bootctl").is_empty(), "no bootctl install on Windows' EFI partition");
+    // Windows' EFI partition: its files as they were, and systemd-boot's program, its marker and its settings beside them
+    let mut expected: Vec<(String, String)> = fake::windows_esp_files();
+    expected.extend([
+        ("EFI/systemd/systemd-bootx64.efi".to_string(), "MZ systemd-boot\n".to_string()),
+        ("loader/entries.srel".into(), "type1\n".into()),
+        ("loader/loader.conf".into(), SD_LOADER_CONF.into()),
+    ]);
+    expected.sort();
+    assert_eq!(files_under(&live, "efi"), expected);
+    for (a, _) in &f.calls {
+        assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
+        if a.iter().any(|x| x == "/dev/vdz1") {
+            assert!(a[0] == "blkid" || a[..2] == ["fsck.fat", "-a"] || (a[0] == "mount" && a.len() == 3), "{a:?}");
+        }
+    }
+    let windows: Vec<&String> = f.out.iter().filter(|l| l.contains("Windows")).collect();
+    assert_eq!(
+        windows,
+        ["INFO Windows' boot manager is on the EFI partition /dev/vdz1: Windows is in the boot menu (hold the space bar while the computer starts)"]
+    );
+    assert!(!std::path::Path::new(&format!("{}/etc/grub.d/26_windows", live.target())).exists());
+    let writes = f.nvram_writes();
+    assert_eq!(&writes[0].0[4..], ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p", "1", "-w", "-L", "Example", "-l", SD_ENTRY]);
+}
+
+/// An EFI partition kept that an earlier install of the same OS used: its UKIs, its snapshot entries (their sort-key is the
+/// OS's) and the files they name go (one line says which), after the Install click: until then the EFI partition is as it
+/// was, since another system may start from it. Another system's files stay, its snapshot entries and their files too; its
+/// loader.conf is kept once beside ours, and systemd-boot's program is the new system's.
+#[test]
+fn an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition() {
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    let earlier = [
+        ("EFI/Linux/example-linux.efi", "MZ an earlier Example"),
+        ("EFI/Linux/example-linux-lts.efi", "MZ an earlier Example"),
+        ("EFI/Linux/arch-linux.efi", "MZ another system"),
+        ("loader/entries/snapshot-3-linux.conf", "title an earlier snapshot\nsort-key example-snapshot-3\nuki /snapshots/3/linux.efi\n"),
+        (
+            "loader/entries/snapshot-7-otheros.conf",
+            "title another system's snapshot\nsort-key otheros-snapshot-7\nuki /snapshots/7/otheros.efi\n",
+        ),
+        ("loader/entries/arch.conf", "title another system\n"),
+        ("snapshots/3/linux.efi", "MZ an earlier snapshot"),
+        ("snapshots/7/otheros.efi", "MZ another system's snapshot"),
+        ("loader/loader.conf", "default arch-*.efi\n"),
+        ("EFI/systemd/systemd-bootx64.efi", "MZ an older systemd-boot"),
+    ];
+    f.disks[0].parts[0].files.extend(earlier.iter().map(|(p, t)| (p.to_string(), t.to_string())));
+    // during the image builds and after the click (the account), before step 9: as they were
+    for program in ["mkinitcpio", "useradd"] {
+        for path in ["efi/EFI/Linux/example-linux.efi", "efi/loader/entries/snapshot-3-linux.conf", "efi/loader/loader.conf"] {
+            f.watch.push((program.into(), path.into()));
+        }
+    }
+    let full = sd_beside_windows();
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
+    assert!(f.at_ready.is_some(), "a two-part plan");
+    assert_eq!(f.seen.len(), 9, "{:?}", f.seen);
+    assert!(f.seen.iter().all(|(_, s)| s.is_some()), "nothing there changed before step 9: {:?}", f.seen);
+    assert!(f.seen.iter().any(|(_, s)| s.as_deref() == Some("default arch-*.efi\n")));
+    let on_esp: Vec<String> = files_under(&live, "efi").into_iter().map(|(p, _)| p).collect();
+    for gone in ["EFI/Linux/example-linux.efi", "EFI/Linux/example-linux-lts.efi", "loader/entries/snapshot-3-linux.conf"] {
+        assert!(!on_esp.iter().any(|p| p == gone), "{gone}: {on_esp:?}");
+    }
+    assert!(!std::path::Path::new(&format!("{}/efi/snapshots/3", live.target())).exists(), "its emptied folder too");
+    for stays in
+        ["EFI/Linux/arch-linux.efi", "loader/entries/arch.conf", "loader/entries/snapshot-7-otheros.conf", "snapshots/7/otheros.efi"]
+    {
+        assert!(on_esp.iter().any(|p| p == stays), "{stays}: {on_esp:?}");
+    }
+    assert!(f.out.contains(
+        &"INFO an earlier Example install's start-up files are removed from the EFI partition: EFI/Linux/example-linux-lts.efi, EFI/Linux/example-linux.efi, loader/entries/snapshot-3-linux.conf, snapshots/3/linux.efi".to_string()
+    ), "{:?}", f.out);
+    assert_eq!(live.read("efi/loader/loader.conf"), SD_LOADER_CONF);
+    assert_eq!(live.read("efi/loader/loader.conf.before-example"), "default arch-*.efi\n");
+    assert!(f.out.contains(
+        &"INFO the EFI partition's loader.conf is replaced; the one it had is kept as loader/loader.conf.before-example".to_string()
+    ));
+    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
+    assert!(!on_esp.iter().any(|p| p.ends_with(".part")), "{on_esp:?}");
+    // a second install keeps the first copy of the other system's settings
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.disks[0].parts[0].files.push(("loader/loader.conf".into(), SD_LOADER_CONF.into()));
+    f.disks[0].parts[0].files.push(("loader/loader.conf.before-example".into(), "default arch-*.efi\n".into()));
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    assert_eq!(live.read("efi/loader/loader.conf.before-example"), "default arch-*.efi\n");
+    assert!(!f.out.iter().any(|l| l.contains("loader.conf is replaced") || l.contains("an earlier")), "{:?}", f.out);
+}
+
+/// An existing partition chosen as the boot partition and formatted gets XBOOTLDR's type, as one chosen as the EFI partition
+/// gets the EFI type: systemd-boot and bootctl find it by its type, so a failure to set it stops the install.
+#[test]
+fn an_existing_partition_formatted_as_boot_gets_xbootldrs_type() {
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.disks[0].parts.push(fake::Partition {
+        n: 4,
+        start: 322122547200 / 512,
+        sectors: 1073741824 / 512,
+        fstype: "vfat".into(),
+        efi: false,
+        mounted: false,
+        fat_free: None,
+        files: vec![],
+        ntfs: None,
+    });
+    let p = manual_plan(&[
+        ("create", r#"[{"id": "r", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "/dev/vdz4", "mount": "/boot", "format": "vfat"},
+                {"part": "new:r", "mount": "/", "format": "btrfs"}]"#,
+        ),
+    ]);
+    let disk = f.disks.clone();
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let typed: Vec<&Vec<String>> = f.program_calls("sfdisk").into_iter().map(|(a, _)| a).filter(|a| a[1] == "--part-type").collect();
+    assert_eq!(typed, [&["sfdisk", "--part-type", "/dev/vdz", "4", "BC13C2FF-59E6-4262-A352-B275FD6F7172"].map(String::from).to_vec()]);
+    let (live, mut f) = on_systemd_boot("");
+    f.disks = disk;
+    f.fail.push(vec!["sfdisk".into(), "--part-type".into()]);
+    assert_eq!(live.run(&mut f, &[], &p), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR sfdisk --part-type /dev/vdz failed: failed (made up)");
+    assert!(f.program_calls("mkfs.vfat").is_empty(), "nothing formatted");
+}
+
+/// An EFI partition and a boot partition both made now (chosen by hand): the EFI partition is /efi and bootctl installs onto it
+/// with /boot as the boot partition, the fallback copy too; the UKIs are on the boot partition, and nothing is said of an
+/// earlier install. A hand-written plan whose new /boot is of another kind is refused before anything changes.
+#[test]
+fn an_efi_partition_and_a_boot_partition_both_made_now() {
+    let creates = |boot_kind: &str| {
+        format!(
+            r#"[{{"id": "e", "start": 1048576, "size": 536870912, "kind": "efi"}},
+                {{"id": "b", "start": 537919488, "size": 1073741824, "kind": "{boot_kind}"}},
+                {{"id": "r", "start": 1611661312, "size": 107374182400, "kind": "linux"}}]"#
+        )
+    };
+    let uses = r#"[{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:b", "mount": "/boot", "format": "vfat"},
+                   {"part": "new:r", "mount": "/", "format": "btrfs"}]"#;
+    let p = manual_plan(&[("new_table", "true"), ("create", &creates("xbootldr")), ("use", uses)]);
+    let (live, mut f) = on_systemd_boot("");
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let made: Vec<String> = f.program_calls("sfdisk").iter().filter(|(a, _)| a[1] == "--append").map(|(_, i)| i.clone().unwrap()).collect();
+    assert!(made[0].ends_with("type=uefi\n") && made[1].ends_with("type=BC13C2FF-59E6-4262-A352-B275FD6F7172\n"), "{made:?}");
+    assert_eq!(
+        run_inside(&f).iter().find(|c| c.starts_with("bootctl")).unwrap(),
+        "bootctl install --esp-path=/efi --boot-path=/boot --variables=no --random-seed=no --make-entry-directory=no"
+    );
+    let fstab = live.read("etc/fstab");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /efi vfat umask=0077 0 2\n"), "{fstab}");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz2 /boot vfat umask=0077 0 2\n"), "{fstab}");
+    assert_eq!(live.read("efi/loader/loader.conf"), SD_LOADER_CONF);
+    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
+    assert_eq!(live.read("efi/EFI/BOOT/BOOTX64.EFI"), "MZ systemd-boot\n");
+    assert_eq!(live.read("boot/EFI/Linux/example-linux.efi"), "MZ linux's unified kernel image\n");
+    assert!(!std::path::Path::new(&format!("{}/boot/loader/loader.conf", live.target())).exists(), "loader.conf is the EFI partition's");
+    assert!(!f.out.iter().any(|l| l.contains("an earlier") || l.contains("loader.conf is replaced")), "{:?}", f.out);
+    assert_eq!(&f.nvram_writes()[0].0[4..], ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p", "1", "-w", "-L", "Example", "-l", SD_ENTRY]);
+    // its /boot made as a plain Linux partition: systemd-boot would not find it
+    let (live, mut f) = on_systemd_boot("");
+    let p = manual_plan(&[("new_table", "true"), ("create", &creates("linux")), ("use", uses)]);
+    assert_eq!(live.run(&mut f, &[], &p), 2);
+    assert_eq!(f.out.last().unwrap(), "ERROR a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot");
+    assert!(devices_touched(&f).is_empty(), "{:?}", f.calls);
+}
+
+/// A preset whose PRESETS leave out `default` builds no UKI, and mkinitcpio exits 0 all the same: the install stops before the
+/// account, as the new system would not be in the menu.
+#[test]
+fn a_preset_that_builds_no_uki_stops_the_install() {
+    let (live, mut f) = on_systemd_boot("");
+    for (path, text) in f.medium.iter_mut() {
+        if path == "etc/mkinitcpio.d/linux-lts.preset" {
+            *text = text.replace("PRESETS=('default')", "PRESETS=('fallback')");
+        }
+    }
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(
+        f.out.last().unwrap(),
+        "ERROR the start-up preset linux-lts.preset made no unified kernel image at /boot/EFI/Linux/example-linux-lts.efi"
+    );
+    assert_eq!(f.program_calls("mkinitcpio").len(), 2, "after the builds");
+    assert!(f.program_calls("useradd").is_empty() && f.nvram_writes().is_empty());
+}
+
+/// Presets that name only the start-up image, for an OS whose own hook after mkinitcpio's image makes the UKI (Labyrinth OS's
+/// snapshot keeper): the images are looked for where the menu finds them, and the kernel's copy goes where the preset reads
+/// it, on / and not in /boot. systemd-boot and the menu's settings are on the EFI
+/// partition before the first build, since that hook asks the file system of /boot whether it is sound before it writes.
+#[test]
+fn the_os_s_own_hook_may_make_the_ukis() {
+    let (live, mut f) = on_systemd_boot("");
+    f.hook_presets("example");
+    let copy = "var/lib/example/boot/vmlinuz-linux";
+    for path in [copy, "boot/EFI/systemd/systemd-bootx64.efi", "boot/loader/loader.conf"] {
+        f.watch.push(("mkinitcpio".into(), path.into()));
+    }
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let seen: Vec<&str> = f.seen.iter().map(|(_, s)| s.as_deref().unwrap_or("missing")).collect();
+    assert_eq!(seen, ["the kernel\n", "MZ systemd-boot\n", SD_LOADER_CONF, "the kernel\n", "MZ systemd-boot\n", SD_LOADER_CONF]);
+    assert!(f.out.contains(&format!("INFO the kernel copy /{copy} follows its package")), "{:?}", f.out);
+    let boot: Vec<String> = files_under(&live, "boot").into_iter().map(|(p, _)| p).collect();
+    assert!(!boot.iter().any(|p| p.contains("vmlinuz")), "{boot:?}");
+    assert!(boot.contains(&"EFI/Linux/example-linux.efi".into()) && boot.contains(&"EFI/Linux/example-linux-lts.efi".into()), "{boot:?}");
+    // beside Windows too: its EFI partition gets nothing before the Install click
+    let (live, mut f) = on_systemd_boot("");
+    f.hook_presets("example");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.watch.push(("mkinitcpio".into(), "efi/EFI/systemd/systemd-bootx64.efi".into()));
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    assert!(f.seen.len() == 2 && f.seen.iter().all(|(_, s)| s.is_none()), "{:?}", f.seen);
+    assert_eq!(live.read("boot/EFI/Linux/example-linux.efi"), "MZ linux's unified kernel image\n");
+}
+
+/// The same presets on an OS whose hook made nothing (it is not there), or failed and said why: the install stops before the
+/// account, as the new system would not be in the menu.
+#[test]
+fn a_hook_that_made_no_uki_stops_the_install() {
+    let (live, mut f) = on_systemd_boot("");
+    f.hook_presets("example");
+    f.uki_hook = None;
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(
+        f.out.last().unwrap(),
+        "ERROR the start-up preset linux-lts.preset made no unified kernel image at /boot/EFI/Linux/example-linux-lts.efi"
+    );
+    assert!(f.program_calls("useradd").is_empty() && f.nvram_writes().is_empty());
+    let (live, mut f) = on_systemd_boot("");
+    f.hook_presets("example");
+    let says = "labyrinth-boot-keeper: /boot is not sound: nothing written\n";
+    f.fail_saying.push((["mkinitcpio", "-p", "linux"].map(String::from).to_vec(), "==> Image generation successful\n", says));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), &format!("ERROR mkinitcpio -p linux failed: {}", says.trim_end()));
+    assert!(f.program_calls("useradd").is_empty() && f.nvram_writes().is_empty());
+}
+
+/// Where a kernel's copy goes: where its preset reads it on systemd-boot (`default_kver` before `ALL_kver`, as mkinitcpio takes
+/// them), and to /boot when the preset names a version, the package's own file, a path with `..` in it or nothing, or when
+/// there is no preset; to /boot with GRUB whatever the preset says.
+#[test]
+fn a_kernel_s_copy_goes_where_its_preset_reads_it() {
+    let own = "/var/lib/example/boot/k";
+    let boot = "/boot/vmlinuz-linux";
+    for (kver, place) in [
+        (format!("ALL_kver='{own}'\n"), own),
+        (format!("ALL_kver={boot}\ndefault_kver=\"{own}\"\n"), own),
+        (format!("ALL_kver={own}\ndefault_kver={boot}\n"), boot),
+        (format!("ALL_kver={own}\nfallback_kver={boot}\n"), own),
+        ("ALL_kver=6.99-1-example\n".into(), boot),
+        ("ALL_kver=/usr/lib/modules/6.99-1-example/vmlinuz\n".into(), boot),
+        (format!("ALL_kver={own}/../../../../../k\n"), boot),
+        (format!("#ALL_kver={own}\n"), boot),
+    ] {
+        let (live, mut f) = on_systemd_boot("");
+        f.hook_presets("example");
+        for (path, text) in f.medium.iter_mut().filter(|(p, _)| p == "etc/mkinitcpio.d/linux.preset") {
+            let rest: String = text.lines().filter(|l| !l.starts_with("ALL_kver=")).map(|l| format!("{l}\n")).collect();
+            *text = format!("{kver}{rest}");
+            assert!(path.ends_with("linux.preset") && text.contains("default_image="));
+        }
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{kver}: {:?}", f.out);
+        let copied: Vec<&String> = f.out.iter().filter(|l| l.contains("follows its package")).collect();
+        assert_eq!(copied, [&format!("INFO the kernel copy {place} follows its package")], "{kver}");
+        assert_eq!(live.read(&place[1..]), "the kernel\n", "{kver}");
+    }
+    let live = Live::new();
+    let mut f = live.fake();
+    f.medium.retain(|(p, _)| p != "etc/mkinitcpio.d/linux.preset" && p != "boot/vmlinuz-linux");
+    f.medium.push(("etc/mkinitcpio.d/linux.preset".into(), format!("ALL_kver={own}\nPRESETS=('default')\n")));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(live.read(&boot[1..]), "the kernel\n", "GRUB starts the kernel in /boot");
+    assert!(!std::path::Path::new(&format!("{}{own}", live.target())).exists());
+}
+
+/// A kernel's copy on / may be read by all, as the package has it, whatever mode a new file of the program's gets; on FAT,
+/// which refuses a mode of a file's own, none is set: on systemd-boot's /boot and on an EFI partition at /efi. GRUB's /boot is
+/// on /. The test runs itself again in a process whose new files are its own only.
+#[test]
+fn a_kernel_s_copy_gets_a_mode_on_the_root_only() {
+    use std::os::unix::fs::PermissionsExt;
+    const AGAIN: &str = "INSTALL_SYSTEM_TEST_UMASK";
+    if std::env::var_os(AGAIN).is_none() {
+        let own = std::env::current_exe().unwrap();
+        let r = std::process::Command::new("sh")
+            .args(["-c", "umask 077; exec \"$0\" --exact a_kernel_s_copy_gets_a_mode_on_the_root_only"])
+            .arg(own)
+            .env(AGAIN, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&r.stdout);
+        assert!(r.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    for (systemd_boot, place, plan, mode) in [
+        (true, "/var/lib/example/boot/vmlinuz-linux", plan().dumps(), 0o644),
+        (true, "/boot/vmlinuz-linux", plan().dumps(), 0o600),
+        (true, "/boot/vmlinuz-linux", sd_beside_windows(), 0o600),
+        (true, "/efi/vmlinuz-linux", sd_beside_windows(), 0o600),
+        (false, "/boot/vmlinuz-linux", plan().dumps(), 0o644),
+    ] {
+        let (live, mut f) = if systemd_boot { on_systemd_boot("") } else { on_grub() };
+        if plan == sd_beside_windows() {
+            f.disks[0] = Disk::windows("/dev/vdz");
+        }
+        f.medium.retain(|(p, _)| p != "boot/vmlinuz-linux");
+        for (_, text) in f.medium.iter_mut().filter(|(p, _)| p == "etc/mkinitcpio.d/linux.preset") {
+            *text = text.replace("/boot/vmlinuz-linux", place);
+        }
+        assert_eq!(live.run(&mut f, &[], &plan), 0, "{place}: {:?}", f.out);
+        assert_eq!(live.read(&place[1..]), "the kernel\n", "{place}");
+        let is = std::fs::metadata(format!("{}{place}", live.target())).unwrap().permissions().mode() & 0o777;
+        assert_eq!(is, mode, "{place}, systemd-boot: {systemd_boot}");
+    }
+}
+
+// ------------------------------------------------ an encrypted disk on systemd-boot (YGG-454)
+
+/// A plan (JSON text) with the disk encrypted, its password DISK_PW.
+fn encrypted(full: &str) -> String {
+    let mut p = install_system::pyjson::loads(full, 20).unwrap();
+    if let install_system::pyjson::Py::Dict(d) = &mut p {
+        d.insert("encrypt".into(), install_system::pyjson::loads("true", 20).unwrap());
+        d.insert("encrypt_password".into(), install_system::pyjson::loads(&format!("\"{DISK_PW}\""), 20).unwrap());
+    }
+    p.dumps()
+}
+
+/// The install key's bytes, as the made-up computer makes them (System::random).
+const INSTALL_KEY: u8 = 0x5a;
+/// The install key's file as a watch reads it: from the new system's folder, beside which the live system's key folder is.
+const KEY_SEEN_FROM_TARGET: &str = "../keys/crypto_keyfile.bin";
+
+/// Every file of the new system that holds the install key's bytes.
+fn files_with_the_key(live: &Live) -> Vec<String> {
+    let key = vec![INSTALL_KEY; 4096];
+    let mut found = vec![];
+    let mut todo = vec![std::path::PathBuf::from(live.target())];
+    while let Some(p) = todo.pop() {
+        if p.is_dir() && !p.is_symlink() {
+            todo.extend(std::fs::read_dir(&p).unwrap().flatten().map(|e| e.path()));
+        } else if std::fs::read(&p).is_ok_and(|b| b.windows(key.len()).any(|w| w == key)) {
+            found.push(p.display().to_string());
+        }
+    }
+    found
+}
+
+/// An encrypted disk on systemd-boot: the install key's slot made first and the password's without GRUB's limits (cryptsetup's
+/// own threads and memory), /etc/crypttab's line for the disk in place when the images are built, the drop-in with sd-encrypt
+/// and no key file, / by its mapper on the command line. The key opens the disk until the end of step 9: its slot is removed
+/// after the Install click and the boot entry, before the OS's last checks, and the key is forgotten then; no copy of it is in
+/// the new system. GRUB's install of the same plan keeps its calls (`passwords_only_on_standard_input`).
+#[test]
+fn an_encrypted_disk_on_systemd_boot_opens_with_the_password_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (live, mut f) = on_systemd_boot("");
+    let key = format!("{}/crypto_keyfile.bin", live.host.keys);
+    f.watch.push(("mkinitcpio".into(), "etc/crypttab".into()));
+    for program in ["efibootmgr", "/usr/local/bin/example-install-finish"] {
+        f.watch.push((program.into(), KEY_SEEN_FROM_TARGET.into()));
+    }
+    let full = encrypted(&plan().dumps());
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
+    let crypt: Vec<String> = f.program_calls("cryptsetup").iter().map(|(a, _)| a.join(" ")).collect();
+    assert_eq!(
+        crypt,
+        [
+            format!(
+                "cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --label Example-crypt --key-file {key} /dev/vdz2"
+            ),
+            format!("cryptsetup luksAddKey --batch-mode --pbkdf argon2id --iter-time 2000 --key-file {key} /dev/vdz2 -"),
+            format!("cryptsetup open --key-file {key} /dev/vdz2 example-root"),
+            format!("cryptsetup luksRemoveKey --batch-mode --key-file {key} /dev/vdz2"),
+            "cryptsetup close example-root".to_string(),
+        ]
+    );
+    // the password only on the standard input of its own slot's luksAddKey, exactly
+    for (argv, stdin) in &f.calls {
+        assert!(!argv.iter().any(|a| a.contains(DISK_PW)), "{argv:?}");
+        if stdin.as_deref().is_some_and(|s| s.contains(DISK_PW)) {
+            assert_eq!((argv[1].as_str(), stdin.as_deref()), ("luksAddKey", Some(DISK_PW)));
+        }
+    }
+    // the key's slot goes after the click and the boot entry, before the OS's last checks
+    let (click, _) = f.at_ready.clone().expect("READY");
+    let at = |want: &dyn Fn(&[String]) -> bool| f.calls.iter().position(|(a, _)| want(a)).unwrap();
+    let entry = at(&|a| a.get(4).map(String::as_str) == Some("efibootmgr") && a.contains(&"-c".to_string()));
+    let removed = at(&|a| a[..2] == ["cryptsetup", "luksRemoveKey"]);
+    let finish = at(&|a| a.get(4).map(String::as_str) == Some("/usr/local/bin/example-install-finish"));
+    assert!(click < entry && entry < removed && removed < finish, "{click} {entry} {removed} {finish}");
+    // what the start-up images are built with, and when the key was there
+    let crypttab = "# Written by yggdrasil-install-system. <name> <device> <key file> <options>\nexample-root UUID=UUID-OF-_dev_vdz2 none x-initrd.attach\n";
+    let the_key = Some(String::from_utf8(vec![INSTALL_KEY; 4096]).unwrap());
+    let seen = |prog: &str| f.seen.iter().filter(|(p, _)| p == prog).map(|(_, s)| s.clone()).collect::<Vec<_>>();
+    assert_eq!(seen("mkinitcpio"), [Some(crypttab.to_string()), Some(crypttab.to_string())], "sd-encrypt copies its line");
+    assert_eq!(seen("efibootmgr"), [the_key.clone(), the_key], "the key while the boot entry is written");
+    assert_eq!(seen("/usr/local/bin/example-install-finish"), [None], "and gone before the last checks");
+    assert!(!std::path::Path::new(&live.host.keys).exists(), "the key is forgotten");
+    assert!(f.out.contains(&"INFO the install's own key removed from the encrypted disk: only the password opens it".to_string()));
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+    // the new system: crypttab (root's, as its package makes it), / by its mapper and no rd.luks words, sd-encrypt without a key
+    // file, and no copy of the key anywhere
+    assert_eq!(live.read("etc/crypttab"), crypttab);
+    let mode = std::fs::metadata(format!("{}/etc/crypttab", live.target())).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=/dev/mapper/example-root rootflags=subvol=@ rw\n");
+    let dropin = live.read("etc/mkinitcpio.conf.d/example-encrypt.conf");
+    assert!(dropin.contains("\"sd-encrypt\" opens it") && dropin.contains("_ly+=(sd-encrypt)"), "{dropin}");
+    assert!(!dropin.contains("FILES") && !dropin.contains("crypto_keyfile"), "{dropin}");
+    assert!(!std::path::Path::new(&format!("{}/crypto_keyfile.bin", live.target())).exists());
+    assert_eq!(files_with_the_key(&live), Vec::<String>::new());
+    assert_eq!(f.random_calls, 1);
+    assert!(!live.read("etc/default/grub").contains("rd.luks"), "GRUB's settings as the image has them");
+}
+
+/// An encrypted install on systemd-boot that stops forgets the install key, wherever it stops: before the copy, at the account,
+/// at the boot entry (its slot still on the disk, the key gone with the live system's copy), and when the slot cannot be
+/// removed, which stops the install before the OS's last checks.
+#[test]
+fn a_stopped_encrypted_systemd_boot_install_forgets_the_install_key() {
+    for failing in [&["mkfs.btrfs"][..], &["useradd"], &["efibootmgr", "-q"], &["cryptsetup", "luksRemoveKey"]] {
+        let (live, mut f) = on_systemd_boot("");
+        f.fail.push(failing.iter().map(|s| s.to_string()).collect());
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1, "{failing:?}: {:?}", f.out);
+        assert!(f.program_calls("cryptsetup").iter().any(|(a, _)| a[1] == "open"), "{failing:?}: stopped after the disk was opened");
+        assert!(!std::path::Path::new(&live.host.keys).exists(), "{failing:?}: the key is forgotten");
+        assert!(f.program_calls("/usr/local/bin/example-install-finish").is_empty(), "{failing:?}");
+        assert_eq!(f.calls.last().unwrap().0, ["cryptsetup", "close", "example-root"], "{failing:?}");
+        let removals = f.program_calls("cryptsetup").iter().filter(|(a, _)| a[1] == "luksRemoveKey").count();
+        assert_eq!(removals, usize::from(failing[0] == "cryptsetup"), "{failing:?}");
+    }
+    let (live, mut f) = on_systemd_boot("");
+    f.fail.push(vec!["cryptsetup".into(), "luksRemoveKey".into()]);
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1);
+    assert!(
+        f.out.contains(&"ERROR the install's own key could not be removed from the encrypted disk /dev/vdz2: failed (made up)".to_string()),
+        "{:?}",
+        f.out
+    );
+}
+
+/// sd-encrypt needs start-up images built with systemd: an encrypted plan on systemd-boot whose medium's mkinitcpio.conf has
+/// no `systemd` hook is refused in step 1 (and by --preflight, before the window's disk question), before anything changes.
+/// Unencrypted, or on GRUB, the same medium installs.
+#[test]
+fn an_encrypted_disk_on_systemd_boot_needs_images_built_with_systemd() {
+    let busybox = "HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block encrypt filesystems fsck)\n";
+    let refused = "ERROR encryption with systemd-boot needs start-up images built with systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk";
+    let (live, mut f) = on_systemd_boot("");
+    live.dir.write("mkinitcpio.conf", busybox);
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1);
+    assert_eq!(f.out.last().unwrap(), refused);
+    assert!(devices_touched(&f).is_empty(), "{:?}", f.calls);
+    assert!(!std::path::Path::new(&live.host.keys).exists());
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &["--preflight"], &first_part(&encrypted(&plan().dumps()))), 1);
+    assert_eq!(f.out, [refused]);
+    let mut f = live.fake();
+    f.uki_presets("example");
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "unencrypted: {:?}", f.out);
+    let live = Live::new();
+    live.dir.write("mkinitcpio.conf", busybox);
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "GRUB: {:?}", f.out);
+}
+
+/// Beside Windows (the layout systemd-boot's boot partition is for), encrypted: / is the new partition after the boot partition,
+/// opened by its mapper; the install key's slot goes at the end of step 9, after systemd-boot reached Windows' EFI partition;
+/// nothing of the key is on the boot partition or on Windows' EFI partition.
+#[test]
+fn an_encrypted_disk_on_systemd_boot_beside_windows() {
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.watch.push(("efibootmgr".into(), "efi/EFI/systemd/systemd-bootx64.efi".into()));
+    assert_eq!(live.run(&mut f, &[], &encrypted(&sd_beside_windows())), 0, "{:?}", f.out);
+    let key = format!("{}/crypto_keyfile.bin", live.host.keys);
+    let crypt: Vec<String> = f.program_calls("cryptsetup").iter().map(|(a, _)| a.join(" ")).collect();
+    assert_eq!(crypt[1], format!("cryptsetup luksAddKey --batch-mode --pbkdf argon2id --iter-time 2000 --key-file {key} /dev/vdz5 -"));
+    assert_eq!(crypt[3], format!("cryptsetup luksRemoveKey --batch-mode --key-file {key} /dev/vdz5"));
+    assert_eq!(
+        live.read("etc/crypttab"),
+        "# Written by yggdrasil-install-system. <name> <device> <key file> <options>\nexample-root UUID=UUID-OF-_dev_vdz5 none x-initrd.attach\n"
+    );
+    assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=/dev/mapper/example-root rootflags=subvol=@ rw\n");
+    assert!(
+        f.seen.iter().all(|(_, s)| s.as_deref() == Some("MZ systemd-boot\n")),
+        "systemd-boot on Windows' EFI partition first: {:?}",
+        f.seen
+    );
+    let entry = f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some("efibootmgr") && a.contains(&"-c".to_string()));
+    let removed = f.calls.iter().position(|(a, _)| a[..2] == ["cryptsetup", "luksRemoveKey"]);
+    assert!(entry.unwrap() < removed.unwrap());
+    assert_eq!(files_with_the_key(&live), Vec::<String>::new());
+    assert!(!std::path::Path::new(&live.host.keys).exists());
+}
+
+/// Step 1 reads the medium's mkinitcpio.conf as mkinitcpio does (bash sources it): a comment that names systemd or an earlier
+/// HOOKS line that a later one replaces does not pass for systemd's, and an array over several lines, with tabs and quotes, or
+/// one that grows with `HOOKS+=` does.
+#[test]
+fn the_medium_s_hooks_are_read_as_mkinitcpio_reads_them() {
+    let refused = "ERROR encryption with systemd-boot needs start-up images built with systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk";
+    for busybox in [
+        "HOOKS=(base udev autodetect modconf kms keyboard block filesystems fsck) # sd-encrypt needs systemd\n",
+        "HOOKS=(base systemd autodetect modconf kms keyboard block filesystems fsck)\nHOOKS=(base udev autodetect modconf kms keyboard block filesystems fsck)\n",
+    ] {
+        let (live, mut f) = on_systemd_boot("");
+        live.dir.write("mkinitcpio.conf", busybox);
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1, "{busybox}: {:?}", f.out);
+        assert_eq!(f.out.last().unwrap(), refused, "{busybox}");
+        assert!(devices_touched(&f).is_empty(), "{busybox}: {:?}", f.calls);
+    }
+    for systemd in [
+        "HOOKS=(\n  base\n\tsystemd\n  \"autodetect\" 'modconf'\n  block filesystems fsck\n)\n",
+        "HOOKS=(base)\nHOOKS+=(systemd autodetect modconf block filesystems fsck)\n",
+    ] {
+        // the image's own file is the medium's
+        let (live, mut f) = on_systemd_boot("");
+        live.dir.write("mkinitcpio.conf", systemd);
+        f.medium.retain(|(p, _)| p != "etc/mkinitcpio.conf");
+        f.medium.push(("etc/mkinitcpio.conf".into(), systemd.into()));
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{systemd}: {:?}", f.out);
+    }
+}
+
+/// Before the images are built (step 7) the new system's own settings are read as mkinitcpio reads them for each preset
+/// (bash, inside the new system): its mkinitcpio.conf and the drop-ins in /etc/mkinitcpio.conf.d in mkinitcpio's order, ours
+/// included, or the preset's own configuration file, without them. An image without the systemd and sd-encrypt hooks could
+/// not ask for the password, so the install stops there, before any image is built and with the install key's slot still on
+/// the disk (and the key forgotten). An OS's drop-ins that keep both, conditions and all, pass.
+#[test]
+fn an_encrypted_disk_on_systemd_boot_stops_before_images_that_would_not_open_it() {
+    let busybox = "HOOKS=(base udev autodetect modconf kms keyboard keymap block filesystems fsck)\n";
+    let preset = "ALL_config=\"/etc/mkinitcpio.conf\"\nALL_kver=\"/boot/vmlinuz-linux\"\nPRESETS=('default')\ndefault_image=\"/var/lib/example/boot/initramfs-linux.img\"\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n";
+    let plain_busybox = "base udev autodetect modconf kms keyboard keymap block filesystems fsck";
+    let busybox_with = "base udev autodetect modconf kms keyboard keymap block sd-encrypt filesystems fsck";
+    let without = "base systemd autodetect modconf kms keyboard sd-vconsole block filesystems fsck";
+    let later = format!("HOOKS=({without})\n");
+    // the file the new system gets, and each preset's hooks that the install names (linux-lts's first; None: it has both)
+    let cases: [(&str, &str, Option<&str>, &str); 5] = [
+        // a drop-in after ours: busybox, and no sd-encrypt either
+        ("etc/mkinitcpio.conf.d/zz-busybox.conf", busybox, Some(plain_busybox), plain_busybox),
+        // one before ours: sd-encrypt placed, in a busybox image
+        ("etc/mkinitcpio.conf.d/00-busybox.conf", busybox, Some(busybox_with), busybox_with),
+        // the new system's own mkinitcpio.conf (its clean-up changed it; the medium's still has systemd's)
+        ("etc/mkinitcpio.conf", busybox, Some(busybox_with), busybox_with),
+        // a later drop-in that sets every hook, sd-encrypt left out
+        ("etc/mkinitcpio.conf.d/zz-hooks.conf", &later, Some(without), without),
+        // a preset with its own configuration file: mkinitcpio reads no drop-in for it, ours neither
+        ("etc/mkinitcpio.d/linux.preset", preset, None, without),
+    ];
+    for (path, text, lts, linux) in cases {
+        let (live, mut f) = on_systemd_boot("");
+        f.medium.retain(|(p, _)| p != path);
+        f.medium.push((path.into(), text.into()));
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1, "{path}: {:?}", f.out);
+        let mut named: Vec<String> = lts.map(|h| format!("linux-lts.preset (default): HOOKS=({h})")).into_iter().collect();
+        named.push(format!("linux.preset (default): HOOKS=({linux})"));
+        assert_eq!(
+            f.out.last().unwrap(),
+            &format!(
+                "ERROR the new system's start-up images would not open the encrypted disk, which needs the systemd and sd-encrypt hooks (its /etc/mkinitcpio.conf, the drop-ins in /etc/mkinitcpio.conf.d and its presets choose them): {}",
+                named.join("; ")
+            ),
+            "{path}"
+        );
+        assert!(f.program_calls("mkinitcpio").is_empty(), "{path}: no image built");
+        assert!(!f.program_calls("cryptsetup").iter().any(|(a, _)| a[1] == "luksRemoveKey"), "{path}: the key's slot stays");
+        assert!(!std::path::Path::new(&live.host.keys).exists(), "{path}: the key is forgotten");
+        assert!(f.nvram_writes().is_empty(), "{path}");
+    }
+    // a preset whose PRESETS leaves out its default image: what was not read counts as an image that cannot open the disk
+    let (live, mut f) = on_systemd_boot("");
+    f.medium.retain(|(p, _)| p != "etc/mkinitcpio.d/linux.preset");
+    f.medium.push((
+        "etc/mkinitcpio.d/linux.preset".into(),
+        "ALL_kver=\"/boot/vmlinuz-linux\"\nPRESETS=('other')\nother_image=\"/var/lib/example/boot/other.img\"\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n".into(),
+    ));
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1, "{:?}", f.out);
+    assert!(f.out.last().unwrap().ends_with(": linux.preset (default): its settings could not be read"), "{:?}", f.out);
+    assert!(f.program_calls("mkinitcpio").is_empty());
+    // an OS's drop-ins that add hooks, or replace one, only where the image is not the live medium's: both hooks stay
+    let (live, mut f) = on_systemd_boot("");
+    for (name, text) in [
+        ("example-firmware.conf", "[[ \" ${HOOKS[*]} \" == *\" archiso \"* || \" ${HOOKS[*]} \" == *\" example-firmware \"* ]] || HOOKS+=(example-firmware)\n"),
+        ("zz-example-kms.conf", "[[ \" ${HOOKS[*]} \" == *\" archiso \"* ]] || for _h in \"${!HOOKS[@]}\"; do [[ ${HOOKS[_h]} == kms ]] && HOOKS[_h]=example-kms; done; unset _h\n"),
+    ] {
+        f.medium.push((format!("etc/mkinitcpio.conf.d/{name}"), text.into()));
+    }
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{:?}", f.out);
+    assert_eq!(f.program_calls("bash").len(), 2, "step 1's check on the medium, step 7's in the new system");
+    assert_eq!(f.program_calls("mkinitcpio").len(), 2);
+}
+
+/// GRUB's drop-in for an encrypted disk is as it was before systemd-boot could encrypt (YGG-454 changed the code that writes
+/// it): the hook its image is built with, and the key file inside the image (rd.luks.key and cryptkey name it there).
+#[test]
+fn grub_s_encrypt_drop_in_is_as_before() {
+    for (conf, hook) in [
+        (fake::MKINITCPIO_CONF, "sd-encrypt"),
+        ("HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block filesystems fsck)\n", "encrypt"),
+    ] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.medium.retain(|(p, _)| p != "etc/mkinitcpio.conf");
+        f.medium.push(("etc/mkinitcpio.conf".into(), conf.into()));
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{hook}: {:?}", f.out);
+        assert_eq!(
+            live.read("etc/mkinitcpio.conf.d/example-encrypt.conf"),
+            format!(
+                "# Written by yggdrasil-install-system: the system disk is encrypted. \"{hook}\" opens it (before resume and filesystems)
+# with the key file inside this image, so the password is asked once, by GRUB.
+if [[ \" ${{HOOKS[*]}} \" != *\" encrypt \"* && \" ${{HOOKS[*]}} \" != *\" sd-encrypt \"* ]]; then
+  _ly=()
+  for _h in \"${{HOOKS[@]}}\"; do
+    [[ $_h == resume || $_h == filesystems ]] && [[ \" ${{_ly[*]}} \" != *\" {hook} \"* ]] && _ly+=({hook})
+    _ly+=(\"$_h\")
+  done
+  HOOKS=(\"${{_ly[@]}}\")
+  unset _ly _h
+fi
+FILES+=(/crypto_keyfile.bin)
+"
+            )
+        );
+        assert!(f.program_calls("bash").is_empty(), "{hook}: GRUB reads no settings through bash");
+    }
+}
+
+/// The new system's signed copy of systemd-boot (`.efi.signed`) is what bootctl copies whenever it is there (bootctl(1), "SIGNED
+/// .EFI FILES"), and what the installer copies onto a kept EFI partition: the program on the EFI partition is checked against it.
+/// A signed program there passes; the unsigned one a bootctl that did nothing left there does not.
+#[test]
+fn systemd_boot_s_signed_copy_is_what_the_efi_partition_gets_and_is_checked_against() {
+    let signed = "MZ systemd-boot\nsigned by the OS's own keys\n";
+    let with_signed_copy = |f: &mut fake::Fake| f.medium.push((format!("{}.signed", fake::SYSTEMD_BOOT), signed.into()));
+    // an EFI partition made now: bootctl's copies, both signed
+    let (live, mut f) = on_systemd_boot("");
+    with_signed_copy(&mut f);
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(live.read("boot/EFI/systemd/systemd-bootx64.efi"), signed);
+    assert_eq!(live.read("boot/EFI/BOOT/BOOTX64.EFI"), signed);
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+    // Windows' EFI partition, kept: the installer's copy, the signed one too
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    with_signed_copy(&mut f);
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), signed);
+    assert_eq!(live.read("efi/EFI/Boot/bootx64.efi"), "MZ Windows Boot Manager", "Windows' fallback copy as it was");
+    // a bootctl that did nothing, over the unsigned program an earlier install left: the install stops
+    let (live, mut f) = on_systemd_boot("");
+    with_signed_copy(&mut f);
+    f.answers.push((vec!["bootctl".into()], String::new()));
+    f.medium.push(("boot/EFI/systemd/systemd-bootx64.efi".into(), "MZ systemd-boot\n".into()));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(
+        f.out.last().unwrap(),
+        "ERROR systemd-boot is not on the EFI partition: EFI/systemd/systemd-bootx64.efi is missing there, or is not the new system's"
+    );
+    assert!(f.program_calls("useradd").is_empty() && f.program_calls("efibootmgr").is_empty());
+}
+
+/// boot_files_from_medium on systemd-boot's FAT /boot: the files are checked by their size and SHA-256.
+#[test]
+fn on_systemd_boot_a_packages_boot_files_are_checked_by_size_and_sha256() {
+    let live = with_memtest("memtest86+-efi");
+    on_the_medium(&live, &[MEMTEST_IA32, MEMTEST_X64]);
+    let conf = live.dir.path("share/integrations/example-installer.conf");
+    std::fs::write(&conf, std::fs::read_to_string(&conf).unwrap() + "boot_loader = systemd-boot\n").unwrap();
+    let mut f = live.fake();
+    f.uki_presets("example");
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    for p in [MEMTEST_IA32, MEMTEST_X64] {
+        assert_eq!(live.read(p), memtest_file(p));
+    }
+    assert_eq!(
+        memtest_lines(&f),
+        ["INFO memtest86+-efi: /boot/memtest86+/memtest86ia32.efi, /boot/memtest86+/memtest86x64.efi taken from the install medium, checked against the package's record (size, SHA-256)"]
+    );
+}
+
+/// What a program prints, as Fake::prints takes it: each line with the seconds of silence before it.
+fn printed(program: &[&str], lines: &[(u64, &str)]) -> fake::Printed {
+    (program.iter().map(|s| s.to_string()).collect(), lines.iter().map(|(s, l)| (s * 1000, format!("{l}\n"))).collect())
+}
+
+/// YGG-280: the longest step 8 there is, on a slow line. A browser the medium lacks: `pacman -S` finds its download gone, the
+/// `-Syu` fallback fetches and installs a system's worth of updates; another from Flathub, whose runtime comes first. The
+/// programs print what they really do into a pipe (src/progress.rs), with minutes of silence between. The window's bar moves
+/// at least every 10 seconds, forwards only and inside the step, with a line for each package; what the program said before
+/// is all still said, and the install's log is not filled with it.
+#[test]
+fn step_8_moves_at_least_every_ten_seconds() {
+    let live = Live::new();
+    live.dir.write(
+        "os/browsers.json",
+        r#"{"browsers": [{"id": "vivaldi", "packages": ["vivaldi"], "desktop": ["vivaldi-stable.desktop"]}, {"id": "firefox", "packages": ["firefox"], "desktop": ["firefox.desktop"]}, {"id": "app", "flatpak": "org.example.App", "desktop": ["org.example.App.desktop"]}]}"#,
+    );
+    let mut f = live.fake();
+    f.installed = vec!["vivaldi".into(), "monitor-git".into()];
+    f.fail.push(["pacman", "-S", "--needed"].iter().map(|s| s.to_string()).collect());
+    f.prints = vec![
+        printed(&["pacman", "-Rns"], &[(3, "Packages (1) vivaldi-1-1"), (15, "removing vivaldi..."), (30, "")]),
+        printed(&["pacman-key", "--init"], &[(45, "gpg: /etc/pacman.d/gnupg/trustdb.gpg: trustdb created")]),
+        printed(&["pacman-key", "--populate"], &[(9, "==> Appending keys from archlinux.gpg..."), (50, "")]),
+        printed(&["pacman", "-S"], &[(1, "Packages (2) nss-1-1  firefox-1-1"), (0, " firefox-1-1-any downloading..."), (100, "")]),
+        printed(
+            &["pacman", "-Syu"],
+            &[
+                (12, " core downloading..."),
+                (9, ":: Starting full system upgrade..."),
+                (2, "Packages (3) nss-2-1  linux-2-1  firefox-2-1"),
+                (0, " firefox-2-1-any downloading..."),
+                (0, " linux-2-1-any downloading..."),
+                (40, " nss-2-1-any downloading..."),
+                (1500, "checking package integrity..."),
+                (25, ":: Processing package changes..."),
+                (0, "upgrading nss..."),
+                (11, "upgrading linux..."),
+                (70, "installing firefox..."),
+                (2, ":: Running post-transaction hooks..."),
+                (0, "(1/2) Updating linux initcpios..."),
+                (90, "(2/2) Arming ConditionNeedsUpdate..."),
+            ],
+        ),
+        printed(&["flatpak", "remote-add"], &[(35, "")]),
+        printed(
+            &["flatpak", "install"],
+            &[(20, "Installing runtime/org.example.Platform/x86_64/1"), (400, "Installing app/org.example.App/x86_64/stable"), (200, "")],
+        ),
+    ];
+    let p = plan_with(&[("browsers", r#"["firefox", "app"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+
+    let step = |n: usize| f.out.iter().position(|l| l.starts_with(&format!("STEP {n} "))).unwrap();
+    let during: Vec<(u64, &str)> = f.out.iter().zip(&f.out_at).take(step(9) + 1).skip(step(8)).map(|(l, at)| (*at, l.as_str())).collect();
+    // the bar starts at the step's beginning: said before the STEP line
+    assert_eq!(f.out[step(8) - 1], "PROGRESS 8 0.0000");
+    let (from, to) = (during[0].0, during.last().unwrap().0);
+    assert!(to - from > 2_600_000, "the made-up programs took their time: {}", to - from);
+    let (mut bar, mut moved) = (0.0, from);
+    for (at, line) in &during {
+        if let Some(rest) = line.strip_prefix("PROGRESS ") {
+            let mut w = rest.splitn(3, ' ');
+            assert_eq!(w.next(), Some("8"), "{line}");
+            let share: f64 = w.next().unwrap().parse().unwrap();
+            assert!(share >= bar && share < 100.0, "{line} after {bar}");
+            assert!(w.next().is_some_and(|text| !text.is_empty()), "{line}");
+            if share > bar {
+                (bar, moved) = (share, *at);
+            }
+        }
+        assert!(at - moved <= 10_000, "the bar stood still for {} ms at {line}", at - moved);
+    }
+    assert!(!f.out[step(9)..].iter().chain(&f.out[..step(8) - 1]).any(|l| l.starts_with("PROGRESS ")), "only step 8");
+    // a line per package, and none that looks hung
+    let shows = |text: &str| assert!(during.iter().any(|(_, l)| l.starts_with("PROGRESS") && l.contains(text)), "{text}: {during:?}");
+    for text in [
+        "removing vivaldi (1 of 1)",
+        "making the package keyring, still working (44 s)",
+        "downloading firefox-1-1-any (download 1, 2 packages in all), still working",
+        "fetching the package list core",
+        "downloading nss-2-1-any (download 3, 3 packages in all), still working (25 min 0 s)",
+        "upgrading nss (1 of 3)",
+        "upgrading linux (2 of 3)",
+        "installing firefox (3 of 3)",
+        "Updating linux initcpios (1 of 2), still working",
+        "installing org.example.App from Flathub, still working",
+        "installing org.example.Platform from Flathub (part 1), still working (6 min 40 s)",
+        "installing org.example.App from Flathub (part 2)",
+    ] {
+        shows(text);
+    }
+    // everything else as it was said before (and the failed -S's own words, YGG-507), and only that in the installed system's log
+    let others: Vec<&str> = during.iter().map(|(_, l)| *l).filter(|l| !l.starts_with("PROGRESS ")).skip(1).collect();
+    assert_eq!(
+        others[..others.len() - 1],
+        [
+            "INFO removing the browsers not chosen: vivaldi",
+            "INFO installing firefox (from the internet)",
+            "INFO package lists: the medium's",
+            "INFO making the package keyring",
+            "SAID pacman -S failed (exit code 1)",
+            "SAID pacman -S: failed (made up)",
+            "INFO installing org.example.App from Flathub",
+            "INFO default browser: firefox.desktop",
+            "INFO removing what was not chosen: monitor-git",
+            "INFO package lists: the new system's own, fetched during the install",
+        ]
+    );
+    let log = live.read(install_system::install::LOG_FILE.trim_start_matches('/'));
+    assert!(log.contains("INFO making the package keyring\n") && !log.contains("PROGRESS"), "{log}");
+}
+
+/// YGG-280: packages that cannot be removed together (one of them is needed) are removed one at a time, each moving the bar.
+#[test]
+fn packages_removed_one_at_a_time_each_move_the_bar() {
+    let live = Live::new();
+    let names: Vec<String> = (1..=8).map(|i| format!("browser{i}")).collect();
+    let entry = |n: &String| format!(r#"{{"id": "{n}", "packages": ["{n}"], "desktop": ["{n}.desktop"]}}"#);
+    let all: Vec<String> = names.iter().chain([&"firefox".to_string()]).map(entry).collect();
+    live.dir.write("os/browsers.json", &format!(r#"{{"browsers": [{}]}}"#, all.join(", ")));
+    let mut f = live.fake();
+    f.installed = names.iter().cloned().chain(["firefox".to_string()]).collect();
+    let together: Vec<&str> = ["pacman", "-Rns", "--noconfirm"].into_iter().chain(names.iter().map(String::as_str)).collect();
+    f.fail.push(together.iter().map(|s| s.to_string()).collect());
+    f.prints = vec![
+        // refused before it says what it would remove
+        printed(&together, &[(2, "checking dependencies...")]),
+        printed(
+            &["pacman", "-Rns", "--noconfirm"],
+            &[
+                (1, "Packages (1) browser-1-1"),
+                (1, "removing browser..."),
+                (1, ":: Running post-transaction hooks..."),
+                (1, "(1/1) Arming ConditionNeedsUpdate..."),
+            ],
+        ),
+    ];
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let at = |l: &String| l.strip_prefix("PROGRESS 8 ")?.split(' ').next()?.parse::<f64>().ok();
+    let hooks: Vec<f64> = f.out.iter().filter(|l| l.contains("Arming ConditionNeedsUpdate")).filter_map(at).collect();
+    assert_eq!(hooks.len(), 8, "{:?}", f.out);
+    // the browsers' removal is the stretch from 5 to 15 %
+    assert!(hooks.windows(2).all(|w| w[1] - w[0] > 0.5) && hooks[0] < 7.0 && hooks[7] < 15.0, "{hooks:?}");
+}
+
+/// YGG-280: a program that fails in step 8 stops the install with its own words, as before, though it is followed; nothing is
+/// said about the progress after that.
+#[test]
+fn a_failure_in_step_8_keeps_its_words() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(vec!["useradd".into()]);
+    f.prints = vec![printed(&["useradd"], &[(30, "a line on standard output")]), printed(&["umount"], &[(30, "")])];
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 1);
+    let error = f.out.iter().position(|l| l.starts_with("ERROR ")).unwrap();
+    assert_eq!(f.out[error], "ERROR useradd -m -G failed: failed (made up)");
+    assert!(f.out[error - 1].starts_with("PROGRESS 8 ") && f.out[error - 1].contains("setting up your account, still working (28 s)"));
+    assert!(!f.out[error..].iter().any(|l| l.starts_with("PROGRESS ")), "{:?}", f.out);
 }

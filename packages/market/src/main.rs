@@ -2,6 +2,7 @@
 //! Updates). Sources: the operating system's own reviewed catalog (its `packages` integration), plus repositories you add (marked as
 //! not reviewed).
 
+mod again;
 mod brand;
 mod catalog;
 mod details;
@@ -79,9 +80,15 @@ struct App {
     jobs: Vec<install::Shared>,
     installs: Vec<history::Item>,
     update_list: Vec<catalog::Update>,
+    /// Whether the last check's list is the update servers' own, and why not; None before the first check (updates paused).
+    updates_asked: Option<yggdrasil_updates::Asked>,
+    /// Why the AUR could not be asked about the apps that came from it (YGG-542).
+    aur_silent: Option<String>,
     /// AUR updates a full update holds back (YGG-224), and the packages I answered "keep holding it back" for.
     held_list: Vec<catalog::Update>,
     kept_back: Vec<String>,
+    /// What is part of the operating system and this computer does not have: a full update installs it too (YGG-353).
+    joined: Vec<catalog::Joined>,
     checking: bool,
     last_check: Option<Instant>,
     /// The operating system's catalog as it was when the list of apps was last built (`catalog::os_catalog_mark`).
@@ -138,30 +145,64 @@ fn run_in_terminal(script: String, id: String, tx: Sender<Msg>, ctx: egui::Conte
 
 impl App {
     fn new(ctx: &egui::Context) -> App {
-        let (tx, rx) = channel();
         let dark = theme::system_dark();
         let accent = theme::system_accent();
         theme::apply(ctx, dark, accent);
         let mut app = App {
-            pal: theme::palette_for(dark, accent),
+            recent: recent::Recent::load(recent::Recent::path()),
+            repos: catalog::load_repos(),
+            installs: history::load(),
+            online: details::online_allowed(),
+            ..App::bare(theme::palette_for(dark, accent))
+        };
+        app.rebuild(ctx, false);
+        app.refresh_installed(ctx);
+        app.find_again(ctx, &again::Place::here());
+        // AGORA_PAGE=tab:Create | categories | updates | sources | detail:krita | search:word (for screenshots and tests)
+        if let Ok(p) = std::env::var("AGORA_PAGE") {
+            let (kind, arg) = p.split_once(':').unwrap_or((p.as_str(), ""));
+            app.page = match kind {
+                "tab" => TABS.iter().find(|t| **t == arg).map(|t| Page::Tab(t)).unwrap_or(Page::Discover),
+                "categories" => Page::Categories,
+                "updates" => Page::Updates,
+                "sources" => Page::Sources,
+                "detail" => app.apps.iter().position(|a| a.id == arg).map(Page::Detail).unwrap_or(Page::Discover),
+                "search" => {
+                    app.search = arg.to_string();
+                    Page::Search
+                }
+                _ => Page::Discover,
+            };
+        }
+        app
+    }
+
+    /// The app before anything is read or asked for (the tests start from here).
+    fn bare(pal: Palette) -> App {
+        let (tx, rx) = channel();
+        App {
+            pal,
             page: Page::Discover,
             history: vec![],
             search: String::new(),
-            recent: recent::Recent::load(recent::Recent::path()),
+            recent: Default::default(),
             recent_hover: false,
             queue: Default::default(),
             catalogs: vec![],
-            repos: catalog::load_repos(),
+            repos: vec![],
             repo_status: vec![],
             apps: vec![],
             name_flags: vec![],
             installed: Installed::default(),
             busy: HashSet::new(),
             jobs: vec![],
-            installs: history::load(),
+            installs: vec![],
             update_list: vec![],
+            updates_asked: None,
+            aur_silent: None,
             held_list: vec![],
             kept_back: vec![],
+            joined: vec![],
             checking: false,
             last_check: None,
             catalog_mark: 0,
@@ -182,28 +223,8 @@ impl App {
             details_loading: HashSet::new(),
             images: HashMap::new(),
             img_loading: HashSet::new(),
-            online: details::online_allowed(),
-        };
-        app.rebuild(ctx, false);
-        app.refresh_installed(ctx);
-        app.auto_check(ctx);
-        // AGORA_PAGE=tab:Create | categories | updates | sources | detail:krita | search:word (for screenshots and tests)
-        if let Ok(p) = std::env::var("AGORA_PAGE") {
-            let (kind, arg) = p.split_once(':').unwrap_or((p.as_str(), ""));
-            app.page = match kind {
-                "tab" => TABS.iter().find(|t| **t == arg).map(|t| Page::Tab(t)).unwrap_or(Page::Discover),
-                "categories" => Page::Categories,
-                "updates" => Page::Updates,
-                "sources" => Page::Sources,
-                "detail" => app.apps.iter().position(|a| a.id == arg).map(Page::Detail).unwrap_or(Page::Discover),
-                "search" => {
-                    app.search = arg.to_string();
-                    Page::Search
-                }
-                _ => Page::Discover,
-            };
+            online: None,
         }
-        app
     }
 
     /// Put the built-in catalog and every enabled repository (from its last download; `download` fetches them again) together.
@@ -248,8 +269,8 @@ impl App {
         });
     }
 
-    /// The check Agora makes by itself (at its start, then every half hour while open): none while updates are paused
-    /// (Settings > General > Software Update > Pause updates); the next one is due half an hour later.
+    /// The check Agora makes by itself (at its start, then every half hour while open, never beside a job): none while updates are
+    /// paused (Settings > General > Software Update > Pause updates); the next one is due half an hour later.
     fn auto_check(&mut self, ctx: &egui::Context) {
         if yggdrasil_updates::pause::until(yggdrasil_updates::pause::now()).is_some() {
             self.last_check = Some(Instant::now());
@@ -291,10 +312,13 @@ impl App {
                 }
                 Msg::Updates(found) => {
                     self.checking = false;
-                    self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
+                    self.installed.updates = catalog::own_updates(&found.updates);
                     self.update_list = found.updates;
+                    self.updates_asked = Some(found.asked);
+                    self.aur_silent = found.aur_silent;
                     self.held_list = found.held;
                     self.kept_back = catalog::kept_back();
+                    self.joined = found.joined;
                 }
                 Msg::Fetched(i, res) => {
                     if i < self.repos.len() {
@@ -312,11 +336,7 @@ impl App {
                     self.busy.remove(&id);
                     // a stalled job cancelled to run again (YGG-194)
                     if self.retry.remove(&id) {
-                        if let Some((name, op, steps, undo)) = self.last_cmd.get(&id).cloned() {
-                            // from the step it stopped at: the ones before it ended well (an app's add-ons are gone)
-                            let steps = self.job_snapshot(&id).map(|j| j.rest(&steps).to_vec()).unwrap_or(steps);
-                            self.start_job(ctx, &id, &name, op, steps, undo);
-                        }
+                        self.run_again(ctx, &id);
                     }
                     // the next waiting package operation's turn
                     if let Some(p) = self.queue.next(&self.jobs) {
@@ -552,7 +572,7 @@ impl App {
             return;
         }
         if e.reviewed {
-            if let Some(step) = install::command(&e, op) {
+            if let Some(steps) = install::steps(&e, op) {
                 // what to remove again if it is cancelled: an AUR build's folders, a Flatpak that was not there before
                 let mut undo = install::Undo::default();
                 if op == install::Op::Install || op == install::Op::Reinstall {
@@ -569,12 +589,15 @@ impl App {
                         }
                     }
                 }
-                self.start_job(ctx, &e.id, &e.name, op, vec![step], undo);
+                self.start_job(ctx, &e.id, &e.name, op, steps, undo, install::Names::default());
                 return;
             }
         }
         let script = if op == install::Op::Remove { catalog::remove_script(&e) } else { catalog::install_script(&e) };
-        if let Some(script) = script {
+        if let Some(mut script) = script {
+            if catalog::lists_first(&e.source, op) {
+                script = format!("sudo pacman -Syu && {script}");
+            }
             self.busy.insert(e.id.clone());
             run_in_terminal(script, e.id.clone(), self.tx.clone(), ctx.clone());
         }
@@ -593,9 +616,9 @@ impl App {
         let order = catalog::removal(&e, &theirs, &self.installed);
         let reviewed = e.reviewed && theirs.iter().all(|a| a.reviewed);
         let title = format!("{} and its add-ons", e.name);
-        let steps = if reviewed { install::remove_steps(&order) } else { None };
-        if let Some(steps) = steps {
-            self.start_job(ctx, &e.id, &title, install::Op::Remove, steps, install::Undo::default());
+        let job = if reviewed { install::remove_steps(&order) } else { None };
+        if let Some((steps, names)) = job {
+            self.start_job(ctx, &e.id, &title, install::Op::Remove, steps, install::Undo::default(), names);
         } else if let Some(script) = catalog::remove_script_all(&order) {
             self.busy.insert(e.id.clone());
             run_in_terminal(script, e.id.clone(), self.tx.clone(), ctx.clone());
@@ -624,40 +647,37 @@ impl App {
         if self.is_running("*update*") {
             return;
         }
-        let dummy = Entry {
-            id: "*update*".into(),
-            name: "Updates".into(),
-            subtitle: String::new(),
-            description: String::new(),
-            category: String::new(),
-            subcategory: String::new(),
-            source: Source::Pacman(vec![]),
-            icon: String::new(),
-            reviewed: true,
-            note: String::new(),
-            tags: vec![],
-            from: String::new(),
-            publisher: String::new(),
-            launch: String::new(),
-            appstream: String::new(),
-            flathub: String::new(),
-            editions: vec![],
-            preinstalled: false,
-            repo: String::new(),
-            logo: String::new(),
-            icon_url: String::new(),
-            recommends: vec![],
-            addon_of: String::new(),
-        };
-        if let Some(step) = install::command(&dummy, install::Op::UpdateAll) {
-            self.start_job(ctx, "*update*", "All updates", install::Op::UpdateAll, vec![step], install::Undo::default());
-        }
+        let steps = self.update_steps();
+        self.start_job(ctx, "*update*", "All updates", install::Op::UpdateAll, steps, install::Undo::default(), install::Names::default());
     }
 
-    fn start_job(&mut self, ctx: &egui::Context, id: &str, name: &str, op: install::Op, steps: Vec<install::Step>, undo: install::Undo) {
+    /// What the button of Updates runs: the full update; or only its last step, the apps from the AUR, when the last press could
+    /// not do that part and nothing else waits since (YGG-542).
+    fn update_steps(&self) -> Vec<install::Step> {
+        let only_aur = !self.checking && self.joined.is_empty() && self.update_list.iter().all(|u| u.aur);
+        let left = self.job_snapshot("*update*").filter(|j| only_aur && j.aur_left);
+        if let Some((j, (_, _, steps, _))) = left.zip(self.last_cmd.get("*update*")) {
+            return j.again(steps).0;
+        }
+        let aur = self.update_list.iter().filter(|u| u.aur).map(|u| u.name.clone()).collect();
+        install::update_steps(self.joined.iter().map(|p| p.package.clone()).collect(), aur)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_job(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        name: &str,
+        op: install::Op,
+        steps: Vec<install::Step>,
+        undo: install::Undo,
+        names: install::Names,
+    ) {
         self.last_cmd.insert(id.to_string(), (name.to_string(), op, steps.clone(), undo.clone()));
         // one package operation at a time: a new one waits its turn (the package database has one lock)
         let job = install::queued(id, name, op);
+        job.lock().unwrap().names = names;
         let pending = install::Pending { job: job.clone(), steps, undo };
         if self.queue.must_wait(&self.jobs) {
             self.queue.push(pending);
@@ -675,35 +695,64 @@ impl App {
         });
     }
 
+    /// Retry: an entry's last job from the step it stopped at. The ones before it ended well (an app's add-ons are gone).
+    fn run_again(&mut self, ctx: &egui::Context, id: &str) {
+        let Some((name, op, steps, undo)) = self.last_cmd.get(id).cloned() else { return };
+        let (steps, names) = match self.job_snapshot(id) {
+            Some(j) => j.again(&steps),
+            None => (steps, install::Names::default()),
+        };
+        self.start_job(ctx, id, &name, op, steps, undo, names);
+    }
+
     /// Runs a job whose turn it is: the desktop is told when it ends, and the next waiting one starts then.
     fn launch(&mut self, ctx: &egui::Context, p: install::Pending) {
-        let (id, name, op) = {
-            let g = p.job.lock().unwrap();
-            (g.id.clone(), g.title.clone(), g.op)
+        let (repaint, done) = self.follows(ctx, &p.job, true);
+        install::run(p.job, p.steps, p.undo, repaint, done);
+    }
+
+    /// What was at work when an Agora ended is a job of this one (again.rs).
+    fn find_again(&mut self, ctx: &egui::Context, place: &again::Place) {
+        for f in again::find(place) {
+            let j = f.job.lock().unwrap().clone();
+            self.last_cmd.insert(j.id, (j.title, j.op, f.steps.clone(), f.undo.clone()));
+            self.jobs.push(f.job.clone());
+            let (repaint, done) = self.follows(ctx, &f.job, f.ours);
+            again::run(f, install::System::here(), repaint, done);
+        }
+    }
+
+    /// For a job that runs: how the window is drawn again, and what its end does. The desktop is told of it when an Agora began
+    /// the job (`ours`); Settings and the device offer tell of theirs themselves.
+    fn follows(
+        &self,
+        ctx: &egui::Context,
+        job: &install::Shared,
+        ours: bool,
+    ) -> (impl Fn() + Send + Sync + 'static, impl FnOnce(install::Status) + Send + 'static) {
+        let (tx, ctx_a, ctx_b, job) = (self.tx.clone(), ctx.clone(), ctx.clone(), job.clone());
+        let done = move |status| {
+            let j = job.lock().unwrap().clone();
+            let (name, op) = (&j.title, j.op);
+            let text = match &status {
+                install::Status::Done if !j.note.is_empty() => format!("{name} {}, but {}", op.done(), j.note),
+                install::Status::Done => format!("{name} {}", op.done()),
+                install::Status::Failed(why) => format!("{name}: {why}"),
+                install::Status::Cancelled => format!("{name}: cancelled, {}", j.cancelled()),
+                install::Status::Running | install::Status::Queued => String::new(),
+            };
+            // only a finished install goes in the history: not a cancelled or failed one, and not a removal or an update
+            if ours && status == install::Status::Done && matches!(op, install::Op::Install | install::Op::Reinstall) {
+                history::record(&j.id, name, op.done(), j.ended);
+            }
+            if ours {
+                notify(&text);
+            }
+            // and the window, so it looks at what is installed again
+            let _ = tx.send(Msg::Finished(j.id));
+            ctx_b.request_repaint();
         };
-        let (tx, ctx_a, ctx_b) = (self.tx.clone(), ctx.clone(), ctx.clone());
-        install::run(
-            p.job,
-            p.steps,
-            p.undo,
-            move || ctx_a.request_repaint(),
-            move |status| {
-                // tell the desktop, and the window (so it looks at what is installed again)
-                let text = match &status {
-                    install::Status::Done => format!("{name} {}", op.done()),
-                    install::Status::Failed(why) => format!("{name}: {why}"),
-                    install::Status::Cancelled => format!("{name}: cancelled, {}", op.cancelled()),
-                    install::Status::Running | install::Status::Queued => String::new(),
-                };
-                // only a finished install goes in the history: not a cancelled or failed one, and not a removal or an update
-                if status == install::Status::Done && matches!(op, install::Op::Install | install::Op::Reinstall) {
-                    history::record(&id, &name, op.done());
-                }
-                let _ = std::process::Command::new("notify-send").args(["-a", "Agora", "-i", "agora", &text]).status();
-                let _ = tx.send(Msg::Finished(id));
-                ctx_b.request_repaint();
-            },
-        );
+        (move || ctx_a.request_repaint(), done)
     }
 
     /// What an install is doing: its phase, a bar, and (on request) the output.
@@ -717,24 +766,39 @@ impl App {
         };
         egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // a job that was cut off: what is left of it; a stalled step: run it again (it is cancelled, what it had is
+            // removed, and it starts anew)
+            let cut = j.cut && !j.status.active();
+            let stopped = j.stalled(Instant::now()).is_some() && !j.cancel_requested && !j.full_update();
+            let retry = (cut || stopped) && self.last_cmd.contains_key(&j.id);
+            let cancel = j.status.active() && !j.cancel_requested && !j.full_update();
+            let details = if self.show_log.contains(&j.id) { "Hide details" } else { "Show details" };
+            // a title that leaves these no room has lines of its own above them
+            let head = egui::WidgetText::from(RichText::new(card_head(j)).strong());
+            let width = |text: egui::WidgetText| {
+                text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
+            };
+            let gap = 10.0 + 2.0 * ui.spacing().item_spacing.x;
+            let shown = [(retry, "Retry"), (cancel, "Cancel"), (true, details)].into_iter().filter(|(shown, _)| *shown);
+            let buttons: f32 = shown.map(|(_, word)| width(RichText::new(word).size(12.5).into()) + gap).sum();
+            let beside = width(head.clone()) + buttons <= ui.available_width();
+            if !beside {
+                ui.label(head.clone());
+            }
             ui.horizontal(|ui| {
-                let head = match &j.status {
-                    install::Status::Queued => format!("{}: waiting its turn", j.title),
-                    install::Status::Running => format!("{} {}", j.op.verb(), j.title),
-                    install::Status::Done => format!("{} {}", j.title, j.op.done()),
-                    install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
-                    install::Status::Cancelled => format!("{} was cancelled", j.title),
-                };
-                ui.label(RichText::new(head).strong());
-                let stalled = j.stalled(Instant::now());
+                if beside {
+                    ui.label(head);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // a stalled step: run it again (it is cancelled, what it had is removed, and it starts anew)
-                    if stalled.is_some() && !j.cancel_requested && j.op != install::Op::UpdateAll && self.last_cmd.contains_key(&j.id) {
+                    if retry {
                         if ui
                             .add(egui::Label::new(RichText::new("Retry").size(12.5).color(self.pal.accent)).sense(Sense::click()))
                             .clicked()
                         {
-                            if let Some(h) = self.jobs.iter().find(|h| h.lock().map(|g| g.id == j.id && g.status.active()).unwrap_or(false))
+                            if cut {
+                                self.run_again(&ui.ctx().clone(), &j.id);
+                            } else if let Some(h) =
+                                self.jobs.iter().find(|h| h.lock().map(|g| g.id == j.id && g.status.active()).unwrap_or(false))
                             {
                                 self.retry.insert(j.id.clone());
                                 install::request_cancel(h);
@@ -742,7 +806,7 @@ impl App {
                         }
                         ui.add_space(10.0);
                     }
-                    if j.status.active() && !j.cancel_requested && j.op != install::Op::UpdateAll {
+                    if cancel {
                         if ui.add(egui::Label::new(RichText::new("Cancel").size(12.5).color(self.pal.red)).sense(Sense::click())).clicked()
                         {
                             if let Some(h) = self.jobs.iter().find(|h| h.lock().map(|g| g.id == j.id && g.status.active()).unwrap_or(false))
@@ -752,21 +816,10 @@ impl App {
                         }
                         ui.add_space(10.0);
                     }
-                    let open = self.show_log.contains(&j.id);
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(if open { "Hide details" } else { "Show details" }).size(12.5).color(self.pal.accent),
-                            )
-                            .sense(Sense::click()),
-                        )
-                        .clicked()
+                    if ui.add(egui::Label::new(RichText::new(details).size(12.5).color(self.pal.accent)).sense(Sense::click())).clicked()
+                        && !self.show_log.remove(&j.id)
                     {
-                        if open {
-                            self.show_log.remove(&j.id);
-                        } else {
-                            self.show_log.insert(j.id.clone());
-                        }
+                        self.show_log.insert(j.id.clone());
                     }
                 });
             });
@@ -778,8 +831,11 @@ impl App {
                 (install::Status::Failed(why), _) => {
                     ui.label(RichText::new(why).color(self.pal.red));
                 }
+                (install::Status::Done, _) if !j.note.is_empty() => {
+                    ui.label(RichText::new(format!("The update is done, but {}", j.note)).size(12.5).color(self.pal.amber));
+                }
                 (_, Some(quiet)) => {
-                    ui.label(RichText::new(stalled_text(quiet, j.op)).size(12.5).color(self.pal.amber));
+                    ui.label(RichText::new(stalled_text(quiet, j.full_update())).size(12.5).color(self.pal.amber));
                 }
                 _ => {
                     ui.label(RichText::new(&j.phase).size(12.5).color(self.pal.dim));
@@ -880,7 +936,7 @@ impl App {
             ui.painter().text(
                 pos2(rect.left() + 64.0, rect.top() + 42.0),
                 Align2::LEFT_CENTER,
-                format!("{} on {}", it.what[..1].to_uppercase() + &it.what[1..], it.when),
+                format!("{} on {}", capitalized(&it.what), it.when),
                 FontId::proportional(12.0),
                 self.pal.dim,
             );
@@ -921,7 +977,7 @@ impl App {
         if !kept.is_empty() {
             self.section(ui, "Earlier jobs", None);
             for k in &kept {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&k.title).size(13.0));
                     ui.label(RichText::new(ago(k.at)).size(12.0).color(self.pal.dim));
                     if ui
@@ -1255,7 +1311,11 @@ impl App {
         let n = self.update_list.len();
         let held = self.held_list.len();
         ui.horizontal(|ui| {
-            let text = if self.checking { "Checking for updates...".to_string() } else { updates_line(n, held) };
+            let text = if self.checking {
+                "Checking for updates...".to_string()
+            } else {
+                updates_line(n, held, self.updates_asked, self.aur_silent.as_deref())
+            };
             ui.label(RichText::new(text).color(self.pal.dim));
             if !self.checking
                 && ui.add(egui::Label::new(RichText::new("Check again").size(12.5).color(self.pal.accent)).sense(Sense::click())).clicked()
@@ -1263,17 +1323,11 @@ impl App {
                 self.check_updates(ctx);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if n > 0
-                    && !self.is_running("*update*")
-                    && ui
-                        .add(
-                            egui::Button::new(RichText::new("Update all").color(self.pal.on_accent()))
-                                .fill(self.pal.accent)
-                                .min_size(vec2(150.0, 30.0)),
-                        )
-                        .clicked()
-                {
-                    self.run_update_all(ctx);
+                if let Some(text) = update_button(n, self.joined.len()).filter(|_| !self.is_running("*update*")) {
+                    let button = egui::Button::new(RichText::new(text).color(self.pal.on_accent()));
+                    if ui.add(button.fill(self.pal.accent).min_size(vec2(150.0, 30.0))).clicked() {
+                        self.run_update_all(ctx);
+                    }
                 }
             });
         });
@@ -1282,6 +1336,10 @@ impl App {
             self.progress_card(ui, &j);
         }
         ui.add_space(8.0);
+        if !self.joined.is_empty() {
+            self.section(ui, &format!("New in {}", catalog::system_name()), None);
+            joined_list(ui, &self.pal, &self.joined);
+        }
         let mine = catalog::with_updates(&self.apps, &self.installed);
         if !mine.is_empty() {
             self.section(ui, "Apps with updates", None);
@@ -1292,8 +1350,8 @@ impl App {
             let list = self.update_list.clone();
             for u in &list {
                 ui.horizontal(|ui| {
-                    ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&u.name).size(13.0)));
-                    ui.label(RichText::new(format!("{}  ->  {}", u.old, u.new)).size(12.0).color(self.pal.dim));
+                    cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
+                    ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
                     if u.aur {
                         ui.label(RichText::new("AUR").size(11.0).color(self.pal.amber));
                     }
@@ -1322,8 +1380,8 @@ impl App {
         let (mut allow, mut keep) = (None, None);
         for u in &self.held_list {
             ui.horizontal(|ui| {
-                ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&u.name).size(13.0)));
-                ui.label(RichText::new(format!("{}  ->  {}", u.old, u.new)).size(12.0).color(self.pal.dim));
+                cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
+                ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
                 let link = |ui: &mut egui::Ui, text: &str, colour| {
                     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colour)).sense(Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1341,9 +1399,13 @@ impl App {
         }
         if let Some(name) = allow {
             catalog::remember_aur(std::slice::from_ref(&name));
-            let mut found = catalog::Found { updates: std::mem::take(&mut self.update_list), held: std::mem::take(&mut self.held_list) };
+            let mut found = catalog::Found {
+                updates: std::mem::take(&mut self.update_list),
+                held: std::mem::take(&mut self.held_list),
+                ..Default::default()
+            };
             found.allow(&name);
-            self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
+            self.installed.updates = catalog::own_updates(&found.updates);
             (self.update_list, self.held_list) = (found.updates, found.held);
         }
         if let Some(name) = keep {
@@ -1454,26 +1516,11 @@ impl App {
                 .and_then(|id| names::exec_of(&id))
                 .map(|x| names::program_of_exec(&x))
                 .filter(|p| !p.is_empty());
-            egui::Frame::new()
-                .fill(self.pal.amber.gamma_multiply(0.12))
-                .stroke(Stroke::new(1.0, self.pal.amber))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Look-alike name").strong().color(self.pal.amber));
-                    ui.label(format!("This name may be imitating another app. {}", f.words));
-                    let mut what = format!("What it really is: {}, from {}.", names::what_it_is(&e), e.from);
-                    if let Some(p) = program {
-                        what.push_str(&format!(" It starts {p}."));
-                    }
-                    ui.label(RichText::new(what).size(12.5).color(self.pal.dim));
-                    ui.label(
-                        RichText::new(format!("Its name as written: {}", yggdrasil_ui::lookalike::visible(&e.name)))
-                            .size(12.5)
-                            .color(self.pal.dim),
-                    );
-                });
+            let mut what = format!("What it really is: {}, from {}.", names::what_it_is(&e), e.from);
+            if let Some(p) = program {
+                what.push_str(&format!(" It starts {p}."));
+            }
+            lookalike_panel(ui, &self.pal, &f.words, &what, &yggdrasil_ui::lookalike::visible(&e.name));
             ui.add_space(8.0);
         }
         let can_remove = installed && !e.preinstalled && catalog::remove_script(&e).is_some();
@@ -1547,11 +1594,12 @@ impl App {
         }
         ui.add_space(14.0);
         if !e.reviewed {
-            egui::Frame::new().fill(self.pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{} has not reviewed this app", catalog::os_name())).strong());
-                ui.label(RichText::new(format!("It comes from a catalog or repository that is not {}'s own. Whether it works, and whether it is safe, is up to you: look at where it comes from before you install it.", catalog::os_name())).color(self.pal.dim));
-            });
+            caution_panel(
+                ui,
+                &self.pal,
+                &format!("{} has not reviewed this app", catalog::os_name()),
+                &format!("It comes from a catalog or repository that is not {}'s own. Whether it works, and whether it is safe, is up to you: look at where it comes from before you install it.", catalog::os_name()),
+            );
             ui.add_space(10.0);
         }
         if !e.note.is_empty() {
@@ -1649,14 +1697,14 @@ impl App {
             for (k, v) in [("Developer", d.developer.clone()), ("License", d.license.clone())] {
                 if !v.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(k).color(self.pal.dim)));
+                        cell(ui, [110.0, 20.0], RichText::new(k).color(self.pal.dim));
                         ui.label(v);
                     });
                 }
             }
             if d.homepage.starts_with("https://") {
                 ui.horizontal(|ui| {
-                    ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new("Website").color(self.pal.dim)));
+                    cell(ui, [110.0, 20.0], RichText::new("Website").color(self.pal.dim));
                     if ui.add(egui::Label::new(RichText::new(&d.homepage).color(self.pal.accent)).sense(Sense::click())).clicked() {
                         let _ = std::process::Command::new("xdg-open").arg(&d.homepage).spawn();
                     }
@@ -1680,7 +1728,7 @@ impl App {
                 continue;
             }
             ui.horizontal(|ui| {
-                ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(k).color(self.pal.dim)));
+                cell(ui, [110.0, 20.0], RichText::new(k).color(self.pal.dim));
                 if k == "Source code" {
                     if ui.add(egui::Label::new(RichText::new(&v).color(self.pal.accent)).sense(Sense::click())).clicked() {
                         let _ = std::process::Command::new("xdg-open").arg(&v).spawn();
@@ -1781,22 +1829,23 @@ impl App {
         }
         let _ = refetch;
         self.section(ui, "Add a source", None);
-        egui::Frame::new().fill(self.pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("Sources you add are not tested or reviewed by {}", catalog::os_name())).strong());
-            ui.label(RichText::new("Their apps can do anything your account can do. Add a source only if you trust who runs it, and look at an app before you install it. Whether something works, and whether it is safe, is up to you.").color(self.pal.dim));
-        });
+        caution_panel(
+            ui,
+            &self.pal,
+            &format!("Sources you add are not tested or reviewed by {}", catalog::os_name()),
+            "Their apps can do anything your account can do. Add a source only if you trust who runs it, and look at an app before you install it. Whether something works, and whether it is safe, is up to you.",
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Name"));
+            cell(ui, [60.0, 24.0], "Name");
             ui.add(egui::TextEdit::singleline(&mut self.add_name).desired_width(240.0));
         });
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Address"));
+            cell(ui, [60.0, 24.0], "Address");
             ui.add(egui::TextEdit::singleline(&mut self.add_url).hint_text("https://example.org/catalog.json").desired_width(420.0));
         });
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Type"));
+            cell(ui, [60.0, 24.0], "Type");
             egui::ComboBox::from_id_salt("addkind")
                 .selected_text(["Catalog (a JSON file)", "Omarchy plugin registry"][self.add_kind])
                 .show_ui(ui, |ui| {
@@ -1932,6 +1981,36 @@ fn gradient_rounded(painter: &egui::Painter, rect: Rect, radius: f32, color_at: 
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// A caution on an amber-tinted panel: what is not reviewed or tested, and what that means. In the text colour, since the grey
+/// does not read on the tint (YGG-503).
+fn caution_panel(ui: &mut egui::Ui, pal: &Palette, title: &str, body: &str) {
+    egui::Frame::new().fill(pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong());
+            ui.label(body);
+        },
+    );
+}
+
+/// The panel of an app whose name imitates another: `why`, `what` it really is, and its `name` with every character shown. In
+/// the text colour, as `caution_panel`.
+fn lookalike_panel(ui: &mut egui::Ui, pal: &Palette, why: &str, what: &str, name: &str) {
+    egui::Frame::new()
+        .fill(pal.amber.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, pal.amber))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Look-alike name").strong().color(pal.amber));
+            ui.label(format!("This name may be imitating another app. {why}"));
+            ui.label(RichText::new(what).size(12.5));
+            ui.label(RichText::new(format!("Its name as written: {name}")).size(12.5));
+        });
+}
+
 /// `text` cut with an ellipsis to fit `width` points.
 fn fit(ui: &egui::Ui, text: &str, size: f32, width: f32, _bold: bool) -> String {
     let font = FontId::proportional(size);
@@ -2043,7 +2122,7 @@ impl eframe::App for App {
                     }
                 }
                 ui.add_space(10.0);
-                let n_up = self.installed.updates.len();
+                let n_up = self.update_list.len();
                 let items: Vec<(&str, Page, Option<usize>)> = vec![
                     ("Discover", Page::Discover, None),
                     ("Create", Page::Tab("Create"), None),
@@ -2185,10 +2264,40 @@ impl eframe::App for App {
 /// An entry's last job: its name, what it did, the commands it ran, what a cancel removes.
 type LastCmd = (String, install::Op, Vec<install::Step>, install::Undo);
 
+/// The first cell of a line, as wide as in the lines around it, its text at the left (`add_sized` centres it).
+fn cell(ui: &mut egui::Ui, size: [f32; 2], text: impl Into<egui::WidgetText>) {
+    ui.allocate_ui_with_layout(size.into(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size.into());
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
+/// The first line of a job's card.
+fn card_head(j: &install::Job) -> String {
+    match &j.status {
+        install::Status::Queued => format!("{}: waiting its turn", j.title),
+        // an install on a system without package lists begins with the whole system's update (`install::steps`)
+        install::Status::Running if j.full_update() && j.op != install::Op::UpdateAll => match j.cut {
+            true => "Updating the system".into(),
+            false => format!("Updating the system first, then {} {}", j.op.verb().to_lowercase(), j.title),
+        },
+        install::Status::Running if j.op == install::Op::UpdateAll => "Updating everything".into(),
+        install::Status::Running => format!("{} {}", j.op.verb(), j.title),
+        install::Status::Done => format!("{} {}", j.title, j.op.done()),
+        // some of it is gone: the line below says what (YGG-407)
+        install::Status::Failed(_) if j.names.partly() => format!("{} were only partly removed", j.title),
+        install::Status::Failed(_) if j.cut && j.op == install::Op::UpdateAll => "The update was cut off".into(),
+        install::Status::Failed(_) if j.cut => format!("{} {} was cut off", j.op.verb(), j.title),
+        install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
+        install::Status::Cancelled if j.op == install::Op::UpdateAll => "The update was cancelled".into(),
+        install::Status::Cancelled => format!("{} was cancelled", j.title),
+    }
+}
+
 /// What a stalled step's card says: how long it has printed nothing, and what can be done.
-fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
+fn stalled_text(quiet: std::time::Duration, full_update: bool) -> String {
     let min = quiet.as_secs() / 60;
-    let what = if op == install::Op::UpdateAll {
+    let what = if full_update {
         "it may still be working; if the internet dropped, it may never go on"
     } else {
         "Retry runs it again, Cancel stops it"
@@ -2198,12 +2307,11 @@ fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
 
 /// What the question before removing an app with installed add-ons says: their names, and the order.
 fn remove_words(name: &str, addons: &[String]) -> String {
-    let list = match addons {
-        [] => return format!("{name} will be removed."),
-        [one] => one.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    };
-    let (n, they) = if addons.len() == 1 { ("an add-on", "It is") } else { ("add-ons", "They are") };
+    if addons.is_empty() {
+        return format!("{name} will be removed.");
+    }
+    let (list, several) = install::listed(addons);
+    let (n, they) = if several { ("add-ons", "They are") } else { ("an add-on", "It is") };
     format!("{name} has {n} installed: {list}. {they} removed first, then {name}.")
 }
 
@@ -2220,15 +2328,67 @@ fn ago(at: i64) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
-/// The line at the top of Updates: what a full update takes, and how many it holds back (listed below the rest, YGG-224).
-fn updates_line(n: usize, held: usize) -> String {
+/// The line at the top of Updates: what a full update takes, and how many it holds back (listed below the rest, YGG-224);
+/// a list that is not the update servers' own says why, and never that everything is up to date (YGG-497), and so does one
+/// without the AUR's word on the apps that came from it (`aur`: why; YGG-542).
+fn updates_line(n: usize, held: usize, asked: Option<yggdrasil_updates::Asked>, aur: Option<&str>) -> String {
+    let Some(asked) = asked else { return "Not checked yet.".to_string() };
     let s = |k: usize| if k == 1 { "" } else { "s" };
-    match (n, held) {
+    let why: Vec<String> = asked.note().map(str::to_string).into_iter().chain(aur.map(install::aur_unchecked)).collect();
+    let unsure = !why.is_empty();
+    let line = match (n, held) {
+        (0, 0) if unsure => "No updates known.".to_string(),
+        (0, h) if unsure => format!("No updates known; {h} package{} held back, below.", s(h)),
+        (n, h) if h > 0 && unsure => format!("{n} package{} can be updated; {h} held back, below.", s(n)),
         (0, 0) => "Everything is up to date.".to_string(),
         (0, h) => format!("Nothing to update; {h} package{} held back (below).", s(h)),
         (n, 0) => format!("{n} package{} can be updated.", s(n)),
         (n, h) => format!("{n} package{} can be updated; {h} held back (below).", s(n)),
+    };
+    if unsure {
+        format!("{} ({}).", line.trim_end_matches('.'), why.join("; "))
+    } else {
+        line
     }
+}
+
+/// The button of Updates, by how many packages can be updated and how many joined the operating system: both are one full
+/// update, which installs the new ones after it.
+fn update_button(updates: usize, joined: usize) -> Option<&'static str> {
+    match (updates, joined) {
+        (0, 0) => None,
+        (0, _) => Some("Install what is new"),
+        _ => Some("Update all"),
+    }
+}
+
+/// What is part of the operating system and this computer does not have, a line each.
+fn joined_list(ui: &mut egui::Ui, pal: &Palette, joined: &[catalog::Joined]) {
+    let what = format!(
+        "These belong to {} and this computer does not have them. The next update installs them too; one that you remove afterwards \
+         stays away.",
+        catalog::system_name()
+    );
+    ui.label(RichText::new(what).size(12.5).color(pal.dim));
+    ui.add_space(4.0);
+    for p in joined {
+        ui.horizontal(|ui| {
+            cell(ui, [260.0, 20.0], RichText::new(&p.name).size(13.0));
+            ui.add(egui::Label::new(RichText::new(&p.line).size(12.0).color(pal.dim)).truncate());
+        });
+    }
+}
+
+/// Tells the desktop.
+#[cfg(not(test))]
+fn notify(text: &str) {
+    let _ = std::process::Command::new("notify-send").args(["-a", "Agora", "-i", "agora", text]).status();
+}
+
+/// In the tests: kept for them, and the desktop they run on is told nothing.
+#[cfg(test)]
+fn notify(text: &str) {
+    tests::TOLD.lock().unwrap().push(text.to_string());
 }
 
 fn main() -> eframe::Result {
@@ -2252,6 +2412,13 @@ fn main() -> eframe::Result {
     )
 }
 
+/// The history file's word with its first letter a capital: read as written, it may be empty or start with a letter of more
+/// than one byte (YGG-404).
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 /// The desktop id an app is started by (its catalog `launch`, else its id), when a menu entry of that name is installed. An
 /// add-on is started only by what it names: without `launch` it has nothing to pin.
 fn desktop_id(e: &Entry) -> Option<String> {
@@ -2272,14 +2439,53 @@ fn desktop_id(e: &Entry) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::egui;
+
+    /// YGG-503: every text on Agora's amber-tinted panels reads at 4.5:1 on the tint as drawn over the page, in both styles.
+    #[test]
+    fn the_amber_panels_read_in_both_styles() {
+        use super::*;
+        for (dark, lines) in [(true, 2), (true, 4), (false, 2), (false, 4)] {
+            let pal = theme::palette_with(dark, None, false);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, dark, None);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| match lines {
+                2 => caution_panel(ui, &pal, "Not reviewed", "Look at where it comes from"),
+                _ => lookalike_panel(ui, &pal, "A letter is Cyrillic.", "What it really is: an app.", "Steam"),
+            });
+            out.textures_delta.clear();
+            let tint = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            });
+            let back = pal.bg.blend(tint.expect("the panel's fill"));
+            let mut read = 0;
+            for s in &out.shapes {
+                let egui::Shape::Text(t) = &s.shape else { continue };
+                // a text with no colour of its own is drawn in the fallback: the style's text colour
+                let own = t.galley.job.sections[0].format.color;
+                let r = theme::contrast(if own == Color32::PLACEHOLDER { t.fallback_color } else { own }, back);
+                assert!(r >= 4.5, "dark {dark}, {:?}: {r:.2}:1", t.galley.text());
+                read += 1;
+            }
+            assert_eq!(read, lines, "dark {dark}: every text checked");
+        }
+    }
+
+    #[test]
+    fn a_history_line_starts_with_a_capital_whatever_its_first_letter() {
+        // the history file is read as written: an empty or a multi-byte first letter once panicked the page (YGG-404)
+        assert_eq!(super::capitalized("installed"), "Installed");
+        assert_eq!(super::capitalized(""), "");
+        assert_eq!(super::capitalized("éteint"), "Éteint");
+        assert_eq!(super::capitalized("ß"), "SS");
+    }
+
     #[test]
     fn a_stalled_step_and_an_earlier_job_are_said_in_plain_words() {
         let q = std::time::Duration::from_secs(5 * 60 + 10);
-        assert_eq!(
-            super::stalled_text(q, super::install::Op::Install),
-            "Stalled: nothing new for 5 minutes; Retry runs it again, Cancel stops it"
-        );
-        assert!(super::stalled_text(q, super::install::Op::UpdateAll).contains("may still be working"));
+        assert_eq!(super::stalled_text(q, false), "Stalled: nothing new for 5 minutes; Retry runs it again, Cancel stops it");
+        assert!(super::stalled_text(q, true).contains("may still be working"));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
         assert_eq!(super::ago(now), "just now");
         assert_eq!(super::ago(now - 60), "1 minute ago");
@@ -2302,11 +2508,421 @@ mod tests {
         assert_eq!(super::remove_words("Krita", &[]), "Krita will be removed.");
     }
 
+    /// YGG-407: the card of a removal that took the add-ons and not the app does not say that the add-ons could not be removed.
+    #[test]
+    fn a_partly_done_removals_card_says_so() {
+        use super::install::{queued, Names, Op, Status};
+        let job = queued("card-head", "Sarina and its add-ons", Op::Remove);
+        let mut j = job.lock().unwrap();
+        j.status = Status::Failed("it stopped with an error (code 3)".into());
+        j.names = Names { left: vec![vec!["Tarot".into()], vec!["Sarina".into()]], gone: vec![] };
+        assert_eq!(super::card_head(&j), "Sarina and its add-ons could not be removed", "nothing is gone");
+        j.names = Names { left: vec![vec!["Sarina".into()]], gone: vec!["Tarot".into()] };
+        assert_eq!(super::card_head(&j), "Sarina and its add-ons were only partly removed");
+    }
+
+    /// YGG-353: what joined the operating system is offered with the updates and without any.
+    #[test]
+    fn what_joined_the_system_is_offered_with_and_without_updates() {
+        assert_eq!(super::update_button(0, 0), None);
+        assert_eq!(super::update_button(3, 0), Some("Update all"));
+        assert_eq!(super::update_button(3, 1), Some("Update all"));
+        assert_eq!(super::update_button(0, 1), Some("Install what is new"));
+    }
+
+    /// What `notify` was given.
+    pub static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+
+    /// An Agora that looked for updates and found that these packages joined the operating system.
+    fn found(joined: &[(&str, &str, &str)]) -> super::App {
+        use super::*;
+        let joined =
+            joined.iter().map(|(p, name, line)| catalog::Joined { package: (*p).into(), name: (*name).into(), line: (*line).into() });
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        app.tx.send(Msg::Updates(catalog::Found { joined: joined.collect(), ..Default::default() })).unwrap();
+        app.receive(&egui::Context::default());
+        app
+    }
+
+    /// One frame of the Updates page, 700 wide: its texts, with where each is and whether it was cut.
+    fn updates_page(ctx: &egui::Context, app: &mut super::App, events: Vec<egui::Event>) -> Vec<(String, egui::Rect, bool)> {
+        frame(ctx, events, |ui| app.page_updates(ui, ctx))
+    }
+
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect, bool)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, draw);
+        out.textures_delta.clear();
+        let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect(), t.galley.elided)),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    /// YGG-353: the Updates page lists what a look for updates found to have joined the operating system, a line each, cut
+    /// where the page ends.
+    #[test]
+    fn what_joined_the_system_is_listed_a_line_each() {
+        let long = "a description of many words ".repeat(20);
+        let mut app = found(&[("notes-git", "Notes", "Text in tabs"), ("libexample", "libexample", &long)]);
+        let texts = updates_page(&egui::Context::default(), &mut app, vec![]);
+        assert!(texts.iter().all(|(_, at, _)| at.right() <= 700.0), "nothing past the page's edge");
+        let head = format!("New in {}", super::catalog::system_name());
+        let group = texts.iter().position(|(t, ..)| *t == head).expect("the group's head");
+        let lines: Vec<_> = texts[group + 2..].iter().map(|(t, _, cut)| (t.as_str(), *cut)).collect();
+        assert_eq!(lines, [("Notes", false), ("Text in tabs", false), ("libexample", false), (long.as_str(), true)]);
+    }
+
+    /// YGG-353: the page's button runs one job: the full update, then what joined the operating system.
+    #[test]
+    fn the_updates_button_installs_what_joined_the_system_too() {
+        use super::*;
+        let mut app = found(&[("notes-git", "Notes", "Text in tabs")]);
+        // another job runs, so the press only puts the update in line behind it
+        let other = install::queued("other", "Other", install::Op::Install);
+        other.lock().unwrap().status = install::Status::Running;
+        app.jobs.push(other);
+        let ctx = egui::Context::default();
+        let at = updates_page(&ctx, &mut app, vec![]).iter().find(|(t, ..)| t == "Install what is new").expect("the button").1.center();
+        let button = |pressed| {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers }]
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], button(true), button(false)] {
+            updates_page(&ctx, &mut app, events);
+        }
+        let steps = app.queue.next(&[]).expect("the update waits its turn").steps;
+        assert_eq!(steps, install::update_steps(vec!["notes-git".into()], vec![]));
+    }
+
+    /// YGG-542: after an update whose AUR part could not be done the button begins with that part, as long as nothing else waits:
+    /// an update from the repositories, or something new in the operating system, comes first as ever.
+    #[test]
+    fn the_button_begins_with_what_the_last_press_left() {
+        use super::*;
+        let update = |name: &str, aur: bool| catalog::Update { name: name.into(), aur, ..Default::default() };
+        let mut app = found(&[]);
+        app.update_list = vec![update("mesa", false), update("spotify", true)];
+        let all = install::update_steps(vec![], vec!["spotify".into()]);
+        assert_eq!(app.update_steps(), all);
+        let job = install::queued("*update*", "All updates", install::Op::UpdateAll);
+        app.last_cmd.insert("*update*".into(), ("All updates".into(), install::Op::UpdateAll, all.clone(), Default::default()));
+        {
+            let mut j = job.lock().unwrap();
+            (j.status, j.step, j.aur_left) = (install::Status::Done, 2, true);
+        }
+        app.jobs.push(job.clone());
+        assert_eq!(app.update_steps(), all, "mesa still waits by the list");
+        app.update_list.remove(0);
+        assert_eq!(app.update_steps(), all[2..]);
+        app.checking = true;
+        assert_eq!(app.update_steps(), all, "the list is not known yet");
+        app.checking = false;
+        app.joined = vec![catalog::Joined { package: "notes-git".into(), name: "Notes".into(), line: String::new() }];
+        assert_eq!(app.update_steps(), install::update_steps(vec!["notes-git".into()], vec!["spotify".into()]));
+        app.joined.clear();
+        job.lock().unwrap().aur_left = false;
+        assert_eq!(app.update_steps(), all, "the last one did all of it");
+    }
+
+    /// YGG-542: a package that takes an old one's place is one line of the page: its name, and that it replaces the old one. It counts,
+    /// and an AUR that did not answer is said above.
+    #[test]
+    fn a_package_that_replaces_another_is_one_line() {
+        use super::*;
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let (old, new) = ("1.0-1".to_string(), "1.1-1".to_string());
+        let saga = catalog::Update { name: "saga-git".into(), old, new, replaces: vec!["notes".into()], ..Default::default() };
+        let silent = Some("it did not answer".to_string());
+        app.tx.send(Msg::Updates(catalog::Found { updates: vec![saga], aur_silent: silent, ..Default::default() })).unwrap();
+        app.receive(&egui::Context::default());
+        assert!(app.installed.updates.is_empty(), "its own page has no UPDATE: it alone would not take the old one away");
+        let texts: Vec<String> = updates_page(&egui::Context::default(), &mut app, vec![]).into_iter().map(|(t, ..)| t).collect();
+        let has = |what: &str| texts.iter().filter(|t| *t == what).count();
+        assert_eq!(has("1 package can be updated (the apps from the AUR could not be checked: it did not answer)."), 1, "{texts:?}");
+        assert_eq!((has("saga-git"), has("1.0-1 -> 1.1-1, replaces notes"), has("Update all")), (1, 1, 1), "{texts:?}");
+    }
+
+    /// YGG-562: the names in the list of packages begin at one left edge, and what changes stands in one column beside them.
+    #[test]
+    fn the_names_of_the_packages_begin_at_the_left() {
+        use super::*;
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let names = ["cef", "adwaita-icon-theme-legacy", &"a-name-that-is-far-too-long-for-its-column-".repeat(3)];
+        let of = |name: &str| catalog::Update { name: name.into(), old: "1-1".into(), new: "2-1".into(), ..Default::default() };
+        app.tx.send(Msg::Updates(catalog::Found { updates: names.map(of).into(), ..Default::default() })).unwrap();
+        app.receive(&egui::Context::default());
+        let texts = updates_page(&egui::Context::default(), &mut app, vec![]);
+        let left = |what: &str| texts.iter().filter(|(t, ..)| t == what).map(|(_, at, _)| at.left().round()).collect::<Vec<_>>();
+        let all: Vec<f32> = names.iter().flat_map(|n| left(n)).collect();
+        assert_eq!((all.len(), all.iter().all(|x| *x == all[0])), (3, true), "{texts:?}");
+        let changes = left("1-1 -> 2-1");
+        assert_eq!((changes.len(), changes.iter().all(|x| *x == changes[0])), (3, true), "{texts:?}");
+        assert!(changes[0] >= all[0] + 260.0);
+    }
+
+    /// YGG-562: the card of a whole update says so, and not "Updating All updates".
+    #[test]
+    fn the_card_of_a_whole_update_reads_like_a_sentence() {
+        use super::*;
+        use install::{Op, Status};
+        let head = |op: Op, title: &str, status: Status| {
+            let job = install::queued("x", title, op);
+            let mut j = job.lock().unwrap();
+            j.status = status;
+            card_head(&j)
+        };
+        assert_eq!(head(Op::UpdateAll, "All updates", Status::Running), "Updating everything");
+        assert_eq!(head(Op::UpdateAll, "All updates", Status::Cancelled), "The update was cancelled");
+        assert_eq!(head(Op::Install, "Vivaldi", Status::Running), "Installing Vivaldi");
+        assert_eq!(head(Op::Install, "Vivaldi", Status::Cancelled), "Vivaldi was cancelled");
+    }
+
+    /// YGG-542: the number beside Updates in the sidebar is the page's own, with a package that replaces another in it.
+    #[test]
+    fn the_sidebars_number_is_the_pages() {
+        use super::*;
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let of = |name: &str, replaces: &[&str]| catalog::Update {
+            name: name.into(),
+            old: "1-1".into(),
+            new: "2-1".into(),
+            replaces: replaces.iter().map(|r| r.to_string()).collect(),
+            ..Default::default()
+        };
+        let updates = vec![of("mesa", &[]), of("saga-git", &["notes"])];
+        app.tx.send(Msg::Updates(catalog::Found { updates, ..Default::default() })).unwrap();
+        let ctx = egui::Context::default();
+        app.receive(&ctx);
+        let texts = frame(&ctx, vec![], |ui| eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest()));
+        let numbers: Vec<&str> = texts.iter().map(|(t, ..)| t.as_str()).filter(|t| t.parse::<usize>().is_ok()).collect();
+        assert_eq!(numbers, ["2"], "{texts:?}");
+    }
+
+    /// YGG-542: an install that begins with the full update (a system without package lists) has no Cancel while that runs, as
+    /// Update all has none: pacman stopped half-way leaves the system half updated. The app's own step has it. The card says that
+    /// the system is updated first.
+    #[test]
+    fn the_card_offers_no_cancel_while_the_system_is_updated() {
+        use super::*;
+        use install::Op::{Install, Remove, UpdateAll};
+        let cancel = |op: install::Op, steps: usize, step: usize| {
+            let job = install::queued("app", "App", op);
+            let mut j = job.lock().unwrap();
+            (j.status, j.shares, j.step) = (install::Status::Running, vec![true; steps], step);
+            let mut app = App::bare(theme::palette_with(true, None, false));
+            let texts = frame(&egui::Context::default(), vec![], |ui| app.progress_card(ui, &j));
+            let head = "Updating the system first, then installing App";
+            assert_eq!(texts.iter().any(|(t, ..)| t == head), op == Install && (steps, step) == (2, 0), "{texts:?}");
+            // the Agora that would have gone on with the app is gone (YGG-546)
+            j.cut = true;
+            app.last_cmd.insert("app".into(), ("App".into(), op, vec![], Default::default()));
+            let texts = frame(&egui::Context::default(), vec![], |ui| app.progress_card(ui, &j));
+            assert!(texts.iter().all(|(t, ..)| t != head && t != "Retry"), "{texts:?}");
+            texts.iter().any(|(t, ..)| t == "Cancel")
+        };
+        assert_eq!([cancel(Install, 2, 0), cancel(UpdateAll, 3, 0), cancel(UpdateAll, 3, 2)], [false; 3]);
+        assert_eq!([cancel(Install, 1, 0), cancel(Install, 2, 1), cancel(Remove, 2, 0)], [true; 3]);
+    }
+
+    /// YGG-353: what an update could not install of it is on its card and in the notification of its end.
+    #[test]
+    fn what_could_not_be_installed_is_said_on_the_card_and_to_the_desktop() {
+        use super::*;
+        let note = "not all that is new in OS could be installed: Limbo (conflicting files)";
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let ctx = egui::Context::default();
+        let job = install::queued("*update*", "The tests' updates", install::Op::UpdateAll);
+        job.lock().unwrap().note = note.into();
+        app.launch(&ctx, install::Pending { job: job.clone(), steps: vec![("true".into(), vec![])], undo: Default::default() });
+        app.jobs.push(job);
+        // sent once the desktop was told
+        assert!(matches!(app.rx.recv_timeout(Duration::from_secs(5)), Ok(Msg::Finished(_))));
+        assert!(TOLD.lock().unwrap().contains(&format!("The tests' updates completed, but {note}")));
+        let texts = updates_page(&ctx, &mut app, vec![]);
+        assert!(texts.iter().any(|(t, ..)| *t == format!("The update is done, but {note}")), "{texts:?}");
+    }
+
+    /// YGG-546: the card of a job that was cut off says so and offers a Retry, which runs what was left; a job that failed by
+    /// itself has none.
+    #[test]
+    fn a_job_that_was_cut_off_can_be_run_again_from_its_card() {
+        use super::*;
+        use install::{Op, Status};
+        let ctx = egui::Context::default();
+        let app = |op: Op, status: Status, cut: bool| {
+            let mut app = App::bare(theme::palette_with(true, None, false));
+            let job = install::queued("x", "Krita", op);
+            {
+                let mut j = job.lock().unwrap();
+                (j.status, j.cut, j.step) = (status, cut, 1);
+                j.note = "Agora was closed before the apps from the AUR were updated".into();
+            }
+            app.jobs.push(job);
+            // the first step would fail; it was done
+            let steps = ["false", "true"].map(|prog| (prog.to_string(), vec![])).to_vec();
+            app.last_cmd.insert("x".into(), ("Krita".into(), op, steps, Default::default()));
+            app
+        };
+        let card = |app: &mut App, events| frame(&ctx, events, |ui| app.page_activity(ui));
+        let why = || Status::Failed("Agora was closed before it was done".into());
+        for (op, status, cut, says) in [
+            (Op::Install, why(), true, ["Installing Krita was cut off", "Agora was closed before it was done"]),
+            (Op::Remove, why(), true, ["Removing Krita was cut off", "Agora was closed before it was done"]),
+            (Op::UpdateAll, why(), true, ["The update was cut off", "Agora was closed before it was done"]),
+            (
+                Op::UpdateAll,
+                Status::Done,
+                true,
+                ["Krita completed", "The update is done, but Agora was closed before the apps from the AUR were updated"],
+            ),
+            (Op::Install, Status::Failed("no".into()), false, ["Krita could not be installed", "no"]),
+        ] {
+            let texts = card(&mut app(op, status.clone(), cut), vec![]);
+            let has = |text: &str| texts.iter().any(|(t, ..)| t == text);
+            assert!(says.iter().all(|text| has(text)), "{texts:?}");
+            assert_eq!((has("Retry"), has("Cancel")), (cut, false), "{op:?} {status:?}");
+        }
+        let mut app = app(Op::Remove, why(), true);
+        let at = card(&mut app, vec![]).iter().find(|(t, ..)| t == "Retry").unwrap().1.center();
+        let button = |pressed| {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers }]
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], button(true), button(false)] {
+            card(&mut app, events);
+        }
+        assert!(matches!(app.rx.recv_timeout(Duration::from_secs(5)), Ok(Msg::Finished(_))), "it ran");
+        assert_eq!((app.jobs.len(), app.job_snapshot("x").unwrap().status), (1, Status::Done), "the step that was left");
+    }
+
+    /// YGG-546: where no note says what a job is, its packages do, and they can be many: they leave the buttons their room.
+    #[test]
+    fn a_cards_title_leaves_room_for_its_buttons() {
+        use super::*;
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let names = ["openrazer-daemon", "openrazer-driver-dkms", "python-openrazer", "dkms", "linux-headers", "linux-lts-headers"];
+        let job = install::queued("1-1", "", install::Op::Install);
+        job.lock().unwrap().status = install::Status::Running;
+        app.jobs.push(job.clone());
+        app.last_cmd.insert("1-1".into(), (String::new(), install::Op::Install, vec![], install::Undo::default()));
+        // (one letter more at a time: the last title that has room beside them, and the first one that has none, are both there)
+        let (ctx, all) = (egui::Context::default(), names.join(", "));
+        for (end, quiet) in (1..=all.len()).flat_map(|end| [(end, false), (end, true)]) {
+            {
+                let mut g = job.lock().unwrap();
+                g.title = all[..end].into();
+                // a job that says nothing any more has a Retry too
+                g.heard = Instant::now() - if quiet { install::STALL } else { Duration::ZERO };
+            }
+            let mut texts = frame(&ctx, vec![], |ui| app.page_activity(ui));
+            texts.truncate(texts.iter().position(|(t, ..)| t == "Earlier jobs").unwrap_or(texts.len()));
+            assert!(texts.iter().all(|(_, at, _)| at.right() <= 700.0), "{texts:?}");
+            for (n, (a, at, _)) in texts.iter().enumerate() {
+                assert!(texts[n + 1..].iter().all(|(_, other, _)| !at.intersects(*other)), "{a} is written over another: {texts:?}");
+            }
+            assert_eq!(["Cancel", "Retry"].map(|w| texts.iter().any(|(t, ..)| t == w)), [true, quiet]);
+        }
+    }
+
+    /// YGG-546: a job that ended with a long sentence keeps its "Show output" inside the window.
+    #[test]
+    fn the_list_of_earlier_jobs_stays_inside_the_window() {
+        use super::*;
+        let job = install::queued("long", "All updates", install::Op::UpdateAll);
+        {
+            let mut j = job.lock().unwrap();
+            j.status = install::Status::Done;
+            j.note = "Agora was closed before what is new in the system was installed and the apps from the AUR were updated".into();
+        }
+        // the newest of what the other tests keep there too
+        let (dir, at) = (install::jobs_dir(), 1 << 40);
+        install::keep_output(&job.lock().unwrap(), &dir, at);
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let texts = frame(&egui::Context::default(), vec![], |ui| app.page_activity(ui));
+        std::fs::remove_file(dir.join(format!("{at}-long.log"))).unwrap();
+        assert!(texts.iter().any(|(t, ..)| t.starts_with("All updates (updating), finished, but Agora was closed")), "{texts:?}");
+        assert!(texts.iter().all(|(_, at, _)| at.right() <= 700.0), "{texts:?}");
+    }
+
+    /// YGG-546: what an Agora left at work is a job of the next one: another waits for it, its end is told and is in the history.
+    /// What Settings asked the helper for is shown and no more.
+    #[test]
+    fn what_an_agora_left_is_a_job_of_the_next_one() {
+        use super::*;
+        use again::tests::{cancel, step, World, INSTALL};
+        use install::{Op, Status};
+        let (w, ctx) = (World::new("window"), egui::Context::default());
+        let id = format!("krita-{}", std::process::id());
+        w.was_at("krita-7", (&id, "The tests' Krita", Op::Install), &[step(&INSTALL)], 0);
+        w.transaction("1-1", &cancel("krita-7"), &INSTALL, None);
+        let service = w.runs("1-1");
+        w.transaction("1-2", &cancel("spell-9"), &["pacman", "-S", "--noconfirm", "the-tests-hunspell"], Some(0));
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let until = Instant::now() + Duration::from_secs(10);
+        // a program that another test starts has a copy of the note's lock until its exec
+        while app.jobs.len() < 2 {
+            assert!(Instant::now() < until, "both are found");
+            app.find_again(&ctx, &w.place());
+        }
+        assert!(app.is_running(&id));
+        let steps = vec![("true".to_string(), vec![])];
+        app.start_job(&ctx, "other", "Other", Op::Remove, steps, Default::default(), Default::default());
+        app.receive(&ctx);
+        assert_eq!(app.job_snapshot("other").unwrap().status, Status::Queued, "nothing starts beside it");
+        w.transaction("1-1", &cancel("krita-7"), &INSTALL, Some(0));
+        drop(service);
+        while app.is_running("other") {
+            assert!(Instant::now() < until, "the next one's turn");
+            app.receive(&ctx);
+        }
+        assert_eq!(app.job_snapshot(&id).unwrap().status, Status::Done);
+        let told = |part: &str| TOLD.lock().unwrap().iter().any(|t| t.contains(part));
+        // the next one's turn is at its end, a moment before it is told
+        while !told("The tests' Krita installed") {
+            assert!(Instant::now() < until, "its end is told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!told("the-tests-hunspell"));
+        let installed: Vec<(String, i64)> = history::load().into_iter().map(|i| (i.id, i.at)).collect();
+        assert!(installed.contains(&(id.clone(), 2000)) && !installed.iter().any(|(id, _)| id == "1-2"), "{installed:?}");
+        assert!(app.jobs.iter().any(|j| j.lock().unwrap().title == "the-tests-hunspell"), "it is shown");
+        assert!(app.last_cmd.contains_key("1-2") && app.last_cmd.contains_key(&id), "Retry knows what it was");
+    }
+
     #[test]
     fn the_updates_line_counts_what_is_held_back_apart() {
-        assert_eq!(super::updates_line(0, 0), "Everything is up to date.");
-        assert_eq!(super::updates_line(0, 1), "Nothing to update; 1 package held back (below).");
-        assert_eq!(super::updates_line(3, 0), "3 packages can be updated.");
-        assert_eq!(super::updates_line(1, 2), "1 package can be updated; 2 held back (below).");
+        use yggdrasil_updates::Asked;
+        assert_eq!(super::updates_line(0, 0, Some(Asked::Answered), None), "Everything is up to date.");
+        assert_eq!(super::updates_line(0, 1, Some(Asked::Answered), None), "Nothing to update; 1 package held back (below).");
+        assert_eq!(super::updates_line(3, 0, Some(Asked::Answered), None), "3 packages can be updated.");
+        assert_eq!(super::updates_line(1, 2, Some(Asked::Answered), None), "1 package can be updated; 2 held back (below).");
+        assert_eq!(super::updates_line(0, 0, None, None), "Not checked yet.", "paused: no check ran (YGG-497)");
+        // a list that is not the servers' own says why, and never "up to date" (YGG-497)
+        assert_eq!(
+            super::updates_line(0, 1, Some(Asked::Failed), None),
+            "No updates known; 1 package held back, below (the package lists could not be refreshed)."
+        );
+        assert_eq!(
+            super::updates_line(1, 2, Some(Asked::NoAnswer), None),
+            "1 package can be updated; 2 held back, below (an update server did not answer)."
+        );
+        assert_eq!(super::updates_line(0, 0, Some(Asked::NoAnswer), None), "No updates known (an update server did not answer).");
+        assert_eq!(
+            super::updates_line(3, 0, Some(Asked::Not), None),
+            "3 packages can be updated (the package lists are from the system's last sync, the update servers were not asked)."
+        );
+        // nor when an app from the AUR could not be asked about (YGG-542)
+        let silent = Some("it did not answer");
+        assert_eq!(
+            super::updates_line(0, 0, Some(Asked::Answered), silent),
+            "No updates known (the apps from the AUR could not be checked: it did not answer)."
+        );
+        assert_eq!(
+            super::updates_line(2, 0, Some(Asked::NoAnswer), silent),
+            "2 packages can be updated (an update server did not answer; the apps from the AUR could not be checked: it did not answer)."
+        );
     }
 }

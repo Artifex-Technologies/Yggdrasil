@@ -85,6 +85,16 @@ impl Palette {
             Color32::WHITE
         }
     }
+
+    /// Amber text on a selected row (`select`): amber where it reads there, else the text colour. The selection is mixed from
+    /// the chosen accent, so no one amber reads on every one of them (YGG-503).
+    pub fn amber_on_select(&self) -> Color32 {
+        if contrast(self.amber, self.select) >= yggdrasil_conf::contrast::STATUS {
+            self.amber
+        } else {
+            self.text
+        }
+    }
 }
 
 /// The palette with a different accent color: the accent itself, plus the active-tab and selection
@@ -248,7 +258,8 @@ fn base_palette(dark: bool) -> Palette {
             file: Color32::from_rgb(120, 126, 142),
             drive: Color32::from_rgb(110, 116, 132),
             green: Color32::from_rgb(46, 140, 80),
-            amber: Color32::from_rgb(196, 130, 30),
+            // the brightest of its hue that reads as text on every light surface but a selected row (`amber_on_select`) and the active tab (YGG-503)
+            amber: Color32::from_rgb(150, 90, 0),
             red: Color32::from_rgb(190, 50, 60),
             highlight: highlight(false),
             high_contrast: false,
@@ -385,6 +396,11 @@ fn name_window(ctx: &egui::Context) {
 /// The arguments of the last `apply_opacity`, kept in the context so a change of contrast can apply the look again.
 const LOOK_ID: &str = "yggdrasil-look";
 
+/// The text size (Settings > Accessibility) as the zoom of a window: 1 at 100 %.
+pub fn text_zoom(c: &yggdrasil_conf::PanelConf) -> f32 {
+    f32::from(c.text_scale.clamp(yggdrasil_conf::TEXT_SCALE_MIN, yggdrasil_conf::TEXT_SCALE_MAX)) / 100.0
+}
+
 /// Text size, reduced motion and high contrast from `c`, the window buttons for its layout, and the system font.
 fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf) {
     if crate::chrome::set_layout(c.layout) {
@@ -396,7 +412,7 @@ fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf) {
         }
         ctx.request_repaint();
     }
-    let zoom = f32::from(c.text_scale.clamp(yggdrasil_conf::TEXT_SCALE_MIN, yggdrasil_conf::TEXT_SCALE_MAX)) / 100.0;
+    let zoom = text_zoom(c);
     if (ctx.zoom_factor() - zoom).abs() > 0.001 {
         ctx.set_zoom_factor(zoom);
     }
@@ -566,6 +582,74 @@ mod tests {
             }
             // off, the palette is the usual one
             assert!(!palette_with(dark, None, false).high_contrast && palette_with(dark, None, true).high_contrast);
+        }
+    }
+
+    /// YGG-503: amber as text in the light style, on every surface the apps write it on: the page, the side panels, the cards, a
+    /// row under the pointer or of the other shade, the header strip, and Agora's look-alike panel (amber at 12 % over the page).
+    #[test]
+    fn the_light_amber_reads_on_every_surface() {
+        use super::*;
+        use yggdrasil_conf::contrast::STATUS;
+        let p = palette_with(false, None, false);
+        let tinted = mix(p.bg, p.amber, 0.12);
+        for (back, name) in [
+            (p.bg, "bg"),
+            (p.sidebar, "sidebar"),
+            (p.strip, "strip"),
+            (p.field, "field"),
+            (p.hover, "hover"),
+            (p.row_alt, "row_alt"),
+            (tinted, "the look-alike panel"),
+        ] {
+            let r = contrast(p.amber, back);
+            assert!(r >= STATUS, "amber on {name} is {r:.2}:1");
+        }
+    }
+
+    /// YGG-503: a selected row takes its colour from the accent, so its amber text is checked with accents light and dark.
+    #[test]
+    fn amber_on_a_selected_row_reads_with_any_accent() {
+        use super::*;
+        use yggdrasil_conf::contrast::STATUS;
+        let accents =
+            [None, Some([0x65, 0x00, 0x0b]), Some([255, 255, 255]), Some([255, 230, 0]), Some([128, 128, 128]), Some([40, 160, 90])];
+        for dark in [true, false] {
+            for high in [true, false] {
+                for accent in accents {
+                    let p = palette_with(dark, accent, high);
+                    let r = contrast(p.amber_on_select(), p.select);
+                    assert!(r >= STATUS, "dark {dark}, high contrast {high}, {accent:?}: {r:.2}:1");
+                }
+            }
+        }
+        let dark = palette_with(true, Some([124, 84, 214]), false);
+        assert_eq!(dark.amber_on_select(), dark.amber, "it stays amber where that reads");
+    }
+
+    /// The usage bars' three colours stay green, amber and red by hue in both styles, not by lightness alone (YGG-503 made the
+    /// light amber as deep as the red).
+    #[test]
+    fn a_usage_bars_colours_are_told_apart_by_hue() {
+        use super::*;
+        // in degrees: red 0, yellow 60, green 120
+        let hue = |c: Color32| {
+            let [r, g, b] = [c.r(), c.g(), c.b()].map(f32::from);
+            let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+            let sixth = if max == r {
+                (g - b) / (max - min)
+            } else if max == g {
+                2.0 + (b - r) / (max - min)
+            } else {
+                4.0 + (r - g) / (max - min)
+            };
+            sixth * 60.0
+        };
+        for dark in [true, false] {
+            let p = palette_with(dark, None, false);
+            let [low, high, full] = [0.5, 0.8, 0.97].map(|f| hue(usage_color(&p, f)));
+            assert!((30.0..=50.0).contains(&high), "dark {dark}: amber's hue is {high:.0}");
+            assert!(high - full >= 30.0 && low - high >= 30.0, "dark {dark}: green {low:.0}, amber {high:.0}, red {full:.0}");
         }
     }
 

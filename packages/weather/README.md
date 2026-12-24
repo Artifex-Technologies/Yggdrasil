@@ -31,6 +31,8 @@ and `units metric|us`.
 | `forecast [HOURS]` | The next hours in a terminal table. |
 | `record`, `score` | Store each model's predictions and the nearest airport's measurements (hourly, `yggdrasil-weather-record.timer`), and show how accurate each model has been. Once enough history exists, the models are weighted by that accuracy. |
 
+The two timers run in people's accounts only, not in system accounts such as the login screen's.
+
 ## Sources
 
 - Temperature: NOAA GFS, ECMWF IFS and DWD ICON through [Open-Meteo](https://open-meteo.com/) (free for

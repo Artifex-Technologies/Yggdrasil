@@ -182,6 +182,8 @@ fn folding_into_a_tablet_turns_the_screen_with_the_sensor_and_shows_the_keyboard
     };
     let osk = Osk::new(vec!["/usr/bin/sleep".into(), "60".into()]);
     let mut w = Watcher::new(state, Some(own), Some(accel), osk, root.clone(), conf_path.clone());
+    // folding believed at once here (the wait has its own test in tablet.rs)
+    w.settle = std::time::Duration::ZERO;
     assert_eq!(w.applied, Some(0), "the screen's turn, as the compositor reports it");
 
     w.step();
@@ -303,7 +305,8 @@ fn the_reader_is_read_and_a_finger_enrolled() {
     std::fs::write(&pam, "#%PAM-1.0\nauth include system-auth\n").unwrap();
     // fprintd is not there: not installed, nothing else claimed
     let none = fingerprint::status(&client, "ada", &pam);
-    assert_eq!(none, fingerprint::Status::default());
+    // (its trust is read from the computer the test runs on, whatever that has)
+    assert_eq!(none, fingerprint::Status { trust: none.trust, ..Default::default() });
 
     let fingers: Arc<Mutex<Vec<String>>> = Arc::default();
     let calls: Arc<Mutex<Vec<String>>> = Arc::default();

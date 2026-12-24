@@ -4,15 +4,23 @@
 //! `yggdrasil_updates::pause`, which Agora honours too), Update history (every package transaction from pacman's log) and App
 //! Updates (Agora's Updates), and Help with updates.
 //!
-//! - **Check**: Agora's own checker (packages/updates, shared): a private copy of pacman's sync databases is refreshed without
-//!   root, as checkupdates does, so pacman's own databases are never written or locked and a terminal's `pacman -Syu` works as
-//!   before. It runs when the page opens if the last check is more than 15 minutes old and updates are not paused, and on
-//!   "Check for updates"; never in the background, never on a timer.
-//! - **Kept** between openings in `$XDG_CACHE_HOME/yggdrasil/system-updates` (a few lines: "checked SECONDS", "download BYTES",
-//!   "offline" when the servers did not answer, then one "name old -> new SIZE REPO" per update), so the page shows the last
-//!   answer at once.
-//! - **Installing** is Agora's (its Updates page: one administrator password, its progress and cancel); Settings runs no package
-//!   command itself.
+//! - **Check**: Agora's own checker (packages/updates, shared): a private pacman database in the session's runtime folder is
+//!   refreshed without root, as checkupdates does, so pacman's own databases are never written or locked and a terminal's
+//!   `pacman -Syu` works as before. It runs when the page opens if the last check is more than 15 minutes old and updates are
+//!   not paused, and on "Check for updates"; never in the background, never on a timer. It also asks the operating system which
+//!   packages joined it and are not here (`joined`): without any update they are what waits ("1 new package available").
+//! - **Kept** between openings in `$XDG_STATE_HOME/yggdrasil/system-updates` (`~/.local/state`; a few lines: "checked
+//!   SECONDS", "download BYTES", "offline" when the list is not the servers' own, with "not-refreshed" or "not-asked" after it
+//!   when that is not theirs to answer for, "joined N" when some packages did, then one "name old -> new SIZE REPO" per update,
+//!   with "replaces:NAME,NAME" after it when it comes in the place of others),
+//!   so the page shows the last answer at once. An answer given while another update check was still running (busy) is
+//!   shown but not kept: the next opening shows the answer kept before, and checks as it would for that one (missing
+//!   or over 15 minutes old, and updates not paused). Only Settings reads or writes the file, and it is not in the cache, which
+//!   a sandboxed app can be given (Flatpak's xdg-cache). It is written whole beside its place and renamed in, never through a
+//!   link left at its name, and read back only when it is 1 MiB at most, an update line kept only when its name and versions
+//!   hold nothing a package's never have (as `pacman -Qu`'s).
+//! - **Installing** is Agora's (its Updates page: one administrator password, its progress and cancel); Settings runs no
+//!   package command itself.
 //! - **Validated before installing**: Sarina (an optional component) is to try updates in a Limbo guest first (her
 //!   limbo-validate, with a profile I write). The hook is `validation`: the assistant's integration may name a file
 //!   (`update_verdict`) whose first line is "approved" or "held", followed by the "name old -> new" lines it tried. A verdict
@@ -24,8 +32,13 @@
 //! A made-up system (fixture) answers from its `run` entries "pacman -Qu", "pacman -Sup --print-format %n %r %s" and "cat
 //! /var/log/pacman.log", and keeps nothing.
 
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use yggdrasil_conf::integrations::{self, Integration};
 use yggdrasil_updates::history::{self, Transaction};
-use yggdrasil_updates::{add_sizes, parse_download, parse_updates, Update};
+use yggdrasil_updates::{add_sizes, parse_download, parse_updates, plain_update, Asked, Update};
 
 /// A check older than this is done again when the page opens.
 pub const STALE_SECS: i64 = 15 * 60;
@@ -52,16 +65,20 @@ pub struct State {
     pub updates: Vec<Update>,
     /// Bytes still to download (what pacman's cache holds counts nothing).
     pub download: u64,
-    /// The update servers did not answer that time: the list is what pacman last knew.
-    pub offline: bool,
+    /// Whether the update servers answered that time, and why not: the list is then what the lists at hand knew. An answer
+    /// given while another update check (Agora's, or another window's) was still running (Asked::Busy) is never kept (keep).
+    pub asked: Asked,
+    /// How many packages joined the operating system and are not on this computer: Agora installs them (YGG-353).
+    pub joined: usize,
     /// Read when the page opens or checks, not kept.
     pub validation: Validation,
 }
 
 impl State {
-    /// Whether the page should ask again on opening.
+    /// Whether the page should ask again on opening: never checked, over STALE_SECS ago, or later than now (a clock set back).
+    /// Saturating, as the time is read back from a file.
     pub fn stale(&self, now: i64) -> bool {
-        self.checked == 0 || now - self.checked > STALE_SECS || now < self.checked
+        self.checked == 0 || now.saturating_sub(self.checked) > STALE_SECS || now < self.checked
     }
 }
 
@@ -124,57 +141,98 @@ fn validation_from(i: Option<&yggdrasil_conf::integrations::Integration>, update
     }
 }
 
-/// The kept answer, as `cache_text` writes it. Lines it does not know are skipped.
-pub fn parse_cache(text: &str) -> State {
+/// What stands before the names of the packages an update replaces, in the kept answer.
+const REPLACES: &str = "replaces:";
+
+/// The kept answer, as `kept_text` writes it. Lines it does not know are skipped, and so is an update line whose name or
+/// versions hold anything a package's never have (yggdrasil_updates::plain_update, the rule `pacman -Qu`'s lines are read by).
+pub fn parse_kept(text: &str) -> State {
     let mut s = State::default();
     for l in text.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
         match w.as_slice() {
             ["checked", t] => s.checked = t.parse().unwrap_or(0),
             ["download", b] => s.download = b.parse().unwrap_or(0),
-            ["offline"] => s.offline = true,
-            [name, old, "->", new, rest @ ..] => s.updates.push(Update {
-                name: name.to_string(),
-                old: old.to_string(),
-                new: new.to_string(),
-                aur: false,
-                size: rest.first().and_then(|v| v.parse().ok()).unwrap_or(0),
-                repo: rest.get(1).map(|r| r.to_string()).unwrap_or_default(),
-            }),
+            ["offline"] => s.asked = Asked::NoAnswer,
+            // after "offline", which an older Settings reads
+            ["not-refreshed"] => s.asked = Asked::Failed,
+            ["not-asked"] => s.asked = Asked::Not,
+            ["joined", n] => s.joined = n.parse().unwrap_or(0),
+            [name, old, "->", new, rest @ ..] if plain_update(name, old, new) => {
+                let replaces = rest.iter().find_map(|w| w.strip_prefix(REPLACES)).unwrap_or_default().split(',');
+                s.updates.push(Update {
+                    name: name.to_string(),
+                    old: old.to_string(),
+                    new: new.to_string(),
+                    aur: false,
+                    size: rest.first().and_then(|v| v.parse().ok()).unwrap_or(0),
+                    repo: rest.get(1).filter(|r| !r.starts_with(REPLACES)).map(|r| r.to_string()).unwrap_or_default(),
+                    replaces: replaces.filter(|n| !n.is_empty() && plain_update(n, "", "")).map(str::to_string).collect(),
+                })
+            }
             _ => {}
         }
     }
     s
 }
 
-pub fn cache_text(s: &State) -> String {
+pub fn kept_text(s: &State) -> String {
     let mut t = format!("checked {}\ndownload {}\n", s.checked, s.download);
-    if s.offline {
-        t.push_str("offline\n");
+    match s.asked {
+        Asked::NoAnswer => t.push_str("offline\n"),
+        Asked::Failed => t.push_str("offline\nnot-refreshed\n"),
+        Asked::Not => t.push_str("offline\nnot-asked\n"),
+        Asked::Answered | Asked::Busy => {}
+    }
+    if s.joined > 0 {
+        t.push_str(&format!("joined {}\n", s.joined));
     }
     for u in &s.updates {
         t.push_str(format!("{} {} -> {} {} {}", u.name, u.old, u.new, u.size, u.repo).trim_end());
+        if !u.replaces.is_empty() {
+            t.push_str(&format!(" {REPLACES}{}", u.replaces.join(",")));
+        }
         t.push('\n');
     }
     t
 }
 
-fn cache_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
-    Some(base.join("yggdrasil/system-updates"))
+/// Where the answer is kept, from the environment `env` (std::env::var_os in use): `system-updates` in the user's state
+/// folder (yggdrasil_updates::state_folder), which only Settings reads and writes. Not in the cache: a sandboxed app can be
+/// given the user's cache (Flatpak's xdg-cache), and could leave an answer there that stops the page from checking.
+fn kept_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    Some(yggdrasil_updates::state_folder(env)?.join("system-updates"))
+}
+
+/// The most of a kept answer read back: a few lines, then one of about 50 to 70 bytes for each update. A mass rebuild of a
+/// large install is well over a thousand, and an answer over this is never read back (the page would say "Not checked yet"
+/// and check on every opening), so it allows some fifteen thousand.
+const KEPT_MAX: u64 = 1024 * 1024;
+
+/// The answer kept at `path`, read back (parse_kept) when it is KEPT_MAX bytes at most; None when there is none, or a
+/// longer one (then the page checks again).
+fn read_kept(path: &Path) -> Option<State> {
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(KEPT_MAX + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= KEPT_MAX).then(|| parse_kept(&text))
 }
 
 /// The last answer kept (quick: one small file). A made-up system has none, so the page checks.
-pub fn cached() -> State {
+pub fn kept() -> State {
     let mut s = if crate::fixture::get().is_some() {
         State::default()
     } else {
-        cache_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_cache(&t)).unwrap_or_default()
+        kept_path(|var| std::env::var_os(var)).and_then(|p| read_kept(&p)).unwrap_or_default()
     };
     s.validation = validation(&s.updates);
     s
+}
+
+/// How many packages joined the operating system and are not here, by the command one of its `packages` files names
+/// (yggdrasil_updates::joined).
+fn joined(files: &[Integration]) -> usize {
+    let command = files.iter().filter(|i| i.kind == "packages").find_map(|i| i.command("joined"));
+    command.map_or(0, |c| yggdrasil_updates::joined::names(&c).len())
 }
 
 /// Asks the repositories (needs the network; a few seconds, on a thread of its own) and keeps the answer.
@@ -184,18 +242,32 @@ pub fn check() -> State {
         let d = parse_download(&crate::sys::run("pacman", &["-Sup", "--print-format", "%n %r %s"]).unwrap_or_default());
         let download = add_sizes(&mut updates, &d);
         let validation = validation(&updates);
-        return State { checked: yggdrasil_updates::pause::now(), updates, download, offline: false, validation };
+        return State { checked: yggdrasil_updates::pause::now(), updates, download, asked: Asked::Answered, joined: 0, validation };
     }
     let c = yggdrasil_updates::check_repos(true);
     let validation = validation(&c.updates);
-    let s = State { checked: yggdrasil_updates::pause::now(), updates: c.updates, download: c.download, offline: !c.refreshed, validation };
-    if let Some(p) = cache_path() {
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(p, cache_text(&s));
+    let checked = yggdrasil_updates::pause::now();
+    let joined = joined(&integrations::all());
+    let s = State { checked, updates: c.updates, download: c.download, asked: c.asked, joined, validation };
+    if let Some(p) = kept_path(|var| std::env::var_os(var)) {
+        let _ = keep(&p, &s);
     }
     s
+}
+
+/// The answer `s` kept at `path` (kept_path): written whole beside it and renamed in (yggdrasil_updates::write_whole), never
+/// through a link left at its name, which would have a file of the user's (~/.bashrc) written over. A busy answer is not
+/// kept, and the one kept before stays: it is what another check had at hand in the middle of its own, and kept, the page
+/// would show it for STALE_SECS. The next opening shows the one kept before, and checks as it would for that one (missing or
+/// over STALE_SECS old, and updates not paused).
+fn keep(path: &Path, s: &State) -> std::io::Result<()> {
+    if s.asked == Asked::Busy {
+        return Ok(());
+    }
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    yggdrasil_updates::write_whole(path, |mut f| f.write_all(kept_text(s).as_bytes()))
 }
 
 /// Update History: the newest transactions in pacman's log (on a thread of its own: the log can be a few megabytes).
@@ -208,27 +280,41 @@ pub fn history() -> Vec<Transaction> {
     history::recent(&text, HISTORY_MAX)
 }
 
-/// The big line: up to date, how many updates, or checking.
+/// The big line: up to date (only when the update servers said so, YGG-497), how many updates, else how many packages joined
+/// the operating system, or checking.
 pub fn headline(s: &State, checking: bool) -> String {
-    match s.updates.len() {
+    match (s.updates.len(), s.joined) {
         _ if checking => "Checking for updates…".to_string(),
-        0 if s.checked == 0 => "Not checked yet".to_string(),
-        0 => "You're up to date".to_string(),
-        1 => "1 update available".to_string(),
-        n => format!("{n} updates available"),
+        (0, _) if s.checked == 0 => "Not checked yet".to_string(),
+        (0, 1) => "1 new package available".to_string(),
+        (0, n) if n > 0 => format!("{n} new packages available"),
+        (0, _) if s.asked != Asked::Answered => "No updates known".to_string(),
+        (0, _) => "You're up to date".to_string(),
+        (1, _) => "1 update available".to_string(),
+        (n, _) => format!("{n} updates available"),
     }
 }
 
-/// The line under it: "Last checked: Today, 2:14 PM" (and when the servers did not answer).
+/// What the Available Updates row and page say when the list is empty: none, only when the update servers said so.
+pub fn none_line(s: &State) -> &'static str {
+    match s.asked {
+        _ if s.checked == 0 => "Not checked yet",
+        _ if s.joined > 0 => "Only new packages: Agora installs them",
+        Asked::Answered => "None right now",
+        _ => "None known",
+    }
+}
+
+/// The line under it: "Last checked: Today, 2:14 PM", and why the list is not the update servers' own when it is not
+/// (Asked::note).
 pub fn last_checked(s: &State, now: i64, clock_24h: bool) -> String {
     if s.checked == 0 {
         return "Last checked: never".into();
     }
     let when = checked_at(s.checked, now, clock_24h);
-    if s.offline {
-        format!("Last checked: {when} (the update servers did not answer)")
-    } else {
-        format!("Last checked: {when}")
+    match s.asked.note() {
+        Some(why) => format!("Last checked: {when} ({why})"),
+        None => format!("Last checked: {when}"),
     }
 }
 
@@ -292,7 +378,20 @@ mod tests {
     use super::*;
 
     fn up(name: &str, old: &str, new: &str) -> Update {
-        Update { name: name.into(), old: old.into(), new: new.into(), aur: false, size: 0, repo: String::new() }
+        Update { name: name.into(), old: old.into(), new: new.into(), ..Update::default() }
+    }
+
+    /// A folder of the test's own, empty.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("settings-sysupdate-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The environment `vars` (name and value), as std::env::var_os reads it.
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |var| vars.iter().find(|(name, _)| *name == var).map(|(_, value)| OsString::from(value))
     }
 
     #[test]
@@ -304,13 +403,132 @@ mod tests {
             checked: 1_763_400_000,
             updates: vec![k, up("mesa", "1:25.2-1", "1:25.3-1")],
             download: 182_000_000,
-            offline: true,
+            asked: Asked::NoAnswer,
+            joined: 2,
             validation: Validation::Hidden,
         };
-        assert_eq!(parse_cache(&cache_text(&s)), s);
-        assert_eq!(parse_cache(""), State::default());
-        let odd = parse_cache("checked soon\ndownload -5\nnoise\nzlib 1.3-1 -> 1.3.1-1\n");
+        for asked in [Asked::Answered, Asked::NoAnswer, Asked::Failed, Asked::Not] {
+            let s = State { asked, ..s.clone() };
+            assert_eq!(parse_kept(&kept_text(&s)), s);
+            assert_eq!(kept_text(&s).contains("\noffline\n"), asked != Asked::Answered, "an older Settings is not told up to date");
+        }
+        assert_eq!(parse_kept(""), State::default());
+        let odd = parse_kept("checked soon\ndownload -5\nnoise\nzlib 1.3-1 -> 1.3.1-1\n");
         assert_eq!((odd.checked, odd.download, odd.updates.len()), (0, 0, 1));
+    }
+
+    /// YGG-542: a package that comes in the place of others is an update like any: counted, and read back with what it replaces,
+    /// also when its repository is not known. An older Settings reads the line without it.
+    #[test]
+    fn a_package_that_replaces_others_is_an_update() {
+        let replacing = |repo: &str| {
+            let replaces = vec!["notes".to_string(), "notes-cli".to_string()];
+            Update { size: 319, repo: repo.into(), replaces, ..up("saga-git", "1.0-1", "1.1-1") }
+        };
+        for repo in ["os", ""] {
+            let s = State { checked: 5, updates: vec![replacing(repo), up("zlib", "1.3-1", "1.3.1-1")], ..State::default() };
+            assert_eq!(parse_kept(&kept_text(&s)), s);
+        }
+        let s = State { checked: 5, updates: vec![replacing("os")], ..State::default() };
+        assert!(kept_text(&s).contains("\nsaga-git 1.0-1 -> 1.1-1 319 os replaces:notes,notes-cli\n"));
+        assert_eq!(headline(&s, false), "1 update available");
+        assert_eq!(s.updates[0].change(), "1.0-1 -> 1.1-1, replaces notes and notes-cli");
+        let odd = parse_kept("saga-git 1 -> 2 0 os replaces:$(reboot),notes,,-rf\n");
+        assert_eq!(odd.updates[0].replaces, ["notes"]);
+    }
+
+    /// An update line read back holds only names and versions (YGG-496), by the rule `pacman -Qu`'s lines are read by: one
+    /// with shell syntax, a path or an option is dropped, and takes no other line with it.
+    #[test]
+    fn a_kept_answer_holds_only_names_and_versions() {
+        let s = parse_kept(
+            "checked 5\nevil$(reboot) 1 -> 2 0 core\nmesa 1 -> 2;sh 0 extra\n../../.bashrc 1 -> 2\n-rf 1 -> 2\n\
+             zlib 1.3-1 -> 1.3.1-1 10 core\nevil 1`id` -> 2\n",
+        );
+        assert_eq!(s.updates.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["zlib"]);
+        assert_eq!((s.checked, s.updates[0].size, s.updates[0].repo.as_str()), (5, 10, "core"));
+    }
+
+    /// An answer is read back only when it is 1 MiB at most (YGG-496): a longer one is not used, and the page checks again.
+    /// The answer to a mass rebuild of a large install (here two thousand updates, some 140 kB) is read back.
+    #[test]
+    fn a_kept_answer_is_read_back_up_to_1_mib() {
+        let d = scratch("long");
+        let path = d.join("system-updates");
+        let mut text = "checked 1763400000\n".to_string();
+        text.push_str(&"#".repeat(KEPT_MAX as usize - text.len() - 1));
+        text.push('\n');
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(read_kept(&path).map(|s| s.checked), Some(1_763_400_000), "1 MiB");
+        text.push('\n');
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(read_kept(&path), None, "a byte more");
+        assert_eq!(read_kept(&d.join("missing")), None);
+        let rebuilt = |i: u32| {
+            let mut u = up(&format!("lib32-rebuilt-{i}"), "1:25.2.6-1", "1:25.3.0-1");
+            (u.size, u.repo) = (152_000_000, "cachyos-extra-v3".into());
+            u
+        };
+        let rebuild = State { checked: 1_763_400_000, updates: (0..2_000).map(rebuilt).collect(), ..State::default() };
+        keep(&path, &rebuild).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 100_000, "some 140 kB");
+        // compared whole, but not printed whole when it fails
+        assert!(read_kept(&path).is_some_and(|back| back == rebuild), "a mass rebuild");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A busy answer (another check held the lock past its wait, so this one showed what that one had at hand) is shown but
+    /// not kept (YGG-496): kept, the page would show that answer from the middle of another check for 15 minutes. The answer
+    /// kept before stays as it was, so the next opening shows it, and checks as it would for it (missing or over 15 minutes
+    /// old, and updates not paused).
+    #[test]
+    fn a_busy_answer_is_not_kept() {
+        let d = scratch("busy");
+        let path = d.join("yggdrasil/system-updates");
+        let updates = vec![up("mesa", "1:25.2-1", "1:25.3-1")];
+        let busy = State { checked: 1_763_400_000, updates, asked: Asked::Busy, ..State::default() };
+        keep(&path, &busy).unwrap();
+        assert!(std::fs::symlink_metadata(&path).is_err(), "nothing kept");
+        let before = State { checked: 1_763_300_000, updates: vec![up("linux", "6.17.7-1", "6.17.8-1")], ..State::default() };
+        keep(&path, &before).unwrap();
+        keep(&path, &busy).unwrap();
+        assert_eq!(read_kept(&path), Some(before), "the answer before stays");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The answer is kept in the user's state folder (YGG-496), which only Settings reads and writes: not in the cache, which
+    /// a sandboxed app can be given (Flatpak's xdg-cache) and leave an answer in that stops the page from checking.
+    /// `$XDG_STATE_HOME` only when it is an absolute path, else `~/.local/state`.
+    #[test]
+    fn the_answer_is_kept_in_the_state_folder() {
+        let all = [("XDG_STATE_HOME", "/state"), ("XDG_CACHE_HOME", "/cache"), ("HOME", "/home/u")];
+        assert_eq!(kept_path(env(&all)), Some(PathBuf::from("/state/yggdrasil/system-updates")));
+        let relative = [("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "/cache"), ("HOME", "/home/u")];
+        assert_eq!(kept_path(env(&relative)), Some(PathBuf::from("/home/u/.local/state/yggdrasil/system-updates")));
+        assert_eq!(kept_path(env(&[("XDG_CACHE_HOME", "/cache")])), None);
+    }
+
+    /// The answer is kept whole, never written through a link left at its name (YGG-496): a link there to a file of the
+    /// user's would have that file written over. The link (and one at the `.part` beside it) is replaced, and its file stays
+    /// as it was.
+    #[test]
+    fn the_kept_answer_is_never_written_through_a_link() {
+        let d = scratch("keep");
+        let state = d.join("state");
+        let path = kept_path(env(&[("XDG_STATE_HOME", state.to_str().unwrap())])).unwrap();
+        let rc = d.join("bashrc");
+        std::fs::create_dir_all(state.join("yggdrasil")).unwrap();
+        std::fs::write(&rc, "mine").unwrap();
+        std::os::unix::fs::symlink(&rc, &path).unwrap();
+        std::os::unix::fs::symlink(&rc, state.join("yggdrasil/system-updates.part")).unwrap();
+        let s = State { checked: 1_763_400_000, updates: vec![up("mesa", "1:25.2-1", "1:25.3-1")], ..State::default() };
+        keep(&path, &s).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file(), "the link replaced");
+        assert_eq!(read_kept(&path), Some(s));
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), "mine", "the link's file");
+        let left: Vec<_> = std::fs::read_dir(state.join("yggdrasil")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["system-updates"], "no .part behind");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -320,6 +538,8 @@ mod tests {
         assert!(!s(1_000_000).stale(1_000_000 + 60));
         assert!(s(1_000_000).stale(1_000_000 + STALE_SECS + 1));
         assert!(s(1_000_000).stale(999_000), "a clock set back");
+        assert!(s(i64::MIN).stale(1_000_000), "a time no check gives, read back: no overflow");
+        assert!(s(i64::MAX).stale(1_000_000));
     }
 
     #[test]
@@ -331,10 +551,30 @@ mod tests {
         s.checked = 1_763_400_000;
         assert_eq!(headline(&s, false), "You're up to date");
         assert!(last_checked(&s, s.checked + 60, true).starts_with("Last checked: Today, "));
+        for asked in [Asked::NoAnswer, Asked::Failed, Asked::Busy, Asked::Not] {
+            assert_eq!(headline(&State { asked, ..s.clone() }, false), "No updates known", "{asked:?}: nobody said up to date");
+        }
+        assert_eq!(none_line(&State::default()), "Not checked yet");
+        assert_eq!(none_line(&s), "None right now");
+        assert_eq!(none_line(&State { asked: Asked::Not, ..s.clone() }), "None known");
         s.updates = vec![up("a", "1", "2"), up("b", "1", "2")];
         assert_eq!(headline(&s, false), "2 updates available");
-        s.offline = true;
-        assert!(last_checked(&s, s.checked + 60, true).ends_with("(the update servers did not answer)"));
+        // packages that joined the operating system come with the updates, and are what waits when there are none (YGG-353)
+        assert_eq!(headline(&State { joined: 1, ..s.clone() }, false), "2 updates available");
+        let new = State { updates: vec![], joined: 1, ..s.clone() };
+        assert_eq!(headline(&new, false), "1 new package available");
+        assert_eq!(headline(&State { joined: 3, asked: Asked::NoAnswer, ..new.clone() }, false), "3 new packages available");
+        assert_eq!(headline(&new, true), "Checking for updates…");
+        assert_eq!(none_line(&new), "Only new packages: Agora installs them");
+        assert_eq!(headline(&State { checked: 0, ..new }, false), "Not checked yet");
+        s.asked = Asked::NoAnswer;
+        assert!(last_checked(&s, s.checked + 60, true).ends_with("(an update server did not answer)"));
+        // nobody asked them (YGG-497): not their fault
+        s.asked = Asked::Not;
+        let line = last_checked(&s, s.checked + 60, true);
+        assert!(line.ends_with("(the package lists are from the system's last sync, the update servers were not asked)"), "{line}");
+        s.asked = Asked::Busy;
+        assert!(last_checked(&s, s.checked + 60, true).ends_with("(another update check was still running)"));
         assert!(
             checked_at(s.checked, s.checked + 86_400, true).starts_with("Yesterday, ")
                 || checked_at(s.checked, s.checked + 86_400, true).starts_with("Today, ")
@@ -345,6 +585,21 @@ mod tests {
         assert_eq!(size(1), "1 kB");
         assert_eq!(size(182_400_000), "182 MB");
         assert_eq!(size(2_500_000_000), "2.5 GB");
+    }
+
+    /// YGG-353: whichever of the operating system's `packages` files names the command, it is asked (Labyrinth's first one, by
+    /// name, is its catalog's and does not).
+    #[test]
+    fn what_joined_the_system_is_counted_by_any_packages_file() {
+        let d = scratch("joined");
+        assert_eq!(joined(&integrations::all_in(std::slice::from_ref(&d))), 0, "no operating system says anything");
+        let file = |name: &str, text: &str| std::fs::write(d.join(name), text).unwrap();
+        file("a-assistant.conf", "kind = assistant\njoined = /bin/echo not-this\n");
+        file("os-packages.conf", "kind = packages\nname = OS\n");
+        file("os-tools.conf", &format!("kind = packages\njoined = /bin/cat {}/joined\n", d.display()));
+        file("joined", "saga-git\ngparted\n");
+        assert_eq!(joined(&integrations::all_in(std::slice::from_ref(&d))), 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

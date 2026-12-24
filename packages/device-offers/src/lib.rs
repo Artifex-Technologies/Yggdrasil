@@ -143,9 +143,7 @@ impl Hardware {
             .ok()
             .and_then(|t| t.lines().find(|l| l.starts_with("vendor_id")).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string()))
             .unwrap_or_default();
-        let battery = entries(&root.join("sys/class/power_supply"))
-            .into_iter()
-            .any(|d| text(d.join("type")).as_deref() == Some("battery") && text(d.join("scope")).as_deref() != Some("device"));
+        let battery = yggdrasil_conf::power_supply::has_battery(root);
         let tablet_switch = entries(&root.join("sys/class/input"))
             .into_iter()
             .any(|d| text(d.join("capabilities/sw")).is_some_and(|b| sw_has_tablet_mode(&b)));

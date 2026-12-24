@@ -4,17 +4,21 @@
 use std::collections::HashSet;
 
 use crate::catalog::{self, texts};
-use crate::conf::{Os, GIB};
+use crate::conf::{Loader, Os, GIB};
 use crate::disks::{arg, free_space, get, index, iterate, part, to_int, Disk};
-use crate::plan::MIB;
+use crate::failure;
+use crate::plan::{BOOT_ROLE, ESP_ROLE, MIB};
+use crate::progress::{Progress, QUIET_MS};
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
 use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
+use crate::secure_boot::{self, Decision};
 use crate::sys::{Job, Output, System};
 use crate::timing::{self, Timing};
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
-/// the rest (`READY` between them); the account and the apps come in step 8. Step 7 also puts GRUB on the EFI partition, while
-/// the images build (without its firmware boot entry); step 9 writes the menu and then that entry.
+/// the rest (`READY` between them); the account and the apps come in step 8. Step 7 also puts the boot loader on the EFI
+/// partition, while the images build (without its firmware boot entry); step 9 writes GRUB's menu and then that entry (on
+/// systemd-boot an encrypted disk's install key slot is removed at its end).
 pub const STEPS: [&str; 10] = [
     "Checking the computer",
     "Preparing the disk",
@@ -27,6 +31,12 @@ pub const STEPS: [&str; 10] = [
     "Installing the boot menu",
     "Finishing",
 ];
+/// The step whose programs are followed, as it can take the longest and depends on the internet (progress.rs, YGG-280), and
+/// where its parts end, as shares of it: the browsers' downloads are most of it.
+const FOLLOWED_STEP: usize = 8;
+const ACCOUNT_DONE: f64 = 0.05;
+const OTHERS_REMOVED: f64 = 0.15;
+const BROWSERS_DONE: f64 = 0.85;
 /// The smallest / (a manual plan's, and the free space installing beside Windows needs at least: beside.rs).
 pub const MIN_ROOT: i128 = 20 * GIB;
 const SUBVOLUMES: [(&str, &str); 4] = [("@", ""), ("@home", "home"), ("@cache", "var/cache"), ("@log", "var/log")];
@@ -65,8 +75,11 @@ pub struct Host {
     pub cmdline: String,
     /// the live system's package keyring (/etc/pacman.d/gnupg), which archiso's pacman-init.service makes at each start
     pub pacman_gnupg: String,
-    /// a root-only folder in memory that holds an encrypted disk's key file until the new system has it
+    /// a root-only folder in memory that holds an encrypted disk's install key: with GRUB until the new system has it (step
+    /// 6), with systemd-boot until its key slot is removed (the end of step 9); or until the install stops
     pub keys: String,
+    /// the live system's /etc/mkinitcpio.conf, the medium's own: whether its start-up images are built with systemd (step 1)
+    pub mkinitcpio_conf: String,
     /// the firmware's description of the computer (/sys/class/dmi/id), the block devices (/sys/block) and their nodes (/dev),
     /// for --unattended
     pub dmi: String,
@@ -80,6 +93,8 @@ pub struct Host {
     pub boot_medium: String,
     /// the lock an install holds for its whole run (lock.rs), so a second one refuses
     pub install_lock: String,
+    /// the kernel's list of TPMs (/sys/class/tpm): each `tpmN` folder says its `tpm_version_major` (secure_boot.rs)
+    pub tpm: String,
 }
 
 impl Host {
@@ -98,6 +113,7 @@ impl Host {
             cmdline: "/proc/cmdline".into(),
             pacman_gnupg: "/etc/pacman.d/gnupg".into(),
             keys: "/run/yggdrasil-install-keys".into(),
+            mkinitcpio_conf: "/etc/mkinitcpio.conf".into(),
             dmi: "/sys/class/dmi/id".into(),
             sys_block: "/sys/block".into(),
             dev: "/dev".into(),
@@ -105,6 +121,41 @@ impl Host {
             medium_check: "/run/yggdrasil-install".into(),
             boot_medium: "/run/archiso/bootmnt".into(),
             install_lock: crate::lock::FILE.into(),
+            tpm: "/sys/class/tpm".into(),
+        }
+    }
+}
+
+/// Where the EFI partition and the boot partition are mounted in the new system (YGG-443): from the OS's boot loader and the
+/// plan's roles (plan.rs, `ESP_ROLE` and `BOOT_ROLE`), worked out once the partitions are known (step 2). With GRUB the EFI
+/// partition is at /boot/efi, as always. With systemd-boot /boot is its $BOOT: the EFI partition itself, or the boot partition
+/// (XBOOTLDR) with the EFI partition at /efi (systemd's own places, bootctl(1) "--esp-path").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub esp: &'static str,
+    pub xbootldr: Option<&'static str>,
+}
+
+impl Layout {
+    pub fn of(loader: Loader, boot_partition: bool) -> Layout {
+        match (loader, boot_partition) {
+            (Loader::Grub, _) => Layout { esp: ESP_ROLE, xbootldr: None },
+            (Loader::SystemdBoot, false) => Layout { esp: "/boot", xbootldr: None },
+            (Loader::SystemdBoot, true) => Layout { esp: "/efi", xbootldr: Some(BOOT_ROLE) },
+        }
+    }
+
+    /// Whether a file of the new system is on one of them (both FAT, which keeps no mode of a file's own), and not on /.
+    fn on_fat(&self, path: &str) -> bool {
+        [Some(self.esp), self.xbootldr].into_iter().flatten().any(|at| path.strip_prefix(at).is_some_and(|below| below.starts_with('/')))
+    }
+
+    /// Where a partition with this role in the plan is mounted: the EFI partition at `esp`, every other at its role.
+    pub fn mount_of<'r>(&self, role: &'r str) -> &'r str {
+        if role == ESP_ROLE {
+            self.esp
+        } else {
+            role
         }
     }
 }
@@ -113,15 +164,29 @@ pub struct Ctx<'a> {
     pub os: Os,
     pub host: Host,
     pub sys: &'a mut dyn System,
+    /// Where the EFI partition and the boot partition go (set in step 2).
+    pub layout: Layout,
     /// Whether the live system's /dev or /run/udev has been bound into the new system (unmount_all() then takes care).
     pub bound: bool,
+    /// Whether the new system's encryption was opened (unmount_all() then says when it could not close it).
+    pub opened: bool,
+    /// Where the new system's own file systems were mounted (its /, then each partition of its own under it): what
+    /// unmount_all() writes to the disks before it unmounts.
+    pub mounted: Vec<String>,
     /// The clock from the program's start, and what each step took (timing.rs).
     pub timing: Timing,
+    /// How far the step is, while it is the followed one (progress.rs).
+    progress: Option<Progress>,
     /// What the program said (`say`), the last LOG_LINES lines, for the new system's /var/log/installer.log.
     pub said: std::collections::VecDeque<String>,
     /// A two-part plan's standard input closed before the rest of the plan came (the window was closed, YGG-268): set by the
     /// thread that reads the rest, and the install stops before its next step instead of going on unseen until READY.
     pub hung_up: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Where ready_pacman copied package lists into the new system: forget_copied_lists takes them out again.
+    copied_lists: Vec<String>,
+    /// The new system's own `pacman -Syu` (set_up_browsers' fallback) worked: its package lists are its own, and its packages
+    /// are up to date with them.
+    synced: bool,
 }
 
 /// The install's log inside the new system: the lines the program said, up to the timing record.
@@ -129,7 +194,7 @@ pub const LOG_FILE: &str = "/var/log/installer.log";
 /// At most this many lines are kept for it (an install says a few dozen).
 const LOG_LINES: usize = 5000;
 
-fn strings(v: &[&str]) -> Vec<String> {
+pub(crate) fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
@@ -435,14 +500,30 @@ const MKFS: [(&str, &[&str]); 5] = [
     ("vfat", &["mkfs.vfat", "-F", "32", "-n"]),
     ("swap", &["mkswap", "-L"]),
 ];
-const LABELS: [(&str, &str); 6] =
-    [("/home", "Home"), ("/boot/efi", "EFI"), ("swap", "swap"), ("/var", "Var"), ("/srv", "Srv"), ("/opt", "Opt")];
+/// File system labels by role.
+const LABELS: [(&str, &str); 7] =
+    [("/home", "Home"), (ESP_ROLE, "EFI"), (BOOT_ROLE, "BOOT"), ("swap", "swap"), ("/var", "Var"), ("/srv", "Srv"), ("/opt", "Opt")];
 
 impl<'a> Ctx<'a> {
     /// The program's work on this computer; the clock starts now.
     pub fn new(os: Os, host: Host, sys: &'a mut dyn System) -> Ctx<'a> {
         let timing = Timing::new(sys.clock());
-        Ctx { os, host, sys, bound: false, timing, said: Default::default(), hung_up: None }
+        let layout = Layout::of(os.boot_loader, false);
+        Ctx {
+            os,
+            host,
+            sys,
+            layout,
+            bound: false,
+            opened: false,
+            mounted: vec![],
+            timing,
+            progress: None,
+            said: Default::default(),
+            hung_up: None,
+            copied_lists: vec![],
+            synced: false,
+        }
     }
 
     /// print(f"{kind} {text}".rstrip(), flush=True)
@@ -453,7 +534,19 @@ impl<'a> Ctx<'a> {
             self.said.pop_front();
         }
         self.said.push_back(line.to_string());
+        if let Some(p) = self.progress.as_mut().filter(|_| kind == "INFO") {
+            p.doing(text, self.timing.now());
+        }
         self.sys.out(line)
+    }
+
+    /// In the followed step: its next part begins, up to `until` of the step.
+    fn stretch(&mut self, until: f64, text: &str) -> R<()> {
+        let now = self.timing.now();
+        match &mut self.progress {
+            Some(p) => self.sys.out(&p.stretch(until, text, now)),
+            None => Ok(()),
+        }
     }
 
     /// `STEP n N ms text`: step n of N begins, ms milliseconds after the program started. Steps 2 to 7 do not begin once a
@@ -465,6 +558,12 @@ impl<'a> Ctx<'a> {
                 "stopped before step {n} ({}): the installer was closed before the rest of the choices came",
                 STEPS[n - 1].to_lowercase()
             ));
+        }
+        // before the STEP line, so that the window's bar starts at the step's beginning (it shows a step it knows no more of half
+        // done)
+        self.progress = (n == FOLLOWED_STEP).then(|| Progress::new(n, self.timing.now()));
+        if let Some(p) = &self.progress {
+            self.sys.out(&p.line())?;
         }
         let ms = self.timing.step(n, STEPS[n - 1]);
         self.say("STEP", &format!("{n} {} {ms} {}", STEPS.len(), STEPS[n - 1]))
@@ -481,10 +580,12 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// Every installed kernel back in /boot as its package has it (`/usr/lib/modules/VERSION/vmlinuz` to
-    /// `/boot/vmlinuz-PKGBASE`, for kernels with a package base), right before the images are built: a kernel the OS's
-    /// clean-up updated while the image hook was masked left its old copy in /boot, which that hook would have replaced.
-    fn kernels_to_boot(&mut self) -> R<()> {
+    /// Every installed kernel's copy as its package has it (`/usr/lib/modules/VERSION/vmlinuz`, for kernels with a package
+    /// base, to `/boot/vmlinuz-PKGBASE`, or on systemd-boot to where its preset reads it: `kernel_copy`), right before the
+    /// images are built: a kernel the OS's clean-up updated while the image hook was masked left its old copy there, which that
+    /// hook would have replaced. On systemd-boot's FAT partitions it keeps no mode of its own (fstab's umask decides).
+    fn kernel_copies(&mut self) -> R<()> {
+        let systemd_boot = self.os.boot_loader == Loader::SystemdBoot;
         let modules = self.t("/usr/lib/modules");
         let mut dirs = py::listdir(&modules).unwrap_or_default();
         dirs.sort();
@@ -495,15 +596,19 @@ impl<'a> Ctx<'a> {
             };
             let base = String::from_utf8_lossy(&base).trim().to_string();
             let ok = !base.is_empty() && base.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c));
-            let dst = self.t(&format!("/boot/vmlinuz-{base}"));
-            if !ok || std::fs::read(&dst).is_ok_and(|have| have == kernel) {
+            if !ok {
+                continue;
+            }
+            let place = if systemd_boot { self.kernel_copy(&base) } else { format!("/boot/vmlinuz-{base}") };
+            let dst = self.t(&place);
+            if std::fs::read(&dst).is_ok_and(|have| have == kernel) {
                 continue;
             }
             let part = format!("{dst}.part");
             write_bytes(&part, &kernel)
-                .and_then(|()| py::chmod(&part, 0o644))
+                .and_then(|()| if self.layout.on_fat(&place) { Ok(()) } else { py::chmod(&part, 0o644) })
                 .and_then(|()| std::fs::rename(&part, &dst).map_err(|e| py::oserror(&e, &dst)))?;
-            self.say("INFO", &format!("the kernel in /boot follows its package: {base}"))?;
+            self.say("INFO", &format!("the kernel copy {place} follows its package"))?;
         }
         Ok(())
     }
@@ -531,7 +636,8 @@ impl<'a> Ctx<'a> {
 
     /// The lines the program said, into the new system's /var/log/installer.log (root's, readable by all like the timing
     /// record: no password is in it, the plan's passwords only ever go to programs' standard input). The copy's progress
-    /// (`INFO copied N%`) is printed, not said, so it is not in it. Never a reason to stop the install.
+    /// (`INFO copied N%`) and step 8's (`PROGRESS ...`) are printed, not said, so they are not in it. Never a reason to stop
+    /// the install.
     fn write_log(&mut self) -> R<()> {
         let path = self.t(LOG_FILE);
         let text: String = self.said.iter().map(|l| format!("{l}\n")).collect();
@@ -545,11 +651,33 @@ impl<'a> Ctx<'a> {
 
     /// Runs a program; on failure (with `check`) stops the install with its error output.
     pub fn run(&mut self, argv: &[String], stdin: Option<&str>, check: bool) -> R<Output> {
-        let r = self.sys.run(argv, stdin)?;
+        let r = if stdin.is_none() { self.followed(argv)? } else { self.sys.run(argv, stdin)? };
         if check {
             return checked(argv, r);
         }
         Ok(r)
+    }
+
+    /// In the followed step, between pieces of work of the install's own: a line when none was said for a while.
+    pub(crate) fn still_working(&mut self) -> R<()> {
+        let now = self.timing.now();
+        match self.progress.as_mut().and_then(|p| p.heard(None, now)) {
+            Some(line) => self.sys.out(&line),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs a program as `System::run` does; in the followed step, saying how far it is meanwhile.
+    fn followed(&mut self, argv: &[String]) -> R<Output> {
+        let Some(p) = &mut self.progress else { return self.sys.run(argv, None) };
+        let timing = &self.timing;
+        p.program(own_argv(argv), timing.now());
+        let mut stdout = String::new();
+        let (code, stderr) = self.sys.stream(argv, Some(QUIET_MS), &mut |line| {
+            stdout.push_str(line.unwrap_or(""));
+            Ok(p.heard(line, timing.now()))
+        })?;
+        Ok(Output { code, stdout, stderr })
     }
 
     pub fn capture(&mut self, argv: &[&str], check: bool) -> R<String> {
@@ -633,8 +761,11 @@ impl<'a> Ctx<'a> {
     /// The new system's pacman before its first download (Labyrinth LAB-64). The image has neither package lists (mkarchiso
     /// removes them) nor a keyring (archiso makes one at each start), so `pacman -S` found nothing and its `-Syu` fallback
     /// planned a full upgrade that then failed its signature checks. The lists: the live system's (an OS puts its build's
-    /// lists there; Labyrinth copies them in at start). The keyring: the live system's once its pacman-init.service has
-    /// finished (made at this start, on this computer); else one made in the new system now.
+    /// lists there; Labyrinth copies them in at start), each with its time (yggdrasil_updates::copy_list: a copy dated now
+    /// would keep the `pacman -Syu` fallback from fetching any), and only for the install's own downloads: forget_copied_lists
+    /// takes them out again at the end of step 8, unless the `pacman -Syu` fallback worked (YGG-494). The keyring: the live
+    /// system's once its pacman-init.service has finished (made at this start, on this computer); else one made in the new
+    /// system now.
     fn ready_pacman(&mut self) -> R<()> {
         let sync = self.t("/var/lib/pacman/sync");
         let host_sync = py::join(&self.host.pacman_db, "sync");
@@ -643,7 +774,9 @@ impl<'a> Ctx<'a> {
             py::makedirs(&sync)?;
             for f in py::listdir(&host_sync)? {
                 if f.ends_with(".db") || f.ends_with(".db.sig") {
-                    std::fs::copy(py::join(&host_sync, &f), py::join(&sync, &f)).map_err(|e| py::oserror(&e, &f))?;
+                    let to = py::join(&sync, &f);
+                    yggdrasil_updates::copy_list(py::join(&host_sync, &f), &to).map_err(|e| py::oserror(&e, &f))?;
+                    self.copied_lists.push(to);
                 }
             }
             self.say("INFO", "package lists: the medium's")?;
@@ -672,6 +805,44 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// The package lists ready_pacman copied in, out of the new system again once the install's own pacman is done with them
+    /// (YGG-494): an OS's programs may read "no lists" as "this system never fetched its lists" and then update the whole
+    /// system first (docs/CONTRACTS.md, "The new system's package lists"; Labyrinth's labyrinth-apps), while with the
+    /// medium's lists there they would install versions as old as the medium, which fail once the mirrors have moved on. When
+    /// the `pacman -Syu` fallback worked, the new system has synced and is up to date with its lists, and they stay. Else
+    /// they go, whether pacman replaced some of them or not: a `-Syu` that fetched lists and then failed (a conflict, a
+    /// download, a signature from a key newer than the medium's keyring) leaves packages as old as the medium beside them,
+    /// and `pacman -S` from such lists is a partial upgrade. Only the files at the paths copied, and nothing else in the
+    /// folder. Never a reason to stop.
+    fn forget_copied_lists(&mut self) -> R<()> {
+        let copied = std::mem::take(&mut self.copied_lists);
+        if copied.is_empty() {
+            return Ok(());
+        }
+        if self.synced {
+            return self.say("INFO", "package lists: the new system's own, fetched during the install");
+        }
+        let mut failed = None;
+        for path in &copied {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    failed.get_or_insert(e);
+                }
+                _ => {}
+            }
+        }
+        match failed {
+            None => self.say("INFO", "package lists: removed again (the new system fetches its own)"),
+            Some(e) => self.say(
+                "WARN",
+                &format!(
+                    "the package lists the install copied in could not all be removed from the new system ({}): update it once (sudo pacman -Syu) before installing anything",
+                    why(&e)
+                ),
+            ),
+        }
+    }
+
     // ------------------------------------------------------------ the steps
 
     /// Why this computer cannot be installed onto at all: it started in legacy (BIOS/CSM) mode. Needs no root.
@@ -687,6 +858,14 @@ impl<'a> Ctx<'a> {
         let name = self.os.name.clone();
         if let Some(problem) = self.uefi_problem() {
             return stop(problem);
+        }
+        // an encrypted / on systemd-boot is opened by the start-up image's sd-encrypt, from /etc/crypttab and with no key file
+        // (YGG-454), which needs an image built with systemd: the medium's mkinitcpio.conf is the new system's (step 7 checks
+        // what the new system's settings make of it, `images_open_the_disk`)
+        if self.os.boot_loader == Loader::SystemdBoot && p.at("encrypt").truthy() && !self.medium_builds_with_systemd()? {
+            return stop(
+                "encryption with systemd-boot needs start-up images built with systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk",
+            );
         }
         if !py::isfile(&self.os.sfs) {
             match ram_copy(&self.os.sfs, &self.host.copytoram).filter(|r| py::isfile(r)) {
@@ -720,19 +899,23 @@ impl<'a> Ctx<'a> {
                     q.ntfs = Some(self.ntfs_state(dev)?);
                 }
             }
-            if let Some(problem) = manual_fits(p, &choice)? {
+            if let Some(problem) = manual_fits(p, &choice, self.os.boot_loader)? {
                 return stop(problem);
             }
         }
         // Secure Boot's state, for the log (YGG-266): reported only, the install does the same either way
-        let secure_boot = crate::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
+        let secure_boot = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
         self.say("INFO", secure_boot.words())
     }
 
     fn partition(&mut self, disk: &str) -> R<(String, String)> {
         self.run(&strings(&["wipefs", "-a", disk]), None, true)?;
-        // GPT: 1 GiB EFI system partition, the rest for the system
-        let layout = format!("label: gpt\nsize=1GiB, type=uefi, name=EFI\ntype=linux, name={}\n", self.os.name.replace(' ', "_"));
+        // GPT: the EFI system partition (1 GiB with GRUB; with systemd-boot 2 GiB, as it holds /boot), the rest for the system
+        let esp = match self.os.boot_loader {
+            Loader::Grub => "1GiB".to_string(),
+            Loader::SystemdBoot => format!("{}GiB", crate::esp::ERASE_ESP / GIB),
+        };
+        let layout = format!("label: gpt\nsize={esp}, type=uefi, name=EFI\ntype=linux, name={}\n", self.os.name.replace(' ', "_"));
         self.run(&strings(&["sfdisk", "--wipe", "always", "--wipe-partitions", "always", disk]), Some(&layout), true)?;
         self.settle()?;
         let (esp, root) = (part(disk, 1), part(disk, 2));
@@ -794,6 +977,7 @@ impl<'a> Ctx<'a> {
             let start = floor_div(c.at("start").whole().unwrap_or(0), ss)?;
             let kind = match c.at("kind").as_str() {
                 Some("efi") => "uefi",
+                Some("xbootldr") => crate::disks::XBOOTLDR,
                 Some("swap") => "swap",
                 _ => "linux",
             };
@@ -816,10 +1000,18 @@ impl<'a> Ctx<'a> {
             }
             made.push((format!("new:{}", c.at("id").as_str().unwrap_or("")), node));
         }
-        // an existing partition chosen as the EFI partition and formatted gets the EFI type, so firmware looks there
+        // an existing partition chosen as the EFI partition and formatted gets the EFI type, so firmware looks there; one chosen
+        // as the boot partition gets XBOOTLDR's, which is how systemd-boot and bootctl find it: without it the new system would
+        // not start, so a failure stops the install
         for u in p.at("use").as_list().unwrap_or(&[]) {
             let partname = index(u, "part")?.as_str().unwrap_or("").to_string();
-            if index(u, "mount")?.as_str() == Some("/boot/efi") && index(u, "format")?.truthy() && !partname.starts_with("new:") {
+            let mount = index(u, "mount")?.as_str();
+            let kind = match mount {
+                Some(ESP_ROLE) => "uefi",
+                Some(BOOT_ROLE) => crate::disks::XBOOTLDR,
+                _ => continue,
+            };
+            if index(u, "format")?.truthy() && !partname.starts_with("new:") {
                 let digits: String = {
                     let rev: Vec<char> = partname.chars().rev().take_while(|c| pycompat::decimal(*c).is_some()).collect();
                     rev.into_iter().rev().collect()
@@ -827,7 +1019,7 @@ impl<'a> Ctx<'a> {
                 if digits.is_empty() {
                     return crash("'NoneType' object has no attribute 'group'");
                 }
-                self.run(&strings(&["sfdisk", "--part-type", &disk, &digits, "uefi"]), None, false)?;
+                self.run(&strings(&["sfdisk", "--part-type", &disk, &digits, kind]), None, kind == crate::disks::XBOOTLDR)?;
             }
         }
         self.settle()?;
@@ -857,15 +1049,19 @@ impl<'a> Ctx<'a> {
         } else {
             self.say("INFO", "the drive does not discard: the partition's old contents stay under the encryption")?;
         }
-        // LUKS2, two key slots, the key file's first. Slot 0 opens with a random key file that the start-up image carries, so
-        // the password is typed once (in GRUB): 32768 random bits, so PBKDF2 at its minimum of 1000 rounds (made in 0.05 s,
-        // opened at once at every start; with the password slot first that unlock took 4 s). No guessing cost helps a key
-        // nobody can guess, and GRUB tries the typed password on slot 0 first, which fails in milliseconds; an Argon2id slot 0
-        // would add its whole cost in GRUB and again in the start-up image. Slot 1 is the password: Argon2id, so every guess
-        // at a stolen disk's password costs memory as well as time, calibrated by cryptsetup to 2 s while the processor is
-        // idle (before the copy), one thread and at most 512 MiB (cryptsetup lowers it where too little memory is free).
-        // GRUB (2.14 and later) runs Argon2 on one thread: measured in a VM on my PC (GRUB 2.16, KVM), this slot opened in
-        // 3.5 s, also with 1 GB of memory; PBKDF2 at 2 s in 3.9 s; cryptsetup's default Argon2id (four threads, 1 GiB) 10.6 s.
+        // LUKS2, two key slots, the key file's first. Slot 0 opens with a random key file: 32768 random bits, so PBKDF2 at its
+        // minimum of 1000 rounds (made in 0.05 s, opened at once). No guessing cost helps a key nobody can guess. Slot 1 is the
+        // password: Argon2id, so every guess at a stolen disk's password costs memory as well as time, calibrated by cryptsetup
+        // to 2 s while the processor is idle (before the copy).
+        // GRUB: the start-up image carries the key file, so the password is typed once (in GRUB; with the password slot first
+        // that unlock took 4 s). GRUB tries the typed password on slot 0 first, which fails in milliseconds; an Argon2id slot 0
+        // would add its whole cost in GRUB and again in the start-up image. The password's slot has one thread and at most
+        // 512 MiB (cryptsetup lowers it where too little memory is free). GRUB (2.14 and later) runs Argon2 on one thread:
+        // measured in a VM on my PC (GRUB 2.16, KVM), this slot opened in 3.5 s, also with 1 GB of memory; PBKDF2 at 2 s in
+        // 3.9 s; cryptsetup's default Argon2id (four threads, 1 GiB) 10.6 s.
+        // systemd-boot: only the start-up image asks for the password (sd-encrypt, from /etc/crypttab), so its slot has
+        // cryptsetup's own threads and memory (up to four and 1 GiB). The key file is the install's own: it opens the disk
+        // until the end of step 9, when its slot is removed (`remove_install_key`), and never goes into the new system.
         let key = self.new_key_file()?;
         let label = format!("{}-crypt", self.os.name.replace(' ', "_"));
         self.run(
@@ -888,38 +1084,25 @@ impl<'a> Ctx<'a> {
             None,
             true,
         )?;
-        self.run(
-            &strings(&[
-                "cryptsetup",
-                "luksAddKey",
-                "--batch-mode",
-                "--pbkdf",
-                "argon2id",
-                "--pbkdf-parallel",
-                "1",
-                "--pbkdf-memory",
-                "524288",
-                "--iter-time",
-                "2000",
-                "--key-file",
-                &key,
-                dev,
-                "-",
-            ]),
-            Some(password),
-            true,
-        )?;
+        let mut add = strings(&["cryptsetup", "luksAddKey", "--batch-mode", "--pbkdf", "argon2id"]);
+        if self.os.boot_loader == Loader::Grub {
+            add.extend(strings(&["--pbkdf-parallel", "1", "--pbkdf-memory", "524288"]));
+        }
+        add.extend(strings(&["--iter-time", "2000", "--key-file", &key, dev, "-"]));
+        self.run(&add, Some(password), true)?;
         let mapper = self.os.mapper.clone();
         self.run(&strings(&["cryptsetup", "open", "--key-file", &key, dev, &mapper]), None, true)?;
+        self.opened = true;
         Ok(format!("/dev/mapper/{mapper}"))
     }
 
-    fn uuid_of(&mut self, dev: &str) -> R<String> {
+    pub(crate) fn uuid_of(&mut self, dev: &str) -> R<String> {
         Ok(pycompat::strip(&self.capture(&["blkid", "-s", "UUID", "-o", "value", dev], true)?).to_string())
     }
 
-    /// uses: (device, mount point, file system to make or None to keep). Formats, mounts / first and the rest under it. A new
-    /// btrfs / gets the subvolumes (@home only when /home has no partition of its own). Returns the fstab lines.
+    /// uses: (device, role, file system to make or None to keep); a role is the mount point, but for the EFI partition's (the
+    /// layout's `esp`). Formats, mounts / first and the rest under it. A new btrfs / gets the subvolumes (@home only when /home
+    /// has no partition of its own). Returns the fstab lines.
     fn format_and_mount(&mut self, uses: &[Use]) -> R<Vec<String>> {
         let default_label: String = self.os.name.replace(' ', "_").chars().take(16).collect();
         for (dev, mount, fmt) in uses {
@@ -939,6 +1122,7 @@ impl<'a> Ctx<'a> {
         if root_fs.as_deref() == Some("btrfs") {
             let subs: Vec<(&str, &str)> = SUBVOLUMES.iter().copied().filter(|(_, w)| !(*w == "home" && own_home)).collect();
             self.run(&strings(&["mount", &root_dev, &target]), None, true)?;
+            self.mounted.push(target.clone());
             for (sub, _) in &subs {
                 self.run(&strings(&["btrfs", "subvolume", "create", &format!("{target}/{sub}")]), None, true)?;
             }
@@ -953,21 +1137,35 @@ impl<'a> Ctx<'a> {
             }
         } else {
             self.run(&strings(&["mount", &root_dev, &target]), None, true)?;
+            self.mounted.push(target.clone());
             let u = self.uuid_of(&root_dev)?;
             fstab.push(format!("UUID={u} / {} noatime 0 1", root_fs.unwrap_or_default()));
         }
+        let layout = self.layout;
         let mut rest: Vec<&Use> = uses.iter().filter(|u| u.1 != "/" && u.1 != "swap").collect();
-        rest.sort_by_key(|u| u.1.matches('/').count());
-        for (dev, mount, fmt) in rest {
+        rest.sort_by_key(|u| layout.mount_of(&u.1).matches('/').count());
+        for (dev, role, fmt) in rest {
+            let mount = layout.mount_of(role);
             let dev = arg(dev)?;
             let dst = format!("{target}{mount}");
             py::makedirs(&dst)?;
-            self.run(&strings(&["mount", &dev, &dst]), None, true)?;
             let fs = match fmt.as_deref().filter(|f| !f.is_empty()) {
                 Some(f) => f.to_string(),
-                None => pycompat::strip(&self.capture(&["blkid", "-s", "TYPE", "-o", "value", &dev], true)?).to_string(),
+                None => {
+                    let kept = pycompat::strip(&self.capture(&["blkid", "-s", "TYPE", "-o", "value", &dev], true)?).to_string();
+                    // The check that each start of the new system gives it (fstab's last field), before anything is written to it. On a
+                    // FAT file system that a power cut has damaged, two files can have the same clusters, and the check cuts one of
+                    // them short: that must not be one that the install has written. (It ends with 1 for small things too.)
+                    if kept == "vfat" {
+                        self.run(&strings(&["fsck.fat", "-a", &dev]), None, false)?;
+                    }
+                    kept
+                }
             };
-            let opts = if mount == "/boot/efi" {
+            self.run(&strings(&["mount", &dev, &dst]), None, true)?;
+            self.mounted.push(dst.clone());
+            // FAT keeps no owner or mode of its own: only root reads the EFI partition and the boot partition
+            let opts = if role == ESP_ROLE || role == BOOT_ROLE {
                 "umask=0077"
             } else if fs == "btrfs" {
                 "compress=zstd:1,noatime"
@@ -990,8 +1188,8 @@ impl<'a> Ctx<'a> {
     fn copy_system(&mut self) -> R<()> {
         let argv = strings(&["unsquashfs", "-f", "-percentage", "-d", &self.os.target, &self.os.sfs]);
         let mut last: i128 = -10;
-        let (code, err) = self.sys.stream(&argv, &mut |line: &str| {
-            let line = pycompat::strip(line);
+        let (code, err) = self.sys.stream(&argv, None, &mut |line| {
+            let line = pycompat::strip(line.unwrap_or(""));
             if pycompat::isdigit(line) {
                 let n = pycompat::int(line)
                     .ok_or_else(|| Fail::Crash(format!("invalid literal for int() with base 10: {}", pycompat::repr(line))))?;
@@ -1326,6 +1524,9 @@ impl<'a> Ctx<'a> {
         loop {
             let have = self.installed_of(&left, true)?;
             left.retain(|x| have.contains(x));
+            if let Some(p) = &mut self.progress {
+                p.shared(left.len());
+            }
             let mut kept = vec![];
             for x in &left {
                 if self.inside_code(&["pacman", "-Rns", "--noconfirm", x])? != 0 {
@@ -1337,6 +1538,21 @@ impl<'a> Ctx<'a> {
             }
             left = kept;
         }
+    }
+
+    /// A program that failed in step 8 without stopping the install (YGG-507): its exit code and its own last lines for the log,
+    /// as `SAID` lines, which the window keeps in its log and shows nowhere.
+    fn log_failure(&mut self, program: &str, r: &Output) -> R<()> {
+        self.say("SAID", &format!("{program} failed (exit code {})", r.code))?;
+        for line in failure::last_lines(r) {
+            self.say("SAID", &format!("{program}: {line}"))?;
+        }
+        Ok(())
+    }
+
+    /// The person's one sentence about it: what is known, and that the install left it for later.
+    fn not_installed(&mut self, what: &str, why: failure::Why, program: &str) -> R<()> {
+        self.say("WARN", &format!("could not install {what}: {}; you can try again from Agora", why.sentence(program)))
     }
 
     /// The browsers chosen in the installer: the others that came on the medium are removed, the rest installed (from the
@@ -1362,26 +1578,37 @@ impl<'a> Ctx<'a> {
         let installed = self.installed_of(&plan.install, true)?;
         let missing: Vec<String> = plan.install.iter().filter(|x| !installed.contains(*x)).cloned().collect();
         let flat = plan.flatpaks.clone();
-        if !missing.is_empty() || !flat.is_empty() {
+        // each download an equal part of the browsers' share: the packages together, then each app from Flathub
+        let downloads = usize::from(!missing.is_empty()) + flat.len();
+        let until = |k: usize| OTHERS_REMOVED + (BROWSERS_DONE - OTHERS_REMOVED) * k as f64 / downloads as f64;
+        if downloads > 0 {
             self.with_dns(&mut |me: &mut Self| {
                 if !missing.is_empty() {
+                    me.stretch(until(1), "getting ready to download")?;
                     me.say("INFO", &format!("installing {} (from the internet)", missing.join(", ")))?;
                     me.ready_pacman()?;
                     let mut argv = strings(&["pacman", "-S", "--needed", "--noconfirm"]);
                     argv.extend(missing.iter().cloned());
-                    let mut code = me.inside(&argv, None, false)?.code;
-                    if code != 0 {
-                        // the medium's package lists may be older than the mirrors: bring the system up to date with them
+                    let r = me.inside(&argv, None, false)?;
+                    if r.code != 0 {
+                        me.log_failure("pacman -S", &r)?;
+                        // the medium's package lists may be older than the mirrors: bring the system up to date with them.
+                        // Only when this worked are the lists the new system's own (forget_copied_lists): pacman writes the
+                        // lists it fetched before the upgrade, which can still fail
                         let mut argv = strings(&["pacman", "-Syu", "--needed", "--noconfirm"]);
                         argv.extend(missing.iter().cloned());
-                        code = me.inside(&argv, None, false)?.code;
-                    }
-                    if code != 0 {
-                        me.say("WARN", &format!("could not install {} (no internet?); Agora can install them later", missing.join(", ")))?;
+                        let r = me.inside(&argv, None, false)?;
+                        me.synced = r.code == 0;
+                        if r.code != 0 {
+                            me.log_failure("pacman -Syu", &r)?;
+                            me.not_installed(&missing.join(", "), failure::pacman(&r.stderr), "pacman")?;
+                        }
                     }
                 }
-                for app in &flat {
-                    me.inside(
+                for (i, app) in flat.iter().enumerate() {
+                    me.stretch(until(downloads - flat.len() + i + 1), "getting ready to download")?;
+                    me.say("INFO", &format!("installing {app} from Flathub"))?;
+                    let added = me.inside(
                         &strings(&[
                             "flatpak",
                             "remote-add",
@@ -1393,11 +1620,16 @@ impl<'a> Ctx<'a> {
                         None,
                         false,
                     )?;
-                    me.say("INFO", &format!("installing {app} from Flathub"))?;
-                    if me.inside(&strings(&["flatpak", "install", "--system", "-y", "--noninteractive", "flathub", app]), None, false)?.code
-                        != 0
-                    {
-                        me.say("WARN", &format!("could not install {app} from Flathub (no internet?); Agora can install it later"))?;
+                    if added.code != 0 {
+                        me.log_failure("flatpak remote-add", &added)?;
+                    }
+                    let r =
+                        me.inside(&strings(&["flatpak", "install", "--system", "-y", "--noninteractive", "flathub", app]), None, false)?;
+                    if r.code != 0 {
+                        me.log_failure("flatpak install", &r)?;
+                        // without the remote the install only says that it is not there
+                        let first = if added.code != 0 && failure::no_remote(&r.stderr) { &added } else { &r };
+                        me.not_installed(&format!("{app} from Flathub"), failure::flatpak(&first.stderr), "flatpak")?;
                     }
                 }
                 Ok(())
@@ -1507,29 +1739,69 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// The install key's path: an encrypted disk's key file, in a root-only folder in memory.
+    fn key_file(&self) -> String {
+        py::join(&self.host.keys, "crypto_keyfile.bin")
+    }
+
     /// An encrypted disk's key file, made before the disk: 4096 random bytes in a root-only folder in memory.
     fn new_key_file(&mut self) -> R<String> {
         py::makedirs(&self.host.keys)?;
         py::chmod(&self.host.keys, 0o700)?;
-        let key = py::join(&self.host.keys, "crypto_keyfile.bin");
+        let key = self.key_file();
         let bytes = self.sys.random(4096);
         std::fs::write(&key, bytes).map_err(|e| py::oserror(&e, &key))?;
         py::chmod(&key, 0o400)?;
         Ok(key)
     }
 
-    /// Encrypted system: the start-up image opens it with the key file (key slot 0), so the password is typed once (in GRUB).
-    /// The key moves into the new system, readable by no one (root reads it regardless).
-    fn encryption_setup(&mut self) -> R<()> {
-        let from = py::join(&self.host.keys, "crypto_keyfile.bin");
-        let key = self.t("/crypto_keyfile.bin");
-        std::fs::copy(&from, &key).map_err(|e| py::oserror(&e, &key))?;
-        py::chmod(&key, 0o000)?;
-        self.forget_key_file();
-        Ok(())
+    /// Encrypted system, step 6. GRUB: the start-up image opens it with the key file (key slot 0), so the password is typed
+    /// once (in GRUB); the key moves into the new system, readable by no one (root reads it regardless). systemd-boot: the
+    /// start-up image asks for the password itself, for the disk /etc/crypttab names (`luks`, by its LUKS UUID; sd-encrypt
+    /// copies the lines marked x-initrd.attach into every image); no key goes into the new system, and the install key stays
+    /// in memory until its slot is removed (`remove_install_key`).
+    fn encryption_setup(&mut self, luks: &str) -> R<()> {
+        match self.os.boot_loader {
+            Loader::Grub => {
+                let from = self.key_file();
+                let key = self.t("/crypto_keyfile.bin");
+                std::fs::copy(&from, &key).map_err(|e| py::oserror(&e, &key))?;
+                py::chmod(&key, 0o000)?;
+                self.forget_key_file();
+                Ok(())
+            }
+            Loader::SystemdBoot => {
+                let uuid = self.uuid_of(luks)?;
+                let line = format!("{} UUID={uuid} none x-initrd.attach", self.os.mapper);
+                let path = self.t("/etc/crypttab");
+                write_bytes(
+                    &path,
+                    format!("# Written by yggdrasil-install-system. <name> <device> <key file> <options>\n{line}\n").as_bytes(),
+                )?;
+                py::chmod(&path, 0o600)
+            }
+        }
     }
 
-    /// The live system's copy of the key file goes once the new system has it, or the install stopped.
+    /// systemd-boot, an encrypted disk, the end of step 9 (after the boot entry and Secure Boot's signatures): the install key's
+    /// slot removed (luksRemoveKey finds it by the key), so the password's is the disk's only one, and the key forgotten. A
+    /// failure stops the install, as a boot entry that cannot be written does: the disk would keep a slot nobody needs.
+    fn remove_install_key(&mut self, luks: &str) -> R<()> {
+        let key = self.key_file();
+        let r = self.run(&strings(&["cryptsetup", "luksRemoveKey", "--batch-mode", "--key-file", &key, luks]), None, false)?;
+        self.forget_key_file();
+        if r.code != 0 {
+            let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
+            return stop(format!(
+                "the install's own key could not be removed from the encrypted disk {luks}: {}",
+                tail_chars(pycompat::strip(said), 400)
+            ));
+        }
+        self.say("INFO", "the install's own key removed from the encrypted disk: only the password opens it")
+    }
+
+    /// The live system's copy of the key file goes once the new system has it (GRUB), once its slot is removed
+    /// (systemd-boot), or once the install stopped.
     fn forget_key_file(&mut self) {
         let _ = std::fs::remove_dir_all(&self.host.keys);
     }
@@ -1545,16 +1817,26 @@ impl<'a> Ctx<'a> {
         Ok(format!(" {} ", hooks.replace(['(', ')'], " ")).contains(" systemd "))
     }
 
-    /// The start-up images and, at the same time, GRUB on the EFI partition (`loader`: the grub-install calls, one after the
-    /// other since they share /boot/grub/x86_64-efi; they write other files than mkinitcpio). The menu waits for both.
-    fn initramfs(&mut self, encrypted: bool, loader: Vec<Vec<String>>) -> R<()> {
-        self.kernels_to_boot()?;
+    /// The start-up images and, at the same time, GRUB on the EFI partition (`grub`: its grub-install calls, one after the
+    /// other since they share /boot/grub/x86_64-efi; they write other files than mkinitcpio; none on systemd-boot, whose
+    /// program is there before: `bootctl`). The menu waits for both.
+    fn initramfs(&mut self, encrypted: bool, grub: Vec<Vec<String>>) -> R<()> {
+        self.kernel_copies()?;
         py::makedirs(&self.t("/etc/mkinitcpio.conf.d"))?;
         if encrypted {
-            let hook = if self.systemd_initramfs()? { "sd-encrypt" } else { "encrypt" };
+            // GRUB: whichever the image is built with, and the key file inside it; systemd-boot: sd-encrypt (for an image built
+            // with systemd: step 1 and `images_open_the_disk` below), which asks for the password itself, and no key file
+            let (hook, how, files) = match self.os.boot_loader {
+                Loader::Grub => (
+                    if self.systemd_initramfs()? { "sd-encrypt" } else { "encrypt" },
+                    "with the key file inside this image, so the password is asked once, by GRUB.",
+                    "FILES+=(/crypto_keyfile.bin)\n",
+                ),
+                Loader::SystemdBoot => ("sd-encrypt", "as /etc/crypttab says, and asks for its password.", ""),
+            };
             let conf = format!(
                 "# Written by yggdrasil-install-system: the system disk is encrypted. \"{hook}\" opens it (before resume and filesystems)
-# with the key file inside this image, so the password is asked once, by GRUB.
+# {how}
 if [[ \" ${{HOOKS[*]}} \" != *\" encrypt \"* && \" ${{HOOKS[*]}} \" != *\" sd-encrypt \"* ]]; then
   _ly=()
   for _h in \"${{HOOKS[@]}}\"; do
@@ -1564,8 +1846,7 @@ if [[ \" ${{HOOKS[*]}} \" != *\" encrypt \"* && \" ${{HOOKS[*]}} \" != *\" sd-en
   HOOKS=(\"${{_ly[@]}}\")
   unset _ly _h
 fi
-FILES+=(/crypto_keyfile.bin)
-"
+{files}"
             );
             write_text(&self.t(&format!("/etc/mkinitcpio.conf.d/{}-encrypt.conf", self.os.id)), &conf)?;
         }
@@ -1578,6 +1859,11 @@ FILES+=(/crypto_keyfile.bin)
             Err(_) => vec![],
         };
         presets.sort();
+        // systemd-boot: nothing but the password opens the disk once the install key's slot is gone (step 9), so every image
+        // must be able to ask for it
+        if encrypted && self.os.boot_loader == Loader::SystemdBoot {
+            self.images_open_the_disk(&presets)?;
+        }
         let mut jobs: Vec<Vec<Vec<String>>> = if presets.is_empty() {
             // no preset to name: mkinitcpio's own -P, as before
             vec![vec![strings(&["mkinitcpio", "-P"])]]
@@ -1585,21 +1871,32 @@ FILES+=(/crypto_keyfile.bin)
             presets.iter().map(|p| vec![strings(&["mkinitcpio", "-p", p])]).collect()
         };
         let images = jobs.len();
-        jobs.push(loader);
-        let done = self.timed("start-up images and boot loader, together", |me| me.inside_together(&jobs))?;
+        let with_grub = !grub.is_empty();
+        let name = if with_grub {
+            jobs.push(grub);
+            "start-up images and boot loader, together"
+        } else {
+            "start-up images"
+        };
+        let done = self.timed(name, |me| me.inside_together(&jobs))?;
         self.timing.part("start-up images (mkinitcpio)", done[..images].iter().map(|j| j.ms).max().unwrap_or(0));
-        self.timing.part("boot loader (grub-install)", done[images].ms);
+        if with_grub {
+            self.timing.part("boot loader (grub-install)", done[images].ms);
+        }
         // the images first, then GRUB's own install (its fallback copy may fail: never a reason to stop)
         for (job, result) in jobs.iter().zip(&done).take(images + 1) {
             for (argv, out) in job.iter().zip(&result.outputs).take(1) {
                 checked(&self.inside_argv(argv), out.clone())?;
             }
         }
-        // the image holds the key: only root may read it
-        let boot = self.t("/boot");
-        for img in py::listdir(&boot)? {
-            if img.starts_with("initramfs-") {
-                py::chmod(&format!("{boot}/{img}"), 0o600)?;
+        // GRUB's image holds the key on an encrypted disk: only root may read it (in /boot); systemd-boot's UKIs hold no key, and
+        // are on FAT, whose mode is fstab's
+        if self.os.boot_loader == Loader::Grub {
+            let boot = self.t("/boot");
+            for img in py::listdir(&boot)? {
+                if img.starts_with("initramfs-") {
+                    py::chmod(&format!("{boot}/{img}"), 0o600)?;
+                }
             }
         }
         Ok(())
@@ -1607,7 +1904,7 @@ FILES+=(/crypto_keyfile.bin)
 
     /// GRUB's settings (grub-install reads GRUB_ENABLE_CRYPTODISK from them) and the grub-install calls for
     /// `initramfs`.
-    fn grub_settings(&mut self, encrypted: bool, crypt_uuid: &str, fallback: bool) -> R<Vec<Vec<String>>> {
+    fn grub_settings(&mut self, encrypted: bool, crypt_uuid: &str, fallback: bool, secure_boot: bool) -> R<Vec<Vec<String>>> {
         let path = self.t("/etc/default/grub");
         let mut text = if py::exists(&path) { read_text(&path)? } else { String::new() };
         let mut options = self.os.kernel_options.clone();
@@ -1640,19 +1937,174 @@ FILES+=(/crypto_keyfile.bin)
         }
         write_text(&path, &text)?;
         let id = format!("--bootloader-id={}", self.loader_id());
+        let esp = format!("--efi-directory={}", self.layout.esp);
         // --no-nvram: this runs before the Install click, so the firmware's boot entries are left as they are; boot_entry writes
         // GRUB's in step 9, once the person clicked Install (Labyrinth LAB-66)
-        let mut loader =
-            vec![strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", &id, "--recheck", "--no-nvram"])];
+        let mut loader = vec![strings(&["grub-install", "--target=x86_64-efi", &esp, &id, "--recheck", "--no-nvram"])];
         // a second copy at the firmware's fallback path, for computers that forget boot entries; not on an EFI partition that
         // was there before (Windows' own): its fallback is another system's
         if fallback {
-            loader.push(strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"]));
+            loader.push(strings(&["grub-install", "--target=x86_64-efi", &esp, "--removable"]));
+        }
+        // built for Secure Boot (secure_boot::GRUB_OPTIONS): both copies
+        if secure_boot {
+            for argv in &mut loader {
+                argv.extend(strings(&secure_boot::GRUB_OPTIONS));
+            }
         }
         Ok(loader)
     }
 
-    /// GRUB's bootloader id: its folder on the EFI partition (`EFI/<id>`) and its firmware boot entry's label.
+    /// Whether Secure Boot is set up by this install (`secure_boot::decide`), said in one line; false and silent for an OS that
+    /// does not ask for it. Read here, in the new system: its sbctl (the clean-up has run), the keys it must not come with and
+    /// the other boot loaders on its EFI partition (before the boot loader is installed there: on systemd-boot an EFI/systemd
+    /// found now is another system's).
+    fn secure_boot_decision(&mut self) -> R<bool> {
+        if !self.os.secure_boot {
+            return Ok(false);
+        }
+        let state = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
+        let tpm2 = secure_boot::tpm2(std::path::Path::new(&self.host.tpm));
+        let sbctl = py::exists(&self.t("/usr/bin/sbctl"));
+        let keys = yggdrasil_conf::secure_boot::own_keys(std::path::Path::new(&self.t("/")));
+        // the OS's own folder there is GRUB's (grub-install writes it again); systemd-boot never writes it, so on systemd-boot it
+        // is an earlier install's GRUB, whose system may still be there, and counts as another system's
+        let ours = match self.os.boot_loader {
+            Loader::Grub => self.loader_id(),
+            Loader::SystemdBoot => String::new(),
+        };
+        let others = secure_boot::other_loaders(std::path::Path::new(&self.t(&format!("{}/EFI", self.layout.esp))), &ours);
+        // sbctl set up another way by the image (a configuration file, or the old /usr/share/secureboot folder): its files are
+        // elsewhere
+        let configured = secure_boot::SBCTL_CONFIG.iter().any(|p| py::lexists(&self.t(p)));
+        match secure_boot::decide(state, self.os.boot_loader, tpm2, sbctl, keys, configured, &others) {
+            Decision::SetUp => {
+                let how = match self.os.boot_loader {
+                    Loader::Grub => "GRUB built for it, the boot files signed",
+                    Loader::SystemdBoot => "systemd-boot, its unified kernel images and the other boot files signed",
+                };
+                self.say(
+                    "INFO",
+                    &format!("Secure Boot is set up: its own keys and Microsoft's, {how}, and the keys enrolled when the new system first starts"),
+                )?;
+                Ok(true)
+            }
+            Decision::Not(why) => self.say("INFO", &format!("Secure Boot is not set up: {why}")).map(|()| false),
+            Decision::Refused(why) => self.say("WARN", &format!("Secure Boot is not set up: {why}")).map(|()| false),
+        }
+    }
+
+    /// Secure Boot's keys and signatures inside the new system (step 9): `sbctl create-keys`, one `sbctl sign` for each boot
+    /// file (on GRUB `secure_boot::files`, each with -s; on systemd-boot `secure_boot::systemd_boot_files`), then `sbctl verify
+    /// --json` of every signed file, whose JSON must say every one is signed. Every failure is one WARN, with what sbctl said,
+    /// and the system starts as before (Secure Boot stays off in the firmware and nothing is checked); the install goes on. With
+    /// every file signed, the certificate is left for programs without root (`signed_with`), before the snapshot is taken. The
+    /// number of files signed when it is all done: the first start's enrollment is armed later (`secure_boot_arm`), once the
+    /// OS's last checks have passed.
+    fn secure_boot_prepare(&mut self, fallback: bool) -> R<Option<usize>> {
+        let memtest = py::exists(&self.t(secure_boot::MEMTEST));
+        let esp = self.layout.esp;
+        // the fallback copy may have failed (never a reason to stop): only a file that is there is signed
+        let fallback = fallback && py::exists(&self.t(&format!("{esp}/EFI/BOOT/BOOTX64.EFI")));
+        let signings: Vec<secure_boot::Signing> = match self.os.boot_loader {
+            Loader::Grub => {
+                let kernels: Vec<String> = py::listdir(&self.t("/boot"))?.into_iter().filter(|n| n.starts_with("vmlinuz-")).collect();
+                secure_boot::files(&self.loader_id(), fallback, memtest, &kernels).into_iter().map(secure_boot::Signing::saved).collect()
+            }
+            Loader::SystemdBoot => {
+                let ukis: Vec<String> = py::listdir(&self.t(crate::systemd_boot::UKIS))?
+                    .into_iter()
+                    .filter(|n| n.to_ascii_lowercase().ends_with(".efi"))
+                    .collect();
+                secure_boot::systemd_boot_files(esp, fallback, memtest, &ukis)
+            }
+        };
+        let wanted: Vec<String> = signings.iter().map(|s| s.signed().to_string()).collect();
+        let failed = |me: &mut Self, why: String| {
+            me.say("WARN", &format!("Secure Boot is not set up: {why}; the system starts as before")).map(|()| None)
+        };
+        let done = |o: &R<Output>| matches!(o, Ok(o) if o.code == 0);
+        let r = self.inside(&strings(&["sbctl", "create-keys"]), None, false);
+        if !done(&r) {
+            return failed(self, secure_boot::with_said("sbctl could not make the keys", &r));
+        }
+        for signing in &signings {
+            let r = self.inside(&signing.argv(), None, false);
+            if !done(&r) {
+                return failed(self, secure_boot::with_said(&format!("sbctl could not sign {}", signing.file), &r));
+            }
+        }
+        // only what the JSON says counts: sbctl exits 0 for unsigned files
+        let r = self.inside(&secure_boot::verify_argv(esp, &wanted), None, false);
+        let missing = match &r {
+            Ok(o) => secure_boot::unsigned(&o.stdout, &wanted),
+            Err(_) => Err("sbctl verify could not be run".to_string()),
+        };
+        match missing {
+            Ok(m) if m.is_empty() => self.signed_with().map(|()| Some(wanted.len())),
+            Ok(m) => failed(self, format!("not signed: {}", m.join(", "))),
+            Err(why) => failed(self, secure_boot::with_said(&why, &r)),
+        }
+    }
+
+    /// Leaves the certificate every boot file was found signed with where each account can read it
+    /// (`yggdrasil_conf::secure_boot::SIGNED_WITH`): with it, a program without root can ask the firmware whether it would start
+    /// this system. Settings alone reads it, so a failure is one WARN and Secure Boot is set up all the same.
+    fn signed_with(&mut self) -> R<()> {
+        use yggdrasil_conf::secure_boot::{certificate, SBCTL_CERTIFICATE, SIGNED_WITH};
+        let (from, to) = (self.t(SBCTL_CERTIFICATE), self.t(SIGNED_WITH));
+        let written = (|| -> R<()> {
+            let pem = py::read_text(&from)?;
+            certificate(&pem).ok_or_else(|| Fail::Stop(format!("{SBCTL_CERTIFICATE} holds no certificate")))?;
+            if let Some(dir) = std::path::Path::new(&to).parent().map(|d| d.to_string_lossy()) {
+                py::makedirs(&dir)?;
+                py::chmod(&dir, 0o755)?;
+            }
+            write_text(&to, &pem)?;
+            py::chmod(&to, 0o644)
+        })();
+        match written {
+            Ok(()) => Ok(()),
+            Err(Fail::Stop(m) | Fail::Crash(m)) => {
+                self.say("WARN", &format!("The certificate the boot files are signed with could not be left for Settings: {m}"))
+            }
+        }
+    }
+
+    /// The first start's one try at enrolling the keys (step 10, once the OS's last checks passed: an install that fails
+    /// there leaves the firmware alone and nothing armed, and the fresh-install snapshot is taken before this): a root-only
+    /// marker, which names the boot loader and the EFI partition's place (`secure_boot::marker_text`), and the unit that runs
+    /// `--secure-boot-enroll` when the new system has started. A failure is one WARN.
+    fn secure_boot_arm(&mut self, signed: usize) -> R<()> {
+        let marker = self.t(secure_boot::MARKER);
+        let text = secure_boot::marker_text(self.os.boot_loader, self.layout.esp);
+        let written = (|| -> R<()> {
+            if let Some(dir) = std::path::Path::new(&marker).parent() {
+                py::makedirs(&dir.to_string_lossy())?;
+            }
+            write_text(&marker, &text)?;
+            py::chmod(&marker, 0o600)
+        })();
+        // a marker that could not be written is like a unit that could not be enabled: nothing armed, one WARN, the install is done
+        if let Err(Fail::Stop(m) | Fail::Crash(m)) = written {
+            let _ = std::fs::remove_file(&marker);
+            return self
+                .say("WARN", &format!("Secure Boot is not set up: the marker could not be written: {m}; the system starts as before"));
+        }
+        let r = self.inside(&strings(&["systemctl", "enable", secure_boot::UNIT]), None, false);
+        if !matches!(&r, Ok(o) if o.code == 0) {
+            let _ = std::fs::remove_file(&marker);
+            let why = secure_boot::with_said(&format!("{} could not be enabled", secure_boot::UNIT), &r);
+            return self.say("WARN", &format!("Secure Boot is not set up: {why}; the system starts as before"));
+        }
+        self.say(
+            "INFO",
+            &format!("Secure Boot: keys made and {signed} boot files signed; the keys are enrolled when the new system first starts"),
+        )
+    }
+
+    /// GRUB's bootloader id: its folder on the EFI partition (`EFI/<id>`); and the firmware boot entry's label, systemd-boot's
+    /// too.
     fn loader_id(&self) -> String {
         self.os.name.replace(' ', "_")
     }
@@ -1661,14 +2113,28 @@ FILES+=(/crypto_keyfile.bin)
     /// grub-install 2.16 itself writes (grub_install_register_efi): none when a boot entry the firmware lists already names
     /// GRUB's file (efibootmgr's list, compared without case: GRUB then leaves the entries as they are), else `efibootmgr -q -c
     /// -d DISK -p N -w -L ID -l \EFI\ID\grubx64.efi`, N the EFI partition's number on the chosen disk (its device's last
-    /// digits: the kernel's number for it, GPT's slot), the same label and file as before.
+    /// digits: the kernel's number for it, GPT's slot), the same label and file as before. systemd-boot's (YGG-443): the file
+    /// `\EFI\systemd\systemd-bootx64.efi`, the same label, and since that file has the same path on every EFI partition, only
+    /// an entry that also names this EFI partition (its PARTUUID, from blkid) counts.
     fn boot_entry(&mut self, disk: &str, esp: &str) -> R<()> {
         let id = self.loader_id();
-        let file = format!("\\EFI\\{id}\\grubx64.efi");
+        let file = match self.os.boot_loader {
+            Loader::Grub => format!("\\EFI\\{id}\\grubx64.efi"),
+            Loader::SystemdBoot => crate::systemd_boot::ENTRY_FILE.to_string(),
+        };
         let listed = self.inside(&strings(&["efibootmgr"]), None, false)?.stdout;
         let wanted = file.to_ascii_lowercase();
+        let ours = match self.os.boot_loader {
+            Loader::Grub => None,
+            Loader::SystemdBoot => {
+                Some(pycompat::strip(&self.capture(&["blkid", "-s", "PARTUUID", "-o", "value", esp], false)?).to_ascii_lowercase())
+            }
+        };
         let named = listed.lines().any(|l| {
-            l.strip_prefix("Boot").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) && l.to_ascii_lowercase().contains(&wanted)
+            let line = l.to_ascii_lowercase();
+            l.strip_prefix("Boot").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+                && line.contains(&wanted)
+                && ours.as_ref().is_none_or(|u| !u.is_empty() && line.contains(u.as_str()))
         });
         if named {
             return self.say("INFO", &format!("the firmware already has a boot entry for {file}: left as it is"));
@@ -1691,7 +2157,7 @@ FILES+=(/crypto_keyfile.bin)
     /// the entry Windows still starts from the firmware's boot menu.
     fn windows_entry(&mut self, esp: &str) -> R<()> {
         use crate::beside::{grub_script, windows_boot_manager, GRUB_SCRIPT};
-        if esp.is_empty() || !windows_boot_manager(std::path::Path::new(&self.t("/boot/efi"))) {
+        if esp.is_empty() || !windows_boot_manager(std::path::Path::new(&self.t(self.layout.esp))) {
             return Ok(());
         }
         let uuid = pycompat::strip(&self.capture(&["blkid", "-s", "UUID", "-o", "value", esp], false)?).to_string();
@@ -1728,21 +2194,33 @@ FILES+=(/crypto_keyfile.bin)
         Ok(())
     }
 
-    /// Unmounts the new system and closes its encryption. Once the live system's /dev was bound into it, everything under it is
-    /// made a slave first, so that umount -R can never reach the live system's own mounts (whatever happened to the bind); when
-    /// that cannot be done nothing is unmounted, and false is returned (a restart unmounts it).
-    pub fn unmount_all(&mut self) -> R<bool> {
+    /// Writes what is still in memory to the new system's disks (sync -f, its own file systems only), unmounts it and closes
+    /// its encryption. Once the live system's /dev was bound into it, everything under it is made a slave first, so that
+    /// umount -R can never reach the live system's own mounts whatever happened to the bind (a second guard: in the install's
+    /// own mount namespace nothing is shared); when that cannot be done nothing is unmounted here, and the new system's mounts
+    /// go when the install ends, its mount namespace with them. Returns what stays behind until a restart, for a WARN line: an
+    /// encryption it opened and could not close. An install key still in memory (an install that stopped) is forgotten first.
+    pub fn unmount_all(&mut self) -> R<Option<String>> {
+        self.forget_key_file();
+        // an install that stopped in the followed step is no longer getting anywhere
+        self.progress = None;
         let target = self.os.target.clone();
+        // first, so that a hard power-off right after the install loses nothing, whatever the rest manages
+        if !self.mounted.is_empty() {
+            let mut argv = strings(&["sync", "-f"]);
+            argv.extend(self.mounted.iter().cloned());
+            self.run(&argv, None, false)?;
+        }
+        let mapper = self.os.mapper.clone();
+        let left_open = format!("the new system's encryption ({mapper}) stays open until the computer restarts");
         if self.bound && self.run(&strings(&["mount", "--make-rslave", &target]), None, false)?.code != 0 {
-            return Ok(false);
+            return Ok(self.opened.then_some(left_open));
         }
         if self.run(&strings(&["umount", "-R", &target]), None, false)?.code != 0 {
             self.run(&strings(&["umount", "-R", "-l", &target]), None, false)?;
         }
-        let mapper = self.os.mapper.clone();
-        self.run(&strings(&["cryptsetup", "close", &mapper]), None, false)?;
-        self.forget_key_file();
-        Ok(true)
+        let closed = self.run(&strings(&["cryptsetup", "close", &mapper]), None, false)?.code == 0;
+        Ok((self.opened && !closed).then_some(left_open))
     }
 
     /// The install: `p` is the plan, or a two-part plan's first part (the disk and what the pages before it chose); `rest`
@@ -1750,12 +2228,18 @@ FILES+=(/crypto_keyfile.bin)
     pub fn install(&mut self, p: &Py, rest: &mut dyn FnMut(&mut Self) -> R<Py>) -> R<()> {
         self.step(1)?;
         self.preflight(p)?;
+        // Every mount of the new system is made where only this program and what it starts see it (YGG-468): the live
+        // system's sandboxed services get a copy of the live system's mounts whenever they start, and a copy of the new
+        // system's would keep it mounted, and its encryption open, after the cleanup unmounted it here.
+        if let Err(e) = self.sys.own_mounts() {
+            return stop(format!("the install could not get a mount namespace of its own: {e}"));
+        }
         self.step(2)?;
         let disk = p.at("disk").as_str().unwrap_or("").to_string();
         let (mut plan, root_part): (Vec<Use>, Py) = if p.at("mode").as_str() == Some("erase") {
             self.say("INFO", &format!("installing onto {disk}; everything on it is erased"))?;
             let (esp, root_part) = self.partition(&disk)?;
-            (vec![(s(&esp), "/boot/efi".into(), Some("vfat".into())), (s(&root_part), "/".into(), Some("btrfs".into()))], s(&root_part))
+            (vec![(s(&esp), ESP_ROLE.into(), Some("vfat".into())), (s(&root_part), "/".into(), Some("btrfs".into()))], s(&root_part))
         } else {
             self.say("INFO", &format!("installing onto the partitions chosen on {disk}"))?;
             let made = self.manual_partition(p)?;
@@ -1770,6 +2254,8 @@ FILES+=(/crypto_keyfile.bin)
             let root_part = plan.iter().find(|u| u.1 == "/").map(|u| u.0.clone()).unwrap_or(Py::None);
             (plan, root_part)
         };
+        // where the EFI partition and a boot partition are mounted, from here on
+        self.layout = Layout::of(self.os.boot_loader, plan.iter().any(|u| u.1 == BOOT_ROLE));
         self.step(3)?;
         let encrypted = p.at("encrypt").truthy();
         let password = p.at("encrypt_password").as_str().unwrap_or("").to_string();
@@ -1791,35 +2277,99 @@ FILES+=(/crypto_keyfile.bin)
         self.step(6)?;
         self.bind_mounts()?;
         self.write_fstab(&fstab)?;
+        // systemd-boot's command line, before anything in the new system can build a start-up image
+        if self.os.boot_loader == Loader::SystemdBoot {
+            let btrfs = plan.iter().any(|u| u.1 == "/" && u.2.as_deref() == Some("btrfs"));
+            self.kernel_cmdline(&arg(&root)?, btrfs, encrypted)?;
+        }
         self.set_up_system(p)?;
         if encrypted {
-            self.encryption_setup()?;
+            self.encryption_setup(&arg(&root_part)?)?;
         }
         self.step(7)?;
         // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
-        let esp_formatted = plan.iter().find(|u| u.1 == "/boot/efi").is_some_and(|u| u.2.is_some());
-        let crypt_uuid = self.uuid_of(&arg(&root_part)?)?;
-        self.uuid_of(&arg(&root)?)?;
-        let loader = self.grub_settings(encrypted, &crypt_uuid, esp_formatted)?;
-        self.initramfs(encrypted, loader)?;
+        let esp_formatted = plan.iter().find(|u| u.1 == ESP_ROLE).is_some_and(|u| u.2.is_some());
+        let secure_boot = match self.os.boot_loader {
+            Loader::Grub => {
+                let crypt_uuid = self.uuid_of(&arg(&root_part)?)?;
+                self.uuid_of(&arg(&root)?)?;
+                // Secure Boot (YGG-296): decided here, before GRUB is installed, since GRUB's options depend on it; an OS that
+                // does not ask for it hears nothing and installs as before
+                let secure_boot = self.secure_boot_decision()?;
+                let loader = self.grub_settings(encrypted, &crypt_uuid, esp_formatted, secure_boot)?;
+                self.initramfs(encrypted, loader)?;
+                secure_boot
+            }
+            Loader::SystemdBoot => {
+                // Secure Boot (YGG-455): decided before systemd-boot reaches the EFI partition, so a loader found there now is
+                // another system's; what it signs waits for the Install click (step 9), after the program is on the EFI
+                // partition and checked
+                let secure_boot = self.secure_boot_decision()?;
+                let ukis = self.uki_presets()?;
+                // only onto an EFI partition made or formatted now; one kept as it is waits for the Install click
+                if esp_formatted {
+                    self.timed("boot loader (bootctl)", |me| me.bootctl())?;
+                    self.loader_settings(false)?;
+                }
+                self.initramfs(encrypted, vec![])?;
+                self.ukis_made(&ukis)?;
+                secure_boot
+            }
+        };
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
         let p = &rest(self)?;
-        self.step(8)?;
+        self.step(FOLLOWED_STEP)?;
+        self.stretch(ACCOUNT_DONE, "setting up your account")?;
         self.timed("account", |me| me.set_up_account(p))?;
+        self.stretch(OTHERS_REMOVED, "setting up the browsers")?;
         self.use_prefetched()?;
         self.timed("browsers", |me| me.set_up_browsers(p))?;
+        self.stretch(1.0, "setting up the optional parts")?;
         self.timed("optional parts", |me| me.set_up_extras(p))?;
+        // the install's own pacman is done: the package lists it copied go before the OS's last checks, whose snapshot of the
+        // new system (Labyrinth's fresh-install snapshot) would keep them
+        self.forget_copied_lists()?;
         self.step(9)?;
         // the files mkarchiso left out of the image's /boot, before the menu that names them is written (boot_files.rs)
         if !self.os.boot_files_from_medium.is_empty() {
             self.timed("boot files from the install medium", |me| me.boot_files_from_medium())?;
         }
-        let esp = plan.iter().find(|u| u.1 == "/boot/efi").map(|u| arg(&u.0)).transpose()?.unwrap_or_default();
-        // Windows on the EFI partition kept: its entry, before the menu that lists it
-        self.windows_entry(&esp)?;
-        self.boot_menu()?;
+        let esp = plan.iter().find(|u| u.1 == ESP_ROLE).map(|u| arg(&u.0)).transpose()?.unwrap_or_default();
+        match self.os.boot_loader {
+            Loader::Grub => {
+                // Windows on the EFI partition kept: its entry, before the menu that lists it
+                self.windows_entry(&esp)?;
+                self.boot_menu()?;
+            }
+            // systemd-boot's menu is its UKIs, and Windows' boot manager it finds by itself
+            Loader::SystemdBoot => {
+                // an EFI partition kept as it is gets systemd-boot only now: until the click another system may start from it
+                if !esp_formatted {
+                    self.kept_esp()?;
+                    self.loader_settings(true)?;
+                }
+                if crate::beside::windows_boot_manager(std::path::Path::new(&self.t(self.layout.esp))) {
+                    self.say(
+                        "INFO",
+                        &format!("Windows' boot manager is on the EFI partition {esp}: Windows is in the boot menu (hold the space bar while the computer starts)"),
+                    )?;
+                }
+            }
+        }
         // the firmware's boot entry only now: an install stopped before the Install click (or before this) changed nothing there
         self.timed("firmware boot entry (efibootmgr)", |me| me.boot_entry(&disk, &esp))?;
+        // Secure Boot's keys and signatures after the Install click (nothing of it before), and before the finishing program, so
+        // the fresh-install snapshot it takes holds them; the firmware's keys are only changed at the new system's first start
+        let signed = if secure_boot {
+            self.timed("Secure Boot: keys and signatures (sbctl)", |me| me.secure_boot_prepare(esp_formatted))?
+        } else {
+            None
+        };
+        // systemd-boot: the install key's slot goes at the end of step 9, after the boot entry and the signatures and before the
+        // OS's last checks: from here on only the password opens the disk
+        if encrypted && self.os.boot_loader == Loader::SystemdBoot {
+            self.remove_install_key(&arg(&root_part)?)?;
+        }
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
             let r = self.timed("the system's last checks", |me| me.inside(&[finish], None, false))?;
@@ -1829,11 +2379,14 @@ FILES+=(/crypto_keyfile.bin)
                 return stop(format!("the last checks of the new system failed: {}", tail_chars(pycompat::strip(said), 400)));
             }
         }
+        // the first start's enrollment is armed only now, after the keys, the signatures and the OS's last checks all held
+        if let Some(files) = signed {
+            self.secure_boot_arm(files)?;
+        }
         self.write_timing()?;
         self.write_log()?;
-        if !self.unmount_all()? {
-            let target = self.os.target.clone();
-            self.say("WARN", &format!("the new system stays mounted at {target} until the computer restarts"))?;
+        if let Some(left) = self.unmount_all()? {
+            self.say("WARN", &left)?;
         }
         // DONE with the milliseconds since the program started
         let ms = self.timing.now();
@@ -1842,16 +2395,24 @@ FILES+=(/crypto_keyfile.bin)
 }
 
 /// A file's bytes, written anew (no link followed: an old file or link there is replaced).
-fn write_bytes(path: &str, data: &[u8]) -> R<()> {
+pub(crate) fn write_bytes(path: &str, data: &[u8]) -> R<()> {
     let _ = std::fs::remove_file(path);
     std::fs::write(path, data).map_err(|e| py::oserror(&e, path))
+}
+
+/// A program's own arguments, without the chroot and search path around it (`inside_argv`).
+fn own_argv(argv: &[String]) -> &[String] {
+    if argv.first().map(String::as_str) == Some("chroot") {
+        argv.get(4..).unwrap_or(&[])
+    } else {
+        argv
+    }
 }
 
 /// A program's output, or the install stopped with its error output when it did not exit 0.
 fn checked(argv: &[String], r: Output) -> R<Output> {
     if r.code != 0 {
-        // the program, not the chroot and search path around it
-        let shown: &[String] = if argv.first().map(String::as_str) == Some("chroot") { argv.get(4..).unwrap_or(&[]) } else { argv };
+        let shown = own_argv(argv);
         let head = shown[..shown.len().min(3)].join(" ");
         let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
         return stop(format!("{head} failed: {}", tail_chars(pycompat::strip(said), 400)));
@@ -1861,8 +2422,9 @@ fn checked(argv: &[String], r: Output) -> R<Output> {
 
 /// A manual plan against the disk as it is now: the partitions it names exist and are not in use, the new ones fit in free
 /// space, / is big enough, and the EFI partition has room for what the install writes there (esp.rs: free space on one kept
-/// as it is, size on one formatted or made). An error, or None.
-pub fn manual_fits(p: &Py, d: &Disk) -> R<Option<String>> {
+/// as it is, size on one formatted or made); with systemd-boot (`loader`) a boot partition, or an EFI partition that holds
+/// /boot, has room for the start-up images too (esp.rs `BOOT_MIN`). An error, or None.
+pub fn manual_fits(p: &Py, d: &Disk, loader: Loader) -> R<Option<String>> {
     for q in &d.partitions {
         if matches!(q.path, Py::List(_) | Py::Dict(_)) {
             return crash(format!("unhashable type: '{}'", q.path.type_name()));
@@ -1924,7 +2486,10 @@ pub fn manual_fits(p: &Py, d: &Disk) -> R<Option<String>> {
         Some(slot) => slot.1 = v,
         None => sizes.push((k.to_string(), v)),
     };
-    for u in p.at("use").as_list().unwrap_or(&[]) {
+    let uses = p.at("use").as_list().unwrap_or(&[]);
+    // with systemd-boot and no boot partition, the EFI partition is /boot
+    let esp_holds_boot = loader == Loader::SystemdBoot && !uses.iter().any(|u| u.at("mount").as_str() == Some(BOOT_ROLE));
+    for u in uses {
         let partname = index(u, "part")?.as_str().unwrap_or("").to_string();
         let mount = index(u, "mount")?.as_str().unwrap_or("").to_string();
         if !partname.starts_with("new:") {
@@ -1936,14 +2501,14 @@ pub fn manual_fits(p: &Py, d: &Disk) -> R<Option<String>> {
                 return Ok(Some(format!("{partname} is in use (mounted)")));
             }
             let keep = *index(u, "format")? == Py::None;
-            if keep && mount == "/boot/efi" && q.fstype.as_str() != Some("vfat") {
+            if keep && mount == ESP_ROLE && q.fstype.as_str() != Some("vfat") {
                 return Ok(Some(format!("{partname} has no FAT file system to use as the EFI partition as it is: format it")));
             }
-            if keep && mount != "/boot/efi" && !q.fstype.truthy() {
+            if keep && mount != ESP_ROLE && !q.fstype.truthy() {
                 return Ok(Some(format!("{partname} has no file system to keep: format it")));
             }
-            if keep && mount == "/boot/efi" {
-                if let Some(problem) = crate::esp::kept_problem(&partname, q.size.value, q.fs_free) {
+            if keep && mount == ESP_ROLE {
+                if let Some(problem) = crate::esp::kept_problem(&partname, q.size.value, q.fs_free, loader) {
                     return Ok(Some(problem));
                 }
                 // kept: its free space counts, not its size
@@ -1955,10 +2520,14 @@ pub fn manual_fits(p: &Py, d: &Disk) -> R<Option<String>> {
         if mount == "/" && size < MIN_ROOT {
             return Ok(Some(format!("/ needs at least {} GB", MIN_ROOT / GIB)));
         }
-        if mount == "/boot/efi" {
+        if mount == ESP_ROLE {
             if let Some(problem) = crate::esp::formatted_problem(size) {
                 return Ok(Some(problem));
             }
+        }
+        let holds_boot = mount == BOOT_ROLE || (mount == ESP_ROLE && esp_holds_boot);
+        if let Some(problem) = crate::esp::boot_problem(size, mount == ESP_ROLE).filter(|_| holds_boot) {
+            return Ok(Some(problem));
         }
     }
     Ok(None)
@@ -2179,11 +2748,11 @@ mod tests {
             d
         };
         let fine = || read(Some(crate::ntfs::Ntfs { used: 60 * GIB, min: 55 * GIB, windows: true, refused: None }));
-        let refused = |p: &Py, d: &Disk| manual_fits(p, d).unwrap().unwrap_or_default();
+        let refused = |p: &Py, d: &Disk| manual_fits(p, d, Loader::Grub).unwrap().unwrap_or_default();
         let shrunk = to("/dev/vda3", 150 * GIB);
-        assert_eq!(manual_fits(&shrunk, &fine()).unwrap(), None);
+        assert_eq!(manual_fits(&shrunk, &fine(), Loader::Grub).unwrap(), None);
         // the same new partition without the shrink overlaps Windows
-        assert!(manual_fits(&plan(None, windows_at + 150 * GIB, ""), &fine()).unwrap().is_some());
+        assert!(manual_fits(&plan(None, windows_at + 150 * GIB, ""), &fine(), Loader::Grub).unwrap().is_some());
         assert_eq!(refused(&shrunk, &read(None)), "Windows' partition /dev/vda3 was not checked before shrinking it");
         let hibernated = read(Some(crate::ntfs::Ntfs::refused(crate::ntfs::Refusal::Hibernated)));
         assert!(refused(&shrunk, &hibernated)
@@ -2194,7 +2763,7 @@ mod tests {
             "Windows' partition /dev/vda3 cannot be shrunk below 81920 MB: Windows uses 61440 MB of it and keeps 20 GB or a tenth of \
              it free"
         );
-        assert_eq!(manual_fits(&to("/dev/vda3", 80 * GIB), &fine()).unwrap(), None);
+        assert_eq!(manual_fits(&to("/dev/vda3", 80 * GIB), &fine(), Loader::Grub).unwrap(), None);
         assert_eq!(
             refused(&to("/dev/vda1", 50 * MIB), &fine()),
             "/dev/vda1 is not an NTFS partition: only Windows' NTFS partition can be shrunk"
@@ -2223,28 +2792,117 @@ mod tests {
         let fat_free = |files: &[u64]| crate::esp::free_bytes(&mut std::io::Cursor::new(fat_image(100 * mib, 512, 2, 32, files).0));
         let usual = fat_free(&windows_files()).unwrap();
         let kept = beside_windows_plan(100, "null");
-        assert_eq!(manual_fits(&kept, &beside_windows(100, Some(usual))).unwrap(), None);
+        assert_eq!(manual_fits(&kept, &beside_windows(100, Some(usual)), Loader::Grub).unwrap(), None);
         // a maker's firmware updates left on it besides Windows' own files: too little free
         let mut crowded = windows_files();
         crowded.extend([18 * mib, 18 * mib, 10 * mib]);
         let full = fat_free(&crowded).unwrap();
         assert_eq!(full / MIB, 17);
         assert_eq!(
-            manual_fits(&kept, &beside_windows(100, Some(full))).unwrap().as_deref(),
+            manual_fits(&kept, &beside_windows(100, Some(full)), Loader::Grub).unwrap().as_deref(),
             Some(
                 "the EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
                  menu, and 16 MB left for the system already there to update its own start-up files)"
             )
         );
         // its free space unknown: a small one is not used blind, one of the old minimum's size is
-        assert!(manual_fits(&kept, &beside_windows(100, None)).unwrap().unwrap().contains("could not be read"));
-        assert_eq!(manual_fits(&beside_windows_plan(300, "null"), &beside_windows(300, None)).unwrap(), None);
+        assert!(manual_fits(&kept, &beside_windows(100, None), Loader::Grub).unwrap().unwrap().contains("could not be read"));
+        assert_eq!(manual_fits(&beside_windows_plan(300, "null"), &beside_windows(300, None), Loader::Grub).unwrap(), None);
         // formatted for the install, its size counts, not what was on it
         let formatted = beside_windows_plan(100, r#""vfat""#);
         assert_eq!(
-            manual_fits(&formatted, &beside_windows(100, Some(usual))).unwrap().as_deref(),
+            manual_fits(&formatted, &beside_windows(100, Some(usual)), Loader::Grub).unwrap().as_deref(),
             Some("an EFI partition formatted for the install needs at least 260 MB")
         );
-        assert_eq!(manual_fits(&beside_windows_plan(300, r#""vfat""#), &beside_windows(300, Some(0))).unwrap(), None);
+        assert_eq!(manual_fits(&beside_windows_plan(300, r#""vfat""#), &beside_windows(300, Some(0)), Loader::Grub).unwrap(), None);
+    }
+
+    /// YGG-443: with systemd-boot a boot partition, and an EFI partition that holds /boot (no boot partition beside it),
+    /// needs room for the start-up images: 1 GiB at least (esp.rs `BOOT_MIN`); with GRUB the EFI partition's own rule.
+    #[test]
+    fn with_systemd_boot_the_boot_partition_needs_a_gigabyte() {
+        let start = 317 * MIB + 200 * GIB;
+        // Windows' EFI partition kept, a new boot partition of `boot` bytes, then /
+        let beside = |boot: i128| {
+            loads(
+                &format!(
+                    r#"{{"disk": "/dev/vda", "mode": "manual", "new_table": false, "delete": [],
+                    "create": [{{"id": "b", "start": {start}, "size": {boot}, "kind": "xbootldr"}},
+                               {{"id": "a", "start": {}, "size": {}, "kind": "linux"}}],
+                    "use": [{{"part": "/dev/vda1", "mount": "/boot/efi", "format": null}},
+                            {{"part": "new:b", "mount": "/boot", "format": "vfat"}},
+                            {{"part": "new:a", "mount": "/", "format": "btrfs"}}]}}"#,
+                    start + GIB,
+                    100 * GIB
+                ),
+                OTHER_NESTING,
+            )
+            .unwrap()
+        };
+        let d = beside_windows(300, Some(200 * MIB));
+        assert_eq!(manual_fits(&beside(crate::esp::BOOT_MIN), &d, Loader::SystemdBoot).unwrap(), None);
+        assert_eq!(
+            manual_fits(&beside(crate::esp::BOOT_MIN - 1), &d, Loader::SystemdBoot).unwrap().as_deref(),
+            Some("the boot partition (/boot) needs at least 1 GB")
+        );
+        // an EFI partition made for the install, with no boot partition: it is /boot
+        let esp = |size: i128| {
+            loads(
+                &format!(
+                    r#"{{"disk": "/dev/vda", "mode": "manual", "new_table": false, "delete": [],
+                    "create": [{{"id": "e", "start": {start}, "size": {size}, "kind": "efi"}},
+                               {{"id": "a", "start": {}, "size": {}, "kind": "linux"}}],
+                    "use": [{{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}},
+                            {{"part": "new:a", "mount": "/", "format": "btrfs"}}]}}"#,
+                    start + GIB,
+                    100 * GIB
+                ),
+                OTHER_NESTING,
+            )
+            .unwrap()
+        };
+        assert_eq!(manual_fits(&esp(crate::esp::BOOT_MIN), &d, Loader::SystemdBoot).unwrap(), None);
+        assert_eq!(
+            manual_fits(&esp(crate::esp::BOOT_MIN - 1), &d, Loader::SystemdBoot).unwrap().as_deref(),
+            Some("an EFI partition that also holds /boot needs at least 1 GB")
+        );
+        assert_eq!(manual_fits(&esp(crate::esp::BOOT_MIN - 1), &d, Loader::Grub).unwrap(), None, "GRUB's /boot is inside /");
+        // an existing partition as the boot partition: its own size counts
+        let with_boot = beside_windows(300, Some(200 * MIB));
+        let part = |n: i128, size: i128| crate::disks::Part {
+            path: s(&format!("/dev/vda{n}")),
+            number: Int::new(n),
+            start: Int::new(start),
+            size: Int::new(size),
+            fstype: s("vfat"),
+            label: s(""),
+            efi: false,
+            mounted: false,
+            fs_free: None,
+            ntfs: None,
+        };
+        let existing = |size: i128| {
+            let mut d = with_boot.clone();
+            d.partitions.push(part(4, size));
+            d
+        };
+        let on_4 = loads(
+            &format!(
+                r#"{{"disk": "/dev/vda", "mode": "manual", "new_table": false, "delete": [],
+                "create": [{{"id": "a", "start": {}, "size": {}, "kind": "linux"}}],
+                "use": [{{"part": "/dev/vda1", "mount": "/boot/efi", "format": null}},
+                        {{"part": "/dev/vda4", "mount": "/boot", "format": "vfat"}},
+                        {{"part": "new:a", "mount": "/", "format": "btrfs"}}]}}"#,
+                start + GIB,
+                100 * GIB
+            ),
+            OTHER_NESTING,
+        )
+        .unwrap();
+        assert_eq!(manual_fits(&on_4, &existing(crate::esp::BOOT_MIN), Loader::SystemdBoot).unwrap(), None);
+        assert_eq!(
+            manual_fits(&on_4, &existing(crate::esp::BOOT_MIN - 1), Loader::SystemdBoot).unwrap().as_deref(),
+            Some("the boot partition (/boot) needs at least 1 GB")
+        );
     }
 }

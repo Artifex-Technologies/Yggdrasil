@@ -13,6 +13,8 @@ use accesskit::{
     TreeUpdate,
 };
 
+use crate::centre::CAct;
+use crate::notify::{NAct, On};
 use crate::shell::{self, Action, Hit, Model};
 
 /// Which surface a list of hit areas belongs to.
@@ -47,6 +49,16 @@ const TASKBAR: NodeId = NodeId(7);
 const MENU: NodeId = NodeId(8);
 const CENTRE: NodeId = NodeId(9);
 const QUICK: NodeId = NodeId(10);
+/// The kept notifications' own nodes, and those of what can be pressed on them: a question's buttons, the caret of a row in the open
+/// list.
+fn kept_id(id: u32) -> NodeId {
+    NodeId(0x2_0000_0000 + u64::from(id))
+}
+fn kept_part_id(m: &Model, id: u32, on: On) -> Option<NodeId> {
+    let On::Button(i) = on else { return Some(hashed(&format!("kept {id} caret"))) };
+    let (name, about) = crate::notify::button_words(m.notifs.get(id)?, i)?;
+    Some(button_id("kept", id, i, &name, &about))
+}
 /// How far a reader's step moves one of quick settings' sliders, in percent.
 const SLIDER_STEP: i32 = 5;
 
@@ -66,7 +78,7 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         Action::Clock => Some((Role::Button, format!("Clock, {}", m.clock.replace('\n', " ")), "Opens the calendar".into())),
         Action::Centre(c) => {
             let (name, desc) = crate::centre::reader_words(c, m, m.now_secs.max(0) as u64)?;
-            Some((Role::Button, name, desc))
+            Some((if inert(a) { Role::ListItem } else { Role::Button }, name, desc))
         }
         Action::Workspace(i) => button(format!("Desktop {}", i + 1)),
         Action::NewWorkspace => button("New desktop".into()),
@@ -102,7 +114,7 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
                 if w.active() { ", focused" } else { "" }
             ))
         }
-        Action::ToastOpen(id) => {
+        Action::ToastOpen(id) | Action::ToastCard(id) => {
             let n = m.notifs.get(*id)?;
             Some((Role::ListItem, format!("{}: {}", n.app, n.summary), n.body.clone()))
         }
@@ -113,9 +125,8 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         }
         Action::ToastSend(_) => button("Send reply".into()),
         Action::ToastButton(id, i) => {
-            let n = m.notifs.get(*id)?;
-            let label = shell_toast_label(n, *i)?;
-            button(label)
+            let (name, desc) = crate::notify::button_words(m.notifs.get(*id)?, *i)?;
+            Some((Role::Button, name, desc))
         }
         Action::Notifications => {
             let n = m.notifs.unread_count();
@@ -152,14 +163,32 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
     }
 }
 
-fn shell_toast_label(n: &crate::notify::Notif, i: usize) -> Option<String> {
-    crate::notify::toast_actions(n).get(i).map(|(_, label)| label.to_string())
+/// Whether a click there does nothing: a question beside its buttons. A reader reads it and is offered no click.
+fn inert(a: &Action) -> bool {
+    matches!(a, Action::ToastCard(_) | Action::Centre(CAct::N(NAct::Row(_))))
+}
+
+/// Says of a caret whether its row shows the whole text.
+fn set_expanded(node: &mut Node, a: &Action, m: &Model) {
+    if let Action::Centre(CAct::N(NAct::Whole(id))) = a {
+        node.set_expanded(m.notifs.is_whole(*id) == Some(true));
+    }
 }
 
 /// A stable id for an area, from what it does (the same area keeps its id while the panel redraws).
 fn id_of(a: &Action) -> NodeId {
+    hashed(&format!("{a:?}"))
+}
+
+/// The id of a notification's button, from what a reader reads of it too: once its app changes that, it is another button, and a
+/// reader's click on the one that was read finds nothing.
+fn button_id(place: &str, id: u32, i: usize, name: &str, about: &str) -> NodeId {
+    hashed(&format!("{place} {id} {i} {name} {about}"))
+}
+
+fn hashed(what: &str) -> NodeId {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in format!("{a:?}").bytes() {
+    for b in what.bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x100000001b3);
     }
@@ -210,7 +239,11 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
         hits.sort_by(|a, b| (a.rect.1, a.rect.0).partial_cmp(&(b.rect.1, b.rect.0)).unwrap_or(std::cmp::Ordering::Equal));
         for h in hits {
             let Some((role, name, desc)) = describe(&h.action, m) else { continue };
-            let id = id_of(&h.action);
+            let id = match h.action {
+                Action::ToastButton(id, i) => button_id("up", id, i, &name, &desc),
+                Action::Centre(CAct::N(NAct::Button(id, i))) => button_id("centre", id, i, &name, &desc),
+                _ => id_of(&h.action),
+            };
             if table.contains_key(&id.0) || nodes.iter().any(|(i, _)| *i == id) {
                 continue; // the same area on a second screen
             }
@@ -219,8 +252,9 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
             if !desc.is_empty() {
                 n.set_description(desc);
             }
+            set_expanded(&mut n, &h.action, m);
             // a reader's click on a text field puts typing there, as a click with the mouse does
-            if matches!(role, Role::Button | Role::ListItem | Role::TextInput) {
+            if matches!(role, Role::Button | Role::ListItem | Role::TextInput) && !inert(&h.action) {
                 n.add_action(AkAction::Click);
                 table.insert(id.0, h.action.clone());
             }
@@ -257,18 +291,32 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     let toasts = groups.remove(&(Part::Toasts as u8)).unwrap_or_default();
     let centre = groups.remove(&(Part::Centre as u8)).unwrap_or_default();
     let quick = groups.remove(&(Part::Quick as u8)).unwrap_or_default();
-    // the kept notifications, newest first (what the list shows when it is open)
+    // the kept notifications, newest first (what the list shows when it is open): the first of each app, the one the keyboard is on,
+    // and every question that waits for an answer, with its buttons, whether or not the list is open
     let mut list_kids = vec![];
-    for g in m.notifs.groups().into_iter().take(10) {
-        for n in g.items.iter().take(3) {
-            let id = NodeId(0x2_0000_0000 + u64::from(n.id));
+    let on = |id: u32| m.notifs.focus.is_some_and(|f| f.0 == id);
+    for (gi, g) in m.notifs.groups().into_iter().enumerate() {
+        for n in g.items.iter().enumerate().filter(|(i, n)| (gi < 10 && *i < 3) || n.asks.is_some() || on(n.id)).map(|(_, n)| n) {
             let mut node = Node::new(Role::ListItem);
             node.set_label(format!("{}: {}", n.app, n.summary));
             if !n.body.is_empty() {
                 node.set_description(n.body.clone());
             }
-            nodes.push((id, node));
-            list_kids.push(id);
+            let caret = m.notifs.is_whole(n.id).map(|_| (On::Caret, Action::Centre(CAct::N(NAct::Whole(n.id)))));
+            let answers = if n.asks.is_some() { crate::notify::toast_actions(n).len() } else { 0 };
+            for (part, action) in caret.into_iter().chain((0..answers).map(|i| (On::Button(i), Action::ToastButton(n.id, i)))) {
+                let (Some(id), Some((role, name, desc))) = (kept_part_id(m, n.id, part), describe(&action, m)) else { continue };
+                let mut b = Node::new(role);
+                b.set_label(name);
+                b.set_description(desc);
+                set_expanded(&mut b, &action, m);
+                b.add_action(AkAction::Click);
+                nodes.push((id, b));
+                node.push_child(id);
+                table.insert(id.0, action);
+            }
+            nodes.push((kept_id(n.id), node));
+            list_kids.push(kept_id(n.id));
         }
     }
     // the layout in use: the top bar and the dock, or the taskbar
@@ -314,7 +362,8 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     root.set_label("Desktop");
     root.set_children(kids);
     nodes.push((ROOT, root));
-    let focus = focus_of(m.notch_focus, |id| nodes.iter().any(|(i, _)| *i == id));
+    let in_list = m.notifs.focus.and_then(|(id, on)| kept_part_id(m, id, on));
+    let focus = focus_of(m.notch_focus, in_list, |id| nodes.iter().any(|(i, _)| *i == id));
     let mut t = TreeInfo::new(ROOT);
     t.toolkit_name = Some("yggdrasil-panel".into());
     (TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus }, table)
@@ -346,10 +395,12 @@ fn wallpaper_list(m: &Model) -> Vec<(NodeId, Node, Action)> {
         .collect()
 }
 
-/// Where the reader's focus is: on the notch's section title the keyboard focus is on (`Model::notch_focus`), when the tree has
-/// it; otherwise on the whole (the panel then tells the reader it does not have the focus, see `A11y::sync`).
-fn focus_of(notch_focus: Option<usize>, has: impl Fn(NodeId) -> bool) -> NodeId {
-    notch_focus.map(|i| id_of(&Action::NotchSection(i))).filter(|id| has(*id)).unwrap_or(ROOT)
+/// Where the reader's focus is: on the caret or button of the notification list (`Store::focus`) or the notch's section title
+/// (`Model::notch_focus`) the keyboard focus is on, when the tree has it; otherwise on the whole (the panel then tells the
+/// reader it does not have the focus, see `A11y::sync`).
+fn focus_of(notch_focus: Option<usize>, in_list: Option<NodeId>, has: impl Fn(NodeId) -> bool) -> NodeId {
+    let title = notch_focus.map(|i| id_of(&Action::NotchSection(i)));
+    in_list.or(title).filter(|id| has(*id)).unwrap_or(ROOT)
 }
 
 struct Activation(Arc<Mutex<Option<TreeUpdate>>>);
@@ -422,7 +473,8 @@ impl A11y {
                 .nodes
                 .iter()
                 .map(|(i, n)| {
-                    (i.0, n.role(), n.label().map(str::to_owned), n.description().map(str::to_owned), n.children().len(), n.toggled())
+                    let says = (n.label().map(str::to_owned), n.description().map(str::to_owned));
+                    (i.0, n.role(), says, n.children().len(), n.toggled(), n.is_expanded())
                 })
                 .collect::<Vec<_>>()
         );
@@ -453,9 +505,162 @@ mod tests {
     #[test]
     fn the_readers_focus_follows_the_notchs_keyboard_focus() {
         let today = id_of(&Action::NotchSection(1));
-        assert_eq!(focus_of(Some(1), |id| id == today), today);
-        assert_eq!(focus_of(None, |_| true), ROOT, "no keyboard focus in the notch");
-        assert_eq!(focus_of(Some(4), |id| id == today), ROOT, "a title the bar does not show");
+        assert_eq!(focus_of(Some(1), None, |id| id == today), today);
+        assert_eq!(focus_of(None, None, |_| true), ROOT, "no keyboard focus in the notch");
+        assert_eq!(focus_of(Some(4), None, |id| id == today), ROOT, "a title the bar does not show");
+        let deny = button_id("kept", 7, 2, "Deny", "Firewall: Let it out?");
+        assert_eq!(focus_of(None, Some(deny), |id| id == deny), deny, "a question's button in the list");
+        assert_eq!(focus_of(None, Some(deny), |_| false), ROOT, "gone");
+    }
+
+    /// YGG-516: a question that waits is in the kept list with its buttons, however many newer notifications there are; a
+    /// reader's click on one is the click on its pop-up's. Once its program is gone it has none.
+    #[test]
+    fn a_waiting_questions_buttons_are_in_the_kept_list() {
+        let mut m = crate::quick::tests_model();
+        let note = |id: u32, app: &str| crate::notify::Notif {
+            id,
+            app: app.into(),
+            entry: String::new(),
+            icon: String::new(),
+            summary: format!("Note {id}"),
+            body: String::new(),
+            urgency: 1,
+            time: u64::from(id),
+            actions: vec![],
+            link: String::new(),
+            image: String::new(),
+            sound: String::new(),
+            asks: None,
+            reply: String::new(),
+        };
+        let actions = ["Allow", "Allow all", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec();
+        m.notifs.add(crate::notify::Notif { actions, asks: Some(":1.5".into()), ..note(1, "Firewall") });
+        for id in 2..=20 {
+            m.notifs.add(note(id, &if id <= 5 { "Firewall".to_string() } else { format!("App {id}") }));
+        }
+        let kept = |m: &Model| {
+            let (update, actions) = tree(m, &[], None);
+            let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone());
+            let list = node(LIST).unwrap().children().to_vec();
+            let answers: Vec<_> = node(kept_id(1)).map(|n| n.children().to_vec()).unwrap_or_default();
+            let words = |id: &NodeId| node(*id).map(|n| (n.role(), n.label().unwrap().to_string(), n.description().unwrap().to_string()));
+            (list.contains(&kept_id(1)), list.len(), answers.iter().filter_map(words).collect::<Vec<_>>(), actions)
+        };
+        let (there, len, buttons, actions) = kept(&m);
+        assert!(there && len == 11, "ten apps' newest, and the question: {len}");
+        let want = ["Allow", "Allow all", "Deny"].map(|l| (Role::Button, l.to_string(), "Firewall: Note 1".to_string()));
+        assert_eq!(buttons, want);
+        let deny = kept_part_id(&m, 1, On::Button(2)).unwrap();
+        assert_eq!(actions.get(&deny.0), Some(&Action::ToastButton(1, 2)), "a reader's click answers");
+        m.notifs.focus = Some((1, On::Button(2)));
+        assert_eq!(tree(&m, &[], None).0.focus, deny, "the reader follows the keyboard onto it");
+        m.notifs.sender_gone(":1.5");
+        let (there, len, buttons, actions) = kept(&m);
+        assert!(!there && len == 10 && buttons.is_empty() && actions.is_empty(), "an old notification like any other");
+    }
+
+    /// YGG-550: in the open list the caret of a long text is a button of its notification that says whether the whole text shows, and the
+    /// reader's focus follows the keyboard onto it. The whole text is what the notification says in any case, and its pop-up too.
+    #[test]
+    fn a_rows_caret_is_a_button_of_its_notification() {
+        let Some(fonts) = crate::paint::Fonts::load() else { return };
+        let mut m = crate::quick::tests_model();
+        for (id, body) in [(1, crate::notify::WARNING), (2, "Lunch?")] {
+            m.notifs.add(crate::notify::Notif {
+                id,
+                app: format!("App {id}"),
+                entry: String::new(),
+                icon: String::new(),
+                summary: "Note".into(),
+                body: body.into(),
+                urgency: 1,
+                time: 1,
+                actions: vec![],
+                link: String::new(),
+                image: String::new(),
+                sound: String::new(),
+                asks: None,
+                reply: String::new(),
+            });
+        }
+        let act = Action::Centre(CAct::N(NAct::Whole(1)));
+        // the caret's name, what it is about and its state, and whether the focus is on it
+        let caret = |m: &Model| {
+            let (update, actions) = tree(m, &[], None);
+            let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).unwrap().1.clone();
+            assert_eq!(node(kept_id(1)).description(), Some(crate::notify::WARNING));
+            let short = update.nodes.iter().find(|(i, _)| *i == kept_id(2));
+            assert!(short.is_none_or(|(_, n)| n.children().is_empty()), "a short text has none");
+            let id = *node(kept_id(1)).children().first()?;
+            assert_eq!((node(id).role(), actions.get(&id.0)), (Role::Button, Some(&act)));
+            let words = (node(id).label()?.to_string(), node(id).description()?.to_string());
+            Some((words, node(id).is_expanded(), update.focus == id))
+        };
+        let says = |state: &str| (format!("Whole text, {state}"), "App 1: Note".to_string());
+        assert_eq!(caret(&m), None, "no list is open");
+        m.notifs.settle((400.0, 350.0), &fonts);
+        assert_eq!(caret(&m), Some((says("hidden"), Some(false), false)));
+        m.notifs.toggle_whole(1);
+        m.notifs.go(1, On::Caret);
+        m.notifs.settle((400.0, 350.0), &fonts);
+        assert_eq!(caret(&m), Some((says("shown"), Some(true), true)));
+        // the notification centre's own says it too
+        let shown = |m: &Model| {
+            let hit = Hit { rect: (0.0, 0.0, 10.0, 10.0), action: act.clone() };
+            let (update, _) = tree(m, &[(Part::Centre, vec![hit])], None);
+            update.nodes.iter().find(|(id, _)| *id == id_of(&act)).unwrap().1.is_expanded()
+        };
+        assert_eq!(shown(&m), Some(true));
+        m.notifs.toggle_whole(1);
+        assert_eq!(shown(&m), Some(false));
+        // and the keyboard is followed to one that is not among the ten newest
+        for id in 3..20 {
+            let mut n = m.notifs.get(2).unwrap().clone();
+            (n.id, n.app, n.time) = (id, format!("App {id}"), 10 + id as u64);
+            m.notifs.add(n);
+        }
+        m.notifs.settle((400.0, 5000.0), &fonts);
+        assert_eq!(caret(&m), Some((says("hidden"), Some(false), true)));
+        m.notifs.closed();
+        let known = |m: &Model| tree(m, &[], None).0.nodes.iter().any(|(id, _)| *id == kept_id(1));
+        assert!(!known(&m), "closed, and not among the newest");
+        assert_eq!(describe(&Action::ToastOpen(1), &m).unwrap().2, crate::notify::WARNING);
+    }
+
+    /// A reader's click names its button: once its app asks something else in the question's place, or gives it other buttons, a click
+    /// on the button that was read out finds nothing, on the pop-up, in the kept list and in the notification centre.
+    #[test]
+    fn a_readers_click_finds_only_the_button_that_was_read() {
+        let mut m = crate::quick::tests_model();
+        let mut ask = |title: &str, body: &str, first: &str| {
+            m.notifs.add(crate::notify::Notif {
+                id: 1,
+                app: "Firewall".into(),
+                entry: String::new(),
+                icon: String::new(),
+                summary: title.into(),
+                body: body.into(),
+                urgency: 1,
+                time: 1,
+                actions: vec![("first".into(), first.into()), ("no".into(), "No".into())],
+                link: String::new(),
+                image: String::new(),
+                sound: String::new(),
+                asks: Some(":1.5".into()),
+                reply: String::new(),
+            });
+            let button = Action::Centre(crate::centre::CAct::N(crate::notify::NAct::Button(1, 0)));
+            let hit = |action: &Action| vec![Hit { rect: (0.0, 0.0, 10.0, 10.0), action: action.clone() }];
+            let firsts = [Action::ToastButton(1, 0), button];
+            let (_, table) = tree(&m, &[(Part::Toasts, hit(&firsts[0])), (Part::Centre, hit(&firsts[1]))], None);
+            table.into_iter().filter(|(_, a)| firsts.contains(a)).map(|(id, _)| id).collect::<std::collections::BTreeSet<u64>>()
+        };
+        let read = ask("Let it out?", "30 seconds left", "Yes");
+        assert_eq!(read.len(), 3, "in all three places");
+        assert_eq!(ask("Let it out?", "29 seconds left", "Yes"), read, "the same question");
+        assert!(ask("Erase it all?", "29 seconds left", "Yes").is_disjoint(&read), "another question");
+        assert!(ask("Let it out?", "29 seconds left", "Always").is_disjoint(&read), "another button");
     }
 
     #[test]
@@ -499,6 +704,7 @@ mod tests {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
+            asks: None,
             reply: "Write to the group".into(),
         });
         let hit = |y: f32, action: Action| Hit { rect: (0.0, y, 10.0, 10.0), action };
@@ -598,6 +804,7 @@ mod tests {
                 link: String::new(),
                 image: String::new(),
                 sound: String::new(),
+                asks: None,
                 reply: String::new(),
             });
         }

@@ -167,7 +167,7 @@ pub fn watch_config(ctx: egui::Context, changed: Arc<AtomicBool>) {
 /// the shared look's once-a-second check, which kept the window waking.
 pub fn apply_accessibility(ctx: &egui::Context) {
     let c = yggdrasil_conf::PanelConf::load();
-    let zoom = f32::from(c.text_scale.clamp(yggdrasil_conf::TEXT_SCALE_MIN, yggdrasil_conf::TEXT_SCALE_MAX)) / 100.0;
+    let zoom = yggdrasil_ui::theme::text_zoom(&c);
     if (ctx.zoom_factor() - zoom).abs() > 0.001 {
         ctx.set_zoom_factor(zoom);
     }

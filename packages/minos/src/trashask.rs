@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use eframe::egui::{self, vec2, Key, Margin, RichText};
-use minos_core::fileops;
+use minos_core::fileops::{self, Asked};
 use yggdrasil_ui::{chrome, theme};
 
 /// The items the trash at `root` holds, when there is something to ask about.
-fn items_to_ask(root: Option<&Path>) -> Option<Vec<PathBuf>> {
+fn items_to_ask(root: Option<&Path>) -> Option<Vec<Asked>> {
     root.map(fileops::trash_items).filter(|items| !items.is_empty())
 }
 
@@ -41,7 +41,7 @@ struct Dialog {
     title: &'static str,
     question: String,
     root: PathBuf,
-    items: Vec<PathBuf>,
+    items: Vec<Asked>,
     stage: Stage,
 }
 
@@ -199,7 +199,7 @@ mod tests {
         let done = fileops::empty_trash(&d, &asked);
         assert_eq!((done.removed, done.failed.len()), (3, 0));
         assert_eq!(failure_report(&done), None);
-        assert_eq!(items_to_ask(Some(&d)), Some(vec![d.join("files/late")]));
+        assert_eq!(items_to_ask(Some(&d)), Some(vec![Asked::about(d.join("files/late"))]));
         let _ = std::fs::remove_dir_all(d);
     }
 

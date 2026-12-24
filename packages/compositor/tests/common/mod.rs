@@ -6,6 +6,8 @@
 //! runs past its limit ends the whole test program, so a hang never outlives CI's step.
 #![allow(dead_code)] // each test file uses its own part
 
+pub mod dnd;
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -18,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wayland_client::backend::ObjectId;
+use wayland_client::backend::{protocol::ProtocolError, ObjectId};
 use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer, wl_callback, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_keyboard, wl_keyboard::WlKeyboard,
@@ -292,6 +294,16 @@ impl Compositor {
         l[l.len().saturating_sub(n)..].join("\n")
     }
 
+    /// How many lines the log has now (each is read a moment after it is written), and whether one since the first `from` holds this.
+    pub fn log_len(&self) -> usize {
+        std::thread::sleep(Duration::from_millis(50));
+        self.log.lock().unwrap().len()
+    }
+
+    pub fn logged(&self, from: usize, what: &str) -> bool {
+        self.log.lock().unwrap()[from..].iter().any(|l| l.contains(what))
+    }
+
     pub fn screenshot(&self, output: &str) -> Picture {
         static N: AtomicUsize = AtomicUsize::new(0);
         let path = self.dir.join(format!("shot-{}.png", N.fetch_add(1, Ordering::SeqCst)));
@@ -316,6 +328,18 @@ impl Drop for Compositor {
     }
 }
 
+/// Does this while a program stands still, as on a computer that is too busy for it: it comes to all of it at once.
+pub fn while_stopped(pid: u32, what: impl FnOnce()) {
+    // SAFETY: signals to a program the test started
+    unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+    // (it stops a moment after the signal; its state comes after its name, which is in brackets)
+    while !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().contains(") T ") {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    what();
+    unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+}
+
 // ------------------------------------------------------------------ X11 programs
 
 /// Whether XWayland is installed: the X11 tests are skipped where it is not.
@@ -335,6 +359,14 @@ pub fn xwayland_of(comp: &Compositor) -> Option<u32> {
         (comm == "Xwayland" && ppid == parent && !rest.trim_start().starts_with('Z'))
             .then(|| e.file_name().to_string_lossy().parse().ok())?
     })
+}
+
+/// Has input waited for the X server as long as it may, since the compositor's log had `from` lines (`YGGDRASIL_COMPOSITOR_DEBUG`
+/// set)? This computer has too much to do then for a test to say where it lands.
+pub fn waited_out(comp: &Compositor, from: usize) -> bool {
+    // (the log is read a moment after it is written)
+    std::thread::sleep(Duration::from_millis(50));
+    comp.logged(from, "input waited 100ms ")
 }
 
 /// The compositor with XWayland, on the screens of `args` and with `setup` run on the test's folder first, and the X display
@@ -445,6 +477,8 @@ pub struct Win {
     /// the last configure's states (xdg_toplevel::State values)
     pub states: Vec<u32>,
     pub close_asked: bool,
+    /// the last xdg_toplevel.configure_bounds (0, 0: none sent)
+    pub bounds: (i32, i32),
 }
 
 /// One screen copy's side of things (wlr-screencopy).
@@ -500,9 +534,11 @@ pub struct State {
     pub pointer_serial: u32,
     /// the serial of the last button press (a drag is started with it)
     pub button_serial: u32,
-    /// where the pointer is on the surface it is on (enter and motion), the buttons pressed and the scrolls (axis, value)
+    /// where the pointer is on the surface it is on (enter and motion), the buttons pressed, those let go, and the scrolls
+    /// (axis, value)
     pub pointer_at: (f64, f64),
     pub buttons: Vec<u32>,
+    pub released: Vec<u32>,
     pub axis: Vec<(u32, f64)>,
     /// the keyboard's repeat (rate, delay) each time it was told, in order: the last one is in force
     pub repeats: Vec<(i32, i32)>,
@@ -539,6 +575,8 @@ pub struct State {
     /// proximity_in", "eraser pressure 32767", "pen frame"), the tools' types as told, and the last proximity_in's serial
     pub pen: Vec<String>,
     pub pen_types: HashMap<ObjectId, String>,
+    /// the surface a pen is on
+    pub pen_on: Option<ObjectId>,
     pub pen_serial: u32,
     /// the serial of the pen's last tip down (a move made with the tip names it)
     pub pen_down_serial: u32,
@@ -727,6 +765,30 @@ impl Client {
             self.roundtrip();
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// The protocol error this client is ended with (5 s at most). Nothing is written while it waits (YGG-467): the compositor
+    /// closes the connection after the error, and a request written then (a roundtrip's sync) fails before the error is read.
+    /// The reads never wait by themselves (blocking_dispatch would, for ever, when no error comes).
+    pub fn protocol_error(&mut self, what: &str) -> ProtocolError {
+        let _ = self.conn.flush();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(e) = self.conn.protocol_error() {
+                return e;
+            }
+            assert!(Instant::now() < deadline, "no protocol error for {what}");
+            self.read();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Takes what has come for this client, and neither writes anything nor waits.
+    pub fn read(&mut self) {
+        if let Some(guard) = self.conn.prepare_read() {
+            let _ = guard.read();
+        }
+        let _ = self.queue.dispatch_pending(&mut self.state);
     }
 
     /// Take the touch (once the seat has one; the events land in `state.touches`).
@@ -990,6 +1052,73 @@ impl Client {
     }
 }
 
+/// A program that asks to lock, for the tests of the lock (the real lock screen is in tests/apps.rs).
+pub struct Locker {
+    pub c: Client,
+    pub lock: ExtSessionLockV1,
+    pub surfaces: Vec<(WlSurface, ExtSessionLockSurfaceV1)>,
+}
+
+impl Locker {
+    /// Ask to lock, with a lock surface on every screen there is.
+    pub fn ask(comp: &Compositor) -> Locker {
+        let c = comp.connect();
+        let mgr: ExtSessionLockManagerV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-session-lock");
+        let lock = mgr.lock(&c.qh, ());
+        let outputs = c.wl_outputs.clone();
+        let mut l = Locker { surfaces: vec![], lock, c };
+        for o in &outputs {
+            l.cover(o);
+        }
+        l.c.roundtrip();
+        l
+    }
+
+    /// A lock surface on this screen; its size comes as `state.lock_sizes` at its place in `surfaces`.
+    pub fn cover(&mut self, o: &WlOutput) {
+        let s = self.c.compositor.create_surface(&self.c.qh, ());
+        let role = self.lock.get_lock_surface(&s, o, &self.c.qh, self.surfaces.len());
+        self.surfaces.push((s, role));
+    }
+
+    /// A lock surface on the screen that came last.
+    pub fn cover_newest(&mut self) {
+        self.c.roundtrip();
+        let screens = self.c.globals.contents().clone_list().into_iter().filter(|g| g.interface == "wl_output");
+        let g = screens.max_by_key(|g| g.name).unwrap();
+        let o: WlOutput = self.c.globals.registry().bind(g.name, 4, &self.c.qh, 0);
+        self.cover(&o);
+    }
+
+    /// Draw lock surface `i` in one colour.
+    pub fn draw(&mut self, i: usize, argb: u32) {
+        self.c.until("the lock surface's size", |s| s.lock_sizes.contains_key(&i));
+        let (w, h) = self.c.state.lock_sizes[&i];
+        let b = self.c.buffer(w as i32, h as i32, argb);
+        let s = &self.surfaces[i].0;
+        s.attach(Some(&b), 0, 0);
+        s.damage_buffer(0, 0, w as i32, h as i32);
+        s.commit();
+        self.c.roundtrip();
+    }
+
+    /// It was told `locked` by now.
+    pub fn told(&mut self) -> bool {
+        self.c.roundtrip();
+        self.c.state.locked
+    }
+
+    pub fn until_told(&mut self) {
+        self.c.until("locked", |s| s.locked);
+    }
+
+    pub fn unlock(mut self, comp: &Compositor) {
+        self.lock.unlock_and_destroy();
+        self.c.roundtrip();
+        assert_eq!(comp.must("lock"), ["unlocked"]);
+    }
+}
+
 impl Dispatch<WlRegistry, GlobalListContents> for State {
     fn event(
         _: &mut Self,
@@ -1076,6 +1205,7 @@ impl Dispatch<XdgToplevel, usize> for State {
                 st.toplevel_size = (width, height);
             }
             xdg_toplevel::Event::Close => st.wins[*i].close_asked = true,
+            xdg_toplevel::Event::ConfigureBounds { width, height } => st.wins[*i].bounds = (width, height),
             _ => {}
         }
     }
@@ -1169,6 +1299,7 @@ impl Dispatch<WlPointer, ()> for State {
                 st.button_serial = serial;
                 st.buttons.push(button)
             }
+            wl_pointer::Event::Button { button, state: WEnum::Value(wl_pointer::ButtonState::Released), .. } => st.released.push(button),
             wl_pointer::Event::Axis { axis, value, .. } => st.axis.push((
                 match axis {
                     WEnum::Value(a) => a as u32,
@@ -1684,6 +1815,41 @@ impl Dispatch<ZwlrOutputConfigurationV1, usize> for State {
 
 // ------------------------------------------------------------------ screenshots
 
+/// One screen copy through wlr-screencopy: the picture, and the copy's events.
+pub fn copy(
+    c: &mut Client,
+    mgr: &ZwlrScreencopyManagerV1,
+    output: usize,
+    region: Option<(i32, i32, i32, i32)>,
+    with_damage: bool,
+) -> (Picture, CopyState) {
+    let i = c.state.copies.len();
+    c.state.copies.push(CopyState::default());
+    let o = c.wl_outputs[output].clone();
+    let frame = match region {
+        None => mgr.capture_output(0, &o, &c.qh, i),
+        Some((x, y, w, h)) => mgr.capture_output_region(0, &o, x, y, w, h, &c.qh, i),
+    };
+    c.until("the copy's buffer size", |s| s.copies[i].buffer_done || s.copies[i].failed);
+    let (fmt, w, h, stride) = c.state.copies[i].buffer.expect("a buffer size");
+    assert_eq!(fmt, 1, "XRGB8888");
+    let (pool, file) = c.pool((stride * h) as i32);
+    let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::Xrgb8888, &c.qh, ());
+    pool.destroy();
+    if with_damage {
+        frame.copy_with_damage(&buf);
+    } else {
+        frame.copy(&buf);
+    }
+    c.until("the copy", |s| s.copies[i].ready || s.copies[i].failed);
+    assert!(!c.state.copies[i].failed, "the copy failed");
+    let mut data = vec![0u8; (stride * h) as usize];
+    std::os::unix::fs::FileExt::read_exact_at(&file, &mut data, 0).unwrap();
+    frame.destroy();
+    buf.destroy();
+    (Picture::from_xrgb(w as usize, h as usize, stride as usize, &data), c.state.copies[i].clone())
+}
+
 pub struct Picture {
     pub w: usize,
     pub h: usize,
@@ -1817,8 +1983,10 @@ pub fn background(pic: &Picture) -> (u8, u8, u8) {
 //
 // Each program runs with nothing of the running desktop: an empty environment but for PATH=/usr/bin (a test may give its own),
 // the compositor's private runtime folder and home, its Wayland socket, a session bus of the test's own (no service
-// activation), and empty folders in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and
-// of /proc for the wallpaper slideshow's game-time check (YGGDRASIL_PANEL_PROC). It dies with the test.
+// activation), no system bus (an address where none listens), and empty folders in place of /dev/input (YGGDRASIL_PANEL_INPUT:
+// the panel never reads the computer's mice), of /proc for the panel's game-time check and its watch on nearly full drives
+// (YGGDRASIL_PANEL_PROC) and of the integration files the panel reads (YGGDRASIL_PANEL_ADDONS: it runs none of the computer's
+// add-ons, and a warning of the computer's security monitor is no pop-up in a test). It dies with the test.
 
 /// The dock's file for "nothing pinned": an app that is not installed (the dock leaves it out). A file with no app at all
 /// falls back to the system's default list (/usr/share/yggdrasil/dock), which a machine with Yggdrasil installed has.
@@ -1914,6 +2082,13 @@ impl App {
 
     /// [`App::start`] with arguments.
     pub fn start_with(comp: &Compositor, bin: &Path, bus: Option<&Bus>, env: &[(&str, &str)], args: &[&str]) -> App {
+        let (mut cmd, log) = App::command(comp, bin, bus, env, args);
+        let child = dies_with_test(&mut cmd).spawn().unwrap_or_else(|e| panic!("{} starts: {e}", bin.display()));
+        App { child, log }
+    }
+
+    /// The same, not started yet, and the file that gets what it prints.
+    pub fn command(comp: &Compositor, bin: &Path, bus: Option<&Bus>, env: &[(&str, &str)], args: &[&str]) -> (Command, PathBuf) {
         let name = bin.file_name().unwrap().to_string_lossy().into_owned();
         let log = comp.dir.join(format!("{name}.log"));
         let home = comp.dir.join("home");
@@ -1923,6 +2098,8 @@ impl App {
         std::fs::create_dir_all(&input).unwrap();
         let procs = comp.dir.join("proc");
         std::fs::create_dir_all(&procs).unwrap();
+        let addons = comp.dir.join("addons");
+        std::fs::create_dir_all(&addons).unwrap();
         let mut cmd = Command::new(bin);
         cmd.args(args)
             .env_clear()
@@ -1934,6 +2111,8 @@ impl App {
             .env("XDG_RUNTIME_DIR", comp.dir.join("run"))
             .env("YGGDRASIL_PANEL_INPUT", &input)
             .env("YGGDRASIL_PANEL_PROC", &procs)
+            .env("YGGDRASIL_PANEL_ADDONS", &addons)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", format!("unix:path={}/no-system-bus", comp.dir.display()))
             .env("WAYLAND_DISPLAY", comp.wayland.file_name().unwrap())
             // no bus at all unless the test gives its own: never the desktop's
             .env(
@@ -1944,8 +2123,7 @@ impl App {
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(&log).unwrap())
             .stderr(std::fs::File::options().append(true).open(&log).unwrap());
-        let child = dies_with_test(&mut cmd).spawn().unwrap_or_else(|e| panic!("{name} starts: {e}"));
-        App { child, log }
+        (cmd, log)
     }
 
     pub fn log(&self) -> String {
@@ -2000,3 +2178,146 @@ pub fn wait_for(comp: &Compositor, app: &mut App, secs: u64, what: &str, done: i
 pub fn layer<'a>(layers: &'a [LayerInfo], ns: &str) -> Option<&'a LayerInfo> {
     layers.iter().find(|l| l.namespace == ns)
 }
+
+// Presentation timing (YGG-154): wp_presentation's feedback, wp_fifo_v1 and wp_commit_timing_v1, as a game or a video
+// player uses them.
+
+use wayland_protocols::wp::commit_timing::v1::client::{
+    wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+};
+use wayland_protocols::wp::fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1};
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::{self, WpPresentation},
+    wp_presentation_feedback::{self, WpPresentationFeedback},
+};
+use wayland_protocols::wp::tearing_control::v1::client::{
+    wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
+};
+
+/// What a presentation feedback was told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Told {
+    #[default]
+    Waiting,
+    /// shown at `t` (the compositor's clock), at refresh `refresh` ns, vblank `seq`, with these flags
+    Presented {
+        t: Duration,
+        refresh: u32,
+        seq: u64,
+        flags: u32,
+    },
+    Discarded,
+}
+
+/// One presentation feedback's answer, and whether it named the output first (sync_output).
+#[derive(Debug, Default)]
+pub struct FeedbackLog {
+    pub told: Told,
+    pub synced: bool,
+}
+
+pub type Feedback = Arc<std::sync::Mutex<FeedbackLog>>;
+
+/// The clock wp_presentation names (clock_id).
+pub type PresentationClock = Arc<std::sync::Mutex<Option<u32>>>;
+
+/// Now on CLOCK_MONOTONIC, the clock the compositor's presentation times and commit timestamps are on.
+pub fn monotonic_now() -> Duration {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a timespec that lives through the call
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+impl Client {
+    /// wp_presentation, bound (its clock_id lands in the returned value).
+    pub fn presentation(&mut self) -> (WpPresentation, PresentationClock) {
+        let clock = PresentationClock::default();
+        let p: WpPresentation = self.globals.bind(&self.qh, 1..=2, clock.clone()).expect("wp_presentation");
+        self.roundtrip();
+        (p, clock)
+    }
+
+    /// A presentation feedback for the surface's next commit.
+    pub fn feedback(&self, p: &WpPresentation, surface: &WlSurface) -> Feedback {
+        let log = Feedback::default();
+        p.feedback(surface, &self.qh, log.clone());
+        log
+    }
+
+    /// Round trips until the feedback is answered, or `secs` pass (then it fails, saying `what`).
+    pub fn told(&mut self, fb: &Feedback, secs: f64, what: &str) -> Told {
+        let end = Instant::now() + Duration::from_secs_f64(secs);
+        loop {
+            let told = fb.lock().unwrap().told;
+            if told != Told::Waiting {
+                return told;
+            }
+            assert!(Instant::now() < end, "no answer to the feedback of {what} within {secs} s");
+            self.roundtrip();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub fn fifo_manager(&self) -> WpFifoManagerV1 {
+        self.globals.bind(&self.qh, 1..=1, ()).expect("wp_fifo_manager_v1")
+    }
+
+    /// wp_tearing_control_manager_v1 (YGG-157): a game asks for its frames to tear with it.
+    pub fn tearing_control(&self) -> WpTearingControlManagerV1 {
+        self.globals.bind(&self.qh, 1..=1, ()).expect("wp_tearing_control_manager_v1")
+    }
+
+    pub fn commit_timing(&self) -> WpCommitTimingManagerV1 {
+        self.globals.bind(&self.qh, 1..=1, ()).expect("wp_commit_timing_manager_v1")
+    }
+}
+
+impl Dispatch<WpPresentation, PresentationClock> for State {
+    fn event(
+        _: &mut Self,
+        _: &WpPresentation,
+        event: wp_presentation::Event,
+        clock: &PresentationClock,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            *clock.lock().unwrap() = Some(clk_id);
+        }
+    }
+}
+
+impl Dispatch<WpPresentationFeedback, Feedback> for State {
+    fn event(
+        _: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        log: &Feedback,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut log = log.lock().unwrap();
+        match event {
+            wp_presentation_feedback::Event::SyncOutput { .. } => log.synced = true,
+            wp_presentation_feedback::Event::Presented { tv_sec_hi, tv_sec_lo, tv_nsec, refresh, seq_hi, seq_lo, flags } => {
+                let secs = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+                let flags = match flags {
+                    WEnum::Value(k) => k.bits(),
+                    WEnum::Unknown(u) => u,
+                };
+                log.told =
+                    Told::Presented { t: Duration::new(secs, tv_nsec), refresh, seq: (u64::from(seq_hi) << 32) | u64::from(seq_lo), flags };
+            }
+            wp_presentation_feedback::Event::Discarded => log.told = Told::Discarded,
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(State: WpFifoManagerV1);
+delegate_noop!(State: WpFifoV1);
+delegate_noop!(State: WpCommitTimingManagerV1);
+delegate_noop!(State: WpCommitTimerV1);
+delegate_noop!(State: WpTearingControlManagerV1);
+delegate_noop!(State: WpTearingControlV1);

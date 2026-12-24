@@ -7,10 +7,12 @@ name, description and actions, read with plain D-Bus calls (python-dbus) on the 
   walk_atspi.py APP --states      the same with what a screen reader says of a control's state after its description, and
                                   a slider's value and range:
                                   role "name" - description [checked,pressed,selected,disabled] value=N range=MIN..MAX actions=click
-  walk_atspi.py APP --press NAME  do the first action of APP's first node called NAME, as a screen reader's "click" does
+  walk_atspi.py APP --press NAME [PART]
+                                  do the first action of APP's first node called NAME (of those under the node called PART, when
+                                  one is given), as a screen reader's "click" does
   walk_atspi.py APP --focused     the nodes of APP that have the focus (AT-SPI's "focused" state), one a line: role "name"
 
-Exit status: 0 done, 1 no application (or no node with an action) of that name."""
+Exit status: 0 done, 1 no application (or no node with an action, or no part) of that name."""
 import os
 import sys
 
@@ -32,6 +34,7 @@ ROLES = {
     37: "page tab",
     39: "panel",
     40: "password text",
+    42: "progress bar",
     43: "button",
     44: "radio button",
     48: "scroll bar",
@@ -121,7 +124,7 @@ def main():
     if not (
         len(sys.argv) == 2
         or (len(sys.argv) == 3 and sys.argv[2] in ("--focused", "--states"))
-        or (len(sys.argv) == 4 and sys.argv[2] == "--press")
+        or (len(sys.argv) in (4, 5) and sys.argv[2] == "--press")
     ):
         sys.exit(__doc__)
     apps = children(DESKTOP)
@@ -130,12 +133,13 @@ def main():
         known = ", ".join(repr(name_of(ref)) for ref in apps) or "none"
         print("walk_atspi: the registry knows no application called %r (it knows: %s)" % (sys.argv[1], known), file=sys.stderr)
         sys.exit(1)
-    if len(sys.argv) == 4:
-        for _, ref, _, name, _, acts in nodes(app):
+    if len(sys.argv) >= 4:
+        parts = [app] if len(sys.argv) == 4 else [ref for _, ref, _, name, _, _ in nodes(app) if name == sys.argv[4]]
+        for _, ref, _, name, _, acts in (node for part in parts for node in nodes(part)):
             if name == sys.argv[3] and acts:
                 call(ref, ACTION, "DoAction", 0)
                 return
-        print("walk_atspi: %s has no node called %r with an action" % (sys.argv[1], sys.argv[3]), file=sys.stderr)
+        print("walk_atspi: %s has no node called %s with an action" % (sys.argv[1], " in ".join(map(repr, sys.argv[3:]))), file=sys.stderr)
         sys.exit(1)
     if len(sys.argv) == 3 and sys.argv[2] == "--focused":
         for _, ref, role, name, _, _ in nodes(app):

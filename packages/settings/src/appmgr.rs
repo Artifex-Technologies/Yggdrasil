@@ -127,7 +127,7 @@ pub fn set_network(id: &str, mode: NetMode) -> Result<(), String> {
     crate::sys::act("pkexec", &[&net.to_string_lossy(), "set", id, mode.word()])
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 

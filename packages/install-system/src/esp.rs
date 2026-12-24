@@ -1,18 +1,29 @@
-//! The EFI partition's room (YGG-267): what the install writes there, how much free space one kept as it is needs, and that
-//! free space read from its FAT file system. The window checks the same (`kept_problem`, `formatted_problem`), when it can read
-//! the partition; as root, step 1 always does.
+//! The EFI partition's room (YGG-267), and the boot partition's: what the install writes there, how much free space one kept
+//! as it is needs, and that free space read from its FAT file system. The window checks the same (`kept_problem`,
+//! `formatted_problem`, `boot_problem`), when it can read the partition; as root, step 1 always does.
 //!
-//! What the install writes there: grub-install puts GRUB's EFI program in `EFI/<id>/grubx64.efi` (`install.rs`,
-//! `grub_settings`), and only on an EFI partition made or formatted for this install a second copy at the firmware's fallback
-//! path `EFI/BOOT/BOOTX64.EFI`. Nothing else: the kernels and start-up images stay in /boot on /, GRUB's modules and settings in
-//! /boot/grub. GRUB 2.16's program for x86_64-efi, built as grub-install builds it, is 360 KiB for a plain /, 656 KiB with the
-//! LUKS2 modules an encrypted / adds, and 1.14 MiB with every module grub-install could take in; `LOADER` rounds that up.
+//! What the install writes there follows the OS's boot loader (conf.rs, `Loader`). With GRUB: grub-install puts GRUB's EFI
+//! program in `EFI/<id>/grubx64.efi` (`install.rs`, `grub_settings`), and only on an EFI partition made or formatted for this
+//! install a second copy at the firmware's fallback path `EFI/BOOT/BOOTX64.EFI`. Nothing else: the kernels and start-up images
+//! stay in /boot on /, GRUB's modules and settings in /boot/grub. GRUB 2.16's program for x86_64-efi, built as grub-install
+//! builds it, is 360 KiB for a plain /, 656 KiB with the LUKS2 modules an encrypted / adds, and 1.14 MiB with every module
+//! grub-install could take in; `LOADER` rounds that up.
+//!
+//! With systemd-boot (systemd_boot.rs): its program (about 160 KiB) in `EFI/systemd/systemd-bootx64.efi`, the fallback copy
+//! only on an EFI partition made or formatted now, its settings in `loader/`, and (from the first systemd-boot update on)
+//! bootctl's backup of the program it replaced (`EFI/systemd/systemd-boot-fallbackx64.efi`, as large), all within `LOADER`.
+//! /boot itself is FAT too and holds the unified kernel images (about 75 MB each: the current kernels and two older versions
+//! of each): it is the EFI partition when that is made or formatted for the install and the plan has no /boot (Erase makes it
+//! `ERASE_ESP`), else a boot partition of its own (XBOOTLDR), which an EFI partition kept as it is needs. Either needs
+//! `BOOT_MIN`.
 
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::conf::{Loader, GIB};
 use crate::plan::MIB;
 
-/// Room for GRUB's EFI program: the largest measured is 1.14 MiB; 2 MiB also takes a later GRUB's.
+/// Room for the boot loader's EFI program: GRUB's largest measured is 1.14 MiB (systemd-boot's about 160 KiB); 2 MiB also takes
+/// a later GRUB's.
 pub const LOADER: i128 = 2 * MIB;
 /// Left free after it on an EFI partition kept as it is: the system already there updates its own start-up files on it.
 /// Windows asks for 13 to 15 MB free there for its feature updates, which fail without it (0xc1900104, 0x800f0922: "We
@@ -24,15 +35,27 @@ pub const KEPT_NEEDS: i128 = LOADER + LEFT_FREE;
 /// at least 65,525 clusters, and on a disk with 4 KiB sectors a cluster is at least 4 KiB: 256 MiB, and its FATs (Windows makes
 /// such disks' EFI partitions 260 MB for the same reason). Both copies of GRUB fit with room to spare.
 pub const FORMATTED_MIN: i128 = 260 * MIB;
+/// The smallest /boot with systemd-boot: a boot partition (XBOOTLDR), or an EFI partition formatted (or made) for the install
+/// that holds /boot. Two kernels' unified images and two older versions of each come to about 450 MB, and a new image is written
+/// beside the old one before it replaces it.
+pub const BOOT_MIN: i128 = GIB;
+/// The EFI partition Erase makes for systemd-boot: /boot with room to spare (the boot loader trial, 2026-12-16).
+pub const ERASE_ESP: i128 = 2 * GIB;
 /// A FAT32 with more clusters is not counted (its FAT alone is over 64 MiB): no EFI partition is that big.
 const MOST_CLUSTERS: u64 = 1 << 24;
 
-/// What stops an EFI partition kept as it is from being used (`free`: its free bytes, None when they could not be read), or
-/// None. One whose free space could not be read is used only when it is at least as big as a formatted one has to be.
-pub fn kept_problem(part: &str, size: i128, free: Option<i128>) -> Option<String> {
+/// What stops an EFI partition kept as it is from being used by an OS on `loader` (`free`: its free bytes, None when they could
+/// not be read), or None. One whose free space could not be read is used only when it is at least as big as a formatted one has
+/// to be.
+pub fn kept_problem(part: &str, size: i128, free: Option<i128>, loader: Loader) -> Option<String> {
+    // what goes there: GRUB's whole menu program, or systemd-boot's program (its menu, the images, is on the boot partition)
+    let what = match loader {
+        Loader::Grub => "boot menu",
+        Loader::SystemdBoot => "boot loader",
+    };
     match free {
         Some(free) if free < KEPT_NEEDS => Some(format!(
-            "the EFI partition {part} has {} MB free; installing beside what is on it needs {} MB free ({} MB for the boot menu, \
+            "the EFI partition {part} has {} MB free; installing beside what is on it needs {} MB free ({} MB for the {what}, \
              and {} MB left for the system already there to update its own start-up files)",
             free.max(0) / MIB,
             KEPT_NEEDS / MIB,
@@ -50,6 +73,13 @@ pub fn kept_problem(part: &str, size: i128, free: Option<i128>) -> Option<String
 /// What stops a partition from being formatted (or made) as the EFI partition, or None.
 pub fn formatted_problem(size: i128) -> Option<String> {
     (size < FORMATTED_MIN).then(|| format!("an EFI partition formatted for the install needs at least {} MB", FORMATTED_MIN / MIB))
+}
+
+/// What stops a partition from holding /boot with systemd-boot (`esp`: the EFI partition formatted for the install, else the
+/// boot partition), or None.
+pub fn boot_problem(size: i128, esp: bool) -> Option<String> {
+    let what = if esp { "an EFI partition that also holds /boot" } else { "the boot partition (/boot)" };
+    (size < BOOT_MIN).then(|| format!("{what} needs at least {} GB", BOOT_MIN / GIB))
 }
 
 /// The free bytes on a device's FAT file system, None when it cannot be read (no such device, no permission: the window runs
@@ -295,21 +325,39 @@ pub(crate) mod tests {
 
     #[test]
     fn a_kept_efi_partition_needs_room_for_grub_and_for_the_system_already_there() {
-        assert_eq!(kept_problem("/dev/vda1", 100 * MIB, Some(64 * MIB)), None);
-        assert_eq!(kept_problem("/dev/vda1", 100 * MIB, Some(KEPT_NEEDS)), None);
+        let grub = Loader::Grub;
+        assert_eq!(kept_problem("/dev/vda1", 100 * MIB, Some(64 * MIB), grub), None);
+        assert_eq!(kept_problem("/dev/vda1", 100 * MIB, Some(KEPT_NEEDS), grub), None);
         assert_eq!(
-            kept_problem("/dev/vda1", 100 * MIB, Some(KEPT_NEEDS - 1)).as_deref(),
+            kept_problem("/dev/vda1", 100 * MIB, Some(KEPT_NEEDS - 1), grub).as_deref(),
             Some(
                 "the EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
                  menu, and 16 MB left for the system already there to update its own start-up files)"
             )
         );
         assert_eq!(
-            kept_problem("/dev/vda1", 100 * MIB, None).as_deref(),
+            kept_problem("/dev/vda1", 100 * MIB, None, grub).as_deref(),
             Some("the free space on the EFI partition /dev/vda1 could not be read: one under 260 MB is used as it is only when it can be")
         );
-        assert_eq!(kept_problem("/dev/vda1", 300 * MIB, None), None, "as big as a formatted one: used, as before");
+        assert_eq!(kept_problem("/dev/vda1", 300 * MIB, None, grub), None, "as big as a formatted one: used, as before");
+        // systemd-boot needs the same room there, for its program alone (YGG-443)
+        assert_eq!(
+            kept_problem("/dev/vda1", 100 * MIB, Some(KEPT_NEEDS - 1), Loader::SystemdBoot).as_deref(),
+            Some(
+                "the EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
+                 loader, and 16 MB left for the system already there to update its own start-up files)"
+            )
+        );
         assert_eq!(formatted_problem(260 * MIB), None);
         assert_eq!(formatted_problem(100 * MIB).as_deref(), Some("an EFI partition formatted for the install needs at least 260 MB"));
+    }
+
+    #[test]
+    fn a_boot_partition_or_an_efi_partition_holding_boot_needs_a_gigabyte() {
+        assert_eq!(boot_problem(BOOT_MIN, false), None);
+        assert_eq!(boot_problem(BOOT_MIN, true), None);
+        assert_eq!(boot_problem(BOOT_MIN - 1, false).as_deref(), Some("the boot partition (/boot) needs at least 1 GB"));
+        assert_eq!(boot_problem(BOOT_MIN - 1, true).as_deref(), Some("an EFI partition that also holds /boot needs at least 1 GB"));
+        assert_eq!(boot_problem(FORMATTED_MIN, true).as_deref(), Some("an EFI partition that also holds /boot needs at least 1 GB"));
     }
 }

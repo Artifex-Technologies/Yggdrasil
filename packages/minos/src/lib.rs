@@ -9,12 +9,18 @@ pub mod commandbar;
 pub mod compat;
 pub mod devices;
 pub mod fileops;
+pub mod flush;
 pub mod fmt;
 pub mod foldersize;
+pub mod glob;
 pub mod grouping;
 pub mod held;
+pub mod hibernated;
+pub mod hidden;
+pub mod later;
 pub mod listing;
 pub mod opener;
+mod opening;
 pub mod places;
 pub mod preview;
 pub mod privacy;
@@ -23,6 +29,7 @@ pub mod queue;
 pub mod run;
 pub mod search;
 pub mod state;
+pub mod trash;
 
 use std::path::{Path, PathBuf};
 

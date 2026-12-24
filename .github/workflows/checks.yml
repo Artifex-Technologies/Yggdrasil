@@ -1,7 +1,8 @@
-# Tests and audits every crate on each push and pull request.
+# Tests and audits every crate on each pull request, and on main after each merge.
 name: checks
 on:
   push:
+    branches: [main] # a pull request's branch is tested by pull_request alone, not twice
   pull_request:
 # the token can read the repository and nothing else
 permissions:
@@ -18,8 +19,9 @@ jobs:
         # pixman: the compositor's software renderer (its headless tests run a compositor in the container); seatd: libseat, which
         # the compositor's hardware backend links (it is never started here); xorg-xwayland: its X11 tests (tests/x11.rs);
         # pipewire and clang: yggdrasil-screencast (PipeWire's headers through bindgen, and a PipeWire of its own in its test);
-        # ntfsprogs and ntfs-3g: install-system's shrink of Windows' partition, on image files (tests/ntfs_images.rs)
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g
+        # ntfsprogs and ntfs-3g: install-system's shrink of Windows' partition, on image files (tests/ntfs_images.rs);
+        # 7zip: Minos's archives
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
@@ -37,6 +39,18 @@ jobs:
           export YGGDRASIL_TEST_NICE_LIMIT_REQUIRED=1
           # and install-system's NTFS shrink with the real ntfsprogs, on image files (packages/install-system/tests/ntfs_images.rs)
           export YGGDRASIL_TEST_NTFS_REQUIRED=1
+          # and the panel's unit and yggdrasil-idle's as systemd's own test mode reads them (tests/units.rs in packages/panel and
+          # packages/idle: systemd is in the container)
+          export YGGDRASIL_TEST_SYSTEMD_REQUIRED=1
+          # RustSec's advisory database, fetched once for every crate's audit, tried three times: each audit fetching its own
+          # made about 40 fetches a run, and one DNS failure failed the job (YGG-471)
+          db="$HOME/.cargo/advisory-db"
+          for try in 1 2 3; do
+            git clone --quiet --depth 1 https://github.com/RustSec/advisory-db.git "$db" && break
+            rm -rf "$db"
+            [ "$try" = 3 ] || sleep 20
+          done
+          [ -d "$db/.git" ] || failed="$failed advisory-db(fetch)"
           for d in packages/*/; do
             [ -f "$d/Cargo.toml" ] || continue
             # formatting (rustfmt.toml at the top) and lints: the debt cleared on 2026-11-11 must not come back
@@ -47,7 +61,7 @@ jobs:
             # 0.7, the newest, in the compositor; nothing here calls swap_columns. Revisit when smithay drops cgmath.
             # RUSTSEC-2026-0543: chrono is unmaintained (no vulnerability); it comes with `trash` 5.2 in Minos (moving files to
             # the trash). Revisit when trash drops chrono, or write Minos's own trash (the freedesktop spec is small).
-            (cd "$d" && ~/.cargo/bin/cargo-audit audit -D warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0192 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372 --ignore RUSTSEC-2026-0196 --ignore RUSTSEC-2026-0197 --ignore RUSTSEC-2026-0543) || failed="$failed $d(audit)"
+            if [ -d "$db/.git" ]; then (cd "$d" && ~/.cargo/bin/cargo-audit audit --db "$db" --no-fetch -D warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0192 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372 --ignore RUSTSEC-2026-0196 --ignore RUSTSEC-2026-0197 --ignore RUSTSEC-2026-0543) || failed="$failed $d(audit)"; fi
           done
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
   # The panel in a headless sway, building new pictures over and over (pop-ups, toasts, the screen changing size): the buffers it
@@ -96,14 +110,16 @@ jobs:
   # Wayland and X11 windows opened and closed fast, most living under 100 ms as Steam's do, menus on them and programs ending
   # with their windows showing, while the dock is clicked and rested on and Alt+Tab switches. Fails when the compositor's memory,
   # open files or mappings grew past a margin after the warm-up, a control request or a frame waited over 500 ms, or the dock's
-  # window list did not open. The test is built as root, as the other jobs build, and run by a normal account.
+  # window list did not open. The test is built as root, as the other jobs build, and run by a normal account. While a control
+  # request waits over 200 ms it prints what the compositor's threads are doing (YGG-464), naming sockets' other ends with ss.
   compositor-churn:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
       - name: Tools
-        # xorg-xwayland: the X11 windows; dbus: the panel's session bus; fontconfig and ttf-dejavu: the panel's text
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig dbus ttf-dejavu pixman mesa libinput seatd xorg-xwayland
+        # xorg-xwayland: the X11 windows; dbus: the panel's session bus; fontconfig and ttf-dejavu: the panel's text; iproute2:
+        # ss, for who holds a socket's other end in a stall's report
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig dbus ttf-dejavu pixman mesa libinput seatd xorg-xwayland iproute2
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
@@ -124,8 +140,9 @@ jobs:
           su ci -c "cd '$GITHUB_WORKSPACE/packages/compositor' && YGGDRASIL_CHURN_LAYOUT=windows YGGDRASIL_TEST_PANEL='$GITHUB_WORKSPACE/target/debug/yggdrasil-panel' YGGDRASIL_TEST_APPS_REQUIRED=1 '$(cat "$RUNNER_TEMP/churn-bin")' --ignored --nocapture"
   # Yggdrasil's own programs on its own compositor, headless (packages/compositor/tests/apps.rs): the panel (bar, dock, wallpaper,
   # a notification, the start menu taking the keyboard), Settings drawn in software, the lock screen (its test-auth build only,
-  # never PAM) covering two outputs; and the protocol tests (tests/behaviour.rs) with grim required. No GPU, no input device: the
-  # compositor draws in memory and makes keys and clicks itself. Each test has its own time limit; the step has one too.
+  # never PAM) covering two outputs; the protocol tests (tests/behaviour.rs) with grim required; and yggdrasil-idle with the lock
+  # screen it starts (packages/idle/tests/lock_again.rs, with a stand-in logind). No GPU, no input device: the compositor draws in
+  # memory and makes keys and clicks itself. Each test has its own time limit; the step has one too.
   compositor-headless:
     runs-on: ubuntu-latest
     container: archlinux:latest
@@ -133,8 +150,8 @@ jobs:
       - name: Tools
         # mesa and libglvnd: Settings draws through EGL in software (llvmpipe); grim: the screenshot tool, through wlr-screencopy;
         # cage: the login screen's compositor (the greeter's three-screen test); at-spi2-core, python-dbus and systemd's busctl:
-        # the screen-reader tests (tests/a11y)
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig ttf-dejavu dbus pixman mesa libglvnd libinput pam libxcrypt grim cage seatd at-spi2-core python-dbus systemd
+        # the screen-reader tests (tests/a11y); libnotify: notify-send, which asks the panel's questions in both
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig ttf-dejavu dbus pixman mesa libglvnd libinput pam libxcrypt grim cage seatd at-spi2-core python-dbus systemd libnotify
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
@@ -148,25 +165,41 @@ jobs:
           (cd packages/installer && cargo build --locked)
           # the session's window keys and log-out (yggdrasil-snap, -close, -logout), on the compositor through yggdrasil-wm
           (cd packages/wm && cargo build --locked)
-          # the lock screen's test build goes to a folder of its own, never mixed up with the real one
-          (cd packages/lock && cargo build --locked --features test-auth --target-dir "$GITHUB_WORKSPACE/target/test-auth" --bin yggdrasil-lock)
+          (cd packages/idle && cargo build --locked)
+          (cd packages/polkit && cargo build --locked)
+          # the lock screen's test build goes to a folder of its own, never mixed up with the real one (the screensaver and the
+          # login screen, which are built with it, too)
+          (cd packages/lock && cargo build --locked --features test-auth --target-dir "$GITHUB_WORKSPACE/target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter)
           # Yggdrasil's cursor theme as yggdrasil-theme draws it, for the pointer test
           (cd packages/theme && cargo build --locked --bin ygg-cursors)
           target/debug/ygg-cursors target/test-cursors/Yggdrasil
-          (cd packages/compositor && cargo test --locked --no-run --test apps --test behaviour --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input)
+          (cd packages/compositor && cargo test --locked --no-run --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold)
+          (cd packages/idle && cargo test --locked --no-run --test lock_again)
       - name: Headless tests with Yggdrasil's programs
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           cd packages/compositor
           YGGDRASIL_TEST_PANEL="$GITHUB_WORKSPACE/target/debug/yggdrasil-panel" \
           YGGDRASIL_TEST_SETTINGS="$GITHUB_WORKSPACE/target/debug/yggdrasil-settings" \
           YGGDRASIL_TEST_LOCK="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-lock" \
+          YGGDRASIL_TEST_SPLASH="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-splash" \
+          YGGDRASIL_TEST_GREETER="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-greeter" \
           YGGDRASIL_TEST_SNAP="$GITHUB_WORKSPACE/target/debug/yggdrasil-snap" \
           YGGDRASIL_TEST_CLOSE="$GITHUB_WORKSPACE/target/debug/yggdrasil-close" \
           YGGDRASIL_TEST_LOGOUT="$GITHUB_WORKSPACE/target/debug/yggdrasil-logout" \
+          YGGDRASIL_TEST_IDLE="$GITHUB_WORKSPACE/target/debug/yggdrasil-idle" \
+          YGGDRASIL_TEST_POLKIT="$GITHUB_WORKSPACE/target/debug/yggdrasil-polkit" \
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
-            cargo test --locked --test apps --test behaviour --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input -- --test-threads=2
+            cargo test --locked --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold -- --test-threads=2
+      - name: yggdrasil-idle and its lock screen, ended and started again (a stand-in logind on a bus of the test's own)
+        timeout-minutes: 10
+        run: |
+          cd packages/idle
+          YGGDRASIL_COMPOSITOR="$GITHUB_WORKSPACE/target/debug/yggdrasil-compositor" \
+          YGGDRASIL_TEST_LOCK="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-lock" \
+          YGGDRASIL_TEST_APPS_REQUIRED=1 \
+            cargo test --locked --test lock_again
       - name: Screen readers, the panel, the lock screen, Settings, Minos and the installer (tests/a11y, AT-SPI on an accessibility bus of the test's own)
         timeout-minutes: 10
         run: |
@@ -175,8 +208,8 @@ jobs:
           # egui apps (eframe's AccessKit), drawn in software as in the headless tests above
           tests/a11y/settings_a11y.sh target/debug/yggdrasil-settings target/debug/minos
           tests/a11y/installer_a11y.sh target/debug/yggdrasil-installer
-      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, the default picture, its accessibility copy)
-        timeout-minutes: 10
+      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, what stands in the way of a restart, the default picture, its accessibility copy)
+        timeout-minutes: 15
         run: |
           cd packages/lock
           YGGDRASIL_TEST_CAGE_REQUIRED=1 cargo test --locked --test greeter_screens
@@ -186,6 +219,10 @@ jobs:
       - name: The screenshot command still runs (scripts/screenshots.sh, a few of Settings' pages; the pictures are not compared)
         timeout-minutes: 10
         run: |
+          # the two programs the script needs that the steps above don't build: liki-build (the sandbox's icons) and the
+          # stand-in NVML library (the desktop's graphics card)
+          (cd packages/liki && cargo build --locked)
+          (cd tests/screenshots/nvml && cargo build --locked)
           scripts/screenshots.sh --no-build --out "$RUNNER_TEMP/shots" --only '^settings-(network|displays|power|about)'
           test "$(ls "$RUNNER_TEMP"/shots/*.png | wc -l)" = "$(scripts/screenshots.sh --list --only '^settings-(network|displays|power|about)' | wc -l)"
   recipes:
@@ -203,6 +240,8 @@ jobs:
           su ci -c "cd '$GITHUB_WORKSPACE' && for d in packages/pkgbuilds/*/; do (cd \$d && makepkg --printsrcinfo >/dev/null) || exit 1; done"
       - name: The compositor package's install note names the builds left in /usr/local
         run: tests/pkgbuilds/compositor_install.sh
+      - name: What the packages start by themselves starts in Yggdrasil's session only
+        run: YGGDRASIL_TEST_SYSTEMD_REQUIRED=1 tests/pkgbuilds/autostart_entries.sh
       - name: No lock file holds blocking 1.7.0 (its idle threads never exit; docs/PANEL.md)
         run: |
           bad=""

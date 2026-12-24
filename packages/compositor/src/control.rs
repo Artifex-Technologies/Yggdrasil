@@ -7,6 +7,9 @@
 //!                                off (wlr-output-power) and " disabled" for one switched off (Settings, wlr-output-management)
 //!   scale NAME S                 change an output's scale
 //!   power NAME on|off            switch an output on or off (as wlr-output-power does)
+//!   shown NAME                   how long an output has shown the session, in milliseconds: 0 while it is off, another terminal's,
+//!                                or covered by the lock screen, another program of ours or something the compositor draws over the
+//!                                panels, the window switcher for one (outputs.rs `note_shown`)
 //!   pointer-look, windows, focus, free, workspace, lock   what is shown and who has the keyboard (headless.rs lists them)
 //!   main                         the main screen's name (outputs.rs: windows maximize and the switcher shows there; X11's
 //!                                primary)
@@ -14,6 +17,9 @@
 //!                                of its windows (comma separated), its place and size (empty when out of sight); tab separated
 //!   hint                         the hint's line while one shows (Alt+Tab with no window open, Win+Tab), else nothing
 //!   watch                        the connection stays open and gets "desktops" whenever the desktops change (the panel)
+//!   frame-times NAME             the connection stays open and gets a line for each page flip of the screen NAME, after the
+//!                                header `frame-times NAME refresh_mhz=N` (frametimes.rs has the line); "error: no output
+//!                                NAME" for a screen there is not
 //!   quit                         end the compositor
 //! The headless backend adds its test commands (sizes, screens plugged in, screenshots, input made inside the compositor, the
 //! clock: headless.rs). The hardware backend makes no input from here: only the devices give input there.
@@ -70,6 +76,19 @@ impl Control {
             return;
         }
         let words: Vec<&str> = line.split_whitespace().collect();
+        // the connection stays open, and gets a line for each flip of the screen (frametimes.rs)
+        if let ["frame-times", name] = words[..] {
+            match app.head(name).map(|hd| hd.output.current_mode().map_or(0, |m| m.refresh)) {
+                Some(mhz) => {
+                    app.frame_times.add(name, mhz, stream);
+                }
+                None => {
+                    let mut s = &stream;
+                    let _ = s.write_all(format!("error: no output {name}\n").as_bytes());
+                }
+            }
+            return;
+        }
         // the connection stays open, and gets a line "desktops" now and whenever they change (the panel's desktops wait on it)
         if words == ["watch"] {
             let mut s = &stream;
@@ -185,6 +204,12 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
             app.set_output_power(&o, on);
             Ok(vec![])
         }
+        ["shown", name] => {
+            // (a command before this one, in the same pass of the loop, may have changed it)
+            app.note_shown();
+            let since = app.head(name).ok_or_else(|| format!("no output {name}"))?.shown_since;
+            Ok(vec![since.map_or(0, |t| t.elapsed().as_millis()).to_string()])
+        }
         ["quit"] => {
             app.quit();
             Ok(vec![])
@@ -196,7 +221,8 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
 
 /// `yggdrasil-compositor ctl [--socket PATH] COMMAND...`: send one command to a running compositor and print the answer. The
 /// socket is --socket, else $YGGDRASIL_COMPOSITOR_CTL, else the only one in $XDG_RUNTIME_DIR. Exit 0 on "ok", 1 on an error,
-/// 2 when no compositor was found.
+/// 2 when no compositor was found. The streams (`frame-times NAME`, `watch`) print each line as it comes until the compositor
+/// ends them (or the reader goes), with no time limit.
 pub fn ctl(args: &[String]) -> i32 {
     let (path, words): (Option<PathBuf>, &[String]) = match args {
         [flag, p, rest @ ..] if flag == "--socket" => (Some(PathBuf::from(p)), rest),
@@ -225,9 +251,24 @@ pub fn ctl(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let streams = matches!(words.first().map(String::as_str), Some("frame-times" | "watch"));
+    let _ = stream.set_read_timeout((!streams).then_some(Duration::from_secs(30)));
     if stream.write_all(format!("{}\n", words.join(" ")).as_bytes()).is_err() {
         return 2;
+    }
+    if streams {
+        let mut out = std::io::stdout().lock();
+        for line in BufReader::new(&stream).lines() {
+            let Ok(line) = line else { break };
+            if let Some(e) = line.strip_prefix("error: ") {
+                eprintln!("yggdrasil-compositor ctl: {e}");
+                return 1;
+            }
+            if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+                break;
+            }
+        }
+        return 0;
     }
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);

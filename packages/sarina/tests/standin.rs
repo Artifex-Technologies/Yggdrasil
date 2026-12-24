@@ -3,7 +3,8 @@
 //! of a run and picked up after its last event, events that left the host's ring (`missed`, `resync`), a host of another
 //! major version, something at the socket that is not Sarina, a host that turns the window away, the lists and
 //! `sessions_changed`, a host with no conversation open yet, a host that offers fewer ops, a message too long to send, a
-//! line past the cap (skipped: the link is made again once, past it), and a card answered twice (`conflict`).
+//! line past the cap (skipped: the link is made again once, past it), a card answered twice (`conflict`), and a host that sends
+//! faster than the window takes (it waits), also when the window closes or the link drops meanwhile.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use yggdrasil_sarina::client::{self, Client, Down, Inbound};
 use yggdrasil_sarina::model::{self, Item, Link, Model, NoteKind};
-use yggdrasil_sarina::proto::{self, Origin};
+use yggdrasil_sarina::proto::{self, Incoming, Origin};
 use yggdrasil_sarina::standin::{self, Options, StandIn};
 use yggdrasil_sarina::visible;
 
@@ -38,11 +39,13 @@ impl Drop for Runtime {
     }
 }
 
-/// The model and the link, how often the link woke the window, and every time the link went down.
+/// The model and the link, how often the link woke the window, how many things it handed over, and every time the link went
+/// down.
 struct App {
     model: Model,
     client: Client,
     wakes: Arc<AtomicUsize>,
+    taken: usize,
     downs: Vec<Down>,
 }
 
@@ -56,7 +59,7 @@ impl App {
                 w.fetch_add(1, Ordering::Relaxed);
             }),
         );
-        App { model: Model::new(), client, wakes, downs: Vec::new() }
+        App { model: Model::new(), client, wakes, taken: 0, downs: Vec::new() }
     }
 
     /// Hands lines both ways until `done` holds (at most 10 seconds).
@@ -78,6 +81,7 @@ impl App {
     }
 
     fn take(&mut self, x: Inbound) {
+        self.taken += 1;
         if let Inbound::Down(d) = &x {
             self.downs.push(d.clone());
         }
@@ -94,6 +98,20 @@ impl App {
             if let Ok(x) = self.client.rx.recv_timeout(left.min(Duration::from_millis(50))) {
                 self.take(x);
             }
+        }
+    }
+
+    /// How often the link woke the window, once the wake of everything taken so far is counted. The link wakes the window
+    /// after it hands a thing over, so that wake can come just after the thing was taken here (YGG-463).
+    fn wakes_so_far(&self) -> usize {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let n = self.wakes.load(Ordering::Relaxed);
+            if n >= self.taken {
+                return n;
+            }
+            assert!(Instant::now() < end, "{} things taken but {n} wakes", self.taken);
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -247,7 +265,7 @@ fn a_missing_host_is_said_calmly_and_picked_up_later() {
     let rt = Runtime::new("missing");
     let mut app = App::new(&rt);
     app.until("down", |m| m.link == Link::Down(Down::Missing));
-    let woken = app.wakes.load(Ordering::Relaxed);
+    let woken = app.wakes_so_far();
     std::thread::sleep(Duration::from_millis(2500));
     // a failed try every few seconds wakes nothing
     assert_eq!(app.wakes.load(Ordering::Relaxed), woken, "the window was woken while nothing changed");
@@ -324,15 +342,13 @@ fn another_major_version_is_refused() {
     assert!(matches!(app.model.link, Link::Down(Down::Refused(_))));
 }
 
-/// The conversations list: spoken ones marked, search, continue (the next message goes to it), delete; memory kept and
-/// dropped; the tiers read.
+/// The conversations list: spoken ones marked, search, continue (the next message goes to it); memory kept and dropped;
+/// the tiers read.
 #[test]
-fn the_lists_search_continue_delete_and_review() {
+fn the_lists_search_continue_and_review() {
     let rt = Runtime::new("lists");
-    let host = StandIn::start(&rt.socket(), Options { delete: Some("test_delete"), ..Default::default() }).unwrap();
+    let host = StandIn::start(&rt.socket(), Options::default()).unwrap();
     let mut app = App::new(&rt);
-    // the contract names no delete op yet: this test names one for both ends
-    app.model.delete_op = Some("test_delete");
     app.up();
     let tea = app.model.sessions.iter().find(|s| s.id == "s-tea").unwrap();
     assert_eq!(tea.origin, Origin::Voice);
@@ -347,9 +363,6 @@ fn the_lists_search_continue_delete_and_review() {
     assert_eq!(start["session_id"], "s-tea", "the picked conversation is continued: {start}");
     app.model.search("");
     app.until("the whole list", |m| m.sessions.len() == 3);
-    app.model.delete_session("s-backup");
-    app.until("the delete", |m| m.sessions.len() == 2);
-    assert!(host.requests().iter().any(|r| r["op"] == "test_delete" && r["session_id"] == "s-backup"));
     assert_eq!(app.model.memory.len(), 2);
     app.model.review_memory("m1", true);
     app.until("the review", |m| m.memory.len() == 1 && m.memory[0].id == "m2");
@@ -362,8 +375,59 @@ fn the_lists_search_continue_delete_and_review() {
     // nothing outside protocol 1.0's ops was asked
     for r in host.requests() {
         let op = r["op"].as_str().unwrap_or("");
-        assert!(proto::HOST_OPS.contains(&op) || op == "test_delete", "{r}");
+        assert!(proto::HOST_OPS.contains(&op), "{r}");
     }
+}
+
+/// Deleting the conversation the host has open leaves an empty window, and the next message begins a new one; one shown but not open
+/// at the host gives way to the one the next message goes to; one from the list changes nothing else.
+#[test]
+fn a_deleted_conversation_leaves_the_list_and_the_window() {
+    let rt = Runtime::new("delete");
+    let host = StandIn::start(&rt.socket(), Options::default()).unwrap();
+    let mut app = App::new(&rt);
+    app.up();
+    app.until("the open conversation", |m| m.session_id == "s-build" && !m.items.is_empty() && m.sessions.len() == 3);
+    // shown, but the host has s-build open: that one is where the next message goes, so it is shown
+    app.model.continue_session("s-tea");
+    app.until("the spoken conversation", |m| m.session_id == "s-tea" && m.items.len() == 4 && m.origin == Origin::Voice);
+    app.model.delete_session("s-tea");
+    app.until("the host's open one", |m| m.session_id == "s-build" && !m.items.is_empty() && m.sessions.len() == 2);
+    assert_eq!((app.model.chosen.as_deref(), app.model.origin), (None, Origin::App));
+
+    // the host's open one: nothing takes its place, and one deleted from the list changes nothing either
+    app.model.delete_session("s-build");
+    app.until("an empty window", |m| m.session_id.is_empty() && m.items.is_empty() && m.sessions.len() == 1);
+    let since = Instant::now();
+    app.until("a moment", |_| since.elapsed() > Duration::from_millis(300));
+    assert!(app.model.session_id.is_empty() && app.model.items.is_empty(), "{:?}", app.model.items);
+    app.model.delete_session("s-backup");
+    app.until("the one from the list gone", |m| m.sessions.is_empty());
+    assert!(app.model.session_id.is_empty() && app.model.items.is_empty() && app.model.notice.is_none(), "{:?}", app.model.items);
+    app.send("hello again");
+    app.until("the new conversation's run", |m| idle(m) && texts(m).last().is_some_and(|t| t.starts_with("Hello.")));
+    let start = host.requests().into_iter().find(|r| r["op"] == "start").unwrap();
+    assert_eq!(start.get("session_id"), None, "no conversation is named: {start}");
+}
+
+/// What the host refuses is said in plain words, and nothing leaves the list; one deleted elsewhere meanwhile leaves it.
+#[test]
+fn a_refused_delete_says_why() {
+    let rt = Runtime::new("refused");
+    let _host = StandIn::start(&rt.socket(), Options { preplay: true, not_own: Some("s-tea"), ..Default::default() }).unwrap();
+    let mut app = App::new(&rt);
+    app.until("the run on its card", |m| m.waiting_cards() == 1 && m.sessions.len() == 3);
+    app.model.delete_session("s-build");
+    app.until("busy", |m| m.notice.as_deref().is_some_and(|n| n.contains("Sarina is working")));
+    assert_eq!((app.model.sessions.len(), app.model.session_id.as_str()), (3, "s-build"));
+    app.model.delete_session("s-tea");
+    app.until("conflict", |m| m.notice.as_deref().is_some_and(|n| n.contains("not a file of this account's own")));
+    assert_eq!(app.model.sessions.len(), 3);
+    app.model.delete_session("s-elsewhere");
+    app.until("gone already", |m| m.notice.as_deref() == Some("That conversation was already gone."));
+    app.model.delete_session("s-backup");
+    app.until("another one deleted while the run goes on", |m| m.sessions.len() == 2 && m.notice.is_none());
+    assert!(app.model.run.is_some() && app.model.waiting_cards() == 1);
 }
 
 /// A host whose hello lists none of the optional ops (the first host): nothing is asked of it that it did not list, and a
@@ -375,14 +439,13 @@ fn a_host_is_asked_only_what_its_hello_lists() {
     let mut app = App::new(&rt);
     app.until("the link and the list", |m| m.link == Link::Up && !m.sessions.is_empty() && !m.items.is_empty());
     assert!(app.model.ops.iter().all(|o| !standin::OPTIONAL_OPS.contains(&o.as_str())), "{:?}", app.model.ops);
-    app.model.delete_op = Some("test_delete");
     app.model.delete_session("s-backup");
     app.model.review_memory("m1", true);
     app.model.refresh_lists();
     app.until("the requests sent", |_| true);
     std::thread::sleep(Duration::from_millis(300));
     let asked: Vec<String> = host.requests().iter().map(|r| r["op"].as_str().unwrap_or("").to_owned()).collect();
-    for op in ["memory", "memory_review", "tiers", "test_delete"] {
+    for op in ["memory", "memory_review", "tiers", "session_delete"] {
         assert!(!asked.iter().any(|a| a == op), "{op} was asked: {asked:?}");
     }
     assert!(app.model.tiers.is_none());
@@ -414,6 +477,150 @@ fn a_line_past_the_cap_ends_the_link() {
     app.until("the link", |m| m.link == Link::Up);
     app.until("the link dropped on the long line", |m| m.link == Link::Down(Down::Overlong));
     host.join().unwrap();
+}
+
+/// A host that does nothing but send: what each connection gets after the hellos is `lines(connection from 0)`, and `sent`
+/// counts the bytes the socket took. A connection whose lines are all out, or whose other end closed, stays open until `cut`
+/// says so.
+struct Flood {
+    sent: Arc<AtomicUsize>,
+    /// every connection's own end, to cut it
+    conns: Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    /// how many connections have nothing more to send
+    ended: Arc<AtomicUsize>,
+}
+
+impl Flood {
+    fn start(rt: &Runtime, lines: fn(usize) -> Vec<String>) -> Flood {
+        use std::io::{BufRead, BufReader, Write};
+        std::fs::create_dir_all(rt.socket().parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(rt.socket()).unwrap();
+        let flood = Flood { sent: Arc::default(), conns: Arc::default(), ended: Arc::default() };
+        let (sent, conns, ended) = (flood.sent.clone(), flood.conns.clone(), flood.ended.clone());
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { return };
+                conns.lock().unwrap().push(stream.try_clone().unwrap());
+                let (sent, ended) = (sent.clone(), ended.clone());
+                std::thread::spawn(move || {
+                    let mut hello = String::new();
+                    let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut hello);
+                    let _ = stream.write_all(b"{\"hello\":\"sarina\",\"protocol\":\"1.0\",\"first_seq\":1,\"last_seq\":0,\"ops\":[]}\n");
+                    'lines: for l in lines(n) {
+                        for piece in l.as_bytes().chunks(64 << 10) {
+                            if stream.write_all(piece).is_err() {
+                                break 'lines;
+                            }
+                            sent.fetch_add(piece.len(), Ordering::Relaxed);
+                        }
+                    }
+                    ended.fetch_add(1, Ordering::Relaxed);
+                });
+            }
+        });
+        flood
+    }
+
+    /// Waits until no byte more is taken for a while: how many were.
+    fn stuck_at(&self) -> usize {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut last = (self.sent.load(Ordering::Relaxed), Instant::now());
+        loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let now = self.sent.load(Ordering::Relaxed);
+            if now != last.0 {
+                last = (now, Instant::now());
+            } else if now > 0 && last.1.elapsed() > Duration::from_millis(700) {
+                return now;
+            }
+            assert!(Instant::now() < end, "the host still sends: {now} bytes");
+        }
+    }
+
+    fn cut(&self, n: usize) {
+        self.conns.lock().unwrap()[n].shutdown(std::net::Shutdown::Both).unwrap();
+    }
+}
+
+/// `count` events of a mebibyte each, numbered from `first`.
+fn big_events(first: usize, count: usize) -> Vec<String> {
+    let text = "x".repeat(1 << 20);
+    (first..first + count).map(|seq| format!("{{\"seq\":{seq},\"event\":\"notice\",\"run_id\":\"\",\"text\":\"{text}\"}}\n")).collect()
+}
+
+/// What the link hands over next, in a word: "up", "down", or an event's number.
+fn next(client: &Client) -> String {
+    match client.rx.recv_timeout(Duration::from_secs(10)).expect("the link hands something over") {
+        Inbound::Up { .. } => "up".into(),
+        Inbound::Down(_) => "down".into(),
+        Inbound::Line(Incoming::Event { seq: Some(n), .. }) => n.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The most the host can have sent while the window takes nothing: the bound, the line the reader holds, and what the
+/// socket and the reader's own buffer take.
+const MOST_SENT: usize = client::MAX_UNREAD_BYTES + (2 << 20) + (1 << 20);
+
+/// YGG-411: a host that sends 64 MiB while the window takes nothing is stopped at the bound (the reader waits, so the host does),
+/// and once the window takes them every line comes, in order.
+#[test]
+fn a_host_faster_than_the_window_waits() {
+    let rt = Runtime::new("flood");
+    let host = Flood::start(&rt, |_| big_events(1, 64));
+    let client = client::start(rt.socket(), Arc::new(|| {}));
+    let sent = host.stuck_at();
+    assert!(sent <= MOST_SENT, "{sent} bytes were taken from the host with none read by the window");
+    assert!(sent > client::MAX_UNREAD_BYTES - (2 << 20), "the bound is used: {sent}");
+    assert_eq!(next(&client), "up");
+    for seq in 1..=64 {
+        assert_eq!(next(&client), seq.to_string());
+    }
+    assert_eq!(host.ended.load(Ordering::Relaxed), 1, "all of it was sent");
+}
+
+/// YGG-411: the window closes while the reader waits for it: the connection is let go, and nothing hangs.
+#[test]
+fn a_window_that_closes_lets_a_waiting_reader_go() {
+    let rt = Runtime::new("flood-close");
+    let host = Flood::start(&rt, |_| big_events(1, 64));
+    let client = client::start(rt.socket(), Arc::new(|| {}));
+    let sent = host.stuck_at();
+    drop(client);
+    let end = Instant::now() + Duration::from_secs(5);
+    while host.ended.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < end, "the host still waits for a window that is gone");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(host.sent.load(Ordering::Relaxed) < sent + (2 << 20), "nothing more was read");
+}
+
+/// YGG-411: the connection drops while the reader waits. The link notices at its next write, tells the window and connects again;
+/// the reader of the dropped connection hands over nothing after that.
+#[test]
+fn a_link_that_drops_while_the_reader_waits_is_made_again() {
+    let rt = Runtime::new("flood-drop");
+    let host = Flood::start(&rt, |n| if n == 0 { big_events(1, 64) } else { big_events(1001, 2) });
+    let client = client::start(rt.socket(), Arc::new(|| {}));
+    host.stuck_at();
+    host.cut(0);
+    client.send("{\"id\":1,\"op\":\"state\"}".into());
+    // the second connection is there while the window has still taken nothing (a link this young waits 2 seconds first)
+    let end = Instant::now() + Duration::from_secs(10);
+    while host.conns.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < end, "the link was not made again");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut got = vec![next(&client)];
+    while got.last().unwrap() != "1002" {
+        got.push(next(&client));
+    }
+    let first = got.iter().position(|x| x == "down").expect("the drop was said") - 1;
+    let mut want = vec!["up".to_string()];
+    want.extend((1..=first).map(|n| n.to_string()));
+    want.extend(["down", "up", "1001", "1002"].map(String::from));
+    assert_eq!(got, want);
+    assert!(first >= 10, "what was unread of the first connection still came: {got:?}");
 }
 
 /// One event longer than the cap (Sarina bounds no event line yet, SAR-182): the window shows a calm notice, makes the
@@ -510,7 +717,7 @@ fn an_idle_link_wakes_nothing() {
     while let Ok(x) = app.client.rx.try_recv() {
         app.take(x);
     }
-    let woken = app.wakes.load(Ordering::Relaxed);
+    let woken = app.wakes_so_far();
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(app.wakes.load(Ordering::Relaxed), woken);
 }
@@ -617,7 +824,7 @@ fn a_host_that_turns_the_window_away_is_tried_again_quietly() {
     app.until("turned away", |m| matches!(m.link, Link::Down(Down::Turned(_))));
     let Link::Down(Down::Turned(why)) = &app.model.link else { unreachable!() };
     assert!(why.contains("too many clients"), "{why}");
-    let woken = app.wakes.load(Ordering::Relaxed);
+    let woken = app.wakes_so_far();
     // the next try comes after 2 seconds and is turned away the same way
     std::thread::sleep(Duration::from_millis(2600));
     assert_eq!(app.wakes.load(Ordering::Relaxed), woken, "the window was woken while nothing changed");

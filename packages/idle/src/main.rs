@@ -7,6 +7,9 @@
 //!
 //!   yggdrasil-idle            run in the foreground (autostart it)
 //!
+//! It runs until the compositor ends (exit code 0), and ends with 2 where it cannot work: no Wayland display, or a compositor
+//! without that protocol. Any other end is a failure, after which its unit starts it again (yggdrasil-idle-autostart.conf).
+//!
 //! idle.conf (seconds of inactivity, 0 = never):
 //!   mode = observe            # or: act
 //!   lock = 600
@@ -23,11 +26,13 @@ mod power;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::process::Command;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use policy::{blocked_by_inhibitors, due_at, marks, Config, Step};
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
 use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
@@ -35,6 +40,7 @@ use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
+use yggdrasil_conf::hold;
 
 fn state_dir() -> std::path::PathBuf {
     yggdrasil_conf::dirs::state()
@@ -53,6 +59,11 @@ fn now() -> String {
 }
 
 fn log(line: &str) {
+    // a test's lines are no news of this computer
+    if cfg!(test) {
+        eprintln!("{line}");
+        return;
+    }
     let dir = state_dir();
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("idle.log")) {
@@ -100,6 +111,8 @@ pub struct App {
     /// The largest mark that has fired since the user was last active, and when.
     longest: Option<(u32, Instant)>,
     done: HashMap<Step, bool>,
+    /// A sleep that something held or logind refused, and when it is tried again (`stays_awake`).
+    later: Option<(Step, Instant)>,
     /// The screensaver while it runs (it ends when the user is back).
     screensaver: Option<std::process::Child>,
     /// The lights were told to go off and not yet to come back.
@@ -134,7 +147,7 @@ fn lights(op: lights::Op) {
     let mut hooks: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     hooks.sort();
     for h in hooks {
-        match Command::new(&h).arg(arg).stdin(std::process::Stdio::null()).spawn() {
+        match Command::new(&h).arg(arg).stdin(Stdio::null()).spawn() {
             Ok(mut c) => {
                 std::thread::spawn(move || {
                     let _ = c.wait();
@@ -190,7 +203,7 @@ impl Dispatch<ExtIdleNotificationV1, u32> for App {
                     let _ = c.wait();
                 }
                 if let Some(p) = app.power.as_mut().filter(|p| p.off) {
-                    p.set(true);
+                    p.set(&app.globals, &app.qh, true);
                 }
                 if app.lights_out {
                     app.lights_out = false;
@@ -199,6 +212,7 @@ impl Dispatch<ExtIdleNotificationV1, u32> for App {
                 if let Some((m, _)) = app.longest.take() {
                     log(&format!("active again (had been idle {}s or more)  {}", m, context()));
                     app.done.clear();
+                    app.later = None;
                 }
             }
             _ => {}
@@ -215,13 +229,24 @@ impl App {
         let inh = inhibitors();
         let what: Vec<&str> = inh.iter().map(|(_, w)| w.as_str()).collect();
         if blocked_by_inhibitors(step, &what) {
-            log(&format!("{} held back: {}", step.name(), inh.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(", ")));
+            let who = inh.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(", ");
+            // an update or a copy holds only the sleep, so it is made up for; a film holds every step, and when it ends somebody
+            // is likely still there
+            if policy::sleeps(step) && !blocked_by_inhibitors(Step::Lock, &what) {
+                self.stays_awake(step, &who);
+            } else {
+                self.later = None;
+                log(&format!("{} held back: {who}", step.name()));
+            }
             return;
         }
         if self.done.insert(step, true).is_some() {
             return;
         }
-        log(&format!("doing {}", step.name()));
+        let again = self.later.take_if(|(s, _)| *s == step);
+        if again.is_none() {
+            log(&format!("doing {}", step.name()));
+        }
         if policy::hides_pointer(step) && self.pointer_was.is_none() {
             // the pointer is drawn above everything (its own plane), so the dim and black covers never darken it: the compositor hides
             // an unmoved pointer once it has been still this long, and it has been still for the whole idle time already
@@ -236,8 +261,18 @@ impl App {
         }
         match step {
             Step::Screensaver => {
-                let child = std::process::Command::new("yggdrasil-splash").arg("--screensaver").stdin(std::process::Stdio::null()).spawn();
-                match child {
+                let mut splash = Command::new("yggdrasil-splash");
+                splash.arg("--screensaver").stdin(Stdio::null());
+                // it takes all input until it is ended, so it goes when this program does, however that ends (started from the
+                // main thread, whose end is the one that counts)
+                // SAFETY: prctl is async-signal-safe and touches nothing of the parent
+                unsafe {
+                    splash.pre_exec(|| {
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                        Ok(())
+                    })
+                };
+                match splash.spawn() {
                     Ok(c) => self.screensaver = Some(c),
                     Err(e) => log(&format!("cannot start the screensaver (yggdrasil-splash): {e}")),
                 }
@@ -246,14 +281,25 @@ impl App {
                 run("loginctl", &["lock-session"]);
             }
             Step::DisplayOff => match self.power.as_mut() {
-                Some(p) => p.set(false),
+                Some(p) => p.set(&self.globals, &self.qh, false),
                 None => log("cannot turn the displays off: the compositor lacks output-power management"),
             },
-            Step::Suspend => {
-                run("systemctl", &["suspend"]);
-            }
-            Step::Hibernate => {
-                run("systemctl", &["hibernate"]);
+            Step::Suspend | Step::Hibernate => {
+                // what the last update left: a hibernated computer would have to start again
+                let left = if step == Step::Hibernate { hold::only_suspend(std::path::Path::new("/")) } else { None };
+                let verb = if left.is_some() { "suspend" } else { step.name() };
+                let instead = left.map(|note| format!("suspend instead of hibernate: {}", note.title));
+                if let (Some(line), None) = (&instead, &again) {
+                    log(line);
+                }
+                match hold::sleep(verb) {
+                    Ok(()) if again.is_some() => log(&format!("{}, now that nothing holds it", instead.as_deref().unwrap_or(verb))),
+                    Ok(()) => {}
+                    Err(why) => {
+                        self.later = again;
+                        self.stays_awake(step, &why);
+                    }
+                }
             }
             Step::Dim => match self.dimmer.as_mut() {
                 Some(d) => d.show(&self.globals, &self.qh, dim::alpha_for(self.conf.dim_level)),
@@ -265,6 +311,25 @@ impl App {
             },
         }
     }
+
+    /// A sleep that a program holds or that logind refused: the computer stays awake. It is locked as the sleep would have locked
+    /// it, and the sleep is tried again every minute until it goes or somebody is back. The log says it once.
+    fn stays_awake(&mut self, step: Step, why: &str) {
+        self.done.remove(&step);
+        let again = var_secs("YGGDRASIL_IDLE_AGAIN").unwrap_or(60);
+        let before = self.later.replace((step, Instant::now() + Duration::from_secs(again)));
+        if before.is_none_or(|(s, _)| s != step) {
+            log(&format!("{} held back: {why} (tried again every minute)", step.name()));
+        }
+        if self.done.insert(Step::Lock, true).is_none() {
+            run("loginctl", &["lock-session"]);
+        }
+    }
+}
+
+/// A time in seconds from the environment, for a test that cannot wait as long.
+fn var_secs(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.parse().ok()
 }
 
 fn read_conf() -> (Config, Option<std::time::SystemTime>) {
@@ -301,6 +366,9 @@ fn take_sleep_screens() -> Option<bool> {
     }
 }
 
+/// The exit code where this program cannot work: starting it again changes nothing.
+const CANNOT_WORK: i32 = 2;
+
 fn main() {
     // "please don't sleep" requests from programs, as logind locks (waits while another program still answers them)
     inhibit::spawn();
@@ -313,14 +381,14 @@ fn main() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("yggdrasil-idle: no Wayland display: {e}");
-            std::process::exit(1);
+            std::process::exit(CANNOT_WORK);
         }
     };
     let (globals, mut queue) = match registry_queue_init::<App>(&conn) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("yggdrasil-idle: {e}");
-            std::process::exit(1);
+            std::process::exit(CANNOT_WORK);
         }
     };
     let qh = queue.handle();
@@ -328,7 +396,7 @@ fn main() {
         (globals.bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=2, ()), globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=9, ()))
     else {
         eprintln!("yggdrasil-idle: the compositor does not offer ext-idle-notify-v1");
-        std::process::exit(1);
+        std::process::exit(CANNOT_WORK);
     };
     let all = marks(&conf);
     let mut notes: Vec<ExtIdleNotificationV1> =
@@ -352,30 +420,39 @@ fn main() {
         qh: qh.clone(),
         longest: None,
         done: HashMap::new(),
+        later: None,
         screensaver: None,
         lights_out: false,
         pointer_was: None,
     };
+    // an earlier run may have ended with the user away: the pointer shows again
     if pointer_timeout() == Some(POINTER_HIDDEN) {
         set_pointer_timeout(0.0);
     }
     // the same for lights an earlier run (or session) turned off and never put back: with nothing to put back, nothing is done
     lights(lights::Op::On);
+    // and for screens an earlier run turned off: this one would not know, and the first input would leave them black
+    if let Some(p) = app.power.as_mut() {
+        p.set(&app.globals, &app.qh, true);
+    }
     let mut last_check = Instant::now();
     loop {
         if queue.dispatch_pending(&mut app).is_err() || conn.flush().is_err() {
-            eprintln!("yggdrasil-idle: the Wayland connection ended");
+            eprintln!("yggdrasil-idle: the Wayland connection broke");
             std::process::exit(1);
         }
         // the machine sleeps (screens off once the lock is up) or has woken (on again, the lock screen in view)
         if let Some(on) = take_sleep_screens() {
             if let Some(p) = app.power.as_mut() {
                 if on == p.off {
-                    p.set(on);
+                    p.set(&app.globals, &app.qh, on);
                 }
             }
             let _ = conn.flush();
             SLEEP_SCREENS_DONE.store(true, Ordering::SeqCst);
+        }
+        if let Some((step, _)) = app.later.filter(|(_, at)| Instant::now() >= *at) {
+            app.perform(step);
         }
         let animating = app.dimmer.as_ref().map(|d| d.animating() || d.alpha > 0.0 && !d.is_shown()).unwrap_or(false);
         if let Some(guard) = conn.prepare_read() {
@@ -383,9 +460,16 @@ fn main() {
             let mut pfd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
             let timeout = if animating { 16 } else { 1000 };
             let n = unsafe { libc::poll(&mut pfd, 1, timeout) };
-            if n > 0 && guard.read().is_err() {
-                eprintln!("yggdrasil-idle: the Wayland connection ended");
-                std::process::exit(1);
+            match if n > 0 { guard.read() } else { Ok(0) } {
+                Ok(_) => {}
+                // only the server's own bookkeeping came (the number of an object given back is free again): nothing for this
+                // program, and no fault. Taken for one, it would end here right after it turned the screens off
+                Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    // the session is over, unless the compositor threw this program out for a mistake in the protocol
+                    eprintln!("yggdrasil-idle: the Wayland connection ended: {e}");
+                    std::process::exit(conn.protocol_error().is_some() as i32);
+                }
             }
         }
         if animating {
@@ -413,6 +497,7 @@ fn main() {
                     ));
                     app.conf = new;
                     app.done.clear();
+                    app.later = None;
                     app.longest = None;
                 }
             }

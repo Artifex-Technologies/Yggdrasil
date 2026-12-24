@@ -18,6 +18,9 @@
 //!   maximize ID on|off|toggle
 //!   send ID N                   move a window to workspace N
 //!   place ID X Y W H            a plain floating window at X,Y (logical, in the space of all outputs), W x H
+//!   finger-move ID              the window follows the finger down on it until it lifts, as when its program asks for a move with
+//!                               that finger (xdg_toplevel.move): for our own programs, whose toolkit asks with the pointer's
+//!                               press only; refused when no finger is down on it, or it is full screen (YGG-500)
 //!   cursor                      where the pointer is: X Y
 //!   screens                     one line per output: name, place, mode size (pixels), scale, the strips panels reserve
 //!                               (left, top, right, bottom) and "focused" or "-" (tab separated)
@@ -42,6 +45,9 @@
 //!   devices                     the mice and keyboards: name and "pointer" or "keyboard" (tab separated); headless the virtual
 //!                               ones the control socket moves (Settings > Peripherals offers settings per mouse by these names)
 //!   pointer-held                what a game's constraint does to the pointer now: locked, confined or free (constraints.rs)
+//!   locker                      the session's lock and its lock screen: unlocked, missing (locked, and no lock screen is
+//!                               there to unlock it), waiting (a lock screen asked for the lock, and not every screen has
+//!                               shown it yet) or locked (state/lock.rs); yggdrasil-idle starts a lock screen by it
 //!   ctm                         each screen's colour matrix (Night Light, ctm.rs): its name and nine numbers, row by row
 //!   ctm set M0 .. M8 | clear    the desktop's tint for every screen, those plugged in later too (Night Light; YGG-219)
 //!   transform [NAME N]          a screen's turn (wl_output's numbers: 0 upright, 1 to 3 turned 90° counter-clockwise each
@@ -113,6 +119,7 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             vec![]
         }),
         ["pointer-held"] => Ok(vec![app.pointer_held().unwrap_or("free").to_string()]),
+        ["locker"] => Ok(vec![app.locker_word().to_string()]),
         ["transform"] => Ok(app.transforms()),
         ["mounted"] => Ok(app.mounted()),
         ["transform", name, n] => n
@@ -154,6 +161,13 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
                 Ok(vec![])
             } else {
                 Err("place: the window is not on the workspace showing".into())
+            }
+        }),
+        ["finger-move", id] => find(app, id).and_then(|(w, s)| {
+            if app.move_with_finger(w, &s) {
+                Ok(vec![])
+            } else {
+                Err("finger-move: no finger is down on the window, or it is full screen".into())
             }
         }),
         ["cursor"] => Ok(vec![format!("{} {}", app.pointer_location.x, app.pointer_location.y)]),

@@ -6,6 +6,7 @@
 pub mod join;
 pub mod list;
 pub mod mac;
+mod nobody;
 pub mod scan;
 
 #[cfg(test)]

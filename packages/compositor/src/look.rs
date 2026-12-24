@@ -24,7 +24,7 @@ use smithay::backend::renderer::element::memory::{MemoryRenderBuffer, MemoryRend
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture};
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
-use smithay::backend::renderer::{Color32F, Frame, ImportAll, ImportMem, Renderer, Texture};
+use smithay::backend::renderer::{Color32F, Frame, ImportAll, ImportMem, PresentationMode, Renderer, Texture};
 use smithay::utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 /// How long each animation runs.
@@ -110,8 +110,8 @@ pub fn ease(t: f64) -> f64 {
     bez(y1, y2, (lo + hi) / 2.0)
 }
 
-/// The clock animations run on. Tests stop it and move it on by hand (the control socket's `clock`), so a frame in the middle
-/// of an animation can be looked at.
+/// The clock animations run on and a double click is told by. Tests stop it and move it on by hand (the control socket's
+/// `clock`), so a frame in the middle of an animation can be looked at and a slow computer makes no double click two.
 pub struct Clock {
     start: Instant,
     stopped: Option<Duration>,
@@ -922,6 +922,14 @@ impl<R: Renderer + ImportAll> Element for Clipped<R> {
     }
     fn kind(&self) -> Kind {
         self.inner.kind()
+    }
+    // the program's wish for tearing (wp_tearing_control) only while its picture is drawn as it made it, as its buffer is
+    // offered for direct scanout (tearing.rs)
+    fn presentation_mode(&self) -> PresentationMode {
+        match self.change {
+            None => self.inner.presentation_mode(),
+            Some(_) => PresentationMode::VSync,
+        }
     }
 }
 

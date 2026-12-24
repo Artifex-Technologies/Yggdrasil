@@ -66,8 +66,9 @@ fn input_conf_is_taken_at_start_and_when_settings_applies_it() {
     assert_eq!(c.state.buttons, [RIGHT, LEFT]);
     // natural scrolling at twice the distance: a turn down scrolls up, twice as far
     comp.must("scroll 10");
-    c.until("the scroll", |s| !s.axis.is_empty());
-    assert_eq!(c.state.axis, [(VERTICAL, -20.0)]);
+    comp.must("wheel 1");
+    c.until("the scroll and a notch of the wheel", |s| s.axis.len() == 2);
+    assert_eq!(c.state.axis, [(VERTICAL, -20.0), (VERTICAL, -30.0)]);
     // the pointer stays on the screens
     comp.must("pointer-move -60000 0");
     assert_eq!(comp.must("cursor")[0].split(' ').next(), Some("0"));
@@ -218,8 +219,15 @@ fn a_game_gets_relative_motion_and_can_lock_or_confine_the_pointer() {
     c.roundtrip();
     assert_eq!(at(&comp), moved, "a locked pointer stays");
     assert_eq!(c.state.relative.len(), n + 1, "the game still hears the motion");
+    // its window moves: a locked pointer moves nowhere, so the game hears of its place in the window once it is free
+    let (told, r) = (c.state.pointer_at, comp.window("test.game").unwrap().rect());
+    let id = comp.must("clients")[0].split('\t').next().unwrap().to_string();
+    comp.must(&format!("place {id} {} {} {} {}", r.0 - 30, r.1 - 20, r.2, r.3));
+    c.roundtrip();
+    assert_eq!((c.state.pointer_at, comp.must("pointer-held")), (told, vec!["locked".to_string()]), "no motion while locked");
     lock.destroy();
     c.roundtrip();
+    assert_eq!(c.state.pointer_at, (told.0 + 30.0, told.1 + 20.0), "free: where it is now");
     assert_eq!(comp.must("pointer-held"), ["free"]);
     comp.must("pointer-move 10 0");
     assert!(at(&comp) != moved, "free again");
@@ -239,4 +247,109 @@ fn a_game_gets_relative_motion_and_can_lock_or_confine_the_pointer() {
     c.roundtrip();
     comp.must("pointer-move 5000 0");
     assert!(at(&comp).0 > (r.0 + r.2) as f64, "free again: {:?}", at(&comp));
+}
+
+/// A pop-up that comes up where a game holds the pointer does not take it (YGG-516): the game's lock stays, its motion and its clicks
+/// go on, until something else has the keyboard. As the game has it again, so has it its lock, without the mouse being moved.
+#[test]
+fn a_game_keeps_the_pointer_it_holds_under_a_pop_up() {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer,
+        zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity as Keys},
+    };
+    let _l = limit(60, "a pop-up over a game");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let (mut c, mut p) = (comp.connect(), comp.connect());
+    p.input();
+    let (_k, mouse) = c.input();
+    let w = c.window("test.game", "Game");
+    c.draw(&w, (400, 300), 0xff0000ff);
+    comp.must("pointer 640 360");
+    let _rel = c.relative_motion(&mouse);
+    for confined in [false, true] {
+        let what = if confined { "confined" } else { "locked" };
+        let hold = match confined {
+            true => Err(c.confine_pointer(&w, &mouse)),
+            false => Ok(c.lock_pointer(&w, &mouse)),
+        };
+        assert_eq!(comp.must("pointer-held"), [what]);
+        let popup = p.layer_with(0, Layer::Overlay, "test-popup", Anchor::empty(), (900, 700), 0, Keys::None);
+        p.draw_layer(&popup, 0xffff0000);
+        comp.must("pointer-move 5 0");
+        comp.must("pointer-move 5000 0");
+        comp.must("click");
+        c.roundtrip();
+        p.roundtrip();
+        assert_eq!((comp.must("pointer-held"), p.state.pointer_on.is_some()), (vec![what.to_string()], false), "{what}: the game's still");
+        assert_eq!((c.state.relative.len(), c.state.buttons.len()), (2, 1), "{what}: it hears the mouse");
+
+        // a list opened by its key
+        let list = p.layer_with(0, Layer::Overlay, "test-list", Anchor::empty(), (900, 700), 0, Keys::Exclusive);
+        p.draw_layer(&list, 0xff00ff00);
+        c.until("the game lets go", |s| s.held.len() == 2);
+        assert_eq!((comp.must("pointer-held"), p.state.pointer_on.is_some()), (vec!["free".to_string()], true), "{what}: with the list");
+        for l in [list, popup] {
+            l.layer.destroy();
+            l.surface.destroy();
+            p.roundtrip();
+        }
+        // (a surface that is gone is not told that the pointer left)
+        p.state.pointer_on = None;
+        comp.wait(5, "the game with the keyboard", |c| c.focus() == "window\ttest.game\tGame");
+        assert_eq!(comp.must("pointer-held"), [what], "it holds the pointer again");
+        match hold {
+            Ok(l) => l.destroy(),
+            Err(l) => l.destroy(),
+        }
+        c.roundtrip();
+        (c.state.relative, c.state.buttons, c.state.held) = Default::default();
+    }
+}
+
+/// A game played with the mouse alone, its pointer locked or confined: the motion is the person there, so the screen does
+/// not dim or lock meanwhile (YGG-446: a held pointer's motion returned before the idle timer heard of it). Each part has a
+/// notification of its own, asked for just before its motion, so time spent setting up is not counted.
+#[test]
+fn a_held_pointers_motion_keeps_the_screen_awake() {
+    use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+    let _l = limit(60, "a held pointer and idle");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let mut c = comp.connect();
+    let (_k, p) = c.input();
+    let w = c.window("test.game", "Game");
+    c.draw(&w, (400, 300), 0xff0000ff);
+    comp.must("pointer 640 360");
+    let notifier: ExtIdleNotifierV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-idle-notify");
+    // moved every 100 ms for 2.5 s, against an idle time of 1 s
+    let keep_moving = |c: &mut Client, by: &str| {
+        for _ in 0..25 {
+            comp.must(&format!("pointer-move {by}"));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            c.roundtrip();
+        }
+    };
+
+    let lock = c.lock_pointer(&w, &p);
+    c.roundtrip();
+    assert_eq!(comp.must("pointer-held"), ["locked"]);
+    let n = notifier.get_idle_notification(1000, &c.seat, &c.qh, 0);
+    keep_moving(&mut c, "20 0");
+    assert_eq!(c.state.idled.get(&0), None, "idle while the locked pointer moved");
+    n.destroy();
+    lock.destroy();
+    c.roundtrip();
+
+    // confined and pushed against its window's edge: the motion moves nothing
+    let conf = c.confine_pointer(&w, &p);
+    c.roundtrip();
+    assert_eq!(comp.must("pointer-held"), ["confined"]);
+    comp.must("pointer-move 5000 0");
+    let n = notifier.get_idle_notification(1000, &c.seat, &c.qh, 1);
+    keep_moving(&mut c, "50 0");
+    assert_eq!(c.state.idled.get(&1), None, "idle while the confined pointer pushed at its edge");
+
+    // the mouse at rest: idle comes
+    c.until("idle once the mouse rests", |s| s.idled.get(&1) == Some(&1));
+    n.destroy();
+    conf.destroy();
 }

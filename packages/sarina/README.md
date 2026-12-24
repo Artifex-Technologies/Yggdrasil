@@ -21,14 +21,19 @@ line; Sarina's docs/CONTRACTS.md, "The app host"), never a network port. Every f
   A card left unanswered is denied by Sarina after its time. The window never asks for a password: a step that needs one goes
   through the system's own sign-in dialog.
 - **Conversations** (left): the open one pinned under Now, the rest under Earlier; search, continue one (the next message
-  goes to it); spoken conversations are marked "(voice)". Deleting one appears only when Sarina's host offers a delete op
-  (none does yet): then an X shows on a row under the pointer or with the keyboard, and asks before it deletes.
+  goes to it); spoken conversations are marked "(voice)". An X shows on a row under the pointer or with the keyboard and
+  deletes that conversation with its notes, after asking. Deleting the one Sarina has open leaves an empty window, and the
+  next message begins a new conversation. What Sarina refuses (a run is using it, its file is not this account's own) is
+  said in the window.
+- **The folder Sarina works in** is named under the message field. In the home folder, where Sarina's host offers no "Allow for
+  the rest of this task", the line says that every change to a file is asked, and why.
 - **Memory**: what Sarina proposes to remember, each kept or dropped.
 - **Tiers**: the access tier in force and each compute tier's state, read only. Nothing here changes what Sarina may do.
 
 The host's hello lists the ops it answers (`ops`). Memory and Tiers are in the sidebar only when their op is listed, Keep and
-Drop only with `memory_review`; what is not offered is not shown at all, and nothing is asked of the host that it did not list.
-Protocol 1.0 has no op for installed add-ons or for deleting a conversation, so the window has neither.
+Drop only with `memory_review`, the X only with `session_delete` (hosts from before 2026-12-11 do not have it); what is not
+offered is not shown at all, and nothing is asked of the host that it did not list. Protocol 1.0 has no op for installed
+add-ons, so the window shows none.
 
 The socket is only ever the one in this account's runtime folder: when `XDG_RUNTIME_DIR` is unset, not absolute or not owned
 by this account, the window says so and tries nothing. Before a word is written, the process at the socket's other end must run
@@ -43,12 +48,19 @@ with `after` = its seq; it can only be the event right after the last one shown,
 again; skipping it counts as a missed event, so the state and the open conversation are read again once, and a skipped answer or
 tool output shows from the saved conversation.
 
+What the window has not taken yet is bounded as well (`client::MAX_UNREAD_BYTES`, 16 MiB of lines as they came, and
+`MAX_UNREAD_LINES`, 4,000): past either the reader thread waits, and with it Sarina's host once the socket is full, until the window
+takes what is there. So a host that sends faster than the window draws, or a window that does not draw for a while, holds no more
+than that and the one line the reader has in hand (counted as sent; read in, lines made of very many small values take more memory). Sarina's host lets a client go that takes no line for 10 seconds; the
+window then connects again as after any dropped connection and follows the events after the last one it showed.
+
 When Sarina is not running, the window says so calmly and connects once Sarina is there: it tries again after 2 seconds, then
 waits twice as long each time up to a minute, without drawing anything, and at once on Try again. A host that speaks another major
 version of the interface is not used; the window says why. A host that turns the window away before its hello (too many windows
 at once) is tried again like a missing one. After a dropped connection it follows the events after the last one it showed, so
 nothing is shown twice; when some already left the host's ring (`missed`, `resync`) the window reads the state and the
-conversation again (after the run in progress ends, if one is going). `sessions_changed` reads the conversations list again.
+conversation again (after the run in progress ends, if one is going; a message sent whose run's start has not come counts as
+one, and if the state read again shows no run, that run is over). `sessions_changed` reads the conversations list again.
 
 Light: a reader thread wakes the window only when a line arrives from Sarina; while nothing happens nothing is drawn.
 
@@ -63,15 +75,17 @@ The stand-in host and `--demo` are behind the crate's `demo` feature: `cargo tes
 dev-dependency with the feature), `scripts/screenshots.sh` builds with `--features demo`, and the package never has it (its
 PKGBUILD refuses a program that holds the demo).
 
-`src/standin.rs` is a stand-in host that speaks the same protocol 1.0 as `sarina app-host` (the hello and its refusals, the ten
+`src/standin.rs` is a stand-in host that speaks the same protocol 1.0 as `sarina app-host` (the hello and its refusals, the eleven
 ops, ids and `"id": null` only for a line it cannot use, the error codes, `conflict` for every answer to a card after the first,
 `too_large` with the request's id, the ring with `missed` and `resync`, `sessions_changed` with `run_id` "", at most 8 clients
 and 1 MiB a line, no bound on an event line) and plays scripted runs (a file read and a card before
 `cargo build`, an answer replaced by a corrected one, an error, a card whose path holds a hidden character). `tests/standin.rs`
 drives the app's state against it over a real socket in a runtime folder of its own: a card answered and denied, a replaced
 answer, an error, Stop, a missing host that comes later (and wakes nothing while missing), a dropped link that resumes after
-its last event, a run already waiting when the window opens, a host of another major version, the lists, a host whose hello
-lists none of the optional ops (nothing else is asked of it), a line past the cap (the link drops on it), an event past the cap
+its last event, a run already waiting when the window opens, a host of another major version, the lists, a conversation deleted or refused, a host whose hello
+lists none of the optional ops (nothing else is asked of it), a host that sends 64 MiB while the window takes nothing (it is
+stopped at the bound, and every line comes once the window takes them), the window closed and the link dropped while the
+reader waits, a line past the cap (the link drops on it), an event past the cap
 (a calm notice, the link made again once, the events after it with no second fetch, the state and conversation read again
 once), events that left the ring, `sessions_changed`, a host with no conversation open, something at the socket that is not
 Sarina, a host that turns the window away, a message too long to send, and a card answered twice (`conflict`).
@@ -90,8 +104,7 @@ character in it.
 
 ## Known limitations
 
-- Installed add-ons and deleting a conversation are not ops of protocol 1.0, so the window shows neither. Deleting is built
-  behind `proto::DELETE_OP` (none) and appears once the contract names the op and the host lists it.
+- Installed add-ons are not an op of protocol 1.0, so the window does not show them.
 - An event line longer than 16 MiB (possible until Sarina's SAR-182 bounds events) is skipped with a notice; what it carried
   shows once the saved conversation is read again.
 - Spoken conversations appear in the list when the host says a conversation was saved (`sessions_changed`), when the window

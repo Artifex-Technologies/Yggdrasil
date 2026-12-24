@@ -3,8 +3,8 @@
 //! and a program's drag and drop (`DragGrab`).
 //!
 //! A move or a resize (`Move`, `Resize`: what the window does) is held by a pointer button (`ByButton`) until that button is let
-//! go, by a finger (`ByFinger`) until that finger lifts or the touchscreen cancels it, or by the pen's tip on a tablet-v2
-//! program (`ByPen`, pen.rs) until it lifts or the pen leaves the glass.
+//! go, by a finger (`ByFinger`) until that finger lifts or the touchscreen cancels it, or by the pen's tip on a program that
+//! hears the pen itself (`ByPen`, pen.rs) until it lifts or the pen is taken away. A drag is held in the same three ways.
 
 use smithay::backend::input::InputTime;
 use smithay::desktop::Window;
@@ -17,7 +17,6 @@ use smithay::input::pointer::{
 use smithay::input::tablet::tool::{self as pen, GrabStartData as PenStart, TabletToolGrab, TabletToolInnerHandle};
 use smithay::input::touch::{self, GrabStartData as TouchStart, TouchGrab, TouchInnerHandle};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Size};
 
 use crate::state::{App, PtrFocus};
@@ -26,48 +25,146 @@ use crate::state::{App, PtrFocus};
 const MIN_W: i32 = 240;
 const MIN_H: i32 = 140;
 
-/// What is under the pointer or a finger: the surface and where its origin is.
+/// How far the pointer or finger goes, in pixels, before a window that is laid out (maximized, snapped, a tile) is taken out of
+/// its place by a move or a resize: a click, a double click or a shaky hand leaves it. GTK's own drag distance.
+const DRAG_OUT: f64 = 8.0;
+/// A window held this near its top is held by its title bar, which is as high whatever the window's size.
+const TITLE_BAR: f64 = 60.0;
+
+/// What is under the pointer, a finger or the pen: the surface and where its origin is.
 type Under = Option<(PtrFocus, Point<f64, Logical>)>;
 
 /// What the window does while the button or finger holding it is `moved` from where it went down.
 pub trait Follow: Send + 'static {
-    fn follow(&self, data: &mut App, moved: Point<f64, Logical>);
+    fn follow(&mut self, data: &mut App, moved: Point<f64, Logical>);
 }
 
-/// The window moves as far as the pointer or finger has.
+/// The window moves as far as the pointer or finger has. One that is laid out leaves its place first (`App::drag_out`: a
+/// maximized or snapped window has its earlier size again), once the drag has gone `DRAG_OUT`, and goes on in the same drag,
+/// held where it was pressed: at the same share of its width, and as far below its top.
 pub struct Move {
-    pub window: Window,
-    pub origin: Point<i32, Logical>,
+    window: Window,
+    origin: Point<i32, Logical>,
+    /// where the button or finger went down
+    pressed: Point<f64, Logical>,
+    /// a window that left its place: where it is held
+    held: Option<Held>,
+}
+
+/// Where a window is held: the share of its width, and from its top (pixels on its title bar, a share of its height below).
+struct Held {
+    along: f64,
+    down: Down,
+}
+
+enum Down {
+    Pixels(f64),
+    Share(f64),
+}
+
+impl Held {
+    fn new(at: Point<f64, Logical>, size: Size<i32, Logical>) -> Held {
+        let share = |v: f64, of: i32| (v / f64::from(of.max(1))).clamp(0.0, 1.0);
+        let down = if at.y < TITLE_BAR { Down::Pixels(at.y) } else { Down::Share(share(at.y, size.h)) };
+        Held { along: share(at.x, size.w), down }
+    }
+
+    /// The point held, from the corner of the window at `size`.
+    fn at(&self, size: Size<i32, Logical>) -> Point<f64, Logical> {
+        let y = match self.down {
+            Down::Pixels(y) => y,
+            Down::Share(s) => s * f64::from(size.h),
+        };
+        (self.along * f64::from(size.w), y).into()
+    }
+}
+
+impl Move {
+    /// `window` (at `origin`) moved by a button or finger that went down at `pressed`.
+    pub fn new(window: Window, origin: Point<i32, Logical>, pressed: Point<f64, Logical>) -> Move {
+        Move { window, origin, pressed, held: None }
+    }
 }
 
 impl Follow for Move {
-    fn follow(&self, data: &mut App, moved: Point<f64, Logical>) {
+    fn follow(&mut self, data: &mut App, moved: Point<f64, Logical>) {
+        // it went full screen meanwhile: it stays so
+        if crate::state::full_screen_ahead(&self.window) {
+            return;
+        }
+        if data.laid_out(&self.window) {
+            if moved.x.hypot(moved.y) < DRAG_OUT {
+                return;
+            }
+            self.held = Some(Held::new(self.pressed - self.origin.to_f64(), crate::state::window_size(&self.window)));
+            data.drag_out(&self.window);
+        }
         // a window is being moved: the control socket's watchers hear "move" (the panel looks for a drag to the notch only now,
         // YGG-145); the grab's end says "moved"
         data.moving = true;
         data.by_hand = Some(self.window.clone());
-        let to = (self.origin.to_f64() + moved).to_i32_round();
+        let to = match &self.held {
+            None => self.origin.to_f64() + moved,
+            // from its size as it will be: a program that picks its own (it had no earlier one) is held right once it has
+            Some(h) => self.pressed + moved - h.at(crate::state::size_to_be(&self.window)),
+        }
+        .to_i32_round();
         data.space.map_element(self.window.clone(), to, true);
         crate::state::x11_place(&self.window, to, crate::state::window_size(&self.window));
     }
 }
 
-/// The window's edge (or the two at a corner) moves as far as the pointer or finger has.
+/// The window's edge (or the two at a corner) moves as far as the pointer or finger has. Taken anywhere in the window
+/// (Super+right-drag, `anywhere`), one that is laid out leaves its place first, once the drag has gone `DRAG_OUT` (as for `Move`),
+/// and is resized from the place and size it had before (YGG-501). Taken by an edge, it is resized where it is: the edge stays
+/// under the pointer.
 pub struct Resize {
-    pub window: Window,
+    window: Window,
     pub edges: ResizeEdge,
-    pub origin: Point<i32, Logical>,
-    pub size: Size<i32, Logical>,
+    origin: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    anywhere: bool,
+    /// How far the drag had gone when `origin` and `size` were read: nothing, but for a window laid out in the middle of it.
+    from: Point<f64, Logical>,
+    begun: bool,
 }
 
 impl Resize {
+    /// `window` (at `origin`, of `size`) resized by its `edges`.
+    pub fn new(window: Window, edges: ResizeEdge, origin: Point<i32, Logical>, size: Size<i32, Logical>) -> Resize {
+        Resize { window, edges, origin, size, anywhere: false, from: (0.0, 0.0).into(), begun: false }
+    }
+
+    /// The same, taken anywhere in the window and not by an edge of it.
+    pub fn anywhere(self) -> Resize {
+        Resize { anywhere: true, ..self }
+    }
+
     fn has(&self, names: &[ResizeEdge]) -> bool {
         names.contains(&self.edges)
     }
 }
 
 impl Follow for Resize {
-    fn follow(&self, data: &mut App, moved: Point<f64, Logical>) {
+    fn follow(&mut self, data: &mut App, moved: Point<f64, Logical>) {
+        // it went full screen meanwhile: it stays so
+        if crate::state::full_screen_ahead(&self.window) {
+            return;
+        }
+        if self.anywhere && data.laid_out(&self.window) {
+            if moved.x.hypot(moved.y) < DRAG_OUT {
+                return;
+            }
+            data.drag_out(&self.window);
+            self.origin = data.space.element_location(&self.window).unwrap_or(self.origin);
+            self.size = crate::state::size_to_be(&self.window);
+            if self.begun {
+                // laid out in the middle of the drag (Super+Up): what was dragged before is in its size already
+                self.from = moved;
+            }
+        }
+        self.begun = true;
+        let moved = moved - self.from;
         data.by_hand = Some(self.window.clone());
         let (dx, dy) = (moved.x as i32, moved.y as i32);
         let left = self.has(&[ResizeEdge::Left, ResizeEdge::TopLeft, ResizeEdge::BottomLeft]);
@@ -264,13 +361,7 @@ impl<F: Follow> TabletToolGrab<App> for ByPen<F> {
         &self.start
     }
 
-    fn proximity_in(
-        &mut self,
-        data: &mut App,
-        handle: &mut TabletToolInnerHandle<'_, App>,
-        _focus: Option<(WlSurface, Point<f64, Logical>)>,
-        event: &pen::ProximityInEvent,
-    ) {
+    fn proximity_in(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, _focus: Under, event: &pen::ProximityInEvent) {
         handle.proximity_in(data, None, event);
     }
 
@@ -279,13 +370,7 @@ impl<F: Follow> TabletToolGrab<App> for ByPen<F> {
         handle.unset_grab(self, data, event.serial, event.time, false);
     }
 
-    fn motion(
-        &mut self,
-        data: &mut App,
-        handle: &mut TabletToolInnerHandle<'_, App>,
-        _focus: Option<(WlSurface, Point<f64, Logical>)>,
-        event: &pen::MotionEvent,
-    ) {
+    fn motion(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, _focus: Under, event: &pen::MotionEvent) {
         handle.motion(data, None, event);
         self.what.follow(data, event.location - self.start.location);
     }
@@ -317,9 +402,9 @@ impl<F: Follow> TabletToolGrab<App> for ByPen<F> {
     }
 }
 
-/// A program's drag (Smithay's drag and drop grab, `grab`) held by a pointer button or by a finger (`by`). Smithay tells a
-/// drag's end (`DndGrabHandler::dropped`, `cancelled`) without saying whose it was, and a drag ends only within a call to its
-/// grab, which comes through here: `App::drag_by` says whose for that call, so only that device's drag ends (state.rs).
+/// A program's drag (Smithay's drag and drop grab, `grab`) held by a pointer button, a finger or the pen's tip (`by`). Smithay
+/// tells a drag's end (`DndGrabHandler::dropped`, `cancelled`) without saying whose it was, and a drag ends only within a call to
+/// its grab, which comes through here: `App::drag_by` says whose for that call, so only that device's drag ends (state.rs).
 pub struct DragGrab<G> {
     pub grab: G,
     pub by: GrabType,
@@ -372,6 +457,24 @@ impl<G: TouchGrab<App>> TouchGrab<App> for DragGrab<G> {
     }
 
     fn start_data(&self) -> &TouchStart<App> {
+        self.grab.start_data()
+    }
+}
+
+impl<G: TabletToolGrab<App>> TabletToolGrab<App> for DragGrab<G> {
+    as_the_drag! {
+        proximity_in(handle: &mut TabletToolInnerHandle<'_, App>, focus: Under, event: &pen::ProximityInEvent);
+        proximity_out(handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::ProximityOutEvent);
+        motion(handle: &mut TabletToolInnerHandle<'_, App>, focus: Under, event: &pen::MotionEvent);
+        down(handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::DownEvent);
+        up(handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::UpEvent);
+        button(handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::ButtonEvent);
+        axis(handle: &mut TabletToolInnerHandle<'_, App>, frame: pen::AxisFrame);
+        frame(handle: &mut TabletToolInnerHandle<'_, App>, time: InputTime);
+        unset();
+    }
+
+    fn start_data(&self) -> &PenStart<App> {
         self.grab.start_data()
     }
 }

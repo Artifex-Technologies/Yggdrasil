@@ -35,15 +35,17 @@ marked "Look-alike name": [MARKETPLACE.md](MARKETPLACE.md).
 
 Plain text in tabs, laid out like Windows 11's Notepad. Every tab is kept on disk as it is typed, so closing never asks to save
 and the tabs come back after a restart or a crash. Markdown files open formatted (headings, lists, tables, pictures, code), and
-Ctrl + E switches a tab to its source and back: [packages/notes](../packages/notes/README.md).
+Ctrl + E switches a tab to its source and back. It is Saga, which has its own repository:
+[Artifex-Technologies/Saga](https://github.com/Artifex-Technologies/Saga) (the keys: its
+[docs/KEYS.md](https://github.com/Artifex-Technologies/Saga/blob/main/docs/KEYS.md)).
 
-![Notes](../assets/screenshots/notes.png)
+![Notes](https://github.com/Artifex-Technologies/Saga/raw/main/docs/screenshots/notes.png)
 
 A Markdown file formatted, and the same file as its source after Ctrl + E:
 
-![Notes: a Markdown file formatted](../assets/screenshots/notes-markdown.png)
+![Notes: a Markdown file formatted](https://github.com/Artifex-Technologies/Saga/raw/main/docs/screenshots/notes-markdown.png)
 
-![Notes: the same file as Markdown source](../assets/screenshots/notes-markdown-source.png)
+![Notes: the same file as Markdown source](https://github.com/Artifex-Technologies/Saga/raw/main/docs/screenshots/notes-markdown-source.png)
 
 ## Calculator
 
@@ -93,11 +95,13 @@ Installs the operating system from its live medium; every page with a picture: [
 
 ## Other built-in apps
 
-- **Video player** (`yggdrasil-player`): VLC (libVLC) in Yggdrasil's window; it looks nothing up online. A title too long for
-  the top bar scrolls slowly (it stops under the pointer; with reduce motion it ends in "…" and its tooltip has the whole
-  title). Keys:
+- **Video and music player** (`yggdrasil-player`): VLC (libVLC) in Yggdrasil's window; it looks nothing up online. A sound file
+  shows its title, artist and album in the place of the picture. A title too long for the top bar scrolls slowly (it stops
+  under the pointer; with reduce motion it ends in "…" and its tooltip has the whole title). Keys:
   [keys/player.md](keys/player.md).
 - **Clipboard** (`yggdrasil-clipboard`, Win + V): clipboard history and snippets: [keys/clipboard.md](keys/clipboard.md).
 - **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:
   [keys/colorpicker.md](keys/colorpicker.md).
-- **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, and Bluetooth pairing.
+- **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, Bluetooth pairing, and the box of a
+  restart that waits for an update. What was typed for another window as the box opened does not land in it: its field takes keys
+  once none came for 0.7 seconds, and says so. Escape and Cancel work at once.

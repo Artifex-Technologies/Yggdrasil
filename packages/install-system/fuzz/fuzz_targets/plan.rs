@@ -22,12 +22,15 @@ impl System for Nothing {
     fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
         Ok(jobs.iter().map(|job| Job { outputs: job.iter().take(1).map(|argv| self.run(argv, None).unwrap()).collect(), ms: 0 }).collect())
     }
-    fn stream(&mut self, _argv: &[String], _line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
+    fn stream(&mut self, _argv: &[String], _quiet_ms: Option<u64>, _line: &mut dyn FnMut(Option<&str>) -> R<Option<String>>) -> R<(i32, String)> {
         self.calls += 1;
         Ok((1, String::new()))
     }
     fn sleep_ms(&mut self, _ms: u64) {}
     fn lower_priority(&mut self) {}
+    fn own_mounts(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
     fn node_ready(&mut self, _node: &str) -> bool {
         true
     }
@@ -59,13 +62,16 @@ impl System for Nothing {
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(plan) = install_system::read_plan(data) {
-        let os = install_system::conf::Os::default();
-        let mut exists = |l: &str| l == "taken";
-        let _ = install_system::plan::check_plan(
-            &plan,
-            &os,
-            &mut install_system::plan::Ask { zoneinfo: "/usr/share/zoneinfo", account_exists: &mut exists },
-        );
+        // checked for an OS on each boot loader (YGG-443: a boot partition only with systemd-boot)
+        for boot_loader in [install_system::conf::Loader::Grub, install_system::conf::Loader::SystemdBoot] {
+            let os = install_system::conf::Os { boot_loader, ..Default::default() };
+            let mut exists = |l: &str| l == "taken";
+            let _ = install_system::plan::check_plan(
+                &plan,
+                &os,
+                &mut install_system::plan::Ask { zoneinfo: "/usr/share/zoneinfo", account_exists: &mut exists },
+            );
+        }
         let _ = plan.dumps();
         let _ = plan.py_str();
     }
@@ -84,6 +90,7 @@ fuzz_target!(|data: &[u8]| {
         cmdline: "/nonexistent".into(),
         pacman_gnupg: "/nonexistent".into(),
         keys: "/nonexistent/keys".into(),
+        mkinitcpio_conf: "/nonexistent".into(),
         dmi: "/nonexistent".into(),
         sys_block: "/nonexistent".into(),
         dev: "/nonexistent".into(),
@@ -91,6 +98,7 @@ fuzz_target!(|data: &[u8]| {
         medium_check: "/nonexistent".into(),
         boot_medium: "/nonexistent".into(),
         install_lock: "/nonexistent/install.lock".into(),
+        tpm: "/nonexistent".into(),
     };
     let env = install_system::Env { sfs: Some("/nonexistent".into()), target: Some("/nonexistent/target".into()) };
     let mut sys = Nothing::default();

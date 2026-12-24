@@ -4472,6 +4472,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yggdrasil-cleanup"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "yggdrasil-gametime",
+ "yggdrasil-trash",
+]
+
+[[package]]
 name = "yggdrasil-clouddrives"
 version = "0.1.0"
 dependencies = [
@@ -4499,6 +4508,10 @@ dependencies = [
  "serde_json",
  "yggdrasil-conf",
 ]
+
+[[package]]
+name = "yggdrasil-gametime"
+version = "0.1.0"
 
 [[package]]
 name = "yggdrasil-lights"
@@ -4550,10 +4563,12 @@ dependencies = [
  "skrifa",
  "tiny-skia",
  "yggdrasil-appusage",
+ "yggdrasil-cleanup",
  "yggdrasil-clouddrives",
  "yggdrasil-colorpicker",
  "yggdrasil-conf",
  "yggdrasil-gamepads",
+ "yggdrasil-gametime",
  "yggdrasil-lights",
  "yggdrasil-netjoin",
  "yggdrasil-report",
@@ -4575,6 +4590,13 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-misc",
  "yggdrasil-conf",
+]
+
+[[package]]
+name = "yggdrasil-trash"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

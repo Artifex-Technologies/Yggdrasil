@@ -102,6 +102,7 @@ impl App {
         let mut reload = false;
         // the text size or high contrast changed (what the login screen's copy holds)
         let mut look_changed = false;
+        let mut contrast_changed = false;
         let mut login_screen: Option<bool> = None;
         let mut zoom: Option<f32> = None;
         let mut size: Option<u32> = None;
@@ -137,20 +138,24 @@ impl App {
                     if ui::switch(ui, pal, &mut conf.high_contrast).changed() {
                         conf_changed = true;
                         look_changed = true;
+                        contrast_changed = true;
                     }
                 },
             );
             let (title, about) = filter_words(conf.color_filter);
             ui::row(ui, pal, false, "Colour filters", Some(about), |ui| {
-                egui::ComboBox::from_id_salt("colour-filter").selected_text(title).width(220.0).show_ui(ui, |ui| {
-                    for f in ColorFilter::ALL {
-                        if ui.selectable_label(f == conf.color_filter, filter_words(f).0).clicked() && f != conf.color_filter {
-                            conf.color_filter = f;
-                            conf_changed = true;
-                            reload = true;
+                egui::ComboBox::from_id_salt("colour-filter").selected_text(title).width(220.0_f32.min(ui.available_width())).show_ui(
+                    ui,
+                    |ui| {
+                        for f in ColorFilter::ALL {
+                            if ui.selectable_label(f == conf.color_filter, filter_words(f).0).clicked() && f != conf.color_filter {
+                                conf.color_filter = f;
+                                conf_changed = true;
+                                reload = true;
+                            }
                         }
-                    }
-                });
+                    },
+                );
             });
             ui::row(ui, pal, false, "Pointer size", None, |ui| {
                 let labels: Vec<String> = CURSOR_SIZES.iter().map(|s| s.to_string()).collect();
@@ -260,6 +265,10 @@ impl App {
                 }
                 if reshare {
                     share_with_login_screen(Some(&Access::of(&conf)))?;
+                }
+                // the window buttons GTK programs draw themselves have a high-contrast look too
+                if contrast_changed {
+                    sys::act("ygg-theme", &["buttons"])?;
                 }
                 Ok(())
             });

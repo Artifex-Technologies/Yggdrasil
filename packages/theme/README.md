@@ -35,6 +35,12 @@ xsettingsd's file when there is one, and with `gsettings` in those three, each i
 `ygg-theme fonts --check` prints the other families named in those places, one a line, and writes nothing. Its tests: `fonts_gives_the_system_font_to_gtk_and_gnomes_settings` (a scratch home and a gsettings stand-in) and
 `gsettings_takes_a_font_name_as_fonts_gives_it` (gsettings on its in-memory backend).
 
+## Window buttons
+
+`ygg-theme buttons` (`src/buttons.rs`, the rules in `src/buttons/*.css`) writes how GTK programs draw minimize, maximize and
+close, in the desktop's layout, into a marked part of both gtk.css files; what it does and what it leaves alone is in
+[docs/THEME.md](../../docs/THEME.md#window-buttons). Its tests are the five `window_buttons` ones in `tests/ygg_theme.rs`.
+
 ## ygg-cursors
 
 `ygg-cursors OUTDIR [--preview]` draws the cursor theme (the package runs it when it is built): 22 shapes, 96 names, five

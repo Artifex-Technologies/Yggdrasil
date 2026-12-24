@@ -5,6 +5,7 @@
 use yggdrasil_conf::integrations::{security, Integration};
 
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Alert {
@@ -208,8 +209,8 @@ pub fn monitor_name(i: &Integration) -> String {
 /// Runs one of the integration's commands with more arguments: its output when it worked.
 fn run_cmd(i: &Integration, key: &str, extra: &[&str]) -> Option<String> {
     let cmd = i.command(key)?;
-    let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).args(extra).stdin(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let args: Vec<&str> = cmd[1..].iter().map(String::as_str).chain(extra.iter().copied()).collect();
+    crate::sys::run(&cmd[0], &args)
 }
 
 fn quarantine_act(op: &str, id: &str) -> Result<(), String> {
@@ -584,6 +585,10 @@ mod tests {
         assert_eq!(r.infected, vec!["/tmp/a: Eicar-Signature".to_string()]);
         assert!(r.summary.starts_with("scanned 3 files"));
         assert!(r.error.is_empty());
+        // a file past ClamAV's limits: the scan ran and found nothing (Heimdall's docs/CONTRACTS.md)
+        let last = "scanned 3 files in 1s: 0 infected, 0 could not be scanned, 1 not scanned in full";
+        let part = parse_scan(&format!("{last}\n"), "could not scan /tmp/a in full: ClamAV stopped at a limit\n", 0);
+        assert_eq!(part, ScanReport { infected: vec![], summary: last.into(), error: String::new() });
         let e = parse_scan("", "scan-files: ClamAV is not installed\n", 2);
         assert!(e.error.contains("not installed"));
     }
@@ -600,47 +605,109 @@ pub struct LogEntry {
     pub failed: bool,
 }
 
-/// Parses `journalctl -o short-unix` lines for sudo into entries (newest first): what was run, as whom, and failed attempts.
-pub fn parse_sudo(journal: &str) -> Vec<LogEntry> {
-    let mut out = Vec::new();
-    for line in journal.lines() {
-        let Some((ts, rest)) = line.split_once(' ') else { continue };
-        let time = ts.split('.').next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
-        let Some((head, msg)) = rest.split_once("]: ") else { continue };
-        if !head.contains(" sudo[") {
+/// What sudo's log cannot tell (YGG-476): sudo-rs refuses someone who may not use sudo, or a command they may not run, on the
+/// terminal only, and PAM says nothing of it (C sudo, on installs from before sudo-rs, logs both). Of several wrong passwords
+/// in one try PAM may log only the first.
+pub const SUDO_LOG_LIMITS: &str =
+    "Wrong passwords and lockouts are recorded. Someone who may not use sudo, or not for that command, can be \
+     refused without a record, so such a try may not show here. Several wrong passwords in one go can show as one.";
+
+/// The account locked by pam_faillock and whether that is now ("Consecutive login failures for user ada account temporarily
+/// locked") or an earlier lock met again ("User ada is temporarily locked out due to 3 consecutive failed login attempts").
+fn faillock(msg: &str) -> Option<(&str, bool)> {
+    if let Some(user) = msg.split_once("Consecutive login failures for user ").and_then(|(_, r)| r.split_once(" account ")) {
+        return Some((user.0, true));
+    }
+    msg.split_once("): User ").and_then(|(_, r)| r.split_once(" is temporarily locked out")).map(|(user, _)| (user, false))
+}
+
+/// One message of a sudo process: when (seconds since 1970), the process, the text.
+type SudoLine = (i64, String, String);
+
+/// `journalctl -o json` lines, oldest first. Read as JSON, so a program started under a made-up name (its name is in front of
+/// the text in the other formats) cannot pass its name off as a message.
+fn sudo_messages(json: &str) -> Vec<SudoLine> {
+    let read = |l: &str| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let time = v["__REALTIME_TIMESTAMP"].as_str()?.parse::<i64>().ok()? / 1_000_000;
+        // a message that is not plain text comes as its bytes
+        let msg = match &v["MESSAGE"] {
+            Value::String(s) => s.clone(),
+            Value::Array(b) => {
+                String::from_utf8_lossy(&b.iter().filter_map(|n| n.as_u64().map(|n| n as u8)).collect::<Vec<u8>>()).into_owned()
+            }
+            _ => return None,
+        };
+        Some((time, v["_PID"].as_str().unwrap_or_default().to_string(), msg))
+    };
+    json.lines().filter_map(read).collect()
+}
+
+/// PAM says a lockout again at every prompt of one try: told once for a process within this time (its number is used again
+/// later).
+const SAME_TRY: i64 = 600;
+
+/// sudo's messages as entries (newest first): what was run, as whom, and failed attempts. Commands come from sudo's own line
+/// (sudo-rs's "ada :  PWD=/x ; USER=root ; COMMAND=/usr/bin/id"; C sudo's with the reason in front of the fields when it
+/// refused), wrong passwords and lockouts from PAM's (pam_unix, pam_faillock). `SUDO_LOG_LIMITS` is what neither has. The
+/// folder and the command are the asking person's own words: nothing is read from them but the command itself.
+fn parse_sudo(messages: &[SudoLine]) -> Vec<LogEntry> {
+    let mut out: Vec<LogEntry> = Vec::new();
+    // each process's last command in `out`, for the rest of a long one, and when it last told of a lockout
+    let mut commands: HashMap<&str, usize> = HashMap::new();
+    let mut locked: HashMap<&str, i64> = HashMap::new();
+    for (time, pid, msg) in messages {
+        let (time, msg) = (*time, msg.trim());
+        // a long line comes in pieces: sudo-rs's "... [...]", "[...] ...", C sudo's "ada : (command continued) ..."
+        let rest = msg.strip_prefix("[...] ").or_else(|| msg.split_once(" : (command continued) ").map(|(_, r)| r));
+        if let Some(rest) = rest {
+            if let Some(e) = commands.get(pid.as_str()).and_then(|&i| out.get_mut(i)) {
+                e.title = format!("{} {rest}", e.title.trim_end_matches("[...]").trim_end());
+            }
             continue;
         }
-        let msg = msg.trim();
-        if let Some((who, tail)) = msg.split_once(" : ") {
-            if let Some(cmd) = tail.split("COMMAND=").nth(1) {
-                let user = tail.split("USER=").nth(1).and_then(|s| s.split(" ;").next()).unwrap_or("root");
-                let bad = tail.contains("incorrect password");
-                let title = if bad { format!("Wrong password: {}", cmd.trim()) } else { cmd.trim().to_string() };
-                out.push(LogEntry {
-                    time,
-                    title,
-                    detail: format!("{} as {}", who.trim(), user.trim()),
-                    failed: bad || tail.contains("NOT in sudoers"),
-                });
-                continue;
+        // "pam_unix(sudo:auth): ...": never an account's name, which has no bracket
+        if msg.starts_with("pam_") && msg.split(' ').next().is_some_and(|w| w.contains('(')) {
+            if msg.starts_with("pam_unix(") && msg.contains("authentication failure") {
+                let user = msg.rsplit_once(" user=").map(|(_, u)| u.trim()).unwrap_or("unknown");
+                out.push(LogEntry { time, title: "Wrong password".into(), detail: format!("sudo, user {user}"), failed: true });
+            } else if let Some((user, now)) = faillock(msg).filter(|_| msg.starts_with("pam_faillock(")) {
+                if locked.insert(pid, time).is_none_or(|t| time - t > SAME_TRY) {
+                    let title = if now { "Locked for a while after wrong passwords" } else { "Tried while locked after wrong passwords" };
+                    out.push(LogEntry { time, title: title.into(), detail: format!("sudo, user {user}"), failed: true });
+                }
             }
-            if tail.contains("NOT in sudoers") {
-                out.push(LogEntry { time, title: "Not allowed to use sudo".into(), detail: who.trim().to_string(), failed: true });
-            }
-        } else if msg.contains("authentication failure") {
-            let user = msg.rsplit("user=").next().unwrap_or("").trim();
-            out.push(LogEntry { time, title: "Wrong password".into(), detail: format!("sudo, user {user}"), failed: true });
+            continue;
+        }
+        let Some((who, tail)) = msg.split_once(" : ") else { continue };
+        let (who, tail) = (who.trim(), tail.trim());
+        // the reason C sudo refused for: what stands before the first field
+        let first = tail.split(" ; ").next().unwrap_or("");
+        let is_field = first.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_uppercase()));
+        let reason = if is_field { "" } else { first.trim() };
+        if let Some((fields, cmd)) = tail.split_once("COMMAND=") {
+            let user = fields.rsplit_once("USER=").and_then(|(_, u)| u.split(" ;").next()).unwrap_or("root").trim();
+            let cmd = cmd.trim();
+            let title = match reason {
+                "" => cmd.to_string(),
+                r if r.contains("incorrect password") => format!("Wrong password: {cmd}"),
+                r => format!("Refused ({r}): {cmd}"),
+            };
+            commands.insert(pid, out.len());
+            out.push(LogEntry { time, title, detail: format!("{who} as {user}"), failed: !reason.is_empty() });
+        } else if reason.contains("NOT in sudoers") {
+            out.push(LogEntry { time, title: "Not allowed to use sudo".into(), detail: who.to_string(), failed: true });
         }
     }
     out.reverse();
     out
 }
 
-/// Sudo history from the journal of the last 30 days.
+/// Sudo history from the journal of the last 30 days. Asked for by the program's file, which the journal reads itself: it is
+/// sudo also when started as sudoedit or under another name, and never another program that calls itself sudo.
 pub fn sudo_history() -> Vec<LogEntry> {
-    crate::sys::run("journalctl", &["--no-pager", "-o", "short-unix", "--since", "-30d", "_COMM=sudo"])
-        .map(|j| parse_sudo(&j))
-        .unwrap_or_default()
+    let ask = ["--no-pager", "-o", "json", "--output-fields=MESSAGE,_PID", "--since", "-30d", "_EXE=/usr/bin/sudo"];
+    crate::sys::run("journalctl", &ask).map(|j| parse_sudo(&sudo_messages(&j))).unwrap_or_default()
 }
 
 /// Failed sign-in attempts (lock screen, login, polkit) from the journal; "Login", "lock" and "polkit" lines.
@@ -651,7 +718,9 @@ pub fn parse_failed_logins(journal: &str) -> Vec<LogEntry> {
         let time = ts.split('.').next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
         let Some((head, msg)) = rest.split_once("]: ") else { continue };
         let prog = head.split_whitespace().nth(1).unwrap_or("").split('[').next().unwrap_or("");
-        if prog == "sudo" || !(msg.contains("authentication failure") || msg.contains("FAILED LOGIN") || msg.contains("Failed password")) {
+        if matches!(prog, "sudo" | "sudoedit")
+            || !(msg.contains("authentication failure") || msg.contains("FAILED LOGIN") || msg.contains("Failed password"))
+        {
             continue;
         }
         let user = msg.rsplit("user=").next().filter(|_| msg.contains("user=")).unwrap_or("").trim();
@@ -705,17 +774,133 @@ pub fn login_history() -> (Vec<LogEntry>, Vec<LogEntry>) {
 mod log_tests {
     use super::*;
 
+    /// Journal lines as `-o short-unix` prints them, as the messages the parser takes.
+    fn messages(short: &str) -> Vec<SudoLine> {
+        let read = |l: &str| {
+            let (ts, rest) = l.trim_start().split_once(' ')?;
+            let (head, msg) = rest.split_once("]: ")?;
+            Some((ts.split('.').next()?.parse().ok()?, head.rsplit_once('[')?.1.to_string(), msg.to_string()))
+        };
+        short.lines().filter_map(read).collect()
+    }
+
+    /// The journal's JSON: text as text, anything else as bytes, and nothing of the name the program was started under.
+    #[test]
+    fn sudo_messages_are_read_from_json() {
+        let j = concat!(
+            r#"{"__REALTIME_TIMESTAMP":"1792281112048605","_PID":"7","MESSAGE":"ada :  PWD=/x ; USER=root ; COMMAND=/usr/bin/id","__CURSOR":"s"}"#,
+            "\nnot json\n",
+            r#"{"__REALTIME_TIMESTAMP":"1792281113000000","_PID":"8","MESSAGE":[97,255,98]}"#,
+            "\n",
+            r#"{"__REALTIME_TIMESTAMP":"1792281114000000","_PID":"9","MESSAGE":null}"#,
+        );
+        let m = sudo_messages(j);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0], (1792281112, "7".into(), "ada :  PWD=/x ; USER=root ; COMMAND=/usr/bin/id".into()));
+        assert_eq!(m[1].2, "a\u{fffd}b");
+    }
+
+    /// The command, its arguments and the folder are the asking person's own words: none of them makes a command that ran look
+    /// refused, hides it, or adds one that did not run (YGG-476).
+    #[test]
+    fn what_a_person_types_neither_hides_a_command_nor_makes_one_up() {
+        let read = |j: &str| parse_sudo(&messages(j)).into_iter().map(|e| (e.title, e.detail, e.failed)).collect::<Vec<_>>();
+        let ran = |c: &str, d: &str| (c.to_string(), d.to_string(), false);
+        let one = |tail: &str| read(&format!("1.0 h sudo[1]: ada :  {tail}"));
+        for args in ["incorrect password", "user NOT in sudoers", "authentication failure user=bob", "COMMAND=ls", "x : y"] {
+            let got = one(&format!("PWD=/x ; USER=root ; COMMAND=/usr/bin/rm -rf /srv {args}"));
+            assert_eq!(got, [ran(&format!("/usr/bin/rm -rf /srv {args}"), "ada as root")]);
+        }
+        let folder = one("PWD=/a ; USER=bob ; COMMAND=/usr/bin/ls ; USER=root ; COMMAND=/usr/bin/rm -rf /srv");
+        assert!(folder.len() == 1 && !folder[0].2 && folder[0].0.ends_with("COMMAND=/usr/bin/rm -rf /srv"), "{folder:?}");
+        assert_eq!(one("PWD=/incorrect password ; USER=root ; COMMAND=/usr/bin/id"), [ran("/usr/bin/id", "ada as root")]);
+        // a long command in pieces is one command, whatever the later pieces say
+        let long = read(
+            "1.0 h sudo[1]: ada :  PWD=/x ; USER=root ; COMMAND=/usr/bin/grep a [...]\n\
+             1.0 h sudo[2]: ada :  PWD=/x ; USER=root ; COMMAND=/usr/bin/id\n\
+             1.0 h sudo[1]: [...] authentication failure : PWD=/ ; USER=root ; COMMAND=/usr/bin/ls\n",
+        );
+        let whole = "/usr/bin/grep a authentication failure : PWD=/ ; USER=root ; COMMAND=/usr/bin/ls";
+        assert_eq!(long, [ran("/usr/bin/id", "ada as root"), ran(whole, "ada as root")]);
+    }
+
+    /// C sudo's refusals, which have their reason in front of the fields.
+    #[test]
+    fn c_sudos_refusals_are_failures() {
+        let e = parse_sudo(&messages(
+            "1.0 h sudo[1]: ada : command not allowed ; TTY=pts/1 ; PWD=/x ; USER=root ; COMMAND=/usr/bin/id\n\
+             2.0 h sudo[2]: ada : user NOT in sudoers ; TTY=pts/1 ; PWD=/x ; USER=root ; COMMAND=/usr/bin/id\n\
+             3.0 h sudo[3]: ada : a password is required ; PWD=/x ; USER=root ; COMMAND=/usr/bin/id\n\
+             4.0 h sudo[4]: ada : 3 incorrect password attempts ; TTY=pts/1 ; PWD=/x ; USER=root ; COMMAND=/usr/bin/id\n",
+        ));
+        assert!(e.iter().all(|e| e.failed && e.detail == "ada as root"));
+        let titles: Vec<&str> = e.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Wrong password: /usr/bin/id",
+                "Refused (a password is required): /usr/bin/id",
+                "Refused (user NOT in sudoers): /usr/bin/id",
+                "Refused (command not allowed): /usr/bin/id",
+            ]
+        );
+    }
+
+    /// One try's lockout is told once, also with two sudos waiting side by side; a later process with the same number is another.
+    #[test]
+    fn a_lockout_is_told_once_a_try() {
+        let l = |t: i64, pid: u32| format!("{t}.0 h sudo[{pid}]: pam_faillock(sudo:auth): User ada is temporarily locked out due to 3\n");
+        let e = parse_sudo(&messages(&[l(100, 12), l(101, 13), l(102, 12), l(103, 13), l(90_000, 12)].concat()));
+        assert_eq!(e.iter().map(|e| e.time).collect::<Vec<_>>(), [90_000, 101, 100]);
+    }
+
     #[test]
     fn sudo_lines() {
         let j =
             "1792281112.048605 host sudo[3504705]: claude-agent : PWD=/x ; USER=root ; TSID=00005E ; COMMAND=/usr/bin/install -m755 a b\n\
                  1792165618.051855 host sudo[1339003]:  example : 1 incorrect password attempt ; PWD=/x ; USER=root ; COMMAND=/usr/bin/ls\n\
                  1792281112.9 host sudo[3]: pam_unix(sudo:session): session closed for user root\n";
-        let e = parse_sudo(j);
+        let e = parse_sudo(&messages(j));
         assert_eq!(e.len(), 2);
         assert!(e[1].title.contains("install"));
         assert_eq!(e[1].detail, "claude-agent as root");
         assert!(e[0].failed && e[0].title.starts_with("Wrong password"));
+    }
+
+    /// sudo-rs 0.2.16's and PAM's own lines, caught in a container for each kind of try (YGG-476): the command that ran, a wrong
+    /// password, a lockout and a try while locked are listed once each; sessions and unanswered prompts are not. A user
+    /// refused by the sudoers leaves no line at all, which the page says in words.
+    #[test]
+    fn sudo_rs_lines() {
+        let j = "\
+1792281112.1 host sudo[10]: pam_unix(sudo:session): session opened for user root(uid=0) by ada(uid=1000)
+1792281112.2 host sudo[10]: ada :  PWD=/home/ada ; USER=root ; COMMAND=/usr/bin/id -u
+1792281112.3 host sudo[10]: pam_unix(sudo:session): session closed for user root
+1792281113.1 host sudo[11]: pam_unix(sudo:auth): authentication failure; logname=ada uid=1000 euid=0 tty= ruser=ada rhost=  user=ada
+1792281113.2 host sudo[11]: pam_unix(sudo:auth): conversation failed
+1792281113.3 host sudo[11]: pam_unix(sudo:auth): auth could not identify password for [ada]
+1792281114.1 host sudo[12]: pam_unix(sudo:auth): authentication failure; logname=ada uid=1000 euid=0 tty= ruser=ada rhost=  user=ada
+1792281114.2 host sudo[12]: pam_faillock(sudo:auth): Consecutive login failures for user ada account temporarily locked
+1792281114.3 host sudo[12]: pam_faillock(sudo:auth): User ada is temporarily locked out due to 3 consecutive failed login attempts
+1792281115.1 host sudo[13]: pam_faillock(sudo:auth): User ada is temporarily locked out due to 3 consecutive failed login attempts
+1792281115.2 host sudo[13]: pam_faillock(sudo:auth): User ada is temporarily locked out due to 3 consecutive failed login attempts
+1792281116.1 host sudo[14]: ada : TTY=/dev/pts/1 ; PWD=/home/ada ; USER=bob ; COMMAND=/usr/bin/id -u
+";
+        let e = parse_sudo(&messages(j));
+        let read: Vec<(i64, &str, &str, bool)> =
+            e.iter().map(|e| (e.time - 1792281110, e.title.as_str(), e.detail.as_str(), e.failed)).collect();
+        assert_eq!(
+            read,
+            [
+                (6, "/usr/bin/id -u", "ada as bob", false),
+                (5, "Tried while locked after wrong passwords", "sudo, user ada", true),
+                (4, "Locked for a while after wrong passwords", "sudo, user ada", true),
+                (4, "Wrong password", "sudo, user ada", true),
+                (3, "Wrong password", "sudo, user ada", true),
+                (2, "/usr/bin/id -u", "ada as root", false),
+            ]
+        );
+        assert!(SUDO_LOG_LIMITS.contains("may not use sudo") && SUDO_LOG_LIMITS.contains("without a record"));
     }
 
     #[test]

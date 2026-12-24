@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{Model, PowerAct, StartAct};
+use crate::started;
 use yggdrasil_conf::nightlight;
 use yggdrasil_conf::wallpapers;
 
@@ -57,6 +58,19 @@ pub enum WallMenu {
     Every,
 }
 
+// the keys the notch and the notification list take, by their evdev codes, as Wayland sends them
+const ESC: u32 = 1;
+pub const TAB: u32 = 15;
+pub const ENTER: u32 = 28;
+pub const SPACE: u32 = 57;
+pub const KP_ENTER: u32 = 96;
+const HOME: u32 = 102;
+pub const UP: u32 = 103;
+pub const LEFT: u32 = 105;
+pub const RIGHT: u32 = 106;
+const END: u32 = 107;
+pub const DOWN: u32 = 108;
+
 /// What a key does in the notch (`key_act`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAct {
@@ -77,15 +91,6 @@ pub enum KeyAct {
 /// last; Enter or Space opens the focused section. Escape closes a drop-down that is open over the card, as a click away from
 /// it does, and otherwise the notch. The titles are one row, so Up and Down do nothing.
 pub fn key_act(st: &FyState, titles: bool, key: u32, shift: bool) -> KeyAct {
-    const ESC: u32 = 1;
-    const TAB: u32 = 15;
-    const ENTER: u32 = 28;
-    const SPACE: u32 = 57;
-    const KP_ENTER: u32 = 96;
-    const HOME: u32 = 102;
-    const LEFT: u32 = 105;
-    const RIGHT: u32 = 106;
-    const END: u32 = 107;
     if key == ESC {
         let dropped = (st.section == CONTROLS && (st.picker || st.night)) || (st.section == WALLPAPER && st.wall_menu.is_some());
         return if titles && dropped { KeyAct::CloseDropDown } else { KeyAct::Close };
@@ -279,23 +284,52 @@ pub fn parse_meminfo(m: &str) -> Option<(u64, u64)> {
     Some(((total - kb("MemAvailable:")?) / 1024, total / 1024))
 }
 
-/// `text` broken into lines of at most `max` pixels, at spaces where it can.
-pub fn wrap(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> Vec<String> {
+/// `text` in lines of at most `max` pixels, `most` of them: broken between words where it can be, a word longer than a line where
+/// the line ends; its own line breaks stay, but for those around it. With more than that "…" ends the last line. Whether there is.
+pub fn wrap(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32, most: usize) -> (Vec<String>, bool) {
     let mut lines = vec![];
-    for para in text.lines() {
-        let mut cur = String::new();
-        for word in para.split_whitespace() {
-            let try_it = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-            if cur.is_empty() || paint::text_width(font, size, &try_it) <= max {
-                cur = try_it;
-            } else {
-                lines.push(std::mem::take(&mut cur));
-                cur = word.to_string();
-            }
-        }
-        lines.push(cur);
+    let mut rest = text.trim();
+    while !rest.is_empty() && lines.len() < most {
+        let (line, after) = first_line(font, size, rest, max);
+        lines.push(line.to_string());
+        rest = after;
     }
-    lines
+    if let Some(last) = lines.last_mut().filter(|_| !rest.is_empty()) {
+        // (behind a full stop it would look like four dots)
+        *last = fit(font, size, &format!("{}…", last.trim_end_matches(['.', ',', ':', ';'])), max);
+    }
+    (lines, !rest.is_empty())
+}
+
+/// The first line of `text`, and what comes after it.
+fn first_line<'a>(font: &ab_glyph::FontVec, size: f32, text: &'a str, max: f32) -> (&'a str, &'a str) {
+    // where a line may end: at any space but those that hold words together
+    let space = |c: char| c != '\n' && c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}');
+    let text = text.trim_start_matches(space);
+    let mut width = paint::Width::new(font, size);
+    let (mut word, mut letter) = (0, 0);
+    for (i, c) in text.char_indices() {
+        if c == '\n' {
+            return (text[..i].trim_end(), &text[i + 1..]);
+        }
+        if space(c) {
+            word = i;
+        } else if !on_letter(c) {
+            letter = i;
+        }
+        // (a space at the end may hang over it; a line has a letter, however little room there is)
+        if width.push(c) > max && !space(c) && i > 0 {
+            let end = [word, letter, i].into_iter().find(|e| *e > 0).unwrap_or(i);
+            return (text[..end].trim_end(), text[end..].trim_start_matches(space));
+        }
+    }
+    (text, "")
+}
+
+/// Whether `c` stands on the letter before it, as an accent does: no line begins with it.
+fn on_letter(c: char) -> bool {
+    // the standard library has the table: it escapes what cannot be shown by itself
+    !c.is_ascii() && c.escape_debug().len() > 1
 }
 
 // ---------------------------------------------------------------- reading
@@ -719,8 +753,8 @@ fn voice_dir() -> Option<PathBuf> {
     Some(d)
 }
 
-fn quiet(mut c: Command) -> Option<Child> {
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+fn quiet(mut c: Command) {
+    started::start(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));
 }
 
 /// The node properties of the voice-input recording. Heimdall's private microphone knows Sarina's voice input by
@@ -794,11 +828,7 @@ pub fn speak(text: &str) {
 pub fn stop_speaking() {
     if let Some(mut c) = crate::assistant::get().and_then(|a| a.speak()) {
         c.arg("--stop");
-        if let Some(mut ch) = quiet(c) {
-            std::thread::spawn(move || {
-                let _ = ch.wait();
-            });
-        }
+        quiet(c);
     }
 }
 
@@ -829,9 +859,7 @@ impl Speaker {
     /// The answer is complete: the voice finishes what it has and ends.
     pub fn end(mut self) {
         drop(self.stdin.take());
-        std::thread::spawn(move || {
-            let _ = self.child.wait();
-        });
+        started::leave(self.child);
     }
 }
 
@@ -976,7 +1004,9 @@ pub struct FHit {
 }
 
 fn run(cmd: &str, args: &[&str]) {
-    let _ = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let mut c = Command::new(cmd);
+    c.args(args);
+    quiet(c);
 }
 
 pub fn media_control(bus: &str, method: &str) {
@@ -1064,13 +1094,21 @@ pub fn titles(st: &FyState) -> bool {
     st.open
 }
 
+const NOTIFS_H: f32 = 372.0;
+
+/// How big the notification list is in its card on a surface `h` high: on a small screen with large text the card ends where the
+/// screen does.
+pub fn notifs_size(h: f32) -> (f32, f32) {
+    (400.0, NOTIFS_H.min(h) - 22.0)
+}
+
 /// The card's size in logical pixels for what it is showing.
 pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
     if st.open {
         return match st.section {
             0 => (440.0, controls_height(m, st)),
             2 => (crate::stats::CARD_W, crate::stats::card_h(m)),
-            NOTIFS => (440.0, 372.0),
+            NOTIFS => (440.0, NOTIFS_H),
             WALLPAPER => (440.0, wallpaper_height(m, st)),
             _ => (440.0, 192.0),
         };
@@ -1095,15 +1133,19 @@ pub fn ease(ms: u128) -> f32 {
 
 pub const SLIDE_MS: u128 = 170;
 
+/// `text` when it fits in `max` pixels, else as much of it as does with "…" after it.
 pub fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
-    if paint::text_width(font, size, text) <= max {
-        return text.to_string();
+    let mut width = paint::Width::new(font, size);
+    let mut end = 0;
+    for (i, c) in text.char_indices() {
+        if !on_letter(c) && width.with('…') <= max {
+            end = i;
+        }
+        if width.push(c) > max {
+            return format!("{}…", &text[..end]);
+        }
     }
-    let mut t: String = text.to_string();
-    while !t.is_empty() && paint::text_width(font, size, &format!("{t}…")) > max {
-        t.pop();
-    }
-    format!("{t}…")
+    text.to_string()
 }
 
 fn slider(pix: &mut Pixmap, s: f32, x: f32, cy: f32, w: f32, percent: u32, c: Rgba) {
@@ -1855,7 +1897,12 @@ pub fn paint(
     if !visible(m, st) {
         return ((w / 2.0, 0.0, 0.0, 0.0), vec![]);
     }
-    let card = card_rect(w, card_size(m, st), slide);
+    let mut size = card_size(m, st);
+    let (_, list_h) = notifs_size(pix.height() as f32 / s);
+    if st.open && st.section == NOTIFS {
+        size.1 = list_h + 22.0;
+    }
+    let card = card_rect(w, size, slide);
     let (cx, cy, cw, ch) = card;
     // pure black, square at the top where it joins the bar, round at the bottom
     paint::fill_rounded(pix, cx * s, (cy - 20.0) * s, cw * s, (ch + 20.0) * s, 20.0 * s, (0, 0, 0, 255));
@@ -1919,8 +1966,9 @@ pub fn paint(
         }
         2 => crate::stats::paint(pix, s, m, card, pointer, fonts, icons, &mut hits),
         NOTIFS => {
-            let area = (x0, cy + 14.0, inner, ch - 22.0);
-            for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, pointer, crate::notify::now_secs(), fonts, icons) {
+            let area = (x0, cy + 14.0, inner, list_h);
+            let now = crate::notify::now_secs();
+            for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, &crate::notify::on_black(), pointer, now, fonts, icons) {
                 hits.push(FHit { rect, act: FAct::Notif(act) });
             }
         }
@@ -2317,5 +2365,81 @@ mod tests {
         m.notch_tab = Some(1);
         let (update, _) = crate::a11y::tree(&m, &[], None);
         assert!(!update.nodes.iter().any(|(_, n)| n.description() == Some("Wallpaper")));
+    }
+
+    /// YGG-550: a text in lines no wider than their room: broken between words, a word longer than a line where the line ends, the
+    /// text's own line breaks and empty lines kept, and nothing of it lost.
+    #[test]
+    fn a_text_is_broken_into_lines() {
+        let Some(fonts) = Fonts::load() else { return };
+        let (font, size, room) = (&fonts.regular, 12.0, 120.0);
+        let lines = |text: &str, max: f32| wrap(font, size, text, max, usize::MAX).0;
+        let within = |lines: &[String], max: f32| lines.iter().all(|l| paint::text_width(font, size, l) <= max);
+
+        let said = "An update was cut short in the middle of lib32-mesa and zlib. Please do not restart before that is repaired.";
+        let got = lines(said, room);
+        assert!(got.len() > 3 && within(&got, room), "{got:?}");
+        assert_eq!(got.join(" "), said, "between words");
+        assert!(got.windows(2).all(|l| !within(&[format!("{} {}", l[0], l[1].split(' ').next().unwrap())], room)), "full lines: {got:?}");
+
+        // the app's own breaks
+        assert_eq!(lines("one\ntwo", room), ["one", "two"]);
+        assert_eq!(lines("\n one \n\n\n two\n\n", room), ["one", "", "", "two"], "empty lines between, none around");
+        assert!(lines("", room).is_empty() && lines("\n \n\n", room).is_empty(), "nothing but line breaks");
+
+        // one long word, on a line of its own and as wide as the line is; Chinese has no spaces at all
+        for word in ["https://example.org/".to_string() + &"abcdefghij".repeat(20), "\u{8a71}\u{984c}".repeat(60)] {
+            let got = lines(&format!("See {word} now"), room);
+            assert!(within(&got, room), "{got:?}");
+            assert_eq!(got[0], "See");
+            assert_eq!(got.concat(), format!("See{word} now"));
+            let next = |i: usize| got[i].clone() + &got[i + 1][..got[i + 1].chars().next().unwrap().len_utf8()];
+            assert!((1..got.len() - 2).all(|i| !within(&[next(i)], room)), "full lines: {got:?}");
+        }
+
+        // an accent stays on its letter, also a Thai one, which is as wide as a letter in a font without it; a no-break space holds what
+        // is around it together
+        for letters in ["e\u{301}a\u{308}\u{301}", "\u{e01}\u{e31}"] {
+            let got = lines(&letters.repeat(60), room);
+            assert!(got.len() > 2 && within(&got, room) && got.iter().all(|l| l.starts_with(['e', 'a', '\u{e01}'])), "{got:?}");
+        }
+        for room in (60..200).step_by(7) {
+            let got = lines(&"100\u{a0}GB ".repeat(12), room as f32);
+            assert!(got.len() > 1 && got.iter().all(|l| l.starts_with("100") && l.ends_with("GB")), "{room}: {got:?}");
+        }
+
+        // no room for a letter, or for all the accents on one: still a letter at a time, and it ends
+        assert_eq!(lines("ab c", 1.0), ["a", "b", "c"]);
+        assert_eq!(lines(&"\u{8a71}\u{301}".repeat(3), 1.0).concat(), "\u{8a71}\u{301}".repeat(3));
+
+        // no more lines than asked for: "…" at the end of the last says that there is more
+        let (three, more) = wrap(font, size, said, room, 3);
+        assert!(more && three.len() == 3 && within(&three, room) && three[2].ends_with('…'), "{three:?}");
+        assert_eq!(three[..2], lines(said, room)[..2]);
+        assert_eq!(wrap(font, size, "one\ntwo", room, 2), (vec!["one".into(), "two".into()], false));
+        assert_eq!(wrap(font, size, "one\n\ntwo", room, 1), (vec!["one…".into()], true), "more under it");
+        assert_eq!(wrap(font, size, "One.\nTwo.", room, 1), (vec!["One…".into()], true), "three dots, not four");
+        assert_eq!(wrap(font, size, "", room, 1), (vec![], false));
+    }
+
+    /// The most of a text that fits with "…" after it, and an accent not without its letter.
+    #[test]
+    fn a_text_too_long_is_cut_where_its_room_ends() {
+        let Some(fonts) = Fonts::load() else { return };
+        let (font, size) = (&fonts.regular, 12.0);
+        let wide = |t: &str| paint::text_width(font, size, t);
+        let accents = ['\u{301}', '\u{e31}'];
+        for text in ["AVAVA Wave: To. LT", "e\u{301}e\u{301}e\u{301}e\u{301}", "\u{e01}\u{e31}\u{e01}\u{e31}", "\u{8a71}\u{984c}\u{8a71}"] {
+            assert_eq!(fit(font, size, text, wide(text)), text, "just enough room");
+            for room in (0..wide(text) as i32).map(|r| r as f32) {
+                let got = fit(font, size, text, room);
+                let kept = got.strip_suffix('…').unwrap_or_else(|| panic!("{got:?} in {room}"));
+                assert!(text.starts_with(kept) && (kept.is_empty() || wide(&got) <= room), "{got:?} in {room}");
+                let rest = &text[kept.len()..];
+                assert!(!rest.starts_with(accents), "{got:?}: the accent of its last letter");
+                let next = rest.char_indices().skip(1).find(|(_, c)| !accents.contains(c)).map_or(rest.len(), |(i, _)| i);
+                assert!(next == rest.len() || wide(&format!("{kept}{}…", &rest[..next])) > room, "{got:?} in {room}: no more fits");
+            }
+        }
     }
 }

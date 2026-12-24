@@ -1,5 +1,9 @@
 [Unit]
 Description=Check the rain nowcast every 10 minutes
+# enabled for every account with the weather (systemctl --global), the login screen's greeter too, a system account whose
+# home is /: there it would fetch the nowcast for no one and fail to keep its state under /.local/share (YGG-487). People's
+# accounts only
+ConditionUser=!@system
 
 [Timer]
 OnBootSec=2min

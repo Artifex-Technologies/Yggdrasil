@@ -68,11 +68,14 @@ impl System for Files {
     fn together(&mut self, _: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
         unreachable!("not asked here")
     }
-    fn stream(&mut self, _: &[String], _: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
+    fn stream(&mut self, _: &[String], _: Option<u64>, _: &mut dyn FnMut(Option<&str>) -> R<Option<String>>) -> R<(i32, String)> {
         unreachable!("not asked here")
     }
     fn sleep_ms(&mut self, _: u64) {}
     fn lower_priority(&mut self) {}
+    fn own_mounts(&mut self) -> std::io::Result<()> {
+        unreachable!("not asked here")
+    }
     fn node_ready(&mut self, _: &str) -> bool {
         false
     }
@@ -157,6 +160,7 @@ fn host(dir: &Path) -> Host {
         cmdline: at("cmdline"),
         pacman_gnupg: at("gnupg"),
         keys: at("keys"),
+        mkinitcpio_conf: at("mkinitcpio.conf"),
         dmi: at("dmi"),
         sys_block: at("sys-block"),
         dev: at("dev"),
@@ -164,6 +168,7 @@ fn host(dir: &Path) -> Host {
         medium_check: at("medium"),
         boot_medium: at("bootmnt"),
         install_lock: at("install.lock"),
+        tpm: at("tpm"),
     }
 }
 

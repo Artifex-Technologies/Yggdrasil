@@ -9,8 +9,9 @@ Corsair Commander Pro's two LED channels.
                              (an effect that is drawn is not: only `watch` draws)
     yggdrasil-lights plan    what `apply` would send now, one line each, and what `watch` would draw; nothing is sent
     yggdrasil-lights watch   apply, then again when a device is plugged in, OpenRazer's daemon starts, or the choice or the
-                             desktop's accent colour changes, and draw the effects a device lacks (started with the
-                             session: /etc/xdg/autostart)
+                             desktop's accent colour changes, and draw the effects a device lacks (started with
+                             Yggdrasil's session: /etc/xdg/autostart; under another desktop nothing of it starts by
+                             itself)
 
 What to show is Settings > Peripherals > Lighting's file, `~/.config/yggdrasil/lighting.conf` (read and written by
 `yggdrasil_conf::lighting`). Without a file the lights take the desktop's accent colour (`appearance.conf`; Labyrinth's

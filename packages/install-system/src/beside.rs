@@ -2,13 +2,17 @@
 //!
 //! The installer window's "Install beside Windows" is a manual plan (lib.rs) made for the person: one new partition for / in
 //! the largest free space on the disk (`place`), Windows' EFI partition used as it is (esp.rs checks its free space), nothing
-//! deleted or formatted. When the install then finds Windows' boot manager on the EFI partition it kept
+//! deleted or formatted. With GRUB, when the install then finds Windows' boot manager on the EFI partition it kept
 //! (`windows_boot_manager`), it gives GRUB a menu entry that starts it (`grub_script`): a script of its own in /etc/grub.d, so
-//! every later grub-mkconfig keeps the entry.
+//! every later grub-mkconfig keeps the entry. With systemd-boot (YGG-443) the free space also holds a 1 GiB boot partition
+//! (XBOOTLDR, /boot) before /, as Windows' EFI partition has no room for the start-up images, and systemd-boot lists Windows'
+//! boot manager by itself: nothing is written for it.
 
 use std::path::Path;
 
+use crate::conf::Loader;
 use crate::disks::free_space;
+use crate::esp::BOOT_MIN;
 use crate::install::MIN_ROOT;
 use crate::plan::MIB;
 
@@ -26,22 +30,23 @@ pub struct TooSmall {
 }
 
 /// The free space installing beside another system needs: as much as Erase needs of a whole disk (the OS's `min_size_gb`),
-/// and never less than / needs.
-pub fn needs(min_bytes: i128) -> i128 {
-    min_bytes.max(MIN_ROOT)
+/// and never less than / needs; with systemd-boot, the boot partition's too.
+pub fn needs(min_bytes: i128, loader: Loader) -> i128 {
+    let boot = if loader == Loader::SystemdBoot { BOOT_MIN } else { 0 };
+    min_bytes.max(MIN_ROOT) + boot
 }
 
 /// Where the new system goes on a disk of `disk_size` bytes whose partitions are `used` (start, size in bytes): the largest
 /// piece of free space as `--disks` and the plan's check count it (`free_space`: on MiB boundaries, from the first MiB to one
-/// MiB before the end, a piece under 16 MiB left out), the first of equal ones, when it is at least `needs(min_bytes)`.
-pub fn place(used: &[(i128, i128)], disk_size: i128, min_bytes: i128) -> Result<(i128, i128), TooSmall> {
+/// MiB before the end, a piece under 16 MiB left out), the first of equal ones, when it is at least `needs(min_bytes, loader)`.
+pub fn place(used: &[(i128, i128)], disk_size: i128, min_bytes: i128, loader: Loader) -> Result<(i128, i128), TooSmall> {
     let mut largest: Option<(i128, i128)> = None;
     for gap in free_space(used, MIB, disk_size - MIB) {
         if largest.is_none_or(|l| gap.1 > l.1) {
             largest = Some(gap);
         }
     }
-    let needs = needs(min_bytes);
+    let needs = needs(min_bytes, loader);
     match largest {
         Some(gap) if gap.1 >= needs => Ok(gap),
         _ => Err(TooSmall { largest: largest.map_or(0, |g| g.1), needs }),
@@ -106,30 +111,43 @@ mod tests {
         // Windows' EFI partition, its reserved partition, Windows (200 GiB), then 40 GiB free, a recovery partition, and
         // the rest free (about 259 GiB)
         let windows = [(MIB, 100 * MIB), (101 * MIB, 16 * MIB), (117 * MIB, 200 * GIB), (117 * MIB + 240 * GIB, 750 * MIB)];
-        let (start, size) = place(&windows, disk, 30 * GIB).unwrap();
+        let (start, size) = place(&windows, disk, 30 * GIB, Loader::Grub).unwrap();
         assert_eq!(start, 117 * MIB + 240 * GIB + 750 * MIB, "the bigger of the two pieces, after the recovery partition");
         assert_eq!(start + size, disk - MIB, "to one MiB before the end");
         assert_eq!((start % MIB, size % MIB), (0, 0));
         // a partition ending off a MiB boundary: the free space after it starts on the next one, and ends on one
         let odd = [(MIB, 100 * MIB), (101 * MIB, 200 * GIB + 4096)];
-        let (start, size) = place(&odd, disk + 512 * 1024, 30 * GIB).unwrap();
+        let (start, size) = place(&odd, disk + 512 * 1024, 30 * GIB, Loader::Grub).unwrap();
         assert_eq!(start, 102 * MIB + 200 * GIB);
         assert_eq!((start % MIB, size % MIB), (0, 0));
         assert!(start + size <= disk + 512 * 1024 - MIB);
         // two pieces of the same size: the first
         let twins = [(MIB, 100 * MIB), (101 * MIB + 50 * GIB, 100 * GIB)];
-        assert_eq!(place(&twins, 200 * GIB + 101 * MIB + MIB, 30 * GIB), Ok((101 * MIB, 50 * GIB)));
+        assert_eq!(place(&twins, 200 * GIB + 101 * MIB + MIB, 30 * GIB, Loader::Grub), Ok((101 * MIB, 50 * GIB)));
         // the minimum: what Erase needs of a whole disk, and never less than / needs
         let full = [(MIB, 100 * MIB), (101 * MIB, disk - 30 * GIB)];
         let largest = disk - MIB - (101 * MIB + disk - 30 * GIB);
-        assert_eq!(place(&full, disk, 30 * GIB), Err(TooSmall { largest, needs: 30 * GIB }));
-        assert_eq!(place(&full, disk, 29 * GIB), Ok((101 * MIB + disk - 30 * GIB, largest)));
-        assert_eq!(place(&full, disk, 10 * GIB).map(|p| p.1), Ok(largest), "an OS that needs 10 GB: / still needs 20");
-        assert_eq!(needs(10 * GIB), MIN_ROOT);
-        assert_eq!(needs(40 * GIB), 40 * GIB);
+        assert_eq!(place(&full, disk, 30 * GIB, Loader::Grub), Err(TooSmall { largest, needs: 30 * GIB }));
+        assert_eq!(place(&full, disk, 29 * GIB, Loader::Grub), Ok((101 * MIB + disk - 30 * GIB, largest)));
+        assert_eq!(place(&full, disk, 10 * GIB, Loader::Grub).map(|p| p.1), Ok(largest), "an OS that needs 10 GB: / still needs 20");
+        assert_eq!(needs(10 * GIB, Loader::Grub), MIN_ROOT);
+        assert_eq!(needs(40 * GIB, Loader::Grub), 40 * GIB);
         // no free space at all, or only slivers under 16 MiB
-        assert_eq!(place(&[(MIB, disk - 2 * MIB)], disk, 30 * GIB), Err(TooSmall { largest: 0, needs: 30 * GIB }));
-        assert_eq!(place(&[(MIB, disk - 12 * MIB)], disk, 30 * GIB), Err(TooSmall { largest: 0, needs: 30 * GIB }));
+        assert_eq!(place(&[(MIB, disk - 2 * MIB)], disk, 30 * GIB, Loader::Grub), Err(TooSmall { largest: 0, needs: 30 * GIB }));
+        assert_eq!(place(&[(MIB, disk - 12 * MIB)], disk, 30 * GIB, Loader::Grub), Err(TooSmall { largest: 0, needs: 30 * GIB }));
+    }
+
+    /// With systemd-boot the boot partition comes on top of what / needs.
+    #[test]
+    fn with_systemd_boot_the_free_space_also_holds_the_boot_partition() {
+        let disk = 500 * GIB;
+        assert_eq!(needs(10 * GIB, Loader::SystemdBoot), MIN_ROOT + BOOT_MIN);
+        assert_eq!(needs(40 * GIB, Loader::SystemdBoot), 40 * GIB + BOOT_MIN);
+        let full = [(MIB, 100 * MIB), (101 * MIB, disk - 30 * GIB - 101 * MIB - MIB)];
+        let largest = 30 * GIB;
+        assert_eq!(place(&full, disk, 30 * GIB, Loader::Grub).map(|p| p.1), Ok(largest));
+        assert_eq!(place(&full, disk, 30 * GIB, Loader::SystemdBoot), Err(TooSmall { largest, needs: 31 * GIB }));
+        assert_eq!(place(&full, disk, 29 * GIB, Loader::SystemdBoot).map(|p| p.1), Ok(largest));
     }
 
     #[test]

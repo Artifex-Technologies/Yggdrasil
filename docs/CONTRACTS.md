@@ -26,8 +26,154 @@ The installer integration may say `boot_files_from_medium`, package names: the f
 the system image lacks (mkarchiso empties its /boot) are copied from the same path on the live medium (archiso's
 `/run/archiso/bootmnt`) before the boot menu is written, and kept only when they are what the package's record says
 ([INSTALLER.md](INSTALLER.md)). An older Yggdrasil ignores the key: the package stays without those files until its next
-update. Used by: Labyrinth OS's installer integration (`memtest86+-efi`, so GRUB's memory tester entry is there from the first
-start).
+update. Used by: Labyrinth OS's installer integration (`memtest86+-efi`, so the boot menu's memory tester is there from the
+first start).
+
+The installer integration may say `secure_boot = yes`: where the computer is in setup mode (and, on GRUB, has a TPM 2.0), the install makes the
+keys with `sbctl` (the OS's image carries it, no sbctl keys in `/var/lib/sbctl/keys` and no sbctl configuration of its own, and there is no other
+system's boot loader on the EFI partition), signs everything the firmware starts, and enrolls the keys, Microsoft's too, once at the installed system's first
+start ([INSTALLER.md](INSTALLER.md), "Secure Boot"). On GRUB it builds GRUB with `--disable-shim-lock --modules=tpm` for each copy it
+writes (an EFI partition kept as it was gets one) and signs GRUB's files, the kernels and memtest. A program of the OS that installs
+GRUB again (a rescue) gives it the same two options whenever the system has sbctl keys, and signs what it writes. On systemd-boot it
+signs systemd-boot's program and the images ("systemd-boot installs", below, says what a program that repairs it keeps signed). An
+older Yggdrasil ignores the key and installs as it did. Used by: Labyrinth OS's installer integration.
+
+The installer integration may say `boot_loader = systemd-boot`: the install then starts the system through systemd-boot and
+unified kernel images, keeping the contract below ("systemd-boot installs"); any other value, or none, is GRUB, as before.
+An older Yggdrasil ignores the key and installs GRUB, so an OS that names it ships with a Yggdrasil that has it. On
+systemd-boot an encrypted disk needs start-up images built with systemd (the image's mkinitcpio.conf names the `systemd`
+hook; otherwise the plan is refused before anything changes), and what the OS's clean-up and drop-ins leave must keep the
+`systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Used by: Labyrinth OS's installer
+integration (LykanOS's names no boot loader and installs GRUB).
+
+A packages integration may say `joined`, a command that prints the packages that are part of the operating system, that this
+system does not have and that an update shall bring: one name a line, exit code 0; any other exit code means it could not tell,
+and nothing counts. It runs as the signed-in user and changes nothing. It leaves out what must stay away: what was removed on
+this system, also when it would come back because another package needs it, and what `/etc/pacman.conf` ignores. Agora lists what
+it prints on its Updates page and installs it with a full update, after the repositories' packages; Settings > General >
+Software Update says that it waits when there is no update ([INTEGRATIONS.md](INTEGRATIONS.md), "packages"). The key is read from the first `packages` file
+that has it, so it may come in a file of its own. An older Yggdrasil ignores the key: its updates bring nothing new. Used by:
+Labyrinth OS (`labyrinth-tools.conf`, with `labyrinth-apps joined`, both of its `labyrinth-tools` package).
+
+For whoever undoes an update: a press of Agora's Update all is one update. When its first part changed something, the install of
+what joined runs with snap-pac's `SNAP_PAC_SKIP=y`, so no snapshot is taken between the two, and the one from before the update
+is also from before the new packages. When there was nothing to update, that install has snapshots of its own, as any install
+has, and so has each install of an app from the AUR, which comes last. Used by: Labyrinth OS's `labyrinth-rollback last-update`
+(Safe Mode's **Undo the last update**).
+
+The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
+in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >
+Restore points then says how to use them ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"). An older Yggdrasil ignores both.
+Used by: Labyrinth OS's recovery file (labyrinth-recovery.conf, both keys).
+
+### systemd-boot installs
+
+What a system installed on systemd-boot looks like, for the programs that keep it starting afterwards
+([INSTALLER.md](INSTALLER.md), "On systemd-boot"):
+
+- `$BOOT` is `/boot`. The EFI partition is mounted at `/boot` when it holds the start-up images itself, or at `/efi` beside
+  a boot partition (XBOOTLDR, FAT) at `/boot`.
+- `/etc/kernel/cmdline` is written only by the installer: the OS's kernel options, `root=UUID=...`
+  (`root=/dev/mapper/<id>-root` on an encrypted disk), `rootflags=subvol=@` on btrfs, `rw`. Anything else that adds words to
+  the command line writes its own `/etc/cmdline.d/<owner>.conf` and rebuilds the images (`mkinitcpio -P`), which take
+  `/etc/kernel/cmdline` and every `*.conf` under `/etc/cmdline.d` together; a drop-in can add words, never take one away.
+  Yggdrasil's own is `/etc/cmdline.d/yggdrasil-bootscreen.conf` (comment lines and `splash`; for the animation and the
+  picture `plymouth.ignore-serial-consoles` too, so that they show when the firmware has a serial console), written by
+  Settings > Appearance > Boot screen for each choice and rewritten by a switch; GRUB's files are not opened on such a
+  system.
+- An encrypted / (LUKS2) is opened by the start-up image's `sd-encrypt` from `/etc/crypttab`'s line
+  `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (sd-encrypt copies the lines marked `x-initrd.attach` into every image;
+  the installer writes the file anew, a comment line and that one), with the password typed at its prompt. That password's
+  key slot (Argon2id) is the disk's only one, and there is no key file, in the images or in /. So every image must have the
+  `systemd` and `sd-encrypt` hooks: the installer adds `sd-encrypt` with `/etc/mkinitcpio.conf.d/<id>-encrypt.conf` (before
+  `resume` and `filesystems`), and stops before the first build when an image's settings, as mkinitcpio reads them for each
+  preset, would lack either. The OS's own drop-ins keep both (a `HOOKS=` list of their own, read after the installer's,
+  would drop `sd-encrypt`), and a preset that names a configuration file of its own, with which mkinitcpio reads no
+  drop-in, lists both there.
+- The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`). The OS writes the
+  presets, and each has its image made in one of two ways: by mkinitcpio, when the preset names it (`default_uki`), or by the
+  OS's own hook after mkinitcpio's image (a program in `/etc/initcpio/post`), when the preset has only a `default_image`.
+  The installer checks the presets before the first build, and that every image is there after it. Such a hook has to
+  - wait for its turn when two builds run at once (the installer builds every kernel's images at the same time),
+  - end with an error code when it made no image, so that `mkinitcpio -p` does too, and say why on standard error, which the
+    installer shows.
+
+  In the installer nothing else writes to `/boot` while the images are built.
+- The kernel each image is built from is the file its preset reads (`default_kver`, else `ALL_kver`): a copy the OS keeps in
+  `/boot`, or on `/`. The installer puts the package's own kernel there right before the images are built
+  (`/boot/vmlinuz-<pkgbase>` for a preset that names no such file).
+- Snapshot entries are `/boot/loader/entries/snapshot-*.conf`, each with `sort-key <id>-snapshot-N` and a `uki` line naming
+  its file under `/boot/snapshots/` (Labyrinth OS's keeper); a rollback's replaced files are kept in
+  `/boot/rollback/<subvolume>/`. On an EFI partition kept as it is, the installer removes, after the Install click, an
+  earlier install's `EFI/Linux/<id>-*.efi` and the snapshot entries whose `sort-key` starts with `<id>-snapshot-`, with the
+  files under `snapshots/` their `uki` lines name; another system's snapshot entries and files stay.
+- `loader/loader.conf` is on the EFI partition, the only place systemd-boot reads it: `/boot/loader/loader.conf`, or
+  `/efi/loader/loader.conf` beside a boot partition. The installer writes `timeout 2`, `editor no` and `default <id>-*.efi`;
+  the OS's finishing program may narrow `default` to one image and set its own `timeout` (Labyrinth OS: `menu-hidden`, with
+  systemd-boot's one-shot timeout showing the menu for 2 s after a start that did not reach the login screen).
+- Once the install has made sbctl's keys (`/var/lib/sbctl/keys`, for an OS with `secure_boot = yes`), nothing the firmware
+  starts may be unsigned. sbctl's list (`/var/lib/sbctl/files.json`) holds, each signed with `sbctl sign -s`, systemd-boot's
+  program on the EFI partition (`EFI/systemd/systemd-bootx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when the
+  installer formatted the EFI partition, memtest (`/boot/memtest86+/memtest86x64.efi`) when it is there, and
+  `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` with its signed copy `systemd-bootx64.efi.signed` beside it as the output
+  (`sbctl sign -s -o`), which bootctl install and update copy whenever it is there. The unified kernel images are never in the
+  list: mkinitcpio's sbctl hook signs every image it builds, and the snapshot keeper signs its own with `sbctl sign -o`, never
+  `-s`. A `/boot/vmlinuz-*` is never signed. The installed system's first start checks, before it enrolls the keys, every file
+  in sbctl's list and every `.efi` file under `/boot/EFI/Linux` and `/boot/snapshots`, and enrolls nothing when
+  `/boot/EFI/Linux` has none. A program of the OS that repairs the boot files (a rescue) does it inside the installed system,
+  with its keys: `bootctl install --variables=no` (or, on an EFI partition another system shares, the program copied as the
+  installer copies it, the `.efi.signed` file when there is one), `mkinitcpio -P`, then `sbctl sign-all` when the keys exist,
+  and signs any image it writes itself without `-s`.
+- A system starts through systemd-boot when `/etc/kernel/cmdline` exists; otherwise it is on GRUB.
+
+Used by: Labyrinth OS (its clean-up and finishing programs, its snapshot keeper, rollback and rescue), Settings > Restore,
+Settings > Appearance > Boot screen and the graphics card unlock (which is not armed on such a system).
+
+### The new system's package lists
+
+What pacman's `/var/lib/pacman/sync` holds in a system the installer made ([INSTALLER.md](INSTALLER.md), "The contract with
+the OS's program"): no package lists (`*.db`, `*.db.sig`) unless the new system's own pacman fetched them, or the OS's image
+carries lists of its own (mkarchiso's images carry none). The live system's lists, which the install copies in for its own
+downloads (a chosen browser the medium lacks), go again at the end of step 8, before the OS's `finish` program runs, also
+where a `pacman -Syu` that failed replaced some of them. They stay only when the install's `pacman -Syu` fallback worked: then
+the new system has synced and its packages are up to date with its lists. Nothing else in the folder is touched. So an OS's
+programs may read "no lists" as "this system never fetched its lists" and update the whole system first (`pacman -Syu`)
+rather than install from lists as old as the medium. When the install cannot remove them, its log has a `WARN` line saying
+so.
+
+Used by: Labyrinth OS's labyrinth-apps (`never_synced`), through which go the optional parts labyrinth-first-components
+installs at the first login and the component installs of Agora and the device offers.
+
+### Package transactions (`/run/agora`, `yggdrasil-agora-packages@ID.service`)
+
+What Agora's root helper (`/usr/lib/agora/pkg-root`, packages/agora-helpers) is asked to do for Agora, the device offers,
+Settings or a component runs in a service of the system, `yggdrasil-agora-packages@ID.service`, so it goes on when the desktop
+ends. The ID is digits and a `-`. `/run/agora` (0755) has the files of each. Everybody may read them, root alone writes them:
+
+- `ID.json`, replaced in one step and never written in place: `uid` (who asked), `cancel` (the path of the cancel file), `words`
+  (a list: `pacman` and its arguments, with `SNAP_PAC_SKIP=y` before it for an install without snapshots, or `component`,
+  `setup` or `teardown`, and ids), `began` (milliseconds since 1970) and, once it is over, `code` and `ended`. `code` is the
+  exit code: pacman's own, 130 after a cancel, 256 minus N when the signal N ended it.
+- `ID.log`: what it prints, from the beginning, pacman's lines in English. `ID.err`: its standard error, when who asked has a
+  place of its own for that.
+- `ID.alive`: a named pipe that the service holds open for writing while it runs. A transaction runs as long as `ID.json` has no
+  `code` and this pipe has a writer: opened with `O_NONBLOCK`, a read says `EAGAIN` then. At the end of the file, or without the
+  pipe, the service is gone, and one without a `code` was killed. systemd is no witness: an update of systemd starts it anew in
+  the middle.
+- Other names there (`ID.asked`, `ID.new`) are not for readers.
+
+The files of a transaction that is over go when a later one begins. The last one that is over stays until then, and so does one
+that ended within the last minute. A restart empties the folder. In Rust this is `pkg_root::service` (`all`, `alive`, `follow`).
+
+At a shutdown that nothing holds back, systemd waits up to 30 minutes for a pacman that has begun to change packages, before it
+ends the network and the file systems. A request goes without a service, as every one did before, where systemd does not run the
+computer or does not start the unit, when pacman may ask something, and for `pacman -D`.
+
+With a service and without one, who starts the helper gets the same lines in the same order and the same exit code. A cancel ends
+pacman with SIGINT (and SIGHUP a second later), at which it lets go of its lock. pacman's lines are English in every language.
+
+Used by: Agora, which shows what runs or ended without it ([MARKETPLACE.md](MARKETPLACE.md), "When the desktop ends in the
+middle").
 
 ### The operating system's catalog file (`catalog` in a `packages` integration file)
 
@@ -86,6 +232,12 @@ without a restart); both through `packages/clouddrives`. `[remote NAME]` section
 folder) are rclone remotes; `[folder NAME]` sections (`path`) are folders a sync app keeps. A remote is mounted by the user unit
 `~/.config/systemd/user/yggdrasil-cloud-NAME.service` (written when Mount or "Mount at sign-in" is first used), except Proton
 Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. Format and rules: [packages/clouddrives/README.md](../packages/clouddrives/README.md).
+`~/ProtonDrive` belongs to that service. Whether the drive is on is read from the mount table (`fuse.rclone`, source `proton:`),
+never from files in the folder: what a program saves there while it is off goes into the drive at the next start, and waits
+in `~/.local/share/minos/proton-waiting` until the cloud has it (or in `.ProtonDrive waiting` beside the folder, or in
+`~/.cache/minos-proton-waiting`, when one of those is on another disk). There waits too what the cloud has something against of the
+uploads in rclone's cache; the others stay in the cache. Minos sends what waits by the control connection of the service's rclone,
+`$XDG_RUNTIME_DIR/rclone-proton.sock`. How: [keys/minos.md](keys/minos.md).
 Used by: Minos, Settings.
 
 ### File tags (`user.xdg.tags`, `~/.local/share/yggdrasil/tags`)
@@ -94,7 +246,7 @@ A file's tags are its `user.xdg.tags` extended attribute, names separated by com
 other file managers read and write too. On a disk without extended attributes they are kept in `fallback.json` by the file's
 full path; the known tags and their colours are in `tags.json`; every change takes the `.lock` there first (flock). Both go
 through `packages/tags`; format and rules: [packages/tags/README.md](../packages/tags/README.md).
-Used by: Notes.
+Used by: Saga (Notes; its own repository, by git URL pinned to a commit).
 
 ### The `yggdrasil-ui` crate (a git dependency)
 
@@ -106,13 +258,36 @@ eframe/egui 0.38, so a program moving its pin to a commit with 0.38 moves to efr
 `packages/yggdrasil-ui/Cargo.toml`). `fonts::install` and every reload of the fonts set the context's font providers to
 yggdrasil-ui's own (Chinese, Japanese, Korean and Arabic from the installed Noto fonts, looked up only when such a letter is
 drawn), in place of eframe's.
-Used by: Icarus (`crates/icarus-app`), and every egui app here.
+Used by: Icarus (`crates/icarus-app`), Saga (Notes, its own repository), and every egui app here.
 
 ### The compositor's headless mode and control socket (`yggdrasil-compositor --headless`)
 
 Virtual outputs, a virtual keyboard and mouse, window lists and screenshots driven over a control socket, for tests only
 (never the real devices): [packages/compositor/README.md](../packages/compositor/README.md), "The headless test mode".
 Used by: the Argus app's `argus-tools/crates/argus-app/smoke-yggdrasil.sh` (the app against its fake Flipper, in CI).
+
+### The compositor's frame-times stream (`frame-times NAME` on its control socket)
+
+One line for each page flip of a screen, for measuring how frames reach it (a game's frames against the screen's flips). On
+every backend but the nested window, `frame-times NAME` on the control socket (`$XDG_RUNTIME_DIR/yggdrasil-compositor-*.ctl`,
+or `yggdrasil-compositor ctl frame-times NAME`) keeps the connection open and writes a header, then a line per flip:
+
+```
+frame-times NAME refresh_mhz=N
+flip seq=N t_us=N since_us=N game=0|1 game_since_us=N commit_us=N direct=0|1 vrr=0|1
+```
+
+- `seq`: the kernel's frame number of the flip (0 on a driver that gives none; the headless backend counts its own flips).
+- `t_us`: when it flipped, CLOCK_MONOTONIC in microseconds; `since_us`: since the screen's flip before (absent on the first).
+- `game`: the flip shows a new frame of the full screen window. `game_since_us`, since the last flip that showed one, and
+  `commit_us`, from that window's last commit before the frame was queued to the flip, come only with `game=1`, each only
+  when known.
+- `direct`: the frame went to the screen directly (scanout); `vrr`: variable refresh was on.
+- An unknown screen answers `error: no output NAME`. A reader that stops reading is let go once its socket is full; the
+  compositor never waits for it. Nothing is measured for a screen no one watches.
+
+Provided by `packages/compositor/src/frametimes.rs`. Used by: measurements by hand
+(`yggdrasil-compositor ctl frame-times NAME > frametimes.txt`).
 
 ### Sandboxes' own Wayland sockets (wp-security-context-v1)
 
@@ -122,28 +297,55 @@ through that socket are offered no privileged global (the list is in [packages/c
 "Sandboxed programs"). The compositor stops listening when the sandbox closes the other end of the close fd.
 Used by: Flatpak; Limbo's Wine sandbox.
 
+### Notifications that ask (`org.freedesktop.Notifications`)
+
+A notification with two buttons or more and `expire_timeout` 0 (`notify-send -t 0 -A KEY=LABEL -A KEY=LABEL`) is a question: it
+stays on screen, and in the list with its buttons, until it is answered, closed by its program, or that program's connection ends.
+With one button, or another expiry, it goes after its time as any other. While it waits it belongs to the connection that asked:
+`ActionInvoked` and `NotificationClosed` go to that one alone, a `Notify` with its number from another connection gets a new number,
+and a `CloseNotification` from another does nothing. A question that finds 200 waiting is closed at once with reason 4. Anything else
+is replaced and closed by its number from any connection, and its signals go to everyone. The whole rule:
+[NOTIFICATIONS.md](NOTIFICATIONS.md), "A question that waits for an answer". Of any notification's title and text 1,000 characters
+each are kept and can be read in the list; what goes beyond is cut off.
+Used by: Labyrinth OS (the firewall's "Let this program out?" and the malware scan's "Malware quarantined", both by `notify-send`).
+
 ### The screen reader switch (`/usr/bin/yggdrasil-screen-reader`) and the session's autostart target
 
 The program Super+Alt+S runs (package `yggdrasil-session-base`, `packages/session/src/screen_reader.rs`): started with no
 arguments it starts Orca in a session of its own when no process named `orca` runs, and stops Orca when one does; its exit
 code is its notification's. `yggdrasil-session.target` (the session's start) binds `graphical-session.target` and wants
 `xdg-desktop-autostart.target`, so a user unit linked into that target's wants starts with every session.
+Yggdrasil's own entries in `/etc/xdg/autostart` (the panel, idle, the password box and the rest) say `OnlyShowIn=Yggdrasil`: in
+another desktop's session on the same computer none of them starts (`tests/pkgbuilds/autostart_entries.sh` holds it there).
 Used by: Labyrinth OS's live medium (`labyrinth-live-screen-reader.service`: after its boot entry with speech the live
 session runs the switch by itself, so Orca reads the installer).
+
+### The login screen's start (`/usr/lib/yggdrasil/greeter-cage`)
+
+What an operating system's greetd config runs for the login screen (package `yggdrasil-lock`,
+`packages/lock/src/greeter_cage.rs`): it takes no arguments, reads the system's keyboard layout
+(`/etc/X11/xorg.conf.d/00-keyboard.conf`, else `/etc/vconsole.conf`, else US) into `XKB_DEFAULT_LAYOUT`, `XKB_DEFAULT_VARIANT`
+and `XKB_DEFAULT_OPTIONS`, and becomes `cage -s -- /usr/bin/yggdrasil-greeter` (cage from PATH), so its exit status is
+cage's (127 when there is no cage). The login screen gets the same PATH and finds `busctl` and `fc-match` there. Any wrapper
+around it (clearing the console) stays the operating system's ([LOGIN_SCREEN.md](LOGIN_SCREEN.md), "Keyboard layout").
+Used by: Labyrinth OS and LykanOS (`/etc/greetd/config.toml`, and the live medium's `live.toml`).
 
 ## Used by Yggdrasil (provided elsewhere)
 
 | Contract | Provider | Used here by |
 | --- | --- | --- |
-| `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file) |
+| `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file); Minos unpacks ZIP, tar and single-file compressions, whatever their name, with `extract`, one file of them with `extract --file NAME` (HEI-118, 2026-12-22; an older Heimdall answers that with exit 2 and no document, and Minos then has the whole archive unpacked and keeps the file), and reads `refused`, `kind`, `limit`, `value`, `max`, `allowable`, `scan` and each file's `path` and `clamav` (`packages/minos/src/archive.rs`, `guard_extract`) |
 | `~/.config/heimdall/privacy.json` (`downloads_guard`, `remove_hidden_info`, `lookalike_warnings`, ...) | Heimdall | Settings > Security > Privacy writes it (`yggdrasil_ui::privacy_prefs`); Minos, Settings and Agora read it |
-| the security monitor's loopback API (the `security` integration's `api`): `GET /v1/alerts?n=60` and, to wait for the next alert, `GET /v1/alerts/wait?after=N&timeout=S` (`{"seq":M}`; a 404 means it cannot be waited on) | Heimdall | the panel's security notifications (`packages/panel/src/notify.rs`, `AlertWatch`) |
+| the security monitor's loopback API (the `security` integration's `api`): `GET /v1/alerts?n=500` and, to wait for the next alert, `GET /v1/alerts/wait?after=N&timeout=S` (`{"seq":M}`; a 404 means it cannot be waited on); an alert's `time` and `fields.since` (what a critical one is known by; `since` is the same over Heimdall's restarts, and missing for an event of its own moment and from a Heimdall before 2026-12-23); `fields.sha256` with `GET /v1/quarantine` (`sha256`, `status` "released": the file was judged good, "immune" with `confirmed`: malware since then) | Heimdall | the panel's security notifications (`packages/panel/src/notify.rs`, `AlertWatch`, `Feed`) |
 | `heimdall-multilink status --json` | Heimdall | Settings > Wi-Fi & Network > Several connections at once |
 | `heimdall-net-gate get`, `pkexec /usr/bin/heimdall-net-gate set yes\|no` | Heimdall | Settings > Wi-Fi & Network > Connect before sign-in; Safe Mode without network asks `get` and waits for the gate to let go before it switches networking off |
 | Remote-access holds: the switch `/etc/heimdall/remote-access-holds.json` (`{"auto_hold": true}`), the records `/var/lib/heimdall-holds/holds.json`, `heimdall-respond.path`; changed with `pkexec /usr/bin/heimdalld respond on\|off` (exit 0 done, 1 not changed; on starts the unit too) and `pkexec /usr/bin/heimdalld respond release ID\|all` (exit 0 released, 1 not fully, 2 no such hold), under Heimdall's polkit action `org.heimdall.respond`. A Heimdall without `/usr/share/polkit-1/actions/org.heimdall.respond.policy` is one from before `respond on\|off`: for it the switch is written with `pkexec /usr/bin/tee` and the unit started with `pkexec /usr/bin/systemctl enable --now heimdall-respond.path` | Heimdall | Settings > Security > Remote-access holds (`packages/settings/src/holds_ui.rs`) |
 | Names beside addresses: the switch is Heimdall's NetworkManager drop-in `/etc/systemd/system/NetworkManager.service.d/heimdall-dns-names.conf` (there is on); changed with `pkexec /usr/bin/heimdalld dns-names on\|off` (exit 0 done; 1 not done, or on with a restart that failed, its first error line saying which), under Heimdall's polkit action `org.heimdall.dns-names`, whose file `/usr/share/polkit-1/actions/org.heimdall.dns-names.policy` is there exactly when Heimdall has the switch | Heimdall | Settings > Security > the monitor's page, Names beside addresses (`packages/settings/src/dnsnames_ui.rs`) |
+| `pkexec --disable-internal-agent /usr/bin/labyrinth-hibernated DEVICE` (its polkit action `org.labyrinth.hibernated` lets the person at the computer do it without a password): whether a hibernated system has a disk open. With exit code 0 the first line is `none`, `other`, `image` or `unknown`, and the second the reason for the last two; it takes nine seconds at most | Labyrinth OS (`labyrinth-tools`; its docs/CONTRACTS.md) | Minos, before it mounts a disk (`packages/minos/src/hibernated.rs`; [keys/minos.md](keys/minos.md)). `none` and `other`: it is mounted. `image`: it is not. `unknown`, any other exit code or word, and no answer within 15 seconds: the person is asked, and a drive that was just plugged in stays closed. Where the program is not there nothing is asked |
 | The reading font packages `ttf-atkinson-hyperlegible-next`, `ttf-atkinson-hyperlegible-mono`, `ttf-lexend`, `otf-opendyslexic`, `otf-opendyslexic-mono` (and Arch's `ttf-atkinson-hyperlegible`) | Labyrinth OS's `[labyrinth]` repository (its docs/CONTRACTS.md) | yggdrasil-theme's depends (the two defaults), yggdrasil-settings' (all six) |
 | Every session's RLIMIT_NICE 20, soft and hard (back down to nice 0, never below), from `/etc/security/limits.d/20-labyrinth-nice.conf` through pam_limits, for the desktop's session and `user@.service` | Labyrinth OS (`labyrinth-system-files`; its docs/CONTRACTS.md) | the Task Manager's Efficiency mode turning off completely (`packages/taskmanager/src/efficiency.rs`); where the limit is lower it says the priority stays low until the program restarts |
+| A hold while programs are updated: a logind inhibitor of root's (uid 0) with who `Software update`, mode `block`, whose what holds `shutdown` and `sleep`, from before the first package changes until the package manager's process has ended (for another program that uses pacman's library, until it has let go of pacman's lock). logind alone says whether it is there; how far the update is comes from the file of the bar item that counts `packages` (docs/INTEGRATIONS.md, `bar-item`). logind itself holds back no sign-out, so Yggdrasil does, whoever signs out and whoever runs the update. The system cancels a restart that was planned before (`shutdown -r 23:00`) when the hold begins, so nothing here plans one. Any other program's `block` hold is found the same way and named by its own who and why. On a system that takes no such hold, nothing waits | Labyrinth OS (its docs/CONTRACTS.md, "The hold while packages change"); any other program for its own | `packages/yggdrasil-conf/src/hold.rs`: `yggdrasil-logout` before it closes the first window, the session's end and Safe Mode's restart, the login screen's Restart and Shut down, and its Suspend when logind refused it (`packages/lock/src/power.rs`), Sleep and Hibernate in the panel, yggdrasil-idle's sleep and lid, the battery watch |
+| What an update left to repair: `/run/labyrinth-update-problem.json`, root's (another account's file there is not read), there while an update has left something to repair, above all while this computer may not start again, and written or removed before the hold above goes; so Yggdrasil looks for it once nothing holds. A JSON object with the texts `title` and `text`, shown as they are (control characters apart, 80 and 1000 characters at most), and `command`, what repairs it in a terminal (200 at most; Yggdrasil shows it and never runs it). That the file is there counts: one that cannot be read, or is over 1 MiB, gets words of Yggdrasil's own. One exception: a note that can be read and has `may_restart` with the value `true` counts as none here, since this computer starts by itself all the same; without the key, or with anything else in it, it holds as before. While an update holds, that comes first, since it may be the repair. The restart, the shutdown, the log-out and Hibernate ask then; what sleeps by itself only suspends, except on an almost empty battery. On a system without this file nothing asks | Labyrinth OS (its docs/CONTRACTS.md, "How it ended") | `packages/yggdrasil-conf/src/hold.rs` (`note`): `yggdrasil-logout`, the session's end and Safe Mode's restart, the login screen's Restart and Shut down (`packages/lock/src/power.rs`), Hibernate in the panel, yggdrasil-idle's hibernation and lid |
 | `sarina fleet-status --json` | Sarina | the Agents bar add-on (`packages/agent-usage`) |
 | Sarina's app host on `$XDG_RUNTIME_DIR/labyrinth-sarina/app.sock` (protocol 1.0; this account's peer only, checked with SO_PEERCRED): one JSON object per line, a `hello` each way (the host's names itself `sarina` and lists the `ops` it answers; the window shows only those), then requests by `id` (`state`, `sessions`, `session`, `start`, `cancel`, `approve`, `events`, `memory`, `memory_review`, `tiers`; at most 1 MiB a line, answers at most 16 MiB; `too_large` keeps the request's `id`, `"id": null` only for a line the host could not use; a second answer to a card is `conflict`) and events after a `seq` (`resync` when some left the host's ring, `sessions_changed` with `run_id` "" when a conversation was saved; event lines have no bound, so the window caps every line at 16 MiB and skips an event past it: a notice, the link made again, `events` after that event, the state and conversation read again) (Sarina's docs/CONTRACTS.md, "The app host") | Sarina | Sarina's window (`packages/sarina`; every field it reads is in `src/proto.rs`) |
 | `fwupdmgr get-updates --json`, `get-remotes --json`, `refresh` and `update --no-reboot-check --no-metadata-check DEVICE-ID` (fwupd 2.x; its polkit actions decide what needs a password) | fwupd (Arch's package), brought by the OS's component `firmware-updates` (Labyrinth's components.json and Agora entry of that id) | Settings > General > Software Update > Firmware (`packages/settings/src/firmware.rs`) |

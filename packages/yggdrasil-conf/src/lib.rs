@@ -6,6 +6,8 @@
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;
+pub mod base64;
+pub mod bootscreen;
 pub mod contrast;
 
 /// Yggdrasil's own session (XDG_CURRENT_DESKTOP names Yggdrasil), rather than another desktop's with Yggdrasil's panel in it:
@@ -18,12 +20,16 @@ pub mod display;
 pub mod dock;
 pub mod fonts;
 pub mod greeter;
+pub mod hold;
 pub mod integrations;
 pub mod keep_running;
+pub mod keyboard;
 pub mod lighting;
 pub mod nightlight;
 pub mod notifyrules;
 pub mod osk;
+pub mod power_supply;
+pub mod secure_boot;
 pub mod shortcuts;
 pub mod tiling;
 pub mod tools;
@@ -321,17 +327,17 @@ pub struct PanelConf {
     pub drive_status: bool,
     /// Developer options are on (Settings > About, the logo clicked five times): extra, more technical settings show.
     pub developer: bool,
-    /// A new notification pops up at the bottom right for a few seconds.
+    /// A new notification pops up at the bottom right for a few seconds, a question until it is answered.
     pub notify_toasts: bool,
     /// The Notification Center is a pane on the right edge (opened with the calendar) instead of a section of Fylgja.
     pub notify_pane: bool,
-    /// Do not disturb: no pop-ups (critical ones still show); everything is still kept in the list.
+    /// Do not disturb: no pop-ups (critical ones and questions still show); everything is still kept in the list.
     pub notify_dnd: bool,
     /// When Do not disturb ends by itself, in seconds since 1970 (Focus, in the Windows-style layout's notification centre);
     /// 0: it stays on until turned off. Kept here so a Focus outlasts a restart of the panel; it counts only while `notify_dnd`
     /// is on, and turning Do not disturb on or off by hand clears it (`set_dnd`).
     pub notify_dnd_until: u64,
-    /// A short sound with each pop-up (none while Do not disturb or quiet hours keep it from popping up).
+    /// A short sound with each pop-up (none while Do not disturb, quiet hours or a full-screen window keep it from popping up).
     pub notify_sound: bool,
     /// Yggdrasil draws the wallpaper itself; the picture's path is in ~/.config/yggdrasil/wallpaper.
     pub own_wallpaper: bool,

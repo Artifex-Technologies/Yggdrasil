@@ -18,8 +18,11 @@ path = "src/bin/yggdrasil-install-system.rs"
 # getrandom, geteuid, getpwnam and chmod's modes
 libc = "0.2"
 yggdrasil-pycompat = { path = "../pycompat" }
-# the system font chosen on the Font page: the choices and their fontconfig file
+# the system font chosen on the Font page: the choices and their fontconfig file; the desktop layout (panel.conf); Secure Boot's state
 yggdrasil-conf = { path = "../yggdrasil-conf" }
+# copy_list: a package list copied with its time, for the new system's pacman and --prefetch's private database (shared with
+# the update check, which copies the system's lists the same way)
+yggdrasil-updates = { path = "../updates" }
 # --check-medium: the system image against mkarchiso's airootfs.sha512; boot_files_from_medium: a file against its package's
 # SHA-256
 sha2 = "0.10"

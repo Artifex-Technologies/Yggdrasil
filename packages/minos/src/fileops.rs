@@ -1,13 +1,25 @@
-//! File operations: copy, move, rename, new folder, trash.
+//! File operations: copy, move, rename, new folder, and putting back what is in the trash (trash.rs puts it there).
 
-use std::collections::VecDeque;
-use std::io::{self, Read, Write};
+use std::collections::{HashSet, VecDeque};
+use std::fs::{File, Metadata};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::flush::{self, Drive, Kind, What};
+use crate::hidden;
+
+// emptying the trash and removing for good: shared with Settings' Free up space
+pub(crate) use yggdrasil_trash::dir::remove_tree;
+use yggdrasil_trash::dir::{digest, no_such_step, why, Dir, Reads, SMALL};
+use yggdrasil_trash::turn::{Turn, PATIENCE};
+use yggdrasil_trash::{beside, drive_top, Bin, Claim};
+pub use yggdrasil_trash::{delete_for_good, delete_from_trash, empty_trash, trash_items, Asked, Emptied};
 
 /// `name`, then `name (2)`, `name (3)` ... in `dir`, without end.
-fn candidates<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+pub fn candidates<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
@@ -15,50 +27,118 @@ fn candidates<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf>
     std::iter::once(dir.join(name)).chain((2u64..).map(move |n| dir.join(format!("{stem} ({n}){ext}"))))
 }
 
-/// Whether nothing is at `p`: not a file, a folder, nor a link (a link that points nowhere is there too; `exists` would
-/// follow it and call the name free).
-fn free(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_err()
+/// What is at `p`: a file, a folder, or a link (one that points nowhere is there too; `exists` would follow it and call the name
+/// free). None when nothing is. A drive that cannot tell is an error, and never a free name.
+pub(crate) fn there(p: &Path) -> io::Result<Option<Metadata>> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
-/// `name`, or `name (2)`, `name (3)` ... if something already exists in `dir`.
-pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    candidates(dir, name).find(|p| free(p)).expect("unbounded range")
+/// The folder that the name `p` is in.
+fn folder(p: &Path) -> &Path {
+    p.parent().unwrap_or(Path::new("/"))
 }
 
-/// Moves `from` into `dir` as `name`, or `name (2)`, `name (3)` ... when that is taken, and says where it went. Each name is
-/// tried with `rename_no_replace`, so what appears there between the look and the move is never replaced; the next name is
-/// tried instead. Only on a filesystem that cannot do that is the name looked at first and then moved.
-pub fn move_to_free_name(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
-    for to in candidates(dir, name) {
-        if !free(&to) {
-            continue;
-        }
-        match rename_no_replace(from, &to) {
-            Ok(()) => return Ok(to),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => return std::fs::rename(from, &to).map(|()| to),
-            Err(e) => return Err(e),
+/// Makes something new at `p` in a turn: another Minos may have looked just now, and be about to put something there.
+fn make_new<T>(prog: &Progress, p: &Path, make: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    let _turn = prog.turn_for(p)?;
+    make(p)
+}
+
+/// Makes the folder `dir`, and those it is in, where they are missing. Whether it was.
+pub(crate) fn make_dirs(prog: &Progress, dir: &Path) -> io::Result<bool> {
+    if dir.is_dir() {
+        return Ok(false);
+    }
+    if let Some(up) = dir.parent() {
+        make_dirs(prog, up)?;
+    }
+    match make_new(prog, dir, |p| std::fs::create_dir(p)) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(false),
+        r => r.map(|()| true),
+    }
+}
+
+/// `name`, or `name (2)`, `name (3)` ... if something already exists in `dir`. By the time it is used it can be taken: what makes
+/// something there has to fail then.
+pub fn unique_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    free_now(candidates(dir, name))
+}
+
+/// The first of `names` that nothing has now.
+pub(crate) fn free_now(names: impl Iterator<Item = PathBuf>) -> io::Result<PathBuf> {
+    for p in names {
+        if there(&p)?.is_none() {
+            return Ok(p);
         }
     }
-    unreachable!("unbounded range")
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
-fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
-    if src.is_dir() {
+/// Makes something new at the first of `names` that is free. `make` fails with `AlreadyExists` where something is.
+fn first_free(names: impl Iterator<Item = PathBuf>, make: impl Fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+    for p in names {
+        match make(&p) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            r => return r.map(|()| p),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Moves `from` to the first of `names` that is free, and never over anything ([`rename_no_replace`]): which one.
+pub(crate) fn move_to_first_free(from: &Path, names: impl Iterator<Item = PathBuf>) -> io::Result<PathBuf> {
+    first_free(names, |to| rename_no_replace(from, to))
+}
+
+/// The same for something unpacked: into `dir` as `name`, or `name (2)`, `name (3)` ...
+pub(crate) fn move_unpacked(prog: &Progress, from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    first_free(candidates(dir, name), |to| rename_in(&prog.turn(dir)?, from, to))
+}
+
+/// Moves `from` into `dir` as `name`, or `name (2)`, `name (3)` ... when that is taken, and says where it went.
+pub fn move_to_free_name(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    move_to_first_free(from, candidates(dir, name))
+}
+
+/// Makes a new folder in `dir`, called `name` or `name (2)`, `name (3)` ...
+pub(crate) fn make_folder(prog: &Progress, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    first_free(candidates(dir, name), |p| make_new(prog, p, |p| std::fs::create_dir(p)))
+}
+
+/// Copies `src` to `dst`, which nothing has yet (`AlreadyExists`): each file and folder of it is a new one. Cancel is heard between
+/// two of them.
+fn copy_recursive(prog: &Progress, src: &Path, dst: &Path) -> io::Result<()> {
+    if prog.cancelled() {
+        return Err(cancelled());
+    }
+    // looked at before it is opened: a pipe would wait for someone to write into it
+    let m = std::fs::metadata(src)?;
+    if m.is_dir() {
         // Refuse to copy a folder into itself: it would recurse forever.
         if dst.starts_with(src) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy a folder into itself"));
         }
-        std::fs::create_dir_all(dst)?;
+        make_new(prog, dst, |p| std::fs::create_dir(p))?;
         for e in std::fs::read_dir(src)? {
             let e = e?;
-            copy_recursive(&e.path(), &dst.join(e.file_name()))?;
+            // whatever else it is, `dst` itself was free
+            let other = |e: io::Error| if e.kind() == io::ErrorKind::Interrupted { e } else { io::Error::other(e) };
+            copy_recursive(prog, &e.path(), &dst.join(e.file_name())).map_err(other)?;
         }
-        Ok(())
-    } else {
-        std::fs::copy(src, dst).map(|_| ())
+        return Ok(());
     }
+    if !m.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file, link or folder"));
+    }
+    let mut from = File::open(src)?;
+    let mut to = make_new(prog, dst, |p| File::create_new(p))?;
+    // by the kernel, which on some file systems need not copy anything
+    io::copy(&mut from, &mut to)?;
+    to.set_permissions(m.permissions())
 }
 
 /// A drive or filesystem root ("/", "C:\\") has no parent and must never be moved, copied or renamed:
@@ -81,18 +161,41 @@ pub struct Progress {
     pub scanning: AtomicBool,
     /// Set by the Cancel button; the transfer stops at the next chunk.
     pub cancel: AtomicBool,
+    /// Everything is copied, and the last of it is being written to the drive.
+    pub writing: AtomicBool,
+    /// The drive is not waited for any longer ([`Progress::stop`]).
+    pub give_up: AtomicBool,
+    /// It waits for the turn on a drive that another job has, and has for a while ([`Progress::turn`]).
+    waiting: AtomicBool,
+    /// It waited for one in vain: nothing more is begun.
+    busy: AtomicBool,
     pub current: Mutex<String>,
     /// Every file the worker has reached and what became of it (the transfer panel's list).
     pub log: Mutex<FileLog>,
+    /// Heimdall's file guard unpacks it, and checks what came out before it is done (set by `archive`).
+    pub checked: AtomicBool,
     /// An extraction that Heimdall's file guard refused: why (for a window to explain; set by `archive`).
     pub refused: Mutex<Option<crate::archive::Refusal>>,
+    /// The files of an extraction that the virus scanner did not check in full, by where they were put (set by `archive`).
+    pub unscanned: Mutex<Vec<PathBuf>>,
 }
+
+/// What is said while the drive is written to.
+pub const WRITING: &str = "Writing to the drive…";
+/// What is said while another job has the turn on the drive.
+const WAITING: &str = "Waiting for the drive, which another job uses…";
+/// What is said of something that a drive was not waited for.
+pub const UNWRITTEN: &str = "Maybe not written to the drive yet";
+/// The same in the status line, after what it is about.
+pub const EJECT_FIRST: &str = "maybe not written yet, so eject the drive before you unplug it";
 
 /// What became of one file (or folder) of a transfer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileState {
     /// Being copied now: `FileEntry::done` bytes of `FileEntry::size`.
     Copying,
+    /// Copied, but not known to be on the drive yet: it is not done, and the original of a move is still there.
+    Writing,
     /// Put in place (it was not there before).
     Done,
     /// Put over the one that was there, as asked.
@@ -103,8 +206,14 @@ pub enum FileState {
     Skipped,
     /// Left alone because the same file was already there.
     Same,
+    /// Unpacked from an archive, but the virus scanner did not check all of it.
+    PartlyScanned,
     /// Cancel stopped it halfway (the half-written copy was removed).
     Stopped,
+    /// Put on a drive that was not waited for: it may not be on it yet.
+    Unwritten,
+    /// The same for a move: its original was not removed.
+    Kept,
     /// It could not be copied or moved: why.
     Failed(String),
 }
@@ -114,12 +223,16 @@ impl FileState {
     pub fn reason(&self) -> &str {
         match self {
             FileState::Copying => "Copying",
+            FileState::Writing => WRITING,
             FileState::Done => "Done",
             FileState::Replaced => "Replaced the one that was there",
             FileState::KeptBoth => "Kept both: the new one has a number",
             FileState::Skipped => "Skipped",
             FileState::Same => "Already there",
+            FileState::PartlyScanned => "Unpacked, but not fully scanned for viruses",
             FileState::Stopped => "Stopped",
+            FileState::Unwritten => UNWRITTEN,
+            FileState::Kept => "Copied, and the original is still there",
             FileState::Failed(why) => why,
         }
     }
@@ -159,6 +272,8 @@ pub struct FileLog {
     /// How many were skipped and how many were already there (all of them, not only those kept).
     pub skipped: u64,
     pub same: u64,
+    /// The files of an extraction that the virus scanner did not check in full (all of them, not only those kept).
+    pub unscanned: u64,
 }
 
 impl FileLog {
@@ -203,23 +318,8 @@ impl FileLog {
         }
         let last_is_it = self.recent.back().is_some_and(|e| e.src == src && e.state == FileState::Copying);
         if let FileState::Failed(_) = state {
-            self.failures += 1;
-            let entry = if last_is_it { self.recent.pop_back() } else { None };
-            if self.failed.len() >= LOG_CAP {
-                self.dropped += 1;
-                return;
-            }
-            let mut e = entry.unwrap_or_else(|| FileEntry {
-                name: name_of(src),
-                src: src.to_path_buf(),
-                dst: PathBuf::new(),
-                is_dir: false,
-                size: 0,
-                done: 0,
-                state: FileState::Copying,
-            });
-            e.state = state;
-            self.failed.push(e);
+            let line = if last_is_it { self.recent.pop_back() } else { None };
+            self.fail(line, src, state);
         } else if last_is_it {
             if let Some(e) = self.recent.back_mut() {
                 if !matches!(state, FileState::Stopped) {
@@ -229,6 +329,45 @@ impl FileLog {
             }
         }
     }
+
+    /// The lines of copies that waited for the drive end: what became of each, in the order they were made.
+    fn settle(&mut self, ends: Vec<(PathBuf, FileState)>) {
+        let mut failed = vec![];
+        let mut at = self.recent.len();
+        for (src, state) in ends.into_iter().rev() {
+            // in front of the one found before it; a line that is not kept any more is not found
+            let line = (0..at).rev().find(|i| self.recent[*i].state == FileState::Writing && self.recent[*i].src == src);
+            at = line.unwrap_or(at);
+            if matches!(state, FileState::Failed(_)) {
+                failed.push((line.and_then(|i| self.recent.remove(i)), src, state));
+            } else if let Some(i) = line {
+                self.recent[i].state = state;
+            }
+        }
+        for (line, src, state) in failed.into_iter().rev() {
+            self.fail(line, &src, state);
+        }
+    }
+
+    /// `line` joins the failures; one is made for `src` when there is none.
+    fn fail(&mut self, line: Option<FileEntry>, src: &Path, state: FileState) {
+        self.failures += 1;
+        if self.failed.len() >= LOG_CAP {
+            self.dropped += 1;
+            return;
+        }
+        let mut e = line.unwrap_or_else(|| FileEntry {
+            name: name_of(src),
+            src: src.to_path_buf(),
+            dst: PathBuf::new(),
+            is_dir: false,
+            size: 0,
+            done: 0,
+            state: FileState::Copying,
+        });
+        e.state = state;
+        self.failed.push(e);
+    }
 }
 
 fn name_of(p: &Path) -> String {
@@ -236,6 +375,56 @@ fn name_of(p: &Path) -> String {
 }
 
 impl Progress {
+    /// Cancel: nothing more is copied, and what is copied already is still written to the drive, so that a move is a whole one up
+    /// to there. Asked again, or while that is all that is left, the drive is not waited for: what a move copied keeps its
+    /// original.
+    pub fn stop(&self) {
+        if self.cancel.swap(true, Ordering::Relaxed) || self.writing.load(Ordering::Relaxed) {
+            self.give_up.store(true, Ordering::Relaxed);
+        }
+    }
+    /// What there is to say while it only waits, for its turn or for the drive to write.
+    pub fn waits(&self) -> Option<&'static str> {
+        let on = |flag: &AtomicBool, said| flag.load(Ordering::Relaxed).then_some(said);
+        on(&self.waiting, WAITING).or_else(|| on(&self.writing, WRITING))
+    }
+    /// The turn on the drive of the folder `dir`. Cancel ends the waiting for it; after Cancel, when only what is copied already is
+    /// finished, the second one does. Whoever waited in vain waits for nothing more, and the transfer ends: the first time the
+    /// error is why (`ResourceBusy`), then only that it ended (`Interrupted`).
+    fn turn(&self, dir: &Path) -> io::Result<Turn> {
+        let (ending, ended) = (self.cancelled(), self.busy.load(Ordering::Relaxed));
+        #[cfg(not(test))]
+        let patience = PATIENCE;
+        #[cfg(test)]
+        let patience = tests::PATIENCE.get().unwrap_or(PATIENCE);
+        let turn = Turn::wait(dir, patience, &mut |waited| {
+            self.waiting.store(waited >= Duration::from_secs(2), Ordering::Relaxed);
+            !self.give_up.load(Ordering::Relaxed) && (ending || !self.cancelled())
+        });
+        self.waiting.store(false, Ordering::Relaxed);
+        match turn {
+            Err(e) if matches!(e.kind(), io::ErrorKind::ResourceBusy | io::ErrorKind::Interrupted) => {
+                self.busy.store(true, Ordering::Relaxed);
+                self.give_up.store(true, Ordering::Relaxed);
+                Err(if ended { cancelled() } else { e })
+            }
+            r => r,
+        }
+    }
+    /// The turn that something done at the name `p` needs: none in a hidden place of this run, where nobody else comes.
+    fn turn_for(&self, p: &Path) -> io::Result<Option<Turn>> {
+        if hidden::mine(p) {
+            return Ok(None);
+        }
+        self.turn(folder(p)).map(Some)
+    }
+    /// The same to take back what was not finished: that waits a moment for the others even when nobody waits for the drive.
+    fn turn_to_clear(&self, p: &Path) -> io::Result<Option<Turn>> {
+        match self.turn_for(p) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Turn::wait(folder(p), Duration::from_secs(1), &mut |_| true).map(Some),
+            r => r,
+        }
+    }
     fn add(&self, bytes: u64) {
         self.done_bytes.fetch_add(bytes, Ordering::Relaxed);
     }
@@ -276,6 +465,12 @@ impl Progress {
     fn end(&self, src: &Path, state: FileState) {
         if let Ok(mut log) = self.log.lock() {
             log.finish_last(src, state);
+        }
+    }
+    /// The lines of what waited for the drive end.
+    fn settle(&self, ends: Vec<(PathBuf, FileState)>) {
+        if let Ok(mut log) = self.log.lock() {
+            log.settle(ends);
         }
     }
     /// The line for `src` ends with `err`: stopped (cancelled) or failed with the reason.
@@ -337,24 +532,45 @@ pub struct Stats {
     pub skipped: usize,
     /// Left alone because the same file (size and time) was already there.
     pub same: usize,
+    /// Put on a drive that was not waited for ([`FileState::Unwritten`]).
+    pub unwritten: usize,
+    /// The same for a move, whose originals are still there ([`FileState::Kept`]).
+    pub kept: usize,
     pub errors: Vec<String>,
+}
+
+/// How a transfer ended.
+#[derive(Default, Debug)]
+pub struct Outcome {
+    pub stats: Stats,
+    /// Each item that was reached, and where it went.
+    pub done: Vec<(PathBuf, PathBuf)>,
+    /// It ended early: Cancel, Stop in a question, or a drive that did not take what was written to it.
+    pub stopped: bool,
 }
 
 fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
 }
 
-/// Same size and (within two seconds) the same modified time. Small files are then compared byte for byte too,
+/// The same time, as closely as every drive keeps one: FAT counts in steps of two seconds.
+fn near(a: SystemTime, b: SystemTime) -> bool {
+    a.duration_since(b).unwrap_or_else(|e| e.duration()).as_secs() <= 2
+}
+
+/// The time a copy has until it is known to be on the drive: a little off its original's, so that one that never got there, and may
+/// have holes, does not pass for the same file ([`identical`]).
+fn unsure(original: SystemTime) -> Option<SystemTime> {
+    original.checked_add(Duration::from_secs(10))
+}
+
+/// Same size and the same modified time ([`near`]). Small files are then compared byte for byte too,
 /// so two different edits made close together are never mistaken for one file.
-fn identical(src: &Path, dst: &Path, a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+fn identical(src: &Path, dst: &Path, a: &Metadata, b: &Metadata) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let near = match (a.modified(), b.modified()) {
-        (Ok(x), Ok(y)) => x.duration_since(y).unwrap_or_else(|e| e.duration()).as_secs() <= 2,
-        _ => false,
-    };
-    if !near {
+    if !matches!((a.modified(), b.modified()), (Ok(x), Ok(y)) if near(x, y)) {
         return false;
     }
     if a.len() <= 1 << 20 {
@@ -363,85 +579,260 @@ fn identical(src: &Path, dst: &Path, a: &std::fs::Metadata, b: &std::fs::Metadat
     true
 }
 
-/// Copy one file (or link) in 1 MiB pieces, counting them into `prog` and stopping if it is cancelled (the
-/// half-written copy is removed). The modified time is kept so a later transfer can tell it is the same.
-fn copy_file(src: &Path, dst: &Path, prog: &Progress) -> io::Result<()> {
-    let meta = std::fs::symlink_metadata(src)?;
-    if meta.file_type().is_symlink() {
-        std::os::unix::fs::symlink(std::fs::read_link(src)?, dst)?;
-        return Ok(());
+/// What tells that a file is still the one that was read or written. Its number is no help: FAT and cloud folders give it a new one
+/// at will.
+#[derive(Clone, PartialEq, Debug)]
+struct Stamp {
+    link: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    /// When this file was made, where the drive keeps that (network folders and programs that keep a folder often do not): another
+    /// one that was put in its place can have the rest.
+    born: Option<SystemTime>,
+    /// What is in it ([`digest`]), where the drive does not keep that. Of one longer than [`SMALL`] nothing more is known.
+    text: Option<u64>,
+}
+
+impl Stamp {
+    /// What the drive says of it, without its content.
+    fn of(m: &Metadata) -> Self {
+        let born = m.created().ok();
+        #[cfg(test)]
+        let born = born.filter(|_| !tests::LIKE_A_CLOUD.get());
+        Self { link: m.file_type().is_symlink(), len: m.len(), modified: m.modified().ok(), born, text: None }
     }
-    let mut r = std::fs::File::open(src)?;
-    let mut w = std::fs::File::create_new(dst)?;
-    let mut buf = vec![0u8; 1 << 20];
-    let mut written = 0u64;
-    loop {
-        if prog.cancelled() {
-            drop(w);
-            let _ = std::fs::remove_file(dst);
-            return Err(cancelled());
-        }
-        let n = match r.read(&mut buf) {
-            Ok(n) => n,
-            Err(e) => {
-                drop(w);
-                let _ = std::fs::remove_file(dst);
-                return Err(e);
+
+    /// The same with its content, where that has to tell, as `read` has it.
+    fn with(self, read: impl FnOnce() -> Option<u64>) -> Self {
+        let text = if self.link || self.born.is_some() || self.len > SMALL { None } else { read() };
+        Self { text, ..self }
+    }
+
+    /// Of what is at `p` now, of which the drive says `m`.
+    fn seen(p: &Path, m: &Metadata) -> Self {
+        Self::of(m).with(|| content(p))
+    }
+
+    fn at(p: &Path) -> io::Result<Option<Self>> {
+        Ok(there(p)?.map(|m| Self::seen(p, &m)))
+    }
+
+    /// Whether what is at `p` now, of which the drive says `m`, is still this one: by its content only where that was read then.
+    fn still(&self, p: &Path, m: &Metadata) -> bool {
+        Self::of(m).with(|| self.text.and_then(|_| content(p))) == *self
+    }
+
+    fn is_at(&self, p: &Path) -> bool {
+        there(p).is_ok_and(|m| m.is_some_and(|m| self.still(p, &m)))
+    }
+}
+
+/// What is in the small file at `p`.
+fn content(p: &Path) -> Option<u64> {
+    beside(p).and_then(|(dir, name)| dir.read(name, SMALL)).ok().map(|text| digest(&text))
+}
+
+/// `from` takes the name `to` in one step, on the drive where somebody has the turn: over `old`, and over nothing else. Whether
+/// that was still there. What another program puts there between the look and the rename is replaced all the same.
+fn put_over(turn: &Turn, drive: &dyn Drive, from: &Path, to: &Path, old: Option<&Stamp>) -> io::Result<bool> {
+    let now = there(to)?;
+    if now.as_ref().is_some_and(|m| old.is_none_or(|old| !old.still(to, m))) {
+        let what = if old.is_some() { "the one that was there changed meanwhile, so it stays" } else { "a file with that name exists" };
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, what));
+    }
+    drive.rename(turn, from, to, now.is_some()).map(|()| now.is_some())
+}
+
+/// A file or link that this run made, as it was then.
+#[derive(Clone, Debug)]
+struct Own {
+    stamp: Stamp,
+    /// In a network or cloud folder, whose server can keep a time less closely than it was given.
+    far: bool,
+}
+
+impl Own {
+    fn is(&self, now: &Stamp) -> bool {
+        let kept = self.far && matches!((self.stamp.modified, now.modified), (Some(a), Some(b)) if near(a, b));
+        *now == if kept { Stamp { modified: now.modified, ..self.stamp.clone() } } else { self.stamp.clone() }
+    }
+
+    fn is_at(&self, p: &Path) -> bool {
+        Stamp::at(p).is_ok_and(|now| now.is_some_and(|now| self.is(&now)))
+    }
+
+    /// Deletes it at `at`, unless its `original` is gone, or something else is there by now or could be: where neither the time it was
+    /// made nor its stamp's content tells, it has to have in it what the original has. What there is to say when something stayed.
+    fn take_back(&self, at: &Path, original: &Path, prog: &Progress) -> &'static str {
+        let turn = prog.turn_to_clear(at);
+        match Stamp::at(at) {
+            Ok(None) => "",
+            Ok(Some(now)) if !self.is(&now) => ". The copy changed meanwhile, so it stays",
+            Ok(Some(_)) if !there(original).is_ok_and(|m| m.is_some()) => ". Its original cannot be found any more, so the copy stays",
+            Ok(Some(now)) if turn.is_ok() => {
+                let told = now.born.is_some() || now.text.is_some();
+                if !told && !same_content(original, at, now.len, &prog.give_up) {
+                    ANOTHER
+                } else if std::fs::remove_file(at).is_ok() {
+                    ""
+                } else {
+                    ". The copy could not be removed"
+                }
             }
-        };
-        if n == 0 {
-            break;
+            _ => ". The copy could not be removed",
         }
-        if let Err(e) = w.write_all(&buf[..n]) {
-            drop(w);
-            let _ = std::fs::remove_file(dst);
-            return Err(e);
+    }
+}
+
+/// What is said of a file that has the name of a copy, and may be somebody else's.
+const ANOTHER: &str = ". What has its name now can be another file, so it stays";
+
+/// Whether the link or file at `copy` has in it what `original` has in its first `len` bytes. No when either cannot be read, or when
+/// `stop` says that nobody waits for the answer.
+fn same_content(original: &Path, copy: &Path, len: u64, stop: &AtomicBool) -> bool {
+    let link = |p| std::fs::read_link(p).ok();
+    match (link(original), link(copy)) {
+        (None, None) => std::fs::metadata(original).is_ok_and(|m| m.is_file()) && same_bytes(original, copy, len, stop).unwrap_or(false),
+        (a, b) => a == b,
+    }
+}
+
+/// Whether the file `copy` is `len` long and has what the start of `original` has. Of a long one 16 pieces are read, the first and the
+/// last among them: somebody waits for the end of a transfer, and others for their turn on the drive.
+fn same_pieces(original: &Path, copy: &Path, len: u64) -> io::Result<bool> {
+    use std::os::unix::fs::FileExt;
+    const PIECE: u64 = 1 << 20;
+    let (a, b) = (File::open(original)?, File::open(copy)?);
+    if b.metadata()?.len() != len {
+        return Ok(false);
+    }
+    let last = len.saturating_sub(PIECE);
+    let step = (last / 15).max(PIECE);
+    let (mut x, mut y) = (vec![0; PIECE.min(len) as usize], vec![0; PIECE.min(len) as usize]);
+    for at in (0..15).map(|i| i * step).take_while(|at| *at < last).chain([last]) {
+        a.read_exact_at(&mut x, at)?;
+        b.read_exact_at(&mut y, at)?;
+        if x != y {
+            return Ok(false);
         }
-        prog.add(n as u64);
-        written += n as u64;
-        prog.copied(src, written);
     }
-    let _ = std::fs::set_permissions(dst, meta.permissions());
-    if let Ok(m) = meta.modified() {
-        let _ = w.set_modified(m);
+    Ok(true)
+}
+
+/// A finished copy: what was read, the copy as it is now, and that one still open (none for a link).
+struct Copied {
+    was: Stamp,
+    now: Stamp,
+    file: Option<Arc<File>>,
+    /// Why it could not get its rights and its time any more: there was no turn for that.
+    late: Option<io::Error>,
+}
+
+/// Whether the file at `p` is still `f`, which was just written, with that in it and no more. rclone answers for an open file with
+/// what has its name by now, number and all, so the length counts too.
+fn still_at(mut f: &File, p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |m: Metadata| (m.dev(), m.ino(), m.len());
+    let written = f.stream_position();
+    matches!((f.metadata().map(id), std::fs::symlink_metadata(p).map(id)), (Ok(a), Ok(b)) if a == b && written.is_ok_and(|n| n == b.2))
+}
+
+/// Whether an open file may be answered for with another one that has its name by now, so that only the content tells. rclone does so.
+fn answers_by_name(f: &File) -> bool {
+    #[cfg(test)]
+    if tests::LIKE_A_CLOUD.get() {
+        return true;
+    }
+    flush::kept_by_a_program(f).unwrap_or(true)
+}
+
+/// Copy one file (or link) in 1 MiB pieces, counting them into `prog` and stopping if it is cancelled. `wrote` hears of the copy
+/// and how much came to it after each. Whatever stops it, the half-written copy is removed, or the error says so. The modified time is kept so a later
+/// transfer can tell it is the same; one that is not `sure` before a flush has the time of [`unsure`] until then.
+fn copy_file(
+    src: &Path,
+    dst: &Path,
+    prog: &Progress,
+    sure: bool,
+    wrote: &mut dyn FnMut(&Arc<File>, u64) -> io::Result<()>,
+) -> io::Result<Copied> {
+    let meta = std::fs::symlink_metadata(src)?;
+    let was = Stamp::of(&meta);
+    if was.link {
+        let to = std::fs::read_link(src)?;
+        let made = make_new(prog, dst, |p| std::os::unix::fs::symlink(to, p).and_then(|()| std::fs::symlink_metadata(p)))?;
+        return Ok(Copied { was, now: Stamp::of(&made), file: None, late: None });
+    }
+    if !meta.is_file() {
+        // a pipe would wait for someone to write into it
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file, link or folder"));
+    }
+    let mut r = File::open(src)?;
+    let w = Arc::new(make_new(prog, dst, |p| File::create_new(p))?);
+    let (mut written, mut start, mut late) = (0u64, vec![], None);
+    let copied = (|| {
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            if prog.cancelled() {
+                return Err(cancelled());
+            }
+            let n = r.read(&mut buf)?;
+            if n == 0 {
+                match prog.turn_for(dst) {
+                    // another window can have put its own there
+                    Ok(_turn) if still_at(&w, dst) => {
+                        let _ = w.set_permissions(meta.permissions());
+                        if let Some(m) = if sure { was.modified } else { was.modified.and_then(unsure) } {
+                            let _ = w.set_modified(m);
+                        }
+                    }
+                    Ok(_) => {}
+                    // it is a whole copy all the same, and nobody may take it away now
+                    Err(e) => late = Some(e),
+                }
+                return w.metadata().map(|m| Stamp { len: written, ..Stamp::of(&m) });
+            }
+            (&*w).write_all(&buf[..n])?;
+            prog.add(n as u64);
+            written += n as u64;
+            if written <= SMALL {
+                start.extend_from_slice(&buf[..n]);
+            }
+            prog.copied(src, written);
+            wrote(&w, n as u64)?;
+        }
+    })();
+    match copied {
+        Ok(now) => {
+            let text = || Some(digest(&start));
+            Ok(Copied { was: was.with(text), now: now.with(text), file: Some(w), late })
+        }
+        Err(e) => {
+            let told = || hidden::mine(dst) || !answers_by_name(&w);
+            // a full drive takes a part of a piece
+            let half = (&*w).stream_position().unwrap_or(written);
+            let stays = match prog.turn_to_clear(dst) {
+                Ok(_) if !still_at(&w, dst) => "",
+                Ok(_turn) if !told() && !same_pieces(src, dst, half).unwrap_or(false) => ANOTHER,
+                Ok(_turn) if std::fs::remove_file(dst).is_ok() => "",
+                _ => ". Part of the copy is still there",
+            };
+            Err(if stays.is_empty() { e } else { io::Error::other(format!("{}{stays}", reason(&e))) })
+        }
+    }
+}
+
+/// Closes a file that was written. A network folder says only here that it could not keep it (a full quota); nobody hears that when
+/// a file is just dropped.
+pub(crate) fn close(f: File) -> io::Result<()> {
+    use std::os::fd::IntoRawFd;
+    // SAFETY: the descriptor was given up by its owner just now, so it is closed once
+    if unsafe { libc::close(f.into_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
-/// Put `src` at `dst` (which must not exist): moved when asked and possible, else copied (and then removed).
-fn put(src: &Path, dst: &Path, mv: bool, prog: &Progress) -> io::Result<()> {
-    if mv && std::fs::rename(src, dst).is_ok() {
-        prog.add(std::fs::symlink_metadata(dst).map(|m| m.len()).unwrap_or(0));
-        return Ok(());
-    }
-    copy_file(src, dst, prog)?;
-    if mv {
-        std::fs::remove_file(src)?;
-    }
-    Ok(())
-}
-
-/// Put `src` over the existing `dst`: written beside it first, then swapped in, so a failure halfway
-/// never leaves a half-written file where a good one was.
-fn put_over(src: &Path, dst: &Path, mv: bool, prog: &Progress) -> io::Result<()> {
-    let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = dst.with_file_name(format!(".{name}.minos-tmp"));
-    let _ = std::fs::remove_file(&tmp);
-    copy_file(src, &tmp, prog)?;
-    if let Err(e) = std::fs::rename(&tmp, dst) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if mv {
-        std::fs::remove_file(src)?;
-    }
-    Ok(())
-}
-
-/// Bring `src` into `dest_dir`, merging with what is there: folders of the same name are entered, missing
-/// files are added, and a file that is already there (and not the same) is put to `ask`, which answers
-/// `None` to stop the whole transfer. Nothing is overwritten without a `Replace`. With `mv`, a source file
-/// is removed only after it has been put in place. Returns where the item ended up.
 /// Whether items being dragged may be let go into `dest`: never a folder into itself or one of its own subfolders, and not
 /// where every item already is (nothing would happen). Drop targets ask this every frame, so it only compares paths and
 /// touches no disk; transfer() still refuses a folder into itself on its own.
@@ -449,221 +840,849 @@ pub fn drop_allowed(paths: &[PathBuf], dest: &Path) -> bool {
     !paths.is_empty() && !paths.iter().any(|p| dest.starts_with(p)) && !paths.iter().all(|p| p.parent() == Some(dest))
 }
 
+/// Bring each of `srcs` into the folder `dest`, merging with what is there: folders of the same name are entered, missing files
+/// are added, and a file that is already there (and not the same) is put to `ask`, which answers `None` to stop. Nothing is
+/// overwritten without a `Replace`.
+///
+/// With `mv` an item goes from its old place in one step where it can. Else it is copied, and its original is deleted once the
+/// drive has the copy: after a flush (flush.rs), which stands for many files at once. What a copy replaces goes no sooner either. A
+/// flush that fails ends the transfer, and the originals stay. On a drive that can be pulled out nothing is done before a flush,
+/// whatever it is.
 pub fn transfer(
-    src: &Path,
-    dest_dir: &Path,
+    srcs: &[PathBuf],
+    dest: &Path,
     mv: bool,
     ask: &mut dyn FnMut(&Path, &Path) -> Option<Decision>,
-    stats: &mut Stats,
     prog: &Progress,
-) -> io::Result<PathBuf> {
-    let refused = refuse_root(src).and_then(|()| {
-        if src.is_dir() && dest_dir.starts_with(src) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy or move a folder into itself"));
-        }
-        src.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))
-    });
-    let name = match refused {
-        Ok(n) => n,
-        Err(e) => {
-            prog.begin(src, dest_dir, src.is_dir(), 0);
-            prog.end_err(src, &e);
-            return Err(e);
-        }
+    drive: Arc<dyn Drive>,
+) -> Outcome {
+    let mut run = Run {
+        mv,
+        dest,
+        ask,
+        prog,
+        drive,
+        stats: Stats::default(),
+        targets: vec![],
+        made: vec![],
+        names: HashSet::new(),
+        cleaned: HashSet::new(),
+        left: vec![],
+        reads: Reads::default(),
+        broken: false,
     };
-    if src.parent() == Some(dest_dir) {
-        if mv {
-            return Ok(src.to_path_buf());
+    let mut out = Outcome::default();
+    for src in srcs {
+        match run.bring(src) {
+            Ok(new) => out.done.push((src.clone(), new)),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                out.stopped = true;
+                break;
+            }
+            Err(e) => run.stats.errors.push(format!("{}: {e}", src.display())),
         }
-        // copying into the folder it is already in: a numbered copy, as before
-        let dst = unique_path(dest_dir, &name.to_string_lossy());
-        prog.begin(src, &dst, src.is_dir(), 0);
-        if let Err(e) = copy_recursive(src, &dst) {
-            prog.end_err(src, &e);
-            return Err(e);
-        }
-        prog.end(src, FileState::Done);
-        stats.copied += 1;
-        return Ok(dst);
     }
-    let target = dest_dir.join(name);
-    merge(src, &target, mv, ask, stats, prog)?;
-    Ok(target)
+    out.stopped |= !run.finish();
+    out.stats = run.stats;
+    if mv {
+        // dragged out of the trash
+        for (src, _) in &out.done {
+            if let (Some(root), Some(name)) = (trash_of(src).filter(|r| src.parent() == Some(&r.join("files"))), src.file_name()) {
+                if let Ok(turn) = prog.turn(&root.join("info")) {
+                    yggdrasil_trash::forget(&turn, &root, name);
+                }
+            }
+        }
+    }
+    out
 }
 
-fn merge(
-    src: &Path,
-    dst: &Path,
+/// What a small file, a folder or a name counts for when it is time to flush: more than its bytes, which are the least of it.
+const LEAST: u64 = 64 << 10;
+
+/// How much goes to a drive between two flushes: what it writes in about two seconds, so that the bar tells the truth and little
+/// is left to wait for at the end.
+struct Pace {
+    step: u64,
+    least: u64,
+    most: u64,
+}
+
+impl Pace {
+    fn of(kind: Kind) -> Self {
+        let (step, least, most) = if kind == Kind::Removable { (16, 4, 64) } else { (256, 64, 1024) };
+        Self { step: step << 20, least: least << 20, most: most << 20 }
+    }
+
+    /// A flush of `bytes` took `time`.
+    fn took(&mut self, bytes: u64, time: Duration) {
+        // the last few files say little about the drive
+        if bytes >= self.least {
+            self.step = ((bytes as f64 * 2.0 / time.as_secs_f64().max(0.001)) as u64).clamp(self.least, self.most);
+        }
+    }
+}
+
+/// A file system that things are put on.
+struct Target {
+    dev: u64,
+    place: flush::Place,
+    pace: Pace,
+    /// What it was given since the last flush, that has to be on it before something counts as done.
+    given: u64,
+}
+
+/// How something came to its place.
+enum How {
+    Copied,
+    /// Copied, and the original is to go.
+    Moved(Stamp),
+    /// In one step: there is only this one. A whole folder, or a file.
+    Renamed {
+        folder: bool,
+    },
+}
+
+/// Something in its place that has to be on the drive before it is done.
+struct Made {
+    src: PathBuf,
+    dst: PathBuf,
+    /// The file system it is on.
+    t: usize,
+    how: How,
+    /// What its line says once it is.
+    state: FileState,
+    /// The copy, open, when it may be the only one: then only this file is flushed and not all of the disk.
+    file: Option<Arc<File>>,
+    /// The copy as it was left.
+    own: Option<Own>,
+    /// The original's time, which the copy gets once it is on the drive.
+    time: Option<SystemTime>,
+    /// It is to replace another, and is not at `dst` yet.
+    swap: Option<Swap>,
+    /// Why it could not get its place or its time.
+    failed: Option<io::Error>,
+}
+
+impl Made {
+    /// Moved to `dst` in one step.
+    fn renamed(src: &Path, dst: &Path, folder: bool, state: FileState, t: usize) -> Self {
+        let (src, dst, how) = (src.into(), dst.into(), How::Renamed { folder });
+        Self { src, dst, t, how, state, file: None, own: None, time: None, swap: None, failed: None }
+    }
+
+    /// The copy is on the drive: it gets the time of its original, and one that replaces another its name, which is when the other
+    /// goes. False when it needs neither.
+    fn confirm(&mut self, prog: &Progress) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let Some(own) = self.own.as_mut().filter(|_| self.time.is_some() || self.swap.is_some()) else { return false };
+        let at = self.swap.as_ref().map_or(&self.dst, |s| &s.hidden);
+        let put = prog.turn(folder(&self.dst)).and_then(|turn| {
+            // one that was edited meanwhile keeps its own
+            if let Some(time) = self.time.filter(|_| own.is_at(at)) {
+                let _ = std::fs::set_times_nofollow(at, std::fs::FileTimes::new().set_modified(time));
+                if let Ok(now) = std::fs::symlink_metadata(at).map(|m| Stamp { text: own.stamp.text, ..Stamp::of(&m) }) {
+                    // the time as the drive keeps it, and nobody's edit since
+                    if now.modified.is_some_and(|now| near(now, time)) && (now.len, now.born) == (own.stamp.len, own.stamp.born) {
+                        own.stamp = now;
+                    }
+                }
+            }
+            let Some(swap) = &self.swap else { return Ok(true) };
+            if !own.is_at(&swap.hidden) {
+                return Err(io::Error::other("the copy changed meanwhile"));
+            }
+            put_over(&turn, &flush::Drives, &swap.hidden, &self.dst, Some(&swap.old))
+        });
+        match put {
+            Err(e) => self.failed = Some(if self.swap.is_some() { not_replaced(e) } else { e }),
+            Ok(replaced) => {
+                self.swap = None;
+                if !replaced {
+                    self.state = FileState::Done;
+                }
+            }
+        }
+        true
+    }
+}
+
+fn not_replaced(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::Interrupted {
+        return e;
+    }
+    io::Error::other(format!("Not replaced: {}", reason(&e)))
+}
+
+/// What is there all the same when a drive did not take something. `old`: whether the one it was to replace still is, None when it
+/// is replaced.
+fn still_there(moved: bool, old: Option<bool>, state: &FileState) -> &'static str {
+    match (state, old) {
+        (FileState::Replaced, Some(true)) if moved => ". The original and the one that was there are still there",
+        (FileState::Replaced, Some(true)) => ". The one that was there is still there",
+        (FileState::Replaced, None) if moved => ". The one that was there is replaced, and the original is still there",
+        (FileState::Replaced, None) => ". The one that was there is replaced",
+        _ if moved => ". The original is still there",
+        _ => "",
+    }
+}
+
+/// A copy that waits under a hidden name beside the one it replaces.
+struct Swap {
+    hidden: PathBuf,
+    /// What is to be replaced, as it was when that was asked.
+    old: Stamp,
+}
+
+/// Whether an error of a move in one step says that there is no such step from here to there, and nothing else: only then is it to be
+/// copied.
+fn must_copy(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::CrossesDevices || no_such_step(e)
+}
+
+/// Why something was not moved in one step, `over` another or not. That the original is still there is sure only where nothing was
+/// tried: a drive can say of a move that it failed and have made it.
+fn not_moved(e: io::Error, over: bool) -> io::Error {
+    let tried = e.raw_os_error().is_some() && e.kind() != io::ErrorKind::AlreadyExists;
+    if tried || e.kind() == io::ErrorKind::Interrupted {
+        return e;
+    }
+    let e = if over { not_replaced(e) } else { e };
+    io::Error::other(format!("{}. The original is still there", reason(&e)))
+}
+
+/// Keeps other windows from putting `p` back until the answer is dropped, when that is in a trash. An error while one does.
+fn not_restored(p: &Path) -> io::Result<Option<Claim>> {
+    let item = |root: &Path| Some(p.strip_prefix(root.join("files")).ok()?.iter().next()?.to_owned());
+    match trash_of(p).and_then(|root| Some((Bin::at(&root).ok()?, item(&root)?))) {
+        Some((bin, item)) => bin.keeps(&item),
+        None => Ok(None),
+    }
+}
+
+/// `dst` as every drive has it: on some, names that differ only in their letter case are one.
+fn any_case(dst: &Path) -> String {
+    dst.to_string_lossy().to_lowercase()
+}
+
+/// A transfer on its way.
+struct Run<'a> {
     mv: bool,
-    ask: &mut dyn FnMut(&Path, &Path) -> Option<Decision>,
-    stats: &mut Stats,
-    prog: &Progress,
-) -> io::Result<()> {
-    let sm = match std::fs::symlink_metadata(src) {
-        Ok(m) => m,
-        Err(err) => {
-            prog.begin(src, dst, false, 0);
-            prog.end_err(src, &err);
-            return Err(err);
+    dest: &'a Path,
+    ask: &'a mut dyn FnMut(&Path, &Path) -> Option<Decision>,
+    prog: &'a Progress,
+    drive: Arc<dyn Drive>,
+    stats: Stats,
+    /// The file systems it writes to; more than one when another is mounted somewhere in the destination.
+    targets: Vec<Target>,
+    /// What waits for a flush, in the order it was made.
+    made: Vec<Made>,
+    /// Its names, by [`any_case`].
+    names: HashSet<String>,
+    /// The folders in which nothing is left of a Minos that was killed ([`hidden::clean`]).
+    cleaned: HashSet<PathBuf>,
+    /// Folders whose contents were moved, each after the ones in it: they go after that, when they are empty.
+    left: Vec<PathBuf>,
+    /// The files it asked about have their contents read for so long.
+    reads: Reads,
+    /// The drive did not take what was written to it: nothing more goes there.
+    broken: bool,
+}
+
+impl Run<'_> {
+    /// A flush failed, or a turn was waited for in vain: nothing more is begun.
+    fn ended(&self) -> bool {
+        self.broken || self.prog.busy.load(Ordering::Relaxed)
+    }
+
+    /// One item into the destination; where it ended up.
+    fn bring(&mut self, src: &Path) -> io::Result<PathBuf> {
+        if self.ended() {
+            return Err(cancelled());
         }
-    };
-    let parent = dst.parent().unwrap_or(Path::new("/"));
-    let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if sm.is_dir() {
-        match std::fs::symlink_metadata(dst) {
-            Ok(dm) if dm.is_dir() => {} // the same folder is there: merge into it
+        let dest = self.dest;
+        let refused = refuse_root(src).and_then(|()| {
+            // by a link too: the drive says of such a move only that it cannot be, as of a step that it does not know
+            let real = |p: &Path| p.canonicalize().ok();
+            let itself = || {
+                std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) && real(dest).zip(real(src)).is_some_and(|(d, s)| d.starts_with(s))
+            };
+            if src.is_dir() && dest.starts_with(src) || itself() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy or move a folder into itself"));
+            }
+            if self.mv {
+                not_restored(src)?;
+            }
+            src.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))
+        });
+        let name = match refused {
+            Ok(n) => n,
+            Err(e) => {
+                self.prog.begin(src, dest, src.is_dir(), 0);
+                self.prog.end_err(src, &e);
+                return Err(e);
+            }
+        };
+        let t = self.target(dest);
+        if src.parent() != Some(dest) {
+            let dst = dest.join(name);
+            return self.merge(src, &dst, t).map(|()| dst);
+        }
+        if self.mv {
+            return Ok(src.to_path_buf());
+        }
+        // copying into the folder it is already in: a numbered copy
+        let name = name.to_string_lossy();
+        if self.targets[t].place.kind == Kind::Removable {
+            let dst = unique_path(dest, &name)?;
+            return self.merge(src, &dst, t).map(|()| dst);
+        }
+        self.prog.begin(src, dest, src.is_dir(), 0);
+        let copied = first_free(candidates(dest, &name).filter(|p| p != src), |dst| copy_recursive(self.prog, src, dst));
+        match &copied {
             Ok(_) => {
-                // a file is in the way of this folder
-                match ask(src, dst).ok_or_else(cancelled)? {
-                    Decision::Skip | Decision::Replace => {
-                        // a file is never silently swapped for a folder
-                        stats.skipped += 1;
-                        prog.begin(src, dst, true, 0);
-                        prog.end(src, FileState::Skipped);
-                        return Ok(());
-                    }
-                    Decision::KeepBoth => {
-                        stats.kept_both += 1;
-                        return merge(src, &unique_path(parent, &name), mv, ask, stats, prog);
-                    }
-                }
+                self.prog.end(src, FileState::Done);
+                self.stats.copied += 1;
             }
-            Err(_) => {
-                if mv && std::fs::rename(src, dst).is_ok() {
-                    stats.copied += 1;
-                    prog.begin(src, dst, true, 0);
-                    prog.end(src, FileState::Done);
-                    return Ok(());
-                }
-            }
+            Err(e) => self.prog.end_err(src, e),
         }
-        let opened = std::fs::create_dir_all(dst).and_then(|()| std::fs::read_dir(src));
-        let entries = match opened {
-            Ok(rd) => rd,
+        copied
+    }
+
+    /// The file system that the folder `dir` is on, looked at before anything is written there.
+    fn target(&mut self, dir: &Path) -> usize {
+        use std::os::unix::fs::MetadataExt;
+        let dev = std::fs::metadata(dir).map_or(0, |m| m.dev());
+        self.targets.iter().position(|t| t.dev == dev).unwrap_or_else(|| {
+            let place = self.drive.place(dir);
+            self.targets.push(Target { dev, pace: Pace::of(place.kind), place, given: 0 });
+            self.targets.len() - 1
+        })
+    }
+
+    /// Whether what is put there has to be on the drive before it counts: on one that can be pulled out always, elsewhere only
+    /// when something goes for it, the original of a copy or what it replaces. Never where there is nothing to flush.
+    fn waits(&self, t: usize, goes: bool) -> bool {
+        match &self.targets[t].place {
+            p if p.kind == Kind::Removable => true,
+            p => goes && (p.kind == Kind::Fixed || p.at.is_some()),
+        }
+    }
+
+    /// `src` to `dst`, on the file system `t`: a folder into the one that is there, a file as [`Run::put_file`].
+    fn merge(&mut self, src: &Path, dst: &Path, mut t: usize) -> io::Result<()> {
+        if self.ended() {
+            return Err(cancelled());
+        }
+        let prog = self.prog;
+        let sm = match std::fs::symlink_metadata(src) {
+            Ok(m) => m,
             Err(err) => {
-                prog.begin(src, dst, true, 0);
+                prog.begin(src, dst, false, 0);
                 prog.end_err(src, &err);
                 return Err(err);
             }
         };
-        for e in entries {
-            let e = match e {
-                Ok(e) => e,
+        let parent = folder(dst);
+        let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if sm.is_dir() {
+            if prog.cancelled() {
+                return Err(cancelled());
+            }
+            match there(dst) {
+                Err(err) => {
+                    prog.begin(src, dst, true, 0);
+                    prog.end_err(src, &err);
+                    return Err(err);
+                }
+                // the same folder is there: merge into it (and another drive may be mounted there)
+                Ok(Some(dm)) if dm.is_dir() => t = self.target(dst),
+                Ok(Some(_)) => {
+                    // a file is in the way of this folder
+                    match (self.ask)(src, dst).ok_or_else(cancelled)? {
+                        Decision::Skip | Decision::Replace => {
+                            // a file is never silently swapped for a folder
+                            self.stats.skipped += 1;
+                            prog.begin(src, dst, true, 0);
+                            prog.end(src, FileState::Skipped);
+                            return Ok(());
+                        }
+                        Decision::KeepBoth => {
+                            self.stats.kept_both += 1;
+                            return self.merge(src, &unique_path(parent, &name)?, t);
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let moved = if self.mv { self.one_step(src, dst, None) } else { Err(io::ErrorKind::CrossesDevices.into()) };
+                    match moved {
+                        Ok(_) => {
+                            prog.begin(src, dst, true, 0);
+                            return self.placed(Made::renamed(src, dst, true, FileState::Done, t), self.waits(t, false));
+                        }
+                        // or a folder has the name by now: into that one
+                        Err(e) if must_copy(&e) || e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => {
+                            let e = not_moved(e, false);
+                            prog.begin(src, dst, true, 0);
+                            prog.end_err(src, &e);
+                            return Err(e);
+                        }
+                    }
+                    if self.waits(t, self.mv) {
+                        self.targets[t].given += LEAST;
+                    }
+                }
+            }
+            let opened = make_dirs(prog, dst).and_then(|_| std::fs::read_dir(src));
+            let entries = match opened {
+                Ok(rd) => rd,
                 Err(err) => {
                     prog.begin(src, dst, true, 0);
                     prog.end_err(src, &err);
                     return Err(err);
                 }
             };
-            let (from, to) = (e.path(), dst.join(e.file_name()));
-            match merge(&from, &to, mv, ask, stats, prog) {
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => return Err(err),
-                Err(err) => stats.errors.push(format!("{}: {err}", from.display())),
-                Ok(()) => {}
+            for e in entries {
+                let e = match e {
+                    Ok(e) => e,
+                    Err(err) => {
+                        prog.begin(src, dst, true, 0);
+                        prog.end_err(src, &err);
+                        return Err(err);
+                    }
+                };
+                let (from, to) = (e.path(), dst.join(e.file_name()));
+                match self.merge(&from, &to, t) {
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => return Err(err),
+                    Err(err) => self.stats.errors.push(format!("{}: {err}", from.display())),
+                    Ok(()) => {}
+                }
+            }
+            if self.mv && self.waiting() {
+                self.left.push(src.to_path_buf());
+            } else if self.mv {
+                let _ = std::fs::remove_dir(src); // only works once it is empty
+            }
+            return Ok(());
+        }
+        prog.at(src);
+        prog.begin(src, dst, false, sm.len());
+        self.put_file(src, dst, &sm, parent, &name, t).inspect_err(|err| prog.end_err(src, err))
+    }
+
+    /// The file part of [`Run::merge`]: put the file `src` at `dst`, asking when another is there.
+    fn put_file(&mut self, src: &Path, dst: &Path, sm: &Metadata, parent: &Path, name: &str, t: usize) -> io::Result<()> {
+        if self.prog.cancelled() {
+            return Err(cancelled());
+        }
+        // one of this name out of another folder may still wait to take it, or for its time: that one goes first
+        if self.names.contains(&any_case(dst)) {
+            self.settle().map_err(|_| cancelled())?;
+        }
+        let left_alone = match there(dst)? {
+            None => return self.put(src, dst, sm.len(), FileState::Done, None, t),
+            // a folder is in the way of this file: keep both, never touch the folder
+            Some(dm) if dm.is_dir() => return self.put(src, &unique_path(parent, name)?, sm.len(), FileState::KeptBoth, None, t),
+            Some(dm) if identical(src, dst, sm, &dm) => {
+                self.stats.same += 1;
+                FileState::Same
+            }
+            Some(dm) => {
+                // the one that is asked about, and no other that is there by then
+                let old = Stamp::of(&dm).with(|| self.reads.read(|| content(dst)));
+                match (self.ask)(src, dst).ok_or_else(cancelled)? {
+                    Decision::Replace => return self.put(src, dst, sm.len(), FileState::Replaced, Some(old), t),
+                    Decision::KeepBoth => return self.put(src, &unique_path(parent, name)?, sm.len(), FileState::KeptBoth, None, t),
+                    Decision::Skip => {
+                        self.stats.skipped += 1;
+                        FileState::Skipped
+                    }
+                }
+            }
+        };
+        self.prog.add(sm.len());
+        self.prog.end(src, left_alone);
+        self.prog.file_done();
+        Ok(())
+    }
+
+    /// [`put_over`] for what is moved within one drive. That is asked first: the turn on one drive must not wait for another.
+    fn one_step(&self, src: &Path, dst: &Path, old: Option<&Stamp>) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let drive = |p| std::fs::metadata(folder(p)).map(|m| m.dev());
+        if drive(src)? != drive(dst)? {
+            return Err(io::ErrorKind::CrossesDevices.into());
+        }
+        put_over(&self.prog.turn(folder(dst))?, &*self.drive, src, dst, old)
+    }
+
+    /// Put the file `src` at `dst`, over `old` and nothing else: moved when asked, and copied where there is no such step. A copy over
+    /// another is written beside it first, then swapped in ([`Made::confirm`]), so a failure halfway never leaves a half-written file
+    /// where a good one was.
+    fn put(&mut self, src: &Path, dst: &Path, len: u64, state: FileState, old: Option<Stamp>, t: usize) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        if self.mv {
+            match self.one_step(src, dst, old.as_ref()) {
+                Ok(replaced) => {
+                    self.prog.add(len);
+                    let state = if old.is_some() && !replaced { FileState::Done } else { state };
+                    return self.placed(Made::renamed(src, dst, false, state, t), self.waits(t, false));
+                }
+                Err(e) if must_copy(&e) => {}
+                Err(e) => return Err(not_moved(e, old.is_some())),
             }
         }
-        if mv {
-            let _ = std::fs::remove_dir(src); // only works once it is empty
+        let over = old.is_some();
+        let mut to = dst.to_path_buf();
+        if over {
+            let dir = folder(dst);
+            if self.cleaned.insert(dir.to_path_buf()) {
+                hidden::clean(dir);
+            }
+            to = hidden::path(dir, None)?;
         }
-        return Ok(());
-    }
-    prog.at(src);
-    prog.begin(src, dst, false, sm.len());
-    match put_file(src, dst, &sm, parent, &name, mv, ask, stats, prog) {
-        Ok(state) => {
-            prog.end(src, state);
-            prog.file_done();
+        let waits = self.waits(t, self.mv || over);
+        let far = self.targets[t].place.kind == Kind::Far;
+        // a cloud folder uploads what is written, and does not hear of another time after that
+        let later = waits && !far;
+        // its name is in the folder that is held open, so that these two are all there is to flush
+        let alone = waits && self.targets[t].place.kind == Kind::Fixed && !self.waiting() && dst.parent() == Some(self.dest) && {
+            let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+            let held = self.targets[t].place.at.as_ref().and_then(|at| at.metadata().ok()).map(id);
+            held.is_some() && held == std::fs::metadata(self.dest).ok().map(id)
+        };
+        let prog = self.prog;
+        let mut copied = loop {
+            let before = prog.done_bytes.load(Ordering::Relaxed);
+            match copy_file(src, &to, prog, !later, &mut |w, n| if waits { self.wrote(w, n, t) } else { Ok(()) }) {
+                // what is to be replaced still takes its room
+                Err(e)
+                    if matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
+                        && self.made.iter().any(|m| m.swap.is_some()) =>
+                {
+                    prog.done_bytes.store(before, Ordering::Relaxed);
+                    self.settle().map_err(|_| cancelled())?;
+                }
+                Err(e) if self.broken && e.kind() != io::ErrorKind::Interrupted => {
+                    let old = old.as_ref().is_some_and(|old| old.is_at(dst));
+                    return Err(io::Error::other(format!("{}{}", reason(&e), still_there(self.mv, Some(old), &state))));
+                }
+                r => break r?,
+            }
+        };
+        if let (true, Some(f)) = (waits, &copied.file) {
+            // of an empty file nothing was heard; the folder may be one that cannot be opened
+            self.targets[t].place.at.get_or_insert_with(|| f.clone());
+        }
+        let time = copied.was.modified.filter(|_| later && copied.file.is_some());
+        let kept = if alone { copied.file.clone() } else { None };
+        let mut own = Own { stamp: copied.now, far };
+        let closed = copied.file.take().and_then(Arc::into_inner).map_or(Ok(()), close).and_then(|()| {
+            // a server can give it another time once it is closed
+            let now = if far { Stamp { text: own.stamp.text, ..Stamp::of(&std::fs::symlink_metadata(&to)?) } } else { own.stamp.clone() };
+            if now.len == own.stamp.len {
+                own.stamp = now;
+            }
             Ok(())
+        });
+        if let Err(e) = closed {
+            let stays = self.take_back(&own, &to, src);
+            return Err(if stays.is_empty() || over { e } else { io::Error::other(format!("{}{stays}", reason(&e))) });
         }
-        Err(err) => {
-            prog.end_err(src, &err);
-            Err(err)
+        let swap = old.map(|old| Swap { hidden: to, old });
+        let (src, dst, how) = (src.into(), dst.into(), if self.mv { How::Moved(copied.was) } else { How::Copied });
+        self.placed(Made { src, dst, t, how, state, file: kept, own: Some(own), time, swap, failed: copied.late }, waits)
+    }
+
+    /// [`Own::take_back`], unless another window is putting the original back out of the trash: it goes by this copy.
+    fn take_back(&self, own: &Own, at: &Path, src: &Path) -> &'static str {
+        match not_restored(src) {
+            Ok(_claim) => own.take_back(at, src, self.prog),
+            Err(_) => ". Its original is being restored just now, so the copy stays",
         }
+    }
+
+    /// Something is in its place. Where it has to be on the drive first, its line says that it is being written until
+    /// [`Run::settle`]; else it is done.
+    fn placed(&mut self, mut made: Made, waits: bool) -> io::Result<()> {
+        if !waits {
+            made.confirm(self.prog);
+            drop_hidden(std::slice::from_ref(&made));
+            let end = self.end(&made, &Ok(()));
+            self.prog.end(&made.src, end);
+            return Ok(());
+        }
+        self.prog.end(&made.src, FileState::Writing);
+        let t = &mut self.targets[made.t];
+        self.names.insert(any_case(&made.dst));
+        self.made.push(made);
+        t.given += LEAST;
+        if t.given >= t.pace.step {
+            // its line says already what went wrong
+            return self.settle().map_err(|_| cancelled());
+        }
+        Ok(())
+    }
+
+    /// `n` bytes more of the copy `w` went to the file system `t`: flushed every few.
+    fn wrote(&mut self, w: &Arc<File>, n: u64, t: usize) -> io::Result<()> {
+        let to = &mut self.targets[t];
+        // a folder that cannot be opened: any file on the drive will do
+        to.place.at.get_or_insert_with(|| w.clone());
+        to.given += n;
+        if to.given < to.pace.step {
+            return Ok(());
+        }
+        if to.place.kind == Kind::Fixed && self.made.is_empty() {
+            // nothing else waits, and the disk may have much to write for others
+            return self.flush(t, What::This, Some(w.clone()));
+        }
+        self.settle()
+    }
+
+    /// Something is not known to be on its drive yet.
+    fn waiting(&self) -> bool {
+        !self.made.is_empty() || !self.left.is_empty() || self.targets.iter().any(|t| t.given > 0)
+    }
+
+    /// The end, also after Cancel: what is in place is written out. False when it was not, or something was waited for in vain.
+    fn finish(&mut self) -> bool {
+        if self.waiting() {
+            self.prog.writing.store(true, Ordering::Relaxed);
+            let _ = self.settle();
+            self.prog.writing.store(false, Ordering::Relaxed);
+        }
+        !self.ended()
+    }
+
+    /// Flushes, and then what is in place is done ([`Made::confirm`]) and the originals of a move go. An error ends the transfer.
+    fn settle(&mut self) -> io::Result<()> {
+        let mut flushed = self.flush_all();
+        if flushed.is_ok() {
+            for m in &mut self.made {
+                if m.confirm(self.prog) {
+                    // to be flushed, though it is next to nothing
+                    let given = &mut self.targets[m.t].given;
+                    *given = (*given).max(1);
+                }
+            }
+            // the names and times they got: a second flush, for all of them again
+            flushed = self.flush_all();
+        }
+        let made = std::mem::take(&mut self.made);
+        self.names.clear();
+        drop_hidden(&made);
+        let ends = made.into_iter().map(|m| (self.end(&m, &flushed), m)).map(|(end, m)| (m.src, end)).collect();
+        self.prog.settle(ends);
+        for dir in std::mem::take(&mut self.left) {
+            if flushed.is_ok() {
+                let _ = std::fs::remove_dir(dir); // only works once it is empty
+            }
+        }
+        flushed
+    }
+
+    fn flush_all(&mut self) -> io::Result<()> {
+        // one file in the destination: the file, then its name there
+        let alone = match &self.made[..] {
+            [Made { file, .. }] if self.left.is_empty() => file.clone(),
+            _ => None,
+        };
+        for t in 0..self.targets.len() {
+            if self.targets[t].given == 0 {
+                continue;
+            }
+            let at = self.targets[t].place.at.clone();
+            match &alone {
+                Some(file) => {
+                    self.flush(t, What::This, Some(file.clone()))?;
+                    self.flush(t, What::This, at)?;
+                }
+                None => self.flush(t, What::All, at)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Has the drive of `t` write out, and waits. After an error (`Interrupted` when it was given up) nothing more goes there.
+    fn flush(&mut self, t: usize, what: What, at: Option<Arc<File>>) -> io::Result<()> {
+        let start = Instant::now();
+        let flushed = match at {
+            Some(at) => written(self.prog, self.drive.clone(), what, at),
+            None => Err(io::Error::other("Not written to the drive: its folder cannot be opened")),
+        };
+        let t = &mut self.targets[t];
+        t.pace.took(t.given, start.elapsed());
+        t.given = 0;
+        if flushed.is_err() {
+            self.broken = true;
+            self.targets.iter_mut().for_each(|t| t.given = 0);
+        }
+        flushed
+    }
+
+    /// What became of something in its place, after a flush that ended so: its line, and the counts.
+    fn end(&mut self, m: &Made, flushed: &io::Result<()>) -> FileState {
+        let ended = m.failed.as_ref().map_or(flushed.as_ref(), Err);
+        // it can have been put back out of the trash meanwhile
+        let moved = matches!(m.how, How::Moved(_)) && (ended.is_ok() || there(&m.src).is_ok_and(|o| o.is_some()));
+        let state = match (ended, &m.how) {
+            (Ok(_), How::Moved(was)) => {
+                let in_place = m.own.as_ref().is_some_and(|own| own.is_at(&m.dst));
+                remove_original(self.prog, &m.src, was, in_place).err().unwrap_or_else(|| m.state.clone())
+            }
+            (Ok(_), _) => m.state.clone(),
+            // it replaced nothing, and is gone again
+            (Err(e), _) if e.kind() == io::ErrorKind::Interrupted && m.swap.is_some() => FileState::Stopped,
+            (Err(e), _) if e.kind() == io::ErrorKind::Interrupted && moved => FileState::Kept,
+            (Err(e), _) if e.kind() == io::ErrorKind::Interrupted => FileState::Unwritten,
+            // it waited for its turn in vain, and is a whole copy
+            (Err(e), _) if e.kind() == io::ErrorKind::ResourceBusy && m.failed.is_some() => {
+                FileState::Failed(format!("Copied, but {}{}", reason(e), still_there(moved, None, &FileState::Done)))
+            }
+            (Err(e), _) => {
+                // it may have holes. One that has replaced another did so once it was on the drive, and is all there is
+                let stays = match (&m.swap, &m.own) {
+                    (None, Some(own)) if m.state != FileState::Replaced => self.take_back(own, &m.dst, &m.src),
+                    _ => "",
+                };
+                let old = m.swap.as_ref().map(|s| s.old.is_at(&m.dst));
+                FileState::Failed(format!("{}{}{stays}", reason(e), still_there(moved, old, &m.state)))
+            }
+        };
+        match &state {
+            FileState::Done => self.stats.copied += 1,
+            FileState::Replaced => self.stats.replaced += 1,
+            FileState::KeptBoth => self.stats.kept_both += 1,
+            FileState::Failed(why) => self.stats.errors.push(format!("{}: {why}", m.src.display())),
+            FileState::Kept => self.stats.kept += 1,
+            FileState::Unwritten => self.stats.unwritten += 1,
+            _ => {}
+        }
+        let done = matches!(state, FileState::Done | FileState::Replaced | FileState::KeptBoth);
+        if done && !matches!(m.how, How::Renamed { folder: true }) {
+            self.prog.file_done();
+        }
+        state
     }
 }
 
-/// The file part of [`merge`]: put the file `src` at `dst`, asking when another is there; what became of it.
-#[allow(clippy::too_many_arguments)]
-fn put_file(
-    src: &Path,
-    dst: &Path,
-    sm: &std::fs::Metadata,
-    parent: &Path,
-    name: &str,
-    mv: bool,
-    ask: &mut dyn FnMut(&Path, &Path) -> Option<Decision>,
-    stats: &mut Stats,
-    prog: &Progress,
-) -> io::Result<FileState> {
-    Ok(match std::fs::symlink_metadata(dst) {
-        Err(_) => {
-            put(src, dst, mv, prog)?;
-            stats.copied += 1;
-            FileState::Done
-        }
-        Ok(dm) if dm.is_dir() => {
-            // a folder is in the way of this file: keep both, never touch the folder
-            put(src, &unique_path(parent, name), mv, prog)?;
-            stats.kept_both += 1;
-            FileState::KeptBoth
-        }
-        Ok(dm) if identical(src, dst, sm, &dm) => {
-            stats.same += 1;
-            prog.add(sm.len());
-            FileState::Same
-        }
-        Ok(_) => match ask(src, dst).ok_or_else(cancelled)? {
-            Decision::Replace => {
-                put_over(src, dst, mv, prog)?;
-                stats.replaced += 1;
-                FileState::Replaced
-            }
-            Decision::Skip => {
-                stats.skipped += 1;
-                prog.add(sm.len());
-                FileState::Skipped
-            }
-            Decision::KeepBoth => {
-                put(src, &unique_path(parent, name), mv, prog)?;
-                stats.kept_both += 1;
-                FileState::KeptBoth
-            }
+/// Deletes the copies among `made` that did not take the place they were made for: nobody else has their names.
+fn drop_hidden(made: &[Made]) {
+    let hidden: Vec<PathBuf> = made.iter().filter_map(|m| m.swap.as_ref()).map(|s| s.hidden.clone()).collect();
+    if hidden.is_empty() {
+        return;
+    }
+    let start = Instant::now();
+    // a drive that hangs does not answer this either
+    flush::wait(
+        move || start.elapsed() > Duration::from_secs(1),
+        move || {
+            hidden.iter().for_each(|h| drop(std::fs::remove_file(h)));
+            Ok(())
         },
-    })
+    );
+}
+
+/// Has a drive write out, and waits for it: `Interrupted` when it was given up.
+fn written(prog: &Progress, drive: Arc<dyn Drive>, what: What, at: Arc<File>) -> io::Result<()> {
+    let flushed = flush::wait(
+        || prog.give_up.load(Ordering::Relaxed),
+        move || {
+            let r = drive.flush(what, &at);
+            drop(at);
+            r
+        },
+    );
+    match flushed {
+        Some(Ok(())) => Ok(()),
+        Some(Err(e)) => Err(io::Error::new(e.kind(), format!("Not written to the drive: {}", reason(&e)))),
+        None => Err(cancelled()),
+    }
+}
+
+/// What was unpacked into `place` (looked at before) is done as a copy is: on a drive that can be pulled out once it is written.
+/// The error is why it is not, [`UNWRITTEN`] when the drive was given up.
+pub fn write_out(place: flush::Place, prog: &Progress, drive: Arc<dyn Drive>) -> Result<(), String> {
+    let (Kind::Removable, Some(at)) = (place.kind, place.at) else { return Ok(()) };
+    prog.writing.store(true, Ordering::Relaxed);
+    let r = written(prog, drive, What::All, at);
+    prog.writing.store(false, Ordering::Relaxed);
+    r.map_err(|e| if e.kind() == io::ErrorKind::Interrupted { UNWRITTEN.into() } else { e.to_string() })
+}
+
+/// Deletes the original of a copy that is safe and was `in_place` just now, unless it is not what was copied any more. The copy is
+/// looked at before the turn on the drive of the original, or one drive would hold up the other: whatever another Minos does to the
+/// copy after that, it was told to do to this copy. The error is what became of it then.
+fn remove_original(prog: &Progress, src: &Path, was: &Stamp, in_place: bool) -> Result<(), FileState> {
+    let failed = |why: &str| Err(FileState::Failed(format!("Copied, but the {why}")));
+    if !in_place {
+        return failed("copy changed or went meanwhile, so the original stays");
+    }
+    let removed = prog.turn(folder(src)).and_then(|_turn| match Stamp::at(src)? {
+        Some(now) if now != *was => Ok(false),
+        Some(_) => std::fs::remove_file(src).map(|()| true),
+        None => Ok(true),
+    });
+    match removed {
+        Ok(false) => failed("original changed meanwhile, so it stays"),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(FileState::Kept),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => failed(&format!("original could not be removed: {}", reason(&e))),
+        _ => Ok(()),
+    }
 }
 
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     refuse_root(path)?;
+    if trash_of(path).is_some() || path.parent().is_some_and(leads_into_trash) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "in the trash it keeps its name, or it could not be put back"));
+    }
     if new_name.is_empty() || new_name.contains('/') || new_name.contains('\\') || new_name == "." || new_name == ".." {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid name"));
     }
     let dst = path.with_file_name(new_name);
-    if dst.exists() {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "a file with that name exists"));
+    let turn = Turn::at(folder(path))?;
+    match rename_in(&turn, path, &dst) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && other_case(path, &dst) => change_case(&turn, path, &dst),
+        r => r,
     }
-    std::fs::rename(path, &dst)?;
+    .map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => io::Error::new(e.kind(), "a file with that name exists"),
+        _ => e,
+    })?;
     Ok(dst)
 }
 
+/// Whether what "is" at `dst` is `path` itself: only its letter case is to change, and the drive has one name for both (FAT, exFAT,
+/// some network folders).
+fn other_case(path: &Path, dst: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::symlink_metadata(p).map(|m| (m.dev(), m.ino())).ok();
+    path != dst && any_case(path) == any_case(dst) && id(path).is_some_and(|this| id(dst) == Some(this))
+}
+
+/// Such a drive does nothing when it is asked for the other letters, so the way there is by a name in between. It is not a hidden
+/// one: a Minos killed there leaves the file where it is seen.
+fn change_case(turn: &Turn, path: &Path, dst: &Path) -> io::Result<()> {
+    let name = dst.file_name().unwrap_or_default().to_string_lossy();
+    let between = first_free(candidates(folder(dst), &name), |to| rename_in(turn, path, to))?;
+    rename_in(turn, &between, dst).map_err(|e| match rename_in(turn, &between, path) {
+        Ok(()) => e,
+        Err(_) => io::Error::other(format!("{}. It is called {} now", reason(&e), name_of(&between))),
+    })
+}
+
 pub fn new_folder(dir: &Path) -> io::Result<PathBuf> {
-    let p = unique_path(dir, "New folder");
-    std::fs::create_dir(&p)?;
-    Ok(p)
+    refuse_trash(dir)?;
+    make_folder(&Progress::default(), dir, "New folder")
 }
 
 pub fn new_file(dir: &Path) -> io::Result<PathBuf> {
-    let p = unique_path(dir, "New file");
-    std::fs::File::create_new(&p)?;
-    Ok(p)
-}
-
-/// Send to the freedesktop trash (recoverable). Never deletes permanently.
-pub fn trash(path: &Path) -> Result<(), String> {
-    // A drive or filesystem root ("/", "C:\") has no parent. Never send one to the trash.
-    if path.parent().is_none() || path.as_os_str().is_empty() {
-        return Err("refusing to trash a drive or filesystem root".into());
-    }
-    trash::delete(path).map_err(|e| e.to_string())
+    refuse_trash(dir)?;
+    first_free(candidates(dir, "New file"), |p| make_new(&Progress::default(), p, |p| File::create_new(p).map(drop)))
 }
 
 /// The freedesktop trash of this user: `Trash` in the data directory (`$XDG_DATA_HOME`, else `~/.local/share`).
@@ -672,14 +1691,37 @@ pub fn trash_root() -> Option<PathBuf> {
     Some(base.join("Trash"))
 }
 
-/// Whether `dir` is the folder that holds the trashed files (the one the dock's Trash opens).
-pub fn is_trash_folder(dir: &Path) -> bool {
-    trash_root().is_some_and(|r| dir == r.join("files"))
+/// The trash that `p` is, or is a part of at any depth: the home trash, or this user's own on another drive. Only by its path
+/// (this is asked on every frame): whether a drive's trash may be used is looked at when something is done with it.
+pub fn trash_of(p: &Path) -> Option<PathBuf> {
+    let on_drive = || p.ancestors().find(|a| drive_top(a).is_some()).map(Path::to_path_buf);
+    trash_root().filter(|r| p.starts_with(r)).or_else(on_drive)
 }
 
-/// Whether `p` is the trash's `files` folder or anything inside it, at any depth (what a folder opened from the trash shows).
+/// Whether what is put into `dir` lands in a trash, also when `dir` is a link that leads into one. The drive is asked, and a slow
+/// one takes its time.
+pub fn leads_into_trash(dir: &Path) -> bool {
+    let home = || trash_root().and_then(|r| r.canonicalize().ok());
+    let leads = |d: PathBuf| trash_of(&d).is_some() || home().is_some_and(|r| d.starts_with(r));
+    trash_of(dir).is_some() || dir.canonicalize().is_ok_and(leads)
+}
+
+/// Nothing is made in a trash or in a folder that leads into one: it would have no record to be restored by.
+pub fn refuse_trash(dir: &Path) -> io::Result<()> {
+    if leads_into_trash(dir) {
+        return Err(io::Error::other("this folder is a trash, which takes only what is deleted"));
+    }
+    Ok(())
+}
+
+/// Whether `dir` is a folder that holds trashed files (the dock's Trash opens the home trash's).
+pub fn is_trash_folder(dir: &Path) -> bool {
+    trash_of(dir).is_some_and(|r| dir == r.join("files"))
+}
+
+/// Whether `p` is a trash's `files` folder or anything inside it, at any depth (what a folder opened from the trash shows).
 pub fn in_trash_tree(p: &Path) -> bool {
-    trash_root().is_some_and(|r| p.starts_with(r.join("files")))
+    trash_of(p).is_some_and(|r| p.starts_with(r.join("files")))
 }
 
 /// A folder of the trash (`files`, `info`) as a real directory: a missing one is None, one that is a link to somewhere else is
@@ -694,171 +1736,8 @@ fn trash_subdir(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// The items in the trash at `root` (the entries of its `files` folder), as they are when the user is asked: emptying deletes
-/// these and nothing that was trashed after the question.
-pub fn trash_items(root: &Path) -> Vec<PathBuf> {
-    let Some(files) = trash_subdir(root, "files").ok().flatten() else { return Vec::new() };
-    std::fs::read_dir(files).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default()
-}
-
-/// How old a record without an item must be before emptying removes it: the `trash` crate writes the record first and moves the
-/// item after it, so a younger one may belong to an item being trashed right now.
-const ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// What emptying the trash did: how many items went, and a line for each that did not.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Emptied {
-    pub removed: usize,
-    pub failed: Vec<String>,
-}
-
-/// Empty the trash at `root` for good: delete `items` (what [`trash_items`] listed when the user was asked; an item trashed after
-/// that stays) with their records in `info` (freedesktop trash specification), records left without an item for at least
-/// [`ORPHAN_AGE`], and the size cache. An item that is already gone is skipped; a failure is noted and the rest goes on. Only
-/// entries directly in `files` and `info` are touched, and a link is removed as a link, never followed; a `files` or `info` that
-/// is itself a link leaves that part untouched.
-pub fn empty_trash(root: &Path, items: &[PathBuf]) -> Emptied {
-    use std::os::unix::ffi::OsStrExt;
-    let mut out = Emptied::default();
-    let files = trash_subdir(root, "files").unwrap_or_else(|e| {
-        out.failed.push(e);
-        None
-    });
-    let info = trash_subdir(root, "info").unwrap_or_else(|e| {
-        out.failed.push(e);
-        None
-    });
-    if let Some(files) = &files {
-        for item in items {
-            let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if item.parent() != Some(files.as_path()) || item.file_name().is_none() {
-                out.failed.push(format!("{name}: not in the trash"));
-                continue;
-            }
-            // restored or deleted since the question
-            if matches!(std::fs::symlink_metadata(item), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-                continue;
-            }
-            match remove_item(item, info.as_deref().and_then(|i| record_of(i, item))) {
-                Ok(()) => out.removed += 1,
-                Err(e) => out.failed.push(format!("{name}: {e}")),
-            }
-        }
-    }
-    // a record whose item is gone (an earlier failure left it, or the item was removed by hand), once it is old enough not to
-    // belong to an item that is being trashed right now
-    if let (Some(info), Some(files)) = (&info, &files) {
-        let now = std::time::SystemTime::now();
-        for e in std::fs::read_dir(info).into_iter().flatten().flatten() {
-            let name = e.file_name();
-            let Some(item) = name.as_bytes().strip_suffix(b".trashinfo") else { continue };
-            if item.is_empty() || std::fs::symlink_metadata(files.join(std::ffi::OsStr::from_bytes(item))).is_ok() {
-                continue;
-            }
-            let p = e.path();
-            let old = std::fs::symlink_metadata(&p)
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= ORPHAN_AGE));
-            if old {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
-    let _ = std::fs::remove_file(root.join("directorysizes"));
-    out
-}
-
-/// Remove one item of the trash for good (a link as a link, never followed), then its record.
-fn remove_item(item: &Path, record: Option<PathBuf>) -> io::Result<()> {
-    remove_tree(item)?;
-    if let Some(r) = record {
-        let _ = std::fs::remove_file(r);
-    }
-    Ok(())
-}
-
-/// Remove `path` for good: a file or link as itself (a link is never followed), a folder with everything in it. A folder without
-/// the write bit (or without read or search permission) that the user owns gets it back first, as Windows does for read-only items;
-/// a folder owned by someone else is left as it is and named in the error.
-pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
-    if !std::fs::symlink_metadata(path)?.is_dir() {
-        return std::fs::remove_file(path);
-    }
-    let dir = open_dir_nofollow(path)?;
-    let meta = dir.metadata()?;
-    // every step below goes through the opened folder itself, so a swap of the path for a link changes nothing
-    let me = PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir)));
-    empty_dir(&me, &meta)?;
-    std::fs::remove_dir(path)
-}
-
-/// The folder `path` itself, not what a link there points to, opened without needing any permission on it (O_PATH).
-fn open_dir_nofollow(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY).open(path)
-}
-
-/// Remove everything inside the folder `me` (its opened handle, with its `meta`). On "permission denied" the owner's own rights
-/// on this folder are added once and the step is tried again.
-fn empty_dir(me: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let fixed = std::cell::Cell::new(false);
-    let fix = || -> io::Result<()> {
-        fixed.set(true);
-        let uid = unsafe { libc::geteuid() };
-        if std::os::unix::fs::MetadataExt::uid(meta) != uid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("owned by {}, not by you, so it cannot be changed", owner_name(std::os::unix::fs::MetadataExt::uid(meta))),
-            ));
-        }
-        std::fs::set_permissions(me, std::fs::Permissions::from_mode(meta.permissions().mode() & 0o7777 | 0o700))
-    };
-    let rd = match std::fs::read_dir(me) {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            fix()?;
-            std::fs::read_dir(me)?
-        }
-        r => r?,
-    };
-    let names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
-    let mut first: Option<io::Error> = None;
-    for name in names {
-        let child = me.join(&name);
-        let mut r = remove_tree(&child);
-        if matches!(&r, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) && !fixed.get() {
-            r = fix().and_then(|()| remove_tree(&child));
-        }
-        if let Err(e) = r {
-            first.get_or_insert_with(|| io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy())));
-        }
-    }
-    first.map_or(Ok(()), Err)
-}
-
-/// The account name of `uid`, or the number when the system does not know it.
-fn owner_name(uid: u32) -> String {
-    let mut buf = vec![0u8; 4096];
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut res: *mut libc::passwd = std::ptr::null_mut();
-    let rc = unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut res) };
-    if rc == 0 && !res.is_null() {
-        unsafe { std::ffi::CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned()
-    } else {
-        format!("user {uid}")
-    }
-}
-
-/// Where the record of `item` (an entry of `Trash/files`) is: `Trash/info/<name>.trashinfo`.
-/// The name is kept byte for byte, so a name that is not UTF-8 finds its own record.
-fn record_of(info: &Path, item: &Path) -> Option<PathBuf> {
-    let mut name = item.file_name()?.to_os_string();
-    name.push(".trashinfo");
-    Some(info.join(name))
-}
-
 /// Whether `item` is inside the trash's `files` folder `files` at any depth, by a path of real folders only: no `..`, and no
-/// link on the way (a trashed link to a folder is listed by its target, but nothing outside the trash is ever deleted).
+/// link on the way (a trashed link to a folder is listed by its target).
 fn inside_files(files: &Path, item: &Path) -> bool {
     let Ok(rest) = item.strip_prefix(files) else { return false };
     if rest.as_os_str().is_empty() || rest.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
@@ -872,35 +1751,6 @@ fn inside_files(files: &Path, item: &Path) -> bool {
         dir = d.parent();
     }
     true
-}
-
-/// Delete the chosen items of the trash at `root` for good: an item of `files` with its record, or an item inside a trashed folder
-/// (it has no record of its own). An item outside the trash is refused; a failure is noted and the rest goes on; links are
-/// removed as links.
-pub fn delete_from_trash(root: &Path, items: &[PathBuf]) -> Emptied {
-    let mut out = Emptied::default();
-    let (files, info) = match (trash_subdir(root, "files"), trash_subdir(root, "info")) {
-        (Ok(Some(f)), Ok(i)) => (f, i.and_then(|i| i.is_dir().then_some(i))),
-        (Err(e), _) | (_, Err(e)) => {
-            out.failed.push(e);
-            return out;
-        }
-        _ => return out,
-    };
-    for item in items {
-        let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if !inside_files(&files, item) {
-            out.failed.push(format!("{name}: not in the trash"));
-            continue;
-        }
-        let record = if item.parent() == Some(files.as_path()) { info.as_deref().and_then(|i| record_of(i, item)) } else { None };
-        match remove_item(item, record) {
-            Ok(()) => out.removed += 1,
-            Err(e) => out.failed.push(format!("{name}: {e}")),
-        }
-    }
-    let _ = std::fs::remove_file(root.join("directorysizes"));
-    out
 }
 
 /// What restoring did: how many items went back, and a line for each that did not.
@@ -952,6 +1802,9 @@ fn original_place(top: &Path, from: PathBuf) -> Result<PathBuf, String> {
     if from.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return Err("its record names a place with \"..\" in it".into());
     }
+    if from.as_os_str().len() >= libc::PATH_MAX as usize {
+        return Err("its record names a place that is too long to be one".into());
+    }
     let dest = if from.is_absolute() { from } else { top.join(from) };
     if dest.file_name().is_none() {
         return Err("its record names no file".into());
@@ -963,44 +1816,35 @@ fn taken(dest: &Path) -> String {
     format!("{} already exists, so it stays in the trash", dest.display())
 }
 
-/// Move `from` to `to` only if nothing is at `to`, in one step the kernel makes (`renameat2` with `RENAME_NOREPLACE`): a file
-/// created there a moment ago is never replaced, not even an empty folder. A name that is taken is `AlreadyExists`; another
-/// filesystem is `CrossesDevices`.
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| {
-        std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name with a NUL in it"))
-    };
-    let (a, b) = (c(from)?, c(to)?);
-    // SAFETY: both are valid NUL-terminated strings that outlive the call.
-    let r = unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_NOREPLACE) };
-    if r == 0 {
-        return Ok(());
-    }
-    let e = io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => {
-            Err(io::Error::new(io::ErrorKind::Unsupported, "this filesystem cannot move without the risk of replacing a file"))
-        }
-        _ => Err(e),
-    }
+/// Move `from` to `to` only if nothing is at `to`, not even an empty folder ([`Dir::move_in`]). A name that is taken is
+/// `AlreadyExists`, another filesystem `CrossesDevices`, and a drive that cannot tell what is there is an error too.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let ((dir, name), (into, new)) = (beside(from)?, beside(to)?);
+    dir.move_to(name, &into, new)
+}
+
+/// The same in a turn on that drive which somebody has.
+pub(crate) fn rename_in(turn: &Turn, from: &Path, to: &Path) -> io::Result<()> {
+    let ((dir, name), (into, new)) = (beside(from)?, beside(to)?);
+    dir.move_in(turn, name, &into, new)
 }
 
 /// Copy the file, link or folder `src` to `dst`, which must not exist (nothing is overwritten): files in pieces by [`copy_file`],
-/// links as links, folders with what is in them and their permissions and times. What is neither is refused.
-fn copy_new(src: &Path, dst: &Path, prog: &Progress) -> io::Result<()> {
+/// links as links, folders with what is in them and their permissions and times. What is neither is refused. `made` gets each: a
+/// file or link as it was left, a folder (None) after what is in it.
+fn copy_new(src: &Path, dst: &Path, prog: &Progress, made: &mut Vec<(PathBuf, Option<Stamp>)>) -> io::Result<()> {
     let m = std::fs::symlink_metadata(src)?;
     if !m.is_dir() {
-        if !m.is_file() && !m.file_type().is_symlink() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file, link or folder"));
-        }
-        return copy_file(src, dst, prog);
+        let copied = copy_file(src, dst, prog, true, &mut |_, _| Ok(()))?;
+        made.push((dst.to_path_buf(), Some(copied.now)));
+        return copied.file.and_then(Arc::into_inner).map_or(Ok(()), close);
     }
     std::fs::create_dir(dst)?;
     for e in std::fs::read_dir(src)? {
         let e = e?;
-        copy_new(&e.path(), &dst.join(e.file_name()), prog)?;
+        copy_new(&e.path(), &dst.join(e.file_name()), prog, made)?;
     }
+    made.push((dst.to_path_buf(), None));
     std::fs::set_permissions(dst, m.permissions())?;
     if let Ok(t) = m.modified() {
         std::fs::File::open(dst)?.set_modified(t)?;
@@ -1035,43 +1879,157 @@ fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
     Ok(ma.len() == mb.len())
 }
 
-/// Put the trashed `item` at `dest` and drop its `record`. On the same filesystem it is one rename that cannot replace anything.
-/// On another it is copied into a folder of its own next to `dest`, checked, written to the disk, moved to `dest` only if that
-/// is still free, and only then removed from the trash; any failure leaves the trashed item whole, removes only that copy, and
-/// never touches what is at `dest`.
-fn put_back(item: &Path, dest: &Path, record: &Path) -> Result<(), String> {
+/// Put the item `name` of the trash `bin`, which is at `item`, at `dest` and drop its record. On the same filesystem it is one rename
+/// that cannot replace anything. On another it is copied under a hidden name next to `dest`, checked, written to the disk, moved to
+/// `dest` only if that is still free, and only then removed from the trash; any failure leaves the trashed item whole, removes only
+/// that copy, and never touches what else is at `dest`. When only the removal fails, restoring the item again does what is left of it.
+/// `alone` is why another window could be doing the same, if it could: then nothing is copied.
+fn put_back(bin: &Bin, item: &Path, dest: &Path, drive: &dyn Drive, alone: Result<(), String>) -> Result<(), String> {
     let fail = |e: io::Error| format!("{}: {e}", dest.display());
+    let (name, files) = (item.file_name().unwrap_or_default(), bin.files().ok_or("not in the trash")?);
     match rename_no_replace(item, dest) {
         Ok(()) => {
-            let _ = std::fs::remove_file(record);
+            bin.drop_record(name);
             return Ok(());
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(taken(dest)),
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
         Err(e) => return Err(fail(e)),
     }
+    alone.map_err(|why| {
+        let needs = "on another drive it has to be copied, and that needs a lock on its record";
+        format!("{}: {needs} ({why}), so it stays in the trash", dest.display())
+    })?;
+    let was = files.look(name).map_err(fail)?;
     // the place is on another filesystem than the trash (the kernel says so before it looks at the place): a taken place is
     // named before anything is copied; place_copy checks again in the step that moves the copy there
-    if std::fs::symlink_metadata(dest).is_ok() {
+    let parent = folder(dest);
+    let at = File::open(parent).map_err(fail)?;
+    let mut made = vec![];
+    if there(dest).map_err(fail)?.is_none() {
+        made = place_copy(item, dest)?;
+    } else if holds(dest, item).unwrap_or(false) {
+        sync_tree(dest).map_err(fail)?;
+    } else {
         return Err(taken(dest));
     }
-    place_copy(item, dest)?;
-    remove_item(item, Some(record.to_path_buf()))
-        .map_err(|e| format!("{}: put back, but it could not be removed from the trash: {e}", dest.display()))
+    let far = drive.place(parent).kind == Kind::Far;
+    // its name, and those of the folders made for it now or by an earlier try, are above what was synced
+    if let Err(e) = drive.flush(What::All, &at) {
+        // the next try would take the copy for one that is safe
+        let stays = take_copy_back(made, far, dest, item);
+        return Err(format!("{}: not written to the drive, so it stays in the trash: {}{stays}", dest.display(), reason(&e)));
+    }
+    let in_place = |(p, file): &(PathBuf, Option<Stamp>)| match file {
+        Some(stamp) => Own { stamp: stamp.clone(), far }.is_at(p),
+        None => std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()),
+    };
+    if !(if made.is_empty() { holds(dest, item).unwrap_or(false) } else { made.iter().all(in_place) }) {
+        return Err(format!("{}: the copy changed meanwhile, so it stays in the trash too", dest.display()));
+    }
+    // a program can still have it open and write to it
+    if !made.is_empty() && !same_tree(item, dest).unwrap_or(false) {
+        return Err(format!("{}: it changed while it was restored, so it stays in the trash too", dest.display()));
+    }
+    files.remove(name, Some(was)).map_err(|e| {
+        format!("{}: put back, but it could not be removed from the trash: {e}. Restore it again to try once more", dest.display())
+    })?;
+    bin.drop_record(name);
+    Ok(())
+}
+
+/// Takes back what a restore of `item` to `dest` `made` ([`copy_new`]), file by file: what somebody else put there or changed by now
+/// stays, and so do the folders it is in. What there is to say when something stayed.
+fn take_copy_back(made: Vec<(PathBuf, Option<Stamp>)>, far: bool, dest: &Path, item: &Path) -> &'static str {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = |p: &Path| std::fs::symlink_metadata(p).ok().filter(Metadata::is_dir).map(|m| m.permissions());
+    // nothing goes out of a folder that is read-only, as its original in the trash is
+    let mut shut = vec![];
+    for (p, _) in made.iter().rev().filter(|(_, file)| file.is_none()) {
+        if let Some(rights) = folder(p).filter(|r| r.mode() & 0o300 != 0o300) {
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(rights.mode() | 0o700));
+            shut.push((p.clone(), rights));
+        }
+    }
+    let (prog, mut stays) = (Progress::default(), "");
+    for (p, file) in made {
+        let part = ". Part of the copy is still there";
+        let kept = match file {
+            Some(stamp) if p == dest => Own { stamp, far }.take_back(&p, item, &prog),
+            Some(stamp) => {
+                let original = item.join(p.strip_prefix(dest).unwrap_or(&p));
+                let own = Own { stamp, far };
+                match own.take_back(&p, &original, &prog) {
+                    "" => "",
+                    _ => part,
+                }
+            }
+            None if std::fs::remove_dir(&p).is_err_and(|e| e.kind() != io::ErrorKind::NotFound) => part,
+            None => "",
+        };
+        stays = if kept.is_empty() { stays } else { kept };
+    }
+    for (p, rights) in shut {
+        if folder(&p).is_some() {
+            let _ = std::fs::set_permissions(&p, rights);
+        }
+    }
+    stays
+}
+
+/// Whether all that `item` still has is at `dest` too, its files byte for byte: an earlier restore put it there and could not
+/// remove (all of) it from the trash.
+fn holds(dest: &Path, item: &Path) -> io::Result<bool> {
+    let (a, b) = (std::fs::symlink_metadata(item)?, std::fs::symlink_metadata(dest)?);
+    if a.is_symlink() && b.is_symlink() {
+        return Ok(std::fs::read_link(item)? == std::fs::read_link(dest)?);
+    }
+    if a.is_dir() && b.is_dir() {
+        for e in std::fs::read_dir(item)? {
+            let name = e?.file_name();
+            if !holds(&dest.join(&name), &item.join(&name))? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    Ok(a.is_file() && b.is_file() && a.len() == b.len() && same_bytes(item, dest, a.len(), &AtomicBool::new(false))?)
+}
+
+/// Whether all of the file `b` is what the first `len` bytes of `a` are. An error too when `stop` says so.
+fn same_bytes(a: &Path, b: &Path, len: u64, stop: &AtomicBool) -> io::Result<bool> {
+    let (mut a, mut b) = (File::open(a)?.take(len), File::open(b)?.take(u64::MAX));
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        for (f, piece) in [(&mut a, &mut x), (&mut b, &mut y)] {
+            piece.clear();
+            f.by_ref().take(1 << 20).read_to_end(piece)?;
+        }
+        if x != y || x.is_empty() {
+            return Ok(x == y);
+        }
+    }
 }
 
 /// Copy `item` to `dest` on another filesystem without ever touching what is at `dest`: the copy is made in a new private
-/// folder next to `dest` (a hidden `.minos-restore-…`), compared with the original, synced to the disk file by file, then moved
-/// to `dest` in one step that fails if the place is taken ([`rename_no_replace`]), and the parent folder is synced. On any
-/// failure the private folder and the half-made copy in it are removed (read-only folders too, as [`remove_tree`] does) and a
-/// copy that cannot be removed is named.
-fn place_copy(item: &Path, dest: &Path) -> Result<(), String> {
+/// folder next to `dest` that has a hidden name (hidden.rs), compared with the original, synced to the disk file by file, then moved
+/// to `dest`, never over anything ([`rename_no_replace`]). On any failure the private folder and the half-made copy in it are
+/// removed (read-only folders too, as [`remove_tree`] does) and a copy that cannot be removed is named. What it made comes back, as
+/// [`copy_new`] tells it, by where it is now.
+fn place_copy(item: &Path, dest: &Path) -> Result<Vec<(PathBuf, Option<Stamp>)>, String> {
+    use std::os::unix::fs::DirBuilderExt;
     let fail = |e: io::Error| format!("{}: {e}", dest.display());
     let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else { return Err(format!("{}: no name", dest.display())) };
-    let stage = new_stage(parent).map_err(fail)?;
+    hidden::clean(parent);
+    let stage = hidden::path(parent, None).map_err(fail)?;
+    std::fs::DirBuilder::new().mode(0o700).create(&stage).map_err(fail)?;
     let staged = stage.join(name);
+    let mut made = vec![];
     let placed = (|| -> Result<(), String> {
-        copy_new(item, &staged, &Progress::default()).map_err(fail)?;
+        copy_new(item, &staged, &Progress::default(), &mut made).map_err(fail)?;
         if !same_tree(item, &staged).unwrap_or(false) {
             return Err(format!("{}: the copy did not match the original, so it stays in the trash", dest.display()));
         }
@@ -1083,35 +2041,11 @@ fn place_copy(item: &Path, dest: &Path) -> Result<(), String> {
         }
     })();
     let cleaned = remove_tree(&stage);
-    if let Err(e) = placed {
-        return Err(match cleaned {
-            Ok(()) => e,
-            Err(c) => format!("{e}; the half-made copy in {} could not be removed: {c}", stage.display()),
-        });
-    }
-    // the copy is in place; the rename (and the removal of the private folder) must be on the disk before the original goes
-    std::fs::File::open(parent)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| format!("{}: put back, but it could not be written to the disk, so it also stays in the trash: {e}", dest.display()))
-}
-
-/// A new, empty folder only this user can use, made inside `parent` with a name nothing else has (made with `mkdir`, which
-/// fails rather than reuse a folder that is already there).
-fn new_stage(parent: &Path) -> io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let mut last = None;
-    for _ in 0..100 {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let p = parent.join(format!(".minos-restore-{}-{nanos:x}-{n}", std::process::id()));
-        match std::fs::DirBuilder::new().mode(0o700).create(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last.unwrap_or_else(|| io::Error::other("no free name for the copy")))
+    placed.map_err(|e| match cleaned {
+        Ok(()) => e,
+        Err(c) => format!("{e}; the half-made copy in {} could not be removed: {c}", stage.display()),
+    })?;
+    Ok(made.into_iter().map(|(p, was)| (parent.join(p.strip_prefix(&stage).unwrap_or(&p)), was)).collect())
 }
 
 /// Write every file and folder of the copy at `p` to the disk (`fsync`); links are kept in their folder's entry, which the
@@ -1129,13 +2063,25 @@ fn sync_tree(p: &Path) -> io::Result<()> {
     std::fs::File::open(p)?.sync_all()
 }
 
-/// Put the chosen items of the trash at `root` back where their records say (`Path=`; the home trash only), making missing
-/// folders on the way and removing the record after each success. An item whose place is taken is never overwritten: it is named,
-/// left in the trash, and the others go on.
+/// Put the chosen items of the trash at `root` back where their records say (`Path=`), making missing folders on the way and
+/// removing the record after each success. An item whose place is taken is never overwritten: it is named, left in the trash, and
+/// the others go on. From the trash of another drive nothing leaves that drive.
 pub fn restore_from_trash(root: &Path, items: &[PathBuf]) -> Restored {
+    restore(root, items, &flush::Drives)
+}
+
+fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
     let mut out = Restored::default();
-    let (files, info) = match (trash_subdir(root, "files"), trash_subdir(root, "info")) {
-        (Ok(Some(f)), Ok(Some(i))) => (f, i),
+    let bin = Bin::at(root).and_then(|bin| Ok((bin, drive_top(root).map(|top| Dir::root(top).map(|dir| (dir, top))).transpose()?)));
+    let (bin, drive) = match bin {
+        Ok(b) => b,
+        Err(e) => {
+            out.failed.push(format!("The trash: {}", why(&e)));
+            return out;
+        }
+    };
+    let files = match (trash_subdir(root, "files"), trash_subdir(root, "info")) {
+        (Ok(Some(f)), Ok(Some(_))) => f,
         (Err(e), _) | (_, Err(e)) => {
             out.failed.push(e);
             return out;
@@ -1145,7 +2091,7 @@ pub fn restore_from_trash(root: &Path, items: &[PathBuf]) -> Restored {
             return out;
         }
     };
-    let top = mount_top(root);
+    let top = drive.as_ref().map_or_else(|| mount_top(root), |(_, top)| top.to_path_buf());
     for item in items {
         let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let result = (|| -> Result<(), String> {
@@ -1156,17 +2102,34 @@ pub fn restore_from_trash(root: &Path, items: &[PathBuf]) -> Restored {
                     "not in the trash".into()
                 });
             }
-            let record = record_of(&info, item).ok_or("no name")?;
-            let text = match std::fs::symlink_metadata(&record) {
-                Ok(m) if m.is_file() => std::fs::read_to_string(&record).map_err(|e| format!("its record cannot be read: {e}"))?,
-                _ => return Err("it has no record of where it came from".into()),
+            let id = item.file_name().unwrap_or_default();
+            let claim = match bin.restores(id) {
+                Err(e) if e.kind() == io::ErrorKind::ResourceBusy => return Err(why(&e)),
+                claim => claim,
             };
+            let text = bin.record(id).map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound if there(item).is_ok_and(|i| i.is_none()) => "it is not in the trash any more".into(),
+                io::ErrorKind::NotFound => "it has no record of where it came from".into(),
+                _ => format!("its record cannot be read: {}", why(&e)),
+            })?;
+            // letters that are none would make another name of it
+            if text.contains(char::REPLACEMENT_CHARACTER) {
+                return Err("its record cannot be read".into());
+            }
             let from = trashinfo_path(&text).ok_or("its record names no place")?;
             let dest = original_place(&top, from)?;
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            if let Some((dir, top)) = &drive {
+                // the record may be from whoever had the drive before: it leads nowhere else, by a link neither
+                let to = dest.strip_prefix(top).map_err(|_| "its record names a place on another drive")?;
+                return bin.put_back(id, dir, to).map_err(|e| match e.kind() {
+                    io::ErrorKind::AlreadyExists => taken(&dest),
+                    _ => format!("{}: {}", dest.display(), why(&e)),
+                });
             }
-            put_back(item, &dest, &record)
+            if let Some(parent) = dest.parent() {
+                make_dirs(&Progress::default(), parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            put_back(&bin, item, &dest, drives, claim.as_ref().map(drop).map_err(why))
         })();
         match result {
             Ok(()) => out.restored += 1,
@@ -1177,7 +2140,19 @@ pub fn restore_from_trash(root: &Path, items: &[PathBuf]) -> Restored {
     out
 }
 
-fn items_word(n: usize) -> String {
+/// What the status line after a copy or a move says of what a drive was not waited for.
+pub fn unwritten_status(stats: &Stats) -> Vec<String> {
+    let mut parts = vec![];
+    if stats.kept > 0 {
+        parts.push(format!("{} only copied, the originals are still there", stats.kept));
+    }
+    if stats.unwritten > 0 {
+        parts.push(format!("{} {EJECT_FIRST}", stats.unwritten));
+    }
+    parts
+}
+
+pub(crate) fn items_word(n: usize) -> String {
     if n == 1 {
         "1 item".to_string()
     } else {
@@ -1207,6 +2182,24 @@ pub fn emptied_status(e: &Emptied) -> String {
 mod tests {
     use super::*;
 
+    /// One item brought into `dest` by [`super::transfer`], on the computer's own drives.
+    fn transfer(
+        src: &Path,
+        dest: &Path,
+        mv: bool,
+        ask: &mut dyn FnMut(&Path, &Path) -> Option<Decision>,
+        stats: &mut Stats,
+        prog: &Progress,
+    ) -> io::Result<PathBuf> {
+        let mut out = super::transfer(&[src.to_path_buf()], dest, mv, ask, prog, Arc::new(flush::Drives));
+        *stats = out.stats;
+        match out.done.pop() {
+            _ if out.stopped => Err(cancelled()),
+            Some((_, new)) => Ok(new),
+            None => Err(io::Error::other(stats.errors.concat())),
+        }
+    }
+
     /// A copy or move as the window makes one (nothing is in the way in these tests: Skip is never needed).
     fn copy_to(src: &Path, dest: &Path) -> io::Result<PathBuf> {
         transfer(src, dest, false, &mut |_, _| Some(Decision::Skip), &mut Stats::default(), &Progress::default())
@@ -1227,13 +2220,13 @@ mod tests {
     fn unique_names() {
         let d = tmp("unique");
         std::fs::write(d.join("a.txt"), "x").unwrap();
-        assert_eq!(unique_path(&d, "a.txt"), d.join("a (2).txt"));
+        assert_eq!(unique_path(&d, "a.txt").unwrap(), d.join("a (2).txt"));
         std::fs::write(d.join("a (2).txt"), "x").unwrap();
-        assert_eq!(unique_path(&d, "a.txt"), d.join("a (3).txt"));
-        assert_eq!(unique_path(&d, "b"), d.join("b"));
+        assert_eq!(unique_path(&d, "a.txt").unwrap(), d.join("a (3).txt"));
+        assert_eq!(unique_path(&d, "b").unwrap(), d.join("b"));
         // a link that points nowhere still takes its name
         std::os::unix::fs::symlink(d.join("nowhere"), d.join("c")).unwrap();
-        assert_eq!(unique_path(&d, "c"), d.join("c (2)"));
+        assert_eq!(unique_path(&d, "c").unwrap(), d.join("c (2)"));
     }
 
     #[test]
@@ -1315,9 +2308,7 @@ mod tests {
     }
 
     #[test]
-    fn roots_are_never_trashed_and_new_file_does_not_overwrite() {
-        assert!(trash(Path::new("/")).is_err());
-        assert!(trash(Path::new("")).is_err());
+    fn a_new_file_does_not_overwrite() {
         let d = tmp("nfile");
         assert_eq!(new_file(&d).unwrap(), d.join("New file"));
         assert_eq!(new_file(&d).unwrap(), d.join("New file (2)"));
@@ -1619,13 +2610,20 @@ mod tests {
         (d, root)
     }
 
+    fn asked(items: &[PathBuf]) -> Vec<Asked> {
+        items.iter().cloned().map(Asked::about).collect()
+    }
+
     #[test]
     fn deleting_chosen_items_for_good_leaves_the_rest_and_the_outside() {
         let (d, root) = trash_with("del-chosen", &[("a.txt", "/x/a.txt"), ("b.txt", "/x/b.txt"), ("c.txt", "/x/c.txt")]);
         let outside = d.join("outside.txt");
         std::fs::write(&outside, "keep").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("files/link")).unwrap();
-        let r = delete_from_trash(&root, &[root.join("files/a.txt"), root.join("files/link"), outside.clone(), root.join("files/gone")]);
+        let r = delete_from_trash(
+            &root,
+            &asked(&[root.join("files/a.txt"), root.join("files/link"), outside.clone(), root.join("files/gone")]),
+        );
         assert_eq!(r.removed, 2);
         assert_eq!(r.failed.len(), 2, "{:?}", r.failed);
         assert!(r.failed[0].contains("not in the trash") && r.failed[1].starts_with("gone"));
@@ -1633,6 +2631,31 @@ mod tests {
         assert!(root.join("files/b.txt").exists() && root.join("info/b.txt.trashinfo").exists());
         assert!(outside.exists(), "a trashed link is removed, not followed");
         assert_eq!(trash_items(&root).len(), 2);
+    }
+
+    /// What Settings > Storage > Free up space puts in the trash (yggdrasil-trash's `Bin::put`) is restored here as anything else.
+    #[test]
+    fn what_the_shared_code_trashed_is_restored() {
+        use yggdrasil_trash::{dir::Dir, Bin};
+        let d = tmp("put-restore");
+        std::fs::create_dir_all(d.join("Down loads")).unwrap();
+        std::fs::write(d.join("Down loads/old é.iso"), "disc").unwrap();
+        std::fs::create_dir(d.join("Trash")).unwrap();
+        let bin = Bin::make(Dir::root(&d.join("Trash")).unwrap()).unwrap();
+        let from = Dir::root(&d.join("Down loads")).unwrap();
+        bin.put(&from, "old é.iso".as_ref(), &d.join("Down loads/old é.iso")).unwrap();
+        assert!(!d.join("Down loads/old é.iso").exists());
+        let r = restore_from_trash(&d.join("Trash"), &[d.join("Trash/files/old é.iso")]);
+        assert_eq!((r.restored, r.failed.len()), (1, 0), "{:?}", r.failed);
+        assert_eq!(std::fs::read_to_string(d.join("Down loads/old é.iso")).unwrap(), "disc");
+        assert!(trash_items(&d.join("Trash")).is_empty());
+        // the longest name there can be: cut in the trash, whole again in its place
+        let long = format!("{}.iso", "l".repeat(251));
+        std::fs::write(d.join("Down loads").join(&long), "long").unwrap();
+        bin.put(&from, long.as_ref(), &d.join("Down loads").join(&long)).unwrap();
+        let r = restore_from_trash(&d.join("Trash"), &trash_items(&d.join("Trash")).into_iter().map(|i| i.path).collect::<Vec<_>>());
+        assert_eq!((r.restored, r.failed.len()), (1, 0), "{:?}", r.failed);
+        assert_eq!(std::fs::read_to_string(d.join("Down loads").join(&long)).unwrap(), "long");
     }
 
     #[test]
@@ -1644,7 +2667,7 @@ mod tests {
         std::fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
         std::fs::create_dir_all(&root).unwrap();
         std::os::unix::fs::symlink(&elsewhere, root.join("files")).unwrap();
-        let r = delete_from_trash(&root, &[root.join("files/keep.txt")]);
+        let r = delete_from_trash(&root, &asked(&[root.join("files/keep.txt")]));
         assert_eq!((r.removed, r.failed.len()), (0, 1));
         assert!(elsewhere.join("keep.txt").exists());
         let r = restore_from_trash(&root, &[root.join("files/keep.txt")]);
@@ -1763,7 +2786,7 @@ mod tests {
         std::fs::create_dir_all(d.join("back")).unwrap();
         // the file appears after the check a plain restore would have made: put_back is where the move happens
         std::fs::write(&dest, "theirs").unwrap();
-        let e = put_back(&root.join("files/a.txt"), &dest, &root.join("info/a.txt.trashinfo")).unwrap_err();
+        let e = put_back(&Bin::at(&root).unwrap(), &root.join("files/a.txt"), &dest, &flush::Drives, Ok(())).unwrap_err();
         assert!(e.contains("already exists"), "{e}");
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
         assert!(root.join("files/a.txt").exists() && root.join("info/a.txt.trashinfo").exists());
@@ -1828,6 +2851,187 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// It used to go while the folders made for it were only in memory: a power cut then left it in neither place on a stick.
+    #[test]
+    fn a_restored_item_goes_once_the_folders_made_for_it_are_on_the_drive() {
+        use std::os::unix::fs::MetadataExt;
+        let Some(far) = other_filesystem("restore-flush").map(Scratch) else { return };
+        let d = scratch("restore-flush");
+        let root = d.join("Trash");
+        let (item, dest) = (root.join("files/a.txt"), far.join("gone/deep/a.txt"));
+        let record = write(&root.join("info/a.txt.trashinfo"), format!("[Trash Info]\nPath={}\n", dest.display()));
+        write(&item, "text");
+        let seen = Arc::new(Mutex::new(vec![]));
+        let (i, there, told) = (item.clone(), dest.clone(), seen.clone());
+        let drive = pretend(Kind::Fixed, move |what| {
+            let mut told = told.lock().unwrap();
+            told.push((what, i.exists(), there.exists()));
+            if told.len() == 1 {
+                return broken();
+            }
+            Ok(())
+        });
+        let r = restore(&root, std::slice::from_ref(&item), &*drive);
+        let why = format!("a.txt: {}: not written to the drive, so it stays in the trash: Input/output error", dest.display());
+        assert_eq!((r.restored, r.failed), (0, vec![why]));
+        assert!(item.exists() && record.exists() && !dest.exists(), "the next try would take it for a safe one");
+        let r = restore(&root, std::slice::from_ref(&item), &*drive);
+        assert_eq!((r.restored, r.failed), (1, vec![]));
+        assert!(!item.exists() && !record.exists());
+        // put there by a restore that could not take it out of the trash
+        write(&item, "text");
+        write(&record, format!("[Trash Info]\nPath={}\n", dest.display()));
+        assert_eq!(restore(&root, std::slice::from_ref(&item), &*drive).restored, 1);
+        assert_eq!(*seen.lock().unwrap(), [(What::All, true, true); 3]);
+        let on = std::fs::metadata(&*far).unwrap().dev();
+        assert!(drive.flushes.lock().unwrap().iter().all(|(_, dev)| *dev == on));
+    }
+
+    /// A stick can come with records of any kind.
+    #[test]
+    fn a_record_that_cannot_be_one_is_refused_in_a_few_words() {
+        let long = "/x".repeat(50_000);
+        let (d, root) = trash_with("odd-records", &[("long", long.as_str()), ("latin", ""), ("huge", "")]);
+        std::fs::write(root.join("info/latin.trashinfo"), b"[Trash Info]\nPath=/caf\xe9\n").unwrap();
+        File::create(root.join("info/huge.trashinfo")).unwrap().set_len(1 << 40).unwrap();
+        for (name, why) in [
+            ("long", "its record names a place that is too long to be one"),
+            ("latin", "its record cannot be read"),
+            ("huge", "its record names no place"),
+        ] {
+            let r = restore_from_trash(&root, &[root.join("files").join(name)]);
+            let says = r.failed.concat();
+            assert!(r.restored == 0 && says == format!("{name}: {why}"), "{} letters: {}", says.len(), &says[..says.len().min(200)]);
+            assert!(root.join("files").join(name).exists());
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// YGG-361: it was back, but the trash kept it for good, as restoring it again only said that its place is taken.
+    #[test]
+    fn what_a_restore_could_not_take_out_of_the_trash_goes_with_the_next_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(far) = other_filesystem("xdev-again") else { return };
+        let mode = |p: &Path, mode: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (d, root) = trash_with("restore-again", &[("note.txt", ""), ("other.txt", "")]);
+        write(&root.join("files/dir/sub/in.txt"), "in");
+        let record = |n: &str| root.join("info").join(format!("{n}.trashinfo"));
+        for n in ["note.txt", "dir", "other.txt"] {
+            write(&record(n), format!("[Trash Info]\nPath={}\n", far.join(n).display()));
+        }
+        write(&root.join("files/dir/two.txt"), "two");
+        let items = ["note.txt", "dir"].map(|n| root.join("files").join(n));
+        // SAFETY: always succeeds
+        if unsafe { libc::geteuid() } != 0 {
+            // nothing can be removed from it for now
+            mode(&root.join("files"), 0o555);
+            let r = restore_from_trash(&root, &items);
+            mode(&root.join("files"), 0o755);
+            assert_eq!((r.restored, r.failed.len()), (0, 2));
+            for f in &r.failed {
+                assert!(
+                    f.contains("put back, but it could not be removed from the trash") && f.ends_with("Restore it again to try once more"),
+                    "{f}"
+                );
+            }
+            assert!(record("note.txt").exists() && record("dir").exists());
+        } else {
+            std::fs::copy(&items[0], far.join("note.txt")).unwrap();
+            copy_recursive(&Progress::default(), &items[1], &far.join("dir")).unwrap();
+        }
+        // some of the folder was gone already
+        let _ = std::fs::remove_file(root.join("files/dir/two.txt"));
+        let r = restore_from_trash(&root, &items);
+        assert_eq!((r.restored, r.failed), (2, vec![]));
+        assert!(items.iter().all(|i| !i.exists()) && !record("note.txt").exists() && !record("dir").exists());
+        assert_eq!(std::fs::read_to_string(far.join("dir/two.txt")).unwrap(), "two");
+        // as long as the name, and as old, but not the same
+        write(&far.join("other.txt"), "OTHER.txt");
+        let r = restore_from_trash(&root, &[root.join("files/other.txt")]);
+        assert!(r.restored == 0 && r.failed[0].contains("already exists"), "{:?}", r.failed);
+        assert!(root.join("files/other.txt").exists() && record("other.txt").exists());
+        let _ = std::fs::remove_dir_all(far);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Whoever had the drive before may have written its records.
+    #[test]
+    fn restoring_on_a_drive_never_leads_off_it() {
+        let d = scratch("restore-drive");
+        // SAFETY: always succeeds
+        let root = d.join(format!("disk/.Trash-{}", unsafe { libc::geteuid() }));
+        write(&d.join("home/keep"), "");
+        write(&d.join("disk/taken.txt"), "theirs");
+        std::os::unix::fs::symlink(d.join("home"), d.join("disk/link")).unwrap();
+        let whole = d.join("disk/whole.txt").display().to_string();
+        let home = d.join("home/x").display().to_string();
+        let records = [
+            ("up", "../home/up", ""),
+            ("off", home.as_str(), "its record names a place on another drive"),
+            ("link", "link/x", "it is a link to somewhere else"),
+            ("taken", "taken.txt", "already exists, so it stays in the trash"),
+            ("whole", whole.as_str(), "back"),
+        ];
+        for (name, place, _) in records {
+            write(&root.join("files").join(name), name);
+            write(&root.join("info").join(format!("{name}.trashinfo")), format!("[Trash Info]\nPath={place}\n"));
+        }
+        std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        for (name, _, says) in records {
+            let r = restore_from_trash(&root, &[root.join("files").join(name)]);
+            if says == "back" {
+                assert_eq!((r.restored, r.failed), (1, vec![]));
+                assert_eq!(std::fs::read_to_string(&whole).unwrap(), "whole");
+                continue;
+            }
+            assert!(r.restored == 0 && r.failed[0].contains(says), "{name}: {:?}", r.failed);
+            assert!(root.join("files").join(name).exists() && root.join("info").join(format!("{name}.trashinfo")).exists());
+        }
+        assert_eq!(files_in(&d.join("home")), ["keep"]);
+        assert_eq!(std::fs::read_to_string(d.join("disk/taken.txt")).unwrap(), "theirs");
+        // the drive's trash is only used when it is as it should be
+        std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+        let r = restore_from_trash(&root, &[root.join("files/up")]);
+        assert_eq!((r.restored, r.failed), (0, vec!["The trash: others may change what is in it".to_string()]));
+    }
+
+    /// YGG-368: its record is found by its name.
+    #[test]
+    fn nothing_in_a_trash_gets_another_name() {
+        let d = scratch("trash-name");
+        // SAFETY: always succeeds
+        let files = d.join(format!("disk/.Trash-{}/files", unsafe { libc::geteuid() }));
+        for item in [write(&files.join("a.txt"), "a"), write(&files.join("dir/b.txt"), "b")] {
+            let e = rename(&item, "c.txt").unwrap_err();
+            assert_eq!(e.to_string(), "in the trash it keeps its name, or it could not be put back");
+            assert!(item.exists());
+        }
+        rename(&write(&d.join("disk/a.txt"), "a"), "c.txt").unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_a_part_of_a_trash_by_its_path_and_by_a_link() {
+        let home = trash_root().unwrap();
+        // SAFETY: always succeeds
+        let own = PathBuf::from(format!("/mnt/disk/.Trash-{}", unsafe { libc::geteuid() }));
+        for root in [&home, &own] {
+            assert_eq!(trash_of(&root.join("files/a/b")).as_ref(), Some(root));
+            assert_eq!(trash_of(&root.join("info")).as_ref(), Some(root));
+            assert!(is_trash_folder(&root.join("files")) && !is_trash_folder(root) && !is_trash_folder(&root.join("files/a")));
+            assert!(in_trash_tree(&root.join("files/a/b")) && !in_trash_tree(&root.join("info")));
+            assert!(leads_into_trash(root) && leads_into_trash(&root.join("files/a")));
+        }
+        for other in ["/mnt/disk/.Trash-other/files", "/mnt/disk", "/home/u/files"] {
+            assert!(trash_of(Path::new(other)).is_none() && !leads_into_trash(Path::new(other)), "{other}");
+        }
+        let d = scratch("leads-into");
+        // SAFETY: always succeeds
+        let files = d.join(format!("disk/.Trash-{}/files", unsafe { libc::geteuid() }));
+        std::fs::create_dir_all(&files).unwrap();
+        std::os::unix::fs::symlink(&files, d.join("bin")).unwrap();
+        assert!(leads_into_trash(&d.join("bin")) && !leads_into_trash(&d.join("disk")));
+    }
+
     #[test]
     fn a_failed_copy_to_another_filesystem_leaves_the_item_and_no_half_copy() {
         let Some(far) = other_filesystem("xdev-fail") else { return };
@@ -1864,7 +3068,7 @@ mod tests {
 
     /// No private copy folder of a restore is left in `dir`.
     fn no_stage_in(dir: &Path) -> bool {
-        std::fs::read_dir(dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".minos-restore"))
+        std::fs::read_dir(dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".minos-tmp"))
     }
 
     #[test]
@@ -1952,7 +3156,7 @@ mod tests {
         // an item outside the trash is never deleted through this
         let outside = d.join("outside.txt");
         std::fs::write(&outside, "keep").unwrap();
-        let r = empty_trash(&root, std::slice::from_ref(&outside));
+        let r = empty_trash(&root, &[Asked::about(outside.clone())]);
         assert_eq!((r.removed, r.failed.len()), (0, 1));
         assert!(outside.exists());
         let _ = std::fs::remove_dir_all(d);
@@ -1983,7 +3187,7 @@ mod tests {
         std::fs::write(root.join("files").join(other), "x").unwrap();
         std::fs::write(record(other), "[Trash Info]\nPath=/x\n").unwrap();
         age(&record(other));
-        let r = empty_trash(&root, &[root.join("files").join(raw)]);
+        let r = empty_trash(&root, &asked(&[root.join("files").join(raw)]));
         assert_eq!(r, Emptied { removed: 1, failed: vec![] });
         assert!(!record(raw).exists(), "the item's record went with it");
         assert!(record(other).exists(), "a record whose item is there is no orphan");
@@ -2006,12 +3210,12 @@ mod tests {
         assert!(r.failed[0].contains("no record of its own"), "{:?}", r.failed);
         assert!(root.join("files/dir/a.txt").exists());
         // a link on the way is never walked through
-        let r = delete_from_trash(&root, &[root.join("files/dir/out/keep.txt")]);
+        let r = delete_from_trash(&root, &asked(&[root.join("files/dir/out/keep.txt")]));
         assert_eq!((r.removed, r.failed.len()), (0, 1));
         assert!(outside.join("keep.txt").exists());
         let r = delete_from_trash(
             &root,
-            &[root.join("files/dir/a.txt"), root.join("files/dir/sub"), root.join("files/dir/out"), root.join("files/dir/../dir")],
+            &asked(&[root.join("files/dir/a.txt"), root.join("files/dir/sub"), root.join("files/dir/out"), root.join("files/dir/../dir")]),
         );
         assert_eq!((r.removed, r.failed.len()), (3, 1), "{:?}", r.failed);
         assert!(!root.join("files/dir/a.txt").exists() && !root.join("files/dir/sub").exists());
@@ -2049,7 +3253,7 @@ mod tests {
         mode(&item.join("in/f"), 0o444);
         mode(&item.join("in"), 0o555);
         mode(&item, 0o555);
-        let r = delete_from_trash(&root, std::slice::from_ref(&item));
+        let r = delete_from_trash(&root, &asked(std::slice::from_ref(&item)));
         assert_eq!((r.removed, r.failed.clone()), (1, vec![]));
         let _ = std::fs::remove_dir_all(d);
     }
@@ -2085,12 +3289,1821 @@ mod tests {
         std::fs::write(root.join("files/b"), "x").unwrap();
         std::fs::write(root.join("files/a/f"), "x").unwrap();
         std::fs::set_permissions(root.join("files/a"), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let r = delete_from_trash(&root, &[root.join("files/gone"), root.join("files/b"), root.join("files/a")]);
+        let r = delete_from_trash(&root, &asked(&[root.join("files/gone"), root.join("files/b"), root.join("files/a")]));
         assert_eq!(r.removed, 2);
         assert_eq!(r.failed.len(), 1, "{:?}", r.failed);
         assert!(r.failed[0].starts_with("gone: "));
-        // a folder owned by someone else is named by its owner (the message of what cannot be changed)
-        assert!(!owner_name(0).is_empty());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A folder of a test's own, removed when it ends.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = remove_tree(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        Scratch(tmp(tag))
+    }
+
+    fn write(p: &Path, body: impl AsRef<[u8]>) -> PathBuf {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+        p.to_path_buf()
+    }
+
+    type Answer = Box<dyn Fn(What) -> io::Result<()> + Send + Sync>;
+
+    /// Stands in for the drives. To it everything is on a drive of its own, unless `one`; it hears each flush (what of, and on
+    /// which file system) and answers it as told.
+    struct Pretend {
+        kind: Kind,
+        one: bool,
+        flushes: Mutex<Vec<(What, u64)>>,
+        answer: Answer,
+    }
+
+    impl Drive for Pretend {
+        fn place(&self, dir: &Path) -> flush::Place {
+            let at = if self.kind == Kind::Far { None } else { File::open(dir).ok().map(Arc::new) };
+            flush::Place { kind: self.kind, at }
+        }
+        fn rename(&self, turn: &Turn, from: &Path, to: &Path, over: bool) -> io::Result<()> {
+            if self.one {
+                return flush::Drives.rename(turn, from, to, over);
+            }
+            Err(io::Error::from_raw_os_error(libc::EXDEV))
+        }
+        fn flush(&self, what: What, at: &File) -> io::Result<()> {
+            use std::os::unix::fs::MetadataExt;
+            self.flushes.lock().unwrap().push((what, at.metadata()?.dev()));
+            (self.answer)(what)
+        }
+    }
+
+    impl Pretend {
+        fn heard(&self) -> Vec<What> {
+            self.flushes.lock().unwrap().iter().map(|(what, _)| *what).collect()
+        }
+    }
+
+    /// The same, held by the folder above the one that things go to.
+    struct Above(Arc<Pretend>);
+
+    impl Drive for Above {
+        fn place(&self, dir: &Path) -> flush::Place {
+            self.0.place(dir.parent().unwrap())
+        }
+        fn rename(&self, turn: &Turn, from: &Path, to: &Path, over: bool) -> io::Result<()> {
+            self.0.rename(turn, from, to, over)
+        }
+        fn flush(&self, what: What, at: &File) -> io::Result<()> {
+            self.0.flush(what, at)
+        }
+    }
+
+    fn pretend(kind: Kind, answer: impl Fn(What) -> io::Result<()> + Send + Sync + 'static) -> Arc<Pretend> {
+        Arc::new(Pretend { kind, one: false, flushes: Mutex::default(), answer: Box::new(answer) })
+    }
+
+    fn within_one_drive(kind: Kind) -> Arc<Pretend> {
+        Arc::new(Pretend { kind, one: true, flushes: Mutex::default(), answer: Box::new(|_| Ok(())) })
+    }
+
+    fn broken() -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+
+    fn run(srcs: &[PathBuf], dest: &Path, mv: bool, prog: &Progress, drive: &Arc<Pretend>) -> Outcome {
+        super::transfer(srcs, dest, mv, &mut |_, _| Some(Decision::Replace), prog, drive.clone())
+    }
+
+    /// The names of the files at any depth in `dir`, sorted.
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().is_dir() {
+                out.extend(files_in(&e.path()));
+            } else {
+                out.push(e.file_name().into_string().unwrap());
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// YGG-533: the original used to go at once, while its copy was only in memory.
+    #[test]
+    fn a_moved_file_goes_once_its_copy_and_the_name_of_it_are_on_the_drive() {
+        let d = scratch("flush-one");
+        let (src, dest) = (write(&d.join("notes.txt"), "mine"), d.join("dest"));
+        std::fs::create_dir(&dest).unwrap();
+        let seen = Arc::new(Mutex::new(vec![]));
+        let (s, copy, told) = (src.clone(), dest.join("notes.txt"), seen.clone());
+        let drive = pretend(Kind::Fixed, move |what| {
+            told.lock().unwrap().push((what, s.exists(), std::fs::read_to_string(&copy).unwrap_or_default()));
+            Ok(())
+        });
+        let asked = |copy: &str| (What::This, true, copy.to_string());
+        let prog = Progress::default();
+        let out = run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
+        assert_eq!(*seen.lock().unwrap(), vec![asked("mine"); 4], "the file, then its folder; and both again with its time");
+        assert!(!src.exists());
+        assert_eq!(std::fs::read_to_string(dest.join("notes.txt")).unwrap(), "mine");
+        assert_eq!(rows(&prog), [("notes.txt".into(), FileState::Done)]);
+        assert_eq!((out.stats.copied, out.stopped, out.done.len()), (1, false, 1));
+        // over another one, which goes once this one is on the drive
+        write(&src, "newer");
+        run(std::slice::from_ref(&src), &dest, true, &Progress::default(), &drive);
+        assert_eq!(seen.lock().unwrap()[4..], [asked("mine"), asked("mine"), asked("newer"), asked("newer")]);
+        assert_eq!((src.exists(), std::fs::read_to_string(dest.join("notes.txt")).unwrap()), (false, "newer".into()));
+    }
+
+    #[test]
+    fn a_moved_folder_goes_after_two_flushes_for_all_of_it() {
+        let d = scratch("flush-many");
+        let (src, dest) = (d.join("src/album"), d.join("dest"));
+        for i in 0..300 {
+            write(&src.join(format!("{}/{i}.txt", i % 7)), format!("{i}"));
+        }
+        std::fs::create_dir_all(src.join("empty/deeper")).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        let seen = Arc::new(Mutex::new(vec![]));
+        let (s, copy, told) = (src.clone(), dest.clone(), seen.clone());
+        let drive = pretend(Kind::Fixed, move |what| {
+            told.lock().unwrap().push((what, files_in(&s).len(), files_in(&copy).len()));
+            Ok(())
+        });
+        let prog = Progress::default();
+        let out = run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
+        assert_eq!(*seen.lock().unwrap(), [(What::All, 300, 300); 2], "what is in them, then their times");
+        assert!(!src.exists() && dest.join("album/empty/deeper").is_dir());
+        assert_eq!((out.stats.copied, prog.done_files.load(Ordering::Relaxed), files_in(&dest).len()), (300, 300, 300));
+    }
+
+    /// The same on the computer's own file systems, from the temporary folder to `/dev/shm`.
+    #[test]
+    fn a_folder_moves_to_another_file_system() {
+        let Some(far) = other_filesystem("flush-real").map(Scratch) else { return };
+        let d = scratch("flush-real");
+        write(&d.join("album/a.txt"), "a");
+        write(&d.join("album/sub/b.txt"), "b");
+        std::os::unix::fs::symlink("nowhere", d.join("album/link")).unwrap();
+        write(&d.join("one.txt"), "one");
+        for (item, whole) in [("album", vec!["a.txt", "b.txt", "link"]), ("one.txt", vec!["a.txt", "b.txt", "link", "one.txt"])] {
+            move_to(&d.join(item), &far).unwrap();
+            assert!(!d.join(item).exists());
+            assert_eq!(files_in(&far), whole);
+        }
+    }
+
+    #[test]
+    fn a_flush_that_fails_keeps_the_originals_and_the_list_says_so() {
+        let d = scratch("flush-fails");
+        let (src, dest) = (d.join("src/album"), d.join("dest"));
+        std::fs::create_dir(&dest).unwrap();
+        for (i, name) in ["a.txt", "b.txt", "c.txt"].iter().enumerate() {
+            write(&src.join(name), vec![b'x'; i]);
+        }
+        let lone = write(&d.join("lone.txt"), "lone");
+        let drive = pretend(Kind::Fixed, |_| broken());
+        for (item, names) in [(&src, vec!["a.txt", "b.txt", "c.txt"]), (&lone, vec!["lone.txt"])] {
+            let prog = Progress::default();
+            let out = run(std::slice::from_ref(item), &dest, true, &prog, &drive);
+            assert!(item.exists(), "nothing is deleted");
+            let mut got = rows(&prog);
+            got.sort_by(|a, b| a.0.cmp(&b.0));
+            let why = "Not written to the drive: Input/output error. The original is still there";
+            let failed: Vec<_> = names.iter().map(|n| (n.to_string(), FileState::Failed(why.into()))).collect();
+            assert_eq!(got, failed);
+            assert_eq!((out.stats.copied, prog.done_files.load(Ordering::Relaxed), out.stopped), (0, 0, true));
+            assert!(out.stats.errors[0].ends_with(why), "{:?}", out.stats.errors);
+            assert_eq!(prog.log.lock().unwrap().failures as usize, out.stats.errors.len());
+            assert!(files_in(&dest).is_empty(), "a copy that may have holes would pass for the same file next time");
+        }
+        assert_eq!(files_in(&d).len(), 4);
+        // halfway through a big one, onto a stick: the drive is not tried again
+        let big = d.join("big.bin");
+        File::create_new(&big).unwrap().set_len(40 << 20).unwrap();
+        let drive = pretend(Kind::Removable, |_| broken());
+        let prog = Progress::default();
+        let out = run(&[big.clone(), lone.clone()], &dest, false, &prog, &drive);
+        assert_eq!(rows(&prog), [("big.bin".into(), FileState::Failed("Not written to the drive: Input/output error".into()))]);
+        assert_eq!((drive.heard().len(), out.stopped, out.stats.errors.len(), files_in(&dest).len()), (1, true, 1, 0));
+    }
+
+    #[test]
+    fn on_a_stick_nothing_is_done_before_it_is_written() {
+        let d = scratch("flush-stick");
+        let (src, dest) = (d.join("src/album"), d.join("stick"));
+        std::fs::create_dir(&dest).unwrap();
+        for i in 0..5 {
+            write(&src.join(format!("{i}.txt")), "x");
+        }
+        let prog = Arc::new(Progress::default());
+        let seen = Arc::new(Mutex::new(vec![]));
+        let (p, told) = (prog.clone(), seen.clone());
+        let drive = pretend(Kind::Removable, move |_| {
+            let waiting = rows(&p).iter().filter(|r| r.1 == FileState::Writing).count();
+            told.lock().unwrap().push((p.writing.load(Ordering::Relaxed), waiting, p.done_files.load(Ordering::Relaxed)));
+            Ok(())
+        });
+        let out = run(std::slice::from_ref(&src), &dest, false, &prog, &drive);
+        assert_eq!(*seen.lock().unwrap(), [(true, 5, 0); 2], "all are copied, none is done");
+        assert!(rows(&prog).iter().all(|r| r.1 == FileState::Done) && !prog.writing.load(Ordering::Relaxed));
+        assert_eq!((out.stats.copied, prog.done_files.load(Ordering::Relaxed), src.exists()), (5, 5, true));
+        assert_eq!(FileState::Writing.reason(), "Writing to the drive…");
+        // what changes only names waits too: an empty folder, a numbered copy, a move on the stick itself
+        std::fs::create_dir(d.join("empty")).unwrap();
+        let inside = write(&dest.join("inside.txt"), "in");
+        let to = dest.join("album");
+        for (one, item, dest, mv, flushes) in
+            [(false, d.join("empty"), &dest, false, 1), (false, inside.clone(), &dest, false, 2), (true, inside, &to, true, 1)]
+        {
+            let drive = Arc::new(Pretend { kind: Kind::Removable, one, flushes: Mutex::default(), answer: Box::new(|_| Ok(())) });
+            assert!(!run(std::slice::from_ref(&item), dest, mv, &Progress::default(), &drive).stopped);
+            assert_eq!(drive.heard(), vec![What::All; flushes], "{}", item.display());
+        }
+        assert!(dest.join("empty").is_dir() && dest.join("inside (2).txt").exists() && to.join("inside.txt").exists());
+    }
+
+    /// Copies on the computer's own disk stay as fast as they were; a flush on a network or cloud folder can wait for the network.
+    #[test]
+    fn a_copy_on_a_fixed_disk_and_anything_on_a_network_folder_waits_for_no_flush() {
+        let d = scratch("flush-none");
+        let (src, dest) = (d.join("src/album"), d.join("dest"));
+        std::fs::create_dir(&dest).unwrap();
+        for (drive, mv) in [
+            (pretend(Kind::Fixed, |_| broken()), false),
+            (within_one_drive(Kind::Fixed), true),
+            (pretend(Kind::Far, |_| broken()), false),
+            (pretend(Kind::Far, |_| broken()), true),
+        ] {
+            write(&src.join("a.txt"), "a");
+            write(&src.join("sub/b.txt"), "b");
+            let out = run(std::slice::from_ref(&src), &dest, mv, &Progress::default(), &drive);
+            assert_eq!((drive.heard().len(), out.stopped, src.exists()), (0, false, !mv), "{:?} {mv}", drive.kind);
+            assert_eq!(files_in(&dest), ["a.txt", "b.txt"]);
+            std::fs::remove_dir_all(dest.join("album")).unwrap();
+        }
+    }
+
+    /// The bar counts what was handed to the kernel. On a stick that would be all of a film at once, and the end a long wait.
+    #[test]
+    fn a_big_file_is_written_out_as_it_goes() {
+        let d = scratch("flush-big");
+        let (src, dest) = (d.join("film.mkv"), d.join("dest"));
+        std::fs::create_dir(&dest).unwrap();
+        File::create_new(&src).unwrap().set_len(40 << 20).unwrap();
+        let prog = Arc::new(Progress::default());
+        let at = Arc::new(Mutex::new(vec![]));
+        let (p, told) = (prog.clone(), at.clone());
+        let drive = pretend(Kind::Removable, move |_| {
+            told.lock().unwrap().push(p.done_bytes.load(Ordering::Relaxed) >> 20);
+            Ok(())
+        });
+        run(std::slice::from_ref(&src), &dest, false, &prog, &drive);
+        assert_eq!(*at.lock().unwrap(), [16, 40, 40]);
+        // about two seconds' worth for each drive
+        let mut stick = Pace::of(Kind::Removable);
+        for (bytes, secs, step) in [(16, 4.0, 8), (8, 8.0, 4), (4, 0.01, 64), (1, 9.0, 64)] {
+            stick.took(bytes << 20, Duration::from_secs_f64(secs));
+            assert_eq!(stick.step >> 20, step, "{bytes} MiB in {secs} s");
+        }
+    }
+
+    /// `src` brought to a stick that never answers, which is given up once it is asked; `one`: from that stick itself.
+    fn given_up(src: &Path, dest: &Path, mv: bool, one: bool) -> (Outcome, Vec<(String, FileState)>) {
+        let prog = Arc::new(Progress::default());
+        let (asked, flushing) = std::sync::mpsc::channel();
+        let (answer, waits) = std::sync::mpsc::channel::<()>();
+        let waits = Mutex::new(waits);
+        let never = move |_| {
+            asked.send(()).unwrap();
+            let _ = waits.lock().unwrap().recv();
+            Ok(())
+        };
+        let drive = Arc::new(Pretend { kind: Kind::Removable, one, flushes: Mutex::default(), answer: Box::new(never) });
+        let start = Instant::now();
+        let transfer = {
+            let (src, dest, prog) = (src.to_path_buf(), dest.to_path_buf(), prog.clone());
+            std::thread::spawn(move || run(&[src], &dest, mv, &prog, &drive))
+        };
+        flushing.recv_timeout(Duration::from_secs(10)).expect("the drive is asked");
+        assert!(prog.writing.load(Ordering::Relaxed) && (one || src.exists()));
+        prog.stop();
+        let out = transfer.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10) && out.stopped);
+        drop(answer);
+        (out, rows(&prog))
+    }
+
+    #[test]
+    fn what_is_waited_for_can_be_given_up_and_the_originals_stay() {
+        let d = scratch("flush-give-up");
+        let unwritten = (FileState::Unwritten, "Maybe not written to the drive yet");
+        for (i, (mv, one, (state, reason), status)) in [
+            (true, false, (FileState::Kept, "Copied, and the original is still there"), "2 only copied, the originals are still there"),
+            (false, false, unwritten.clone(), "2 maybe not written yet, so eject the drive before you unplug it"),
+            // moved within the stick: there is no original
+            (true, true, unwritten, "1 maybe not written yet, so eject the drive before you unplug it"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (src, dest) = (d.join(format!("src-{i}")), d.join(format!("dest-{i}")));
+            std::fs::create_dir(&dest).unwrap();
+            write(&src.join("a.txt"), "a");
+            write(&src.join("b.txt"), "b");
+            let (out, lines) = given_up(&src, &dest, mv, one);
+            assert_eq!((out.stats.copied, out.stats.errors.len(), src.exists()), (0, 0, !one));
+            assert_eq!(files_in(&dest), ["a.txt", "b.txt"]);
+            assert!(lines.iter().all(|l| l.1 == state && l.1.reason() == reason), "{lines:?}");
+            assert_eq!(unwritten_status(&out.stats), [status]);
+        }
+    }
+
+    /// How many files at any depth in `dir` have this text.
+    fn holding(dir: &Path, text: &str) -> usize {
+        let hidden = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        let here = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| !hidden(p));
+        here.map(|p| if p.is_dir() { holding(&p, text) } else { usize::from(std::fs::read(&p).unwrap() == text.as_bytes()) }).sum()
+    }
+
+    /// What was there used to go while its replacement was only in memory. A flush that failed then left neither of the two.
+    #[test]
+    fn what_is_replaced_goes_once_its_replacement_is_on_the_drive() {
+        let d = scratch("flush-over");
+        for mv in [false, true] {
+            let (src, dest) = (d.join(format!("src-{mv}/album")), d.join(format!("dest-{mv}")));
+            for i in 0..300 {
+                write(&src.join(format!("{}/{i}.txt", i % 7)), "new one");
+                write(&dest.join(format!("album/{}/{i}.txt", i % 7)), "old");
+            }
+            let seen = Arc::new(Mutex::new(vec![]));
+            let (s, there, told) = (src.clone(), dest.clone(), seen.clone());
+            let drive = pretend(Kind::Fixed, move |what| {
+                told.lock().unwrap().push((what, holding(&there, "old"), holding(&there, "new one"), files_in(&s).len()));
+                Ok(())
+            });
+            let out = run(std::slice::from_ref(&src), &dest, mv, &Progress::default(), &drive);
+            assert_eq!(*seen.lock().unwrap(), [(What::All, 300, 0, 300), (What::All, 0, 300, 300)], "a flush for all, not for each");
+            assert_eq!((out.stats.replaced, out.stopped, src.exists()), (300, false, !mv));
+            assert_eq!(files_in(&dest).len(), 300, "nothing is left beside them");
+        }
+    }
+
+    #[test]
+    fn a_flush_that_fails_says_what_became_of_the_one_that_was_there() {
+        let d = scratch("flush-over-fails");
+        for (i, (mv, fails, there, says)) in [
+            (false, 1, "old", "The one that was there is still there"),
+            (true, 1, "old", "The original and the one that was there are still there"),
+            (false, 3, "new one", "The one that was there is replaced"),
+            (true, 3, "new one", "The one that was there is replaced, and the original is still there"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (src, dest) = (write(&d.join(format!("src-{i}/a.txt")), "new one"), d.join(format!("dest-{i}")));
+            write(&dest.join("a.txt"), "old");
+            let nth = AtomicU64::new(0);
+            let drive = pretend(Kind::Fixed, move |_| if nth.fetch_add(1, Ordering::Relaxed) + 1 == fails { broken() } else { Ok(()) });
+            let prog = Progress::default();
+            let out = run(std::slice::from_ref(&src), &dest, mv, &prog, &drive);
+            assert_eq!(std::fs::read_to_string(dest.join("a.txt")).unwrap(), there, "{says}");
+            let why = format!("Not written to the drive: Input/output error. {says}");
+            assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why))]);
+            assert_eq!((out.stopped, out.stats.replaced, out.stats.errors.len(), src.exists()), (true, 0, 1, true));
+            assert_eq!(files_in(&dest), ["a.txt"]);
+        }
+        // halfway through a big one, and in one step on the stick itself
+        let (big, there) = (d.join("big.bin"), write(&d.join("stick/big.bin"), "old"));
+        File::create_new(&big).unwrap().set_len(20 << 20).unwrap();
+        for (one, size, says) in
+            [(false, 3, "The original and the one that was there are still there"), (true, 20 << 20, "The one that was there is replaced")]
+        {
+            let drive = Arc::new(Pretend { kind: Kind::Removable, one, flushes: Mutex::default(), answer: Box::new(|_| broken()) });
+            let prog = Progress::default();
+            run(std::slice::from_ref(&big), &d.join("stick"), true, &prog, &drive);
+            let why = format!("Not written to the drive: Input/output error. {says}");
+            assert_eq!(rows(&prog), [("big.bin".into(), FileState::Failed(why))]);
+            assert_eq!((std::fs::metadata(&there).unwrap().len(), files_in(&d.join("stick"))), (size, vec!["big.bin".to_string()]));
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_given_up_or_comes_too_late_replaces_nothing() {
+        let d = scratch("flush-over-not");
+        let (src, dest) = (write(&d.join("a.txt"), "new one"), d.join("dest"));
+        let there = write(&dest.join("a.txt"), "old");
+        for mv in [false, true] {
+            let (out, lines) = given_up(&src, &dest, mv, false);
+            assert_eq!(std::fs::read_to_string(&there).unwrap(), "old");
+            assert_eq!((lines, files_in(&dest)), (vec![("a.txt".into(), FileState::Stopped)], vec!["a.txt".to_string()]));
+            assert!(out.stats == Stats::default() && src.exists());
+        }
+        // what was there is another one by now
+        let t = there.clone();
+        let drive = pretend(Kind::Fixed, move |_| std::fs::write(&t, "saved just now"));
+        let prog = Progress::default();
+        run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "saved just now");
+        let why = "Not replaced: the one that was there changed meanwhile, so it stays. The original is still there";
+        assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
+        assert_eq!((files_in(&dest), src.exists()), (vec!["a.txt".to_string()], true));
+        // the copy itself is
+        let at = dest.clone();
+        let drive = pretend(Kind::Fixed, move |_| {
+            let mut copies = std::fs::read_dir(&at)?.flatten().filter(|e| e.file_name() != "a.txt");
+            copies.try_for_each(|e| std::fs::write(e.path(), "not what was copied"))
+        });
+        let prog = Progress::default();
+        run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "saved just now");
+        let why = "Not replaced: the copy changed meanwhile. The original and the one that was there are still there";
+        assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
+        assert!(src.exists());
+    }
+
+    /// The second is about the first, and not about what the first is still to replace.
+    #[test]
+    fn two_files_for_one_name_go_one_after_the_other() {
+        let d = scratch("flush-over-twice");
+        let srcs = [write(&d.join("one/a.txt"), "first"), write(&d.join("two/a.txt"), "the second")];
+        let there = write(&d.join("dest/a.txt"), "old");
+        let mut asked = vec![];
+        let mut ask = |_: &Path, there: &Path| {
+            asked.push(std::fs::read_to_string(there).unwrap());
+            Some(Decision::Replace)
+        };
+        let drive = pretend(Kind::Fixed, |_| Ok(()));
+        let out = super::transfer(&srcs, &d.join("dest"), true, &mut ask, &Progress::default(), drive);
+        assert_eq!(asked, ["old", "first"]);
+        assert_eq!((std::fs::read_to_string(&there).unwrap(), files_in(&d)), ("the second".into(), vec!["a.txt".to_string()]));
+        assert_eq!((out.stats.replaced, out.stats.errors.len()), (2, 0));
+        // the same file twice: nothing is asked
+        let srcs = [write(&d.join("one/b.txt"), "same"), write(&d.join("two/b.txt"), "same")];
+        let drive = pretend(Kind::Removable, |_| Ok(()));
+        let out = super::transfer(&srcs, &d.join("dest"), false, &mut |_, _| panic!("asked"), &Progress::default(), drive);
+        assert_eq!((out.stats.copied, out.stats.same), (1, 1));
+    }
+
+    fn time(p: &Path) -> SystemTime {
+        std::fs::metadata(p).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn a_copy_gets_the_time_of_its_original_once_it_is_on_the_drive() {
+        let d = scratch("flush-time");
+        let src = write(&d.join("a.txt"), "text");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        File::options().write(true).open(&src).unwrap().set_modified(old).unwrap();
+        let (dest, copy) = (d.join("dest"), d.join("dest/a.txt"));
+        std::fs::create_dir(&dest).unwrap();
+        let seen = Arc::new(Mutex::new(vec![]));
+        let (c, told) = (copy.clone(), seen.clone());
+        let drive = pretend(Kind::Removable, move |_| {
+            told.lock().unwrap().push(near(time(&c), old));
+            Ok(())
+        });
+        run(std::slice::from_ref(&src), &dest, false, &Progress::default(), &drive);
+        assert_eq!(*seen.lock().unwrap(), [false, true]);
+        assert_eq!(time(&copy), old);
+        // one that is edited while it waits is no copy any more
+        std::fs::remove_file(&copy).unwrap();
+        let c = copy.clone();
+        let drive = pretend(Kind::Removable, move |_| std::fs::write(&c, "edited"));
+        run(std::slice::from_ref(&src), &dest, false, &Progress::default(), &drive);
+        assert!(!near(time(&copy), old));
+    }
+
+    /// It has the size of its original, and may have holes: with the time of it as well it was "Already there" the next time.
+    #[test]
+    fn a_copy_that_was_never_confirmed_does_not_pass_for_the_same_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("flush-unsure");
+        let film = write(&d.join("film.mkv"), vec![1; 3 << 20]);
+        let (given, pulled) = (d.join("given-up"), d.join("pulled-out"));
+        std::fs::create_dir(&given).unwrap();
+        std::fs::create_dir(&pulled).unwrap();
+        given_up(&film, &given, false, false);
+        // nothing can be removed from a stick that is gone
+        let p = pulled.clone();
+        let drive = pretend(Kind::Removable, move |_| {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555))?;
+            broken()
+        });
+        run(std::slice::from_ref(&film), &pulled, false, &Progress::default(), &drive);
+        std::fs::set_permissions(&pulled, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for dest in [given, pulled] {
+            let copy = dest.join("film.mkv");
+            // root may remove it all the same
+            if copy.exists() {
+                let (t, mut f) = (time(&copy), File::options().write(true).open(&copy).unwrap());
+                f.write_all(&vec![0; 2 << 20]).unwrap();
+                f.set_modified(t).unwrap();
+            }
+            let again = || {
+                let drive = pretend(Kind::Removable, |_| Ok(()));
+                run(std::slice::from_ref(&film), &dest, false, &Progress::default(), &drive).stats
+            };
+            assert_eq!(again().same, 0, "{}", dest.display());
+            assert!(std::fs::read(&copy).unwrap() == std::fs::read(&film).unwrap());
+            assert_eq!(again().same, 1, "and that one is known again");
+        }
+    }
+
+    #[test]
+    fn nothing_is_deleted_when_the_drive_cannot_be_asked() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("flush-drop-box");
+        let (link, file, dest) = (d.join("link"), write(&d.join("file.txt"), "text"), d.join("drop"));
+        std::os::unix::fs::symlink("nowhere", &link).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if File::open(&dest).is_ok() {
+            return eprintln!("skipped: root may open every folder");
+        }
+        let drive = pretend(Kind::Fixed, |_| Ok(()));
+        let lines = [&link, &file].map(|item| {
+            let prog = Progress::default();
+            run(std::slice::from_ref(item), &dest, true, &prog, &drive);
+            rows(&prog).remove(0).1
+        });
+        // asked through a folder above it, whose own flush says nothing of a name in here
+        let drive = Arc::new(Above(pretend(Kind::Fixed, |_| Ok(()))));
+        super::transfer(&[write(&d.join("two.txt"), "text")], &dest, true, &mut |_, _| None, &Progress::default(), drive.clone());
+        assert_eq!(drive.0.heard(), [What::All, What::All]);
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_ok(), "gone with no flush");
+        let why = "Not written to the drive: its folder cannot be opened. The original is still there";
+        // the drive is asked through the file itself
+        assert_eq!(lines, [FileState::Failed(why.into()), FileState::Done]);
+        assert_eq!((files_in(&dest), file.exists()), (vec!["file.txt".to_string(), "two.txt".to_string()], false));
+    }
+
+    /// Cancel in the middle: what is copied by then is moved as a whole, and nothing more.
+    #[test]
+    fn cancel_ends_with_what_is_copied_safe_and_moved() {
+        let d = scratch("flush-cancel");
+        let dest = d.join("dest");
+        let names = ["1.txt", "2.txt", "3.txt", "4.txt"];
+        let srcs: Vec<PathBuf> = names.iter().map(|n| write(&d.join("src").join(n), *n)).collect();
+        write(&dest.join("3.txt"), "in the way");
+        let drive = pretend(Kind::Fixed, |_| Ok(()));
+        let prog = Progress::default();
+        let mut stop = |_: &Path, _: &Path| {
+            prog.stop();
+            None
+        };
+        let out = super::transfer(&srcs, &dest, true, &mut stop, &prog, drive.clone());
+        assert_eq!((out.stopped, out.stats.copied, out.stats.kept, drive.heard()), (true, 2, 0, vec![What::All; 2]));
+        assert_eq!(files_in(&d.join("src")), ["3.txt", "4.txt"]);
+        assert_eq!(files_in(&dest), ["1.txt", "2.txt", "3.txt"]);
+        assert_eq!(std::fs::read_to_string(dest.join("3.txt")).unwrap(), "in the way");
+        // asked a second time it does not wait for the drive either
+        assert!(!prog.give_up.load(Ordering::Relaxed));
+        prog.stop();
+        assert!(prog.give_up.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn an_original_that_changed_or_cannot_go_stays_and_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("flush-changed");
+        let dest = d.join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        let src = write(&d.join("src/log.txt"), "before");
+        let s = src.clone();
+        let drive = pretend(Kind::Fixed, move |_| std::fs::write(&s, "before and after"));
+        let prog = Progress::default();
+        let out = run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "before and after");
+        let why = "Copied, but the original changed meanwhile, so it stays";
+        assert_eq!(rows(&prog), [("log.txt".into(), FileState::Failed(why.into()))]);
+        assert!(out.stats.errors[0].ends_with(why) && !out.stopped);
+        // its folder is read-only
+        let drive = pretend(Kind::Fixed, |_| Ok(()));
+        std::fs::remove_file(dest.join("log.txt")).unwrap();
+        std::fs::set_permissions(d.join("src"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let prog = Progress::default();
+        run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
+        std::fs::set_permissions(d.join("src"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // root may remove it all the same
+        if src.exists() {
+            let why = "Copied, but the original could not be removed: Permission denied";
+            assert_eq!(rows(&prog), [("log.txt".into(), FileState::Failed(why.into()))]);
+            assert!(dest.join("log.txt").exists());
+        }
+    }
+
+    /// Within one drive a replaced file needs no copy, and there is no moment without either of the two.
+    #[test]
+    fn a_move_over_another_file_on_the_same_drive_is_one_step() {
+        use std::os::unix::fs::MetadataExt;
+        let d = scratch("replace-one-step");
+        let (src, dest) = (write(&d.join("a.txt"), "new"), d.join("dest"));
+        write(&dest.join("a.txt"), "old one");
+        let number = std::fs::metadata(&src).unwrap().ino();
+        let out = run(std::slice::from_ref(&src), &dest, true, &Progress::default(), &within_one_drive(Kind::Fixed));
+        assert_eq!((out.stats.replaced, src.exists()), (1, false));
+        assert_eq!(std::fs::read_to_string(dest.join("a.txt")).unwrap(), "new");
+        assert_eq!(std::fs::metadata(dest.join("a.txt")).unwrap().ino(), number, "moved, not copied");
+    }
+
+    /// A folder of the destination can be where another drive is mounted: that one is flushed too.
+    #[test]
+    fn each_file_system_written_to_is_flushed() {
+        use std::os::unix::fs::MetadataExt;
+        let Some(far) = other_filesystem("flush-two").map(Scratch) else { return };
+        let d = scratch("flush-two");
+        write(&d.join("src/here.txt"), "here");
+        write(&d.join("src/mounted/there.txt"), "there");
+        std::fs::create_dir(d.join("dest")).unwrap();
+        let drive = pretend(Kind::Fixed, |_| Ok(()));
+        let prog = Progress::default();
+        let (dest, mut ask) = (d.join("dest"), |_: &Path, _: &Path| None);
+        let mut run = Run {
+            mv: true,
+            dest: &dest,
+            ask: &mut ask,
+            prog: &prog,
+            drive: drive.clone(),
+            stats: Stats::default(),
+            targets: vec![],
+            made: vec![],
+            names: HashSet::new(),
+            cleaned: HashSet::new(),
+            left: vec![],
+            reads: Reads::default(),
+            broken: false,
+        };
+        run.bring(&d.join("src/here.txt")).unwrap();
+        run.merge(&d.join("src/mounted"), &far, 0).unwrap();
+        assert!(run.finish());
+        let dev = |p: &Path| std::fs::metadata(p).unwrap().dev();
+        let both = [(What::All, dev(&d)), (What::All, dev(&far))];
+        assert_eq!(*drive.flushes.lock().unwrap(), [both, both].concat());
+        assert!(files_in(&d.join("src")).is_empty() && far.join("there.txt").exists());
+    }
+
+    /// More files wait for a flush than the list keeps lines.
+    #[test]
+    fn the_lines_of_a_whole_batch_end_in_their_order() {
+        let mut log = FileLog::default();
+        let src = |i: usize| PathBuf::from(format!("/s/f{i}"));
+        let n = LOG_CAP + 100;
+        for i in 0..n {
+            let state = if i % 10 == 9 { FileState::Skipped } else { FileState::Writing };
+            log.push(FileEntry { name: format!("f{i}"), src: src(i), dst: PathBuf::new(), is_dir: false, size: 1, done: 1, state });
+        }
+        let fails = |i: usize| i % 10 == 3;
+        let end = |i| if fails(i) { FileState::Failed("full".into()) } else { FileState::Done };
+        log.settle((0..n).filter(|i| i % 10 != 9).map(|i| (src(i), end(i))).collect());
+        assert_eq!(log.failures as usize, n / 10);
+        assert_eq!(log.failed.iter().map(|e| e.src.clone()).collect::<Vec<_>>(), (0..n).filter(|i| fails(*i)).map(src).collect::<Vec<_>>());
+        assert!(log.recent.iter().all(|e| matches!(e.state, FileState::Done | FileState::Skipped)));
+        assert_eq!(log.recent.back().unwrap().state, FileState::Skipped);
+    }
+
+    /// Opening a pipe waits for someone to write into it, and Cancel would never be heard.
+    #[test]
+    fn a_pipe_is_refused_instead_of_waited_for() {
+        let d = scratch("pipe");
+        std::fs::create_dir(d.join("dest")).unwrap();
+        mkfifo(&d.join("pipe"));
+        assert!(copy_to(&d.join("pipe"), &d.join("dest")).unwrap_err().to_string().contains("not a file, link or folder"));
+        assert!(!d.join("dest/pipe").exists());
+    }
+
+    /// YGG-368: dragged out of the trash into a folder, on the same drive or another, an item leaves no record behind.
+    #[test]
+    fn what_is_moved_out_of_a_trash_takes_its_record_along() {
+        let d = scratch("out-of-trash");
+        let dest = d.join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        // SAFETY: always succeeds
+        let trash = d.join(format!(".Trash-{}", unsafe { libc::geteuid() }));
+        for (i, drive) in [within_one_drive(Kind::Fixed), pretend(Kind::Fixed, |_| Ok(()))].iter().enumerate() {
+            let (item, record) = (trash.join(format!("files/{i}.txt")), trash.join(format!("info/{i}.txt.trashinfo")));
+            write(&item, "x");
+            write(&record, "[Trash Info]\nPath=x\n");
+            // a copy out of it leaves both
+            run(std::slice::from_ref(&item), &dest, false, &Progress::default(), drive);
+            assert!(item.exists() && record.exists());
+            std::fs::remove_file(dest.join(format!("{i}.txt"))).unwrap();
+            run(std::slice::from_ref(&item), &dest, true, &Progress::default(), drive);
+            assert!(dest.join(format!("{i}.txt")).exists() && !item.exists());
+            assert!(!record.exists(), "the record of {i}.txt stayed behind");
+        }
+        // something out of a trashed folder: the folder and its record stay
+        let (inside, record) = (trash.join("files/dir/in.txt"), trash.join("info/dir.trashinfo"));
+        write(&inside, "x");
+        write(&record, "[Trash Info]\nPath=dir\n");
+        run(std::slice::from_ref(&inside), &dest, true, &Progress::default(), &within_one_drive(Kind::Fixed));
+        assert!(record.exists() && dest.join("in.txt").exists());
+    }
+
+    /// Two windows bring a file of the same name: the one's hidden copy used to be the other's, which deleted it or put it in place
+    /// half written.
+    #[test]
+    fn two_runs_that_replace_the_same_file_keep_to_their_own_copies() {
+        use std::sync::mpsc::channel;
+        let d = scratch("flush-two-runs");
+        let dest = d.join("dest");
+        let (first, second) = (write(&d.join("one/film.bin"), "the first"), write(&d.join("two/film.bin"), vec![2; 20 << 20]));
+        let there = write(&dest.join("film.bin"), "old");
+        let ((begin, begun), (go_on, going), (end, ended)) = (channel(), channel::<()>(), channel());
+        let (going, ended) = (Mutex::new(going), Mutex::new(ended));
+        std::thread::scope(|s| {
+            let one = s.spawn(|| {
+                // it waits for the drive until the other one is halfway through its copy
+                let times = AtomicU64::new(0);
+                let drive = pretend(Kind::Removable, move |_| {
+                    if times.fetch_add(1, Ordering::Relaxed) == 0 {
+                        begin.send(()).unwrap();
+                        going.lock().unwrap().recv().unwrap();
+                    }
+                    Ok(())
+                });
+                let prog = Progress::default();
+                run(std::slice::from_ref(&first), &dest, true, &prog, &drive);
+                end.send(std::fs::read(&there).unwrap()).unwrap();
+                rows(&prog)
+            });
+            begun.recv().unwrap();
+            let (times, in_place) = (AtomicU64::new(0), Arc::new(Mutex::new(vec![])));
+            let seen = in_place.clone();
+            let drive = pretend(Kind::Removable, move |_| {
+                if times.fetch_add(1, Ordering::Relaxed) == 0 {
+                    go_on.send(()).unwrap();
+                    *seen.lock().unwrap() = ended.lock().unwrap().recv().unwrap();
+                }
+                Ok(())
+            });
+            let prog = Progress::default();
+            run(std::slice::from_ref(&second), &dest, true, &prog, &drive);
+            assert_eq!(String::from_utf8_lossy(&in_place.lock().unwrap()[..9]), "the first");
+            assert_eq!(one.join().unwrap(), [("film.bin".into(), FileState::Replaced)]);
+            let why = "Not replaced: the one that was there changed meanwhile, so it stays. The original is still there";
+            assert_eq!(rows(&prog), [("film.bin".into(), FileState::Failed(why.into()))]);
+        });
+        assert_eq!((std::fs::read(&there).unwrap(), first.exists(), second.exists()), (b"the first".to_vec(), false, true));
+        assert_eq!(files_in(&dest), ["film.bin"]);
+    }
+
+    /// The hidden name was the file's own and a few letters more.
+    #[test]
+    fn a_file_with_the_longest_name_can_be_replaced() {
+        let d = scratch("flush-over-long");
+        let name = "n".repeat(255);
+        let (src, there) = (write(&d.join("src").join(&name), "new"), write(&d.join("dest").join(&name), "the old"));
+        // what a Minos left that was killed doing the same goes on the way
+        hidden::tests::left_behind(&d.join("dest"));
+        let out = run(std::slice::from_ref(&src), &d.join("dest"), false, &Progress::default(), &pretend(Kind::Fixed, |_| Ok(())));
+        assert_eq!((out.stats.errors, std::fs::read_to_string(there).unwrap()), (vec![], "new".into()));
+        assert_eq!(files_in(&d.join("dest")), [name]);
+    }
+
+    /// A drive that fails is asked last, and somebody may have opened the copy and saved in it by then.
+    #[test]
+    fn after_a_flush_that_fails_only_what_is_still_the_copy_goes() {
+        let d = scratch("flush-fails-edited");
+        let srcs = ["a.txt", "b.txt", "c.txt"].map(|n| write(&d.join("src").join(n), "mine"));
+        for (i, (mv, says)) in [
+            (false, ". The copy changed meanwhile, so it stays"),
+            (true, ". The original is still there. The copy changed meanwhile, so it stays"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dest = d.join(format!("dest-{i}"));
+            std::fs::create_dir(&dest).unwrap();
+            let at = dest.clone();
+            let drive = pretend(Kind::Removable, move |_| {
+                std::fs::write(at.join("a.txt"), "edited").unwrap();
+                // saved the way most programs do, and with a time it had before
+                std::fs::write(at.join("new"), "mine").unwrap();
+                let t = std::fs::metadata(at.join("b.txt")).unwrap().modified().unwrap() + Duration::from_nanos(1);
+                File::options().write(true).open(at.join("new")).unwrap().set_modified(t).unwrap();
+                std::fs::rename(at.join("new"), at.join("b.txt")).unwrap();
+                broken()
+            });
+            let prog = Progress::default();
+            run(&srcs, &dest, mv, &prog, &drive);
+            assert_eq!(files_in(&dest), ["a.txt", "b.txt"], "c.txt may have holes, and the other two are somebody's");
+            assert_eq!(std::fs::read_to_string(dest.join("a.txt")).unwrap(), "edited");
+            let why = |more: &str| FileState::Failed(format!("Not written to the drive: Input/output error{more}"));
+            let mut got = rows(&prog);
+            got.sort_by(|a, b| a.0.cmp(&b.0));
+            let plain = if mv { ". The original is still there" } else { "" };
+            assert_eq!(got.into_iter().map(|r| r.1).collect::<Vec<_>>(), [why(says), why(says), why(plain)]);
+            assert_eq!(files_in(&d.join("src")).len(), 3);
+        }
+    }
+
+    /// The same for a folder that is put back from the trash onto another drive.
+    #[test]
+    fn a_restore_the_drive_did_not_take_leaves_what_others_put_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(far) = other_filesystem("restore-edited").map(Scratch) else { return };
+        let d = scratch("restore-edited");
+        let root = d.join("Trash");
+        let (item, dest) = (root.join("files/box"), far.join("box"));
+        write(&root.join("info/box.trashinfo"), format!("[Trash Info]\nPath={}\n", dest.display()));
+        for f in ["edited", "kept/shut/deep", "open/whole", "whole"] {
+            write(&item.join(f), "text");
+        }
+        std::os::unix::fs::symlink("nowhere", item.join("open/link")).unwrap();
+        let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(&item.join("kept/shut"), 0o555);
+        let at = dest.clone();
+        let drive = pretend(Kind::Fixed, move |_| {
+            std::fs::write(at.join("edited"), "text and more").unwrap();
+            std::fs::write(at.join("kept/new"), "somebody's").unwrap();
+            broken()
+        });
+        let r = restore(&root, std::slice::from_ref(&item), &*drive);
+        mode(&item.join("kept/shut"), 0o755);
+        let why = format!(
+            "box: {}: not written to the drive, so it stays in the trash: Input/output error. Part of the copy is still there",
+            dest.display()
+        );
+        assert_eq!((r.restored, r.failed), (0, vec![why]));
+        assert_eq!(files_in(&far), ["edited", "new"]);
+        assert_eq!(std::fs::read_to_string(dest.join("edited")).unwrap(), "text and more");
+        assert_eq!(files_in(&item).len(), 5, "all of it is still in the trash");
+    }
+
+    #[test]
+    fn a_rename_never_replaces_anything() {
+        let d = scratch("rename");
+        let file = write(&d.join("a.txt"), "mine");
+        write(&d.join("taken.txt"), "theirs");
+        std::fs::create_dir(d.join("folder")).unwrap();
+        // a link that points nowhere is something too
+        std::os::unix::fs::symlink("nowhere", d.join("link")).unwrap();
+        for name in ["taken.txt", "folder", "link", "a.txt"] {
+            let e = rename(&file, name).unwrap_err();
+            assert_eq!((e.kind(), e.to_string().as_str()), (io::ErrorKind::AlreadyExists, "a file with that name exists"), "{name}");
+        }
+        assert_eq!(std::fs::read_link(d.join("link")).unwrap(), PathBuf::from("nowhere"));
+        // only the letter case changes; where both names can be, one that is taken stays
+        assert_eq!(rename(&file, "A.TXT").unwrap(), d.join("A.TXT"));
+        std::fs::hard_link(d.join("A.TXT"), &file).unwrap();
+        assert_eq!(rename(&file, "A.TXT").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(files_in(&d), ["A.TXT", "a.txt", "link", "taken.txt"]);
+    }
+
+    /// A drive that fails, or a folder that may not be looked into, has no free names: that was taken for one.
+    #[test]
+    fn what_cannot_be_looked_at_is_not_free() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("not-free");
+        let (dir, src) = (d.join("shut"), write(&d.join("a.txt"), "mine"));
+        std::fs::create_dir(&dir).unwrap();
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o600);
+        let (name, folder) = (unique_path(&dir, "a.txt"), new_folder(&dir));
+        let prog = Progress::default();
+        run(std::slice::from_ref(&src), &dir, true, &prog, &within_one_drive(Kind::Fixed));
+        mode(0o700);
+        // root may look into every folder
+        if let Err(e) = name {
+            assert_eq!((e.kind(), folder.unwrap_err().kind()), (io::ErrorKind::PermissionDenied, io::ErrorKind::PermissionDenied));
+            assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed("Permission denied".into()))]);
+            assert!(src.exists());
+        }
+    }
+
+    /// The name was looked for first and used later: of two that did so at once one failed, or wrote into the other's file.
+    #[test]
+    fn whatever_is_made_at_the_same_moment_gets_a_name_of_its_own() {
+        let d = scratch("free-names");
+        let src = write(&d.join("copy.txt"), "text");
+        let (ways, gate) = (8, std::sync::Barrier::new(8));
+        let made: io::Result<Vec<PathBuf>> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..ways)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut mine = vec![];
+                        for _ in 0..20 {
+                            gate.wait();
+                            mine.push(new_file(&d));
+                            gate.wait();
+                            mine.push(new_folder(&d));
+                            gate.wait();
+                            mine.push(copy_to(&src, &d));
+                        }
+                        mine
+                    })
+                })
+                .collect();
+            all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        let made = made.unwrap();
+        let names: std::collections::BTreeSet<_> = made.iter().collect();
+        assert_eq!((made.len(), names.len(), std::fs::read_dir(&*d).unwrap().count()), (ways * 60, ways * 60, ways * 60 + 1));
+        // what is there is never written to
+        let taken = write(&d.join("taken.txt"), "theirs");
+        assert_eq!(copy_recursive(&Progress::default(), &src, &taken).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "theirs");
+    }
+
+    /// Of two windows at one name each used to look first, and then both acted on what they had seen.
+    #[test]
+    fn whatever_is_done_to_a_name_waits_for_its_turn() {
+        use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+        let d = scratch("turns");
+        let bring = |c: &Path, mv: bool, one: bool, asked: &Sender<()>| {
+            let drive = if one { within_one_drive(Kind::Fixed) } else { pretend(Kind::Fixed, |_| Ok(())) };
+            let mut ask = |_: &Path, _: &Path| {
+                asked.send(()).unwrap();
+                Some(Decision::Replace)
+            };
+            super::transfer(&[c.join("from/a.txt")], &c.join("to"), mv, &mut ask, &Progress::default(), drive);
+        };
+        type Way<'a> = (&'a str, &'a str, &'a (dyn Fn(&Path, &Sender<()>) + Sync));
+        let ways: [Way; 10] = [
+            ("rename", "a.txt", &|c, _| drop(rename(&c.join("to/b.txt"), "a.txt"))),
+            ("new file", "New file", &|c, _| drop(new_file(&c.join("to")))),
+            ("new folder", "New folder", &|c, _| drop(new_folder(&c.join("to")))),
+            ("copy beside itself", "b (2).txt", &|c, _| drop(copy_to(&c.join("to/b.txt"), &c.join("to")))),
+            ("free name", "c.txt", &|c, _| drop(move_to_free_name(&c.join("from/a.txt"), &c.join("to"), "c.txt"))),
+            ("restore", "r.txt", &|c, _| drop(restore_from_trash(&c.join("Trash"), &[c.join("Trash/files/r.txt")]))),
+            ("copy", "a.txt", &|c, asked| bring(c, false, false, asked)),
+            ("move", "a.txt", &|c, asked| bring(c, true, true, asked)),
+            ("replace", "a.txt", &|c, asked| bring(c, true, false, asked)),
+            ("replace in one step", "a.txt", &|c, asked| bring(c, true, true, asked)),
+        ];
+        for (what, name, act) in ways {
+            let c = d.join(what);
+            for f in ["from/a.txt", "to/b.txt", "Trash/files/r.txt"] {
+                write(&c.join(f), "mine");
+            }
+            write(
+                &c.join("Trash/info/r.txt.trashinfo"),
+                format!("[Trash Info]\nPath={}\n", c.join("to/r.txt").display().to_string().replace(' ', "%20")),
+            );
+            let at = c.join("to").join(name);
+            let asks = what.starts_with("replace");
+            if asks {
+                write(&at, "old");
+            }
+            let ((ask, asked), (end, ended)) = (channel(), channel());
+            let turn = Turn::at(&c.join("to")).unwrap();
+            std::thread::scope(|s| {
+                let c = &c;
+                s.spawn(move || {
+                    act(c, &ask);
+                    end.send(()).unwrap();
+                });
+                if asks {
+                    asked.recv().unwrap();
+                }
+                let waits = ended.recv_timeout(Duration::from_millis(100));
+                assert_eq!(waits, Err(RecvTimeoutError::Timeout), "{what} did not wait");
+                write(&at, "theirs");
+                drop(turn);
+            });
+            assert_eq!(std::fs::read_to_string(&at).unwrap(), "theirs", "{what}");
+            assert!(holding(&c, "mine") >= 3, "{what} lost a file");
+        }
+    }
+
+    /// The same for what comes after a flush: another window is at that name just when the drive has answered.
+    #[test]
+    fn what_a_flush_decides_waits_for_its_turn_too() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let d = scratch("turns-late");
+        let ways = [
+            // what is copied, the flush after which the other window is there, whether that fails, and what the other one changes
+            (
+                "replace",
+                4,
+                2,
+                false,
+                "to/a.txt",
+                "Not replaced: the one that was there changed meanwhile, so it stays. The original is still there",
+            ),
+            ("delete the original", 4, 4, false, "from/a.txt", "Copied, but the original changed meanwhile, so it stays"),
+            (
+                "take back",
+                4,
+                1,
+                true,
+                "to/a.txt",
+                "Not written to the drive: Input/output error. The original is still there. The copy changed meanwhile, so it stays",
+            ),
+            ("take back half", 20 << 20, 1, true, "to/a.txt", "Not written to the drive: Input/output error. The original is still there"),
+        ];
+        for (what, len, nth, fails, name, why) in ways {
+            let c = d.join(what);
+            let src = write(&c.join("from/a.txt"), vec![b'm'; len]);
+            std::fs::create_dir(c.join("to")).unwrap();
+            if what == "replace" {
+                write(&c.join("to/a.txt"), "old");
+            }
+            let ((flushed, flushing), (go, going), (end, ended)) = (channel(), channel::<()>(), channel());
+            let (times, going) = (AtomicU64::new(0), Mutex::new(going));
+            // a stick is flushed on the way
+            let kind = if what == "take back half" { Kind::Removable } else { Kind::Fixed };
+            let drive = pretend(kind, move |_| {
+                if times.fetch_add(1, Ordering::Relaxed) + 1 == nth {
+                    flushed.send(()).unwrap();
+                    going.lock().unwrap().recv().unwrap();
+                    return if fails { broken() } else { Ok(()) };
+                }
+                Ok(())
+            });
+            let prog = Progress::default();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    run(std::slice::from_ref(&src), &c.join("to"), true, &prog, &drive);
+                    end.send(()).unwrap();
+                });
+                flushing.recv().unwrap();
+                let turn = Turn::at(&c).unwrap();
+                go.send(()).unwrap();
+                assert_eq!(ended.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout), "{what} did not wait");
+                std::fs::rename(write(&c.join("new"), "theirs"), c.join(name)).unwrap();
+                drop(turn);
+            });
+            assert_eq!(std::fs::read_to_string(c.join(name)).unwrap(), "theirs", "{what}");
+            assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))], "{what}");
+            assert!(src.exists() && files_in(&c.join("to")) == ["a.txt"], "{what}");
+        }
+    }
+
+    /// A drive that hangs would keep the turn on the other one.
+    #[test]
+    fn nobody_waits_for_one_drive_in_the_turn_on_another() {
+        struct Two;
+        impl Drive for Two {
+            fn place(&self, _: &Path) -> flush::Place {
+                flush::Place { kind: Kind::Far, at: None }
+            }
+            fn rename(&self, _: &Turn, from: &Path, _: &Path, _: bool) -> io::Result<()> {
+                panic!("{} is asked for in the turn on the other", from.display())
+            }
+            fn flush(&self, _: What, _: &File) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (d, Some(other)) = (scratch("two-drives"), other_filesystem("two-drives")) else { return };
+        let srcs = [write(&other.join("a.txt"), "a"), write(&other.join("box/b.txt"), "b").parent().unwrap().to_path_buf()];
+        let out = super::transfer(&srcs, &d, true, &mut |_, _| panic!("asked"), &Progress::default(), Arc::new(Two));
+        assert_eq!((out.stats.copied, files_in(&d), files_in(&other)), (2, vec!["a.txt".into(), "b.txt".into()], vec![]));
+        std::fs::remove_dir_all(other).unwrap();
+    }
+
+    /// Another window, or any program, can put another file there while the question is open: that one used to be replaced.
+    #[test]
+    fn only_the_file_that_was_asked_about_is_replaced() {
+        let d = scratch("asked-about");
+        for (i, (mv, one)) in [(false, false), (true, false), (true, true)].into_iter().enumerate() {
+            let (src, dest) = (write(&d.join(format!("src-{i}/a.txt")), "new one"), d.join(format!("dest-{i}")));
+            let there = write(&dest.join("a.txt"), "old");
+            let bring = |meanwhile: &dyn Fn()| {
+                let drive = if one { within_one_drive(Kind::Fixed) } else { pretend(Kind::Fixed, |_| Ok(())) };
+                let mut ask = |_: &Path, _: &Path| {
+                    meanwhile();
+                    Some(Decision::Replace)
+                };
+                let prog = Progress::default();
+                let out = super::transfer(std::slice::from_ref(&src), &dest, mv, &mut ask, &prog, drive);
+                (rows(&prog), out.stats)
+            };
+            let (line, stats) = bring(&|| drop(write(&there, "saved meanwhile")));
+            assert_eq!((std::fs::read_to_string(&there).unwrap().as_str(), src.exists()), ("saved meanwhile", true), "mv {mv}, one {one}");
+            let original = if mv { ". The original is still there" } else { "" };
+            let why = format!("Not replaced: the one that was there changed meanwhile, so it stays{original}");
+            assert_eq!(line, [("a.txt".into(), FileState::Failed(why))]);
+            assert_eq!((stats.replaced, stats.errors.len(), files_in(&dest).len()), (0, 1, 1));
+            // it went meanwhile: nothing was replaced, and nothing says so
+            let (line, stats) = bring(&|| std::fs::remove_file(&there).unwrap());
+            assert_eq!((std::fs::read_to_string(&there).unwrap().as_str(), src.exists()), ("new one", !mv));
+            assert_eq!((line, stats.copied, stats.replaced), (vec![("a.txt".into(), FileState::Done)], 1, 0), "mv {mv}, one {one}");
+        }
+    }
+
+    /// The copy may be gone, or another one, by the time the original is to go.
+    #[test]
+    fn an_original_goes_only_when_its_copy_is_where_it_was_put() {
+        let d = scratch("copy-gone");
+        for (i, (over, edited)) in [(false, false), (false, true), (true, false), (true, true)].into_iter().enumerate() {
+            let (src, dest) = (write(&d.join(format!("src-{i}/a.txt")), "mine"), d.join(format!("dest-{i}")));
+            std::fs::create_dir(&dest).unwrap();
+            if over {
+                write(&dest.join("a.txt"), "old");
+            }
+            let (copy, nth) = (dest.join("a.txt"), AtomicU64::new(0));
+            let drive = pretend(Kind::Fixed, move |_| match nth.fetch_add(1, Ordering::Relaxed) {
+                3 if edited => std::fs::write(&copy, "edited"),
+                3 => std::fs::remove_file(&copy),
+                _ => Ok(()),
+            });
+            let prog = Progress::default();
+            let out = run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
+            assert_eq!((drive.heard().len(), src.exists()), (4, true), "over {over}, edited {edited}");
+            let why = "Copied, but the copy changed or went meanwhile, so the original stays";
+            assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
+            assert_eq!((out.stats.errors.len(), out.stats.copied + out.stats.replaced), (1, 0));
+        }
+    }
+
+    /// The same for an item in the trash. One that has its name by now is not the one that was put back.
+    #[test]
+    fn an_item_goes_from_the_trash_only_when_its_copy_is_where_it_was_put() {
+        let Some(far) = other_filesystem("restore-copy-gone").map(Scratch) else { return };
+        let d = scratch("restore-copy-gone");
+        let root = d.join("Trash");
+        for (i, name) in ["a.txt", "box"].into_iter().enumerate() {
+            let (item, dest) = (root.join("files").join(name), far.join(name));
+            let file = |p: &Path| if name == "box" { p.join("in.txt") } else { p.to_path_buf() };
+            write(&root.join(format!("info/{name}.trashinfo")), format!("[Trash Info]\nPath={}\n", dest.display()));
+            write(&file(&item), "text");
+            let edit = file(&dest);
+            let drive = pretend(Kind::Fixed, move |_| std::fs::write(&edit, "edited"));
+            let r = restore(&root, std::slice::from_ref(&item), &*drive);
+            let why = format!("{name}: {}: the copy changed meanwhile, so it stays in the trash too", dest.display());
+            assert_eq!((r.restored, r.failed), (0, vec![why]));
+            assert_eq!(std::fs::read_to_string(file(&item)).unwrap(), "text");
+            // put back by another window meanwhile, and then something else of that name was deleted
+            remove_tree(&dest).unwrap();
+            let (old, new, gone) = (item.clone(), file(&item), d.join(format!("gone-{i}")));
+            let drive = pretend(Kind::Fixed, move |_| {
+                std::fs::rename(&old, &gone).unwrap();
+                write(&new, "another");
+                Ok(())
+            });
+            let r = restore(&root, std::slice::from_ref(&item), &*drive);
+            assert_eq!((r.restored, std::fs::read_to_string(file(&item)).unwrap().as_str()), (0, "another"), "{:?}", r.failed);
+        }
+    }
+
+    /// On FAT and some network folders both have one name.
+    #[test]
+    fn a_name_in_other_letters_goes_first_as_the_same_name_does() {
+        let d = scratch("other-letters");
+        let srcs = [write(&d.join("src/a.txt"), "first"), write(&d.join("src/A.TXT"), "the second")];
+        write(&d.join("dest/A.TXT"), "old");
+        let original = time(&srcs[0]);
+        let first = d.join("dest/a.txt");
+        let mut asked = vec![];
+        let mut ask = |_: &Path, _: &Path| {
+            asked.push(time(&first) == original);
+            Some(Decision::Replace)
+        };
+        super::transfer(&srcs, &d.join("dest"), true, &mut ask, &Progress::default(), pretend(Kind::Fixed, |_| Ok(())));
+        assert_eq!(asked, [true], "the first is done when the second is asked about");
+    }
+
+    /// A copy into the folder it is in: the pipe was opened before anybody looked what it is.
+    #[test]
+    fn a_pipe_is_not_waited_for_in_a_numbered_copy_either() {
+        let d = scratch("pipe-numbered");
+        mkfifo(&d.join("pipe"));
+        std::fs::create_dir(d.join("box")).unwrap();
+        mkfifo(&d.join("box/pipe"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = d.to_path_buf();
+        std::thread::spawn(move || ["pipe", "box"].map(|n| tx.send(copy_to(&at.join(n), &at).map_err(|e| e.to_string()))));
+        for what in ["pipe", "box"] {
+            let copied = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("it waits for the {what}"));
+            assert!(copied.unwrap_err().contains("not a file, link or folder"));
+        }
+    }
+
+    /// A cloud folder answers for an open file with the one that has its name by now, its number and its time too: only how much was
+    /// written to the own one tells them apart. Here another window adds to the copy in its turn, which looks the same.
+    #[test]
+    fn a_copy_that_is_another_ones_by_the_end_is_not_taken_for_our_own() {
+        let d = scratch("another-ones");
+        let (src, dst, held) = (write(&d.join("a"), "ours"), d.join("b"), AtomicBool::new(false));
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        File::options().append(true).open(&src).unwrap().set_modified(old).unwrap();
+        for stopped in [false, true] {
+            let (copied, waited) = std::thread::scope(|s| {
+                let copied = copy_file(&src, &dst, &Progress::default(), true, &mut |_, _| {
+                    s.spawn(|| {
+                        let _turn = Turn::at(&d).unwrap();
+                        held.store(true, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(100));
+                        File::options().append(true).open(&dst).unwrap().write_all(b" and theirs").unwrap();
+                        held.store(false, Ordering::SeqCst);
+                    });
+                    while !held.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    if stopped {
+                        Err(cancelled())
+                    } else {
+                        Ok(())
+                    }
+                });
+                (copied, !held.load(Ordering::SeqCst))
+            });
+            assert!(waited, "it is not its turn");
+            assert_eq!((std::fs::read_to_string(&dst).unwrap(), copied.is_err()), ("ours and theirs".into(), stopped));
+            assert_ne!(std::fs::metadata(&dst).unwrap().modified().unwrap(), old);
+            assert!(!copied.is_ok_and(|c| c.now.is_at(&dst)));
+            std::fs::remove_file(&dst).unwrap();
+        }
+    }
+
+    /// The half copy that cannot be taken away is not said to be.
+    #[test]
+    fn a_half_copy_that_stays_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, prog) = (scratch("half-stays"), Progress::default());
+        std::fs::create_dir(d.join("to")).unwrap();
+        std::fs::write(d.join("a"), "ours").unwrap();
+        let rights = |mode| std::fs::set_permissions(d.join("to"), std::fs::Permissions::from_mode(mode)).unwrap();
+        let half = copy_file(&d.join("a"), &d.join("to/a"), &prog, true, &mut |_, _| {
+            rights(0o500);
+            Err(cancelled())
+        });
+        rights(0o700);
+        // (root may take it away all the same)
+        let says = if unsafe { libc::geteuid() } == 0 { "cancelled" } else { "cancelled. Part of the copy is still there" };
+        assert_eq!(half.err().unwrap().to_string(), says);
+    }
+
+    thread_local! {
+        /// The drives of this test do not know when a file was made, and are folders that a program keeps.
+        pub(super) static LIKE_A_CLOUD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// How long this test waits for a turn.
+        pub(super) static PATIENCE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// `body` in the file at `p`, another one than there was, with a time that all of them have.
+    fn swap_in(p: &Path, body: impl AsRef<[u8]>) {
+        let new = write(&p.with_file_name("swapped in"), body);
+        File::options().write(true).open(&new).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+        std::fs::rename(new, p).unwrap();
+    }
+
+    /// One at a time of the tests that keep the turn on the second file system, or do not wait long for it: it is one drive for all.
+    fn turns() -> std::sync::MutexGuard<'static, ()> {
+        static TURNS: Mutex<()> = Mutex::new(());
+        TURNS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    const BUSY: &str = "another job keeps the drive busy, in this window or another, try again";
+
+    /// Runs `act` while somebody else has the turn on the drive of `dir`: what it says, and how long it took.
+    fn while_busy<T>(dir: &Path, act: impl FnOnce() -> T) -> (T, Duration) {
+        let ((has, had), (done, end)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                let _turn = Turn::at(dir).unwrap();
+                has.send(()).unwrap();
+                let _ = end.recv();
+            });
+            had.recv().unwrap();
+            let (start, said) = (Instant::now(), act());
+            let took = start.elapsed();
+            drop(done);
+            (said, took)
+        })
+    }
+
+    /// Two windows restored one item to another drive: the second took the copy of the first for its own and deleted the item, and
+    /// then the drive did not take the first one, which took its copy back. Nothing was left.
+    #[test]
+    fn a_restore_has_its_item_alone() {
+        let Some(far) = other_filesystem("restore-twice").map(Scratch) else { return };
+        let d = scratch("restore-twice");
+        let root = d.join("Trash");
+        let (item, dest) = (root.join("files/a.txt"), far.join("a.txt"));
+        let record = write(&root.join("info/a.txt.trashinfo"), format!("[Trash Info]\nPath={}\n", dest.display()));
+        write(&item, "text");
+        let others = Arc::new(Mutex::new(vec![]));
+        let (at, i, said) = (root.clone(), item.clone(), others.clone());
+        let drive = pretend(Kind::Fixed, move |_| {
+            let mut said = said.lock().unwrap();
+            said.extend(restore(&at, std::slice::from_ref(&i), &*pretend(Kind::Fixed, |_| Ok(()))).failed);
+            said.extend(empty_trash(&at, &trash_items(&at)).failed);
+            broken()
+        });
+        let r = restore(&root, std::slice::from_ref(&item), &*drive);
+        let why = format!("a.txt: {}: not written to the drive, so it stays in the trash: Input/output error", dest.display());
+        assert_eq!((r.restored, r.failed), (0, vec![why]));
+        assert_eq!(std::fs::read_to_string(&item).unwrap(), "text");
+        assert_eq!(
+            *others.lock().unwrap(),
+            [
+                "a.txt: it is being restored, moved or deleted just now, in this window or another, so nothing was done with it",
+                "a.txt: it is being restored just now, in this window or another, so it stays",
+            ]
+        );
+        assert!(record.exists() && !dest.exists());
+        assert_eq!(restore(&root, &[item], &flush::Drives).restored, 1);
+    }
+
+    /// An item dragged out of the trash while another window puts it back, and one that is put back when its copy is to be taken back.
+    #[test]
+    fn a_move_out_of_the_trash_leaves_what_is_being_restored() {
+        let d = scratch("restore-dragged");
+        let root = &yggdrasil_trash::drive_roots(&d)[1];
+        std::fs::create_dir(d.join("to")).unwrap();
+        std::fs::set_permissions(&*d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let item = write(&root.join("files/a.txt"), "text");
+        let record = write(&root.join("info/a.txt.trashinfo"), "[Trash Info]\nPath=a.txt\n");
+        std::fs::set_permissions(root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let restores = Arc::new(File::options().write(true).open(record).unwrap());
+        restores.try_lock().unwrap();
+        for drive in [within_one_drive(Kind::Fixed), pretend(Kind::Fixed, |_| Ok(()))] {
+            let out = run(std::slice::from_ref(&item), &d.join("to"), true, &Progress::default(), &drive);
+            let why = format!("{}: it is being restored just now, in this window or another, so it stays", item.display());
+            assert_eq!((out.stats.errors, files_in(&d.join("to")).len()), (vec![why], 0));
+        }
+        restores.unlock().unwrap();
+        let drive = pretend(Kind::Fixed, move |_| restores.try_lock().map_err(io::Error::from).and_then(|()| broken()));
+        let prog = Progress::default();
+        run(std::slice::from_ref(&item), &d.join("to"), true, &prog, &drive);
+        let why = "Not written to the drive: Input/output error. The original is still there. Its original is being restored just now, so the copy stays";
+        assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
+        assert_eq!((files_in(&d.join("to")), item.exists()), (vec!["a.txt".to_string()], true));
+    }
+
+    /// A record that cannot be locked: only what is moved in one step comes back.
+    #[test]
+    fn without_a_lock_on_its_record_nothing_is_restored_by_copying() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return eprintln!("SKIPPED: root may lock every record");
+        }
+        let Some(far) = other_filesystem("restore-unlocked").map(Scratch) else { return };
+        let d = scratch("restore-unlocked");
+        let root = d.join("Trash");
+        for (name, dest) in [("near", d.join("back/near")), ("far", far.join("far"))] {
+            write(&root.join("files").join(name), name);
+            let record = write(&root.join(format!("info/{name}.trashinfo")), format!("[Trash Info]\nPath={}\n", dest.display()));
+            std::fs::set_permissions(record, std::fs::Permissions::from_mode(0o400)).unwrap();
+        }
+        let r = restore_from_trash(&root, &["near", "far"].map(|n| root.join("files").join(n)));
+        let why = format!(
+            "far: {}: on another drive it has to be copied, and that needs a lock on its record (permission denied), so it stays in the trash",
+            far.join("far").display()
+        );
+        assert_eq!((r.restored, r.failed), (1, vec![why]));
+        assert!(d.join("back/near").exists() && root.join("files/far").exists() && files_in(&far).is_empty());
+    }
+
+    /// A move out of the trash, whose item another window has put back by the time the drive does not take the copy.
+    #[test]
+    fn a_copy_whose_original_is_gone_is_not_taken_back() {
+        let d = scratch("flush-fails-gone");
+        let (src, dest) = (write(&d.join("src/a.txt"), "mine"), d.join("dest"));
+        std::fs::create_dir(&dest).unwrap();
+        let original = src.clone();
+        let drive = pretend(Kind::Fixed, move |_| {
+            std::fs::remove_file(&original).unwrap();
+            broken()
+        });
+        let prog = Progress::default();
+        run(&[src], &dest, true, &prog, &drive);
+        assert_eq!(files_in(&dest), ["a.txt"], "it is all there is");
+        let why = "Not written to the drive: Input/output error. Its original cannot be found any more, so the copy stays";
+        assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
+    }
+
+    /// Where a drive does not know when a file was made, another one with the length and the time of the copy was deleted for it.
+    #[test]
+    fn without_a_birth_time_only_the_content_tells_that_it_is_the_copy() {
+        LIKE_A_CLOUD.set(true);
+        let d = scratch("unborn-back");
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for len in [13, (64 << 10) + 1] {
+            let (src, dest) = (d.join(format!("src-{len}")), d.join(format!("dest-{len}")));
+            std::fs::create_dir(&dest).unwrap();
+            let srcs = ["ours", "theirs"].map(|n| write(&src.join(n), vec![b'3'; len]));
+            for s in &srcs {
+                File::options().write(true).open(s).unwrap().set_modified(time).unwrap();
+            }
+            let at = dest.join("theirs");
+            let drive = pretend(Kind::Removable, move |_| {
+                swap_in(&at, vec![b'4'; len]);
+                File::options().write(true).open(&at).unwrap().set_modified(unsure(time).unwrap()).unwrap();
+                broken()
+            });
+            let prog = Progress::default();
+            run(&srcs, &dest, false, &prog, &drive);
+            assert_eq!(files_in(&dest), ["theirs"], "{len} bytes");
+            assert_eq!(std::fs::read(dest.join("theirs")).unwrap(), vec![b'4'; len]);
+            let why = if len == 13 {
+                "The copy changed meanwhile, so it stays"
+            } else {
+                "What has its name now can be another file, so it stays"
+            };
+            let mut said: Vec<_> = rows(&prog).into_iter().map(|r| r.1.reason().to_string()).collect();
+            said.sort_by_key(String::len);
+            let error = "Not written to the drive: Input/output error";
+            assert_eq!(said, [error.to_string(), format!("{error}. {why}")]);
+        }
+    }
+
+    /// The same for the half copy of one that was cancelled: a cloud folder answers for the open file with what has its name.
+    #[test]
+    fn in_a_cloud_folder_only_the_content_tells_that_it_is_the_half_copy() {
+        LIKE_A_CLOUD.set(true);
+        let d = scratch("unborn-half");
+        for (ours, theirs, left, says) in [
+            (4, Some("mine"), Some("mine"), "cancelled. What has its name now can be another file, so it stays"),
+            // stopped after the first piece
+            ((1 << 20) + 5, None, None, "cancelled"),
+        ] {
+            let (src, dst) = (write(&d.join("a"), vec![b'x'; ours]), d.join("b"));
+            let half = copy_file(&src, &dst, &Progress::default(), true, &mut |_, _| {
+                if let Some(theirs) = theirs {
+                    std::fs::write(&dst, theirs).unwrap();
+                }
+                Err(cancelled())
+            });
+            assert_eq!(std::fs::read_to_string(&dst).ok().as_deref(), left);
+            assert_eq!(half.err().unwrap().to_string(), says);
+            let _ = std::fs::remove_file(dst);
+        }
+    }
+
+    /// A full drive takes a part of a piece, and who gives up waiting does not wait for the reading of what was copied.
+    #[test]
+    fn in_a_cloud_folder_the_half_copy_goes_on_a_full_drive_and_when_nobody_waits() {
+        LIKE_A_CLOUD.set(true);
+        let d = scratch("unborn-full");
+        let src = write(&d.join("a"), vec![b'x'; (1 << 20) + 5]);
+        for part in [0, 3] {
+            let (dst, prog) = (d.join("b"), Progress::default());
+            let (has, had) = std::sync::mpsc::channel();
+            let at = d.to_path_buf();
+            let half = copy_file(&src, &dst, &prog, true, &mut |w, _| {
+                (&**w).write_all(&vec![b'x'; part])?;
+                prog.stop();
+                prog.stop();
+                // another window has its turn just then
+                let (at, has) = (at.clone(), has.clone());
+                std::thread::spawn(move || {
+                    let _turn = Turn::at(&at).unwrap();
+                    has.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                });
+                had.recv().unwrap();
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            assert_eq!((half.err().unwrap().kind(), dst.exists()), (io::ErrorKind::StorageFull, false), "{part} bytes more");
+        }
+    }
+
+    #[test]
+    fn a_half_copy_is_told_by_pieces_of_it() {
+        let d = scratch("pieces");
+        let (a, b) = (d.join("a"), d.join("b"));
+        for len in [0, 1, 1 << 20, (1 << 20) + 1, 40 << 20] {
+            let file = |p: &Path| File::create(p).and_then(|f| f.set_len(len + 7).map(|()| f)).unwrap();
+            file(&a);
+            let copy = file(&b);
+            assert!(!same_pieces(&a, &b, len).unwrap(), "{len}: it is longer");
+            copy.set_len(len).unwrap();
+            assert!(same_pieces(&a, &b, len).unwrap(), "{len}");
+            for at in [0, len / 15, len.saturating_sub(1)].into_iter().filter(|at| *at < len) {
+                std::os::unix::fs::FileExt::write_all_at(&copy, b"x", at).unwrap();
+                assert!(!same_pieces(&a, &b, len).unwrap(), "{len}: another at {at}");
+                std::os::unix::fs::FileExt::write_all_at(&copy, &[0], at).unwrap();
+            }
+        }
+    }
+
+    /// Nobody waits for a flush there: the copy that could not take the place of another stayed under its hidden name.
+    #[test]
+    fn a_copy_that_replaced_nothing_in_a_cloud_folder_does_not_stay() {
+        let d = scratch("far-hidden");
+        let (src, dest) = (write(&d.join("a.txt"), "new one"), d.join("dest"));
+        let there = write(&dest.join("a.txt"), "old");
+        let mut ask = |_: &Path, _: &Path| {
+            std::fs::write(&there, "saved meanwhile").unwrap();
+            Some(Decision::Replace)
+        };
+        let prog = Progress::default();
+        super::transfer(&[src], &dest, false, &mut ask, &prog, pretend(Kind::Far, |_| Ok(())));
+        let why = "Not replaced: the one that was there changed meanwhile, so it stays";
+        assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
+        assert_eq!((files_in(&dest), std::fs::read_to_string(&there).unwrap()), (vec!["a.txt".to_string()], "saved meanwhile".into()));
+    }
+
+    /// The folder after the file that was asked about was moved all the same.
+    #[test]
+    fn after_cancel_no_folder_is_moved() {
+        let d = scratch("cancel-folder");
+        let dest = d.join("dest");
+        write(&dest.join("a.txt"), "theirs");
+        write(&dest.join("into/there"), "theirs");
+        let srcs = [write(&d.join("from/a.txt"), "ours"), d.join("from/box"), d.join("from/into")];
+        write(&srcs[1].join("b.txt"), "b");
+        std::fs::create_dir_all(srcs[2].join("sub")).unwrap();
+        let prog = Progress::default();
+        let mut ask = |_: &Path, _: &Path| {
+            prog.stop();
+            Some(Decision::Skip)
+        };
+        let out = super::transfer(&srcs, &dest, true, &mut ask, &prog, within_one_drive(Kind::Fixed));
+        assert!(out.stopped && srcs[1].join("b.txt").exists() && srcs[2].join("sub").exists());
+        assert!(!dest.join("box").exists() && !dest.join("into/sub").exists());
+    }
+
+    /// Each file of the copy of a folder is held against its own original, not against the folder.
+    #[test]
+    fn the_copy_of_a_restored_folder_is_taken_back_in_a_cloud_folder() {
+        let Some(far) = other_filesystem("unborn-restore").map(Scratch) else { return };
+        LIKE_A_CLOUD.set(true);
+        let d = scratch("unborn-restore");
+        let (root, dest) = (d.join("Trash"), far.join("docs"));
+        write(&root.join("info/docs.trashinfo"), format!("[Trash Info]\nPath={}\n", dest.display()));
+        let item = root.join("files/docs");
+        write(&item.join("sub/long"), vec![b'3'; (64 << 10) + 1]);
+        write(&item.join("short"), "3");
+        let r = restore(&root, std::slice::from_ref(&item), &*pretend(Kind::Fixed, |_| broken()));
+        let why = format!("docs: {}: not written to the drive, so it stays in the trash: Input/output error", dest.display());
+        assert_eq!((r.failed, files_in(&item).len(), dest.exists()), (vec![why], 2, false));
+    }
+
+    /// A program that had a trashed file open wrote on while it was restored: what it wrote was gone.
+    #[test]
+    fn what_is_written_to_an_item_while_it_is_restored_keeps_it_in_the_trash() {
+        let Some(far) = other_filesystem("restore-written").map(Scratch) else { return };
+        let d = scratch("restore-written");
+        let root = d.join("Trash");
+        for (item, file) in [("log", "log"), ("logs", "logs/sub/log")] {
+            let dest = far.join(item);
+            write(&root.join(format!("info/{item}.trashinfo")), format!("[Trash Info]\nPath={}\n", dest.display()));
+            let file = write(&root.join("files").join(file), "a line");
+            let at = file.clone();
+            let drive = pretend(Kind::Fixed, move |_| File::options().append(true).open(&at)?.write_all(b", and one more"));
+            let r = restore(&root, &[root.join("files").join(item)], &*drive);
+            let why = format!("{item}: {}: it changed while it was restored, so it stays in the trash too", dest.display());
+            assert_eq!((r.restored, r.failed), (0, vec![why]));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "a line, and one more");
+        }
+        // put back by another window meanwhile
+        let r = restore_from_trash(&root, &[root.join("files/gone")]);
+        assert_eq!(r.failed, ["gone: it is not in the trash any more"]);
+    }
+
+    /// The drive says EINVAL to that, which is what it says of a step that it does not know: a nest of 1,364 folders was made.
+    #[test]
+    fn a_folder_does_not_go_into_itself_through_a_link() {
+        let d = scratch("itself");
+        write(&d.join("box/sub/a.txt"), "a");
+        std::os::unix::fs::symlink(d.join("box/sub"), d.join("way in")).unwrap();
+        for mv in [false, true] {
+            let out = run(&[d.join("box")], &d.join("way in"), mv, &Progress::default(), &pretend(Kind::Fixed, |_| Ok(())));
+            assert_eq!(out.stats.errors, [format!("{}: cannot copy or move a folder into itself", d.join("box").display())]);
+            assert_eq!(files_in(&d.join("box")), ["a.txt"]);
+        }
+        // the link itself can go into the folder that it leads to
+        let out = run(&[d.join("way in")], &d.join("box/sub"), true, &Progress::default(), &pretend(Kind::Fixed, |_| Ok(())));
+        assert!(out.stats.errors.is_empty() && d.join("box/sub/way in").is_symlink(), "{:?}", out.stats);
+    }
+
+    /// "version 1.2.3" and "version 1.2.4", both from archives that give every file the same time.
+    #[test]
+    fn without_a_birth_time_a_small_file_is_known_by_its_content() {
+        LIKE_A_CLOUD.set(true);
+        let d = scratch("unborn-asked");
+        for (i, (mv, one, len)) in [(false, false, 13), (true, false, 13), (true, true, 13), (true, true, 64 << 10)].into_iter().enumerate()
+        {
+            let (src, dest) = (write(&d.join(format!("src-{i}/a.txt")), "new one"), d.join(format!("dest-{i}")));
+            let there = write(&dest.join("a.txt"), "");
+            swap_in(&there, vec![b'3'; len]);
+            let drive = if one { within_one_drive(Kind::Fixed) } else { pretend(Kind::Fixed, |_| Ok(())) };
+            let mut ask = |_: &Path, _: &Path| {
+                swap_in(&there, vec![b'4'; len]);
+                Some(Decision::Replace)
+            };
+            let prog = Progress::default();
+            super::transfer(std::slice::from_ref(&src), &dest, mv, &mut ask, &prog, drive);
+            assert_eq!((std::fs::read(&there).unwrap(), src.exists()), (vec![b'4'; len], true), "mv {mv}, one {one}");
+            let original = if mv { ". The original is still there" } else { "" };
+            let why = format!("Not replaced: the one that was there changed meanwhile, so it stays{original}");
+            assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why))]);
+        }
+        // the original of a move, saved again before it goes
+        let (src, dest) = (write(&d.join("src/a.txt"), ""), d.join("dest"));
+        swap_in(&src, "version 1.2.3");
+        std::fs::create_dir(&dest).unwrap();
+        let at = src.clone();
+        let drive = pretend(Kind::Fixed, move |_| {
+            swap_in(&at, "version 1.2.4");
+            Ok(())
+        });
+        let prog = Progress::default();
+        run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
+        let why = "Copied, but the original changed meanwhile, so it stays";
+        assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "version 1.2.4");
+    }
+
+    /// What was not read before the question is not held against what is read after it.
+    #[test]
+    fn a_small_file_that_was_not_read_is_known_by_length_and_time() {
+        LIKE_A_CLOUD.set(true);
+        let d = scratch("unborn-unread");
+        let at = write(&d.join("a.txt"), "old");
+        let old = Stamp::of(&std::fs::symlink_metadata(&at).unwrap());
+        assert!(old.is_at(&at) && old.text.is_none());
+        write(&at, "older");
+        assert!(!old.is_at(&at));
+    }
+
+    /// Another job had the turn for a minute, and Cancel was not heard before each file had waited its ten seconds.
+    #[test]
+    fn cancel_is_heard_while_a_turn_is_waited_for() {
+        let Some(far) = other_filesystem("turn-cancel").map(Scratch) else { return };
+        let _turns = turns();
+        let d = scratch("turn-cancel");
+        for f in ["1", "2", "3"] {
+            write(&d.join("box").join(f), f);
+            write(&far.join("box").join(f), f);
+        }
+        std::fs::create_dir(far.join("to")).unwrap();
+        for (mv, src) in [(false, d.join("box")), (true, d.join("box")), (true, far.join("box"))] {
+            let prog = Progress::default();
+            let (out, took) = while_busy(&far, || {
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        std::thread::sleep(Duration::from_millis(200));
+                        prog.stop();
+                    });
+                    run(std::slice::from_ref(&src), &far.join("to"), mv, &prog, &within_one_drive(Kind::Fixed))
+                })
+            });
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            assert_eq!((out.stopped, out.stats, files_in(&src).len()), (true, Stats::default(), 3));
+            assert!(!far.join("to/box").exists());
+        }
+        // and between two files of a folder that is copied beside itself
+        let prog = Progress::default();
+        prog.stop();
+        let out = run(&[d.join("box")], &d, false, &prog, &within_one_drive(Kind::Fixed));
+        assert_eq!((out.stopped, d.join("box (2)").exists()), (true, false));
+    }
+
+    /// The record of what has left the trash already waited for its own turn, a minute long and whatever the person said.
+    #[test]
+    fn cancel_is_heard_once_something_has_left_the_trash() {
+        use std::sync::mpsc::channel;
+        let Some(far) = other_filesystem("turn-record").map(Scratch) else { return };
+        let _turns = turns();
+        // SAFETY: always succeeds
+        let trash = far.join(format!(".Trash-{}", unsafe { libc::geteuid() }));
+        let items = ["1", "2"].map(|f| {
+            write(&trash.join(format!("info/{f}.trashinfo")), "[Trash Info]\nPath=x\n");
+            write(&trash.join("files").join(f), f)
+        });
+        let there = write(&far.join("to/2"), "another");
+        let prog = Progress::default();
+        let ((go, asked), (has, had), (done, end)) = (channel(), channel(), channel::<()>());
+        let (out, took) = std::thread::scope(|s| {
+            let (drive, prog) = (&far, &prog);
+            s.spawn(move || {
+                asked.recv().unwrap();
+                let _turn = Turn::at(drive).unwrap();
+                has.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                prog.stop();
+                let _ = end.recv();
+            });
+            let mut start = Instant::now();
+            let mut ask = |_: &Path, _: &Path| {
+                go.send(()).unwrap();
+                had.recv().unwrap();
+                start = Instant::now();
+                Some(Decision::Replace)
+            };
+            let out = super::transfer(&items, &far.join("to"), true, &mut ask, prog, within_one_drive(Kind::Fixed));
+            drop(done);
+            (out, start.elapsed())
+        });
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!((out.stopped, out.stats.copied, items[0].exists(), items[1].exists()), (true, 1, false, true));
+        assert_eq!(std::fs::read_to_string(there).unwrap(), "another");
+    }
+
+    /// Each file waited for itself, and what could be moved in one step was copied and deleted instead.
+    #[test]
+    fn a_drive_that_stays_busy_ends_the_transfer() {
+        let Some(far) = other_filesystem("turn-busy").map(Scratch) else { return };
+        let _turns = turns();
+        PATIENCE.set(Some(Duration::from_millis(100)));
+        let d = scratch("turn-busy");
+        std::fs::create_dir(far.join("to")).unwrap();
+        for (mv, dir) in [(false, &d), (true, &d), (true, &far)] {
+            let srcs = ["1", "2", "3"].map(|f| write(&dir.join("from").join(f), f));
+            let prog = Progress::default();
+            let (out, took) = while_busy(&far, || run(&srcs, &far.join("to"), mv, &prog, &within_one_drive(Kind::Fixed)));
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            let one_step = if mv && std::ptr::eq(dir, &far) { ". The original is still there" } else { "" };
+            assert_eq!(out.stats, Stats { errors: vec![format!("{}: {BUSY}{one_step}", srcs[0].display())], ..Stats::default() });
+            assert_eq!((out.stopped, files_in(&far.join("to")).len(), files_in(&dir.join("from")).len()), (true, 0, 3));
+            assert_eq!(prog.done_bytes.load(Ordering::Relaxed), 0);
+        }
+        // who waited in vain does not wait at all until it had a turn again, and other tests have theirs on this drive
+        while Turn::at(&far).is_err() {}
+        PATIENCE.set(Some(Duration::from_secs(1)));
+        // what was copied before that stays, and so does its original
+        let srcs = ["1", "2"].map(|f| write(&d.join("from").join(f), f));
+        let prog = Progress::default();
+        let ((has, had), (done, end)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let (at, hold) = (far.to_path_buf(), Mutex::new(Some((has, had, end))));
+        let drive = pretend(Kind::Fixed, move |_| {
+            if let Some((has, had, end)) = hold.lock().unwrap().take() {
+                let at = at.clone();
+                std::thread::spawn(move || {
+                    let _turn = Turn::at(&at).unwrap();
+                    has.send(()).unwrap();
+                    let _ = end.recv();
+                });
+                had.recv().unwrap();
+            }
+            Ok(())
+        });
+        let out = run(&srcs, &far.join("to"), true, &prog, &drive);
+        drop(done);
+        assert!(out.stopped && out.stats.copied == 0, "{:?}", out.stats);
+        assert_eq!(out.stats.errors, [format!("{}: Copied, but {BUSY}. The original is still there", srcs[0].display())]);
+        assert_eq!((files_in(&far.join("to")).len(), files_in(&d.join("from")).len()), (2, 3));
+    }
+
+    /// The wait is told once it is one that can be seen.
+    #[test]
+    fn a_transfer_that_waits_for_its_turn_says_so() {
+        let Some(far) = other_filesystem("turn-said").map(Scratch) else { return };
+        let _turns = turns();
+        let d = scratch("turn-said");
+        let (src, prog) = (write(&d.join("a.txt"), "a"), Progress::default());
+        let out = std::thread::scope(|s| {
+            let turn = Turn::at(&far).unwrap();
+            let run = s.spawn(|| run(std::slice::from_ref(&src), &far, false, &prog, &within_one_drive(Kind::Fixed)));
+            std::thread::sleep(Duration::from_millis(1000));
+            assert!(!prog.waiting.load(Ordering::Relaxed), "a cloud folder takes a second for many a step");
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(prog.waiting.load(Ordering::Relaxed));
+            drop(turn);
+            run.join().unwrap()
+        });
+        assert_eq!((out.stats.copied, prog.waiting.load(Ordering::Relaxed)), (1, false));
+    }
+
+    /// Any error of a move in one step used to lead to a copy and a deleted original.
+    #[test]
+    fn only_a_drive_without_that_step_leads_to_a_copy() {
+        struct Says(i32);
+        impl Drive for Says {
+            fn place(&self, _: &Path) -> flush::Place {
+                flush::Place { kind: Kind::Far, at: None }
+            }
+            fn rename(&self, _: &Turn, _: &Path, _: &Path, _: bool) -> io::Result<()> {
+                Err(io::Error::from_raw_os_error(self.0))
+            }
+            fn flush(&self, _: What, _: &File) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let d = scratch("one-step");
+        for (code, copies) in [
+            (libc::EXDEV, true),
+            (libc::EINVAL, true),
+            (libc::ENOSYS, true),
+            (libc::ENOTSUP, true),
+            (libc::EBUSY, false),
+            (libc::EIO, false),
+            (libc::EACCES, false),
+            (libc::ENOLCK, false),
+            (libc::ENOSPC, false),
+        ] {
+            let c = d.join(code.to_string());
+            let srcs = [write(&c.join("from/a.txt"), "a"), write(&c.join("from/box/b.txt"), "b").parent().unwrap().to_path_buf()];
+            std::fs::create_dir(c.join("to")).unwrap();
+            let prog = Progress::default();
+            let out = super::transfer(&srcs, &c.join("to"), true, &mut |_, _| panic!("asked"), &prog, Arc::new(Says(code)));
+            let there = [files_in(&c.join("from")).len(), files_in(&c.join("to")).len()];
+            assert_eq!((there, out.stats.copied), if copies { ([0, 2], 2) } else { ([2, 0], 0) }, "{code}");
+            // a drive can have made the move all the same: nothing is said of the original
+            let why = |src: &PathBuf| format!("{}: {}", src.display(), io::Error::from_raw_os_error(code));
+            assert_eq!(out.stats.errors, if copies { vec![] } else { srcs.iter().map(why).collect() }, "{code}");
+            assert!(copies || !c.join("to/box").exists());
+        }
     }
 }

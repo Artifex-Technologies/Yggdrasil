@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! {"disk": "/dev/nvme0n1", "mode": "erase",
-//!  "encrypt": true, "encrypt_password": "...",          (LUKS2; one password at start-up)
+//!  "encrypt": true, "encrypt_password": "...",          (LUKS2; one password at start-up, its key slot the only one on systemd-boot)
 //!  "user": {"name": "Full Name", "login": "me", "password": "..."},
 //!  "hostname": "my-pc", "timezone": "Europe/Berlin", "locale": "en_US.UTF-8", "keymap": "us", "keymap_variant": "",
 //!  "browsers": ["vivaldi", "librewolf"], "default_browser": "vivaldi",      (optional; ids from the OS's browser list)
@@ -15,10 +15,14 @@
 //! Partitions chosen by hand instead of the whole disk ("mode": "manual"; only on the chosen disk):
 //! {"disk": "/dev/nvme0n1", "mode": "manual", "new_table": false,
 //!  "delete": [4],                                       (partition numbers, removed first)
-//!  "create": [{"id": "a", "start": 512110190592, "size": 214748364800, "kind": "linux"}],   (bytes; kind linux|efi|swap)
+//!  "create": [{"id": "a", "start": 512110190592, "size": 214748364800, "kind": "linux"}],   (bytes; kind linux|efi|xbootldr|swap)
 //!  "use": [{"part": "/dev/nvme0n1p1", "mount": "/boot/efi", "format": null},                  (an existing EFI partition, kept)
 //!          {"part": "new:a", "mount": "/", "format": "btrfs"}],
 //!  "encrypt": true, "encrypt_password": "...", ...}    (encryption is for / only)
+//! On systemd-boot (the OS's `boot_loader`) a plan may add a boot partition, always formatted, at least 1 GiB, and needed
+//! beside a kept EFI partition: {"part": "new:b", "mount": "/boot", "format": "vfat"} with a new partition of kind xbootldr.
+//! The EFI partition ("/boot/efi" in the plan) is then mounted at /efi, or at /boot without one (install.rs, `Layout`;
+//! src/systemd_boot.rs).
 //! (The window's "Install beside Windows" is such a plan, made for the person: src/beside.rs.)
 //! With too little free space beside Windows, the plan can shrink Windows' NTFS partition first, to a size in bytes (its end on
 //! a MiB boundary), and put the new partition in the room made (src/ntfs.rs):
@@ -35,6 +39,9 @@
 //!                                                    (src/ntfs.rs); reads only
 //! yggdrasil-install-system --prefetch < choices      fetch beforehand what the install will download (src/prefetch.rs):
 //!                                                    {"browsers": [...], "extras": [...]} on one line; stops when stdin closes
+//! yggdrasil-install-system --secure-boot-enroll    on an installed system, run once by its unit after the first start: enrolls
+//!                                                    the Secure Boot keys the install made (src/secure_boot.rs); exit 0 enrolled
+//!                                                    or nothing to do, 1 not enrolled (it says why); never asks, never installs
 //! yggdrasil-install-system --unattended             virtual-machine tests only: the plan from a drive of its own
 //!                                                    (src/unattended.rs)
 //! yggdrasil-install-system --check-medium           read and check the medium's image while the pages are answered
@@ -42,7 +49,9 @@
 //! ```
 //!
 //! What it prints, one line each (the installer reads these): `STEP n N ms text` (step n of N has started, ms milliseconds
-//! after the program did), `INFO text` (something worth knowing), `WARN text` (something went wrong but the install goes on),
+//! after the program did), `PROGRESS n P text` (P percent of step n is done, and what it is doing: src/progress.rs),
+//! `INFO text` (something worth knowing), `WARN text` (something went wrong but the install goes on), `SAID program: line` (for
+//! the log only: the last lines of a program that failed in step 8, src/failure.rs),
 //! `ERROR text` (the install stopped; nothing after this), `READY` (a two-part plan's first part is done), `TIMING {...}` (the
 //! timing record it also writes into the new system, src/timing.rs), `DONE ms` (finished: the computer can restart into the
 //! new system; `--check` says `DONE` alone). Exit codes: 0 done, 2 a plan that is refused (nothing was done), 1 the install
@@ -58,16 +67,19 @@ pub mod catalog;
 pub mod conf;
 pub mod disks;
 pub mod esp;
+pub mod failure;
 pub mod install;
 pub mod lock;
 pub mod medium;
 pub mod ntfs;
 pub mod plan;
 pub mod prefetch;
+pub mod progress;
 pub mod py;
 pub mod pyjson;
 pub mod secure_boot;
 pub mod sys;
+pub mod systemd_boot;
 pub mod timing;
 pub mod unattended;
 
@@ -99,7 +111,7 @@ fn traceback(sys: &mut dyn System, e: Fail) -> i32 {
     let m = match e {
         Fail::Stop(m) | Fail::Crash(m) => m,
     };
-    sys.err(&format!("{PROG}: unexpected error (the Python script stopped here with a traceback): {m}"));
+    sys.err(&format!("{PROG}: unexpected error: {m}"));
     1
 }
 
@@ -108,6 +120,11 @@ fn traceback(sys: &mut dyn System, e: Fail) -> i32 {
 pub fn read_plan(bytes: &[u8]) -> Result<Py, pyjson::NotJson> {
     let text = std::str::from_utf8(bytes).map_err(|_| pyjson::NotJson)?;
     loads(if text.is_empty() { "{}" } else { text }, PLAN_NESTING)
+}
+
+/// `--secure-boot-enroll` (secure_boot.rs): the first start's one try at enrolling the keys the install made. Returns the exit code.
+pub fn secure_boot_enroll_main(host: &Host, sys: &mut dyn System) -> i32 {
+    secure_boot::enroll_main("", host, sys)
 }
 
 /// `--prefetch`: the choices on the first line of `stdin`; the rest of it is watched on a thread of its own, and its end (the
@@ -316,6 +333,8 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
         // standard input closing without the rest (the window closed): the install stops before its next step (YGG-268)
         let hung_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         ctx.hung_up = Some(hung_up.clone());
+        // this thread only reads: it starts before the install's own mount namespace (own_mounts() moves the thread that
+        // calls it, and what that thread starts later), so whatever it mounted or started would reach the live system
         std::thread::spawn(move || {
             let mut line = String::new();
             let _ = std::io::BufRead::read_line(&mut input, &mut line);
@@ -345,6 +364,10 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     // the new system is unmounted whether or not the line could be said (YGG-298: the window may have gone)
     let said = ctx.say("ERROR", &message);
     let unmounted = ctx.unmount_all();
+    // what stays behind until a restart, said as after an install; whether this line can be said changes nothing here
+    if let Ok(Some(left)) = &unmounted {
+        let _ = ctx.say("WARN", left);
+    }
     match said.and(unmounted.map(|_| ())) {
         Ok(()) => 1,
         Err(e) => traceback(ctx.sys, e),

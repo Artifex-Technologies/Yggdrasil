@@ -1,0 +1,16 @@
+# A stand-in for NVIDIA's management library (libnvidia-ml.so.1) for the screenshots only: scripts/screenshots.sh builds it
+# and gives it to the Task Manager inside its sandbox, which then shows a made-up GeForce RTX 2080 Ti (src/lib.rs). It answers
+# only the queries the Task Manager makes (packages/taskmanager/src/nvml.rs), with fixed made-up numbers, and changes nothing.
+[package]
+name = "yggdrasil-nvml-standin"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+name = "nvml_standin"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]

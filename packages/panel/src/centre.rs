@@ -4,23 +4,23 @@
 //! On top the notifications card: the title "Notifications" with Do not disturb and Clear all on its right (Clear all only while
 //! there is something to clear); while Do not disturb or the quiet hours hold the pop-ups back, a note saying so with a link to
 //! Settings' notifications page; then the notifications grouped by app, the group with the newest first, each group showing its
-//! newest and "+N notifications" for the rest (a click opens the group out, "Show fewer" folds it again). Under it the calendar
+//! newest and "+N notifications" for the rest (a click opens the group out, "Show fewer" folds it again). A caret opens a row out
+//! to a text longer than it (YGG-550). A question that waits for an answer shows its buttons, also in a folded group, and always
+//! has room: on a small screen the month makes way for it, then the whole calendar card (YGG-516). Under it the calendar
 //! card: today's date with a caret that folds the month away, the month with arrows to the one before and after, and at its
 //! foot Focus: minus, the minutes, plus and a Focus button. Focus is Do not disturb for that many minutes
 //! (`yggdrasil_conf::PanelConf::start_focus`: its end is kept in panel.conf, so a Focus outlasts a restart of the panel); while
 //! it runs the foot counts the minutes left and offers End focus instead.
 //!
-//! It draws notify.rs's store (its groups and which are opened out) and answers with notify.rs's actions (`notify::NAct`: open,
-//! dismiss, clear a group or all, Do not disturb), so it works on the same notifications as Fylgja's list and the right-hand
-//! pane; what only it has is `CAct`. Pure layout and drawing here; main.rs carries the actions out and wakes for Focus (the
-//! clock's timer: when the countdown shown changes while it is open, otherwise only at Focus's end).
-
-use std::collections::HashSet;
+//! It draws notify.rs's store (its groups, what of it is opened out, where the list starts) and answers with notify.rs's actions
+//! (`notify::NAct`: open, dismiss, clear a group or all, Do not disturb), so it works on the same notifications as Fylgja's list
+//! and the right-hand pane; what only it has is `CAct`. Pure layout and drawing here; main.rs carries the actions out and wakes
+//! for Focus (the clock's timer: when the countdown shown changes while it is open, otherwise only at Focus's end).
 
 use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::notifyrules::NotifyRules;
 
-use crate::notify::{self, Group, NAct};
+use crate::notify::{self, ButtonLook, Group, Line, Look, NAct, Notif, On, Scroll, Store};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, over, Pal};
 use crate::shell::Model;
@@ -40,6 +40,8 @@ const ITEM_H: f32 = 66.0;
 const MORE_H: f32 = 30.0;
 const EMPTY_H: f32 = 72.0;
 const LIST_FOOT: f32 = 10.0;
+/// The room a critical notification's red dot takes before its text.
+const DOT: f32 = 12.0;
 const CAL_HEAD: f32 = 50.0;
 const MONTH_ROW: f32 = 40.0;
 const FOCUS_H: f32 = 58.0;
@@ -65,8 +67,6 @@ pub struct CState {
     pub keep: Keep,
     /// The month shown, from this one.
     pub offset: i32,
-    /// The first of the list's rows shown (the wheel scrolls it).
-    pub first: usize,
     /// The quiet hours, read when it opened.
     pub rules: NotifyRules,
 }
@@ -154,56 +154,53 @@ pub enum Row {
     Head(usize),
     /// A notification: its group's index and its own within the group (0 the newest).
     Item(usize, usize),
-    /// "+N notifications" under a folded group's newest: the group and how many more it holds.
+    /// "+N notifications" under what a folded group shows: the group and how many more it holds.
     More(usize, usize),
     /// "Show fewer" under an opened-out group.
     Fewer(usize),
 }
 
-/// The list's rows: each group's heading and its newest notification, then "+N notifications" when it holds more; an opened-out
-/// group (`expanded`, notify.rs's) shows them all and "Show fewer".
-pub fn rows(groups: &[Group], expanded: &HashSet<String>) -> Vec<Row> {
+/// The list's rows: each group's heading, its newest notification and the questions in it that wait, then "+N notifications"
+/// when it holds more; an opened-out group (`expanded`, notify.rs's) shows them all and "Show fewer".
+pub fn rows(groups: &[Group], store: &Store) -> Vec<Row> {
     let mut v = vec![];
     for (g, grp) in groups.iter().enumerate() {
         if grp.items.is_empty() {
             continue;
         }
         v.push(Row::Head(g));
-        let many = grp.items.len() > 1;
-        let open = many && expanded.contains(&grp.key);
-        v.extend((0..if open { grp.items.len() } else { 1 }).map(|i| Row::Item(g, i)));
+        let open = grp.items.len() > 1 && store.expanded.contains(&grp.key);
+        let shown = |i: &usize| open || *i == 0 || grp.items[*i].asks.is_some() || store.opened_out(grp.items[*i].id);
+        v.extend((0..grp.items.len()).filter(shown).map(|i| Row::Item(g, i)));
+        let more = grp.items.len() - (0..grp.items.len()).filter(shown).count();
         if open {
             v.push(Row::Fewer(g));
-        } else if many {
-            v.push(Row::More(g, grp.items.len() - 1));
+        } else if more > 0 {
+            v.push(Row::More(g, more));
         }
     }
     v
 }
 
-fn row_h(r: &Row) -> f32 {
-    match r {
-        Row::Head(_) => GROUP_H,
-        Row::Item(..) => ITEM_H,
-        Row::More(..) | Row::Fewer(_) => MORE_H,
-    }
+/// How a row writes notification `n`: beside the red dot of a critical one there is less room.
+fn look(n: &Notif) -> Look {
+    let width = W - 20.0 - 24.0 - if n.urgency == 2 { DOT } else { 0.0 };
+    Look { title: 12.5, text: 11.5, width, joined: false }
 }
 
-/// How far the wheel may scroll the list: the first row from which the rest fill `room` (the list's last row then at its foot).
-pub fn max_first(heights: &[f32], room: f32) -> usize {
-    let mut used = 0.0;
-    for (i, h) in heights.iter().enumerate().rev() {
-        used += h;
-        if used > room + 0.5 {
-            return (i + 1).min(heights.len() - 1);
-        }
-    }
-    0
+/// The rows as the list lays them out (`notify::Store::place`).
+fn lines(rows: &[Row], groups: &[Group], store: &Store) -> Vec<Line> {
+    let line = |(i, r): (usize, &Row)| match r {
+        Row::Head(_) => Line { height: GROUP_H, ..Line::default() },
+        Row::Item(g, n) => Line { headed: i > 0 && matches!(rows[i - 1], Row::Head(_)), ..store.line(&groups[*g].items[*n], ITEM_H) },
+        Row::More(..) | Row::Fewer(_) => Line { height: MORE_H, ..Line::default() },
+    };
+    rows.iter().enumerate().map(line).collect()
 }
 
 /// The calendar card's height: its date, the month when shown, and Focus at its foot.
-pub fn cal_h(keep: &Keep) -> f32 {
-    CAL_HEAD + if keep.calendar { MONTH_ROW + crate::shell::MONTH_H + 6.0 } else { 0.0 } + FOCUS_H
+pub fn cal_h(month: bool) -> f32 {
+    CAL_HEAD + if month { MONTH_ROW + crate::shell::MONTH_H + 6.0 } else { 0.0 } + FOCUS_H
 }
 
 /// Where everything goes, in the pop-up surface's units.
@@ -211,36 +208,52 @@ pub fn cal_h(keep: &Keep) -> f32 {
 pub struct Layout {
     /// Both cards together (what the pointer may click without closing it).
     pub card: Rect,
-    /// The notifications card, and the calendar card under it.
+    /// The notifications card, and the calendar card under it (None: it made way for a question).
     pub top: Rect,
-    pub cal: Rect,
+    pub cal: Option<Rect>,
+    /// Whether the calendar card shows the month, and its caret (left out while there is no room to show the month).
+    pub month: bool,
+    pub caret: bool,
     pub note: Option<Note>,
     pub rows: Vec<Row>,
-    /// The rows shown: from `first`, `shown` of them.
-    pub first: usize,
+    /// How high each row is, where the list starts, and how many of its rows show from there. The last is cut off at the list's end
+    /// when its whole text shows, or no notification before it does.
+    pub heights: Vec<f32>,
+    pub start: Scroll,
     pub shown: usize,
-    pub max_first: usize,
     /// Where the list starts, and how tall it is.
     pub list_y: f32,
     pub list_h: f32,
 }
 
 /// The flyout on a pop-up surface of `area` size, beside the taskbar (`m.hang`): the calendar card at its full height, the
-/// notifications card as tall as its rows need and the room left allows (the rest scroll).
-pub fn layout(m: &Model, st: &CState, groups: &[Group], note: Option<Note>, area: (f32, f32)) -> Layout {
+/// notifications card as tall as its rows need and the room left allows (the rest scroll). The list starts where what it keeps in
+/// view is (`Store::place`), and while a question waits the calendar card leaves it room.
+pub fn layout(m: &mut Model, st: &CState, groups: &[Group], note: Option<Note>, area: (f32, f32)) -> Layout {
     // an auto-hidden bottom or top taskbar: the surface reaches under it, and the cards keep clear of it
     let inset = m.hang.map(|h| if h.edge.vertical() { 0.0 } else { h.inset }).unwrap_or(0.0);
-    let room = area.1 - 2.0 * MARGIN - inset;
-    let cal_h = cal_h(&st.keep);
     let note_h = if note.is_some() { NOTE_H } else { 0.0 };
-    let rows = rows(groups, &m.notifs.expanded);
-    let heights: Vec<f32> = rows.iter().map(row_h).collect();
-    let list_room = (room - cal_h - GAP - HEAD_H - note_h - LIST_FOOT).max(0.0);
-    let max_first = max_first(&heights, list_room);
-    let first = st.first.min(max_first);
-    let (mut shown, mut list_h) = (0, 0.0);
-    for h in &heights[first.min(heights.len())..] {
+    let room = area.1 - 2.0 * MARGIN - inset - HEAD_H - note_h - LIST_FOOT;
+    let rows = rows(groups, &m.notifs);
+    let lines = lines(&rows, groups, &m.notifs);
+    let heights: Vec<f32> = lines.iter().map(|l| l.height).collect();
+    // the calendar card with the gap over it: with the month (true) or without, or none
+    let cal_room = |cal: Option<bool>| cal.map_or(0.0, |month| GAP + cal_h(month));
+    let waits = m.notifs.waits();
+    let fits = |cal: &Option<bool>| !waits || room - cal_room(*cal) >= GROUP_H + ITEM_H + notify::BUTTONS_H;
+    let cal = [Some(st.keep.calendar), Some(false)].into_iter().find(fits).flatten();
+    let list_room = (room - cal_room(cal)).max(0.0);
+    m.notifs.place(lines, list_room, true);
+    let start = m.notifs.scroll;
+    let whole = |r: &Row| matches!(r, Row::Item(g, i) if m.notifs.is_whole(groups[*g].items[*i].id) == Some(true));
+    let (mut shown, mut list_h) = (0, -start.into);
+    for (row, h) in rows.iter().zip(&heights).skip(start.row) {
         if list_h + h > list_room + 0.5 {
+            let before = &rows[start.row..start.row + shown];
+            if list_h < list_room && (whole(row) || !before.iter().any(|r| matches!(r, Row::Item(..)))) {
+                list_h = list_room;
+                shown += 1;
+            }
             break;
         }
         list_h += h;
@@ -250,7 +263,7 @@ pub fn layout(m: &Model, st: &CState, groups: &[Group], note: Option<Note>, area
         list_h = EMPTY_H.min(list_room);
     }
     let top_h = HEAD_H + note_h + list_h + LIST_FOOT;
-    let size = (W, top_h + GAP + cal_h);
+    let size = (W, top_h + cal_room(cal));
     let (x, y) = match &m.hang {
         Some(h) => h.place(area, size),
         None => (area.0 - W - 8.0, 8.0),
@@ -258,24 +271,26 @@ pub fn layout(m: &Model, st: &CState, groups: &[Group], note: Option<Note>, area
     Layout {
         card: (x, y, size.0, size.1),
         top: (x, y, W, top_h),
-        cal: (x, y + top_h + GAP, W, cal_h),
+        cal: cal.map(|month| (x, y + top_h + GAP, W, cal_h(month))),
+        month: cal == Some(true),
+        caret: fits(&Some(true)),
         note,
         rows,
-        first,
+        heights,
+        start,
         shown,
-        max_first,
         list_y: y + HEAD_H + note_h,
         list_h,
     }
 }
 
-/// What `paint` drew: both cards, the calendar card alone (the wheel turns its months), what each part does when clicked (the
-/// last on top), and how far the list may scroll.
+/// What `paint` drew: both cards, the list, the calendar card alone while it shows the month (the wheel turns its months), and what
+/// each part does when clicked (the last on top).
 pub struct CPaint {
     pub card: Rect,
-    pub cal: Rect,
+    pub list: Rect,
+    pub month: Option<Rect>,
     pub hits: Vec<CHit>,
-    pub max_first: usize,
 }
 
 // ---------------------------------------------------------------- pictures
@@ -312,7 +327,7 @@ pub fn badge(pix: &mut Pixmap, s: f32, fonts: &Fonts, (cx, cy): (f32, f32), unre
 }
 
 /// A caret: an open V pointing up or down.
-fn caret(pix: &mut Pixmap, s: f32, (cx, cy): (f32, f32), up: bool, c: Rgba) {
+pub fn caret(pix: &mut Pixmap, s: f32, (cx, cy): (f32, f32), up: bool, c: Rgba) {
     let d = if up { -1.0 } else { 1.0 };
     let pts = [((cx - 5.0) * s, (cy - 2.5 * d) * s), (cx * s, (cy + 2.5 * d) * s), ((cx + 5.0) * s, (cy - 2.5 * d) * s)];
     paint::stroke_lines(pix, &pts, 1.6 * s, c);
@@ -364,9 +379,11 @@ fn clock_of(min: u32, h24: bool) -> String {
 /// The note's words: what holds the pop-ups back, and until when.
 pub fn note_words(n: &Note, h24: bool) -> (String, String) {
     match n {
-        Note::Dnd => ("Do not disturb is on".into(), "Only critical notifications pop up".into()),
-        Note::Focus(end) => ("Do not disturb is on".into(), format!("Focus until {}: only critical ones pop up", time_of(*end, h24))),
-        Note::Quiet(to) => ("Quiet hours are on".into(), format!("Until {}: only critical ones pop up", clock_of(*to, h24))),
+        Note::Dnd => ("Do not disturb is on".into(), "Only critical ones and questions pop up".into()),
+        Note::Focus(end) => {
+            ("Do not disturb is on".into(), format!("Focus until {}: critical ones and questions pop up", time_of(*end, h24)))
+        }
+        Note::Quiet(to) => ("Quiet hours are on".into(), format!("Until {}: critical ones and questions pop up", clock_of(*to, h24))),
     }
 }
 
@@ -378,22 +395,39 @@ pub fn more_words(n: usize) -> String {
 /// Draws the notification centre on a pop-up surface of `pix`'s size (`s` pixels to its units) beside the taskbar, at `now`
 /// (seconds since 1970).
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, model, state, pointer, time, fonts and icons
-pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, st: &CState, pointer: (f32, f32), now: u64, fonts: &Fonts, icons: &mut Icons) -> CPaint {
+pub fn paint(
+    pix: &mut Pixmap,
+    s: f32,
+    m: &mut Model,
+    st: &CState,
+    pointer: (f32, f32),
+    now: u64,
+    fonts: &Fonts,
+    icons: &mut Icons,
+) -> CPaint {
     pix.fill(paint::color((0, 0, 0, 0)));
     let area = (pix.width() as f32 / s, pix.height() as f32 / s);
     let groups = m.notifs.groups();
+    for r in rows(&groups, &m.notifs) {
+        if let Row::Item(g, i) = r {
+            let n = &groups[g].items[i];
+            m.notifs.measure(n, look(n), fonts);
+        }
+    }
     let note = note(m, &st.rules, now, yggdrasil_conf::notifyrules::minute_now());
     let l = layout(m, st, &groups, note, area);
     let p = quick::pal(m.dark);
     let mut hits: Vec<CHit> = vec![];
-    for r in [l.top, l.cal] {
+    for r in [Some(l.top), l.cal].into_iter().flatten() {
         paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 12.0 * s, p.bg);
         paint::stroke_rounded(pix, (r.0 + 0.5) * s, (r.1 + 0.5) * s, (r.2 - 1.0) * s, (r.3 - 1.0) * s, 12.0 * s, s, p.border);
     }
     head(pix, s, m, &groups, &l, pointer, fonts, icons, &p, &mut hits);
-    list(pix, s, &groups, &l, pointer, now, fonts, icons, &p, &mut hits);
-    calendar(pix, s, m, st, &l, pointer, now, fonts, &p, &mut hits);
-    CPaint { card: l.card, cal: l.cal, hits, max_first: l.max_first }
+    list(pix, s, &groups, &m.notifs, &l, pointer, now, fonts, icons, &p, &mut hits);
+    if let Some(cal) = l.cal {
+        calendar(pix, s, m, st, cal, (l.month, l.caret), pointer, now, fonts, &p, &mut hits);
+    }
+    CPaint { card: l.card, list: (l.top.0, l.list_y, l.top.2, l.list_h), month: l.cal.filter(|_| l.month), hits }
 }
 
 /// The title with Do not disturb and Clear all on its right, and the note under it.
@@ -474,6 +508,7 @@ fn list(
     pix: &mut Pixmap,
     s: f32,
     groups: &[Group],
+    store: &Store,
     l: &Layout,
     pointer: (f32, f32),
     now: u64,
@@ -489,81 +524,110 @@ fn list(
         paint::draw_text(pix, &fonts.regular, 12.5 * s, (x + w / 2.0) * s - mw / 2.0, (l.list_y + l.list_h / 2.0) * s, p.dim, msg);
         return;
     }
-    let red: Rgba = (232, 84, 84, 255);
-    let mut y = l.list_y;
-    for row in l.rows.iter().skip(l.first).take(l.shown) {
-        match row {
-            Row::Head(g) => {
-                let grp = &groups[*g];
-                let r = (x + 8.0, y + 4.0, w - 16.0, GROUP_H - 4.0);
-                let urgent = grp.items.iter().any(|n| n.urgency == 2);
-                notify::draw_app_icon(pix, s, icons, fonts, &grp.name, &grp.icon, "", x + PAD, y + 10.0, 18.0, urgent);
-                let tx = x + PAD + 26.0;
-                let name = crate::fylgja::fit(&fonts.bold, 12.0 * s, &grp.name, (x + w - PAD - 30.0 - tx) * s);
-                paint::draw_text(pix, &fonts.bold, 12.0 * s, tx * s, (y + 19.0) * s, p.text, &name);
-                // pointed at: the small x that clears the app's notifications
-                if over(pointer, r) {
-                    let b = (x + w - PAD - 24.0, y + 7.0, 24.0, 24.0);
-                    ground(pix, s, b, over(pointer, b), p);
-                    cross(pix, s, (b.0 + 12.0, b.1 + 12.0), p.text);
-                    hits.push(CHit { rect: b, act: CAct::N(NAct::ClearGroup(grp.key.clone())) });
-                }
-            }
-            Row::Item(g, i) => {
-                let n = &groups[*g].items[*i];
-                let r = (x + 10.0, y, w - 20.0, ITEM_H - 6.0);
-                let hot = over(pointer, r);
-                paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 10.0 * s, if hot { p.hot } else { p.tile });
-                hits.push(CHit { rect: r, act: CAct::N(NAct::Open(n.id)) });
-                let right = r.0 + r.2 - 12.0;
-                let text_right = if hot {
-                    // pointed at: the x that puts it away, where its time was
-                    let b = (right - 20.0, r.1 + 8.0, 22.0, 22.0);
-                    ground(pix, s, b, over(pointer, b), p);
-                    cross(pix, s, (b.0 + 11.0, b.1 + 11.0), p.text);
-                    hits.push(CHit { rect: b, act: CAct::N(NAct::Dismiss(n.id)) });
-                    b.0 - 6.0
-                } else {
-                    let t = notify::ago(n.time, now);
-                    let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
-                    paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (r.1 + 19.0) * s, p.dim, &t);
-                    right - tw - 8.0
-                };
-                let mut tx = r.0 + 12.0;
-                if n.urgency == 2 {
-                    paint::fill_circle(pix, (tx + 3.0) * s, (r.1 + 19.0) * s, 3.0 * s, red);
-                    tx += 12.0;
-                }
-                let (title, body): (&str, &str) = if n.summary.is_empty() { (&n.body, "") } else { (&n.summary, &n.body) };
-                let line = |t: &str| t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-                let title = crate::fylgja::fit(&fonts.bold, 12.5 * s, &line(title), (text_right - tx) * s);
-                paint::draw_text(pix, &fonts.bold, 12.5 * s, tx * s, (r.1 + 19.0) * s, p.text, &title);
-                if !body.is_empty() {
-                    let body = crate::fylgja::fit(&fonts.regular, 11.5 * s, &line(body), (right - tx) * s);
-                    paint::draw_text(pix, &fonts.regular, 11.5 * s, tx * s, (r.1 + 40.0) * s, p.dim, &body);
-                }
-            }
-            Row::More(g, _) | Row::Fewer(g) => {
-                let label = match row {
-                    Row::More(_, k) => more_words(*k),
-                    _ => "Show fewer".to_string(),
-                };
-                let lw = paint::text_width(&fonts.regular, 12.0 * s, &label) / s;
-                let r = (x + 14.0, y + 2.0, lw + 16.0, MORE_H - 6.0);
-                ground(pix, s, r, over(pointer, r), p);
-                let ink = if paint::high_contrast() { p.text } else { paint::accent(255) };
-                paint::draw_text(pix, &fonts.regular, 12.0 * s, (r.0 + 8.0) * s, (r.1 + r.3 / 2.0) * s, ink, &label);
-                hits.push(CHit { rect: r, act: CAct::N(NAct::Toggle(groups[*g].key.clone())) });
-            }
-        }
-        y += row_h(row);
+    let sight = (l.list_y, l.list_y + l.list_h);
+    let mut y = l.list_y - l.start.into;
+    for (row, h) in l.rows.iter().zip(&l.heights).skip(l.start.row).take(l.shown) {
+        let r = (x, y, w, *h);
+        let draw = |pix: &mut Pixmap, parts: &mut _| paint_row(pix, s, groups, row, store, r, sight, pointer, now, fonts, icons, p, parts);
+        hits.extend(notify::in_sight(pix, s, r, sight, draw).into_iter().map(|(rect, act)| CHit { rect, act: CAct::N(act) }));
+        y += h;
     }
-    // rows above or below the ones shown: a small arrow at that end says the wheel brings them
-    if l.first > 0 {
+    // more above or below what is shown: a small arrow at that end says the wheel brings it
+    if l.start > Scroll::default() {
         caret(pix, s, (x + w / 2.0, l.list_y - 3.0), true, p.dim);
     }
-    if l.first + l.shown < l.rows.len() {
+    if y > sight.1 + 0.5 || l.start.row + l.shown < l.rows.len() {
         caret(pix, s, (x + w / 2.0, l.list_y + l.list_h + 4.0), false, p.dim);
+    }
+}
+
+/// One row of the list, and its parts that can be clicked.
+#[allow(clippy::too_many_arguments)]
+fn paint_row(
+    pix: &mut Pixmap,
+    s: f32,
+    groups: &[Group],
+    row: &Row,
+    store: &Store,
+    (x, y, w, h): Rect,
+    sight: (f32, f32),
+    pointer: (f32, f32),
+    now: u64,
+    fonts: &Fonts,
+    icons: &mut Icons,
+    p: &Pal,
+    hits: &mut Vec<(Rect, NAct)>,
+) {
+    let red: Rgba = (232, 84, 84, 255);
+    match row {
+        Row::Head(g) => {
+            let grp = &groups[*g];
+            let r = (x + 8.0, y + 4.0, w - 16.0, GROUP_H - 4.0);
+            let urgent = grp.items.iter().any(|n| n.urgency == 2);
+            notify::draw_app_icon(pix, s, icons, fonts, &grp.name, &grp.icon, "", x + PAD, y + 10.0, 18.0, urgent, p.text);
+            let tx = x + PAD + 26.0;
+            let name = crate::fylgja::fit(&fonts.bold, 12.0 * s, &grp.name, (x + w - PAD - 30.0 - tx) * s);
+            paint::draw_text(pix, &fonts.bold, 12.0 * s, tx * s, (y + 19.0) * s, p.text, &name);
+            // pointed at: the small x that clears the app's notifications
+            if over(pointer, r) {
+                let b = (x + w - PAD - 24.0, y + 7.0, 24.0, 24.0);
+                ground(pix, s, b, over(pointer, b), p);
+                cross(pix, s, (b.0 + 12.0, b.1 + 12.0), p.text);
+                hits.push((b, NAct::ClearGroup(grp.key.clone())));
+            }
+        }
+        Row::Item(g, i) => {
+            let n = &groups[*g].items[*i];
+            let r = (x + 10.0, y, w - 20.0, h - 6.0);
+            let hot = over(pointer, r);
+            paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 10.0 * s, if hot { p.hot } else { p.tile });
+            hits.push((r, n.row_act()));
+            let right = r.0 + r.2 - 12.0;
+            if hot {
+                // pointed at: the x that puts it away, where its time was
+                let b = (right - 20.0, r.1 + 8.0, 22.0, 22.0);
+                ground(pix, s, b, over(pointer, b), p);
+                cross(pix, s, (b.0 + 11.0, b.1 + 11.0), p.text);
+                hits.push((b, NAct::Dismiss(n.id)));
+            } else {
+                let t = notify::ago(n.time, now);
+                let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
+                paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (r.1 + 19.0) * s, p.dim, &t);
+            }
+            let mut tx = r.0 + 12.0;
+            if n.urgency == 2 {
+                paint::fill_circle(pix, (tx + 3.0) * s, (r.1 + 19.0) * s, 3.0 * s, red);
+                tx += DOT;
+            }
+            let text = store.text(n, look(n), fonts);
+            let under = r.1 + 40.0 + text.title.len().saturating_sub(1) as f32 * notify::LINE_H;
+            notify::paint_lines(pix, s, (&fonts.bold, 12.5), (tx, r.1 + 19.0), &text.title, p.text, sight);
+            notify::paint_lines(pix, s, (&fonts.regular, 11.5), (tx, under), &text.text, p.dim, sight);
+            let focus = store.focus.filter(|f| f.0 == n.id).map(|f| f.1);
+            if text.long {
+                let (at, whole) = ((right - 5.0, r.1 + 42.0), store.is_whole(n.id) == Some(true));
+                hits.push((notify::paint_caret(pix, s, at, whole, p, pointer, focus == Some(On::Caret)), NAct::Whole(n.id)));
+            }
+            if n.asks.is_some() {
+                let (acts, at) = (notify::toast_actions(n), (tx, r.1 + ITEM_H - 11.0 + text.more()));
+                let on = focus.and_then(|on| if let On::Button(i) = on { Some(i) } else { None });
+                let look = ButtonLook::of(p);
+                let places = notify::paint_buttons(pix, s, fonts, &acts, at, right - tx, &look, |_, b| over(pointer, b), on);
+                hits.extend(places.into_iter().enumerate().map(|(i, r)| (r, NAct::Button(n.id, i))));
+            }
+        }
+        Row::More(g, _) | Row::Fewer(g) => {
+            let label = match row {
+                Row::More(_, k) => more_words(*k),
+                _ => "Show fewer".to_string(),
+            };
+            let lw = paint::text_width(&fonts.regular, 12.0 * s, &label) / s;
+            let r = (x + 14.0, y + 2.0, lw + 16.0, MORE_H - 6.0);
+            ground(pix, s, r, over(pointer, r), p);
+            let ink = if paint::high_contrast() { p.text } else { paint::accent(255) };
+            paint::draw_text(pix, &fonts.regular, 12.0 * s, (r.0 + 8.0) * s, (r.1 + r.3 / 2.0) * s, ink, &label);
+            hits.push((r, NAct::Toggle(groups[*g].key.clone())));
+        }
     }
 }
 
@@ -581,7 +645,8 @@ fn calendar(
     s: f32,
     m: &Model,
     st: &CState,
-    l: &Layout,
+    (x, y, w, h): Rect,
+    (month, has_caret): (bool, bool),
     pointer: (f32, f32),
     now: u64,
     fonts: &Fonts,
@@ -589,16 +654,17 @@ fn calendar(
     hits: &mut Vec<CHit>,
 ) {
     use crate::calendar as cal;
-    let (x, y, w, h) = l.cal;
     let (ty, tm, td) = m.today;
     paint::draw_text(pix, &fonts.bold, 13.5 * s, (x + PAD) * s, (y + CAL_HEAD / 2.0) * s, p.text, &cal::day_title(ty, tm, td));
     hits.push(CHit { rect: (x, y, w - 52.0, CAL_HEAD), act: CAct::Today });
-    let b = (x + w - PAD - 30.0, y + CAL_HEAD / 2.0 - 15.0, 30.0, 30.0);
-    ground(pix, s, b, over(pointer, b), p);
-    // shown: the caret points down (it folds the month away); folded, up
-    caret(pix, s, (b.0 + 15.0, b.1 + 15.0), !st.keep.calendar, p.text);
-    hits.push(CHit { rect: b, act: CAct::Calendar });
-    if st.keep.calendar {
+    if has_caret {
+        let b = (x + w - PAD - 30.0, y + CAL_HEAD / 2.0 - 15.0, 30.0, 30.0);
+        ground(pix, s, b, over(pointer, b), p);
+        // shown: the caret points down (it folds the month away); folded, up
+        caret(pix, s, (b.0 + 15.0, b.1 + 15.0), !month, p.text);
+        hits.push(CHit { rect: b, act: CAct::Calendar });
+    }
+    if month {
         paint::fill_rounded(pix, (x + 1.0) * s, (y + CAL_HEAD - 1.0) * s, (w - 2.0) * s, s, 0.0, p.border);
         let (yy, mo) = cal::shift_month(ty, tm, st.offset);
         let my = y + CAL_HEAD + MONTH_ROW / 2.0;
@@ -692,26 +758,31 @@ pub fn reader_words(a: &CAct, m: &Model, now: u64) -> Option<(String, String)> {
     let groups = || m.notifs.groups();
     let app = |key: &str| groups().into_iter().find(|g| g.key == key).map(|g| g.name);
     Some(match a {
-        CAct::N(NAct::Open(id)) => {
+        CAct::N(NAct::Open(id) | NAct::Row(id)) => {
             let n = m.notifs.get(*id)?;
             (format!("{}: {}", n.app, if n.summary.is_empty() { &n.body } else { &n.summary }), n.body.clone())
         }
         CAct::N(NAct::Dismiss(_)) => ("Dismiss notification".into(), String::new()),
+        CAct::N(NAct::Whole(id)) => notify::caret_words(m.notifs.get(*id)?, m.notifs.is_whole(*id)?),
         CAct::N(NAct::Toggle(key)) => {
-            let g = groups().into_iter().find(|g| &g.key == key)?;
-            if m.notifs.expanded.contains(key) {
-                (format!("{}, show fewer", g.name), String::new())
-            } else {
-                (format!("{}, {}", g.name, more_words(g.items.len().saturating_sub(1))), "Shows them all".into())
+            let groups = groups();
+            let at = groups.iter().position(|g| &g.key == key)?;
+            let more = rows(&groups, &m.notifs).into_iter().find_map(|r| match r {
+                Row::More(g, n) if g == at => Some(n),
+                _ => None,
+            });
+            match more {
+                Some(n) => (format!("{}, {}", groups[at].name, more_words(n)), "Shows them all".into()),
+                None => (format!("{}, show fewer", groups[at].name), String::new()),
             }
         }
         CAct::N(NAct::ClearGroup(key)) => (format!("Clear {}'s notifications", app(key)?), String::new()),
         CAct::N(NAct::ClearAll) => ("Clear all notifications".into(), String::new()),
         CAct::N(NAct::ToggleDnd) => (
             format!("Do not disturb, {}", if m.conf.notify_dnd { "on" } else { "off" }),
-            "Only critical notifications pop up while on".into(),
+            "Only critical ones and questions pop up while on".into(),
         ),
-        CAct::N(NAct::Scroll(_)) => return None,
+        CAct::N(NAct::Button(id, i)) => notify::button_words(m.notifs.get(*id)?, *i)?,
         CAct::Settings => ("Notification settings".into(), "Opens Settings".into()),
         CAct::Calendar => ("Calendar".into(), "Shows or hides the month".into()),
         CAct::Month(by) => (if *by < 0 { "Previous month" } else { "Next month" }.into(), String::new()),
@@ -731,7 +802,6 @@ pub fn reader_words(a: &CAct, m: &Model, now: u64) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::Notif;
     use yggdrasil_conf::TaskbarEdge;
 
     fn n(id: u32, app: &str, time: u64) -> Notif {
@@ -748,6 +818,7 @@ mod tests {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
+            asks: None,
             reply: String::new(),
         }
     }
@@ -767,7 +838,7 @@ mod tests {
         let mut m = model_with(&[(1, "Mail", 10), (2, "Mail", 20), (3, "Chat", 25), (4, "Mail", 30), (5, "Mail", 40), (6, "Mail", 50)]);
         let groups = m.notifs.groups();
         assert_eq!(
-            rows(&groups, &m.notifs.expanded),
+            rows(&groups, &m.notifs),
             vec![Row::Head(0), Row::Item(0, 0), Row::More(0, 4), Row::Head(1), Row::Item(1, 0)],
             "Mail (newest 50) first, folded; Chat with one has nothing more"
         );
@@ -775,26 +846,239 @@ mod tests {
         assert_eq!(more_words(4), "+4 notifications");
         assert_eq!(more_words(1), "+1 notification");
         m.notifs.toggle_group("mail");
-        let open = rows(&groups, &m.notifs.expanded);
+        let open = rows(&groups, &m.notifs);
         assert_eq!(
             open[..7],
             [Row::Head(0), Row::Item(0, 0), Row::Item(0, 1), Row::Item(0, 2), Row::Item(0, 3), Row::Item(0, 4), Row::Fewer(0)]
         );
         m.notifs.toggle_group("mail");
-        assert_eq!(rows(&groups, &m.notifs.expanded).len(), 5, "folded again");
-        assert!(rows(&[], &HashSet::new()).is_empty());
+        assert_eq!(rows(&groups, &m.notifs).len(), 5, "folded again");
+        assert!(rows(&[], &Store::default()).is_empty());
     }
 
-    /// The list scrolls by whole rows: as far as the last rows filling the room, no further.
+    /// YGG-516: a question that waits shows in a folded group too, with room for its buttons, and "+N" counts what is left; once
+    /// nobody waits it is folded away like the rest. Drawn, its buttons are in its card, and a reader hears what they answer.
     #[test]
-    fn the_list_scrolls_until_its_last_rows_fill_the_room() {
-        let h = [GROUP_H, ITEM_H, MORE_H, GROUP_H, ITEM_H];
-        assert_eq!(max_first(&h, 1000.0), 0, "all fit: no scrolling");
-        // room for the last two rows only
-        assert_eq!(max_first(&h, GROUP_H + ITEM_H), 3);
-        assert_eq!(max_first(&h, GROUP_H + ITEM_H - 1.0), 4, "only the last");
-        assert_eq!(max_first(&h, 10.0), 4, "not even that: the last at most");
-        assert_eq!(max_first(&[], 10.0), 0);
+    fn a_waiting_question_shows_its_buttons_in_a_folded_group() {
+        let mut m = model_with(&[(2, "Mail", 20), (3, "Mail", 30), (4, "Mail", 40)]);
+        let actions = ["Allow", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec();
+        m.notifs.add(Notif { actions, asks: Some(":1.5".into()), ..n(1, "Mail", 10) });
+        let list = |m: &Model| rows(&m.notifs.groups(), &m.notifs);
+        assert_eq!(list(&m), [Row::Head(0), Row::Item(0, 0), Row::Item(0, 3), Row::More(0, 2)]);
+        let heights: Vec<f32> = lines(&list(&m), &m.notifs.groups(), &m.notifs).iter().map(|l| l.height).collect();
+        assert_eq!(heights, [GROUP_H, ITEM_H, ITEM_H + notify::BUTTONS_H, MORE_H]);
+        let mail = CAct::N(NAct::Toggle("mail".into()));
+        assert_eq!(reader_words(&mail, &m, 0).unwrap().0, "Mail, +2 notifications");
+        let words = |i: usize| reader_words(&CAct::N(NAct::Button(1, i)), &m, 0);
+        assert_eq!(words(1), Some(("Deny".into(), "Mail: Note 1".into())));
+        assert_eq!(words(2), None);
+        if let Some(fonts) = Fonts::load() {
+            let mut icons = Icons::new();
+            m.hang = Some(crate::taskbar::Hang { edge: TaskbarEdge::Bottom, along: 1500.0, inset: 0.0 });
+            m.notifs.focus = Some((1, On::Button(0)));
+            let mut pix = Pixmap::new(1600, 852).unwrap();
+            let hits = paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), 100, &fonts, &mut icons).hits;
+            if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
+                pix.save_png(std::path::Path::new(&dir).join("centre-question.png")).unwrap();
+            }
+            let at = |a: NAct| hits.iter().find(|h| h.act == CAct::N(a.clone())).map(|h| h.rect).unwrap_or_else(|| panic!("{a:?}"));
+            let (card, allow, deny) = (at(NAct::Row(1)), at(NAct::Button(1, 0)), at(NAct::Button(1, 1)));
+            assert!(allow.1 > card.1 + 45.0 && allow.1 + allow.3 < card.1 + card.3, "under its text, in its card: {allow:?} {card:?}");
+            assert!(allow.0 + allow.2 < deny.0 && deny.0 + deny.2 < card.0 + card.2);
+        }
+        m.notifs.sender_gone(":1.5");
+        assert_eq!(list(&m), [Row::Head(0), Row::Item(0, 0), Row::More(0, 3)]);
+    }
+
+    /// On a small screen with large text a question that waits still has room, with its buttons, wherever it is in the list: the
+    /// month makes way for it, then the calendar card. They are back once nobody waits.
+    #[test]
+    fn a_waiting_question_has_room_on_every_screen() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        // a screen, the text's size, whether Do not disturb is on (its note takes room too), and what of the calendar card is left:
+        // with its month, without, or none
+        let on = [
+            ((1920.0, 1080.0), 1.0, false, Some(true)),
+            ((1366.0, 768.0), 1.25, false, Some(false)),
+            ((1366.0, 768.0), 1.5, false, Some(false)),
+            ((1600.0, 900.0), 1.5, false, Some(false)),
+            ((1920.0, 1080.0), 1.75, true, Some(false)),
+            ((1366.0, 768.0), 1.75, true, None),
+        ];
+        for ((w, h), zoom, dnd, left) in on {
+            let thick = crate::taskbar::thick_of(TaskbarEdge::Bottom);
+            let (w, h): (f32, f32) = (w / zoom, h / zoom - thick);
+            let mut m = model_with(&[]);
+            m.conf.set_dnd(dnd);
+            m.hang = Some(crate::taskbar::Hang { edge: TaskbarEdge::Bottom, along: w - 40.0, inset: 0.0 });
+            let actions = ["Allow", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec();
+            m.notifs.add(Notif { actions, asks: Some(":1.5".into()), ..n(1, "Firewall", 1) });
+            for id in 2..=20 {
+                m.notifs.add(n(id, &format!("App {id}"), id as u64));
+            }
+            m.notifs.opened();
+            let mut draw = |m: &mut Model| {
+                let mut pix = Pixmap::new(w as u32, h as u32).unwrap();
+                paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), 100, &fonts, &mut icons)
+            };
+            let out = draw(&mut m);
+            let place = |a: NAct| out.hits.iter().find(|h| h.act == CAct::N(a.clone())).map(|h| h.rect);
+            let (row, deny) = (place(NAct::Row(1)), place(NAct::Button(1, 1)));
+            let (Some(row), Some(deny)) = (row, deny) else { panic!("{w}x{h}: {row:?} {deny:?}") };
+            assert!(row.3 == ITEM_H + notify::BUTTONS_H - 6.0 && deny.1 + deny.3 < row.1 + row.3, "{w}x{h}: all of it");
+            assert!(out.card.1 >= 0.0 && out.card.1 + out.card.3 <= h, "{w}x{h}: {:?} on the screen", out.card);
+            let calendar = |out: &CPaint| out.hits.iter().any(|h| h.act == CAct::Today).then_some(out.month.is_some());
+            assert_eq!(calendar(&out), left, "{w}x{h}");
+            assert_eq!(out.hits.iter().any(|h| h.act == CAct::Calendar), left == Some(true), "{w}x{h}: its caret only where there is room");
+            m.notifs.sender_gone(":1.5");
+            assert_eq!(calendar(&draw(&mut m)), Some(true));
+        }
+    }
+
+    /// On a screen too low for it: its app's heading goes, then what does not fit of itself, with no press on a button cut off.
+    #[test]
+    fn a_question_on_a_screen_too_low_for_it_is_cut_off() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut m = model_with(&[(2, "Mail", 2)]);
+        let actions = ["Allow", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec();
+        m.notifs.add(Notif { actions, asks: Some(":1.5".into()), ..n(1, "Firewall", 1) });
+        m.notifs.opened();
+        let whole = 2.0 * MARGIN + HEAD_H + GROUP_H + ITEM_H + notify::BUTTONS_H + LIST_FOOT;
+        for (h, buttons) in [(whole, 2), (whole - GROUP_H, 2), (whole - GROUP_H - 25.0, 0), (whole - GROUP_H - 60.0, 0)] {
+            let mut pix = Pixmap::new(500, h.ceil() as u32).unwrap();
+            let out = paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), 9, &fonts, &mut icons);
+            let end = out.card.1 + out.card.3 - LIST_FOOT;
+            let row = out.hits.iter().find(|x| x.act == CAct::N(NAct::Row(1))).expect("the question").rect;
+            assert!(row.3 > 0.0 && row.1 + row.3 <= end + 0.5, "{h}: {row:?} above {end}");
+            assert_eq!(out.hits.iter().filter(|x| matches!(x.act, CAct::N(NAct::Button(..)))).count(), buttons, "{h}");
+        }
+    }
+
+    /// YGG-550: the caret of a long text is clear of all else that can be pressed, in its row and in the same place there while the row
+    /// is closed and while it is open; an opened row is as high as its text, with a question's buttons under it.
+    #[test]
+    fn a_long_text_opens_out_in_its_row() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut m = model_with(&[(1, "Mail", 1)]);
+        let actions = ["Allow", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec();
+        let long = |id: u32, app: &str| Notif { body: notify::WARNING.into(), actions: actions.clone(), ..n(id, app, id as u64) };
+        let title = "This computer may not start again after it is switched off, as an update was cut short";
+        m.notifs.add(Notif { summary: title.into(), ..long(2, "Updates") });
+        m.notifs.add(Notif { urgency: 2, ..long(3, "Battery") });
+        m.notifs.add(Notif { asks: Some(":1.5".into()), ..long(4, "Firewall") });
+        let mut draw = |m: &mut Model, pointer: (f32, f32)| {
+            let mut pix = Pixmap::new(500, 1600).unwrap();
+            let out = paint(&mut pix, 1.0, m, &CState::default(), pointer, 9, &fonts, &mut icons);
+            out.hits.into_iter().filter_map(|h| if let CAct::N(a) = h.act { Some((h.rect, a)) } else { None }).collect::<Vec<_>>()
+        };
+        let row = |hits: &[(Rect, NAct)], id: u32| hits.iter().find(|h| matches!(h.1, NAct::Open(i) | NAct::Row(i) if i == id)).unwrap().0;
+        assert!(!draw(&mut m, (0.0, 0.0)).iter().any(|h| h.1 == NAct::Whole(1)), "a short text has none");
+        // the lines of its title, beside the time, and of the text, beside the caret and the red dot of a critical one
+        let lines = |font, size, text: &str, room: f32| crate::fylgja::wrap(font, size, text, room, 99).0.len();
+        let words = |room: f32| lines(&fonts.regular, 11.5, notify::WARNING, room - 22.0);
+        for (id, lines) in [(2, lines(&fonts.bold, 12.5, title, 316.0 - 32.0) + words(316.0)), (3, 1 + words(304.0)), (4, 1 + words(316.0))]
+        {
+            assert!(lines > 3, "{id}: {lines}");
+            // pointed at, so that its x is there
+            let closed = row(&draw(&mut m, (0.0, 0.0)), id);
+            let hits = draw(&mut m, (closed.0 + 60.0, closed.1 + 10.0));
+            assert!(hits.iter().any(|h| h.1 == NAct::Dismiss(id)));
+            let caret = notify::clear_caret(&hits, id);
+            m.notifs.toggle_whole(id);
+            let open = row(&draw(&mut m, (0.0, 0.0)), id);
+            let hits = draw(&mut m, (open.0 + 60.0, open.1 + 10.0));
+            assert_eq!(notify::clear_caret(&hits, id).1 - open.1, caret.1 - closed.1, "{id}: where it was in its row");
+            assert_eq!(open.3, closed.3 + (lines - 2) as f32 * notify::LINE_H, "{id}: all its lines");
+            let buttons: Vec<Rect> = hits.iter().filter(|h| matches!(h.1, NAct::Button(..))).map(|h| h.0).collect();
+            assert_eq!(buttons.len(), 2, "the question's, whichever row is open");
+            if id == 4 {
+                let end = open.1 + open.3;
+                assert!(buttons.iter().all(|b| b.1 + b.3 < end && b.1 > end - 40.0), "at its foot: {buttons:?} in {open:?}");
+            }
+            m.notifs.toggle_whole(id);
+            assert_eq!(row(&draw(&mut m, (0.0, 0.0)), id), closed, "{id}: closed again");
+        }
+    }
+
+    /// YGG-550: a row opened out that is higher than the list is cut off where the list ends, and the wheel brings its last line and the
+    /// buttons under it; what is cut off takes no press.
+    #[test]
+    fn a_row_higher_than_the_list_is_scrolled_to_its_end() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut m = model_with(&[(2, "Mail", 2)]);
+        let actions = ["Allow", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec();
+        m.notifs.add(Notif { body: notify::WARNING.repeat(3), actions, asks: Some(":1.5".into()), ..n(1, "Firewall", 3) });
+        let mut draw = |m: &mut Model| {
+            let mut pix = Pixmap::new(500, 260).unwrap();
+            paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), 9, &fonts, &mut icons)
+        };
+        let has = |out: &CPaint, a: NAct| out.hits.iter().find(|h| h.act == CAct::N(a.clone())).map(|h| h.rect);
+        draw(&mut m);
+        m.notifs.toggle_whole(1);
+        let out = draw(&mut m);
+        let (list, row) = (out.list, has(&out, NAct::Row(1)).unwrap());
+        assert_eq!((row.1, row.1 + row.3), (list.1 + GROUP_H, list.1 + list.3), "from under its heading to the list's end");
+        assert!(has(&out, NAct::Whole(1)).is_some() && has(&out, NAct::Button(1, 0)).is_none());
+        // a step to its top, and on through it until its end shows
+        let steps = (1..20).find(|_| {
+            m.notifs.wheel(1);
+            has(&draw(&mut m), NAct::Button(1, 0)).is_some()
+        });
+        assert!(steps.is_some_and(|s| s > 1), "{steps:?}");
+        let out = draw(&mut m);
+        let (row, deny) = (has(&out, NAct::Row(1)).unwrap(), has(&out, NAct::Button(1, 1)).unwrap());
+        assert!(row.1 == list.1 && deny.1 + deny.3 <= list.1 + list.3, "{deny:?} in {list:?}");
+        assert!(has(&out, NAct::Whole(1)).is_none(), "its top is out of sight");
+        m.notifs.wheel(99);
+        assert!(has(&draw(&mut m), NAct::Open(2)).is_some(), "and the rows after it");
+
+        // one that has another notification over it as well
+        let mut m = model_with(&[(2, "Mail", 9)]);
+        m.notifs.add(Notif { body: notify::WARNING.repeat(4), ..n(1, "Updates", 3) });
+        let mut draw = |m: &mut Model| {
+            let mut pix = Pixmap::new(500, 780).unwrap();
+            paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), 9, &fonts, &mut icons)
+        };
+        draw(&mut m);
+        m.notifs.toggle_whole(1);
+        let out = draw(&mut m);
+        let (over, row) = (has(&out, NAct::Open(2)).unwrap(), has(&out, NAct::Open(1)).unwrap());
+        assert!(
+            over.1 + over.3 < row.1 && row.1 + row.3 == out.list.1 + out.list.3,
+            "as much as there is room for: {row:?} in {:?}",
+            out.list
+        );
+    }
+
+    /// YGG-550: no line of a text reaches under the caret, nor beside the red dot of a critical notification, which is before the text.
+    #[test]
+    fn no_line_reaches_under_the_caret() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        // (the shortest words there are, so that a line fills its room but for a few pixels)
+        let words = "i ".repeat(400);
+        let mut m = model_with(&[]);
+        for (id, urgency) in [(1, 1), (2, 2)] {
+            m.notifs.add(Notif { body: words.clone(), urgency, ..n(id, &format!("App {id}"), 1) });
+        }
+        for whole in [false, true] {
+            let mut pix = Pixmap::new(500, 2400).unwrap();
+            let hits = paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), 9, &fonts, &mut icons).hits;
+            for (id, dot) in [(1, 0.0), (2, DOT)] {
+                let at = |a: NAct| hits.iter().find(|h| h.act == CAct::N(a.clone())).unwrap().rect;
+                let (row, caret, note) = (at(NAct::Open(id)), at(NAct::Whole(id)), m.notifs.get(id).unwrap());
+                let text = m.notifs.text(note, look(note), &fonts);
+                assert_eq!(text.text.len() > 1, whole);
+                let widest = text.text.iter().map(|l| paint::text_width(&fonts.regular, 11.5, l)).fold(0.0, f32::max);
+                let end = row.0 + 12.0 + dot + widest;
+                assert!(end <= caret.0 && end > caret.0 - DOT, "{id}, whole {whole}: to {end}, the caret from {}", caret.0);
+            }
+            [1, 2].into_iter().for_each(|id| m.notifs.toggle_whole(id));
+        }
     }
 
     #[test]
@@ -833,8 +1117,8 @@ mod tests {
         rules.quiet = true;
         assert_eq!(note(&m, &rules, now, 23 * 60), Some(Note::Quiet(7 * 60)), "22:00 to 07:00");
         assert_eq!(note(&m, &rules, now, 12 * 60), None);
-        assert_eq!(note_words(&Note::Quiet(7 * 60), true).1, "Until 07:00: only critical ones pop up");
-        assert_eq!(note_words(&Note::Quiet(19 * 60 + 5), false).1, "Until 7:05 PM: only critical ones pop up");
+        assert_eq!(note_words(&Note::Quiet(7 * 60), true).1, "Until 07:00: critical ones and questions pop up");
+        assert_eq!(note_words(&Note::Quiet(19 * 60 + 5), false).1, "Until 7:05 PM: critical ones and questions pop up");
         assert_eq!(clock_of(0, false), "12:00 AM");
         assert_eq!(clock_of(12 * 60 + 30, false), "12:30 PM");
     }
@@ -854,7 +1138,7 @@ mod tests {
                 m.hang = Some(crate::taskbar::Hang { edge, along, inset });
                 let st = CState::default();
                 let groups = m.notifs.groups();
-                let l = layout(&m, &st, &groups, None, area);
+                let l = layout(&mut m, &st, &groups, None, area);
                 let (x, y, w, h) = l.card;
                 assert!(
                     x >= MARGIN - 0.01 && y >= MARGIN - 0.01 && x + w <= area.0 - MARGIN + 0.01 && y + h <= area.1 - MARGIN + 0.01,
@@ -873,11 +1157,12 @@ mod tests {
                 } else {
                     assert!((x + w - (area.0 - MARGIN)).abs() < 0.01, "{edge:?}: at the clock's end");
                 }
-                assert_eq!(l.cal.1, l.top.1 + l.top.3 + GAP, "the calendar under the notifications");
-                assert!(l.shown < l.rows.len() && l.max_first > 0, "{edge:?}: more rows than room: they scroll");
-                let scrolled = layout(&m, &CState { first: 999, ..CState::default() }, &groups, None, area);
-                assert_eq!(scrolled.first, l.max_first, "no further than the last rows");
-                assert_eq!(scrolled.first + scrolled.shown, scrolled.rows.len(), "the last row shown at the foot");
+                assert_eq!(l.cal.map(|c| c.1), Some(l.top.1 + l.top.3 + GAP), "the calendar under the notifications");
+                assert!(l.shown < l.rows.len() && l.start == Scroll::default(), "{edge:?}: more rows than room: they scroll");
+                m.notifs.wheel(999);
+                let scrolled = layout(&mut m, &st, &groups, None, area);
+                assert_eq!(scrolled.start.row + scrolled.shown, scrolled.rows.len(), "the last row shown at the foot");
+                assert!(scrolled.shown > 1 && scrolled.start.row > 0, "and no further");
             }
         }
     }
@@ -885,18 +1170,17 @@ mod tests {
     /// The calendar card folds to its date and Focus; a few notifications make a short card, none a word saying so.
     #[test]
     fn the_cards_are_as_tall_as_what_they_hold() {
-        let open = cal_h(&Keep::default());
-        let folded = cal_h(&Keep { calendar: false, minutes: 30 });
+        let (open, folded) = (cal_h(true), cal_h(false));
         assert_eq!(folded, CAL_HEAD + FOCUS_H);
         assert!(open > folded + crate::shell::MONTH_H);
         let mut m = model_with(&[(1, "Mail", 10)]);
         m.hang = Some(crate::taskbar::Hang { edge: TaskbarEdge::Bottom, along: 1500.0, inset: 0.0 });
         let groups = m.notifs.groups();
-        let l = layout(&m, &CState::default(), &groups, Some(Note::Dnd), (1600.0, 852.0));
+        let l = layout(&mut m, &CState::default(), &groups, Some(Note::Dnd), (1600.0, 852.0));
         assert_eq!(l.top.3, HEAD_H + NOTE_H + GROUP_H + ITEM_H + LIST_FOOT, "one notification and the note");
-        assert_eq!((l.first, l.shown, l.max_first), (0, 2, 0));
-        let empty = model_with(&[]);
-        let l = layout(&empty, &CState::default(), &[], None, (1600.0, 852.0));
+        assert_eq!((l.start, l.shown), (Scroll::default(), 2));
+        let mut empty = model_with(&[]);
+        let l = layout(&mut empty, &CState::default(), &[], None, (1600.0, 852.0));
         assert_eq!(l.top.3, HEAD_H + EMPTY_H + LIST_FOOT);
     }
 
@@ -912,7 +1196,7 @@ mod tests {
         let mut pix = Pixmap::new(1600, 852).unwrap();
         let acts = |p: &CPaint| p.hits.iter().map(|h| h.act.clone()).collect::<Vec<_>>();
         let st = CState::default();
-        let got = acts(&paint(&mut pix, 1.0, &m, &st, (0.0, 0.0), now, &fonts, &mut icons));
+        let got = acts(&paint(&mut pix, 1.0, &mut m, &st, (0.0, 0.0), now, &fonts, &mut icons));
         for a in [
             CAct::N(NAct::ToggleDnd),
             CAct::N(NAct::ClearAll),
@@ -932,12 +1216,12 @@ mod tests {
         let mut empty = model_with(&[]);
         empty.hang = m.hang;
         let st5 = CState { keep: Keep { calendar: false, minutes: 5 }, ..CState::default() };
-        let got = acts(&paint(&mut pix, 1.0, &empty, &st5, (0.0, 0.0), now, &fonts, &mut icons));
+        let got = acts(&paint(&mut pix, 1.0, &mut empty, &st5, (0.0, 0.0), now, &fonts, &mut icons));
         assert!(!got.contains(&CAct::N(NAct::ClearAll)) && !got.contains(&CAct::Minutes(false)) && got.contains(&CAct::Minutes(true)));
         assert!(!got.contains(&CAct::Month(1)), "the month folded away: no arrows");
         // a Focus running: the note's link, End focus, no Focus button
         m.conf.start_focus(now, 25);
-        let got = acts(&paint(&mut pix, 1.0, &m, &st, (0.0, 0.0), now, &fonts, &mut icons));
+        let got = acts(&paint(&mut pix, 1.0, &mut m, &st, (0.0, 0.0), now, &fonts, &mut icons));
         assert!(got.contains(&CAct::Settings) && got.contains(&CAct::EndFocus) && !got.contains(&CAct::Focus(30)));
         assert_eq!(reader_words(&CAct::EndFocus, &m, now + 61).unwrap().0, "End focus, 24 min left");
         assert_eq!(reader_words(&CAct::N(NAct::ToggleDnd), &m, now).unwrap().0, "Do not disturb, on");

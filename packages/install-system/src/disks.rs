@@ -7,6 +7,12 @@ use crate::plan::MIB;
 use crate::py::{Fail, R};
 use crate::pyjson::{dict, int, loads, s, Int, Py, CLAMP, OTHER_NESTING};
 
+/// The EFI system partition's GPT type (and its MBR type), as lsblk gives them.
+const ESP_TYPES: [&str; 2] = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef"];
+/// A boot partition's GPT type (XBOOTLDR, the Discoverable Partitions Specification's "Extended Boot Loader Partition"): a
+/// /boot beside the EFI partition, which systemd-boot and bootctl find by this type (systemd_boot.rs).
+pub const XBOOTLDR: &str = "BC13C2FF-59E6-4262-A352-B275FD6F7172";
+
 /// A partition as the installer is told of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
@@ -305,7 +311,7 @@ impl Ctx<'_> {
             };
             let parttype = get_or(x, "parttype", &empty)?;
             let efi = match parttype {
-                Py::Str(t) => ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef"].contains(&t.to_lowercase().as_str()),
+                Py::Str(t) => ESP_TYPES.contains(&t.to_lowercase().as_str()),
                 other => return crash(format!("'{}' object has no attribute 'lower'", other.type_name())),
             };
             let mut mounted = false;

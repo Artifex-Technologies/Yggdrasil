@@ -318,25 +318,26 @@ impl Default for Programs {
 }
 
 pub fn installed() -> bool {
-    std::path::Path::new(LIMBO).exists()
+    match crate::fixture::get() {
+        Some(f) => f.tools.iter().any(|t| t == "limbo"),
+        None => std::path::Path::new(LIMBO).exists(),
+    }
 }
 
-fn show_json() -> String {
-    // a debug build may read the answer from $YGGDRASIL_LIMBO_FIXTURE (to look at the page without Limbo); release builds never do
-    if cfg!(debug_assertions) {
-        if let Some(t) = std::env::var_os("YGGDRASIL_LIMBO_FIXTURE").and_then(|f| std::fs::read_to_string(f).ok()) {
-            return t;
-        }
+/// What Limbo prints for a question, its error object too; None when it does not start. (A made-up system answers itself.)
+fn ask(args: &[&str]) -> Option<String> {
+    if let Some(f) = crate::fixture::get() {
+        return f.answer(LIMBO, args);
     }
-    Command::new(LIMBO)
-        .args(["settings", "show", "--json"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default()
+    let out = Command::new(LIMBO).args(args).stdin(Stdio::null()).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Runs `limbo ARGS --json` as the person, and through pkexec when Limbo asks for the password (or `root` says it must).
 pub fn run(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> Result<(), String> {
+    if crate::fixture::get().is_some() {
+        return Err("A made-up system (a fixture): nothing is changed.".into());
+    }
     let go = |pk: bool| -> Result<String, String> {
         let mut c = if pk { Command::new(&p.pkexec) } else { Command::new(&p.limbo) };
         if pk {
@@ -385,6 +386,9 @@ pub fn report_path(home: &std::path::Path, date: &str, exists: &dyn Fn(&std::pat
 /// `limbo report` for the last seven days, through pkexec (the audit log and the quarantine records are root's), kept as
 /// Markdown in the person's Documents and opened with their Markdown app.
 fn save_report() -> Result<std::path::PathBuf, String> {
+    if crate::fixture::get().is_some() {
+        return Err("No report: a made-up system (a fixture)".into());
+    }
     // the timeline in plain words (Limbo's --plain), when this Limbo has it: its help says so, asked without root first, so
     // the password is asked once
     let plain = Command::new(LIMBO)
@@ -450,7 +454,7 @@ impl Panel {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             // an answer that is not Limbo's JSON: a Limbo from before this page (it has no `settings show`)
-            let out = show_json();
+            let out = ask(&["settings", "show", "--json"]).unwrap_or_default();
             let shown = parse(&out).or_else(|| Some(Shown::Error("old".into(), out.lines().next().unwrap_or("").to_string())));
             let _ = tx.send(Msg::Shown(shown));
             ctx.request_repaint();
@@ -462,15 +466,9 @@ impl Panel {
         self.snaps = Some((name.clone(), None));
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = Command::new(LIMBO)
-                .args(["instance", "snapshots", &name, "--json"])
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|_| "Limbo is not installed".to_string())
-                .and_then(|o| {
-                    let out = String::from_utf8_lossy(&o.stdout).to_string();
-                    parse_snaps(&out).ok_or_else(|| one_line(&out))
-                });
+            let r = ask(&["instance", "snapshots", &name, "--json"])
+                .ok_or("Limbo is not installed".to_string())
+                .and_then(|out| parse_snaps(&out).ok_or_else(|| one_line(&out)));
             let _ = tx.send(Msg::Snaps(name, r));
             ctx.request_repaint();
         });
@@ -581,8 +579,10 @@ impl Panel {
             let sub = "For a guest whose description names none. 0 is Limbo's own: 2 processors, 4096 MiB";
             ui::row(ui, pal, false, "New guests get", Some(sub), |ui| {
                 ui.add_enabled_ui(!self.busy, |ui| {
-                    ui.add(egui::DragValue::new(&mut cpus).range(0..=64).suffix(" processors"));
-                    ui.add(egui::DragValue::new(&mut mem).range(0..=1 << 20).speed(64).suffix(" MiB"));
+                    ui.add(egui::DragValue::new(&mut cpus).range(0..=64).suffix(" processors"))
+                        .accessible_name("Processors of a new guest");
+                    ui.add(egui::DragValue::new(&mut mem).range(0..=1 << 20).speed(64).suffix(" MiB"))
+                        .accessible_name("Memory of a new guest");
                     let changed = (cpus, mem) != (status.default_cpus, status.default_memory_mb);
                     match defaults_args(cpus, mem) {
                         Ok(args) => {
@@ -701,7 +701,7 @@ impl Panel {
                 if listed || self.allow_for.as_deref() == Some(i.name.as_str()) {
                     let editable = !self.busy && !i.held;
                     for (k, e) in i.allow.iter().enumerate() {
-                        ui.horizontal(|ui| {
+                        ui::line(ui, |ui| {
                             ui.add_space(24.0);
                             ui.label(RichText::new(format!("{}  ·  {} port {}", e.addr, e.proto, e.port)).size(13.0));
                             let only = i.allow.len() == 1;
@@ -717,10 +717,10 @@ impl Panel {
                             }
                         });
                     }
-                    ui.horizontal(|ui| {
+                    ui::line(ui, |ui| {
                         ui.add_space(24.0);
                         let text = self.allow_text.entry(i.name.clone()).or_default();
-                        ui::field(ui, pal, text, "1.1.1.1:udp:53", 240.0, false);
+                        ui::field(ui, pal, text, "1.1.1.1:udp:53", 240.0, false).accessible_name(format!("Addresses {} may reach", i.name));
                         let label = if listed { "Add address" } else { "Use listed addresses" };
                         if ui.add_enabled(editable && !text.trim().is_empty(), egui::Button::new(label)).clicked() {
                             match parse_allowed(text) {
@@ -739,7 +739,6 @@ impl Panel {
                             self.allow_for = None;
                         }
                     })
-                    .response
                     .on_hover_text("From its next start; asks for your password");
                     ui.add_space(4.0);
                 }
@@ -789,10 +788,10 @@ impl Panel {
                 },
             );
             if self.adding {
-                ui.horizontal(|ui| {
+                ui::line(ui, |ui| {
                     ui.add_space(12.0);
-                    ui::field(ui, pal, &mut self.lic_name, "A name, e.g. Windows 11 Pro", 220.0, false);
-                    ui::field(ui, pal, &mut self.lic_key, "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX", 300.0, true);
+                    ui::field(ui, pal, &mut self.lic_name, "A name, e.g. Windows 11 Pro", 220.0, false).accessible_name("Name");
+                    ui::field(ui, pal, &mut self.lic_key, "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX", 300.0, true).accessible_name("License key");
                     let ok = !self.lic_name.trim().is_empty() && self.lic_key.trim().len() >= 29 && !self.busy;
                     if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
                         // the key goes on stdin, never on a command line (every account can read those)
@@ -811,22 +810,18 @@ impl Panel {
         ui.label(RichText::new("Held guests and quarantined files are on Heimdall's page (Settings > Security). Changes that need it ask for your password.").size(11.5).color(pal.dim));
         if let Some(name) = self.free_confirm.clone() {
             let mut close = false;
-            egui::Window::new(format!("Free the space of {name}?"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .show(ctx, |ui| {
-                    ui.label("Everything changed inside this guest since it was made is deleted: it starts again as new.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Free space").clicked() {
-                            job = Some((vec!["instance".into(), "free-space".into(), name.clone(), "--yes".into()], false, None));
-                            close = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                    });
+            ui::dialog(format!("Free the space of {name}?")).show(ctx, |ui| {
+                ui.label("Everything changed inside this guest since it was made is deleted: it starts again as new.");
+                ui.horizontal(|ui| {
+                    if ui.button("Free space").clicked() {
+                        job = Some((vec!["instance".into(), "free-space".into(), name.clone(), "--yes".into()], false, None));
+                        close = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
                 });
+            });
             if close {
                 self.free_confirm = None;
             }
@@ -849,77 +844,70 @@ impl Panel {
         let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<String>>();
         let mut run = None;
         let mut close = false;
-        egui::Window::new(format!("Snapshots of {name}"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.label("A snapshot keeps this guest's disk as it is now. Going back to one deletes what changed since.");
-                ui.add_space(6.0);
-                match &list {
-                    None => {
-                        ui.label("Reading…");
+        ui::dialog(format!("Snapshots of {name}")).show(ctx, |ui| {
+            ui.label("A snapshot keeps this guest's disk as it is now. Going back to one deletes what changed since.");
+            ui.add_space(6.0);
+            match &list {
+                None => {
+                    ui.label("Reading…");
+                }
+                Some(Err(e)) => {
+                    ui.label(e);
+                }
+                Some(Ok(l)) => {
+                    if l.is_empty() {
+                        ui.label("No snapshots yet.");
                     }
-                    Some(Err(e)) => {
-                        ui.label(e);
-                    }
-                    Some(Ok(l)) => {
-                        if l.is_empty() {
-                            ui.label("No snapshots yet.");
-                        }
-                        for sn in l {
-                            ui.horizontal(|ui| {
-                                ui.label(taken_text(&sn.taken));
-                                if ui.add_enabled(!self.busy, egui::Button::new("Go back…")).clicked() {
-                                    self.snap_confirm = Some((name.clone(), sn.id.clone(), true));
-                                }
-                                if ui.add_enabled(!self.busy, egui::Button::new("Forget…")).clicked() {
-                                    self.snap_confirm = Some((name.clone(), sn.id.clone(), false));
-                                }
-                            });
-                        }
-                        ui.add_space(6.0);
-                        let full = l.len() >= MAX_SNAPSHOTS;
-                        ui.horizontal(|ui| {
-                            let take = ui.add_enabled(!self.busy && !full, egui::Button::new("Take a snapshot now"));
-                            let take = if full { take.on_disabled_hover_text("It keeps 8 at most: forget one first") } else { take };
-                            if take.clicked() {
-                                run = Some(s(&["instance", "snapshot", &name]));
+                    for sn in l {
+                        ui::line(ui, |ui| {
+                            ui.label(taken_text(&sn.taken));
+                            if ui.add_enabled(!self.busy, egui::Button::new("Go back…")).clicked() {
+                                self.snap_confirm = Some((name.clone(), sn.id.clone(), true));
                             }
-                            if ui.button("Close").clicked() {
-                                close = true;
+                            if ui.add_enabled(!self.busy, egui::Button::new("Forget…")).clicked() {
+                                self.snap_confirm = Some((name.clone(), sn.id.clone(), false));
                             }
                         });
                     }
+                    ui.add_space(6.0);
+                    let full = l.len() >= MAX_SNAPSHOTS;
+                    ui::line(ui, |ui| {
+                        let take = ui.add_enabled(!self.busy && !full, egui::Button::new("Take a snapshot now"));
+                        let take = if full { take.on_disabled_hover_text("It keeps 8 at most: forget one first") } else { take };
+                        if take.clicked() {
+                            run = Some(s(&["instance", "snapshot", &name]));
+                        }
+                        if ui.button("Close").clicked() {
+                            close = true;
+                        }
+                    });
                 }
-                if list.as_ref().is_none_or(|l| l.is_err()) && ui.button("Close").clicked() {
-                    close = true;
-                }
-            });
+            }
+            if list.as_ref().is_none_or(|l| l.is_err()) && ui.button("Close").clicked() {
+                close = true;
+            }
+        });
         if let Some((guest, id, back)) = self.snap_confirm.clone() {
             let mut done = false;
             let title = if back { format!("Go back to the snapshot of {guest}?") } else { "Forget this snapshot?".to_string() };
-            egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 40.0)).show(
-                ctx,
-                |ui| {
-                    ui.label(if back {
-                        "Everything the guest changed since this snapshot is deleted. The snapshot stays."
-                    } else {
-                        "The guest stays as it is now; this point can no longer be gone back to."
-                    });
-                    ui.horizontal(|ui| {
-                        let label = if back { "Go back" } else { "Forget" };
-                        if ui.button(label).clicked() {
-                            let verb = if back { "restore" } else { "forget-snapshot" };
-                            run = Some(s(&["instance", verb, &guest, &id, "--yes"]));
-                            done = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            done = true;
-                        }
-                    });
-                },
-            );
+            ui::dialog(title).lower(40.0).show(ctx, |ui| {
+                ui.label(if back {
+                    "Everything the guest changed since this snapshot is deleted. The snapshot stays."
+                } else {
+                    "The guest stays as it is now; this point can no longer be gone back to."
+                });
+                ui.horizontal(|ui| {
+                    let label = if back { "Go back" } else { "Forget" };
+                    if ui.button(label).clicked() {
+                        let verb = if back { "restore" } else { "forget-snapshot" };
+                        run = Some(s(&["instance", verb, &guest, &id, "--yes"]));
+                        done = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = true;
+                    }
+                });
+            });
             if done {
                 self.snap_confirm = None;
             }

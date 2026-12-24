@@ -47,6 +47,7 @@ name = Sarina                      # shown in the panel, Fylgja and Settings
 ask = /usr/bin/labyrinth-sarina-ask              # talk key (tap to talk hands-free, tap again to end): the recording's path is added as the last argument; prints the answer
 speak = /usr/bin/labyrinth-sarina-speak          # reads text aloud (text on standard input); `--stop` stops it
 warm = /usr/bin/labyrinth-sarina-warm            # optional: wake the model while you are still talking
+rest = /usr/bin/labyrinth-sarina-rest            # optional: leave the graphics card to a game, below
 runtime = labyrinth-sarina         # folder in $XDG_RUNTIME_DIR where it reports speaking.pid and conversations (conv-ID.session)
 shortcut = Super+S                 # the talk key Yggdrasil registers, a tap starts a hands-free conversation, a tap ends it (Ctrl+Alt+S is a second way in)
 question = /usr/local/bin/labyrinth-ask-sarina --voice   # optional: a typed question, added as the last argument; prints the answer; should only read
@@ -58,6 +59,11 @@ With `update_verdict`, Settings > General > Software Update reads the file each 
 `approved` or `held`, then one `name old -> new` line per update the assistant tried in a Limbo guest. It counts only when
 those lines are exactly the updates available now; "approved" turns Check for updates into Install updates (which opens
 Agora's Updates). Without the key the page says nothing about it.
+
+A game gets the graphics card. While one runs (game time, docs/GAME_TIME.md), the panel runs `rest` once, when the game's first
+window appears, and again when a spoken question is over, however it ended; between the questions of one conversation it does not.
+The command gives back at once what the assistant holds of the card's memory; its next question may load it again. The panel only
+looks when a window appears or a conversation ends, never on a timer.
 
 Yggdrasil owns the key, the recording, Fylgja's listening and speaking animation and the answer card; the assistant owns the rest.
 Its settings are declared with the controls below and appear on Settings' Assistant page.
@@ -78,6 +84,7 @@ own_builds = /usr/share/labyrinth/pkgbuilds           # one folder per package t
 edition = labyrinth                # optional: which entries of a shared catalog apply (default: ID in /etc/os-release)
 devices = /usr/share/labyrinth/installer-extras.json  # optional: the device list (the installer's extras format, INSTALLER.md)
 first_login = /var/lib/labyrinth/first-login-components.json   # optional: what the OS still installs by itself at the first login
+joined = /usr/bin/labyrinth-apps joined               # optional: prints the packages that belong to the OS and that an update shall bring here
 ```
 
 Without one, Agora lists only the sources the user adds (each marked as not reviewed) and Flathub.
@@ -86,16 +93,32 @@ The component command gets Agora's sudo stand-in as AGORA_SUDO and runs its root
 `COMPONENT setup ID...` / `COMPONENT teardown ID...` (a component's own root steps after its packages are in and before they
 go: setup commands, groups, services), go through Agora's root helper, whose password polkit remembers a few minutes for the
 program that asked. Agora and the device offers start the component command under that stand-in as a broker (`sudo --broker --
-COMMAND install ID`; packages/agora-helpers/README.md), which makes every request in the install, so one install asks once. The helper runs `setup` and `teardown` as root, with SUDO_USER (the user who
-asked) and nothing else of the caller's environment, and only for the integration's own `component` (one absolute path; the
-integration file and the program root's and writable by no one else) with plain ids. Anything else the command runs through
-AGORA_SUDO asks every time.
+COMMAND install ID`; packages/agora-helpers/README.md), which makes every request in the install, so one install asks once.
+The helper runs `setup` and `teardown` as root, in a service of the system and not in the user's session
+([CONTRACTS.md](CONTRACTS.md), "Package transactions"), with SUDO_USER (the user who asked) and nothing else of the caller's
+environment, and only for the integration's own `component` (one absolute path; the integration file and the program root's and
+writable by no one else) with plain ids. Every account of the computer can read what they print. Anything else the command runs
+through AGORA_SUDO asks every time.
 
 With `devices`, the installed system offers device software by itself (packages/device-offers/README.md): when it comes online,
 when a USB device is plugged in and at sign-in, the entries whose `chosen_if_usb` / `usb_kind` / `chosen_if_machine` match this
 computer and whose components are not installed are offered in one notification (Install, through `component install ID...` and
 AGORA_SUDO; or Don't ask again). Components in the `first_login` list are left to the OS. The list is the installer's own file, so
 the devices are named in one place.
+
+With `joined`, a system that was installed earlier also gets what became part of the OS later: an update brings newer versions
+of the packages a system has, never a package that is new to it. The command prints those packages, one name a line, and
+nothing when there are none. What must stay away is the command's to know, and it leaves that out: what was removed on this
+system, a package that would bring something removed back because it needs it, and what `IgnorePkg` or `IgnoreGroup` in
+`/etc/pacman.conf` names (the install answers pacman's questions with yes, the one about an ignored package too). When it cannot
+tell, it says why on standard error and ends with an exit code other than 0, and nothing it printed counts. Agora runs it
+directly, as the signed-in user, at each look for updates and again after a full update, because the command and what it knows
+come with updates too. Of what it prints, plain package names that a repository has count; Agora's Updates page lists them and
+its full update installs them after the repositories' packages ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it
+with each check of Software Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
+names the catalog, for an OS whose command comes with another package than that file (Labyrinth's is `labyrinth-tools.conf`): the
+first file that has the key counts, and Agora reads the other keys from the first `packages` file, so this one is named to sort
+after it.
 
 ### `security` (a security monitor)
 
@@ -127,7 +150,9 @@ Heimdall) is shown there as the names with the ID beside them, small. A click on
 `https://attack.mitre.org/techniques/<ID with "." as "/">/`; nothing is fetched otherwise. Both are untrusted: an ID that is not
 `T` and four digits (with `.` and three more for a sub-technique) is dropped, a name is plain text without control or direction
 characters, at most 120 characters, and at most 8 are shown. The panel turns them into notifications under `name`
-(Settings > Notifications chooses how many); Settings > Security gets a page named `name` with the state, alerts, new connections,
+(Settings > Notifications chooses how many; a critical one raised before the sign-in too, once, unless `GET /v1/quarantine` lists
+the file it names in `sha256` as `released`, or as `immune` with a later `confirmed`); a monitor that raises a critical alert again
+for what it already told gives both the same `since` in its fields, or it pops up again; Settings > Security gets a page named `name` with the state, alerts, new connections,
 the quarantine, the scan, what the automatic scans skip (`scan_exclude`: Settings edits the user's own file itself, keeping its
 comment lines, and leaves a file that is not UTF-8 alone), the declared controls and, while the assistant is contained, a "Restore and release" button, and what the monitor holds in its own quarantine with Release and It's malware. Each part appears only when its key is there.
 
@@ -170,7 +195,9 @@ are installed as packages (Agora lists them under Plugins), so removing the pack
 program (`command`, `open`, `act`, `settings`) that is not there is left out of the bar and of Settings. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
 in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). A panel started with
-`YGGDRASIL_PANEL_ADDONS=FOLDER` reads its add-ons from that folder alone (the tests give one of their own).
+`YGGDRASIL_PANEL_ADDONS=FOLDER` reads the integration files it uses from that folder alone: its add-ons, the security monitor, the
+assistant and the app launcher (the tests give one of their own, so neither a program nor a warning of the computer they run on
+gets into a test).
 
 A `command` add-on can also name folders to watch, so it is run when something changes instead of on a short interval:
 
@@ -194,6 +221,13 @@ settings = /usr/bin/yggdrasil-weather-settings   # the card gets a Settings butt
 
 The JSON may name an `"icon"` (an icon name, replacing the conf's while it does) and carry `"until": UNIX-SECONDS`; `{countdown}` in its text is then drawn as the time left (m:ss or h:mm:ss) and
 redrawn by the panel every second, so a countdown needs no program running every second.
+
+An operating system that shows its updates with a `file` item can count them there: `"packages": N`, how many packages are
+installed, updated or removed now, and `"done": M`, how many of them are, both whole numbers beside the other keys. A log-out,
+restart or shutdown that waits for the update ([PANEL.md](PANEL.md), "A restart while programs are updated") then says
+"61 of 290 are done." So does the login screen ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)), when its own account may read the file.
+Without `done`, without the file or with anything odd in it, they say only that programs are being updated: whether they are is
+logind's word alone.
 
 #### The Agents item (packages/agent-usage)
 
@@ -314,8 +348,10 @@ name = Labyrinth
 cleanup = /usr/local/bin/labyrinth-install-cleanup
 ```
 
-The window (`yggdrasil-installer`) runs `command`; the other keys (name, clean-up and finishing programs, boot menu theme, kernel
-options, the browser and optional-part lists) are in [INSTALLER.md](INSTALLER.md).
+The window (`yggdrasil-installer`) runs `command`; the other keys (name, clean-up and finishing programs, `boot_loader =
+systemd-boot` to start through systemd-boot instead of GRUB, boot menu theme, kernel options, the browser and optional-part
+lists, `secure_boot = yes` to have Secure Boot set up) are in [INSTALLER.md](INSTALLER.md). An OS on systemd-boot keeps the
+contract in [CONTRACTS.md](CONTRACTS.md), "systemd-boot installs".
 
 ### `report` (where Report a problem sends a report)
 
@@ -346,17 +382,38 @@ account, which the window says). Without this file the report is made all the sa
 
 ![Report a problem, the report made](../assets/screenshots/settings-report-problem.png)
 
-### `recovery` (undoing an update)
+### `recovery` (undoing an update, going back to a restore point)
 
 ```
 kind = recovery
-undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to before the last update
+undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to right before its last update
+rollback = /usr/bin/labyrinth-rollback     # optional: takes list, a restore point's number, undo
+boot_menu = the two newest restore points from before an update (the fresh install until there are two)   # optional
 ```
 
 Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
-command is run with pkexec (the administrator's password, as for any change to the system) in the menu's terminal, so it can
-say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
-the whole system, older packages); Yggdrasil only starts the command. Without such a file the entry is not in the menu.
+command is run with pkexec (an administrator's password, as for any change to the system) in the menu's terminal, so it can
+say what it will do and ask before it does it. The menu says beforehand that this goes back to right before the last update of
+the whole system and that what was installed since goes too, so that is what the command has to do. How the update is undone is
+the operating system's business (a snapshot of the whole system, older packages); Yggdrasil only starts the command. What Agora's Update all installs after an
+update has no snapshots of its own ([CONTRACTS.md](CONTRACTS.md)): it goes with that update. Without such a file the entry is not
+in the menu.
+
+Settings > Restore points uses the same file to say how to go back to a restore point, and names only what the file says the
+system has; it runs none of these commands:
+
+- With `undo_update`: Safe Mode's entry, by what it does (puts the system back to before the last update), never its program.
+- With `rollback`: how to use that program in a terminal, as root through `run0`. The program (an absolute path, and its own
+  arguments if it needs any) must take `list` (the restore points with Snapper's numbers), a restore point's number (that one
+  becomes the system from the next restart on) and `undo` (reverses the last of those), as labyrinth-rollback does. The page
+  names it by its file name when it is in /usr/bin, else by its whole path (`run0` looks a bare name up on the caller's PATH).
+- With `boot_menu`, on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists): to hold the space bar while
+  the computer starts to try an older version from the boot menu, which offers what the key says (its words follow
+  "which offers"). On GRUB the key is not used.
+
+Without `rollback` the page says where Snapper keeps the restore points' files, to copy back by hand (with `undo_update`, for
+any but the one from before the last update); with neither key, or without the file, it says it knows no way on this system
+to put a whole restore point back.
 
 ### `settings-page` (an OS page in Settings)
 
@@ -386,4 +443,5 @@ Anything every system needs is Yggdrasil's own: media keys, screen keys, user ac
 Proton Drive in Minos is Minos's own feature too (an rclone mount; its user unit ships with Minos and runs only once you connect).
 Minos reads a folder on it, or on any FUSE or network drive, in the background: while the drive is slow to answer the tab says
 "Waiting for the drive to answer" and the window keeps working, and the disk list asks only the computer's own disks for their size.
+What else it asks of such a drive (a file's details, a rename, the trash) runs in the background too.
 Those helpers live in Yggdrasil under `yggdrasil-*` names.

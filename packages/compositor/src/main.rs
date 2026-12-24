@@ -6,7 +6,7 @@
 //!   yggdrasil-compositor [OPTIONS] [--run COMMAND ARGS... [--run COMMAND ...]]
 //!       opens a window and serves a Wayland socket (its name is printed as WAYLAND_DISPLAY=...);
 //!       programs given with --run are started inside it (options go before the first --run)
-//!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run ...]
+//!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run ...]
 //!       no window, no GPU: outputs drawn in memory with the software renderer, a control socket for tests (headless.rs)
 //!   yggdrasil-compositor --drm [--run ...]
 //!       the hardware backend: drives the screens itself, started from a text console (udev.rs)
@@ -27,6 +27,7 @@ mod ctm;
 mod deco;
 mod draw;
 mod filter;
+mod frametimes;
 mod grabs;
 mod headless;
 mod icons;
@@ -38,6 +39,7 @@ mod look;
 mod outputmgmt;
 mod outputpower;
 mod outputs;
+mod pacing;
 mod pen;
 mod placement;
 mod places;
@@ -48,7 +50,9 @@ mod shortcuts;
 mod state;
 mod switcher;
 mod sync;
+mod tearing;
 mod tiling;
+mod timing;
 mod toplevels;
 mod touch;
 mod udev;
@@ -67,7 +71,7 @@ use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::ping::{Ping, PingSource};
 use smithay::reexports::calloop::{EventLoop, Interest, Mode as LoopMode, PostAction};
 use smithay::reexports::wayland_server::Display;
-use smithay::utils::{Rectangle, Transform};
+use smithay::utils::Transform;
 use smithay::wayland::socket::ListeningSocketSource;
 
 use state::{App, ClientState};
@@ -297,9 +301,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signals = end_signals()?;
     let event_loop: EventLoop<App> = EventLoop::try_new()?;
     quit_on_signals(&event_loop.handle(), signals)?;
-    let display: Display<App> = Display::new()?;
+    let display = new_display()?;
     let (ping, ping_source) = smithay::reexports::calloop::ping::make_ping()?;
     run_nested(event_loop, display, ping, ping_source, run)
+}
+
+/// The Wayland display. What a program does not read at once is kept for it, up to 1 MiB. With libwayland's own 4 KiB (and what
+/// the socket holds) a program that is busy for half a second, a game that loads, was thrown out as soon as a fast mouse moved
+/// over it (YGG-538).
+fn new_display() -> Result<Display<App>, Box<dyn std::error::Error>> {
+    let display: Display<App> = Display::new()?;
+    display.handle().set_default_max_buffer_size(1 << 20);
+    Ok(display)
 }
 
 /// The headless backend (headless.rs): virtual outputs, the software renderer, a control socket.
@@ -309,10 +322,12 @@ fn run_headless(opts: &[String], run: Vec<Vec<String>>) -> Result<(), Box<dyn st
     let signals = end_signals()?;
     let event_loop: EventLoop<App> = EventLoop::try_new()?;
     quit_on_signals(&event_loop.handle(), signals)?;
-    let display: Display<App> = Display::new()?;
+    let display = new_display()?;
     let dh = display.handle();
     let (ping, ping_source) = smithay::reexports::calloop::ping::make_ping()?;
-    let outputs: Vec<_> = specs.iter().enumerate().map(|(i, s)| headless::make_output(format!("HEADLESS-{}", i + 1), s)).collect();
+    let named = |(i, s)| headless::Connector::new(format!("HEADLESS-{}", i + 1), s);
+    let connectors: Vec<_> = specs.iter().copied().enumerate().map(named).collect();
+    let outputs: Vec<_> = connectors.iter().map(|c| c.output()).collect();
     toplevels::create_global(&dh);
     // the workspaces for other programs (ext-workspace: a bar, a pager)
     workspaces::create_global(&dh);
@@ -332,7 +347,7 @@ fn run_headless(opts: &[String], run: Vec<Vec<String>>) -> Result<(), Box<dyn st
     app.reload_monitors();
     outputmgmt::create_global(&dh);
     serve(&event_loop, display, &mut app, run, false)?;
-    headless::run(event_loop, app, ping_source, runtime)
+    headless::run(event_loop, app, ping_source, runtime, connectors)
 }
 
 /// The nested backend: a window on the running desktop (winit), drawn with the GPU.
@@ -390,15 +405,20 @@ fn run_nested(
     }));
     // a wake-up asks the window for a new frame; nothing is drawn while nothing changes
     let for_ping = backend.clone();
-    event_loop.handle().insert_source(ping_source, move |_, _, _| for_ping.borrow().window().request_redraw())?;
+    // one screen: whatever changed draws it again
+    event_loop.handle().insert_source(ping_source, move |_, _, app| {
+        app.take_dirty();
+        for_ping.borrow().window().request_redraw()
+    })?;
     ping.ping();
     app.space.map_output(&output, (0, 0));
 
     serve(&event_loop, display, &mut app, run, true)?;
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let mut filter = filter::Screen::default();
-    let start = std::time::Instant::now();
     let mut dh2 = dh.clone();
+    // the frames shown, for presentation feedback's sequence numbers
+    let mut shown: u64 = 0;
     event_loop.handle().insert_source(winit, move |event, _, app| match event {
         WinitEvent::Resized { size, .. } => {
             output.change_current_state(Some(Mode { size, refresh: 60_000 }), None, None, None);
@@ -406,8 +426,11 @@ fn run_nested(
         }
         WinitEvent::Input(event) => app.on_input(event, false),
         WinitEvent::Redraw => {
+            // the host paces this window, and a frame goes out as it is drawn: the timed commits due now are released first
+            app.release_timers(&output, app.mono_now());
             let mut backend = backend.borrow_mut();
-            let damage: Option<Vec<Rectangle<i32, smithay::utils::Physical>>> = {
+            // what changed (None: nothing) and the elements' states, once the frame is drawn
+            let drawn = {
                 let age = backend.buffer_age().unwrap_or(0);
                 let Ok((renderer, mut fb)) = backend.bind() else { return };
                 // While the session is locked only the locker's own picture is drawn: nothing of the session shows.
@@ -418,17 +441,40 @@ fn run_nested(
                 };
                 // through the colour filter's shader while one is on (filter.rs)
                 let elements = filter.through(renderer, &output, app.filter_matrix(), elements, clear);
-                damage_tracker.render_output(renderer, &mut fb, age, &elements, clear).ok().and_then(|r| r.damage.cloned())
+                damage_tracker.render_output(renderer, &mut fb, age, &elements, clear).ok().map(|r| (r.damage.cloned(), r.states))
             };
+            let (damage, mut states) = drawn.unzip();
+            // the windows drawn in the colour filter's pass: their states are the pass's
+            if let Some(states) = &mut states {
+                filter.add_states_to(states);
+            }
             // only what changed is sent on; a frame with no change at all is not even submitted
-            if let Some(d) = &damage {
-                let _ = backend.submit(Some(d));
+            let shown_now = match damage.flatten() {
+                Some(d) => backend.submit(Some(&d)).is_ok(),
+                None => states.is_some(),
+            };
+            drop(backend);
+            if shown_now {
+                app.lock_frame_shown(&output, app.lock_frame());
             }
             // an animation running: the next frame
             if app.animating() {
                 app.wake();
             }
-            app.send_frames(start.elapsed());
+            // the host paces this window: its surfaces get their frame callbacks after each redraw (and the ones it covers
+            // about one a second, frames.rs)
+            // the feedback this frame answers, with the frame clock's time and no hardware flags (the host's vblanks are not
+            // known here); its fifo updates are latched
+            if let Some(states) = &states {
+                app.update_primary_scanout(&output, states);
+                let feedback = app.take_feedback(&output, states);
+                shown += 1;
+                let refresh = smithay::wayland::presentation::Refresh::fixed(timing::period(&output));
+                let kind = smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty();
+                timing::present(vec![feedback], app.mono_now(), refresh, shown, kind);
+            }
+            app.latched(&output);
+            app.send_frames_on(&output, app.mono_now());
             app.space.refresh();
             app.foreign_refresh();
             app.workspaces_refresh();
@@ -441,9 +487,7 @@ fn run_nested(
 
     // Replies go out after every pass of the loop, not only after a frame: while nothing is drawn (the idle case) a program
     // waiting on a round trip would otherwise wait until something else woke the loop (vkcube never got its window up).
-    event_loop.run(None, &mut app, |app| {
-        let _ = app.display_handle.flush_clients();
-    })?;
+    event_loop.run(None, &mut app, |app| app.turn_done())?;
     xwayland::remove_display_files(&app);
     Ok(())
 }

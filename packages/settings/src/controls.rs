@@ -2,8 +2,6 @@
 //! choices and buttons, each backed by a small command of the OS's. Settings draws them; the OS decides what they do. A control whose
 //! command fails is not shown (Settings never guesses its state).
 
-use std::process::{Command, Stdio};
-
 use yggdrasil_conf::integrations::{Control, ControlKind};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,8 +18,8 @@ pub struct State {
 }
 
 fn run(cmd: &[String], extra: &[&str]) -> Option<String> {
-    let out = Command::new(&cmd[0]).args(&cmd[1..]).args(extra).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let args: Vec<&str> = cmd[1..].iter().map(String::as_str).chain(extra.iter().copied()).collect();
+    Some(crate::sys::run(&cmd[0], &args)?.trim().to_string())
 }
 
 /// The current state of each control (run on a background thread: each is a small command).

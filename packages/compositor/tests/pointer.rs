@@ -1,8 +1,9 @@
 //! The pointer the compositor draws (gap item 7): the cursor theme as `ygg-theme cursor` stores and sets it (appearance.conf, and
 //! the running compositor through yggdrasil-wm), its sizes at a screen's scale, a program's own cursor surface and the shapes
 //! programs ask for by name (cursor-shape-v1), hidden while the screen is dimmed (yggdrasil-idle's pointer timeout through
-//! yggdrasil-wm), and moved onto a screen that stays when its screen goes. The pointer is drawn over a screen's picture as a
-//! hardware cursor plane is: `screenshot NAME FILE pointer`, grim -c and the copies that ask for it show it; plain copies do not.
+//! yggdrasil-wm), moved onto a screen that stays when its screen goes, and what a mouse at rest is on as that changes. The pointer
+//! is drawn over a screen's picture as a hardware cursor plane is: `screenshot NAME FILE pointer`, grim -c and the copies that ask
+//! for it show it; plain copies do not.
 //!
 //! The themes are the test's own (small X cursor files written here, one colour per shape and size); Yggdrasil's own theme, as
 //! yggdrasil-theme's ygg-cursors draws it, is drawn when YGGDRASIL_TEST_CURSORS names a folder holding it (tests/apps-podman.sh
@@ -11,13 +12,19 @@
 mod common;
 
 use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
 use common::*;
+use wayland_client::Proxy;
+use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::Shape, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
 use yggdrasil_wm::Desk;
 
 const BLUE: u32 = 0xff0000ff;
@@ -348,4 +355,192 @@ fn yggdrasils_own_pointer_is_drawn() {
     assert!(changed.iter().all(|&(x, y)| (90..130).contains(&x) && (90..130).contains(&y)), "around the pointer only");
     assert!(changed.iter().any(|&(x, y)| pic.at(x, y) == (255, 255, 255)), "white inside");
     snapshot!(pic, "pointer-yggdrasil");
+}
+
+/// The mouse lies still and what is under it changes: a pop-up comes, moves, gets smaller, grows and goes, a window goes. The pointer
+/// is at once on what is seen there, so a press counts there without a move first (a question's pop-up that came up under the mouse,
+/// YGG-516), and it goes to nothing that went, and through what takes no mouse. A held button stays with what got the press.
+#[test]
+fn a_press_goes_to_what_came_under_a_mouse_at_rest() {
+    let _l = limit(60, "a press under a mouse at rest");
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let (mut c, mut p) = (comp.connect(), comp.connect());
+    c.input();
+    p.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (400, 300), BLUE);
+    let at = comp.window("test.w").unwrap().at;
+    comp.must(&format!("pointer {} {}", at.0 + 100, at.1 + 100));
+    // the window has the pointer or the pop-up has it, or neither; a click goes there, and to nothing else
+    let on = |c: &mut Client, p: &mut Client, window: bool, popup: bool, what: &str| {
+        c.roundtrip();
+        p.roundtrip();
+        assert_eq!((c.state.pointer_on.is_some(), p.state.pointer_on.is_some()), (window, popup), "{what}: who has the pointer");
+        let (cs, ps) = (c.state.buttons.len(), p.state.buttons.len());
+        comp.must("click");
+        c.roundtrip();
+        p.roundtrip();
+        assert_eq!((c.state.buttons.len() - cs, p.state.buttons.len() - ps), (window as usize, popup as usize), "{what}: the click");
+        assert_eq!((c.state.released.len(), p.state.released.len()), (c.state.buttons.len(), p.state.buttons.len()), "{what}: whole");
+    };
+    on(&mut c, &mut p, true, false, "the window");
+
+    let popup = p.layer_with(0, Layer::Overlay, "test-popup", Anchor::Top | Anchor::Left, (300, 300), 0, KeyboardInteractivity::None);
+    let shape = |p: &mut Client, size: (u32, u32), left: i32| {
+        popup.layer.set_anchor(Anchor::Top | Anchor::Left);
+        popup.layer.set_size(size.0, size.1);
+        popup.layer.set_margin(0, 0, 0, left);
+        popup.surface.commit();
+        p.roundtrip();
+        assert_eq!(p.state.layer_configures[&popup.index].last(), Some(&size));
+        p.draw_layer(&popup, 0xffff0000);
+    };
+    p.draw_layer(&popup, 0xffff0000);
+    on(&mut c, &mut p, false, true, "the pop-up came");
+    let x = p.state.pointer_at.0;
+    shape(&mut p, (300, 300), 10);
+    on(&mut c, &mut p, false, true, "it moved");
+    assert_eq!(p.state.pointer_at.0, x - 10.0, "and hears where the mouse is on it");
+    shape(&mut p, (300, 60), 10);
+    on(&mut c, &mut p, true, false, "it got smaller");
+    shape(&mut p, (300, 300), 10);
+    on(&mut c, &mut p, false, true, "it grew");
+    shape(&mut p, (300, 300), 340);
+    on(&mut c, &mut p, true, false, "it moved away");
+
+    // the button held as it comes back: the release is the window's too, and then the pop-up has the pointer
+    comp.must("press");
+    shape(&mut p, (300, 300), 0);
+    p.roundtrip();
+    assert_eq!(p.state.pointer_on, None, "held: the pointer stays with the window");
+    let released = c.state.released.len();
+    comp.must("release");
+    c.until("the release", |s| s.released.len() == released + 1);
+    on(&mut c, &mut p, false, true, "let go");
+    // pressed on the pop-up and let go beside it: the mouse rests on the window, and so does the pointer
+    comp.must("press");
+    comp.must(&format!("pointer {} {}", at.0 + 350, at.1 + 250));
+    comp.must("release");
+    on(&mut c, &mut p, true, false, "let go beside it");
+    comp.must(&format!("pointer {} {}", at.0 + 100, at.1 + 100));
+
+    // a finger is down as it moves away (a program takes the mouse's place for the finger's): the mouse is told of once it lifts
+    comp.must(&format!("touch-down 0 {} {}", at.0 + 350, at.1 + 250));
+    shape(&mut p, (300, 300), 340);
+    c.roundtrip();
+    assert_eq!((c.state.pointer_on.is_some(), p.state.pointer_on.is_some()), (false, true), "a finger is down: the pointer stays");
+    comp.must("touch-up 0");
+    on(&mut c, &mut p, true, false, "the finger lifted");
+    shape(&mut p, (300, 300), 0);
+    on(&mut c, &mut p, false, true, "it came back");
+
+    // it hides, as the panel's do, comes again, and is gone for good, and so is the window
+    popup.surface.attach(None, 0, 0);
+    popup.surface.commit();
+    p.roundtrip();
+    on(&mut c, &mut p, true, false, "it hid");
+    shape(&mut p, (300, 300), 0);
+    on(&mut c, &mut p, false, true, "it showed again");
+    // over it, something that lets the mouse through (the volume, the pop-ups' surface beside their cards)
+    let mut o = comp.connect();
+    let over = o.layer_with(0, Layer::Overlay, "test-over", Anchor::Top | Anchor::Left, (300, 300), 0, KeyboardInteractivity::None);
+    over.surface.set_input_region(Some(&o.compositor.create_region(&o.qh, ())));
+    o.draw_layer(&over, 0xff00ff00);
+    on(&mut c, &mut p, false, true, "something it does not go to over it");
+    popup.layer.destroy();
+    popup.surface.destroy();
+    p.roundtrip();
+    // (a surface that is gone is not told that the pointer left)
+    p.state.pointer_on = None;
+    on(&mut c, &mut p, true, false, "it went");
+    w.toplevel.destroy();
+    w.xdg.destroy();
+    w.surface.destroy();
+    c.roundtrip();
+    c.state.pointer_on = None;
+    on(&mut c, &mut p, false, false, "the window went");
+}
+
+/// The window comes and the button goes down in one turn of the compositor's loop, as on a computer that is busy: the press is the
+/// window's all the same.
+#[test]
+fn a_press_goes_to_what_came_in_the_same_moment() {
+    let _l = limit(60, "a press in the same moment");
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let mut c = comp.connect();
+    c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (200, 150), BLUE);
+    comp.must("pointer 600 440");
+    c.roundtrip();
+    assert_eq!(c.state.pointer_on, None);
+    let id = comp.must("clients")[0].split('\t').next().unwrap().to_string();
+    let mut asked = vec![];
+    while_stopped(comp.child.id(), || {
+        for cmd in [format!("place {id} 430 320 200 150\n"), "click\n".into()] {
+            let mut s = UnixStream::connect(&comp.ctl).expect("the control socket");
+            s.write_all(cmd.as_bytes()).unwrap();
+            asked.push(s);
+        }
+    });
+    for mut s in asked {
+        let mut said = String::new();
+        s.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "ok\n");
+    }
+    c.roundtrip();
+    assert_eq!((c.state.buttons.len(), c.state.pointer_at), (1, (170.0, 120.0)), "the click, where it is on the window");
+}
+
+/// What comes under a resting mouse is not a person's doing: a pointer hidden while the screen is dimmed stays hidden, the idle time
+/// goes on, and a screen that is off stays off.
+#[test]
+fn what_comes_under_a_mouse_at_rest_wakes_nothing() {
+    let _l = limit(60, "a pop-up under a mouse at rest");
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let d = desk(&comp);
+    let mut c = comp.connect();
+    c.input();
+    comp.must("pointer 200 200");
+    d.set_pointer_timeout(0.25);
+    let notifier: ExtIdleNotifierV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-idle-notify");
+    let _n = notifier.get_idle_notification(300, &c.seat, &c.qh, 0);
+    c.until("idle", |s| s.idled.get(&0) == Some(&1));
+    comp.wait(5, "the pointer hidden", |c| c.must("pointer-look") == ["hidden\tresting"]);
+    let come = |c: &mut Client, what: &str| {
+        let l = c.layer_with(0, Layer::Overlay, "test-popup", Anchor::Top | Anchor::Left, (300, 300), 0, KeyboardInteractivity::None);
+        c.draw_layer(&l, BLUE);
+        c.until("the pointer on it", |s| s.pointer_on == Some(l.surface.id()));
+        c.roundtrip();
+        assert_eq!(c.state.resumed.get(&0), None, "{what}: nobody is back");
+        assert_eq!(comp.must("pointer-look"), ["hidden\tresting"], "{what}");
+        l.layer.destroy();
+        l.surface.destroy();
+        c.roundtrip();
+    };
+    come(&mut c, "dimmed");
+    comp.must("power HEADLESS-1 off");
+    come(&mut c, "off");
+    assert_eq!(d.shown_for("HEADLESS-1"), Some(Duration::ZERO), "the screen is still off");
+}
+
+/// A program that is busy for a while (a game that loads) is not thrown out because the mouse moves over it: what it has not read
+/// waits for it, a few seconds of a 1000 Hz mouse, and it then hears where the pointer is.
+#[test]
+fn a_busy_program_stays_while_the_mouse_moves_over_it() {
+    let _l = limit(60, "a busy program");
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let mut c = comp.connect();
+    let (_k, _pointer) = c.input();
+    let w = c.window("test.busy", "Loading");
+    c.draw(&w, (400, 300), BLUE);
+    let at = comp.window("test.busy").unwrap().at;
+    comp.must(&format!("pointer {} {}", at.0 + 10, at.1 + 10));
+    c.until("the pointer on the window", |s| s.pointer_on.is_some());
+    for i in 0..5000 {
+        comp.must(&format!("pointer {} {}", at.0 + 20 + i % 300, at.1 + 20 + i % 200));
+    }
+    comp.must(&format!("pointer {} {}", at.0 + 123, at.1 + 45));
+    c.until("the pointer's last place", |s| s.pointer_at == (123.0, 45.0));
+    assert!(comp.window("test.busy").is_some());
 }

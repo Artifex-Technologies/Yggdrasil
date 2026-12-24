@@ -1,7 +1,7 @@
 //! Drives coming and going: a notification when a USB stick or SD card is plugged in (click it to open the drive in Minos) and a quiet one
 //! when it goes. This replaces KDE's "device notifier" for the one thing it did for us. It listens to udisks2 on the system bus
-//! (`InterfacesAdded` / `InterfacesRemoved` of the block devices) and never mounts anything by itself: opening the notification mounts the
-//! drive (through `yggdrasil-mount-open`, which asks udisks2, so polkit decides whether it is allowed) and shows it in Minos.
+//! (`InterfacesAdded` / `InterfacesRemoved` of the block devices) and never mounts anything: opening the notification starts Minos with
+//! the drive (`minos --open-disk`), which opens it as it does on a click.
 
 use std::collections::HashMap;
 
@@ -52,7 +52,9 @@ pub fn drive_from(ifaces: &Props) -> Option<Drive> {
 pub fn size_text(bytes: u64) -> String {
     const GB: f64 = 1_000_000_000.0;
     let b = bytes as f64;
-    if b >= GB {
+    if b >= 1000.0 * GB {
+        format!("{:.1} TB", b / (1000.0 * GB))
+    } else if b >= GB {
         format!("{:.0} GB", b / GB)
     } else {
         format!("{:.0} MB", b / 1_000_000.0)
@@ -75,6 +77,7 @@ fn announce(tx: &calloop::channel::Sender<NMsg>, d: &Drive, arrived: bool) {
         link: if arrived { format!("mount:{}", d.device) } else { String::new() },
         image: String::new(),
         sound: String::new(),
+        asks: None,
         reply: String::new(),
     };
     let _ = tx.send(NMsg::New(Box::new(n)));
@@ -152,6 +155,7 @@ mod tests {
 
     #[test]
     fn sizes_read_naturally() {
+        assert_eq!(size_text(2_000_000_000_000), "2.0 TB");
         assert_eq!(size_text(32_000_000_000), "32 GB");
         assert_eq!(size_text(500_000_000), "500 MB");
     }

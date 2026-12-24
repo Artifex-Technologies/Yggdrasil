@@ -15,6 +15,7 @@ pub mod sock;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub use own::Own;
 
@@ -37,6 +38,18 @@ pub fn window_move(line: &str) -> Option<bool> {
 /// A rectangle in logical pixels: x, y, width, height.
 pub type Rect = (i32, i32, i32, i32);
 
+/// The session's lock, and whether a lock screen is there to unlock it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockState {
+    Unlocked,
+    /// Locked, and its lock screen has gone: nobody can unlock it before another starts.
+    Missing,
+    /// A lock screen asked for the lock, and not every screen has shown it yet.
+    Waiting,
+    /// Locked: every screen shows nothing but the lock.
+    Locked,
+}
+
 /// The compositor that runs: Yggdrasil's own, through its control socket.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Desk(pub Own);
@@ -58,6 +71,8 @@ pub struct Window {
     pub at: Option<(f64, f64)>,
     pub size: Option<(f64, f64)>,
     pub floating: Option<bool>,
+    /// The compositor laid it out: maximized, or snapped to a half of the screen (a tile is not `floating`).
+    pub laid_out: bool,
     pub fullscreen: bool,
     pub mapped: bool,
     pub hidden: bool,
@@ -169,6 +184,13 @@ impl Desk {
         self.screens().into_iter().find(|s| s.focused)
     }
 
+    /// How long this screen has shown the desktop: no time while it is off, or covered by the lock screen, the idle watch (dimmed or
+    /// black), the splash, the screensaver, the frozen picture of a screenshot or something the compositor draws over the panels (its
+    /// window switcher for one). None: the compositor does not say.
+    pub fn shown_for(&self, screen: &str) -> Option<Duration> {
+        self.0.shown_for(screen)
+    }
+
     /// Where the pointer is (global logical pixels).
     pub fn cursor(&self) -> Option<(f64, f64)> {
         self.0.cursor()
@@ -214,6 +236,12 @@ impl Desk {
         self.0.place(window, rect)
     }
 
+    /// The window follows the finger down on it until that finger lifts, as if its program had asked for a move with it. False
+    /// when no finger is down on it, or it is full screen.
+    pub fn move_with_finger(&self, window: &str) -> bool {
+        self.0.move_with_finger(window)
+    }
+
     /// Whether a Super key is held now.
     pub fn super_held(&self) -> Option<bool> {
         self.0.super_held()
@@ -252,6 +280,12 @@ impl Desk {
     /// Brings a window to the front.
     pub fn focus_window(&self, window: &str) -> bool {
         self.0.focus_window(window)
+    }
+
+    /// Whether the session is locked and a lock screen is there to unlock it; None from a compositor that does not answer or
+    /// does not know the question.
+    pub fn locker(&self) -> Option<LockState> {
+        self.0.locker()
     }
 
     /// Ends the session: the compositor exits.
@@ -361,6 +395,7 @@ mod tests {
             at: None,
             size: None,
             floating: None,
+            laid_out: false,
             fullscreen: false,
             mapped: true,
             hidden: false,

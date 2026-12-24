@@ -20,19 +20,84 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   open page's sidebar row returns it to its first level. Each level keeps its own scroll position; a level just opened starts at
   its top. Before this a sub-page's own back button scrolled away with the page (the new level kept the old one's scroll
   offset), so the way back was often out of sight.
-- **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens), Date & Time, Keyboard (Peripherals > Keyboard) and
+- **Small windows and large text:** the text size is a zoom of the whole window, so at 200 % a window has room for half as
+  much. Settings opens as many times larger as its text (`packages/yggdrasil-ui/src/winsize.rs`: `open`; eframe takes that
+  down to the screen, the compositor to the room beside the bar and the dock), and its smallest size grows with the text
+  (`keep`), as far as the screen has room: on a 1366 x 768 laptop at 250 % that is 1350 x 627 pixels, all that the bar and the
+  dock leave. A text size changed while the window is open leaves it as large as it is, unless it is now smaller than the smallest size: then
+  it grows to that. A maximized, full screen or snapped window keeps its place, and gets the size when it is a free window again.
+  (Opened again, it has the size it was last closed at, as every window on Yggdrasil.)
+  Under 800 points of width (`NARROW` in main.rs) the sidebar makes way for the page, as
+  in Windows 11's Settings: a button at the top left opens the list over the page with the keyboard in its search box, and
+  choosing a page, Esc or a click beside it closes it. A row whose control does not fit beside its text has it on a line of its
+  own under the text (`ui::row_with`; never in a page 700 points wide or more, so the usual window looks as before), a row of
+  options goes on in a second line (`ui::segmented`), and so does a line of buttons (`ui::line`). A question, a form or the colour
+  picker over the page is as high as the window at most and scrolls: `ui::dialog`, `ui::modal` and the colour button all go
+  through `ui::over_page`, and nothing else in Settings may put a window over a page (the test below looks for that in the
+  sources). In a window lower than 280 points the bar of Free up space is the end of its page, which has no room over it.
+  Where the line at the top has no room for the page's whole name, the page begins with it.
+  Test: `src/sizes.rs` lays out every page in windows from 1060 x 720 down to 403 x 176 points (a 1024 x 600 screen at 250 %),
+  in half of a 1366 x 768 and of a 1920 x 1080 screen at 250 % (273 x 257 and 384 x 390 points, where a window put to one side
+  goes), and in the small ones of a 1366 x 768 and a 1280 x 800 screen with letters as wide as OpenDyslexic's too (egui's own
+  font made 1.7 times larger stands in for it: the font's file is not on every computer; half a screen is tried in the usual font
+  only). It fails, with the page, the size and the thing, when something is cut off or outside the window at a side, is cut short
+  with dots, is painted over the sidebar or over other words, or cannot be seen whole by scrolling, whether it is out of reach or
+  a box, something painted or another control hides it. It also fails when a control is too small to press or has no name for a
+  screen reader: what is set in it, an example of what goes in it and the unit after a number are none. A row names its control
+  after its title; one outside a row gets its name with `accessible_name`. It finds the pages by itself: each in `PAGES`, on
+  each made-up system in `tests/fixtures` with the integration files in `tests/os` (never this computer's own; one system has
+  none), then every page that a row or an (i) opens and what every button ending in "…" asks; it unfolds what is folded and
+  opens every drop-down, menu and colour. A page that looks the same on several of the systems is laid out once. What nothing of
+  these leads to is listed in `more` there, the two small windows with the graphics card's and the processor's readings in
+  `readouts`, and a window over a page that was never laid out fails the test too; a state drawn inside a page is not missed by
+  itself. Known not to be laid out: the folders chosen for an app, the form for a device's name, the wired network, a laptop's
+  Cooling, a mouse's DPI and polling rate, the note with "Set again" on Fonts and an alert's explanation with its link (in both,
+  words and a button share one line that wraps, which the test takes for words over a button). A test of the test plants things
+  that are out of the window, hidden or without a name, and expects each to be found.
+- **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
-  `datetime`, `storage` and `language` open them inside General. A page inside another is marked by `parent()` in main.rs.
+  `datetime`, `storage` and `language` open them inside General (the panel's notification about a nearly full drive opens
+  `storage`: [NOTIFICATIONS.md](NOTIFICATIONS.md)). A page inside another is marked by `parent()` in main.rs.
   **Software Update** (`src/sysupdate.rs`; laid out like Windows 11's Windows Update page, drawn in
   Yggdrasil's look) has a big update icon with a badge (a green check when up to date, an accent dot when updates wait, a
   shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"
-  (12- or 24-hour as the panel's clock), and Check for updates. Checking needs no root and never touches pacman's own
+  (12- or 24-hour as the panel's clock), and Check for updates. When the list is not the update servers' own, the line says why
+  (one did not answer, the refresh failed here, they were not asked, or another check was still running), and an empty one reads
+  "No updates known", without the green check; Agora's Updates page says the same, and "Not checked yet" while updates are
+  paused and it has not looked. When only packages that joined the operating system wait (the `joined` command of its `packages`
+  integration, [INTEGRATIONS.md](INTEGRATIONS.md)), it reads "1 new package available" with the accent dot, and Available Updates
+  counts them and has a button to Agora, which installs them. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
-  private copy of the sync databases in the session's runtime folder with `fakeroot pacman -Sy --dbpath`, as checkupdates
-  does, and asks `pacman -Sup` for each package's download size and repository. The page checks when it opens if the last
-  check is over 15 minutes old (and updates are not paused), and on the button; never in the background (there is no timer).
-  The last answer is kept in `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
+  private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
+  download size and repository. A package that takes the place of an old one is an update too, and says which one it replaces.
+  The private database is kept between checks in the session's runtime folder
+  (`$XDG_RUNTIME_DIR/yggdrasil-updates`), only when that runtime folder is a real folder (not a link) of the user's with no
+  group or other permission bits, and never by root (su or sudo -E can hand root a user's runtime folder). logind's runtime
+  folder (`/run/user/UID`) is also in memory and removed at logout, and a sandboxed app cannot reach it unless it is given
+  that very folder; a session that points `$XDG_RUNTIME_DIR` elsewhere gets what that folder gives. Each private package list
+  that the system's own is up to date for is a link to the system's list, so it takes no memory: pacman asks a mirror only for
+  a list newer than its file, which for a link is the system list's time, and writes a newer one beside the link and renames
+  it over it (the system's list is never written). Only those newer lists take memory, and the next check keeps them, so it
+  downloads only what the mirrors changed since; in logind's runtime folder each stays in memory until a check after the
+  system's next sync, or logout (pacman downloads a list of 128 MiB at most). A system list is linked in again where the private
+  one was written before it (the system synced since) or is dated over ten minutes ahead; which was written last decides, not
+  the lists' dates, so a system synced back to an older list (a lagging mirror, the archive) is followed, and only a date to
+  come counts (pacman asks the mirrors with a list's date, so a mirror that answered once with a date to come would have every
+  later check hear "not modified").
+  The private pacman.conf is written whole by each check. One check runs at a time, Agora's or Settings'; one that waits over
+  two minutes for the other shows what the other has at hand, marked "(another update check was still running)", and Settings
+  does not keep that answer: the next opening shows the answer kept before, and checks as it would for that one (missing or
+  over 15 minutes old, and updates not paused). One that cannot use the private database otherwise (no runtime folder of the
+  user's alone, root, a list that cannot be linked in) shows what pacman's own databases know, marked "(the package
+  lists are from the system's last sync, the update servers were not asked)". Both give the download sizes. An update line whose
+  name or versions hold anything but what package names and versions are made of is dropped. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused),
+  and on the button; never in the background (there is no timer). The last answer is kept in
+  `~/.local/state/yggdrasil/system-updates` (`$XDG_STATE_HOME` when that is an absolute path), so the page shows it at once.
+  Only Settings reads or writes it, and it is not in the cache, which a sandboxed app can be given (Flatpak's xdg-cache). It
+  is written whole beside it and renamed in, never through a link left there, and read back only when it is 1 MiB at most,
+  an update line only when its name and versions hold nothing but what package names and versions are made of.
+  **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
     Agora" opens Agora's Updates, which installs them (one administrator password, its progress and cancel). Settings runs no
@@ -102,8 +167,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   which I left out.
 
 - **Wi-Fi & Network** (`src/wifi_ui.rs`): joining goes through `packages/netjoin` (shared with the installer), NetworkManager's
-  AddAndActivateConnection over D-Bus with the password inside the message. A network that joins but gives out no address
-  (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
+  AddAndActivateConnection over D-Bus with the password inside the message. A password no WPA or WPA2 network can have (under 8
+  bytes, or over 63: a letter with an accent counts as two) is said to be too short or too long at once, and NetworkManager is not
+  asked. A refused password is said in the same place, and the desktop's password box does not open for it.
+  A network that joins but gives out no address (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
   hotspot does with a weak mobile signal) is said in plain words (`src/noaddress.rs`): the first time "joined but gave no
   address this time", the second in a row "Joined NAME, but it is not giving out an address", with the phone's signal to
   check. Other Networks ends with
@@ -311,7 +378,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of the ten.
 - **Appearance > Layout** (YGG-20): macOS-style (the top bar and the dock) or Windows-style (one taskbar),
   each a card with a small picture of it (`yggdrasil_ui::widgets::layout_choice`, drawn, no image files; the installer's
-  Appearance page has the same cards). A click writes `layout` to panel.conf and the panel changes over at once. To the
+  Appearance page has the same cards). A click writes `layout` to panel.conf and the panel changes over at once, and runs
+  `ygg-theme buttons` for the window buttons GTK programs draw ([THEME.md](THEME.md#window-buttons)); while a GTK program is
+  open, a line under the cards says "Some programs that are already open change when they are next started." To the
   right of the two cards is the **Tiling** switch (`tiling_card`), the same in both layouts: on writes `default = tiling` to
   workspaces.conf, off writes `default = standard`, and the exceptions for workspaces 1 to 4 stay as they are. While
   "Ask each time" is chosen (on the Workspaces page, which shows the same setting) the card says so and the switch is off.
@@ -481,6 +550,33 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     warning: shown, with "Install anyway". A guard without `scan` and `extract` (an older Heimdall): the page says installing
     needs a newer Heimdall privacy package and takes nothing. Without the guard there is no Add fonts at all.
 
+- **Appearance > Boot screen** (`boot_page` in `src/main.rs`; the helper `/usr/lib/yggdrasil/bootscreen`, `set` through
+  pkexec, in `packages/settings-helpers`): what shows while the computer starts and shuts down, through Plymouth: the
+  operating system's animation, the start-up messages as text, or a picture of my own. The first choice puts Plymouth in the
+  start-up image (a mkinitcpio drop-in; with NVIDIA's driver a second one adds its modules, for the kernels that have them)
+  and `splash` on the kernel's command line: on GRUB in `/etc/default/grub` (the old
+  file kept as `/etc/default/grub.before-bootscreen`, then grub-mkconfig); on a system that starts through systemd-boot in
+  Yggdrasil's own drop-in, `/etc/cmdline.d/yggdrasil-bootscreen.conf`, which every choice writes and the rebuild
+  (`mkinitcpio -P`) puts in each unified kernel image ([CONTRACTS.md](CONTRACTS.md), "systemd-boot installs"). The animation
+  and the picture put `plymouth.ignore-serial-consoles` there beside `splash`: on a computer whose firmware has a serial
+  console (a BMC's or Intel AMT's console redirection, a virtual machine's serial port) systemd-stub puts that console on the
+  kernel's command line, and Plymouth would show its text view instead of what I picked. With the word Plymouth draws on the
+  screen only, its password prompt for an encrypted disk too. The messages leave it out, so the text view also reaches the
+  serial console: the choice for a computer I work through its serial console. A switch between them rewrites the drop-in,
+  once Plymouth has taken the new theme. On such a system GRUB's files are not opened and grub-mkconfig is not run, even when
+  the grub package left `/etc/default/grub` behind; on GRUB itself only `splash` is added, as no systemd-stub puts a console
+  on the kernel's command line there. When the rebuild fails the drop-in stays for the next one, and the message says so.
+  The page says "Not set up yet" until Plymouth is in the start-up image and `splash` is in the kernel options the next
+  start gets. My picture shows in the middle of a black screen, and Plymouth's password prompt for an encrypted disk (one
+  `*` per typed key) or a question shows under it, with one message at a time at the bottom of the screen, in white with a
+  black edge so it reads on the picture as well. Setting the picture writes that theme; a picture set before keeps the
+  theme it was set with, which drew no prompt, until I set the picture again or press "Apply again" (the choice in use once
+  more, the start-up image rebuilt), which the picture has too now: it keeps the picture and writes the theme around it
+  anew (`bootscreen set picture` with no file). Tests:
+  `packages/settings-helpers/src/bootscreen/tests.rs` (`set` on a made-up GRUB system and a made-up systemd-boot one, with a
+  stand-in that runs no program; the drop-in's exact words for each choice and for each switch) and `script_tests.rs` beside
+  it (the picture theme's script, read as Plymouth's scanner reads it).
+
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
   size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the
   compositor draws every screen through at once; a line says software drawing shows none), pointer size, zoom, reduce motion,
@@ -514,6 +610,42 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   the install command (an offer); the providers, rclone's remotes and Mounting are not there, so the drop-down has a sync
   app's folder alone. The drives appear in Minos under Cloud Storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
   ([README](../packages/clouddrives/README.md)).
+- **Free up space** (General > Storage; `yggdrasil-settings storage:cleanup`): what can go and how much room it takes, in two
+  groups, each kind a row with a tick, its size and View or Choose. **Quick cleanup** is what programs make again by themselves:
+  browser and app caches and picture previews, ticked from the start, and game shaders, not ticked ("Games may stutter the first
+  time after this"). **Yours to decide** is the trash and old downloads (files and folders in Downloads with nothing changed in
+  them for 90 days; hidden files and links are left out), never ticked from the start; their lists have a tick for each thing.
+  View shows the caches app by app, and opens a folder in Minos. A kind with nothing in it is not there.
+  - **An app that is open is left out and named**: when the page counts, when its window comes to the front again, and once more
+    right before its cache goes. An app counts as open when a systemd scope of its own runs or a program of its name does, also
+    one that goes under another name (`npm install x`, `python3 -m pip`).
+  - **The bar at the bottom** says what is gained. Old downloads are not part of that: they go to the trash, and their room comes
+    back when the trash is emptied. Clean up asks first, with every app and file by name, and only what is in that list goes. A
+    download that changed since it was shown stays. In the trash a thing goes also when something in it changed since, but another
+    thing that got its name stays. An app's cache goes as it is when its turn comes. Then the page says what was freed, how many
+    things were moved to the trash, what was left out, and what could not be removed and why.
+  - **A tick is for one thing**, not for its name: another thing that gets the name is not ticked. A cleaning takes all ticks of
+    the trash and the old downloads away.
+  - **Counting** runs in the background at the lowest priority, waits while a game runs ([GAME_TIME.md](GAME_TIME.md)) and ends
+    when the page is left. A cleaning that was confirmed goes on when the page is left, and its result is there when the page is
+    opened again. Settings has to stay open until it is done: closing the window ends the cleaning half way. Sizes are what the
+    disk gives back: blocks, and a file with several names counts once, and only when all its names go. When its names are in
+    several things of one list, each of these is "at least" its size, and with all of them ticked the sum is known.
+  - **What may go is a fixed list** in the program (packages/cleanup, `src/apps.rs`), of installed apps only. Where an app keeps
+    other things beside its cache, only the cache's own folders are in it: VS Code's settings stay, as do yay's list of the
+    commits its `-git` packages were built from, and the history (`.git`) of yay's and paru's clones with your own commits to a
+    PKGBUILD. Spotify is not in the list: songs downloaded for offline listening may be in its cache folder. Links are never
+    followed and other drives never entered: a cache folder that is a link, lies outside the home folder or may not be read is left
+    alone, and the page says so. So is one that is not only a cache: when a variable such as `XDG_CACHE_HOME` points at the
+    settings, at apps' data or at your own files, also by another path of the same folder, and when there is a file of a browser
+    profile at its top or up to two folders deep in it. When `user-dirs.dirs`, which says where your own folders are, is there and
+    cannot be read, or has a line that is not understood, `~/.cache` is the only cache folder that counts, and old downloads are
+    not looked for.
+  - **yay and paru** fetch and build a package's folder again, but not what I put there by hand: a source file beside a PKGBUILD,
+    or a change to it that was not committed, goes with the rest.
+  - The trash is emptied by the code Minos uses (packages/trash), and what goes to it from here can be put back in Minos, under its
+    whole name too when that was too long for the trash.
+  - Code: `src/cleanup_ui.rs` and packages/cleanup ([README](../packages/cleanup/README.md)).
 - **Developer options** (About: click the logo five times while holding the ` key): adds "Any connection / Ethernet only /
   Wi-Fi only" next to an app's network switch, and the selected power mode's CPU and graphics-card limits under Power. Stored as
   `developer = yes` in ~/.config/yggdrasil/panel.conf.
@@ -596,7 +728,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     state it was left in; `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
     lock and every keyboard's light, also one plugged in later, and Remember keeps the state in the file `numlock` of the
     account's state folder each time the key changes it), the layout and its variant (the system's, for every account and
-    the sign-in screen: `localectl set-x11-keymap`, which asks for the password, then the running session at once), and
+    the sign-in screen from its next start: `localectl set-x11-keymap`, which asks for the password, then the running session
+    at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
   - **Lighting**: the colour and effect of keyboard and mouse lights, which took the lighting rows off each
@@ -661,6 +794,8 @@ About only when switched on, have no picture.
 | **General > Software Update > Available Updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available Updates](../assets/screenshots/settings-software-update-available.png) |
 | **General > Software Update > Update History**: pacman's log (made up), one transaction open. | ![Settings > Software Update > Update History](../assets/screenshots/settings-software-update-history.png) |
 | **General > Storage**: each disk's use (`system.json`'s made-up disks). | ![Settings > General > Storage](../assets/screenshots/settings-storage.png) |
+| **General > Storage > Free up space**: what can go, with its size; an open app is left out (`system.json`'s made-up list). | ![Settings > General > Storage > Free up space](../assets/screenshots/settings-storage-cleanup.png) |
+| **General > Storage > Free up space, Clean up**: the question, with everything that goes. | ![Settings > Free up space, the question](../assets/screenshots/settings-storage-cleanup-ask.png) |
 | **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
 | **Wi-Fi & Network**: the network in use, Known Networks and Other Networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
 | **Wi-Fi & Network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & Network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |
@@ -682,7 +817,7 @@ About only when switched on, have no picture.
 | **Peripherals > Microphone**: the input device, its level, volume and mute (a made-up level). | ![Settings > Peripherals > Microphone](../assets/screenshots/settings-microphone.png) |
 | **Printers** (only with CUPS installed): two printers, their ink and toner. | ![Settings > Printers](../assets/screenshots/settings-printers.png) |
 | **Power, a desktop**: the power mode, Cooling and the idle timers (no battery). | ![Settings > Power, a desktop](../assets/screenshots/settings-power.png) |
-| **Power, a laptop**: a row to Battery, the fan the firmware runs (`laptop.json`). | ![Settings > Power, a laptop](../assets/screenshots/settings-power-laptop.png) |
+| **Power, a laptop**: a row to Battery, the fan the firmware runs, the mode for each power source (`laptop.json`). | ![Settings > Power, a laptop](../assets/screenshots/settings-power-laptop.png) |
 | **Battery** (`laptop.json`): the charge, the last ten days, the apps' share, health and the charge limit. | ![Settings > Battery](../assets/screenshots/settings-battery.png) |
 | **Power > Cooling**: a fan controller's pump and fans, each with its speed now. | ![Settings > Power > Cooling](../assets/screenshots/settings-cooling.png) |
 | **Power > Cooling, a fan's curves**: the processor's curve, dragged point by point. | ![Settings > Power > Cooling, a fan's curves](../assets/screenshots/settings-cooling-curves.png) |
@@ -917,6 +1052,14 @@ About only when switched on, have no picture.
   - **The one-try entry:** arming adds "Labyrinth Linux, graphics card unlock (one try)" to the boot menu. It is a copy of
     the first entry with the option, printed by `/etc/grub.d/41_gpu_unlock` only while armed. The owner picks it by hand at
     a restart; it is never the default.
+  - **On systemd-boot:** the one-try entry is GRUB's. On a system that starts through systemd-boot the row says so and has
+    no button, and `gpuunlock` reports the state `systemd-boot` and refuses `arm` (exit code 2) before it takes a snapshot,
+    with Secure Boot on or off. It reads and writes no GRUB file and never runs grub-mkconfig there, even when the grub
+    package left its files behind. A result already recorded (a failed attempt, or an unlock checked at this start) is
+    still shown first; a failed one says that another try is not offered on such a computer, and has no "Allow another
+    try…". An arming that an earlier version of the helper made there is shown as such (there is no entry to pick), with
+    Cancel, which removes it, its entry file and its power hold without grub-mkconfig. With any of these,
+    `gpuunlock status --json` gives the reason arming is refused as `arm_blocker`.
   - **Following an attempt:** `yggdrasil-gpu-unlock-boot.service` and `-verify.service` follow it. The attempt is known by
     the option in /proc/cmdline, the result by the module's kernel log, and the entry goes away after its one try. The helper is Rust (`packages/settings-helpers`, `gpuunlock`; the fragment calls `gpuunlock grub-entry`). Tests: `packages/settings-helpers/src/gpuunlock_tests.rs`. A debug build reads the status from
   `$YGGDRASIL_GPUUNLOCK_FIXTURE` (for screenshots of the other states).
@@ -964,3 +1107,5 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
   the page was built from fwupd's source and tested with fixtures.
 - The network kind ("This network is") is your choice only: Heimdall's suggestion is not shown, and a new network that cannot
   be classified is not asked about.
+- Graphics card unlock: it cannot be armed on a computer that starts through systemd-boot (its one-try start is an entry in
+  GRUB's boot menu).

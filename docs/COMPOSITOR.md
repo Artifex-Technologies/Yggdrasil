@@ -77,7 +77,7 @@ it has run on hardware yet. Each part and its check:
 
 ## Headless: the hidden test mode
 
-    yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run COMMAND ...]
+    yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run COMMAND ...]
 
 (`--backend headless` is the same.) No window, no screen, no GPU and no input devices: each output is a picture in memory, drawn with
 Smithay's software renderer (pixman), so it runs in a CI container. Source: `src/headless.rs`.
@@ -138,8 +138,8 @@ socket now also makes input inside the compositor (`key`, `type`, `pointer`, `cl
 `focus`, `workspace`, `lock`, `free` and every window with its workspace and states. Headless it offers wlr-screencopy (grim and
 yggdrasil-shot work) and wlr-output-power (yggdrasil-idle's screens off). Windows now open centred in the room the bar and the dock
 leave free and keep clear of them (`placement.rs`); a panel that asks for
-the keyboard exclusively (the start menu) gets it at once and gives it back; a second locker is refused while the first runs; the media keys' shortcuts work on the lock screen, no others.
-`tests/behaviour.rs` (14 tests, own small clients) and `tests/apps.rs` (the panel, Settings drawn in software, the lock screen's
+the keyboard exclusively (the start menu) gets it at once and gives it back; a second locker is refused while the first runs, and a locker is told `locked` once every screen that is on has shown the lock ([LOCKSCREEN.md](LOCKSCREEN.md), Safety cases); the media keys' shortcuts work on the lock screen, no others.
+`tests/behaviour.rs` (own small clients) and `tests/apps.rs` (the panel, Settings drawn in software, the lock screen's
 test-auth build on two outputs) run in CI's `compositor-headless` job, and on a desktop through `tests/apps-podman.sh` in a
 container with no devices and no network. One test there is for a program of another
 repository, the Argus app (argus-app against its fake Flipper on a socket): skipped unless its programs are named, even in CI;
@@ -188,13 +188,109 @@ frames in an animation) run in CI's `compositor-headless` job and in `tests/apps
 
 **The system's keyboard, the screens' settings and window places** (items 3 and 5 of the README's list; details in
 [packages/compositor/README.md](../packages/compositor/README.md)). The keyboard layout is the system's, from the file the
-installer and localectl write (`/etc/X11/xorg.conf.d/00-keyboard.conf`, then `/etc/vconsole.conf`), taken again when it changes.
+installer and localectl write (`/etc/X11/xorg.conf.d/00-keyboard.conf`, then `/etc/vconsole.conf`; `yggdrasil_conf::keyboard`,
+which the login screen's start reads too), taken again when it changes.
 The screens follow Settings > Displays' `~/.config/yggdrasil/monitors.lua` (modes, scales, places, screens off), and the standard wlr-output-management protocol lists and changes them; headless, screens are plugged in and out while it
 runs, and the windows on a screen that goes move to the first one. Windows come back where a program's last one closed (the
 session's `window-places` file), windows opening on a screen set to tile
 (`~/.config/yggdrasil/tiling`) tile there, and Steam's own maximize request is ignored. `tests/outputs.rs` and `tests/places.rs`
 (with two PNG snapshots) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`. Settings lists and changes the
 screens through it (packages/compositor/README.md, item 1).
+
+## Frame pacing: each screen at its own rate
+
+A program learns when to draw its next frame from its frame callbacks. Each screen sends them at its own page flips
+(`src/state/frames.rs`, `src/pacing.rs`), so a window on a 60 Hz screen next to a faster one draws at 60 and a window on the
+faster one at its rate, instead of every screen's frames following whichever flipped last.
+
+- **Which screen times a surface**: the one that drew the most of it. A window straddling two screens stays with one until the
+  other shows at least twice as much of it, or is faster and the first does not show twice as much, so it never flips between
+  them frame by frame.
+- **A pass that drew nothing new** (a key that changed nothing on the screen, a program committing an unchanged buffer) sends no
+  frame: the callbacks go out at the vblank that frame would have flipped at, and the screen waits for that vblank before it is
+  drawn again. A program's new frame right after input is still drawn at once and flips at the next vblank. A program that
+  commits nothing in a loop gets at most one pass a refresh, the full screen window included; another program's new frame on that
+  screen waits for the same vblank, up to one refresh.
+- **Only the screens a change touched** are drawn: a window's commit draws the screens it is on (when it moved or changed size,
+  those it was on as well), its menu's the screens the window and its menus were and are on, a panel's its own screen, the
+  pointer's move the screens its picture was and is on (near an edge, both). Keys, buttons and the wheel still wake every
+  screen, and so does the commit of an X11 window or menu (Smithay may count it on the wrong screen), of a window sliding or
+  fading, and of a panel's menu.
+- **A surface no screen shows** (covered by an opaque window, on a screen switched off or unplugged a moment ago, behind the
+  lock, in a window minimized or on another workspace) gets about one callback a second while it asks, from a timer that runs
+  only then; once it stops asking nothing runs. A surface with no picture yet gets none until it shows.
+- **Headless**, each output has its own rate (`--output 640x480@1@30`, 60 Hz unless given) and flips on its own simulated vblanks,
+  so the tests above run in CI. `tests/pacing.rs` holds them: the rates per screen, a window moved and straddling, a commit
+  drawing only its screen, the first vblank after a key, the empty-commit loop, the covered and dark windows, the frame-times
+  stream and a colour filter's rate.
+- **Measuring**: `yggdrasil-compositor ctl frame-times NAME` prints a line for each page flip of a screen (when, the gap since
+  the one before, whether it carried a new frame of the full screen window and how long after that window's commit). The format
+  is in [CONTRACTS.md](CONTRACTS.md).
+
+## Presentation timing: wp_presentation, fifo and commit timing
+
+Games, video players and nested gamescope time their frames by three protocols (`src/state/present.rs`, `src/timing.rs`):
+wp_presentation says when a picture reached the screen, wp_fifo_v1 holds a program's next update until its last is on its way,
+and wp_commit_timing_v1 holds an update until the time the program names. Smithay keeps their state per surface and blocks the
+commits; the compositor decides when each is released, which is where a compositor that draws only on change differs from
+Smithay's example one (anvil), which draws every refresh.
+
+- **Only what uses them**: a surface joins a short list the first time it commits with one of the three, and a frame walks only
+  that list, not every window's tree. A dead surface leaves it.
+- **Which screen**: the one that times the surface's frame callbacks (above); the program's own pointer picture, the screen under
+  the pointer; none at all while another terminal shows.
+- **Feedback** goes with the frame: after a render the screen that times each surface is settled first, then the feedback of
+  the surfaces it shows is taken (the other way round a surface that has just come would lose its first answer), and the page
+  flip answers it with the kernel's time, sequence and flags. A pass that drew nothing keeps it for the vblank its frame would
+  have flipped at, or for the next frame's flip if one comes first.
+- **Fifo at the latch**: an update is released when the frame that shows it is queued. Released at the flip instead, an update
+  the program made after the frame was queued would be released too, and the next would replace it before it is drawn.
+- **Timed commits**: a hook sees each timed commit before Smithay holds it back and sets one timer for the earliest: a refresh
+  before the vblank at or after the commit's time, on the vblank grid each backend keeps with its output. The timer wakes that
+  screen; just before the screen draws, every timed commit due by the time its frame goes out is released, so the frame has it.
+  A commit no screen shows is released by the timer itself at its time. The timer waits a second at most and is set again, so a
+  time far ahead (or not a time at all) asks the event loop for nothing it cannot hold.
+- **Out of sight**, the frame-callback timer's tick (about once a second) releases each surface's fifo update and, once the
+  surface was out of sight at the tick before too, discards its feedback. One frame a second saves about 98 % of a game's work
+  at 60 Hz and is the slowest that keeps games which run their network or sound from their frame loop from timing out.
+- **Nothing at rest**: the timers exist only while something waits; a test checks that the compositor does not wake at all once a
+  fifo program and a timed commit are done.
+- **Releasing runs the program's commit at once**, so it never happens with a backend's state borrowed or a layer map locked:
+  the hardware backend releases between its screens' draws, after it has let its state go.
+
+`tests/timing.rs` holds the headless tests, the timing case of `tests/hostile.rs` the hostile ones. Its ignored
+`presented_on_the_hardware_backend` runs in the test machine (`tests/drm-vm.sh`, booted in 2d) against the compositor on
+the hardware backend: a commit's feedback carries the page flip's refresh (13 333 688 ns at 75 Hz), the kernel's sequence and
+the vsync and hardware clock and completion flags (0x7), on 2026-12-19. The switch
+`YGGDRASIL_COMPOSITOR_FIFO=0` and where to set it are in the compositor's README (item 15).
+
+## Tearing for full screen games
+
+A game that asks for tearing (wp_tearing_control_v1, often what "V-Sync off" turns on) wants its frame on the screen the
+moment it is drawn, not at the next vblank: lower latency, at the price of a tear line. The hardware backend flips such a frame
+asynchronously (`src/tearing.rs` decides, `src/udev.rs` asks Smithay's DrmCompositor; the asynchronous flips themselves are
+Smithay's pull requests #1948 and #1949, carried in our fork with a port of #1325's protocol code).
+
+- **Which frames**: only a full screen window's own buffer that went to the screen directly in the frame before, with nothing
+  drawn over it and the pointer hidden. A composited frame never tears: copying a game that draws hundreds of frames a second
+  would cost a full screen copy each, against the rule that Yggdrasil stays light. So tearing shows only where direct scanout
+  works.
+- **With variable refresh** both stay on: inside the monitor's range a frame goes out at once and does not tear; above its top
+  rate it tears instead of waiting.
+- **A refusal is remembered**: when the GPU refuses the buffer for an asynchronous flip (its format is not in the plane's
+  IN_FORMATS_ASYNC, or the test fails), Smithay copies that frame. Asking again the next frame would switch between direct and
+  copied every frame, so that picture is not asked again in the full screen spell; the program is sent the formats the planes
+  flip asynchronously (a third dmabuf feedback) and may pick one.
+- **The switch** is `tearing = off` in display.conf (Settings > Displays' file), read again as the file changes: the login
+  session's environment cannot be set without admin rights.
+- **What the log says** is enough to tell on a real GPU whether it works: the start line's `asynchronous page flips: yes|no`,
+  `tearing on`, `tearing off: why`, why a game that asks is held back, and a spell's flips a second with their share
+  asynchronous.
+- **What it does not do**: Kairos forces FIFO on the games it runs, so they never ask; the headless backend never flips
+  asynchronously (the tests read what the frame asks); the test machine boots in 2d, drawn in software, so it shows only the
+  holds.
+
+`tests/tearing.rs` holds the headless tests.
 
 ## Window switching: Alt + Tab
 
@@ -276,7 +372,32 @@ small window stayed drawn while clicks passed through it into the game. It comes
   (its controls, its picture and its menus, its border), then the Bottom and Background layers.
 - **The pointer and touch** (`under`, behind `surface_under`) walk the same list in the same order, so what a click or a
   finger lands on is what is drawn there; the window controls and the resize grips are found in the same walk (a grip of a window
-  behind another takes nothing).
+  behind another takes nothing). A panel that takes no clicks at a place (the volume, a screen's number) is passed over there, down
+  to the next one of its layer. What is under a pointer at rest is looked at again after every pass of the event loop (a surface
+  may have come, gone, moved or changed its size) and before a press, so that a press goes to what is seen there (YGG-516). A held
+  button keeps the pointer with the surface that got the press, and while a finger is down the pointer stays as it is; a game keeps
+  the pointer that it locked or confined while its window has the keyboard, also under a pop-up, and hears of no motion while it is
+  locked; a hidden pointer stays hidden, a dark screen dark, and nothing wakes for it (`renew_pointer` in `src/state.rs`, tests
+  `pointer.rs` and `input.rs`). An X11 window that only moved or changed its size under the pointer is told nothing: the X server
+  works out the place in it itself. One that comes under a mouse at rest from elsewhere gets the pointer once the X server has taken
+  the window's new place (`x11_taken`: its ConfigureNotify is there), after 100 ms at the latest.
+- **The pen** (`src/pen.rs`) moves the pointer, so all of this goes for it too, at rest near the glass as well, with its tip as the
+  button. Only who hears it differs: a program that took tablet-v2 hears the pen itself while it is over it, and the pointer is then
+  in no program; every other one hears the pointer. Which of the two is settled while nothing of the pen is held, so a stroke stays
+  in one piece. The mouse takes the pointer back as it moves, and leaves a stroke alone. A program moves, resizes and drags with
+  the tip as with a button, by the serial of its press, and only with one on itself (tests `tablet.rs`).
+- **A press on an X11 window waits for the X server** (since 2026-12-23, YGG-481; `src/state/waiting.rs`). XWayland decides
+  itself which X11 window a press is for, by the places it knows; just after a window moved, or a game picked another
+  resolution, those are the old ones, and the press went to the window behind it. So a button, the wheel, a finger or the pen
+  put down on an X11 window waits until the X server has that window as it was last placed, 100 ms at the most, and what comes after it
+  waits behind it, the mouse's movements and keys included: every program hears all of it, once and in its order. That a game
+  picked another resolution is known even before the X server says so: XWayland stretches its window no longer. The wait is a
+  few milliseconds, and only right after a window got a new place, size, resolution or scale; every other click goes out at
+  once. A press is for what was seen as it was made: when its window has gone by then (closed, minimized), or something came over
+  it, nobody hears the press, nor its release. An X11 window takes presses in all of the place it was given, also while its
+  picture is still the smaller one from before (tests `x11.rs`). XWayland itself drops a click that it reads together with the
+  pointer leaving for a Wayland window: one on a window just placed is lost when the mouse has left it within a few milliseconds
+  and XWayland is held up just then. A hand is not that fast.
 - **A click or a tap** gives the keyboard to what `under` found: a window is raised, told it is active and given the keyboard
   in one step; a panel only when it is in front there and asks for the keyboard.
 - **Raising** happens only together with the keyboard: a click, Alt + Tab, the dock, `activate`, a new window opening, a
@@ -341,6 +462,27 @@ What works (each checked by hand in the nested window):
 - **Screen lock** (ext-session-lock): `yggdrasil-lock` locked, typed the test password and unlocked (exit 0). While locked only the locker's own picture is drawn and only it gets input.
 - **Idle** (ext-idle-notify): `yggdrasil-idle` was told when the user went idle, and its dimming overlay (layer-shell + viewporter) was accepted.
 - **Moving a window** by its own title bar (the xdg `move` request): dragging Settings' title area moved the window; checked with a real pointer drag. **Resizing, maximize and full screen** (the matching requests, remembering and restoring the old size) are written but not tried by hand. A program's own move and resize requests are followed only while the button is held on one of that program's own surfaces (a subsurface or a menu of it counts): Smithay hands the request on with nothing but its serial, and every program can learn the serials. A request made with another program's press moves and resizes nothing (`tests/grabs.rs`), nor does one made with the compositor's own Super+drag or grip, which starts on no program's surface. The same goes for a finger on a touchscreen: a request made with a finger down on one of the program's own surfaces is followed until that finger lifts or the touchscreen cancels it (the program hears nothing of that finger meanwhile but its lift; other fingers go on as they were), and one made with another program's finger moves and resizes nothing (`tests/grabs.rs`, headless). Only a finger still down counts: Smithay keeps the first finger's serial until every finger is up, so a request made with a finger that has already lifted while another is still down (a palm beside it), even once a new finger has taken its slot, moves and resizes nothing, and once every finger has lifted the next finger reaches the program under it (`tests/grabs.rs`). A window moved or resized by hand, with the pointer or a finger, is drawn where the hand puts it at every frame, not animated after it; a button or a finger held anywhere else stops no other window's animation (YGG-144: a thumb resting on the touchscreen froze them all) (`tests/look.rs`, animations on).
+- **Our own programs dragged by a finger** (YGG-500): their toolkit asks for a move with the pointer's press only, so
+  yggdrasil-ui asks the control socket instead (`finger-move`), and the window follows the finger down on it as for a program's
+  own request: a maximized one goes back to its earlier size under the finger, a full screen one stays. Their edges are
+  resized by yggdrasil-ui itself, which places the window about 60 times a second. Source: `move_with_finger` in
+  `src/state.rs`, `packages/yggdrasil-ui/src/touchmove.rs`. Tests: `tests/tools.rs`, and Settings itself in `tests/apps.rs`.
+- **Dragging a window out of its place** (YGG-498): a maximized window, or one snapped to a half, goes back to its earlier size
+  once it has been dragged 8 pixels, and the move goes on in the same drag: the pointer keeps its share of the window's width
+  (held at 70 % of the wide window, it is at 70 % of the small one) and its height on the title bar. A click, a double click or a
+  shaky press leaves it. One maximized since it opened has no earlier size: its program picks one. On a tiling workspace a
+  dragged window floats, as with Super+T (a tile at the size it has, a maximized one at its earlier size), and the other tiles
+  take its room. A full screen window has no title bar and is not moved: its program's request is refused, and Super+drag's press
+  goes to the program. The same for a program's own title bar (Wayland and X11), the compositor's grip and bar, Super+drag, and
+  a finger with which a program asks for a move. Source: `Move` in `src/grabs.rs`, `move_of` and `drag_out` in `src/state.rs`.
+  Tests: `tests/grabs.rs`, `tests/controls.rs`.
+- **Resizing a maximized, snapped or full screen window** (YGG-501): Super+right-drag on a maximized window, or one snapped to a
+  half, restores it first, once the drag has gone 8 pixels: it is back at its earlier place and size, and the drag resizes it
+  from there by the corner nearest to the press, the far corner staying where it was. One maximized since it opened has no earlier
+  size and is resized from the one it has, and a tile floats, as when it is dragged. A full screen window stays as it is:
+  Super+right-drag's press goes to the program, and a program's own request is refused. Dragged by its edge (the resize grips, a
+  program's own request, Wayland and X11), a snapped window is resized where it is, so the edge stays under the pointer. Source: `Resize` in `src/grabs.rs`, `resize_of` in `src/state.rs`. Tests:
+  `tests/grabs.rs`.
 - **Window list for the panel** (`wlr-foreign-toplevel-management`, written here because Smithay does not ship it): the panel found it, the top bar showed the active window's title ("Settings") and the dock lit a dot under its icon. Activate, close, minimize, maximize and full screen from the panel are written (minimized windows are kept aside and brought back by activate) but not tried by hand.
 - **Shortcuts handled by the compositor** (`shortcuts.rs`): the Super key on its own (start menu, through the panel's D-Bus service), Super+E/I/L/V/S/C/F/Q, Alt+F4, Alt+Tab, Super+arrows (maximize, restore or minimize, snap left and right), Super+Return. `~/.config/yggdrasil/shortcuts.conf` changes or removes any of them. Checked in the nested window with test bindings (the host desktop keeps the Super key and Alt+Tab to itself): Ctrl+Shift+Left snapped the focused window to the left half, and Ctrl+Shift+Space opened the panel's start menu. The Super tap, Alt+Tab and the rest are written but could not be tried there.
 - **Window controls** drawn by the compositor for programs that ask for server-side decoration (`xdg-decoration`, mostly Qt programs): no title bar, only a grip and the minimize, maximize and close buttons in the top right corner of the window with no background of their own (they take on the look of the program under them), level with the program's own menu or tool bar; the program keeps the whole height of its window. The buttons follow Settings > Appearance > Layout (YGG-346): round ones in macOS's colours in the macOS-style layout; in the Windows-style layout Windows 11's, 46 pixels wide each in the window's very corner, a line, a square (two overlapping ones while the window is maximized) and an X one pixel thin, light on a dark top strip and dark on a light one (the colour the corner was found to have, below; the desktop's style before that), dimmed while the window is not in front, a faint grey behind the button under the pointer and Windows' red behind close, its corner rounded as the window's. A change of layout reaches open windows at once (panel.conf is watched with the other settings), and their corners are looked at again for the other size. Drag by the grip (double click maximizes); or hold Super and drag anywhere with the left button to move, the right button to resize; grips just outside the edges resize too. A program that asks to draw its own controls (Minos, Settings, the Marketplace) gets none. `YGGDRASIL_COMPOSITOR_DECORATE=all` gives every window the pill (for testing). Checked in the nested window with Wireshark: the pill sat beside its menu row. Moving by the grip, Super+drag and the edge grips are written but were not tried by hand.
@@ -357,7 +499,7 @@ What works (each checked by hand in the nested window):
     compositor for the next look. Source: `src/corners.rs` (the decision), `src/state/bar.rs`, `readback::corners`. Tests:
     `tests/controls.rs` (a calm corner, buttons top right, buttons in both corners: the bar, the program's new size and a click
     on its first button landing in its own pixels; the Windows-style buttons: their glyphs, the grey and the red under the
-    pointer, maximize and restore, close) and `tests/x11.rs` (an X11 window's bar, its X window moved below it).
+    pointer, maximize and restore, close; the layout switched both ways with a window open) and `tests/x11.rs` (an X11 window's bar, its X window moved below it).
 - **Resize grips around every floating window**: before, only the windows the compositor decorates had grips, so a program that draws its own frame without a shadow to resize by (Vivaldi and other Chromium browsers, Electron programs such as VS Code where they draw no shadow) could be resized only from a strip 3 or 4 pixels wide inside its edge, and the pointer did not change just outside it. Now any window that floats (not tiled, maximized, full screen or snapped) has the compositor's grips 6 pixels out from its edges wherever its own surface does not reach: a program with its own resize border in its shadow (GTK, VS Code where it draws one) keeps it. The pointer shows the arrows for the edge over a grip and while a window is being resized (`resize_look` in `state.rs`). Checked headless with a real Vivaldi (its right edge dragged from 3 pixels outside it: 1260 to 1337 pixels wide, the arrows from 5 pixels inside to 5 outside) and VS Code (Wayland and X11, at scale 1 and 1.25); `tests/grabs.rs` covers it.
 - **Window switcher** (Alt+Tab): holding Alt shows a card for each window, most recently used first; Tab moves on, Shift+Tab goes back, Escape cancels, letting go of Alt picks. Checked with Ctrl+Tab in the nested window (the host keeps Alt+Tab).
 - **Workspaces** (four): Super+Ctrl+1..4 and Super+Ctrl+Left/Right switch, Super+Ctrl+Shift+1..4 send the focused window to another one; the dock still lists every window and activating one on another workspace goes there. Checked: sending a window away, and showing only it on the other workspace. The panel's workspace buttons follow these too (through yggdrasil-wm and the control socket, headless; tested).
@@ -449,12 +591,82 @@ X11 programs are told the desktop's pointer theme and size (Xcursor.theme and Xc
 X11's scale, set again when the theme changes; `tests/x11.rs`). X11 programs draw at the screens' resolution (since
 2026-11-22): XWayland is told the screens in pixels and Xft.dpi to match, so on a 1920x1200 screen at 125 % a game is offered
 1920x1200 and a GTK program keeps its size; `stretch = true` in `~/.config/yggdrasil/xwayland.conf` keeps the old way (the
-scaled-down 1536x960 stretched, Xft.dpi 96); `tests/x11.rs` checks both. XWayland starts when the first X11 program connects
+scaled-down 1536x960 stretched, Xft.dpi 96, no larger resolution offered to a game). Xwayland 26.1 makes the X screen as large
+as each screen's mode and offers that mode to games, so with `stretch` XWayland is told the scaled-down size as the screen's
+mode as well (`xwayland::x11_mode`, on XWayland's wl_outputs only; with a new scale alone, before the screen's new size, so it
+takes both at once; a screen's new mode, or a screen turned on, still gives XWayland the screen's own for a moment, as Smithay
+tells every client that first); told the screen's own, Xwayland 26.1 made a 1920x1200 X screen around the 1536x960 one and
+offered 2048x1152 and 1920x1200 (YGG-478). `tests/x11.rs` checks both ways (the X screen, the resolution RandR prefers and
+the largest it offers, Xft.dpi; at the start and while the scale, the mode and `stretch` change); I ran it under Xwayland
+24.1.15 and 26.1.0.
+
+**A game that picks another resolution** than the screen's (through RandR, as SDL, GLFW and SFML do) and goes full screen fills
+the screen (since 2026-12-22, YGG-481). XWayland does not switch the screen: it names the resolution in a property of that
+program's windows (`_XWAYLAND_RANDR_EMU_MONITOR_RECTS`) and stretches a window that sits at the screen's corner and is exactly as
+big as the resolution. So the X11 window manager in our Smithay fork (below) gives a full screen X window that size, in X pixels
+as XWayland wrote it (at 150 % 1024 of them would come back from logical pixels as 1025, which XWayland would not stretch). For
+the compositor the window is as big as the screen all the while: listed, clicked and copied so, and back at its own place and size
+after full screen. Before, the X window was as big as the screen as well, and a game drew in its corner, or all of the screen's
+pixels whatever was picked. The picture fills the screen whatever its shape: 4:3 on a wide screen is drawn wider, without bars. A
+resolution larger than the screen (the screen's mode, its scale or `stretch` changed after the game picked it) is shrunk to it the
+same way. It follows the next resolution the game picks, the screen's own again, and what XWayland does not tell a second time:
+the screen's scale, mode or `stretch` changed meanwhile, the screen turned, another one beside it made wider, its own unplugged.
+A program that picked nothing is left alone. Any program can write that property on its own window; what XWayland would not write
+(another type or length, no size, one larger than an X11 window can be, a place that is no screen's corner) is ignored; the
+largest is 32767 wide or high and 536,870,911 pixels in all, as XWayland cannot make a larger window's picture. Writing it all the
+time does not hold up the desktop: the compositor does not wait for XWayland's answer to it, and asks for the next one only when
+that is there. (It waits in two places, where the answer decides the first size a window is told: as a window is shown, and when a
+full screen one gets a new place while an answer is on its way.) A menu the game opens as a window of its own is not stretched with
+it: it is drawn, and clicked, at its place on the X screen.
+
+The game hears the pointer and a finger at its own resolution's places. XWayland works that out only when the pointer moves: a
+press right as the pointer came in, or with a pointer that rested while the game became full screen or picked another resolution,
+went by the old place, to whatever X11 window lay there behind the game. So our fork sends the place once more as a move when the
+pointer comes in, and the compositor sends it again whenever the stretch of the window under the pointer begins, ends or changes
+(the game closed or minimized too), once XWayland works with the new one: sent earlier, it would be taken unstretched. The game
+hears that as a move to where the pointer is, with no movement of the mouse beside it (XInput 2's raw motion: 0, 0), so a camera
+does not jump, and while it holds the pointer locked only once the lock ends. A press meanwhile waits for it too ("A press on an
+X11 window waits for the X server", above). XWayland locks the pointer itself for a moment, and drops the place it is told, when a
+program that shows no pointer yet puts it into its window, as GLFW does at its start: the place is told once more then.
+`tests/x11.rs` has eighteen tests of all this, at 100 to 200 %, on two screens and on a turned one, with a program that asks as
+those toolkits do; in the headless compositor I also ran a program on SDL3, one on GLFW, and Extreme Tux Racer at 800x600 on a
+1280x800 screen. Not tried with a Windows game (Wine, Proton) or on the hardware backend. Known limitations: a game that asks for
+full screen first, picks the resolution after, and makes its window anew at the size it is told in between runs at the screen's
+own resolution (Extreme Tux Racer on SFML 3.1 does when it starts with a smaller one from its settings; picked in its menu it
+works); in a game whose resolution is larger than the X screen the pointer reaches only as far as the X screen is large, not the
+right and lower edge of the game's picture (XWayland keeps it there); and XWayland finds the window for a press by the X windows'
+own places and sizes, where the game is as big as its resolution, not as the screen. So an X11 dialog (or another X11 window) in
+front of a stretched game also takes presses on the game beside it: at 640x400 on a 1280x800 screen, one at 440,300 of 400x200
+takes a press at 1100,640, which is 550,320 in the game. And a resolution larger than the screen covers part of the next screen
+for X11 programs: a game at 1680x1050 on a 1280x800 screen that was used last can take a press in the first 400 pixels of the
+screen to its right from an X11 program there (that press brings the program to the front, so the next ones are its own), never
+from a Wayland program. A press in the very moment of the pick, before XWayland has told the compositor of it (mostly well under a
+millisecond), can still go to the X11 window behind the game.
+
+XWayland starts when the first X11 program connects
 : the X11 display is bound when the compositor starts, so DISPLAY is known at once (`DISPLAY=:n` is printed
 and given to the programs it starts), and nothing of XWayland runs until a program connects to it; then XWayland starts on
 those sockets and accepts the program once its window manager is ready, so even a window mapped at once is managed
 (`tests/x11.rs`). This needs a change to Smithay (`X11Sockets` and `XWayland::spawn_with_sockets`: the sockets bound apart
-from starting XWayland), carried in our Smithay fork (below). An X11 program's own icon (`_NET_WM_ICON`) shows in the
+from starting XWayland), carried in our Smithay fork (below).
+
+**Who may connect to XWayland:** my own account and, since 2026-12-22, root (YGG-223); XWayland refuses every other account's
+programs. Root is let in by name, as `xhost +si:localuser:root` does, for programs that are started as root with a password:
+pkexec clears the environment and, of what leads to a display, hands on DISPLAY and XAUTHORITY only, and only when the program's
+polkit action says so (`org.freedesktop.policykit.exec.allow_gui`; GameConqueror's does). DISPLAY is all such a program needs, since XWayland goes by
+the account and no cookie is used. This gives root nothing new, as it can read and change everything in my session anyway, with one
+exception: a process that is root but shut in, in a container without accounts of its own (a user namespace) that shares the
+network or the X sockets' folder with the system, or in a system service that is locked down, could not do that and gets in as
+well. A Wayland program run as root still finds no display. The compositor says it on an X11 connection of its own that XWayland takes
+before its window manager's and before any program's (`-initfd`, a socket only the two of them have), so it holds for the first
+program too; if that fails, XWayland and its window manager start all the same and the log says why. On the same connection the
+input focus is taken off whatever is under the pointer, where the X server puts it at its start: the first program was told that
+this ended as if it had lost the focus itself, and a full screen GLFW program that was the first X11 program minimized itself as
+it opened. `tests/x11.rs` checks XWayland's list, root's program let in as the first one and another account's refused (as root or
+with subordinate accounts, else skipped), and the first program's focus. GameConqueror itself, run as root in a container with
+only the variables pkexec leaves, shows its window; not tried through pkexec and its password box.
+
+An X11 program's own icon (`_NET_WM_ICON`) shows in the
 dock when no desktop entry matches its window (a Windows program through Wine, say): the compositor keeps the
 best size of it as a PNG for each window class in the runtime folder's `yggdrasil-window-icons` (read on a thread of its own
 when the window shows, and again when its title changes), and the panel looks there for an icon its theme does not have and
@@ -546,8 +758,8 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 (at most the 10 s), any X11 program that asks is given the data too, since X11 cannot tell it from the target.
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
-packages/compositor/Cargo.toml): Smithay's main branch (followed; at 46643d20, merged in)
-with eighteen commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
+packages/compositor/Cargo.toml): Smithay's main branch (followed; at 907cdaa7, merged in)
+with twenty-five commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
 after setting the primary screen: "Tried by hand", above); clamp a layer surface's size at i32::MAX and `_GTK_FRAME_EXTENTS`
@@ -561,7 +773,15 @@ its data would delete it though it arrived nowhere); and keep a drop waiting on 
 same time (a finger's and the mouse's) leaves an X11 window, so that its 10 s still end it (all above; `tests/dnd.rs`); and
 have the X11 window manager claim WM_S0, which lets XWayland accept X11 programs, only after its setup: before, under load,
 a program waiting for XWayland started on demand could map a window before the root's windows were redirected, and XWayland
-then never sent that window's picture (a menu that never drew in `tests/x11.rs`, now and then in CI). The rest of
+then never sent that window's picture (a menu that never drew in `tests/x11.rs`, now and then in CI); and hold XWayland's
+commits of an X11 window (`_XWAYLAND_ALLOW_COMMITS`) while the window manager resizes its frame and then the window itself:
+before, when a program had picked a smaller resolution than the screen's, which XWayland emulates by stretching the window,
+and its window was then made smaller, XWayland could show the already smaller frame as if it still had the old size, a protocol
+error that disconnected it and closed every X11 program (`tests/x11.rs`); and give a full screen X11 window the size of the
+resolution its program picked, which XWayland needs to stretch it, tell XWayland the pointer's place in it right as the pointer
+comes in, and tell the compositor when XWayland works with a new stretch; and tell it that this is still to come, for a press that
+has to wait, notice the end of a stretch in any case, and ask for the resolution without waiting for the answer, so that a program
+that changes it all the time does not hold up the desktop (all above; `tests/x11.rs`). The rest of
 what our fork of Smithay 0.7 carried is Smithay main's own: a new X11 window's first place and size at fractional scales; the
 session lock's checks (a program refused as a second locker can neither unlock the session nor show its lock screen in place
 of the real one, which would get the password; the compositor keeps its own check of which lock's surfaces it shows:
@@ -585,8 +805,9 @@ VRR (while a full screen window covers the screen, paced by its frames and not b
 direct scanout of a full screen
 window (its buffer on the primary plane, offered only while the compositor draws it exactly as the program made it: not while
 it is stretched, faded, rounded or cut) is built and unit-tested, but has not been seen on a real GPU yet
-(packages/compositor/README.md, "Games on the hardware backend"); there is no tearing control (Smithay has no asynchronous
-page flips yet). Screen sharing through the portal (ScreenCast:
+(packages/compositor/README.md, "Games on the hardware backend"); tearing for a full screen game that asks
+(wp_tearing_control_v1, asynchronous page flips from Smithay's pull requests #1948 and #1949 in our fork) is built and tested
+headless, for frames that go to the screen directly only, but not seen on a GPU yet. Screen sharing through the portal (ScreenCast:
 yggdrasil-portal, the share picker and yggdrasil-screencast, packages/screencast) is built and tested headless, whole screens in
 shared memory, but not tried with a browser or OBS; screenshots and picked colours through the portal (the same backend)
 are tested headless but not tried with a program by hand. It is developed in a virtual machine, never on the live session, and the
@@ -803,7 +1024,7 @@ debug builds, the dock and the window list drawn again at every click and rest).
 
 On 2026-11-20 the laptop's dock froze for about 18 s while I switched and closed windows fast, and nothing checked the
 compositor's memory or its answers under such a load. `packages/compositor/tests/churn.rs` does now: CI's `compositor-churn`
-job runs it on every push, and by hand it is the line at the top of the file (about 100 s). It runs on the headless compositor
+job runs it on every pull request, and by hand it is the line at the top of the file (about 100 s). It runs on the headless compositor
 with the panel (a session bus of its own; its PATH holds only fc-match, so a click that lands on the trash or on an app with no
 window starts nothing) and with the animations on, as the desktop has them. Each round opens and closes 36 Wayland windows and
 24 X11 windows through XWayland, overlapping: most live 5-95 ms, as Steam's do, the others up to 600 ms; a fifth of the Wayland
@@ -846,6 +1067,17 @@ checked by `packages/panel/tests/leak-stress.sh`). Measured on this PC after the
 panel grew by 0.25, 0.26, -0.01 and 0.36 MB, by 0.22 and 0.31 MB with glibc's threshold fixed as well ("Lightness"), and by 0.25
 MB over 30 rounds; its files by none and its mappings by -2 to +2; the panel before the change fails it (+28 MB). The margin of 3 MB is eight times the most measured and a tenth of the growth it is
 for. Known limitation: a leak in the panel smaller than about 2.5 kB a window stays within the 3 MB.
+
+Stalls in CI: 2 of the first 60 runs failed on a control request, both on pushes to main (883 ms in round 11 and 6.4 s in
+round 19; YGG-464). In both the control requests and the frames stopped together while the machine did not stand still, so
+the compositor's event loop was held. A third came on a pull request (2026-12-22): 489 ms for a control request and 506 ms
+between frames, both in round 3, and unexplained, since the test then looked at the threads only after a second. 25 runs
+here with its threads sampled never came near it (68 ms at most). While a control request waits over 200 ms, the test now
+prints what every thread of the compositor and of its Xwayland is doing, from /proc: its state, the kernel function it waits
+in, its system call and the files it waits on (a poll's are read from its memory), and for a Unix socket who holds the other
+end (`ss`, iproute2). The test started the compositor, so Yama's ptrace_scope 1 lets it read these. The next stall in CI
+says where the loop waits. The suspect is Smithay's X11 window manager, which asks XWayland and waits for the reply on the
+event loop, but nothing confirms it yet.
 
 Minimized windows' pictures: with the step that minimizes a resident, opens its window list and brings it back
 (12 times a run), the panel that pictures minimized windows grew by 0.23 and 0.17 MB and the compositor by 0.03 and 0.23 MB

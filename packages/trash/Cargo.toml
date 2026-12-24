@@ -1,0 +1,13 @@
+[package]
+name = "yggdrasil-trash"
+version = "0.1.0"
+edition = "2021"
+description = "The freedesktop trash (list, empty, put in) and removing or measuring folders through handles that never follow a link or enter another drive; shared by Minos and Settings' Free up space"
+license = "MPL-2.0"
+
+[lib]
+name = "yggdrasil_trash"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"

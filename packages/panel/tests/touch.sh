@@ -19,9 +19,10 @@
 # second stays pinned: with none left the dock would fall back to the system's list).
 #
 # Runs in Yggdrasil's compositor in its headless mode with its own runtime folder, Wayland socket, session bus and home folder,
-# and an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and of the bar
-# add-ons' folder (YGGDRASIL_PANEL_ADDONS: the computer's add-ons are never run); WAYLAND_DISPLAY, DISPLAY and the rest are
-# cleared first, so it never touches the running desktop. Needs dbus-daemon.
+# and an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice), of /proc
+# (YGGDRASIL_PANEL_PROC: a full drive of the computer's brings no pop-up) and of the integration files (YGGDRASIL_PANEL_ADDONS:
+# the computer's add-ons are never run, and a warning of its security monitor brings no pop-up); WAYLAND_DISPLAY, DISPLAY and the
+# rest are cleared first, so it never touches the running desktop. Needs dbus-daemon.
 # Exit status: 0 passed, 1 failed, 2 something needed is missing.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,10 +33,10 @@ for b in "$panel" "$comp"; do [ -x "$b" ] || { echo "touch.sh: missing $b (cargo
 command -v dbus-daemon > /dev/null || { echo "touch.sh: needs dbus-daemon"; exit 2; }
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/ygg-touch.XXXXXX")
-mkdir -p "$W/run" "$W/home" "$W/input" "$W/addons"
+mkdir -p "$W/run" "$W/home" "$W/input" "$W/proc" "$W/addons"
 chmod 0700 "$W/run"
 export HOME=$W/home XDG_RUNTIME_DIR=$W/run XDG_CONFIG_HOME=$W/home/.config YGGDRASIL_PANEL_INPUT=$W/input
-export YGGDRASIL_PANEL_ADDONS=$W/addons
+export YGGDRASIL_PANEL_ADDONS=$W/addons YGGDRASIL_PANEL_PROC=$W/proc
 export LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 XDG_CURRENT_DESKTOP=Yggdrasil XDG_SESSION_TYPE=wayland
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$W/no-system-bus

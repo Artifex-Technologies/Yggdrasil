@@ -311,6 +311,12 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
         let mut prev_net: Option<((u64, u64), Instant)> = None;
         let page_mb = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
         let mut has_nvidia = true;
+        // NVIDIA's card has answered with a reading at least once: then a bad reading ("[N/A]" while it wakes) is only that
+        // reading, never the end of asking it
+        let mut nvidia_seen = false;
+        // a debug build's made-up apps and number of processes (YGGDRASIL_PANEL_FIXTURE's "top_apps" and "procs"), in place of
+        // the processes it finds
+        let (fixture_apps, fixture_procs) = crate::quick::fixture_stats();
         while active.load(Ordering::Relaxed) {
             if !wanted.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(300));
@@ -349,7 +355,7 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
                 }
             }
             prev_procs = now;
-            snap.procs = count;
+            snap.procs = fixture_procs.unwrap_or(count);
             let apps: Vec<TopApp> = by_app
                 .into_iter()
                 .map(|(comm, (d, mb))| TopApp {
@@ -362,6 +368,12 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
             by_cpu.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal));
             snap.top_cpu = by_cpu.into_iter().take(4).collect();
             let mut by_ram = apps;
+            if let Some(made_up) = &fixture_apps {
+                snap.top_cpu = made_up.clone();
+                snap.top_cpu.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal));
+                snap.top_cpu.truncate(4);
+                by_ram = made_up.clone();
+            }
             by_ram.sort_by_key(|a| std::cmp::Reverse(a.rss_mb));
             snap.top_ram = by_ram.into_iter().take(4).collect();
             // memory
@@ -370,21 +382,22 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
                 snap.mem_total_mb = total;
                 snap.mem_free_mb = total.saturating_sub(used);
             }
-            // graphics card
-            snap.gpu = if has_nvidia {
+            // graphics card: NVIDIA's while nvidia-smi answers with a reading; when it is missing or fails (it prints its
+            // "couldn't communicate with the NVIDIA driver" on standard output: installed, but no NVIDIA card or driver in
+            // use), the AMD card's from sysfs from then on
+            let nvidia = if has_nvidia {
                 let o = out(
                     "nvidia-smi",
                     &["--query-gpu=name,utilization.gpu,clocks.gr,memory.used,memory.total", "--format=csv,noheader,nounits"],
                 );
-                if o.trim().is_empty() {
-                    has_nvidia = false;
-                    amd_gpu()
-                } else {
-                    o.lines().next().and_then(parse_nvidia)
-                }
+                let g = o.lines().next().and_then(parse_nvidia);
+                nvidia_seen |= g.is_some();
+                has_nvidia = nvidia_seen;
+                g
             } else {
-                amd_gpu()
+                None
             };
+            snap.gpu = if nvidia_seen { nvidia } else { nvidia.or_else(amd_gpu) };
             // disk, network, uptime
             let name = disk_name.get_or_insert_with(root_disk_name).clone();
             snap.disk_name = name;
@@ -581,11 +594,10 @@ fn gauge(
     let t = paint::text_width(&fonts.bold, 13.0 * s, title);
     paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - t / 2.0, (y + 89.0) * s, WHITE, title);
     // the processor or card's name over up to two lines
-    let lines = crate::fylgja::wrap(&fonts.regular, 8.5 * s, sub, (w - 8.0) * s);
-    for (i, l) in lines.iter().take(2).enumerate() {
-        let l = fit(&fonts.regular, 8.5 * s, l, (w - 8.0) * s);
-        let lw = paint::text_width(&fonts.regular, 8.5 * s, &l);
-        paint::draw_text(pix, &fonts.regular, 8.5 * s, cx * s - lw / 2.0, (y + 101.0 + 11.0 * i as f32) * s, dim(), &l);
+    let (lines, _) = crate::fylgja::wrap(&fonts.regular, 8.5 * s, sub, (w - 8.0) * s, 2);
+    for (i, l) in lines.iter().enumerate() {
+        let lw = paint::text_width(&fonts.regular, 8.5 * s, l);
+        paint::draw_text(pix, &fonts.regular, 8.5 * s, cx * s - lw / 2.0, (y + 101.0 + 11.0 * i as f32) * s, dim(), l);
     }
     // the chips side by side, centred, a new row when they would not fit
     for (r, row) in chip_rows(chips).iter().enumerate() {

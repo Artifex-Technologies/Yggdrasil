@@ -87,13 +87,18 @@ impl Authenticator for Pam {
     }
 }
 
-/// A stand-in for tests in a throw-away compositor: the password is in the environment. Compiled only with the `test-auth` feature.
+/// A stand-in for tests in a throw-away compositor: the password is in the environment, and so may be a file whose coming a check
+/// waits for, as slow as a test wants it (YGGDRASIL_LOCK_TEST_GATE). Compiled only with the `test-auth` feature.
 #[cfg(feature = "test-auth")]
 pub struct Fake;
 
 #[cfg(feature = "test-auth")]
 impl Authenticator for Fake {
     fn check(&self, _user: &str, password: &str) -> Result<bool, String> {
+        let gate = std::env::var_os("YGGDRASIL_LOCK_TEST_GATE").map(std::path::PathBuf::from);
+        while gate.as_ref().is_some_and(|g| !g.exists()) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         Ok(std::env::var("YGGDRASIL_LOCK_TEST_PASSWORD").map(|p| p == password).unwrap_or(false))
     }
 }

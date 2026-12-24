@@ -1,7 +1,11 @@
 //! Restore points: Snapper's snapshots of the system (btrfs). Read, create and delete them without the command line.
-//! Going back to one is not done from here (it changes what the computer boots into): the page says how, and the boot menu lists them (grub-btrfs).
+//! Going back to one is not done from here (it changes what the computer boots into): the page says how (`going_back`), from
+//! what the operating system's `recovery` integration says it has (Safe Mode's Undo the last update, a program that puts a
+//! restore point back, the boot menu's older versions) and the boot loader (the boot menu's are named only on systemd-boot).
 
 use serde_json::Value;
+use std::path::Path;
+use std::sync::OnceLock;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snap {
@@ -201,6 +205,114 @@ pub fn set_up() -> bool {
         }
 }
 
+/// The boot loader the system starts from: how to go back to a restore point depends on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Loader {
+    Grub,
+    SystemdBoot,
+}
+
+/// Only a system installed on systemd-boot has this file (docs/CONTRACTS.md, "systemd-boot installs"); any other is on GRUB.
+const CMDLINE: &str = "/etc/kernel/cmdline";
+
+/// The boot loader of the system whose root folder is `root`.
+pub fn loader_in(root: &Path) -> Loader {
+    if root.join(CMDLINE.trim_start_matches('/')).exists() {
+        Loader::SystemdBoot
+    } else {
+        Loader::Grub
+    }
+}
+
+/// The boot loader of a made-up system (`fixture`: its `files` has /etc/kernel/cmdline or not) or else of the one whose root
+/// folder is `root`.
+fn loader_of(fixture: Option<&crate::fixture::Fixture>, root: &Path) -> Loader {
+    match fixture {
+        Some(f) if f.file(CMDLINE).is_some() => Loader::SystemdBoot,
+        Some(_) => Loader::Grub,
+        None => loader_in(root),
+    }
+}
+
+/// This computer's boot loader, read once (it does not change while Settings is open).
+pub fn loader() -> Loader {
+    static L: OnceLock<Loader> = OnceLock::new();
+    *L.get_or_init(|| loader_of(crate::fixture::get(), Path::new("/")))
+}
+
+/// What the operating system's `recovery` integration says it has for going back (docs/INTEGRATIONS.md, `recovery`). Each part
+/// is named on the page only when the file says it; Settings runs none of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recovery {
+    /// Safe Mode's menu has Undo the last update (`undo_update`).
+    pub undo_update: bool,
+    /// The command of `rollback` as a terminal command names it (`shown`): a program that takes `list`, a restore point's
+    /// number and `undo`.
+    pub rollback: Option<String>,
+    /// Which restore points the boot menu offers as older versions, in the OS's words (`boot_menu`).
+    pub boot_menu: Option<String>,
+}
+
+/// A command as a person types it after run0: the program by its file name when it is in /usr/bin, on every user's PATH (run0
+/// looks a name up on the PATH of whoever runs it), else by its whole path; then its own arguments.
+fn shown(command: &[String]) -> Option<String> {
+    let (program, args) = command.split_first()?;
+    let name = program.strip_prefix("/usr/bin/").filter(|n| !n.is_empty() && !n.contains('/')).unwrap_or(program);
+    Some(std::iter::once(name).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" "))
+}
+
+/// What a `recovery` integration file says (nothing without one). A command that is not an absolute path names nothing, as
+/// for Safe Mode.
+fn recovery_of(i: Option<&yggdrasil_conf::integrations::Integration>) -> Recovery {
+    let Some(i) = i else { return Recovery::default() };
+    Recovery {
+        undo_update: i.command("undo_update").is_some(),
+        rollback: i.command("rollback").as_deref().and_then(shown),
+        boot_menu: i.get("boot_menu").map(str::to_string),
+    }
+}
+
+/// The operating system's `recovery_of`, read once.
+pub fn recovery() -> &'static Recovery {
+    static R: OnceLock<Recovery> = OnceLock::new();
+    R.get_or_init(|| recovery_of(yggdrasil_conf::integrations::first("recovery").as_ref()))
+}
+
+/// Where Snapper keeps a restore point's files, for when nothing puts a whole one back.
+const SNAPPER_FILES: &str = "Snapper keeps its files in /.snapshots/NUMBER/snapshot (snapper list shows the numbers), to copy back \
+                             what you need";
+
+/// How to go back to a restore point, as the page says it: the row's title and its text, naming only what the system has
+/// (`Recovery`). The boot menu's older versions are named only on systemd-boot: on GRUB a snapshot started from its snapshot
+/// entries (grub-btrfs) does not reach a working desktop. Without a program that puts a whole restore point back the page says
+/// where Snapper keeps the files. The program runs as root through run0 (systemd 256 and later; a system may have no sudo).
+pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String) {
+    let menu = r.boot_menu.as_deref().filter(|_| loader == Loader::SystemdBoot);
+    let mut said = Vec::new();
+    if let Some(m) = menu {
+        said.push(format!("Hold the space bar while the computer starts to try an older version from the boot menu, which offers {m}"));
+    }
+    if r.undo_update {
+        said.push("Undo the last update in Safe Mode puts the system back to before the last update".to_string());
+    }
+    said.push(match &r.rollback {
+        Some(p) => format!(
+            "For any restore point, run0 {p} list shows the numbers, and run0 {p} with its number makes that one the system from \
+             the next restart on; run0 {p} undo reverses it"
+        ),
+        None if r.undo_update => format!("For any other restore point, {SNAPPER_FILES}"),
+        None => format!("Settings knows no way on this system to put a whole restore point back. For each one, {SNAPPER_FILES}"),
+    });
+    let title = match (menu.is_some(), r.undo_update, r.rollback.is_some()) {
+        (true, ..) => "From the boot menu",
+        (false, true, true) => "From Safe Mode or a terminal",
+        (false, true, false) => "From Safe Mode",
+        (false, false, true) => "From a terminal",
+        (false, false, false) => "Copying files back",
+    };
+    (title, said.join(". "))
+}
+
 /// Reads the state of the restore points.
 pub fn load() -> State {
     let out = std::process::Command::new("snapper").args(["--jsonout", "-c", "root", "list"]).output();
@@ -344,6 +456,179 @@ mod tests {
             ("Before the driver test", "Before the driver test"),
         ] {
             assert_eq!(title(&pre(line)), want, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_boot_loader_is_systemd_boot_only_with_the_installers_command_line() {
+        let root = std::env::temp_dir().join(format!("ygg-restore-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etc/default")).unwrap();
+        std::fs::write(root.join("etc/default/grub"), "GRUB_TIMEOUT=5\n").unwrap();
+        assert_eq!(loader_in(&root), Loader::Grub);
+        std::fs::create_dir_all(root.join("etc/kernel")).unwrap();
+        assert_eq!(loader_in(&root), Loader::Grub, "the folder alone is not the file");
+        std::fs::write(root.join("etc/kernel/cmdline"), "quiet root=UUID=0 rootflags=subvol=@ rw\n").unwrap();
+        assert_eq!(loader_in(&root), Loader::SystemdBoot);
+        assert_eq!(loader_in(&root.join("missing")), Loader::Grub);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A made-up system answers from its fixture's `files` alone, whatever the real root holds; without a fixture the root does.
+    #[test]
+    fn a_made_up_system_names_its_boot_loader_by_its_files() {
+        let root = std::env::temp_dir().join(format!("ygg-restore-fixture-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etc/kernel")).unwrap();
+        std::fs::write(root.join("etc/kernel/cmdline"), "quiet rw\n").unwrap();
+        let fixture = |json: &str| serde_json::from_str::<crate::fixture::Fixture>(json).unwrap();
+        let grub = fixture(r#"{"files":{"/etc/snapper/configs/root":"SUBVOLUME=\"/\""}}"#);
+        let systemd_boot = fixture(r#"{"files":{"/etc/kernel/cmdline":"quiet rw"}}"#);
+        assert_eq!(loader_of(None, &root), Loader::SystemdBoot);
+        assert_eq!(loader_of(Some(&grub), &root), Loader::Grub, "the real file does not count for a made-up system");
+        assert_eq!(loader_of(Some(&systemd_boot), &root.join("missing")), Loader::SystemdBoot);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn integration(text: &str) -> Option<yggdrasil_conf::integrations::Integration> {
+        yggdrasil_conf::integrations::Integration::parse(Path::new("/x/os-recovery.conf"), text)
+    }
+
+    /// A `recovery` file with only Safe Mode's entry, as Labyrinth OS 1.1 ships it.
+    const UNDO_ONLY: &str = "kind = recovery\nundo_update = /usr/bin/labyrinth-rollback last-update     # before the last update\n";
+
+    /// What the boot menu offers, in an OS's words (`boot_menu`).
+    const MENU: &str = "the two newest restore points from before an update (the fresh install until there are two)";
+
+    fn full() -> Recovery {
+        Recovery { undo_update: true, rollback: Some("labyrinth-rollback".into()), boot_menu: Some(MENU.into()) }
+    }
+
+    /// Each part comes from its own key of the operating system's `recovery` integration: `undo_update` gives Safe Mode's entry
+    /// and no program (how the update is undone is the OS's business), `rollback` the program that takes a restore point's
+    /// number, named as run0 finds it. A command that is not an absolute path, or no file, names nothing.
+    #[test]
+    fn the_recovery_integration_says_what_the_system_has() {
+        let of = |text: &str| recovery_of(integration(text).as_ref());
+        assert_eq!(of(UNDO_ONLY), Recovery { undo_update: true, rollback: None, boot_menu: None });
+        assert_eq!(of("kind = recovery\nrollback = /usr/bin/labyrinth-rollback\n").rollback.as_deref(), Some("labyrinth-rollback"));
+        // run0 looks a bare name up on the PATH of whoever runs it, which has /usr/bin and not an OS's own folder
+        assert_eq!(of("kind = recovery\nrollback = /opt/os/bin/os-restore\n").rollback.as_deref(), Some("/opt/os/bin/os-restore"));
+        assert_eq!(of("kind = recovery\nrollback = /usr/bin/os/restore\n").rollback.as_deref(), Some("/usr/bin/os/restore"));
+        assert_eq!(of("kind = recovery\nrollback = /usr/bin/os-tool restore\n").rollback.as_deref(), Some("os-tool restore"));
+        assert_eq!(of("kind = recovery\nrollback = labyrinth-rollback\n").rollback, None);
+        assert!(!of("kind = recovery\nundo_update = labyrinth-rollback last-update\n").undo_update);
+        assert_eq!(of(&format!("kind = recovery\nboot_menu = {MENU}\n")).boot_menu.as_deref(), Some(MENU));
+        assert_eq!(of("kind = recovery\n"), Recovery::default());
+        assert_eq!(recovery_of(None), Recovery::default());
+    }
+
+    /// docs/INTEGRATIONS.md's example of the file has every key Settings reads, and reads as `full`.
+    #[test]
+    fn the_documented_example_has_every_key() {
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/INTEGRATIONS.md")).unwrap();
+        let section = doc.split("### `recovery`").nth(1).unwrap();
+        let example = section.split("```").nth(1).unwrap();
+        assert_eq!(recovery_of(integration(example).as_ref()), full(), "{example}");
+    }
+
+    /// systemd-boot, with an OS that says what its boot menu offers: the older versions to try are named in the OS's words
+    /// (Labyrinth OS's fresh install fills in, and a restore point made here is never among them), and going back for good is
+    /// Safe Mode's entry or the program, each by what it does, never by an entry of the menu (a fresh install has no restore
+    /// point from before an update for Undo the last update).
+    #[test]
+    fn systemd_boot_names_the_older_versions_the_os_says_its_boot_menu_offers() {
+        let (title, how) = going_back(Loader::SystemdBoot, &full());
+        assert_eq!(title, "From the boot menu");
+        assert_eq!(
+            how,
+            "Hold the space bar while the computer starts to try an older version from the boot menu, which offers the two newest \
+             restore points from before an update (the fresh install until there are two). Undo the last update in Safe Mode puts \
+             the system back to before the last update. For any restore point, run0 labyrinth-rollback list shows the numbers, and \
+             run0 labyrinth-rollback with its number makes that one the system from the next restart on; run0 labyrinth-rollback \
+             undo reverses it"
+        );
+    }
+
+    /// The boot menu has older versions only where the OS says so (`boot_menu`), and only on systemd-boot: /etc/kernel/cmdline
+    /// alone (any systemd-boot install with unified kernel images) says nothing about its entries, and GRUB's snapshot entries
+    /// (grub-btrfs) do not reach a working desktop.
+    #[test]
+    fn the_boot_menu_is_named_only_when_the_os_says_it_has_older_versions() {
+        let no_menu = Recovery { boot_menu: None, ..full() };
+        let (title, how) = going_back(Loader::SystemdBoot, &no_menu);
+        assert_eq!((title, how.clone()), going_back(Loader::Grub, &no_menu));
+        assert_eq!(title, "From Safe Mode or a terminal");
+        let (title, how_without) = going_back(Loader::SystemdBoot, &Recovery::default());
+        assert_eq!(title, "Copying files back");
+        let (_, on_grub) = going_back(Loader::Grub, &full());
+        for text in [how, how_without, on_grub] {
+            for gone in ["boot menu", "space bar", "older version"] {
+                assert!(!text.contains(gone), "{gone}: {text}");
+            }
+        }
+    }
+
+    /// GRUB installs: grub-btrfs' menu is not offered, nor Snapper's own rollback (it does not fit Labyrinth OS's layout);
+    /// Safe Mode and the recovery program, going back from the next restart on, and the way to undo that, are. The program runs
+    /// through run0, never sudo: Labyrinth OS 1.1 installs have no sudo.
+    #[test]
+    fn grub_names_what_goes_back_from_the_running_system() {
+        let (title, how) = going_back(Loader::Grub, &full());
+        assert_eq!(title, "From Safe Mode or a terminal");
+        for gone in ["Arch Linux snapshots", "snapper rollback", "boot menu", "sudo"] {
+            assert!(!how.contains(gone), "{gone}: {how}");
+        }
+        for named in [
+            "Undo the last update in Safe Mode",
+            "run0 labyrinth-rollback list",
+            "run0 labyrinth-rollback with its number",
+            "next restart",
+            "run0 labyrinth-rollback undo",
+        ] {
+            assert!(how.contains(named), "{named}: {how}");
+        }
+    }
+
+    /// Only what the system has is named, on either boot loader. With Safe Mode's entry alone no terminal command is named (the
+    /// program of `undo_update` may take nothing but its own arguments), and the other restore points get where Snapper keeps
+    /// their files. Without the file Settings claims only what it knows: a system without it may still have a way (Labyrinth OS
+    /// 1.0 has labyrinth-rollback and no such file). A program outside /usr/bin is named by its whole path.
+    #[test]
+    fn only_what_the_system_has_is_named() {
+        let undo_only = recovery_of(integration(UNDO_ONLY).as_ref());
+        let restore_only = Recovery { rollback: Some("/opt/os/bin/os-restore".into()), ..Recovery::default() };
+        for loader in [Loader::Grub, Loader::SystemdBoot] {
+            let (title, how) = going_back(loader, &undo_only);
+            assert_eq!(title, "From Safe Mode", "{loader:?}");
+            assert!(how.starts_with("Undo the last update in Safe Mode puts the system back to before the last update. "), "{how}");
+            assert!(how.contains("other restore point") && how.contains("/.snapshots/NUMBER/snapshot"), "{how}");
+            for gone in ["run0", "labyrinth", "sudo"] {
+                assert!(!how.contains(gone), "{loader:?}, {gone}: {how}");
+            }
+
+            let (title, how) = going_back(loader, &Recovery::default());
+            assert_eq!(title, "Copying files back", "{loader:?}");
+            assert!(how.starts_with("Settings knows no way on this system to put a whole restore point back. "), "{how}");
+            assert!(how.contains("/.snapshots/NUMBER/snapshot") && how.contains("snapper list"), "{how}");
+            for gone in ["is set up", "Safe Mode", "rollback", "sudo", "run0"] {
+                assert!(!how.contains(gone), "{loader:?}, {gone}: {how}");
+            }
+
+            let (title, how) = going_back(loader, &restore_only);
+            assert_eq!(title, "From a terminal", "{loader:?}");
+            assert!(how.contains("run0 /opt/os/bin/os-restore list") && !how.contains("Safe Mode"), "{how}");
+        }
+    }
+
+    /// Both loaders send people to Safe Mode's menu entry by its name.
+    #[test]
+    fn safe_modes_entry_is_named_as_its_menu_shows_it() {
+        let menu = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../session/src/safe.rs")).unwrap();
+        // (what it does stands in brackets after the name)
+        assert!(menu.contains("\"  1  Undo the last update ("));
+        for loader in [Loader::Grub, Loader::SystemdBoot] {
+            assert!(going_back(loader, &full()).1.contains("Undo the last update in Safe Mode"), "{loader:?}");
         }
     }
 

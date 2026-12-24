@@ -6,7 +6,7 @@ relies on.
 | Helper | Installed as | For | Root |
 | --- | --- | --- | --- |
 | `account` | `/usr/lib/yggdrasil/account` | Settings > Users: list, groups, add, admin, remove, name, password, login, sudo, group | through pkexec (`list`, `groups`: no) |
-| `bootscreen` | `/usr/lib/yggdrasil/bootscreen` | Appearance > Boot screen: get, set animation / messages / picture FILE | `set` through pkexec |
+| `bootscreen` | `/usr/lib/yggdrasil/bootscreen` | Appearance > Boot screen: get, set animation / messages / picture [FILE] | `set` through pkexec |
 | `fontconf` | `/usr/lib/yggdrasil/fontconf` | Appearance > Fonts: `set SANS MONO`, the computer's font (the login screen's) | through pkexec |
 | `game-fix` | `/usr/lib/yggdrasil/game-fix` | Games > Game fixes: list [--json], apply, undo | no |
 | `gpu-run` | `/usr/bin/yggdrasil-gpu-run` | Games: a program on a chosen graphics card (a Steam launch option) | no |
@@ -20,6 +20,26 @@ execvp does); `gpuunlock`'s exact identities (device,
 board, VBIOS, driver series; no wildcards), its blockers (the module, its firmware, its start-up hook, a visible boot menu,
 a full locked baseline of this card), the one-try entry copied only from one plain Linux entry, and rule 8 for an unlock.
 
+Which boot loader the system starts through is told by one test, `src/loader.rs`: systemd-boot when `/etc/kernel/cmdline`
+exists, GRUB otherwise ([CONTRACTS.md](../../docs/CONTRACTS.md), "systemd-boot installs"). On systemd-boot `bootscreen set`
+puts `splash` in Yggdrasil's own drop-in, `/etc/cmdline.d/yggdrasil-bootscreen.conf`, and for the animation and the picture
+`plymouth.ignore-serial-consoles` with it (comment lines and the words, written whole once Plymouth has taken the theme,
+flushed to the disk, 0644; the folder made 0755 when missing; a switch rewrites it), before `mkinitcpio -P` builds the
+unified kernel images with it, and `get` says `ready` only when `/etc/kernel/cmdline` or a `*.conf` under `/etc/cmdline.d`
+(the files mkinitcpio builds the images from) has `splash` on a line that is not a comment. The second word is there for
+firmware with a serial console (a BMC's or Intel AMT's console redirection, a virtual machine's serial port): systemd-stub
+then adds `console=uart,... console=tty0` to a command line that has no `console=`, and plymouthd forces its text view as
+soon as one of the kernel's consoles is a serial one (Plymouth's `src/libply-splash-core/ply-device-manager.c`,
+`create_devices_from_terminals`); the word, which plymouthd reads from the kernel's command line (`src/daemon/plymouthd.c`,
+`create_devices`), makes it manage the screen only, so the animation or the picture shows there, Plymouth's password prompt
+for an encrypted disk with it, and nothing of Plymouth's reaches the serial console. The messages leave the word out and keep
+the text view, on the serial console too. On GRUB only `splash` is added: no systemd-stub puts a console there.
+
+On systemd-boot `gpuunlock` shows the state `systemd-boot` and refuses to arm; a state recorded before (a result, or an
+arming an earlier version made there) comes first, with `arm_blocker` giving the reason, and cancelling such an arming
+removes its entry.cfg. Neither helper opens a GRUB file nor runs grub-mkconfig on systemd-boot, even when the grub package
+left `/etc/default/grub` behind.
+
 `gpuunlock` runs as root. It runs no shell: every program by argv (modinfo, snapper, grub-mkconfig, systemctl, logger,
 nvidia-smi, journalctl, nvcc and the benchmark it builds), with no standard input. Every file in its state folder is
 written whole (a new file renamed over the old one) and never through a link. The grub.d fragment stays a few lines of sh
@@ -32,7 +52,17 @@ An unexpected failure stops a helper with exit code 1 and one line on standard e
 
 - `account`: a name with a final newline is refused at once (exit code 2). The tools it runs get no standard input.
 - `bootscreen`: your own picture is decoded and scaled here (one output row at a time with a Catmull-Rom filter, `shrink` in
-  `src/bootscreen.rs`, so only the photo and the result are in memory).
+  `src/bootscreen.rs`, so only the photo and the result are in memory). The systemd-boot drop-in is new (the script knew GRUB
+  only); when the rebuild after it fails, the drop-in stays and the message says so. The picture theme's script
+  (`PICTURE_SCRIPT`) is new too: the one the Python script wrote drew the picture and handed Plymouth no function for a
+  password, a question or a message, and Plymouth's script plugin draws those only through such functions, so an encrypted
+  disk asked for its password over the picture with no prompt on the screen. Now the prompt and the answer so far (one `*`
+  per typed key and a cursor) show under the picture, and one message at a time at the bottom of the screen, in white with a
+  black edge so they read on the picture too where a large one leaves no room under it. What they draw is kept under
+  `global.`: a name first set inside one of those functions is the call's own and goes when it returns, its sprites off the
+  screen with it. A system whose picture was set before keeps the old script until the picture is set again: `set picture`
+  with no file (Settings' "Apply again") keeps the picture.png there and writes this version's script and theme file around
+  it; with no picture set before it says "the picture was not found", as a missing file does.
 - Text a tool prints that is not UTF-8 (lspci, vulkaninfo, loginctl, and gpuunlock's programs) is read with the bad bytes
   replaced.
 - `gpuunlock`:
@@ -46,5 +76,14 @@ An unexpected failure stops a helper with exit code 1 and one line on standard e
 ## Tests
 
 `cargo test`: each helper's commands on made-up worlds (stand-ins for the system tools, scratch files), among them hostile
-input for `account` (names, full names, passwords and caller ids built to slip past a check); `gpuunlock` in every state,
-its blockers, arming and each way it is refused or put back, Ollama's port, and the grub.d fragment's shapes of entry.cfg.
+input for `account` (names, full names, passwords and caller ids built to slip past a check); `bootscreen set` on a GRUB
+system (the files, the copy kept once and the programs run, as before) and on a systemd-boot one with the grub package's
+file present (that file untouched, no grub-mkconfig, the drop-in's exact words for each choice, rewritten by every switch
+between them, left as it was when Plymouth refuses the theme and kept when the rebuild fails, never written through a link),
+and what `get` counts as `splash` there; the picture theme's script read as Plymouth's scanner reads it
+(`src/bootscreen/script_tests.rs`: a function for each prompt and message, no sprite kept only by the call that made it, no
+name of the top level, nor one kept under `global.`, set inside a function without `global.`, one `*` per typed key, the
+prompt gone once Plymouth goes back to normal, one message at a time and only the hidden one taken away), its checker tried
+on small scripts first; `gpuunlock` in every state, its blockers, arming and each way it is refused or put back (on
+systemd-boot too, with GRUB's files untouched: a result recorded before, an earlier version's arming shown and cancelled),
+Ollama's port, and the grub.d fragment's shapes of entry.cfg.

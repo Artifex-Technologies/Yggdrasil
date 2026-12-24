@@ -111,6 +111,19 @@ fn test_no_kde_files_without_kde_programs() {
     assert_eq!(String::from_utf8_lossy(&r.stdout), "Yggdrasil light, accent 1,2,3\n");
 }
 
+#[test]
+fn a_settings_folder_it_cannot_write_in_stops_it_with_the_error_after_its_name() {
+    // it added "the Python script stopped here with a traceback" (YGG-487): there is no script
+    let h = home();
+    h.write(".config", "");
+    let r = h.run(&["apply", "--dark"], "0");
+    assert_eq!(r.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&r.stderr),
+        format!("ygg-theme: unexpected error: {}/.config/yggdrasil: Not a directory (os error 20)\n", h.0.display())
+    );
+}
+
 // ---- the pointer
 
 #[test]
@@ -272,4 +285,150 @@ fn gsettings_takes_a_font_name_as_fonts_gives_it() {
         assert!(r.status.success(), "{key}: {}", String::from_utf8_lossy(&r.stderr));
     }
     assert_eq!(fs::read_dir(&h.0).unwrap().count(), 0, "nothing written");
+}
+
+/// Where the window buttons' part of a GTK stylesheet begins and ends (src/buttons.rs).
+const BEGIN: &str = "/* --- window buttons, written by ygg-theme --- */\n";
+const END: &str = "/* --- end of the window buttons --- */\n";
+
+impl Home {
+    fn layout(&self, conf: &str) {
+        self.write(".config/yggdrasil/panel.conf", conf);
+    }
+    fn css(&self) -> [String; 2] {
+        ["gtk-3.0", "gtk-4.0"].map(|v| self.read(&format!(".config/{v}/gtk.css")))
+    }
+}
+
+/// YGG-499: the buttons GTK programs draw follow Settings > Appearance > Layout, both ways, and high contrast.
+#[test]
+fn the_window_buttons_follow_the_layout() {
+    let h = home();
+    // an account that never chose: macOS-style, in files that were not there
+    assert!(h.run(&["buttons"], "0").status.success());
+    for css in h.css() {
+        assert!(css.starts_with(BEGIN) && css.ends_with(END), "{css}");
+        assert!(css.contains("#febc2e") && !css.contains("46px"), "{css}");
+    }
+    h.layout("layout = windows\n");
+    assert!(h.run(&["buttons"], "0").status.success());
+    for css in h.css() {
+        assert_eq!((css.matches(BEGIN).count(), css.matches(END).count()), (1, 1), "{css}");
+        assert!(css.contains("46px") && css.contains("#c42b1c") && !css.contains("#febc2e"), "{css}");
+    }
+    let plain = h.css();
+    h.layout("layout = windows\nhigh_contrast = yes\n");
+    assert!(h.run(&["buttons"], "0").status.success());
+    for (more, less) in h.css().iter().zip(&plain) {
+        assert!(more.len() > less.len(), "high contrast adds its rules");
+    }
+    h.layout("layout = macos\n");
+    assert!(h.run(&["buttons"], "0").status.success());
+    for css in h.css() {
+        assert!(css.contains("#febc2e") && !css.contains("46px"), "{css}");
+    }
+}
+
+/// The rest of the file stays byte for byte: the colours above, the person's own rules below, bytes that are no UTF-8, line ends.
+#[test]
+fn the_window_buttons_leave_the_rest_of_the_file_alone() {
+    let marker = "/* --- yours below this line --- */";
+    let h = home();
+    let at = h.0.join(".config/gtk-4.0/gtk.css");
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let (above, below) = (&b"@define-color a red;\r\n"[..], &b"\nwindow { margin: 0; } /* \xff\xfe */\r\n\r\n"[..]);
+    fs::write(&at, [above, marker.as_bytes(), below].concat()).unwrap();
+    for layout in ["windows", "macos", "windows"] {
+        h.layout(&format!("layout = {layout}\n"));
+        assert!(h.run(&["buttons"], "0").status.success());
+        let now = fs::read(&at).unwrap();
+        assert!(now.starts_with(&[above, BEGIN.as_bytes()].concat()), "the buttons come after the colours");
+        assert!(now.ends_with(&[END.as_bytes(), marker.as_bytes(), below].concat()), "and before the person's own rules, which win");
+    }
+    // a file of the person's own, with no mark of ours: the buttons are added at its end
+    let own = b"window { color: \xff; }";
+    fs::write(&at, own).unwrap();
+    assert!(h.run(&["buttons"], "0").status.success());
+    let now = fs::read(&at).unwrap();
+    assert!(now.starts_with(&[&own[..], b"\n", BEGIN.as_bytes()].concat()) && now.ends_with(END.as_bytes()));
+    // half of our marks (a file cut short, or edited): the half stays, one whole part is added, and later runs replace that one
+    let half = [&b"a {}\n"[..], BEGIN.as_bytes(), b"b {}\n"].concat();
+    fs::write(&at, &half).unwrap();
+    h.run(&["buttons"], "0");
+    let once = fs::read(&at).unwrap();
+    h.layout("layout = macos\n");
+    h.run(&["buttons"], "0");
+    h.layout("layout = windows\n");
+    h.run(&["buttons"], "0");
+    assert!(once.starts_with(&half) && fs::read(&at).unwrap() == once);
+}
+
+/// The same choice again writes nothing (it runs at every sign-in), and a write keeps the file's permissions and leaves no other
+/// file behind.
+#[test]
+fn the_window_buttons_are_written_only_when_they_change() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let h = home();
+    h.write(".config/gtk-3.0/gtk.css", "a {}\n");
+    let at = h.0.join(".config/gtk-3.0/gtk.css");
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o600)).unwrap();
+    h.run(&["buttons"], "0");
+    let m = fs::metadata(&at).unwrap();
+    assert_eq!(m.permissions().mode() & 0o777, 0o600);
+    h.run(&["buttons"], "0");
+    let again = fs::metadata(&at).unwrap();
+    assert_eq!((m.ino(), m.mtime_nsec()), (again.ino(), again.mtime_nsec()), "not written again");
+    assert_eq!(fs::read_dir(at.parent().unwrap()).unwrap().count(), 1, "no temporary file left");
+}
+
+/// A link that leads out of the settings folder is left alone, and so is what it leads to; one inside it is written through.
+#[test]
+fn the_window_buttons_never_follow_a_link_out_of_the_settings_folder() {
+    use std::os::unix::fs::symlink;
+    let h = home();
+    h.write("elsewhere/gtk.css", "mine {}\n");
+    h.write("elsewhere/four/gtk.css", "mine {}\n");
+    fs::create_dir_all(h.0.join(".config/gtk-3.0")).unwrap();
+    symlink(h.0.join("elsewhere/gtk.css"), h.0.join(".config/gtk-3.0/gtk.css")).unwrap();
+    symlink(h.0.join("elsewhere/four"), h.0.join(".config/gtk-4.0")).unwrap();
+    let r = h.run(&["buttons"], "0");
+    assert_eq!(r.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("gtk-3.0/gtk.css"), "it says which");
+    assert_eq!((h.read("elsewhere/gtk.css"), h.read("elsewhere/four/gtk.css")), ("mine {}\n".into(), "mine {}\n".into()));
+    assert!(h.0.join(".config/gtk-3.0/gtk.css").is_symlink());
+    // the colours still go through such links, as they always did, without the buttons
+    assert!(h.run(&["apply", "--dark"], "0").status.success());
+    let css = h.read("elsewhere/gtk.css");
+    assert!(css.contains("accent_bg_color") && css.contains("mine {}") && !css.contains(BEGIN), "{css}");
+
+    let h = home();
+    h.write(".config/dotfiles/gtk.css", "mine {}\n");
+    fs::create_dir_all(h.0.join(".config/gtk-3.0")).unwrap();
+    symlink("../dotfiles/gtk.css", h.0.join(".config/gtk-3.0/gtk.css")).unwrap();
+    // a link to nothing, and something that is no file: left alone, and the other version is still done
+    fs::create_dir_all(h.0.join(".config/gtk-4.0")).unwrap();
+    symlink("../nowhere.css", h.0.join(".config/gtk-4.0/gtk.css")).unwrap();
+    assert_eq!(h.run(&["buttons"], "0").status.code(), Some(1));
+    assert!(h.0.join(".config/gtk-3.0/gtk.css").is_symlink(), "the link stays a link");
+    assert!(h.read(".config/dotfiles/gtk.css").contains(BEGIN));
+    assert!(!h.0.join(".config/nowhere.css").exists());
+}
+
+/// Dark, light or a new accent writes the whole file: the buttons are in it once, whichever of the two ran first.
+#[test]
+fn new_colours_keep_the_window_buttons() {
+    let h = home();
+    h.layout("layout = windows\n");
+    h.write(".config/gtk-4.0/gtk.css", "mine { border-radius: 3px; }\n");
+    for step in [&["buttons"][..], &["apply", "--dark"], &["buttons"], &["apply", "--light", "--accent", "1,2,3"]] {
+        assert!(h.run(step, "0").status.success());
+        for css in h.css() {
+            assert_eq!(css.matches(BEGIN).count(), 1, "{css}");
+            assert!(css.contains("46px"));
+        }
+        assert_eq!(h.css()[1].matches("border-radius: 3px; }").count(), 1);
+    }
+    let css = h.css()[1].clone();
+    let at = |what: &str| css.find(what).unwrap_or_else(|| panic!("{what}: {css}"));
+    assert!(at("rgb(1,2,3)") < at(BEGIN) && at(END) < at("yours below") && at("yours below") < at("mine {"));
 }

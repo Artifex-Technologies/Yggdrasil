@@ -72,13 +72,12 @@ pub struct State {
     rx: Option<Receiver<(String, Value)>>,
 }
 
-const EXTRAS: [(&str, &str); 5] = [
-    ("none", "None"),
-    ("commands", "Run commands"),
-    ("wipe_keys", "Wipe keys"),
-    ("factory_reset", "Factory reset"),
-    ("wipe_system", "Wipe system"),
-];
+const EXTRAS: [(&str, &str); 4] =
+    [("none", "None"), ("commands", "Run commands"), ("wipe_keys", "Wipe keys"), ("wipe_system", "Wipe system")];
+
+/// Chosen in an earlier version and still saved on some computers. Not offered: it removes every account, and nothing makes a
+/// first one after it.
+const FACTORY_RESET: &str = "factory_reset";
 
 /// The root helper, when the security integration names one and it is installed.
 pub fn helper() -> Option<std::path::PathBuf> {
@@ -245,7 +244,7 @@ impl State {
                 ui.add_space(6.0);
                 ui.label(RichText::new("When someone types the distress password, this computer does what you choose below, and it does not tell them. Make sure you can remember both passwords and that you choose what it does carefully. Type your account password to continue.").size(12.5).color(pal.dim));
                 ui.add_space(6.0);
-                ui::field(ui, pal, &mut self.enable_pw, "Your account password", 260.0, true);
+                ui::field(ui, pal, &mut self.enable_pw, "Your account password", 260.0, true).accessible_name("Your account password");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui::action(ui, pal, "Yes, turn it on").clicked() {
@@ -281,7 +280,8 @@ impl State {
                 ui.add_space(6.0);
                 ui.label(RichText::new(self.warning()).size(13.0).color(pal.red));
                 ui.add_space(6.0);
-                ui::field(ui, pal, &mut self.second_pw, "Your account password, once more", 260.0, true);
+                ui::field(ui, pal, &mut self.second_pw, "Your account password, once more", 260.0, true)
+                    .accessible_name("Your account password");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
@@ -310,7 +310,9 @@ impl State {
                     )
                     .clicked()
                 {
-                    if has_extra {
+                    if has_extra && self.cfg.extra == FACTORY_RESET {
+                        self.message = "Choose something else in Section 2 first: Factory reset is no longer offered".into();
+                    } else if has_extra {
                         self.confirming_save = true;
                     } else {
                         self.send_save();
@@ -336,7 +338,6 @@ impl State {
         match self.cfg.extra.as_str() {
             "commands" => "When the distress password is used, the commands you wrote run as the administrator, with nobody asking. A mistake in one can break this computer.".into(),
             "wipe_keys" => "When the distress password is used, the keys that open your encrypted disk are erased. If you chose this, the data on that disk can NEVER be opened again, by anyone, including you.".into(),
-            "factory_reset" => "When the distress password is used, every account and everything in it is deleted and the computer is reset to a fresh start. This cannot be undone.".into(),
             _ => "When the distress password is used, every internal disk is wiped and the computer shuts down. There will be no operating system left and nothing can be recovered.".into(),
         }
     }
@@ -365,7 +366,7 @@ impl State {
             ui.add_space(6.0);
             ui.label(RichText::new("Type your account password to open this page.").size(13.0));
             ui.add_space(6.0);
-            let r = ui::field(ui, pal, &mut self.gate, "Your account password", 260.0, true);
+            let r = ui::field(ui, pal, &mut self.gate, "Your account password", 260.0, true).accessible_name("Your account password");
             let go = ui
                 .add_enabled(
                     !self.busy && !self.gate.is_empty(),
@@ -471,8 +472,8 @@ impl State {
         });
         ui.add_space(8.0);
         ui::group(ui, pal, Some("Section 2 · Saving asks for your password again"), |ui| {
-            let cur = EXTRAS.iter().position(|(k, _)| *k == self.cfg.extra).unwrap_or(0);
-            let labels: Vec<&str> = EXTRAS.iter().map(|(_, l)| *l).collect();
+            let cur = EXTRAS.iter().position(|(k, _)| *k == self.cfg.extra);
+            let shown = cur.map_or("Factory reset", |i| EXTRAS[i].1);
             ui::row(
                 ui,
                 pal,
@@ -480,9 +481,9 @@ impl State {
                 "Also do this",
                 Some("Works with Section 1, or on its own. With Nothing chosen above, this is all it does"),
                 |ui| {
-                    egui::ComboBox::from_id_salt("distress-extra").selected_text(labels[cur]).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("distress-extra").selected_text(shown).show_ui(ui, |ui| {
                         for (i, (k, l)) in EXTRAS.iter().enumerate() {
-                            if ui.selectable_label(i == cur, *l).clicked() {
+                            if ui.selectable_label(Some(i) == cur, *l).clicked() {
                                 self.cfg.extra = k.to_string();
                                 self.plan = None;
                             }
@@ -493,7 +494,8 @@ impl State {
             match self.cfg.extra.as_str() {
                 "commands" => {
                     ui::row(ui, pal, false, "Commands", Some("One per line, run in order as the administrator"), |_| {});
-                    ui.add(egui::TextEdit::multiline(&mut self.commands_text).desired_rows(4).desired_width(f32::INFINITY).code_editor());
+                    ui.add(egui::TextEdit::multiline(&mut self.commands_text).desired_rows(4).desired_width(f32::INFINITY).code_editor())
+                        .accessible_name("Commands");
                     ui.add_space(6.0);
                 }
                 "wipe_keys" => {
@@ -511,13 +513,13 @@ impl State {
                         ui::switch(ui, pal, &mut self.cfg.shutdown);
                     });
                 }
-                "factory_reset" => {
+                FACTORY_RESET => {
                     ui::row(
                         ui,
                         pal,
                         false,
                         "Factory reset",
-                        Some("Every account and its files are removed, settings are reset and the computer restarts into first-time setup"),
+                        Some("No longer offered. Every account and its files are removed, and afterwards there is none to sign in with: the computer has to be installed again. It stays like this until you choose something else"),
                         |_| {},
                     );
                 }
@@ -566,5 +568,43 @@ impl State {
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui::headless;
+
+    fn frame(ctx: &egui::Context, st: &mut State, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        headless::frame(ctx, events, |ui| {
+            let c = ui.ctx().clone();
+            st.page(ui, &yggdrasil_ui::theme::palette(true), &c)
+        })
+    }
+
+    /// LAB-113: the choice left no account to sign in with. A computer that has it saved is told what it still does, and Save
+    /// asks for another choice instead of the password; turning the distress password off needs none.
+    #[test]
+    fn factory_reset_is_shown_where_it_is_saved_and_cannot_be_saved_again() {
+        assert!(EXTRAS.iter().all(|(k, _)| *k != FACTORY_RESET));
+        let ctx = egui::Context::default();
+        let saved = Cfg { enabled: true, hash: "set".into(), extra: FACTORY_RESET.into(), ..Cfg::default() };
+        let mut st = State { unlocked: Some(String::new()), cfg: Cfg { count: 3, ..saved.clone() }, saved, demo: true, ..State::default() };
+        let save = |st: &mut State| {
+            frame(&ctx, st, vec![]);
+            let texts = frame(&ctx, st, vec![]);
+            for events in headless::click(headless::at(&texts, "Save")) {
+                frame(&ctx, st, events);
+            }
+            texts
+        };
+        let texts = save(&mut st);
+        assert_eq!(texts.iter().filter(|(t, _)| t == "Factory reset").count(), 2, "the choice and its row: {texts:?}");
+        assert!(texts.iter().any(|(t, _)| t.starts_with("No longer offered.") && t.contains("installed again")));
+        assert!(!st.confirming_save && st.message.contains("no longer offered"), "{}", st.message);
+        st.cfg.enabled = false;
+        save(&mut st);
+        assert!(st.message.contains("nothing is sent or saved"), "the preview's own answer to a save: {}", st.message);
     }
 }

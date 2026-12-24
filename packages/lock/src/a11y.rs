@@ -1,12 +1,14 @@
 //! The lock screen for screen readers (YGG-27): it draws its own pixels, so a reader knows nothing of it unless it is described.
 //! An AT-SPI tree through AccessKit, as the panel has (packages/panel/src/a11y.rs): the window ("Screen locked"), the password
 //! field (its role and whose password it is; never what was typed, nor how many characters), and a log of what the lock says,
-//! read out by the reader as it comes: "Screen locked. Enter your password", "Wrong password". While a reader listens (it has
-//! asked for the tree), each announcement also plays a short sound.
+//! read out by the reader as it comes: "Screen locked. Enter your password", "Checking" when a password's check takes long,
+//! "Wrong password". While a reader listens (it has asked for the tree), each announcement also plays a short sound.
 //!
 //! The login screen (yggdrasil-greeter) uses the same tree with its own window name ("Sign in") and its power buttons
 //! (YGG-34): each a button with its label ("Shut down", or the question it asks), the reader's focus on the one the keyboard
-//! is on, and a reader's click on one doing what a click with the pointer does.
+//! is on, and a reader's click on one doing what a click with the pointer does. The box that says what stands in the way of a
+//! restart (YGG-558, notice.rs) is an alert of the window while it shows, named after its title, with its other parts as text in
+//! it; when it comes it is said as a whole, and the question after it.
 //!
 //! Both have the on-screen keyboard's button beside the field (YGG-32, osk.rs: "Show the on-screen keyboard", "Hide ...") and,
 //! while the keyboard shows, its keys as buttons named after the key ("q", "Shift", "Backspace"): a reader's click on one
@@ -40,6 +42,9 @@ const SESSIONS: NodeId = NodeId(6);
 const ACCOUNTS: NodeId = NodeId(7);
 const SESSION_LIST: NodeId = NodeId(8);
 const ACCOUNT_LIST: NodeId = NodeId(9);
+/// The login screen's box, and the ids of what stands under its title.
+const NOTICE: NodeId = NodeId(10);
+const NOTICE_LINES: u64 = 0x10;
 const SESSION_ITEMS: u64 = 0x400;
 const ACCOUNT_ITEMS: u64 = 0x500;
 /// The buttons' ids: BUTTONS + their place.
@@ -50,6 +55,8 @@ const KEEP: usize = 3;
 #[allow(dead_code)] // the lock's (the login screen says other things)
 pub const LOCKED: &str = "Screen locked. Enter your password";
 pub const WRONG: &str = "Wrong password";
+#[allow(dead_code)] // the lock's: on its screen too
+pub const CHECKING: &str = "Checking";
 
 /// What the tree shows: the window's name, whose password the field asks for, the buttons (the login screen's power
 /// buttons) and which of them has the keyboard focus (None: the field).
@@ -71,6 +78,8 @@ pub struct Shown {
     pub accounts: Vec<String>,
     pub account: usize,
     pub accounts_open: bool,
+    /// The login screen's box (YGG-558) while it shows: its title, then its other parts from top to bottom.
+    pub notice: Vec<String>,
 }
 
 /// What a reader's click pressed.
@@ -98,12 +107,12 @@ impl Shown {
     }
 }
 
-/// The tree for what is `shown`, with the announcements `said` (oldest first).
-pub fn tree(shown: &Shown, said: &[String]) -> TreeUpdate {
+/// The tree for what is `shown`, with the announcements `said` (oldest first), each under its number.
+pub fn tree(shown: &Shown, said: &[(u64, String)]) -> TreeUpdate {
     let mut nodes = vec![];
     let mut kids = vec![];
-    for (i, s) in said.iter().enumerate() {
-        let id = NodeId(0x100 + i as u64);
+    for (number, s) in said {
+        let id = NodeId(0x100 + number % 0x100);
         let mut n = Node::new(Role::ListItem);
         n.set_label(s.clone());
         nodes.push((id, n));
@@ -169,6 +178,21 @@ pub fn tree(shown: &Shown, said: &[String]) -> TreeUpdate {
         nodes.push((id, c));
         kids.push(id);
     }
+    if let [title, rest @ ..] = &shown.notice[..] {
+        let mut lines = vec![];
+        for (i, text) in rest.iter().enumerate() {
+            let mut l = Node::new(Role::Label);
+            l.set_value(text.clone());
+            let id = NodeId(NOTICE_LINES + i as u64);
+            nodes.push((id, l));
+            lines.push(id);
+        }
+        let mut n = Node::new(Role::AlertDialog);
+        n.set_label(title.clone());
+        n.set_children(lines);
+        nodes.push((NOTICE, n));
+        kids.push(NOTICE);
+    }
     for (i, label) in shown.buttons.iter().enumerate() {
         let mut b = Node::new(Role::Button);
         b.set_label(label.clone());
@@ -186,6 +210,14 @@ pub fn tree(shown: &Shown, said: &[String]) -> TreeUpdate {
     t.toolkit_name = Some("yggdrasil-lock".into());
     let focus = shown.focus.filter(|&i| i < shown.buttons.len()).map(|i| NodeId(BUTTONS + i as u64)).unwrap_or(FIELD);
     TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus }
+}
+
+/// `text` joins what was `said`, under a number of its own: a reader reads out a line that is new, and one whose words change.
+fn add(said: &mut Vec<(u64, String)>, text: &str) {
+    said.push((said.last().map_or(0, |s| s.0 + 1), text.into()));
+    if said.len() > KEEP {
+        said.remove(0);
+    }
 }
 
 struct Activation {
@@ -239,7 +271,7 @@ pub struct A11y {
     latest: Arc<Mutex<Option<TreeUpdate>>>,
     listening: Arc<AtomicBool>,
     shown: Shown,
-    said: Vec<String>,
+    said: Vec<(u64, String)>,
 }
 
 impl A11y {
@@ -265,10 +297,7 @@ impl A11y {
 
     /// Says `text`: it joins the log a reader reads out, and, while a reader listens, a short sound plays (`sound`).
     pub fn say(&mut self, text: &str, sound: &str) {
-        self.said.push(text.to_string());
-        if self.said.len() > KEEP {
-            self.said.remove(0);
-        }
+        add(&mut self.said, text);
         self.send();
         if self.listening.load(Ordering::Relaxed) {
             play(sound);
@@ -313,7 +342,7 @@ mod tests {
 
     #[test]
     fn the_tree_says_what_the_lock_said_and_never_the_password() {
-        let t = tree(&Shown::locked("example"), &[LOCKED.to_string(), WRONG.to_string()]);
+        let t = tree(&Shown::locked("example"), &[(0, LOCKED.to_string()), (1, WRONG.to_string())]);
         let label = |id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).and_then(|(_, n)| n.label().map(str::to_owned));
         assert_eq!(label(ROOT).as_deref(), Some("Screen locked"));
         assert_eq!(label(FIELD).as_deref(), Some("Password for example"));
@@ -351,6 +380,60 @@ mod tests {
         assert_eq!(tree(&shown, &[]).focus, NodeId(BUTTONS + 1));
         shown.focus = Some(7);
         assert_eq!(tree(&shown, &[]).focus, FIELD, "never a focus the tree does not have");
+    }
+
+    /// A reader reads a line of the log out when it is new, or when its words change: so a line keeps its number while others come,
+    /// and the same words said again are a new line.
+    #[test]
+    fn each_announcement_is_a_line_of_its_own() {
+        let (mut said, mut seen) = (vec![], std::collections::HashMap::new());
+        for text in ["Restart now?", "Restart now?", "Restart was refused", "Restart now?", "Restart now?", "Restart now?"] {
+            add(&mut said, text);
+            let t = tree(&Shown::default(), &said);
+            let node = |id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n).unwrap();
+            let lines: Vec<(NodeId, String)> = node(LOG).children().iter().map(|&c| (c, node(c).label().unwrap().into())).collect();
+            assert!(lines.len() <= KEEP);
+            let (new, old) = lines.split_last().unwrap();
+            assert_eq!(new.1, text);
+            assert_eq!(seen.insert(new.0, new.1.clone()), None, "{text}: a line of its own");
+            for (id, words) in old {
+                assert_eq!(seen.get(id), Some(words), "not read out a second time");
+            }
+        }
+        // the numbers stay among the log's own, however long the login screen is up
+        said = vec![(u64::MAX / 2, "x".into())];
+        let id = tree(&Shown::default(), &said).nodes[0].0;
+        assert!((0x100..BUTTONS).contains(&id.0), "{id:?}");
+    }
+
+    #[test]
+    fn the_box_is_a_dialog_of_the_window_with_all_of_its_words() {
+        let mut shown = Shown {
+            window: "Sign in".into(),
+            user: "example".into(),
+            buttons: vec!["Restart now?".into()],
+            focus: Some(0),
+            notice: ["This computer may not start again", "No kernel is installed.", "To repair it:", "run0 repair"]
+                .map(String::from)
+                .into(),
+            ..Default::default()
+        };
+        let t = tree(&shown, &[]);
+        let node = |t: &TreeUpdate, id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone());
+        let kids = node(&t, ROOT).unwrap().children().to_vec();
+        assert_eq!(kids, [FIELD, OSK, NOTICE, NodeId(BUTTONS), LOG], "above the buttons, as on the screen");
+        let b = node(&t, NOTICE).unwrap();
+        assert_eq!((b.role(), b.label()), (Role::AlertDialog, Some("This computer may not start again")));
+        let words: Vec<_> =
+            b.children().iter().map(|&c| node(&t, c).unwrap()).map(|n| (n.role(), n.value().unwrap().to_string())).collect();
+        assert_eq!(words, ["No kernel is installed.", "To repair it:", "run0 repair"].map(|w| (Role::Label, w.to_string())));
+        // the keyboard stays where it is, and the button what it was
+        assert_eq!(t.focus, NodeId(BUTTONS));
+        assert_eq!(node(&t, NodeId(BUTTONS)).unwrap().label(), Some("Restart now?"));
+        shown.notice.clear();
+        let t = tree(&shown, &[]);
+        assert!(node(&t, NOTICE).is_none());
+        assert_eq!(node(&t, ROOT).unwrap().children(), [FIELD, OSK, NodeId(BUTTONS), LOG]);
     }
 
     #[test]

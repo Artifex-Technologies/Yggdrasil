@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=VLC
-GenericName=Video Player
-Comment=Watch videos, in Yggdrasil's look
+GenericName=Video and Music Player
+Comment=Watch videos and listen to music, in Yggdrasil's look
 Exec=yggdrasil-player %f
 Icon=vlc
 Terminal=false
-Categories=AudioVideo;Video;Player;
-Keywords=video;movie;film;player;vlc;
-MimeType=video/x-matroska;video/mp4;video/x-m4v;video/x-msvideo;video/quicktime;video/webm;video/x-ms-wmv;video/x-flv;video/mpeg;video/mp2t;video/ogg;video/3gpp;
+Categories=AudioVideo;Audio;Video;Player;
+Keywords=video;movie;film;music;song;sound;audio;player;vlc;
+MimeType=video/x-matroska;video/mp4;video/x-m4v;video/x-msvideo;video/quicktime;video/webm;video/x-ms-wmv;video/x-flv;video/mpeg;video/mp2t;video/ogg;video/3gpp;audio/mpeg;audio/flac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/x-flac+ogg;audio/vnd.wave;audio/x-wav;audio/mp4;audio/x-m4b;audio/aac;audio/x-ms-wma;audio/x-aiff;audio/matroska;audio/x-matroska;
 StartupWMClass=yggdrasil-player

@@ -1,6 +1,6 @@
 //! "Pause updates": for a week, nothing looks for updates by itself (Settings' Software Update when it opens, Agora at its start
 //! and every half hour while open). Asking by hand still works, and pacman in a terminal is never affected. Kept per user in
-//! `$XDG_STATE_HOME/yggdrasil/updates-paused-until` (seconds since 1970); a time in the past means not paused.
+//! `$XDG_STATE_HOME/yggdrasil/updates-paused-until` (state_folder; seconds since 1970); a time in the past means not paused.
 
 use std::path::PathBuf;
 
@@ -8,10 +8,7 @@ use std::path::PathBuf;
 pub const WEEK: i64 = 7 * 86_400;
 
 fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("yggdrasil/updates-paused-until"))
+    Some(crate::state_folder(|var| std::env::var_os(var))?.join("updates-paused-until"))
 }
 
 /// The end of the pause from the file's text, when it is still ahead of `now`.

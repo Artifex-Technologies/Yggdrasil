@@ -4,7 +4,8 @@
 //!                           unplugged (~/.config/yggdrasil/power.conf: plugged_in = performance, on_battery = balanced by
 //!                           default; `keep` leaves it alone), and every few seconds writes the bar add-on's JSON
 //!                           (~/.local/state/yggdrasil/battery/bar.json, read by yggdrasil-battery.conf) when it changed, and warns
-//!                           when the battery runs low (20 %, 10 %; at 5 % the computer sleeps a minute later unless plugged in).
+//!                           when the battery runs low (20 %, 10 %; at 5 % the computer sleeps a minute later unless plugged in;
+//!                           while a program holds that, an update say, it says so once and tries again every minute).
 //!                           Writes "off" and stops on a computer with no battery.
 //!   battery press ID        a press on the drop-down: profile:NAME (power-profiles-daemon) or limit:N (through pkexec)
 //!   battery json            the battery for Settings > Power: {"present", "percent", "status", "time", "health", "cycles", "limit"}
@@ -15,6 +16,8 @@
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use yggdrasil_conf::hold;
+use yggdrasil_conf::power_supply::plugged_in;
 
 pub const SAVED_LIMIT: &str = "/etc/yggdrasil/charge-limit";
 /// The choices the drop-down and Settings offer.
@@ -284,6 +287,8 @@ fn notify(urgency: &str, title: &str, body: &str) {
 pub struct Low {
     pub warned: u32,
     pub sleep_at: Option<Instant>,
+    /// That sleep was refused (a program holds it), which has been said.
+    pub refused: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -317,21 +322,12 @@ impl Low {
         }
         LowAct::Nothing
     }
-}
 
-/// Whether the computer runs on mains power now (a power_supply of type Mains that is online); None without one.
-pub fn on_mains(root: &Path) -> Option<bool> {
-    let dirs = std::fs::read_dir(root).ok()?;
-    let mut seen = false;
-    for d in dirs.flatten().map(|e| e.path()) {
-        if read(&d, "type").as_deref() == Some("Mains") {
-            seen = true;
-            if read(&d, "online").as_deref() == Some("1") {
-                return Some(true);
-            }
-        }
+    /// The sleep was refused: once more in a minute, for as long as the battery lasts. True the first time, which is when to say so.
+    pub fn refused(&mut self, now: Instant) -> bool {
+        self.sleep_at = Some(now + Duration::from_secs(60));
+        !std::mem::replace(&mut self.refused, true)
     }
-    seen.then_some(false)
 }
 
 /// The power mode for a power source, from power.conf (`plugged_in`, `on_battery`): Performance plugged in and Balanced on
@@ -356,6 +352,16 @@ fn power_conf() -> String {
         .unwrap_or_default()
 }
 
+/// Plugged in or unplugged since `last` (and at the first look): the power mode power.conf gives for that source, if any. A
+/// computer whose power source cannot be told keeps the mode it has.
+fn source_mode(root: &Path, conf: &str, last: &mut Option<bool>) -> Option<String> {
+    let now = plugged_in(root)?;
+    if last.replace(now) == Some(now) {
+        return None;
+    }
+    mode_for(conf, now)
+}
+
 fn set_profile(p: &str) -> bool {
     out("busctl", &["--system", "set-property", PPD[0], PPD[1], PPD[2], "ActiveProfile", "s", p]).is_some()
 }
@@ -369,13 +375,8 @@ fn watch() -> i32 {
         return 0;
     }
     loop {
-        // plugged in or unplugged (and once at login): the power mode for that source
-        let now_mains = on_mains(Path::new("/sys/class/power_supply"));
-        if now_mains.is_some() && now_mains != mains {
-            if let Some(mode) = now_mains.and_then(|m| mode_for(&power_conf(), m)) {
-                set_profile(&mode);
-            }
-            mains = now_mains;
+        if let Some(mode) = source_mode(Path::new("/"), &power_conf(), &mut mains) {
+            set_profile(&mode);
         }
         write_view(&mut last);
         if let Some(b) = system_battery() {
@@ -386,7 +387,11 @@ fn watch() -> i32 {
                     notify("critical", "Battery almost empty", "The computer goes to sleep in a minute unless it is plugged in.")
                 }
                 LowAct::Sleep => {
-                    let _ = std::process::Command::new("systemctl").arg("suspend").status();
+                    if let Err(why) = hold::sleep("suspend") {
+                        if low.refused(Instant::now()) {
+                            notify("critical", "The computer stays awake", &format!("{why} The battery is almost empty: plug in now."));
+                        }
+                    }
                 }
                 LowAct::Nothing => {}
             }
@@ -628,6 +633,24 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_sleep_is_tried_again_each_minute_and_said_once() {
+        let t = Instant::now();
+        let s = |n: u64| t + Duration::from_secs(n);
+        let mut low = Low::default();
+        assert_eq!(low.step(true, 5, t), LowAct::Warn(5));
+        assert_eq!(low.step(true, 5, s(60)), LowAct::Sleep);
+        assert!(low.refused(s(60)));
+        assert_eq!(low.step(true, 4, s(63)), LowAct::Nothing);
+        assert_eq!(low.step(true, 4, s(120)), LowAct::Sleep);
+        assert!(!low.refused(s(120)), "not every minute");
+        // plugged in: all of it is over, and the next time it is said again
+        assert_eq!(low.step(false, 4, s(130)), LowAct::Nothing);
+        assert_eq!(low.step(true, 4, s(140)), LowAct::Warn(5));
+        assert_eq!(low.step(true, 4, s(200)), LowAct::Sleep);
+        assert!(low.refused(s(200)));
+    }
+
+    #[test]
     fn the_modes_come_from_one_answer_in_the_drop_downs_order() {
         let answer = r#"aa{sv} 3 2 "Driver" s "intel_pstate" "Profile" s "performance" 2 "Driver" s "intel_pstate" "Profile" s "balanced" 2 "Driver" s "platform_profile" "Profile" s "power-saver""#;
         assert_eq!(parse_profiles(answer), ["power-saver", "balanced", "performance"]);
@@ -659,19 +682,37 @@ mod tests {
         assert_eq!(mode_for("plugged_in = balanced\non_battery = power-saver\n", false).as_deref(), Some("power-saver"));
         assert_eq!(mode_for("plugged_in = keep\n", true), None);
         assert_eq!(mode_for("on_battery = turbo\n", false), None, "not a mode");
-        let root = std::env::temp_dir().join(format!("ygg-ac-{}", std::process::id()));
+    }
+
+    /// The watcher sets a mode when the power source changes, and only then: a laptop charged by USB-C, whose mains supply is
+    /// listed but unused (YGG-506).
+    #[test]
+    fn a_usb_c_charger_plugged_in_or_pulled_out_changes_the_mode() {
+        let root = std::env::temp_dir().join(format!("ygg-usbc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        bat(&root.join("AC"), &[("type", "Mains"), ("online", "1")]);
-        bat(&root.join("BAT0"), &[("type", "Battery")]);
-        assert_eq!(on_mains(&root), Some(true));
-        bat(&root.join("AC"), &[("online", "0")]);
-        assert_eq!(on_mains(&root), Some(false));
+        let supplies = root.join("sys/class/power_supply");
+        let mut last = None;
+        let mut look = || source_mode(&root, "", &mut last);
+        assert_eq!(look(), None, "no battery, nothing to tell");
+        bat(&supplies.join("AC"), &[("type", "Mains"), ("online", "0")]);
+        bat(&supplies.join("ucsi-source-psy-1"), &[("type", "USB"), ("scope", "System"), ("online", "1")]);
+        bat(&supplies.join("BAT0"), &[("type", "Battery"), ("status", "Not charging")]);
+        assert_eq!(look().as_deref(), Some("performance"), "at login");
+        assert_eq!(look(), None, "nothing changed");
+        bat(&supplies.join("ucsi-source-psy-1"), &[("online", "0")]);
+        assert_eq!(look().as_deref(), Some("balanced"));
+        assert_eq!(look(), None);
         std::fs::remove_dir_all(&root).unwrap();
-        let desk = std::env::temp_dir().join(format!("ygg-noac-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&desk);
-        bat(&desk.join("BAT0"), &[("type", "Battery")]);
-        assert_eq!(on_mains(&desk), None, "no mains supply listed");
-        std::fs::remove_dir_all(&desk).unwrap();
+    }
+
+    #[test]
+    fn a_power_source_that_cannot_be_told_changes_nothing() {
+        let root = std::env::temp_dir().join(format!("ygg-nosource-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        bat(&root.join("sys/class/power_supply/BAT0"), &[("type", "Battery"), ("status", "Full")]);
+        let mut last = Some(true);
+        assert_eq!((source_mode(&root, "", &mut last), last), (None, Some(true)), "no charger listed: the last known source is kept");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

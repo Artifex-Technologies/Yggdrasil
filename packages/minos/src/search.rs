@@ -6,7 +6,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 pub struct Search {
-    pub rx: Receiver<PathBuf>,
+    /// What was found, and what the drive says of it (asked here, not in the window's thread).
+    pub rx: Receiver<(PathBuf, std::fs::Metadata)>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
 }
@@ -46,7 +47,8 @@ impl Search {
                     }
                     let Ok(ft) = e.file_type() else { continue };
                     if name.to_lowercase().contains(&q) {
-                        if tx.send(e.path()).is_err() {
+                        // a link that leads nowhere is no hit to show
+                        if std::fs::metadata(e.path()).is_ok_and(|m| tx.send((e.path(), m)).is_err()) {
                             return;
                         }
                         on_hit();
@@ -102,7 +104,7 @@ mod tests {
         let collect = |hidden| {
             let s = Search::start(d.clone(), "song".into(), hidden, 100, || {});
             let mut v = vec![];
-            while let Ok(p) = s.rx.recv_timeout(Duration::from_secs(2)) {
+            while let Ok((p, _)) = s.rx.recv_timeout(Duration::from_secs(2)) {
                 v.push(p);
             }
             v.sort();

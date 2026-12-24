@@ -3,12 +3,14 @@
 //!
 //!   colors.rs  the palette, the KDE colour scheme, the GTK colours, the system GTK 3 and GTK 4 themes (GTK 4's own theme,
 //!              read from the installed libgtk-4 at run time, with its colours replaced)
+//!   buttons.rs the window buttons GTK programs draw, in the desktop's layout (their part of the gtk.css files)
 //!   files.rs   this user's files: appearance.conf, GTK's settings.ini and gtk.css, xsettingsd, the pointer, KDE's files
 //!              only when a program built on KDE's libraries is installed; the system font's name where GTK and GNOME's
 //!              settings keep one of their own (`fonts`, after the script)
 //!
 //! ygg-cursors, the cursor theme drawn as the Python script drew it with Pillow, is the crate in cursors/.
 
+pub mod buttons;
 pub mod colors;
 pub mod files;
 
@@ -96,6 +98,13 @@ fn dispatch(argv: &[String]) -> files::R<i32> {
             println!("Fonts: {sans}, {mono}");
             Ok(0)
         }
+        "buttons" => {
+            let left = buttons::write(std::path::Path::new(&files::config()));
+            for why in &left {
+                eprintln!("ygg-theme: {why}");
+            }
+            Ok(i32::from(!left.is_empty()))
+        }
         "apply" => {
             let (mut dark, mut acc) = files::current()?;
             let a = &argv[1..];
@@ -127,7 +136,7 @@ pub fn main(argv: &[String]) -> i32 {
     match dispatch(argv) {
         Ok(c) => c,
         Err(files::Crash(m)) => {
-            eprintln!("ygg-theme: unexpected error (the Python script stopped here with a traceback): {m}");
+            eprintln!("ygg-theme: unexpected error: {m}");
             1
         }
     }

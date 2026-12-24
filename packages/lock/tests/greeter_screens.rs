@@ -10,14 +10,19 @@
 //! sessions and two made-up accounts, no drop-down before a finger touches the screen, the drop-downs top left after the
 //! first touch, and taps that open the lists and pick the other session and the other account before a sign-in that a
 //! stand-in for greetd (a socket of the test's own, GREETD_SOCK) records: the account and the session it was asked to start.
+//! And what stands in the way of a restart (YGG-558): an update that holds the computer on, the note of one that left something
+//! to repair, a logind that does not answer, nothing at all; what is shown for each, and what a second press does.
 //!
 //! Every greeter here has the test's own runtime folder, home folder and no route to the computer's buses (a system and a
-//! session bus address that lead nowhere), so it never reaches logind, the desktop or its accessibility bus.
+//! session bus address that lead nowhere), so it never reaches logind, the desktop or its accessibility bus. The `busctl` it
+//! finds first is the test's own, and so are the note and the progress of an update (YGGDRASIL_HOLD_NOTE and _PROGRESS).
 //! Needs cage, grim and a font; it skips without them unless YGGDRASIL_TEST_CAGE_REQUIRED is set (CI's headless job).
 //! YGGDRASIL_TEST_SHOTS=DIR keeps the pictures there.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const SCREENS: usize = 3;
@@ -53,6 +58,11 @@ fn lit_per_screen(w: usize, h: usize, rgb: &[u8]) -> Vec<usize> {
         .collect()
 }
 
+/// The login screen's own `busctl`, first in its PATH: it writes down that it was asked, and by which process, and prints the list
+/// of logind's inhibitors that the test wrote (`holds`), or hangs while there is a file `slow`.
+const BUSCTL: &str = "#!/bin/sh\necho $$ >> 'DIR/asked'\n[ -e 'DIR/slow' ] && exec sleep 60\nexec cat 'DIR/holds'\n";
+const NOTHING_HOLDS: &str = "a(ssssuu) 0\n";
+
 /// The greeter in cage on three headless screens, with the test's own folders; stopped when dropped.
 struct Greeter {
     cage: Child,
@@ -73,6 +83,13 @@ impl Greeter {
         let conf = tmp.join("greeter.conf");
         std::fs::write(&conf, "design = split\n").unwrap();
         let nowhere = format!("unix:path={}", tmp.join("no-bus").display());
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("busctl"), BUSCTL.replace("DIR", tmp.to_str().unwrap())).unwrap();
+        std::fs::set_permissions(bin.join("busctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !tmp.join("holds").exists() {
+            std::fs::write(tmp.join("holds"), NOTHING_HOLDS).unwrap();
+        }
         let mut cmd = Command::new("cage");
         cmd.args(["--", env!("CARGO_BIN_EXE_yggdrasil-greeter")])
             .env_remove("WAYLAND_DISPLAY")
@@ -87,6 +104,10 @@ impl Greeter {
             .env("WLR_HEADLESS_OUTPUTS", SCREENS.to_string())
             .env("WLR_RENDERER", "pixman")
             .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+            .env("YGGDRASIL_HOLD_NOTE", tmp.join("note.json"))
+            .env("YGGDRASIL_HOLD_PROGRESS", tmp.join("state.json"))
+            .env("YGGDRASIL_GREETER_TEST_GATE", tmp.join("gate"))
             .env("GREETER_CONF", &conf)
             .env("YGGDRASIL_GREETER_USERS", "example")
             .env("YGGDRASIL_GREETER_DISPLAY", display)
@@ -119,9 +140,10 @@ impl Greeter {
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(500));
             let Some(p) = self.shot() else { continue };
-            // drawn: one screen has the sign-in (the clock changes nothing in which screens are lit)
+            // drawn: one screen has the sign-in (the clock changes nothing in which screens are lit; in high contrast only letters
+            // and outlines are)
             let lit = lit_per_screen(p.0, p.1, &p.2);
-            let done = lit.iter().any(|&n| n > p.0 * p.1 / SCREENS / 10) && more(&p);
+            let done = lit.iter().any(|&n| n > p.0 * p.1 / SCREENS / 100) && more(&p);
             last = p;
             if done {
                 break;
@@ -155,20 +177,21 @@ fn run(tmp: &Path, name: &str, display: &Path) -> Vec<usize> {
     lit_per_screen(w, h, &rgb)
 }
 
-fn tools() -> bool {
+/// The programs needed are there: then it is this test's turn, for as long as it keeps what it gets. (Several login screens at the
+/// same time slow a small computer down so much that a wait can run out.)
+fn tools() -> Option<MutexGuard<'static, ()>> {
+    static TURN: Mutex<()> = Mutex::new(());
     if !(have("cage") && have("grim") && have("fc-match")) {
         assert!(std::env::var_os("YGGDRASIL_TEST_CAGE_REQUIRED").is_none(), "cage, grim and fontconfig are required");
         eprintln!("skipped: cage, grim or fontconfig missing");
-        return false;
+        return None;
     }
-    true
+    Some(TURN.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 #[test]
 fn the_sign_in_is_on_the_main_display_and_the_others_are_black() {
-    if !tools() {
-        return;
-    }
+    let Some(_turn) = tools() else { return };
     let tmp = std::env::temp_dir().join(format!("ygg-greeter-screens-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
@@ -202,9 +225,7 @@ fn at((w, _, rgb): &(usize, usize, Vec<u8>), x: usize, y: usize) -> (u8, u8, u8)
 #[cfg(feature = "test-auth")]
 #[test]
 fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_display() {
-    if !tools() {
-        return;
-    }
+    let Some(_turn) = tools() else { return };
     let tmp = std::env::temp_dir().join(format!("ygg-greeter-power-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
@@ -256,9 +277,11 @@ fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_d
     drop(g);
     assert!(!log.exists(), "one press only asks: {:?}", std::fs::read_to_string(&log));
 
-    // the second Enter answers: the stand-in for logind is asked to power off, once
-    let g =
-        Greeter::start(&tmp, "answer", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s), ("YGGDRASIL_GREETER_TEST_KEYS", "\t\t\t\n\n")]);
+    // the second Enter, once the question is there, answers: the stand-in for logind is asked to power off, once
+    let keys = "\t\t\t\n\u{17}\n";
+    let g = Greeter::start(&tmp, "answer", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s), ("YGGDRASIL_GREETER_TEST_KEYS", keys)]);
+    g.wait_for(|p| green(p) > 1500);
+    std::fs::write(tmp.join("gate"), "").unwrap();
     g.wait_for(|_| std::fs::read_to_string(&log).is_ok_and(|s| !s.is_empty()));
     std::thread::sleep(Duration::from_secs(1));
     drop(g);
@@ -266,8 +289,7 @@ fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_d
     std::fs::remove_file(&log).unwrap();
 
     // the on-screen keyboard (YGG-32): a click on its button beside the field (Ctrl+O in the test's keys clicks it where it was
-    // drawn) draws the keyboard along the bottom of the main display, and nowhere else; no power button is pressed. (Here, in
-    // turn, rather than in a test of its own: another cage at the same time slows CI's.)
+    // drawn) draws the keyboard along the bottom of the main display, and nowhere else; no power button is pressed.
     let bottom = |p: &(usize, usize, Vec<u8>)| -> Vec<u8> {
         let (w, h, rgb) = (p.0, p.1, &p.2);
         let sw = w / SCREENS;
@@ -291,9 +313,7 @@ fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_d
 #[cfg(feature = "test-auth")]
 #[test]
 fn the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_picks_the_session_and_the_account() {
-    if !tools() {
-        return;
-    }
+    let Some(_turn) = tools() else { return };
     let tmp = std::env::temp_dir().join(format!("ygg-greeter-access-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
@@ -368,6 +388,190 @@ fn the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_pic
     assert_eq!(got[2]["type"].as_str(), Some("start_session"));
     assert_eq!(got[2]["cmd"], serde_json::json!(["start-second"]), "the session tapped: {got:?}");
     assert!(got[2]["env"].as_array().is_some_and(|e| e.iter().any(|v| v == "XDG_CURRENT_DESKTOP=Second")), "{got:?}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// logind's list while programs are updated, and what the operating system says of an update that left something to repair
+/// (docs/CONTRACTS.md).
+#[cfg(feature = "test-auth")]
+const HELD: &str = "a(ssssuu) 1 \"shutdown:sleep:handle-lid-switch\" \"Software update\" \"Programs are being installed, updated or removed.\" \"block\" 0 4711\n";
+#[cfg(feature = "test-auth")]
+const NOTE: &str = r#"{"command":"run0 labyrinth-package-hold repair","packages":["linux-cachyos"],"text":"The kernel linux-cachyos does not have all of the files to start with. Please do not restart, switch off or hibernate before that is repaired.","title":"This computer may not start again"}"#;
+#[cfg(feature = "test-auth")]
+const MAY_RESTART: &str = r#"{"command":"run0 labyrinth-package-hold repair","may_restart":true,"packages":["linux-cachyos"],"text":"The update could not finish /boot/initramfs-linux-cachyos-fallback.img. This computer starts by itself without that.","title":"Some start-up files are not finished"}"#;
+
+/// Restart on the login screen (YGG-558) while something stands in the way or nothing does: what the first press shows, what the
+/// second one does, and what reached the stand-in for logind. All of it in high contrast: without a wallpaper a picture takes the
+/// test build a twentieth of the time, and one case is about the moment in which a letter shows.
+#[cfg(feature = "test-auth")]
+#[test]
+fn a_restart_is_asked_after_what_stands_in_its_way() {
+    let Some(_turn) = tools() else { return };
+    let tmp = std::env::temp_dir().join(format!("ygg-greeter-hold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let chosen = tmp.join("display.conf");
+    std::fs::write(&chosen, "main_connector = HEADLESS-2\n").unwrap();
+    std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let look = tmp.join("accessibility.conf");
+    std::fs::write(&look, "high_contrast = yes\n").unwrap();
+    std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(tmp.join("state.json"), r#"{"done":61,"packages":290,"text":"Updating 61/290"}"#).unwrap();
+    let log = tmp.join("power.log");
+    let read = |name: &str| std::fs::read_to_string(tmp.join(name)).unwrap_or_default();
+    let write = |name: &str, text: Option<&str>| match text {
+        Some(t) => std::fs::write(tmp.join(name), t).unwrap(),
+        None => drop(std::fs::remove_file(tmp.join(name))),
+    };
+    // nothing of the case before
+    let begin = |holds: Option<&str>, note: Option<&str>| {
+        for (name, text) in [("holds", holds.or(Some(NOTHING_HOLDS))), ("slow", holds.is_none().then_some("")), ("note.json", note)] {
+            write(name, text);
+        }
+        for name in ["asked", "gate", "power.log"] {
+            write(name, None);
+        }
+    };
+    let start = |name: &str, keys: &str, power: &Path| {
+        let power = ("YGGDRASIL_GREETER_TEST_POWER", power.to_str().unwrap());
+        // (two accounts: the first touch shows their drop-down, so a tap is known to have come)
+        let two = ("YGGDRASIL_GREETER_USERS", "example,demo");
+        let look = ("YGGDRASIL_GREETER_ACCESSIBILITY", look.to_str().unwrap());
+        Greeter::start(&tmp, name, &chosen, &[power, two, look, ("YGGDRASIL_GREETER_TEST_KEYS", keys)])
+    };
+    // on the main (middle) screen: how many pixels between two of its columns and below a row are in a colour
+    type Shot = (usize, usize, Vec<u8>);
+    let count = |p: &Shot, from: usize, to: usize, top: usize, colour: &dyn Fn((u8, u8, u8)) -> bool| {
+        let sw = p.0 / SCREENS;
+        (top..p.1).flat_map(|y| (sw + from..sw + to).map(move |x| (x, y))).filter(|&(x, y)| colour(at(p, x, y))).count()
+    };
+    // the box is known by its edge, in the left half: nothing else there has that colour
+    let (accent, amber) = ((62, 170, 134), (255, 196, 70));
+    let boxed = |p: &Shot| [amber, accent].into_iter().find(|&c| count(p, 0, p.0 / SCREENS / 2, 0, &|at| at == c) > 100);
+    // a button at the bottom right asks: it is in the accent then
+    let asks = |p: &Shot| count(p, p.0 / SCREENS - 560, p.0 / SCREENS, p.1 - 100, &|at| at == accent) > 1500;
+    // the line under the field says that something was refused, in the one red there is
+    let red = |(r, g, b): (u8, u8, u8)| r > g.saturating_add(20) && r > b.saturating_add(20);
+    let line = |p: &Shot| count(p, p.0 / SCREENS / 2, p.0 / SCREENS, 0, &red) > 100;
+    let is = |p: &Shot| (boxed(p), asks(p));
+
+    let sleep_held = HELD.replace("shutdown:sleep:handle-lid-switch", "sleep");
+    for (name, holds, note, edged, question) in [
+        ("hold", Some(HELD), None, Some(accent), false),
+        ("hold-and-note", Some(HELD), Some(NOTE), Some(accent), false),
+        ("note", Some(NOTHING_HOLDS), Some(NOTE), Some(amber), true),
+        ("note-may-restart", Some(NOTHING_HOLDS), Some(MAY_RESTART), None, true),
+        // (what holds only sleep holds back no restart)
+        ("sleep-hold", Some(&sleep_held), None, None, true),
+        ("silent", None, None, None, true),
+        ("silent-and-note", None, Some(NOTE), Some(amber), true),
+        ("nothing", Some(NOTHING_HOLDS), None, None, true),
+    ] {
+        begin(holds, note);
+        let g = start(name, "\t\t\n\u{17}\n", &log);
+        let first = g.wait_for(|p| is(p) == (edged, question));
+        assert_eq!(is(&first), (edged, question), "{name}: the box and the question after one press");
+        assert_eq!((read("asked").lines().count(), read("power.log").as_str()), (1, ""), "{name}: one look, and nothing done yet");
+        // (past the moment in which a second press does not count)
+        std::thread::sleep(Duration::from_secs(1));
+        write("gate", Some(""));
+        if question {
+            g.wait_for(|_| !read("power.log").is_empty());
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!((read("power.log").as_str(), read("asked").lines().count()), ("reboot\n", 1), "{name}: the second press");
+        } else {
+            let again = g.wait_for(|p| read("asked").lines().count() == 2 && is(p) == (edged, question));
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!((read("asked").lines().count(), read("power.log").as_str()), (2, ""), "{name}: it only looks again");
+            assert_eq!(is(&again), (edged, question), "{name}: the box is there again");
+        }
+    }
+
+    // logind says no after all (a file in a folder that is not there): a box says so and why when that is known, else the line does
+    for (name, keys, holds, looks, edged) in [
+        // a hold that came after the question
+        ("refused", "\t\t\n\u{17}\n", HELD, 2, Some(accent)),
+        // (what holds only sleep is no reason for this)
+        ("refused-and-no-reason", "\t\t\n\u{17}\n", &sleep_held, 2, None),
+        // Suspend does not look before it asks
+        ("suspend-refused", "\t\n\u{17}\n", &sleep_held, 1, Some(accent)),
+    ] {
+        begin(Some(NOTHING_HOLDS), None);
+        let g = start(name, keys, &tmp.join("none/power.log"));
+        let question = g.wait_for(asks);
+        assert_eq!(
+            (is(&question), line(&question), read("asked").lines().count()),
+            ((None, true), false, looks - 1),
+            "{name}: the question"
+        );
+        write("holds", Some(holds));
+        std::thread::sleep(Duration::from_secs(1));
+        write("gate", Some(""));
+        let refused = g.wait_for(|p| boxed(p).is_some() || line(p));
+        let said = (is(&refused), line(&refused), read("asked").lines().count());
+        assert_eq!(said, ((edged, false), edged.is_none(), looks), "{name}: the answer");
+    }
+
+    // a finger on the box of a note may only follow what somebody reads: nothing changes. Beside it, it takes the question back,
+    // also on the black of another screen
+    let tapped = |g: &Greeter, before: &Shot, then: (Option<(u8, u8, u8)>, bool)| {
+        let sw = before.0 / SCREENS;
+        let corner =
+            |p: &Shot| (20..90).flat_map(|y| (20..300).map(move |x| (sw + x, y))).filter(|&(x, y)| at(p, x, y) != at(before, x, y)).count();
+        write("gate", Some(""));
+        let after = g.wait_for(|p| corner(p) > 500 && is(p) == then);
+        assert!(corner(&after) > 500, "the finger came");
+        assert_eq!(is(&after), then, "the box and the question after a tap");
+    };
+    begin(Some(NOTHING_HOLDS), Some(NOTE));
+    let g = start("note-touched", "\t\t\n\u{17}\u{2}\u{17}\u{18}", &log);
+    let before = g.wait_for(|p| is(p) == (Some(amber), true));
+    tapped(&g, &before, (Some(amber), true));
+    tapped(&g, &before, (None, false));
+    drop(g);
+    // one on the box of a hold, which asks nothing, sends it away
+    begin(Some(HELD), None);
+    let g = start("hold-touched", "\t\t\n\u{17}\u{2}", &log);
+    let before = g.wait_for(|p| is(p) == (Some(accent), false));
+    tapped(&g, &before, (None, false));
+    assert_eq!((read("asked").lines().count(), read("power.log").as_str()), (1, ""), "no button was pressed");
+    drop(g);
+
+    // without an answer the question goes by itself
+    begin(Some(NOTHING_HOLDS), None);
+    let g = start("unanswered", "\t\t\n", &log);
+    g.wait_for(asks);
+    let asked = Instant::now();
+    let after = g.wait_for(|p| !asks(p));
+    assert!(is(&after) == (None, false) && asked.elapsed() > Duration::from_secs(5), "after {:?}", asked.elapsed());
+    assert_eq!(read("power.log"), "", "and nothing was done");
+    drop(g);
+
+    // typing goes to the field while the look still lasts, and takes back the question that is on its way. The look is known by its
+    // process: the letter was drawn during it when it is still there after the picture. (On a slow computer a picture can take
+    // longer than a look may last: then once more.)
+    let looks = |pid: &str| !pid.is_empty() && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "sleep");
+    let during = (0..5).any(|_| {
+        begin(None, None);
+        let g = start("typing", "\t\t\na", &log);
+        // the one dot in the middle of Split's field
+        let typed = |p: &Shot| {
+            let (sw, h) = (p.0 / SCREENS, p.1);
+            let panel = (sw as f32 * 0.34).clamp(420.0, 560.0);
+            at(p, 2 * sw - (panel / 2.0) as usize, h / 2 + 53) == (255, 255, 255)
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !g.shot().is_some_and(|p| typed(&p)) {
+            assert!(Instant::now() < deadline, "the letter typed is in the field");
+        }
+        let during = looks(read("asked").trim());
+        std::thread::sleep(Duration::from_secs(3));
+        let after = g.shot().unwrap();
+        assert!(typed(&after) && !looks(read("asked").trim()), "the look is over");
+        assert_eq!((boxed(&after), asks(&after), read("power.log").as_str()), (None, false, ""), "no question comes afterwards");
+        during
+    });
+    assert!(during, "the letter was drawn while the look lasted");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

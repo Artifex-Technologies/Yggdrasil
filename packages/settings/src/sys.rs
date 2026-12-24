@@ -38,6 +38,21 @@ pub fn spawn(cmd: &str, args: &[&str]) {
     let _ = Command::new(cmd).args(args).spawn();
 }
 
+/// Whether a window open now belongs to a GTK program: its window buttons stay as they are until it is started again (GTK
+/// reads the stylesheet they are written in once). A program that cannot be looked into counts as one.
+pub fn gtk_window_open() -> bool {
+    let Some(d) = desk() else { return false };
+    d.windows().iter().filter_map(|w| w.pid).any(|pid| match std::fs::read(format!("/proc/{pid}/maps")) {
+        Ok(maps) => has_gtk(&maps),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    })
+}
+
+/// Whether GTK 3 or 4 is among the files a program has loaded (its /proc maps).
+fn has_gtk(maps: &[u8]) -> bool {
+    [&b"/libgtk-3.so"[..], b"/libgtk-4.so"].iter().any(|lib| maps.windows(lib.len()).any(|w| w == *lib))
+}
+
 // ---------------------------------------------------------------- About
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -185,7 +200,7 @@ pub struct Network {
     pub air_error: String,
     /// What Settings remembers between visits: when each access point was first and last heard, each network's last lease.
     pub memory: std::sync::Arc<crate::wifimem::Memory>,
-    /// The adapters' hardware addresses (yggdrasil-netjoin, read over D-Bus; none with a fixture), and whether the system gives
+    /// The adapters' hardware addresses (yggdrasil-netjoin, read over D-Bus; with a fixture its own), and whether the system gives
     /// each Wi-Fi network a private address of its own (NetworkManager's configuration): the join window shows them.
     pub addresses: Vec<yggdrasil_netjoin::mac::Adapter>,
     pub private_wifi: bool,
@@ -340,7 +355,7 @@ pub fn network() -> Network {
         air: Default::default(),
         air_error: String::new(),
         memory: Default::default(),
-        addresses: if crate::fixture::get().is_some() { vec![] } else { yggdrasil_netjoin::mac::adapters() },
+        addresses: crate::fixture::get().map_or_else(yggdrasil_netjoin::mac::adapters, |f| f.adapters()),
         private_wifi: crate::fixture::get().is_none() && yggdrasil_netjoin::mac::nm_private_wifi(),
         through: if crate::fixture::get().is_some() {
             None
@@ -1086,8 +1101,6 @@ pub struct Power {
     /// unplugged): a mode's id, or "keep".
     pub plugged_in: String,
     pub on_battery: String,
-    /// On mains power now; None on a computer without a mains supply listed.
-    pub on_mains: Option<bool>,
 }
 
 fn power_conf_path() -> std::path::PathBuf {
@@ -1122,17 +1135,10 @@ pub fn write_power_conf(plugged_in: &str, on_battery: &str) -> Result<(), String
     .map_err(|e| e.to_string())
 }
 
-fn on_mains() -> Option<bool> {
-    let mut seen = false;
-    for d in std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().map(|e| e.path()) {
-        if std::fs::read_to_string(d.join("type")).is_ok_and(|t| t.trim() == "Mains") {
-            seen = true;
-            if std::fs::read_to_string(d.join("online")).is_ok_and(|t| t.trim() == "1") {
-                return Some(true);
-            }
-        }
-    }
-    seen.then_some(false)
+/// A mode chosen for a power source (`plugged`: with the charger in; else on battery) is set at once when the computer under
+/// `root` ("/" outside tests) runs on that source now: that mode. None when it does not or that cannot be told, and for "keep".
+pub fn mode_now(root: &std::path::Path, plugged: bool, mode: &str) -> Option<String> {
+    (mode != "keep" && yggdrasil_conf::power_supply::plugged_in(root) == Some(plugged)).then(|| mode.to_string())
 }
 
 /// What a laptop's firmware is doing with its fans.
@@ -1245,10 +1251,12 @@ pub fn parse_power_limits(json: &str) -> Option<PowerLimits> {
 /// What `gpuunlock status --json` says (/usr/lib/yggdrasil/gpuunlock; its states: Labyrinth OS docs/GPU_UNLOCK.md, "How to use it").
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuUnlock {
-    /// unsupported, supported, armed, unlocked, failed, throttled, secure-boot or no-nvidia
+    /// unsupported, supported, armed, unlocked, failed, throttled, secure-boot, systemd-boot or no-nvidia
     pub state: String,
     pub reason: String,
-    /// Why arming cannot start yet on a supported card (its boot program is not built, the boot menu cannot do one try here).
+    /// Why arming cannot start yet on a supported card (its boot program is not built, the boot menu cannot do one try here);
+    /// on a computer that starts through systemd-boot, with a state recorded before (a result, an earlier version's arming), why
+    /// arming is refused there.
     pub blocker: Option<String>,
     pub since: Option<String>,
     pub ratio: Option<f64>,
@@ -1260,6 +1268,39 @@ impl GpuUnlock {
     /// helper's answer and its log).
     pub fn offered(&self) -> bool {
         !matches!(self.state.as_str(), "unsupported" | "no-nvidia" | "")
+    }
+
+    /// The "Tensor-rate unlock" row's text under its title, and its button (the label, and the helper's command it runs or
+    /// "confirm" for the arming dialog).
+    pub fn row(&self) -> (String, Option<(&'static str, &'static str)>) {
+        let since = self.since.as_deref().and_then(|t| t.get(11..16)).unwrap_or("this start");
+        match self.state.as_str() {
+            "supported" => match &self.blocker {
+                None => ("This card matches tested ones, but the unlock has not been run on this computer. Experimental.".into(), Some(("Add to the boot menu…", "confirm"))),
+                Some(b) => (format!("This card matches a tested one. Not available yet: {b}."), None),
+            },
+            "secure-boot" => ("Needs Secure Boot off: the unlock module is not signed.".into(), None),
+            "systemd-boot" => ("This card matches a tested one, but the unlock's one-try start is not there yet on a computer that starts through systemd-boot: it is made for GRUB's boot menu.".into(), None),
+            "armed" => match &self.blocker {
+                None => ("At the next restart, pick \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu; any other choice starts normally. If the screen stays black for more than a minute, hold the power button and start again: the computer starts normally and the unlock switches itself off.".into(), Some(("Cancel", "disarm"))),
+                // on systemd-boot: the helper's reason (an arming an earlier version of the helper made there, or this start
+                // as the attempt), as there is no boot menu entry to pick
+                Some(_) => (format!("{}.", self.reason.trim_end_matches('.')), Some(("Cancel", "disarm"))),
+            },
+            "unlocked" => (format!("Unlocked since {since}. {}. A restart or sleep locks it again.", self.reason), None),
+            "throttled" => (format!("{}. A restart or sleep locks it again.", self.reason), None),
+            _ => match &self.blocker {
+                None => (self.reason.clone(), Some(("Allow another try…", "reenable"))),
+                // a failed attempt on systemd-boot: no other try can be armed there
+                Some(_) => (
+                    format!(
+                        "{}. Another try is not there yet on a computer that starts through systemd-boot: the one-try start is made for GRUB's boot menu.",
+                        self.reason.trim_end_matches('.')
+                    ),
+                    None,
+                ),
+            },
+        }
     }
 }
 
@@ -1347,18 +1388,7 @@ pub fn power() -> Power {
     let battery = run("/usr/lib/yggdrasil/battery", &["json"]).and_then(|s| parse_battery(&s));
     let laptop_cooling = if battery.is_some() { laptop_cooling() } else { None };
     let (plugged_in, on_battery) = parse_power_conf(&std::fs::read_to_string(power_conf_path()).unwrap_or_default());
-    Power {
-        profile: active,
-        profiles,
-        limits,
-        unlock,
-        idle: read_idle(),
-        battery,
-        laptop_cooling,
-        plugged_in,
-        on_battery,
-        on_mains: on_mains(),
-    }
+    Power { profile: active, profiles, limits, unlock, idle: read_idle(), battery, laptop_cooling, plugged_in, on_battery }
 }
 
 /// What to do as the user stays away, in minutes (0 = never), and whether this computer can sleep and hibernate.
@@ -1553,6 +1583,31 @@ mod ini_tests {
         assert_eq!(parse_power_conf("plugged_in = keep\non_battery = power-saver\n"), ("keep".into(), "power-saver".into()));
     }
 
+    /// YGG-506: a laptop charged by USB-C, whose mains supply is listed but unused, is plugged in.
+    #[test]
+    fn a_mode_is_set_at_once_only_for_the_power_source_in_use() {
+        let root = std::env::temp_dir().join(format!("ygg-settings-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let put = |supply: &str, files: &[(&str, &str)]| {
+            let dir = root.join("sys/class/power_supply").join(supply);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, value) in files {
+                std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
+            }
+        };
+        let now = |plugged: bool| mode_now(&root, plugged, "balanced").is_some();
+        assert_eq!((now(true), now(false)), (false, false), "a desktop");
+        put("BAT0", &[("type", "Battery"), ("status", "Full")]);
+        assert_eq!((now(true), now(false)), (false, false), "no charger listed: it cannot be told");
+        put("AC", &[("type", "Mains"), ("online", "0")]);
+        put("ucsi-source-psy-1", &[("type", "USB"), ("scope", "System"), ("online", "1")]);
+        assert_eq!((now(true), now(false)), (true, false), "charged by USB-C");
+        assert_eq!(mode_now(&root, true, "keep"), None);
+        put("ucsi-source-psy-1", &[("online", "0")]);
+        assert_eq!((now(true), now(false)), (false, true), "pulled out");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn the_lids_settings_go_round_and_set_the_delay() {
         let i = parse_idle("lid_lock = 0\nlid_sleep = 60\nlid_hibernate = 0\n");
@@ -1695,6 +1750,13 @@ pub fn apps() -> Vec<Component> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gtk_program_is_known_by_the_library_it_has_loaded() {
+        let line = |file: &str| format!("7f0000000000-7f0000001000 r-xp 00000000 00:1b 42    {file}\n").into_bytes();
+        assert!(has_gtk(&line("/usr/lib/libgtk-3.so.0.2411.32")) && has_gtk(&line("/usr/lib/libgtk-4.so.1.2400.2")));
+        assert!(!has_gtk(&line("/usr/lib/libQt6Gui.so.6.9.1")) && !has_gtk(&line("/usr/lib/libgtk-layer-shell.so.0")) && !has_gtk(b""));
+    }
+
     #[test]
     fn a_serial_only_device_is_paired_without_connecting() {
         // bluetoothctl says it on its standard output
@@ -2483,9 +2545,49 @@ mod limit_tests {
             .unwrap()
         };
         assert!(!state("no-nvidia").offered());
-        for s in ["supported", "armed", "unlocked", "failed", "throttled", "secure-boot"] {
+        for s in ["supported", "armed", "unlocked", "failed", "throttled", "secure-boot", "systemd-boot"] {
             assert!(state(s).offered(), "{s}");
         }
+        // on systemd-boot: a text of its own, and no button (no arming, and no "Allow another try…")
+        let (sub, button) = state("systemd-boot").row();
+        assert_eq!(
+            sub,
+            "This card matches a tested one, but the unlock's one-try start is not there yet on a computer that starts through systemd-boot: it is made for GRUB's boot menu."
+        );
+        assert_eq!(button, None);
+        assert_eq!(state("supported").row().1, Some(("Add to the boot menu…", "confirm")));
+        assert_eq!(state("failed").row(), ("r".into(), Some(("Allow another try…", "reenable"))));
+        assert_eq!(
+            state("armed").row(),
+            ("At the next restart, pick \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu; any other choice starts normally. If the screen stays black for more than a minute, hold the power button and start again: the computer starts normally and the unlock switches itself off.".into(), Some(("Cancel", "disarm")))
+        );
+        assert_eq!(state("unlocked").row().0, "Unlocked since 09:12. r. A restart or sleep locks it again.");
+        // a state recorded before, on systemd-boot (the helper's arm_blocker says arming is refused there): an arming shows the
+        // helper's reason, never "pick … in the boot menu", and Cancel; a failed attempt says why no other try comes, and has
+        // no button
+        let on_sd = |s: &str, reason: &str| GpuUnlock {
+            state: s.into(),
+            reason: reason.into(),
+            blocker: Some("This computer starts through systemd-boot …".into()),
+            ..Default::default()
+        };
+        let earlier = "Armed earlier, but this computer starts through systemd-boot: its boot menu has no one-try entry to pick; cancelling ends the arming and its power hold";
+        assert_eq!(on_sd("armed", earlier).row(), (format!("{earlier}."), Some(("Cancel", "disarm"))));
+        assert_eq!(
+            on_sd("armed", "This start is the attempt; it is checked once the desktop is up").row().0,
+            "This start is the attempt; it is checked once the desktop is up."
+        );
+        let after =
+            "Another try is not there yet on a computer that starts through systemd-boot: the one-try start is made for GRUB's boot menu.";
+        assert_eq!(
+            on_sd("failed", "Wrong results: 3 of 4096 outputs differ").row(),
+            (format!("Wrong results: 3 of 4096 outputs differ. {after}"), None)
+        );
+        assert_eq!(
+            on_sd("failed", "The last attempt (x) did not reach the desktop. The unlock is off.").row().0,
+            format!("The last attempt (x) did not reach the desktop. The unlock is off. {after}")
+        );
+        assert_eq!(on_sd("unlocked", "r").row().1, None);
         let u = state("unlocked");
         assert_eq!((u.ratio, u.hold, u.since.as_deref()), (Some(2.0), true, Some("2026-10-27T09:12:00")));
         let blocked = parse_gpu_unlock(r#"{"state":"supported","reason":"r","arm_blocker":"not built"}"#).unwrap();

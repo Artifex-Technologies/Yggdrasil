@@ -8,18 +8,19 @@
 //!   ends every finger and a move, resize or drag made with one, and the programs with a finger down are told (wl_touch.cancel,
 //!   also when it comes in a frame of its own, as libinput's does: our Smithay fork); XWayland then ends an X11 program's
 //!   finger, which it hears as the release, during its finger drag too.
-//! - **The pen** lands on the same screen, turned the same way; where it goes from there (tablet-v2 to a program that took
-//!   it, else the pointer) is pen.rs's.
+//! - **The pen** lands on the same screen, turned the same way; who hears it from there (a program that takes pens, or as the
+//!   pointer) is pen.rs's.
 //!
 //! A turned screen (`transform`, the tablet watcher's in a 2-in-1's tablet mode) turns where a touch or the pen lands the same way:
 //! libinput tells the point across the glass as it is built, and `on_glass` finds it in the turned picture.
 //!
 //! **A screen that is off** (idle turned it off; the laptop is awake): a single touch, a brush in a bag, wakes nothing and
 //! reaches no program; two taps within half a second (`DOUBLE_TAP`) turn the screens on, and the lock screen shows if it is
-//! locked. Both taps are the gesture and reach no program. A suspend is different: the touchscreen wakes the laptop by itself.
+//! locked. Both taps are the gesture and reach no program. The pen's tip taps as a finger does; near the glass it is a person's
+//! hand, and activity as the mouse is. A suspend is different: the touchscreen wakes the laptop by itself.
 //!
-//! The hardware backend gives these from libinput (udev.rs); the headless backend from its control socket (`touch-down`,
-//! `touch-move`, `touch-up`, `touch-cancel`), for the tests.
+//! The hardware backend gives these from libinput (udev.rs), the nested window from the compositor it runs in, and the headless
+//! backend from its control socket (`touch-down`, `touch-move`, `touch-up`, `touch-cancel`), for the tests.
 
 use smithay::backend::input::InputTime;
 use smithay::backend::input::{AbsolutePositionEvent, Event, InputBackend, InputEvent, TouchEvent, TouchSlot};
@@ -71,10 +72,19 @@ impl App {
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
         self.wake();
         if !self.power.is_on(&self.touch_output()) {
-            self.tap_on_dark_screen(slot, std::time::Instant::now());
-            return;
+            self.touch_swallowed.push(slot);
+            return self.tap_on_dark_screen(std::time::Instant::now());
+        }
+        if self.waits(self.target_under(pos).map(|(f, _)| f)) {
+            let made_on = self.waits_for();
+            return self.later(move |app| match made_on {
+                Some(x) if !app.target_under(pos).is_some_and(|(on, _)| on.is_x11(&x)) => app.touch_swallowed.push(slot),
+                _ => app.touch_down(slot, pos, time),
+            });
         }
         self.idle_state.notify_activity(&self.seat);
+        // Ctrl held for it is not a tap of Ctrl
+        self.tap = None;
         let touch = match self.seat.get_touch() {
             Some(t) => t,
             None => self.seat.add_touch(),
@@ -91,6 +101,9 @@ impl App {
     }
 
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.touch_motion(slot, pos, time));
+        }
         self.wake();
         if self.touch_swallowed.contains(&slot) {
             return;
@@ -104,6 +117,9 @@ impl App {
     }
 
     pub fn touch_up(&mut self, slot: TouchSlot, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.touch_up(slot, time));
+        }
         self.wake();
         if let Some(i) = self.touch_swallowed.iter().position(|s| *s == slot) {
             self.touch_swallowed.remove(i);
@@ -122,11 +138,10 @@ impl App {
         self.fingers.iter().any(|f| f.serial == serial)
     }
 
-    /// A finger down while the touchscreen's screen is off: the first tap is remembered, a second within `DOUBLE_TAP` turns
-    /// every screen that is off on again and counts as activity (idle starts over, the lock screen shows). Neither reaches a
-    /// program, nor does what the finger does until it lifts.
-    fn tap_on_dark_screen(&mut self, slot: TouchSlot, now: std::time::Instant) {
-        self.touch_swallowed.push(slot);
+    /// A finger or the pen's tip down while the touchscreen's screen is off: the first tap is remembered, a second within
+    /// `DOUBLE_TAP` turns every screen that is off on again and counts as activity (idle starts over, the lock screen shows).
+    /// Neither reaches a program, nor does what the finger or the tip does until it lifts.
+    pub fn tap_on_dark_screen(&mut self, now: std::time::Instant) {
         if !second_tap(self.touch_wake_at, now) {
             self.touch_wake_at = Some(now);
             return;
@@ -144,12 +159,18 @@ impl App {
 
     /// The end of a group of touch changes (libinput says when; the headless commands after each one).
     pub fn touch_frame(&mut self) {
+        if self.waits(None) {
+            return self.later(App::touch_frame);
+        }
         if let Some(touch) = self.seat.get_touch() {
             touch.frame(self);
         }
     }
 
     pub fn touch_cancel(&mut self) {
+        if self.waits(None) {
+            return self.later(App::touch_cancel);
+        }
         self.touch_swallowed.clear();
         self.fingers.clear();
         if let Some(touch) = self.seat.get_touch() {
@@ -157,10 +178,12 @@ impl App {
         }
     }
 
-    /// Touch and pen input from a device (libinput): true when the event was one of these.
-    pub fn on_touch<B: InputBackend>(&mut self, event: &InputEvent<B>) -> bool {
+    /// Touch and pen input from a device (libinput, `own_device`) or the nested window (winit): true when the event was one of
+    /// these. A device's point is on the glass as it is built, so a turned screen turns it back; the window's is on its picture
+    /// as shown, never turned (the nested output's own transform is only how OpenGL draws it).
+    pub fn on_touch<B: InputBackend>(&mut self, event: &InputEvent<B>, own_device: bool) -> bool {
         let area = self.touch_area();
-        let turn = self.touch_output().current_transform();
+        let turn = if own_device { self.touch_output().current_transform() } else { Transform::Normal };
         // libinput's point across the glass (0 to 1), in the turned picture, in the space of all screens
         let at = |p: Point<f64, Logical>| on_glass(turn, area.size, p.x, p.y) + area.loc.to_f64();
         // libinput gives a point scaled to a size: 1 by 1 gives it from 0 to 1, as the glass is built

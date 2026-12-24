@@ -446,6 +446,20 @@ fn the_list_is_the_scripts_json() {
     );
 }
 
+#[test]
+fn a_password_file_that_is_not_utf8_stops_it_with_the_error_after_its_name() {
+    // it added "the Python script stopped here with a traceback" (YGG-487): there is no script
+    let w = access();
+    fs::write(w.d.join("passwd"), b"ada:x:1000:1000:Ad\xe9:/home/ada:/bin/bash\n").unwrap();
+    let r = w.run(&["list"], "", &[], &[]);
+    assert_eq!((r.code, r.stdout.as_str()), (1, ""));
+    let passwd = w.d.join("passwd");
+    assert_eq!(
+        r.stderr,
+        format!("account: unexpected error: UnicodeDecodeError: {}: invalid utf-8 sequence of 1 bytes from index 18\n", passwd.display())
+    );
+}
+
 /// Writes an executable script with `install -m 755`, a program of its own, so that no thread of this test process ever holds
 /// it open for writing: another test's program started meanwhile would inherit that handle until its exec, and running the
 /// script then fails with "Text file busy" (ETXTBSY).

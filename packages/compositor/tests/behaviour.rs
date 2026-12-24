@@ -334,6 +334,16 @@ fn shortcuts_maximize_snap_and_minimize() {
     assert_eq!(comp.focus(), "none");
     let pic = comp.screenshot("HEADLESS-1");
     assert_eq!(pic.count((600, 284, 400, 300), RGB_BLUE), 0, "a minimized window is not drawn");
+
+    // brought back it is on its half again, and its own place and size are not forgotten: maximized and restored, it has them
+    comp.must(&format!("activate {}", number_of(&comp, "test.w")));
+    assert_eq!(comp.window("test.w").unwrap().rect(), (0, 32, 800, 804));
+    comp.must("key super+Up");
+    c.roundtrip();
+    settle(&comp, &mut c, &w, "test.w", BLUE);
+    comp.must("key super+Up");
+    c.roundtrip();
+    assert_eq!(settle(&comp, &mut c, &w, "test.w", BLUE).rect(), (600, 284, 400, 300));
 }
 
 #[test]
@@ -821,6 +831,59 @@ fn a_locker_that_dies_leaves_the_screen_locked() {
     assert!(comp.screenshot("HEADLESS-1").count((0, 0, 800, 600), RGB_BLUE) > 0);
 }
 
+/// A lock given up (`destroy`) once it was confirmed never unlocks the session: a protocol error, and the session stays locked
+/// with nothing of it shown. The next locker takes over and can unlock, and the session is usable again. A refused locker's lock
+/// given up leaves the lock another program holds alone. (One given up before `locked`: tests/lock.rs.)
+#[test]
+fn a_confirmed_lock_given_up_never_unlocks_the_session() {
+    let _l = limit(60, "a lock given up");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let mut c = comp.connect();
+    let w = c.window("test.secret", "Secret");
+    c.draw(&w, (400, 300), BLUE);
+    c.roundtrip();
+    let mut a = comp.connect();
+    let mgr: ExtSessionLockManagerV1 = a.globals.bind(&a.qh, 1..=1, ()).expect("ext-session-lock");
+    let lock = mgr.lock(&a.qh, ());
+    a.until("locked", |s| s.locked);
+    lock.destroy();
+    // (the lock object is gone on this side, so the error names none: only its code tells)
+    let e = a.protocol_error("a confirmed lock given up");
+    assert_eq!(e.code, 0, "invalid_destroy: {e:?}");
+    drop(a);
+    assert_eq!(comp.must("lock"), ["locked"], "a confirmed lock given up leaves the session locked");
+    let pic = comp.screenshot("HEADLESS-1");
+    assert_eq!(pic.count((0, 0, 800, 600), RGB_BLUE), 0, "nothing of the session shows");
+    c.roundtrip();
+
+    // the next locker takes over
+    let mut l = comp.connect();
+    let mgr: ExtSessionLockManagerV1 = l.globals.bind(&l.qh, 1..=1, ()).unwrap();
+    let lock = mgr.lock(&l.qh, ());
+    let s = l.compositor.create_surface(&l.qh, ());
+    let _ls = lock.get_lock_surface(&s, &l.wl_outputs[0], &l.qh, 0);
+    l.until("the next locker holds the lock", |s| s.locked && !s.lock_sizes.is_empty());
+    let b = l.buffer(800, 600, RED);
+    s.attach(Some(&b), 0, 0);
+    s.commit();
+    l.roundtrip();
+    // a refused locker gives its own lock up
+    let mut r = comp.connect();
+    let mgr2: ExtSessionLockManagerV1 = r.globals.bind(&r.qh, 1..=1, ()).unwrap();
+    let refused = mgr2.lock(&r.qh, ());
+    r.until("refused", |s| s.lock_finished);
+    refused.destroy();
+    r.roundtrip();
+    assert_eq!(comp.must("lock"), ["locked", "HEADLESS-1\t800x600"], "the lock another program holds stays");
+    assert_eq!(comp.screenshot("HEADLESS-1").count((0, 0, 800, 600), RGB_RED), 800 * 600, "and is still shown");
+    // and its own locker unlocks
+    lock.unlock_and_destroy();
+    l.roundtrip();
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+    assert_eq!(comp.focus(), "window\ttest.secret\tSecret", "the window has the keyboard again");
+    assert!(comp.screenshot("HEADLESS-1").count((0, 0, 800, 600), RGB_BLUE) > 0, "and shows");
+}
+
 #[test]
 fn only_the_media_keys_work_on_the_lock_screen() {
     let _l = limit(30, "media keys while locked");
@@ -859,41 +922,6 @@ fn only_the_media_keys_work_on_the_lock_screen() {
     l.roundtrip();
     comp.must("key super+e");
     assert!(ran("files"), "unlocked, Super+E runs again");
-}
-
-/// One screen copy through wlr-screencopy: the picture, and the copy's events.
-fn copy(
-    c: &mut Client,
-    mgr: &ZwlrScreencopyManagerV1,
-    output: usize,
-    region: Option<(i32, i32, i32, i32)>,
-    with_damage: bool,
-) -> (Picture, CopyState) {
-    let i = c.state.copies.len();
-    c.state.copies.push(CopyState::default());
-    let o = c.wl_outputs[output].clone();
-    let frame = match region {
-        None => mgr.capture_output(0, &o, &c.qh, i),
-        Some((x, y, w, h)) => mgr.capture_output_region(0, &o, x, y, w, h, &c.qh, i),
-    };
-    c.until("the copy's buffer size", |s| s.copies[i].buffer_done || s.copies[i].failed);
-    let (fmt, w, h, stride) = c.state.copies[i].buffer.expect("a buffer size");
-    assert_eq!(fmt, 1, "XRGB8888");
-    let (pool, file) = c.pool((stride * h) as i32);
-    let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, wayland_client::protocol::wl_shm::Format::Xrgb8888, &c.qh, ());
-    pool.destroy();
-    if with_damage {
-        frame.copy_with_damage(&buf);
-    } else {
-        frame.copy(&buf);
-    }
-    c.until("the copy", |s| s.copies[i].ready || s.copies[i].failed);
-    assert!(!c.state.copies[i].failed, "the copy failed");
-    let mut data = vec![0u8; (stride * h) as usize];
-    file.read_exact_at(&mut data, 0).unwrap();
-    frame.destroy();
-    buf.destroy();
-    (Picture::from_xrgb(w as usize, h as usize, stride as usize, &data), c.state.copies[i].clone())
 }
 
 #[test]

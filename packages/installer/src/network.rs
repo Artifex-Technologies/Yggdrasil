@@ -11,10 +11,12 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, Align2, CornerRadius, FontId, RichText, Sense, Stroke};
-use yggdrasil_netjoin::join::Request;
+use yggdrasil_netjoin::join::{is_length, Request, REFUSED};
 use yggdrasil_netjoin::list::{nmcli, Snapshot, Wifi};
 use yggdrasil_netjoin::mac::{self, Adapter};
 use yggdrasil_ui::theme::Palette;
+
+use crate::keyboard::{entered, steady, Keyboard, Stop};
 
 /// What the page (and the summary) says while the computer is offline.
 pub const OFFLINE_NOTE: &str = "Without a network the system may not get everything it needs: drivers and software for the devices \
@@ -218,8 +220,35 @@ enum Msg {
     Read(Snapshot),
     /// The adapters only (the watch on the other pages): the networks and addresses stay as they were.
     Adapters(Snapshot),
-    Joined(String, Result<(), String>, Snapshot),
+    Joined(Request, Result<(), String>, Snapshot),
     Radio(Result<(), String>, Snapshot),
+}
+
+/// What the open form's fields say under them (YGG-504), since the form was opened or its last join began: a field left empty
+/// says what it needs, and a refused password, or one of a length that none has, says so until another is typed.
+#[derive(Default)]
+struct Fields {
+    name: Field,
+    password: Field,
+    /// The last join was given a password: only then can one have been refused.
+    given: bool,
+    /// What is wrong with that password.
+    wrong: Option<String>,
+}
+
+/// Whether a field was left since the form was opened. It had to have the keyboard in this form first: the one of a form opened
+/// in the same place before loses it as this one opens, and egui takes the two for the same field.
+#[derive(Default)]
+struct Field {
+    had: bool,
+    left: bool,
+}
+
+impl Field {
+    fn look(&mut self, r: &egui::Response) {
+        self.had |= r.has_focus();
+        self.left |= self.had && r.lost_focus();
+    }
 }
 
 pub struct Net {
@@ -231,9 +260,10 @@ pub struct Net {
     /// The open form: a network's password (and address choice), or a hidden network's name, security and password. The
     /// password leaves with the join and is not kept.
     pub form: Option<Request>,
+    fields: Fields,
     /// The network being joined.
     pub joining: Option<String>,
-    /// The last join's outcome: (it worked, what to say).
+    /// The last join's outcome: (it worked, what to say). A refused password goes to its field while that is shown (`form`).
     pub message: Option<(bool, String)>,
     /// Online by cable, or without a Wi-Fi adapter, as Welcome was left: the page is not shown.
     pub skip_page: bool,
@@ -245,9 +275,13 @@ pub struct Net {
     pub new_adapter: bool,
     /// A join worked (the page returns to where the person came from, when they came from further on).
     pub joined: bool,
-    /// A form was just opened: the page scrolls it into view (on this many frames: the first one may not know the page's full
-    /// height yet).
+    /// A form was just opened: it has the keyboard, and the page scrolls it into view (on this many frames: the first one may not
+    /// know the page's full height yet).
     pub scroll_to_form: u8,
+    /// A rescan, or Wi-Fi being switched on, is under way (`free`).
+    asked: bool,
+    /// Where the keyboard goes now that what the person asked for is done.
+    pub then: Option<Stop>,
 }
 
 impl Net {
@@ -258,6 +292,7 @@ impl Net {
             read_at: None,
             pending: None,
             form: None,
+            fields: Fields::default(),
             joining: None,
             message: None,
             skip_page: false,
@@ -266,6 +301,8 @@ impl Net {
             new_adapter: false,
             joined: false,
             scroll_to_form: 0,
+            asked: false,
+            then: None,
         }
     }
 
@@ -383,6 +420,7 @@ impl Net {
         let Some(rx) = &self.pending else { return };
         let Ok(m) = rx.try_recv() else { return };
         self.pending = None;
+        self.asked = false;
         match m {
             Msg::Read(s) => self.take(s),
             Msg::Adapters(a) => {
@@ -393,11 +431,12 @@ impl Net {
             }
             Msg::Radio(r, s) => {
                 self.take(s);
+                self.then = Some(Stop::First);
                 if let Err(e) = r {
                     self.message = Some((false, e));
                 }
             }
-            Msg::Joined(ssid, r, s) => {
+            Msg::Joined(asked, r, s) => {
                 self.take(s);
                 self.joining = None;
                 self.read_at = Some(Instant::now());
@@ -405,16 +444,37 @@ impl Net {
                     Ok(()) => {
                         self.form = None;
                         self.joined = true;
-                        (true, format!("Connected to “{ssid}”. The installed system keeps this network."))
+                        self.then = Some(Stop::Next);
+                        (true, format!("Connected to “{}”. The installed system keeps this network.", asked.ssid))
                     }
-                    Err(e) => (false, e),
+                    Err(e) => {
+                        // a password too short or too long never left the page: it stays to be put right
+                        if let Some(f) = self.form.as_mut().filter(|_| is_length(&e)) {
+                            f.password = asked.password;
+                        }
+                        // the form opens again, and with it what it says of the password: into view, as when it was opened
+                        self.scroll_to_form = 2;
+                        (false, e)
+                    }
                 });
             }
         }
     }
 
+    /// Whether what the person asks for can start now: the page's own look, if one is under way, is dropped for it, what they
+    /// asked for before is not. (The buttons for it are not greyed out meanwhile: that would take the keyboard away from them
+    /// at every look.)
+    fn free(&mut self) -> bool {
+        if self.asked || self.joining.is_some() {
+            return false;
+        }
+        self.pending = None;
+        self.asked = true;
+        true
+    }
+
     pub fn rescan(&mut self, ctx: &egui::Context) {
-        if self.pending.is_none() {
+        if self.free() {
             let (rescan, read) = (self.backend.rescan, self.backend.read);
             self.read_at = Some(Instant::now());
             self.run(ctx, move || {
@@ -425,7 +485,7 @@ impl Net {
     }
 
     pub fn radio_on(&mut self, ctx: &egui::Context) {
-        if self.pending.is_none() {
+        if self.free() {
             let (on, read) = (self.backend.radio_on, self.backend.read);
             self.message = None;
             self.run(ctx, move || {
@@ -436,8 +496,24 @@ impl Net {
         }
     }
 
+    /// Opens a network's form, nothing typed in it yet.
+    fn open(&mut self, r: Request) {
+        self.form = Some(r);
+        self.fields = Fields::default();
+        self.scroll_to_form = 2;
+    }
+
+    /// `--demo error-network-password-refused|error-network-password-short`: this network's form, just not joined with
+    /// `password`, and `why`.
+    pub fn demo_not_joined(&mut self, ssid: &str, password: &str, why: &str) {
+        self.open(Request::new(ssid, password));
+        self.fields.given = true;
+        self.message = Some((false, why.into()));
+    }
+
     /// Join what the form says (an open network: `Request::new(name, "")`). The password leaves this page with the join and is
-    /// not kept; the form stays open (empty password) to try again when it did not work.
+    /// not kept; the form stays open to try again when it did not work, empty but for a password NetworkManager was never given
+    /// (too short or too long).
     pub fn join(&mut self, ctx: &egui::Context, r: Request) {
         if self.pending.is_some() && self.joining.is_none() {
             // a look is under way: its answer is dropped, the join's own look follows it
@@ -450,12 +526,13 @@ impl Net {
             f.password.clear();
         }
         let (join, read) = (self.backend.join, self.backend.read);
-        let ssid = r.ssid.clone();
-        self.joining = Some(ssid.clone());
+        self.joining = Some(r.ssid.clone());
+        self.asked = false;
         self.message = None;
+        self.fields = Fields { given: !r.password.is_empty(), ..Fields::default() };
         self.run(ctx, move || {
             let done = join(&r);
-            Msg::Joined(ssid, done, read())
+            Msg::Joined(r, done, read())
         });
     }
 }
@@ -479,8 +556,11 @@ fn marks(p: &egui::Painter, rect: egui::Rect, pal: &Palette, w: &Wifi, fg: egui:
     }
 }
 
-fn row_frame(ui: &mut egui::Ui, pal: &Palette, accent: bool, open: bool) -> (egui::Rect, egui::Response) {
-    let (rect, r) = ui.allocate_exact_size(vec2(460.0, 36.0), Sense::click());
+/// The frame of a row, with an id after its `name`: the list is read again every few seconds, and the keyboard stays with the
+/// network, not with its place.
+fn row_frame(ui: &mut egui::Ui, pal: &Palette, name: &str, accent: bool, open: bool) -> (egui::Rect, egui::Response) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(460.0), 36.0), Sense::hover());
+    let r = ui.interact(rect, ui.scope_id().with(("network", name)), Sense::click());
     let fill = if accent {
         pal.accent
     } else if r.hovered() || open {
@@ -498,7 +578,7 @@ fn row_frame(ui: &mut egui::Ui, pal: &Palette, accent: bool, open: bool) -> (egu
 /// A network's row: to screen readers a button named after the network, whether it is secured, its signal and whether this
 /// computer is on it the description, expanded while its form is open under it.
 fn wifi_row(ui: &mut egui::Ui, pal: &Palette, w: &Wifi, open: bool) -> egui::Response {
-    let (rect, r) = row_frame(ui, pal, w.in_use, open);
+    let (rect, r) = row_frame(ui, pal, &w.ssid, w.in_use, open);
     crate::readers::button(&r, &w.ssid);
     crate::readers::describe(&r, &wifi_said(w));
     r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(open));
@@ -526,7 +606,7 @@ fn wifi_said(w: &Wifi) -> String {
 
 /// An address with a Copy button beside it.
 fn address_line(ui: &mut egui::Ui, pal: &Palette, text: &str, mac: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("{text} {mac}")).color(pal.dim));
         if ui.small_button("Copy").on_hover_text("Copy the address").clicked() {
             ui.ctx().copy_text(mac.to_string());
@@ -542,19 +622,40 @@ enum FormAct {
 
 /// The form under a network's row, or the hidden network's: its name and security (hidden), the password (when it asks for
 /// one), the address the network will see with the choice of this computer's real one (while the system gives each network a
-/// private address), Join and Cancel.
-fn form(ui: &mut egui::Ui, pal: &Palette, f: &mut Request, snap: &Snapshot, scroll: &mut u8) -> FormAct {
+/// private address), Join and Cancel. What is wrong with the name or the password is under its field, as on the Account page.
+/// Opened, its first field to fill in has the keyboard; Enter goes from the name to the password, and in the last field it
+/// joins, or goes to the name that is missing.
+/// Each field and its message share a scope: egui tells widgets apart by their place among the others, and a message that comes
+/// or goes must not take the keyboard away from what is below it.
+fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> FormAct {
+    let Net { form: Some(f), fields, message, scroll_to_form: scroll, .. } = net else { return FormAct::None };
     let mut act = FormAct::None;
     let asks = if f.hidden { f.secured } else { snap.networks.iter().find(|w| w.ssid == f.ssid).is_none_or(|w| w.secured) };
+    // the field to fill in has the keyboard as the form opens, and keeps it when the mouse chose something beside it
+    let opened = *scroll > 0;
+    let wanted = |ui: &egui::Ui| opened || ui.input(|i| i.pointer.any_click()) && ui.memory(|m| m.focused().is_none());
     let shown = egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 0, top: 6, bottom: 6 }).show(ui, |ui| {
         let mut enter = false;
+        let mut name = None;
+        let mut to_password = false;
         if f.hidden {
-            let name = ui
-                .add(egui::TextEdit::singleline(&mut f.ssid).hint_text("Network name").desired_width(300.0).margin(vec2(8.0, 6.0)))
-                .accessible_name("Network name");
-            if f.ssid.is_empty() && ui.memory(|m| m.focused().is_none()) {
-                name.request_focus();
-            }
+            ui.scope(|ui| {
+                let r = ui
+                    .add(egui::TextEdit::singleline(&mut f.ssid).hint_text("Network name").desired_width(300.0).margin(vec2(8.0, 6.0)))
+                    .accessible_name("Network name");
+                // (a name already there is only gone back to when nothing else is to be typed)
+                if wanted(ui) && (f.ssid.is_empty() || !asks) {
+                    r.request_focus();
+                }
+                to_password = entered(&r) && asks;
+                enter = entered(&r) && !asks;
+                fields.name.look(&r);
+                // (only spaces are no name either)
+                if f.ssid.trim().is_empty() && (fields.name.left || !f.ssid.is_empty()) {
+                    crate::mark_field(ui, pal, &r, "Type the network's name");
+                }
+                name = Some(r);
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label("Security");
@@ -575,17 +676,34 @@ fn form(ui: &mut egui::Ui, pal: &Palette, f: &mut Request, snap: &Snapshot, scro
             });
             ui.add_space(4.0);
         }
+        // the last field, where Enter joins
+        let mut last = name.clone();
         if asks {
             let hint = if f.hidden || f.ssid.is_empty() { "Password".to_string() } else { format!("Password for “{}”", f.ssid) };
-            let r = ui
-                .add(
-                    egui::TextEdit::singleline(&mut f.password).hint_text(&hint).password(true).desired_width(300.0).margin(vec2(8.0, 6.0)),
-                )
-                .accessible_name(hint);
-            if ui.memory(|m| m.focused().is_none()) && !(f.hidden && f.ssid.is_empty()) {
-                r.request_focus();
+            if fields.given {
+                if let Some((_, m)) = message.take_if(|(ok, m)| !*ok && (m == REFUSED || is_length(m))) {
+                    fields.wrong = Some(if is_length(&m) { m } else { not_joined(&m) });
+                }
             }
-            enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.scope(|ui| {
+                let edit = egui::TextEdit::singleline(&mut f.password).hint_text(&hint).password(true);
+                let r = ui.add(edit.desired_width(300.0).margin(vec2(8.0, 6.0))).accessible_name(hint);
+                enter = entered(&r);
+                if to_password || wanted(ui) && !(f.hidden && f.ssid.is_empty()) {
+                    r.request_focus();
+                }
+                fields.password.look(&r);
+                fields.password.left |= enter;
+                if r.changed() {
+                    fields.wrong = None;
+                }
+                if let Some(wrong) = &fields.wrong {
+                    crate::mark_field(ui, pal, &r, wrong);
+                } else if fields.password.left && f.password.is_empty() {
+                    crate::mark_field(ui, pal, &r, "Type the network's password");
+                }
+                last = Some(r);
+            });
             ui.add_space(4.0);
         }
         if snap.private_wifi {
@@ -615,8 +733,14 @@ fn form(ui: &mut egui::Ui, pal: &Palette, f: &mut Request, snap: &Snapshot, scro
         let ready = !f.ssid.trim().is_empty() && (!asks || !f.password.is_empty());
         ui.horizontal(|ui| {
             let b = egui::Button::new(RichText::new("Join").color(pal.on_accent())).fill(pal.accent).min_size(vec2(70.0, 30.0));
-            if (ui.add_enabled(ready, b).clicked() || enter) && ready {
+            let join = ui.add_enabled(ready, b);
+            if opened && last.is_none() {
+                join.request_focus();
+            }
+            if ready && (join.clicked() || enter) {
                 act = FormAct::Join;
+            } else if let Some(field) = if f.ssid.trim().is_empty() { &name } else { &last }.as_ref().filter(|_| enter) {
+                field.request_focus();
             }
             if ui.button("Cancel").clicked() {
                 act = FormAct::Cancel;
@@ -630,8 +754,13 @@ fn form(ui: &mut egui::Ui, pal: &Palette, f: &mut Request, snap: &Snapshot, scro
     act
 }
 
-/// The page itself.
-pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net) {
+/// What is said of a join that did not work.
+fn not_joined(why: &str) -> String {
+    format!("{why} Nothing was saved; check it and try again.")
+}
+
+/// The page itself. Opened while the computer is offline, its first network has the keyboard; online, Next.
+pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyboard) {
     let ctx = ui.ctx().clone();
     let st = net.state();
     let snap = net.snap.clone().unwrap_or_default();
@@ -699,9 +828,19 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net) {
         ui.add_space(4.0);
         if !snap.wifi_on {
             ui.label("Wi-Fi is switched off.");
-            if ui.add_enabled(!net.busy(), egui::Button::new("Turn on Wi-Fi").min_size(vec2(140.0, 30.0))).clicked() {
-                net.radio_on(&ctx);
-            }
+            ui.horizontal(|ui| {
+                let on = steady(ui, "radio", |ui| ui.add(egui::Button::new("Turn on Wi-Fi").min_size(vec2(140.0, 30.0))));
+                if !net.online() {
+                    keyboard.take(Stop::First, &on);
+                }
+                if on.clicked() {
+                    on.surrender_focus();
+                    net.radio_on(&ctx);
+                }
+                if net.asked {
+                    ui.spinner();
+                }
+            });
         } else {
             if snap.networks.is_empty() {
                 ui.label(RichText::new("No networks found yet.").color(pal.dim));
@@ -711,17 +850,24 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net) {
             let joining = net.joining.is_some();
             for w in &snap.networks {
                 let open = net.form.as_ref().is_some_and(|f| !f.hidden && f.ssid == w.ssid);
-                if wifi_row(ui, pal, w, open).clicked() && !w.in_use && !joining {
+                let row = wifi_row(ui, pal, w, open);
+                if !net.online() {
+                    keyboard.take(Stop::First, &row);
+                }
+                if row.clicked() && !w.in_use && !joining {
                     click = Some(w.clone());
                 }
-                if let (true, false, Some(f)) = (open, joining, net.form.as_mut()) {
-                    act = form(ui, pal, f, &snap, &mut net.scroll_to_form);
+                if open && !joining {
+                    act = steady(ui, ("form", &w.ssid), |ui| form(ui, pal, net, &snap));
+                    if matches!(act, FormAct::Cancel) {
+                        row.request_focus();
+                    }
                 }
                 ui.add_space(4.0);
             }
             // a network that does not broadcast its name: joined by its name
             let hidden_open = net.form.as_ref().is_some_and(|f| f.hidden);
-            let (rect, r) = row_frame(ui, pal, false, hidden_open);
+            let (rect, r) = row_frame(ui, pal, "", false, hidden_open);
             crate::readers::button(&r, "Hidden network…");
             r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(hidden_open));
             ui.painter().text(
@@ -731,13 +877,18 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net) {
                 FontId::proportional(14.0),
                 pal.text,
             );
+            if !net.online() {
+                keyboard.take(Stop::First, &r);
+            }
             if r.clicked() && !joining {
                 net.message = None;
-                net.form = Some(Request { hidden: true, secured: true, ..Request::default() });
-                net.scroll_to_form = 2;
+                net.open(Request { hidden: true, secured: true, ..Request::default() });
             }
-            if let (true, false, Some(f)) = (hidden_open, joining, net.form.as_mut()) {
-                act = form(ui, pal, f, &snap, &mut net.scroll_to_form);
+            if hidden_open && !joining {
+                act = steady(ui, ("form", ""), |ui| form(ui, pal, net, &snap));
+                if matches!(act, FormAct::Cancel) {
+                    r.request_focus();
+                }
             }
             match act {
                 FormAct::Join => {
@@ -753,8 +904,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net) {
                 if w.secured || snap.private_wifi {
                     // a password to type, or the address to choose first
                     if !net.form.as_ref().is_some_and(|f| !f.hidden && f.ssid == w.ssid) {
-                        net.form = Some(Request::new(&w.ssid, ""));
-                        net.scroll_to_form = 2;
+                        net.open(Request::new(&w.ssid, ""));
                     }
                 } else {
                     net.form = None;
@@ -763,7 +913,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net) {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(!net.busy(), egui::Button::new("Scan again")).clicked() {
+                if steady(ui, "rescan", |ui| ui.button("Scan again")).clicked() {
                     net.rescan(&ctx);
                 }
                 if net.busy() && net.joining.is_none() && net.snap.is_some() {
@@ -781,7 +931,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net) {
     }
     if let Some((ok, m)) = &net.message {
         ui.add_space(8.0);
-        let text = if *ok { m.clone() } else { format!("{m} Nothing was saved; check it and try again.") };
+        let text = if *ok { m.clone() } else { not_joined(m) };
         ui.add(egui::Label::new(RichText::new(text).color(if *ok { pal.green } else { pal.red })).wrap());
     }
     if let Some(note) = st.note() {
@@ -1037,7 +1187,7 @@ mod tests {
         let mut net = Net::new(DEMO);
         net.snap = Some(demo_snapshot());
         net.form = Some(Request { hidden: true, secured: true, ..Request::default() });
-        let nodes = tree(|ui| page(ui, &pal, &mut net));
+        let nodes = tree(|ui| page(ui, &pal, &mut net, &mut Keyboard::default()));
         let rows: Vec<_> = nodes
             .iter()
             .filter(|(_, n)| n.role() == Role::Button && n.is_expanded().is_some())
