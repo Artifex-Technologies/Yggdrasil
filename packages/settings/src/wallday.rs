@@ -46,9 +46,11 @@ pub struct Key {
 
 impl Key {
     fn now(picture: &Path, clock_24h: bool) -> Key {
-        let files = Files::system();
+        Key::at(picture, clock_24h, &Files::system(), at(Moment::clock(), &TimeZone::system()).date())
+    }
+
+    fn at(picture: &Path, clock_24h: bool, files: &Files, today: jiff::civil::Date) -> Key {
         let written = |p: &Path| p.symlink_metadata().and_then(|m| m.modified()).ok();
-        let today = at(Moment::clock(), &TimeZone::system()).date();
         Key { picture: picture.into(), clock_24h, today, place: [written(&files.weather), written(&files.localtime)] }
     }
 }
@@ -100,14 +102,18 @@ fn small_pictures(picture: &Path) -> Option<[ColorImage; 5]> {
 
 /// When the sun rises and sets today, and for which place.
 fn sun_today(clock_24h: bool) -> String {
-    let (now, tz) = (Moment::now(), TimeZone::system());
-    let midnight = |days: i64| at(now.time, &tz).date().checked_add(jiff::Span::new().days(days)).ok()?.to_zoned(tz.clone()).ok();
-    let (Some(from), Some(to)) = (midnight(0), midnight(1)) else { return String::new() };
-    let sun = sky::daylight(from.timestamp().as_second(), to.timestamp().as_second(), now.place);
+    let now = Moment::now();
+    sun_on(&now, &TimeZone::system(), place::find(&Files::system(), now.hours).1, clock_24h)
+}
+
+fn sun_on(now: &Moment, tz: &TimeZone, from: Source, clock_24h: bool) -> String {
+    let midnight = |days: i64| at(now.time, tz).date().checked_add(jiff::Span::new().days(days)).ok()?.to_zoned(tz.clone()).ok();
+    let (Some(first), Some(last)) = (midnight(0), midnight(1)) else { return String::new() };
+    let sun = sky::daylight(first.timestamp().as_second(), last.timestamp().as_second(), now.place);
     // (without a sunrise and a sunset it is the same all day)
     let up = sky::sun(now.time, now.place).height > 0.0;
-    let clock = |t: i64| at(t, &tz).strftime(if clock_24h { "%H:%M" } else { "%-I:%M %p" }).to_string();
-    let line = sun_line(sun.rise.map(clock), sun.set.map(clock), up, place::find(&Files::system(), now.hours).1);
+    let clock = |t: i64| at(t, tz).strftime(if clock_24h { "%H:%M" } else { "%-I:%M %p" }).to_string();
+    let line = sun_line(sun.rise.map(clock), sun.set.map(clock), up, from);
     if elsewhere(now.place.longitude(), now.hours) && (sun.rise.is_some() || sun.set.is_some()) {
         format!("{line} The times are by this computer's clock.")
     } else {
@@ -374,6 +380,43 @@ mod tests {
         heard.sort();
         want.sort();
         assert_eq!(heard, want);
+    }
+
+    #[test]
+    fn the_sun_of_a_day_is_told_by_this_clock() {
+        let on = |time: i64, (lat, lon): (f64, f64), hours: i8, clock_24h: bool| {
+            let now = Moment { time, place: sky::Place::new(lat, lon).unwrap(), hours: f64::from(hours) };
+            sun_on(&now, &TimeZone::fixed(jiff::tz::offset(hours)), Source::Chosen("X".into()), clock_24h)
+        };
+        // noon on 24 October 2026 in Athens
+        let (athens, noon) = ((37.98, 23.73), 1_792_832_400);
+        assert_eq!(on(noon, athens, 3, true), "Sunrise 07:42, sunset 18:35 in X, your weather city.");
+        assert_eq!(on(noon, athens, 3, false), "Sunrise 7:42 AM, sunset 6:35 PM in X, your weather city.");
+        // Tromsø on 21 June and on 21 December
+        let tromso = (69.65, 18.96);
+        assert_eq!(on(1_782_036_000, tromso, 2, true), "The sun stays up all day in X, your weather city.");
+        assert_eq!(on(1_797_850_800, tromso, 1, true), "The sun stays down all day in X, your weather city.");
+    }
+
+    /// Made anew for another picture, clock, day, place and time zone, and for nothing else.
+    #[test]
+    fn the_row_is_made_for_what_it_shows() {
+        let d = std::env::temp_dir().join(format!("ygg-wallday-key-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let files = Files { weather: d.join("weather.json"), localtime: d.join("localtime"), ..Files::system() };
+        let day = jiff::civil::date(2026, 10, 24);
+        let key = |clock_24h, day| Key::at(Path::new("/a.png"), clock_24h, &files, day);
+        let first = key(false, day);
+        assert_eq!(key(false, day), first);
+        assert_ne!(key(true, day), first);
+        assert_ne!(key(false, day.tomorrow().unwrap()), first);
+        assert_ne!(Key::at(Path::new("/b.png"), false, &files, day), first);
+        std::fs::write(&files.weather, "{}").unwrap();
+        let second = key(false, day);
+        assert_ne!(second, first);
+        std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", &files.localtime).unwrap();
+        assert_ne!(key(false, day), second);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
