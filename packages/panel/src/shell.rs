@@ -1289,14 +1289,6 @@ pub struct StartPaint {
     pub sub_scroll: i32,
 }
 
-/// Every app to list, A to Z, without the ones that hide themselves.
-pub fn all_apps(apps: &[App]) -> Vec<&App> {
-    let mut v: Vec<&App> = apps.iter().filter(|a| !a.no_display).collect();
-    v.sort_by_key(|a| a.name.to_lowercase());
-    v.dedup_by(|a, b| a.name == b.name);
-    v
-}
-
 /// What matches a search: names that start with it first, then names that contain it, then apps one of whose other words
 /// (GenericName, Keywords: "store" finds Agora) starts with it.
 pub fn search_apps<'a>(apps: &'a [App], q: &str) -> Vec<&'a App> {
@@ -1307,7 +1299,7 @@ pub fn search_apps<'a>(apps: &'a [App], q: &str) -> Vec<&'a App> {
     let mut starts: Vec<&App> = vec![];
     let mut has: Vec<&App> = vec![];
     let mut word: Vec<&App> = vec![];
-    for a in all_apps(apps) {
+    for a in apps::listed(apps) {
         let n = a.name.to_lowercase();
         if n.starts_with(&q) {
             starts.push(a);
@@ -1337,6 +1329,20 @@ fn fit_text(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String
         t.pop();
     }
     format!("{}…", t.trim_end())
+}
+
+/// An app's name, with where it comes from when another has the same: that part stays when the name has to be cut.
+fn fit_name(font: &ab_glyph::FontVec, size: f32, app: &App, max: f32) -> String {
+    if app.from.is_empty() {
+        return fit_text(font, size, &app.name, max);
+    }
+    let from = format!(" ({})", app.from);
+    let room = max - paint::text_width(font, size, &from);
+    // (two letters and the dots at least)
+    if room < size * 2.0 {
+        return fit_text(font, size, &format!("{}{from}", app.name), max);
+    }
+    fit_text(font, size, &app.name, room) + &from
 }
 
 struct StartPal {
@@ -1477,7 +1483,7 @@ pub fn paint_start(
                 rr(pix, r.0, r.1, r.2, r.3, 10.0, pal.hover);
             }
             app_icon(pix, s, icons, fonts, a, r.0 + (cell_w - 34.0) / 2.0, r.1 + 10.0, 34.0);
-            let name = fit_text(&fonts.regular, 11.5 * s, &a.name, (cell_w - 6.0) * s);
+            let name = fit_name(&fonts.regular, 11.5 * s, a, (cell_w - 6.0) * s);
             let nw = paint::text_width(&fonts.regular, 11.5 * s, &name) / s;
             text(pix, &fonts.regular, 11.5, r.0 + (cell_w - nw) / 2.0, r.1 + 62.0, pal.text, &name);
             hits.push(StartHit { rect: r, act: StartAct::Launch(a.id.clone()) });
@@ -1485,7 +1491,7 @@ pub fn paint_start(
         // all apps
         let list_top = cy + 90.0 + if pinned.len() > 6 { 2.0 } else { 1.0 } * 84.0 + 16.0;
         text(pix, &fonts.bold, 13.0, cx + 20.0, list_top, pal.text, "All apps");
-        let apps = all_apps(&m.apps);
+        let apps = apps::listed(&m.apps);
         let (row_h, top) = (36.0, list_top + 14.0);
         let visible = (((bottom - 6.0) - top) / row_h).floor().max(1.0) as i32;
         max_scroll = (apps.len() as i32 - visible).max(0);
@@ -1496,7 +1502,7 @@ pub fn paint_start(
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.hover);
             }
             app_icon(pix, s, icons, fonts, a, r.0 + 10.0, r.1 + 6.0, 22.0);
-            let name = fit_text(&fonts.regular, 13.5 * s, &a.name, (fw - 60.0) * s);
+            let name = fit_name(&fonts.regular, 13.5 * s, a, (fw - 60.0) * s);
             text(pix, &fonts.regular, 13.5, r.0 + 44.0, r.1 + 17.0, pal.text, &name);
             hits.push(StartHit { rect: r, act: StartAct::Launch(a.id.clone()) });
         }
@@ -1523,7 +1529,7 @@ pub fn paint_start(
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.hover);
             }
             app_icon(pix, s, icons, fonts, a, r.0 + 10.0, r.1 + 7.0, 26.0);
-            let name = fit_text(&fonts.regular, 14.0 * s, &a.name, (fw - 70.0) * s);
+            let name = fit_name(&fonts.regular, 14.0 * s, a, (fw - 70.0) * s);
             text(pix, &fonts.regular, 14.0, r.0 + 48.0, r.1 + 19.0, pal.text, &name);
             hits.push(StartHit { rect: r, act: StartAct::Launch(a.id.clone()) });
         }
@@ -1742,15 +1748,7 @@ pub fn paint_start_folders(
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.hover);
             }
             app_icon(pix, s, icons, fonts, a, r.0 + 8.0, r.1 + 6.0, 24.0);
-            text(
-                pix,
-                &fonts.regular,
-                13.5,
-                r.0 + 42.0,
-                r.1 + 18.0,
-                pal.text,
-                &fit_text(&fonts.regular, 13.5 * s, &a.name, (fw - 56.0) * s),
-            );
+            text(pix, &fonts.regular, 13.5, r.0 + 42.0, r.1 + 18.0, pal.text, &fit_name(&fonts.regular, 13.5 * s, a, (fw - 56.0) * s));
             hits.push(StartHit { rect: r, act: StartAct::Launch(a.id.clone()) });
         }
     } else {
@@ -1814,7 +1812,7 @@ pub fn paint_start_folders(
                         r.0 + 40.0,
                         r.1 + 16.0,
                         pal.text,
-                        &fit_text(&fonts.regular, 13.5 * s, &a.name, (fw - 54.0) * s),
+                        &fit_name(&fonts.regular, 13.5 * s, a, (fw - 54.0) * s),
                     );
                     hits.push(StartHit { rect: r, act: StartAct::Launch(a.id.clone()) });
                 }
@@ -1913,15 +1911,7 @@ pub fn paint_start_folders(
                     rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.hover);
                 }
                 app_icon(pix, s, icons, fonts, a, r.0 + 8.0, r.1 + 5.0, 22.0);
-                text(
-                    pix,
-                    &fonts.regular,
-                    13.5,
-                    r.0 + 40.0,
-                    r.1 + 16.0,
-                    pal.text,
-                    &fit_text(&fonts.regular, 13.5 * s, &a.name, (r.2 - 52.0) * s),
-                );
+                text(pix, &fonts.regular, 13.5, r.0 + 40.0, r.1 + 16.0, pal.text, &fit_name(&fonts.regular, 13.5 * s, a, (r.2 - 52.0) * s));
                 hits.push(StartHit { rect: r, act: StartAct::Launch(a.id.clone()) });
             }
             max_scroll = max_scroll.max(0);
@@ -2112,10 +2102,25 @@ mod tests {
     }
 
     #[test]
+    fn where_an_app_comes_from_stays_when_its_name_is_cut() {
+        let Some(fonts) = paint::Fonts::load() else { return };
+        let width = |t: &str| paint::text_width(&fonts.regular, 13.0, t);
+        let app = App { name: "A name that is rather long".into(), from: "Flatpak".into(), ..Default::default() };
+        let whole = "A name that is rather long (Flatpak)";
+        assert_eq!(fit_name(&fonts.regular, 13.0, &app, width(whole) + 1.0), whole);
+        let cut = fit_name(&fonts.regular, 13.0, &app, width(whole) - 40.0);
+        assert!(cut.starts_with("A name") && cut.ends_with("… (Flatpak)") && width(&cut) <= width(whole) - 40.0, "{cut}");
+        let tiny = fit_name(&fonts.regular, 13.0, &app, width("(Flatpak)"));
+        assert!(tiny.starts_with('A') && tiny.ends_with('…'), "{tiny}");
+        let alone = App { from: String::new(), ..app };
+        assert_eq!(fit_name(&fonts.regular, 13.0, &alone, 900.0), "A name that is rather long");
+    }
+
+    #[test]
     fn an_app_is_found_by_its_keywords_after_the_names() {
         let agora = crate::apps::parse_entry(
             "agora",
-            "[Desktop Entry]\nType=Application\nName=Agora\nGenericName=App Store\nKeywords=apps;store;marketplace;\n",
+            "[Desktop Entry]\nType=Application\nName=Agora\nExec=agora\nGenericName=App Store\nKeywords=apps;store;marketplace;\n",
         )
         .unwrap();
         let store = crate::apps::App { id: "storeman".into(), name: "Storeman".into(), ..Default::default() };

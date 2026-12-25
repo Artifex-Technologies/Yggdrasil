@@ -73,6 +73,19 @@ the folders of the icon packs in use (inotify), and takes up a package's burst o
 Folders that are not there yet (Flatpak before its first app) are waited for. Past the inotify watch limit the panel says so
 once in its log and looks every 4 s instead.
 
+## Which apps are listed
+
+The start menu, its folders and its search list the desktop entries of `XDG_DATA_DIRS`, Flatpak and the person's own folder
+(`packages/panel/src/apps.rs`), the folders in them too: Wine puts its apps into some.
+
+- Two files of one id are one app: the person's own counts, then Flatpak's, then the system's. `Hidden=true` in the more important
+  one takes the app away. A broken file is passed over, and so is an entry without a command.
+- Two apps of one name are listed once when they start the same command. Otherwise both are there, with where each comes from:
+  "Files (Flatpak)" and "Files (system)", or the program's name when the source is the same.
+- Names are in the language of the session when the entry has them in it. A name the panel's font has no letters for stays as it
+  is for every language. The search finds an app by both names.
+- An app is started on a thread of its own: a launcher that takes its time holds nothing up.
+
 ## The wallpaper
 
 The panel draws the wallpaper, and a picture for a large screen takes a while to make. Until YGG-586 the panel made it between two
