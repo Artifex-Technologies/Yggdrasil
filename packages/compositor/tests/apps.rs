@@ -6963,7 +6963,8 @@ fn the_falling_characters_in_the_dark_and_in_high_contrast() {
     let _l = limit(90, "a key in the dark");
     let comp = Compositor::start(&["--output", "1280x720"]);
     let mut l = lock_of(&comp, &lock, "characters", "");
-    let (field, empty) = ((560, 445, 160, 50), comp.screenshot("HEADLESS-1"));
+    // (the field is 48 points higher where the operating system has no logo)
+    let (field, empty) = ((560, 397, 160, 98), comp.screenshot("HEADLESS-1"));
     comp.must("type abc");
     comp.wait(5, "what was typed shows", |c| differs(&empty, &c.screenshot("HEADLESS-1"), field) > 0.0);
     comp.must("key Escape");
