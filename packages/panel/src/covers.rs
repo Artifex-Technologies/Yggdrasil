@@ -16,6 +16,7 @@ use calloop::channel::Sender;
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{self, ImageKind};
 
+use crate::drawn::Counted;
 use crate::fylgja::{average_down, round_corners};
 use crate::notify::file_path;
 
@@ -64,11 +65,11 @@ impl Covers {
 
     /// The card is drawn, `scale` times as large as its units, with a song that has its cover there (None: it has none). What is
     /// neither there nor on its way is read.
-    pub fn wants(&mut self, art: &mut Option<Pixmap>, address: Option<&str>, scale: f32) {
+    pub fn wants(&mut self, art: &mut Counted<Option<Pixmap>>, address: Option<&str>, scale: f32) {
         let want = address.map(|a| (a.to_string(), (SIDE * scale).round().max(1.0) as u32));
         if want != self.want {
             if !art.as_ref().is_some_and(|a| want.as_ref().is_some_and(|w| w.1 == a.width())) {
-                *art = None;
+                **art = None;
             }
             self.missing = want.as_ref().map(|_| Instant::now());
             self.want = want;
@@ -86,28 +87,28 @@ impl Covers {
     }
 
     /// One was read. Whether the card is to be drawn again.
-    pub fn came(&mut self, art: &mut Option<Pixmap>, cover: Cover) -> bool {
+    pub fn came(&mut self, art: &mut Counted<Option<Pixmap>>, cover: Cover) -> bool {
         self.reading.retain(|r| *r != cover.of);
         if self.missing.is_none() {
             return false;
         }
         // (another one than is wanted by now: at least there is room to read that)
         if self.want.as_ref() == Some(&cover.of) {
-            (*art, self.missing) = (cover.picture, None);
+            (**art, self.missing) = (cover.picture, None);
         }
         true
     }
 
     /// Every second: the last song's cover goes when the next one takes long. Whether it went.
-    pub fn late(&mut self, art: &mut Option<Pixmap>, now: Instant) -> bool {
-        self.missing.is_some_and(|since| now.saturating_duration_since(since) >= STAYS) && art.take().is_some()
+    pub fn late(&mut self, art: &mut Counted<Option<Pixmap>>, now: Instant) -> bool {
+        self.missing.is_some_and(|since| now.saturating_duration_since(since) >= STAYS) && art.is_some() && art.take().is_some()
     }
 
     /// The notch or quick settings opens. The cover of the song before is not seen there, and one that could not be read is tried
     /// again.
-    pub fn opens(&mut self, art: &mut Option<Pixmap>, address: Option<&str>) {
+    pub fn opens(&mut self, art: &mut Counted<Option<Pixmap>>, address: Option<&str>) {
         if art.is_none() || self.missing.is_some() || self.want.as_ref().map(|w| w.0.as_str()) != address {
-            (*art, self.want, self.missing) = (None, None, None);
+            (**art, self.want, self.missing) = (None, None, None);
         }
     }
 }
@@ -568,7 +569,7 @@ mod tests {
     /// Covers that are read as the test says: `asked` hears of each reading, which then waits for its picture.
     struct Stand {
         covers: Covers,
-        art: Option<Pixmap>,
+        art: Counted<Option<Pixmap>>,
         done: Channel<Cover>,
         asked: mpsc::Receiver<(String, u32, mpsc::Sender<Option<Pixmap>>)>,
     }
@@ -584,7 +585,7 @@ mod tests {
                 given.recv().expect("a decoder that panics")
             };
             let covers = Covers { read: Arc::new(read), done: tx, want: None, missing: None, reading: vec![] };
-            Stand { covers, art: None, done, asked }
+            Stand { covers, art: None.into(), done, asked }
         }
 
         fn wants(&mut self, address: Option<&str>) {

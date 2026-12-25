@@ -703,7 +703,7 @@ mod tests {
     #[test]
     fn a_pop_ups_reply_field_is_a_text_field_a_reader_can_click() {
         let mut m = Model {
-            apps: vec![],
+            apps: Default::default(),
             pinned: vec![],
             wins: vec![],
             clock: String::new(),
@@ -717,7 +717,7 @@ mod tests {
             notch_tab: None,
             notch_focus: None,
             notifs: Default::default(),
-            tray: vec![],
+            tray: Default::default(),
             addons: vec![],
             now_secs: 0,
             hang: None,
@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn the_taskbar_and_its_menu_have_names_roles_and_states() {
         let m = Model {
-            apps: vec![],
+            apps: Default::default(),
             pinned: vec![],
             wins: vec![],
             clock: "16:41".into(),
@@ -779,7 +779,7 @@ mod tests {
             notch_tab: None,
             notch_focus: None,
             notifs: Default::default(),
-            tray: vec![],
+            tray: Default::default(),
             addons: vec![],
             now_secs: 0,
             hang: None,

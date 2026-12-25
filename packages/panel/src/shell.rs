@@ -7,6 +7,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_h
 
 use crate::apps::{self, App};
 use crate::barplan::{self, Fold, Item, Show, Which};
+use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::pills;
 use crate::tones;
@@ -189,7 +190,7 @@ pub fn app_of<'a>(apps_list: &'a [App], w: &Win) -> Option<&'a App> {
 }
 
 pub struct Model {
-    pub apps: Vec<App>,
+    pub apps: Counted<Vec<App>>,
     pub pinned: Vec<String>,
     pub wins: Vec<Win>,
     /// The time (24 hours) and the date ("Sun 19 Dec").
@@ -223,9 +224,9 @@ pub struct Model {
     /// The section title the keyboard focus is on, ringed in the accent (only once a key was used in the notch).
     pub notch_focus: Option<usize>,
     /// The notifications kept until opened or cleared, and how the list is opened out.
-    pub notifs: crate::notify::Store,
+    pub notifs: Counted<crate::notify::Store>,
     /// Apps' notification-area icons (the tray), as the StatusNotifierWatcher lists them.
-    pub tray: Vec<crate::tray::TrayItem>,
+    pub tray: Counted<Vec<crate::tray::TrayItem>>,
     /// What the bar add-ons last printed (an add-on with no text has no pill).
     pub addons: Vec<crate::addons::View>,
     /// Seconds since 1970, for add-on countdowns (updated each second).
@@ -539,6 +540,15 @@ fn paint_notch(
     hits
 }
 
+/// What `paint_bar` draws from.
+pub fn bar_key(k: &mut Key, m: &Model, slim: bool, hover: Option<usize>, fold: &Fold) {
+    k.add((slim, hover, fold, app_name_for_bar(m)));
+    if !slim {
+        k.add((m.status.desktops.len(), m.status.current, m.notch_open, m.notch_w, m.notch_tab, m.notch_focus));
+    }
+    pills::key(k, m);
+}
+
 /// The top bar: no strip of its own, just pills over the wallpaper (their backdrop is the bar's
 /// opacity setting; 0 leaves floating text), a black tab in the middle where the notch will open. What there is no room for on
 /// either side of the notch gives way as `fold` says, which keeps what this bar showed last.
@@ -797,6 +807,14 @@ fn draw_clock(pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, cx: f32, cy
     }
 }
 
+/// What `paint_addon` draws from.
+pub fn addon_key(k: &mut Key, m: &Model, idx: usize, field: Option<&str>) {
+    let a = m.addons.get(idx);
+    // only a big clock and the bar under it follow the seconds
+    let big = a.is_some_and(|a| a.face().1.iter().any(|b| matches!(b, crate::addons::Block::Big { .. })));
+    k.add((a, field, &m.hang, big.then_some(m.now_secs)));
+}
+
 /// A bar add-on's card, at the top right under the bar: its title (left out when the card opens with a big clock), its tabs when
 /// it has some, each line (title, value, a meter when it has a percent, a note), the card's controls, then its help sentence. Returns the card's rectangle in
 /// logical pixels and what each control does.
@@ -849,7 +867,7 @@ pub fn paint_addon(
     } else {
         (tones::veil(dark, 12, 10), tones::veil(dark, 34, 30), tones::veil(dark, 34, 22))
     };
-    let over = |r: Rect| pointer.is_some_and(|(px, py)| px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3);
+    let over = |r: Rect| pointer.is_some_and(|p| paint::over(p, r));
     paint::fill_rounded(pix, cx * s, cy * s, cw * s, ch * s, 14.0 * s, bg);
     let (x0, iw) = (cx + pad, cw - 2.0 * pad);
     let mut y = cy + pad;
@@ -1095,6 +1113,11 @@ pub fn pane_list(w: f32, h: f32, month: bool) -> (f32, f32, f32, f32) {
     (w - CAL_W - 8.0, top, CAL_W, h - top - 10.0)
 }
 
+/// What `paint_calendar` draws from (the list in the pane has its own, `notify::list_key`).
+pub fn calendar_key(k: &mut Key, m: &Model, offset: i32) {
+    k.add((offset, m.today, &m.clock_secs, &m.hang));
+}
+
 /// With `pane` the calendar sits at the top of a pane that runs the full height of the right edge (the
 /// Notification Center draws its list below the calendar, `pane_list`); the pane's own rectangle is `pane_rect`. `offset` None:
 /// the date alone, without a month.
@@ -1232,7 +1255,7 @@ pub fn power_box(btn: (f32, f32, f32, f32), n: usize, min_w: f32) -> (f32, f32, 
 }
 
 fn within(p: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
-    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+    paint::over(p, r)
 }
 
 /// Whether `r` is drawn as pointed at: the pointer is on it, and not on the power choices' box over it (`cover`).
@@ -1364,6 +1387,11 @@ fn app_icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, fonts: &Fonts, app: &Ap
             paint::draw_text(pix, &fonts.bold, ls, x * s + (size * s - lw) / 2.0, (y + size / 2.0) * s, ink, &letter);
         }
     }
+}
+
+/// What both start menus draw from, besides what was typed and chosen in them.
+pub fn start_key(k: &mut Key, m: &Model) {
+    k.add((&m.apps, &m.pinned, &m.user, m.hibernate, &m.hang));
 }
 
 /// The start menu: search, the pinned apps, every app A to Z (the wheel scrolls it), your name and
@@ -1943,6 +1971,20 @@ pub fn dot_slots(n: usize, max: f32, d: f32, gap: f32) -> Vec<DotSlot> {
     v
 }
 
+/// What the dock and the taskbar draw the apps from.
+pub fn apps_key(k: &mut Key, m: &Model) {
+    for it in dock_items(m) {
+        let asks = m.ask_lit && it.wins.iter().any(|w| asks(&m.wins[*w].app_id));
+        k.add((it.wins.iter().map(|w| m.wins[*w].active()).collect::<Vec<_>>(), asks, it));
+    }
+}
+
+/// What `paint_dock` draws from.
+pub fn dock_key(k: &mut Key, m: &Model, hover: Option<usize>) {
+    k.add(hover);
+    apps_key(k, m);
+}
+
 pub fn paint_dock(pix: &mut Pixmap, s: f32, m: &Model, fonts: &Fonts, icons: &mut Icons, hover: Option<usize>) -> Vec<Hit> {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     pix.fill(paint::color((0, 0, 0, 0)));
@@ -2155,7 +2197,7 @@ mod tests {
         let Some(fonts) = Fonts::load() else { return };
         let mut icons = Icons::new();
         let mut m = Model {
-            apps: vec![],
+            apps: Default::default(),
             pinned: vec![],
             wins: vec![],
             clock: String::new(),
@@ -2169,7 +2211,7 @@ mod tests {
             notch_tab: None,
             notch_focus: None,
             notifs: Default::default(),
-            tray: vec![],
+            tray: Default::default(),
             addons: vec![],
             now_secs: 0,
             hang: None,
@@ -2219,7 +2261,7 @@ mod tests {
     #[test]
     fn pinned_apps_come_first_and_missing_ones_are_skipped() {
         let m = Model {
-            apps: vec![app("minos", "Minos"), app("vivaldi-stable", "Vivaldi")],
+            apps: vec![app("minos", "Minos"), app("vivaldi-stable", "Vivaldi")].into(),
             pinned: vec!["vivaldi-stable".into(), "ghost".into(), "minos".into()],
             wins: vec![],
             clock: String::new(),
@@ -2233,7 +2275,7 @@ mod tests {
             notch_tab: None,
             notch_focus: None,
             notifs: Default::default(),
-            tray: vec![],
+            tray: Default::default(),
             addons: vec![],
             now_secs: 0,
             hang: None,
@@ -2377,7 +2419,7 @@ mod tests {
     /// A model with nothing in it but a clock, for drawing the bar.
     fn bare_model(conf: PanelConf) -> Model {
         Model {
-            apps: vec![],
+            apps: Default::default(),
             pinned: vec![],
             wins: vec![],
             clock: "12:34".into(),
@@ -2391,7 +2433,7 @@ mod tests {
             notch_tab: None,
             notch_focus: None,
             notifs: Default::default(),
-            tray: vec![],
+            tray: Default::default(),
             addons: vec![],
             now_secs: 0,
             hang: None,

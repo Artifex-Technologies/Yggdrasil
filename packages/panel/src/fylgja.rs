@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use resvg::tiny_skia::Pixmap;
 use serde_json::Value;
 
+use crate::drawn::{Counted, Key, Moment};
 use crate::media::Media;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{Model, PowerAct, StartAct};
@@ -165,9 +166,9 @@ pub struct FyData {
     pub voice: Voice,
     /// What is playing, and its cover, ready to draw.
     pub media: Option<Media>,
-    pub art: Option<Pixmap>,
+    pub art: Counted<Option<Pixmap>>,
     /// The pictures on offer (the built-in folders', then my own folders'), the page of them shown, and their small pictures.
-    pub walls: Vec<PathBuf>,
+    pub walls: Counted<Vec<PathBuf>>,
     /// What each of them is called (yggdrasil_conf::wallfacts::name).
     pub wall_names: Vec<String>,
     pub wall_page: usize,
@@ -509,6 +510,11 @@ pub struct Thumbs {
 const THUMBS_KEPT: usize = 48;
 
 impl Thumbs {
+    /// Which of these are there to be drawn, and how big: one made for the scale before may come after all were let go.
+    pub fn there(&self, of: &[PathBuf]) -> Vec<Option<(u32, u32)>> {
+        self.ready.lock().map(|g| of.iter().map(|p| g.get(p).map(|t| (t.width(), t.height()))).collect()).unwrap_or_default()
+    }
+
     /// Makes the small pictures of `want` that are not made or being made yet, at `size`, in a thread of their own that ends when
     /// they are done. The rest are let go once more than THUMBS_KEPT are kept.
     pub fn ask(&mut self, want: &[PathBuf], size: (u32, u32)) {
@@ -1009,7 +1015,7 @@ fn slider(pix: &mut Pixmap, s: f32, x: f32, cy: f32, w: f32, percent: u32, c: Rg
 }
 
 pub fn over(p: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
-    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+    paint::over(p, r)
 }
 
 /// A round-cornered button with a symbolic icon; a hit is added for it.
@@ -1666,7 +1672,7 @@ fn paint_controls(
             &fit(&fonts.regular, 10.0 * s, &sink, 200.0 * s),
         );
         let art = (x0 + 14.0, my + 26.0, 58.0, 58.0);
-        match &m.fylgja.art {
+        match &*m.fylgja.art {
             Some(a) => paint::draw_pixmap(pix, a, (art.0 * s) as i32, (art.1 * s) as i32),
             None => paint::fill_rounded(pix, art.0 * s, art.1 * s, art.2 * s, art.3 * s, 8.0 * s, tones::night().tile_lit),
         }
@@ -1732,6 +1738,55 @@ fn paint_controls(
     }
 }
 
+/// What other threads put there for the notch, as it is at one moment. The key is taken before and after a drawing and has to have the
+/// same both times: what comes in meanwhile is drawn the next time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meanwhile {
+    /// Which of the small pictures are there, and how big.
+    thumbs: Vec<Option<(u32, u32)>>,
+    /// Which of my own folders are there, while they are listed.
+    folders: Vec<bool>,
+    speed: String,
+}
+
+impl Meanwhile {
+    pub fn at(m: &Model, st: &FyState, now: Instant) -> Meanwhile {
+        let fy = &m.fylgja;
+        match st.section {
+            WALLPAPER if st.open => Meanwhile {
+                thumbs: fy.thumbs.there(&wall_pages_shown(&fy.walls, fy.wall_page)),
+                folders: match st.wall_menu {
+                    Some(WallMenu::Folders) => fy.wall_conf.folders.iter().take(FOLDERS_SHOWN).map(|f| f.is_dir()).collect(),
+                    _ => vec![],
+                },
+                ..Default::default()
+            },
+            2 if st.open => Meanwhile { speed: crate::stats::speed_words(m, now), ..Default::default() },
+            _ => Meanwhile::default(),
+        }
+    }
+}
+
+/// What it is drawn from: the section that shows, and nothing of the others.
+pub fn key(k: &mut Key, m: &Model, st: &FyState, slide: f32, now: &Moment, meanwhile: &Meanwhile) {
+    let d = &m.fylgja;
+    // (what the keyboard is on is shown by the bar, and nothing shows that it stays)
+    let FyState { section, open, pinned: _, picker, mixer, night, wall_menu, focus: _ } = st;
+    k.add(((section, open, picker, mixer, night, wall_menu), slide, &d.media, &d.art));
+    if !st.open {
+        return;
+    }
+    match st.section {
+        0 => _ = k.add((&d.snap, &d.night, &m.status.net)),
+        1 => _ = k.add((&m.clock_secs, m.today, m.wins.iter().filter(|w| w.listed()).count())),
+        2 => crate::stats::key(k, m, &meanwhile.speed),
+        NOTIFS => crate::notify::list_key(k, &m.notifs, now.secs),
+        WALLPAPER => _ = k.add((&d.walls, d.wall_page, &d.wall_current, &d.wall_conf, (&meanwhile.thumbs, &meanwhile.folders))),
+        POWER => _ = k.add(m.hibernate),
+        _ => {}
+    }
+}
+
 /// Draws the notch and returns its card and what can be clicked, in logical pixels.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint(
@@ -1741,6 +1796,7 @@ pub fn paint(
     st: &FyState,
     slide: f32,
     pointer: (f32, f32),
+    at: &Moment,
     fonts: &Fonts,
     icons: &mut Icons,
 ) -> ((f32, f32, f32, f32), Vec<FHit>) {
@@ -1771,7 +1827,7 @@ pub fn paint(
     if !st.open {
         if let Some(md) = &d.media {
             let mut tx = x0;
-            if let Some(art) = &d.art {
+            if let Some(art) = &*d.art {
                 paint::draw_pixmap(pix, art, (x0 * s) as i32, ((cy + 14.0) * s) as i32);
                 tx = x0 + art.width() as f32 / s + 12.0;
             } else {
@@ -1812,10 +1868,10 @@ pub fn paint(
             let open = m.wins.iter().filter(|w| w.listed()).count();
             centred(pix, &fonts.regular, 12.5, top + 108.0, dim(), &format!("{open} window{} open", if open == 1 { "" } else { "s" }));
         }
-        2 => crate::stats::paint(pix, s, m, card, pointer, fonts, icons, &mut hits),
+        2 => crate::stats::paint(pix, s, m, card, pointer, at.at, fonts, icons, &mut hits),
         NOTIFS => {
             let area = (x0, cy + 14.0, inner, list_h);
-            let now = crate::notify::now_secs();
+            let now = at.secs;
             for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, &crate::notify::on_black(), pointer, now, fonts, icons) {
                 hits.push(FHit { rect, act: FAct::Notif(act) });
             }
@@ -2043,7 +2099,7 @@ mod tests {
 
     fn model() -> Model {
         Model {
-            apps: vec![],
+            apps: Default::default(),
             pinned: vec![],
             wins: vec![],
             clock: String::new(),
@@ -2057,7 +2113,7 @@ mod tests {
             notch_tab: Some(WALLPAPER),
             notch_focus: None,
             notifs: Default::default(),
-            tray: vec![],
+            tray: Default::default(),
             addons: vec![],
             now_secs: 0,
             hang: None,
@@ -2072,7 +2128,7 @@ mod tests {
 
     /// Three pictures with their thumbnails ready (each one colour), the second the wallpaper now.
     fn walls(m: &mut Model, size: (u32, u32)) {
-        m.fylgja.walls = (0..3).map(|i| PathBuf::from(format!("/w/{i}.png"))).collect();
+        m.fylgja.walls = (0..3).map(|i| PathBuf::from(format!("/w/{i}.png"))).collect::<Vec<_>>().into();
         m.fylgja.wall_names = ["0", "Himeji", "Ine"].map(String::from).to_vec();
         m.fylgja.wall_current = Some(m.fylgja.walls[1].clone());
         let mut g = m.fylgja.thumbs.ready.lock().unwrap();
@@ -2096,7 +2152,7 @@ mod tests {
         let mut m = model();
         walls(&mut m, (94, 53));
         let mut pix = Pixmap::new(1200, 420).unwrap();
-        let (card, hits) = paint(&mut pix, 1.0, &m, &open_on_wallpaper(), 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let (card, hits) = paint(&mut pix, 1.0, &m, &open_on_wallpaper(), 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
         let at = |x: f32, y: f32| {
             let p = pix.pixel(x as u32, y as u32).unwrap().demultiply();
             (p.red(), p.green(), p.blue())
@@ -2150,7 +2206,7 @@ mod tests {
         m.fylgja.wall_conf = kept.clone();
         let mut st = FyState { wall_menu: Some(WallMenu::Folders), ..open_on_wallpaper() };
         let mut pix = Pixmap::new(1200, 520).unwrap();
-        let (card, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let (card, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
         let acts: Vec<&FAct> = hits.iter().map(|h| &h.act).collect();
         assert!(acts.contains(&&FAct::RemoveFolder(mine.clone())) && acts.contains(&&FAct::RemoveFolder(gone.clone())));
         assert!(acts.contains(&&FAct::AddFolder));
@@ -2159,12 +2215,12 @@ mod tests {
         assert!(card.3 > 192.0);
         // with the slideshow on: a box for the built-in pictures and for each of mine
         m.fylgja.wall_conf.slideshow = true;
-        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
         let boxes = hits.iter().filter(|h| matches!(h.act, FAct::InSlideshow(_))).count();
         assert_eq!(boxes, 3);
         // the times drop-down: the five times, and a click away closes it
         st.wall_menu = Some(WallMenu::Every);
-        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
         let times: Vec<u32> = hits.iter().filter_map(|h| if let FAct::Every(e) = h.act { Some(e) } else { None }).collect();
         assert_eq!(times, wallpapers::EVERY);
         assert!(hits.iter().any(|h| h.act == FAct::WallMenuClose));
@@ -2285,7 +2341,7 @@ mod tests {
         let mut draw = |m: &Model, section: usize| {
             let mut pix = Pixmap::new(1600, 1000).unwrap();
             let st = FyState { section, open: true, ..Default::default() };
-            let (_, hits) = paint(&mut pix, S, m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+            let (_, hits) = paint(&mut pix, S, m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
             (pix, hits)
         };
         // how many pixels of a part are black, and how many white

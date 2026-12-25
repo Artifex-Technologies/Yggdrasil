@@ -6,6 +6,7 @@
 //! file an editor has open, the folder a file manager shows, a terminal's title as it is, and otherwise the title without the
 //! app's name; the app's name when nothing is left.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 use resvg::tiny_skia::Pixmap;
 
+use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons};
 use crate::shell::Model;
 use crate::tones;
@@ -238,6 +240,16 @@ pub fn cross_rect(tile: Rect) -> Rect {
     (tile.0 + tile.2 - 30.0, tile.1 + 3.0, 26.0, 24.0)
 }
 
+/// What it is drawn from.
+pub fn key(k: &mut Key, anchor_x: f32, app_id: &str, m: &Model, thumbs: &Counted<HashMap<String, Pixmap>>) {
+    k.add((anchor_x, app_id, &m.hang, thumbs));
+    let Some(item) = crate::shell::dock_items(m).into_iter().find(|i| i.app_id == app_id) else { return };
+    for w in item.wins.iter().filter_map(|w| m.wins.get(*w)) {
+        k.add((&w.uuid, &w.app_id, &w.title, w.active(), w.minimized()));
+    }
+    k.add(item);
+}
+
 /// Draws the card of `app_id`'s windows and returns it with what each part does when clicked.
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
@@ -246,7 +258,7 @@ pub fn paint(
     anchor_x: f32,
     app_id: &str,
     model: &Model,
-    thumbs: &std::collections::HashMap<String, Pixmap>,
+    thumbs: &HashMap<String, Pixmap>,
     pointer: (f32, f32),
     fonts: &Fonts,
     icons: &mut Icons,
@@ -265,7 +277,7 @@ pub fn paint(
     }
     paint::fill_rounded(pix, card.0 * s, card.1 * s, card.2 * s, card.3 * s, 12.0 * s, bg);
     paint::stroke_rounded(pix, (card.0 + 0.5) * s, (card.1 + 0.5) * s, (card.2 - 1.0) * s, (card.3 - 1.0) * s, 12.0 * s, s, border);
-    let over = |r: Rect| pointer.0 >= r.0 && pointer.0 < r.0 + r.2 && pointer.1 >= r.1 && pointer.1 < r.1 + r.3;
+    let over = |r: Rect| paint::over(pointer, r);
     let mut hits = vec![];
     for (&wi, &tile) in wins.iter().zip(tiles.iter()) {
         let Some(win) = model.wins.get(wi) else { continue };

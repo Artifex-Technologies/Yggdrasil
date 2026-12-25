@@ -636,6 +636,7 @@ pub(crate) mod tests {
                 fscale: 1.0,
                 stamp: None,
                 seen: Default::default(),
+                drawn: Default::default(),
                 hides: vec![],
             }
         }

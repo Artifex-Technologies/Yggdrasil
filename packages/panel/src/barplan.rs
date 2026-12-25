@@ -102,7 +102,7 @@ impl Plan {
 }
 
 /// What one bar showed when it was last drawn: its end with the start button and its end with the clock.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Fold {
     pub start: Plan,
     pub end: Plan,

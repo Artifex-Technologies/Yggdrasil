@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use resvg::tiny_skia::Pixmap;
 
+use crate::drawn::Key;
 use crate::fylgja::{fit, over, FAct, FHit};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::Model;
@@ -629,7 +630,7 @@ fn small_tile(pix: &mut Pixmap, s: f32, fonts: &Fonts, rect: (f32, f32, f32, f32
 
 /// The name to show for a program: the matching app's, else the program's own.
 fn app_name<'a>(m: &'a Model, comm: &'a str) -> (&'a str, Option<&'a str>) {
-    for a in &m.apps {
+    for a in m.apps.iter() {
         let prog = crate::apps::command(&a.exec).first().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).unwrap_or_default();
         let cut: String = prog.chars().take(15).collect();
         if !comm.is_empty() && (cut == comm || (comm.len() >= 6 && cut.starts_with(comm))) {
@@ -637,6 +638,25 @@ fn app_name<'a>(m: &'a Model, comm: &'a str) -> (&'a str, Option<&'a str>) {
         }
     }
     (comm, None)
+}
+
+/// What it is drawn from; `speed`: what the speed test says (`speed_words`).
+pub fn key(k: &mut Key, m: &Model, speed: &str) {
+    k.add((&m.fylgja.stats, m.fylgja.top_ram, &m.apps, speed));
+}
+
+/// What the card says of the speed test at `now`, all of it: another thread writes that.
+pub fn speed_words(m: &Model, now: Instant) -> String {
+    let speed = m.fylgja.speed.lock().map(|g| g.clone()).unwrap_or_default();
+    format!("{} {speed:?}", speed_head(&speed, now))
+}
+
+fn speed_head(speed: &Speed, now: Instant) -> String {
+    match speed {
+        Speed::Done { at, .. } => format!("Internet speed · {}", fmt_ago(now.saturating_duration_since(*at).as_secs())),
+        Speed::Running(phase) => format!("Internet speed · {phase}…"),
+        _ => "Internet speed".to_string(),
+    }
 }
 
 /// Draws the Stats section inside `card` and adds its clickable parts to `hits`.
@@ -647,6 +667,7 @@ pub fn paint(
     m: &Model,
     card: (f32, f32, f32, f32),
     pointer: (f32, f32),
+    now: Instant,
     fonts: &Fonts,
     icons: &mut Icons,
     hits: &mut Vec<FHit>,
@@ -815,11 +836,7 @@ pub fn paint(
     let sy = y0 + 118.0;
     paint::fill_rounded(pix, rx * s, sy * s, rw * s, (th + 50.0 - 118.0) * s, 14.0 * s, tile());
     let speed = d.speed.lock().map(|g| g.clone()).unwrap_or_default();
-    let head = match &speed {
-        Speed::Done { at, .. } => format!("Internet speed · {}", fmt_ago(at.elapsed().as_secs())),
-        Speed::Running(phase) => format!("Internet speed · {phase}…"),
-        _ => "Internet speed".to_string(),
-    };
+    let head = speed_head(&speed, now);
     paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (sy + 12.0) * s, dim(), &head);
     match &speed {
         Speed::Done { down_mbps, up_mbps, .. } => {

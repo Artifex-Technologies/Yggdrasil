@@ -998,6 +998,7 @@ mod tests {
             title: String::new(),
             icon_name: String::new(),
             theme_path: String::new(),
+            own: vec![],
             pixmap: None,
             status: "Active".into(),
             menu_path: "/com/canonical/dbusmenu".into(),

@@ -8,6 +8,7 @@ use yggdrasil_conf::signs;
 
 use crate::addons::{self, Level, View};
 use crate::barplan::{plan, Item, Plan, Show, Which};
+use crate::drawn::Key;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{self, Action, Hit, Look, Model};
 use crate::tray::TrayItem;
@@ -95,6 +96,16 @@ pub fn addon<'a>(m: &'a Model, id: &str) -> Option<(usize, &'a View)> {
 pub fn battery(m: &Model) -> Option<(usize, &View, f32, bool)> {
     let (i, a) = m.addons.iter().enumerate().find(|(_, a)| a.id == shell::BATTERY_ADDON && shell::battery_pill(a).is_some())?;
     shell::battery_pill(a).map(|(pct, charging)| (i, a, pct, charging))
+}
+
+/// What a bar shows at its clock end, a taskbar at its far end and the arrow's list draw from. Of an add-on that counts down it is the
+/// text, not the seconds.
+pub fn key(k: &mut Key, m: &Model) {
+    k.add((&m.clock, &m.date, m.notifs.unread_count(), &m.tray, m.status.net.icon(), m.status.bt.icon()));
+    k.add(m.status.bt == crate::status::Bt::Missing);
+    for a in &m.addons {
+        k.add((&a.id, &a.name, a.display(m.now_secs), a.counts(), a.level, &a.icon, a.off, a.ring, &a.tray, shell::battery_pill(a)));
+    }
 }
 
 /// Draws an add-on's icon, `size` units across, from `x` on and around the line `cy` (pixels); false when there is none to draw. A
@@ -402,14 +413,14 @@ pub mod tests {
         (m.clock, m.date) = ("22:34".into(), "Wed 23 Dec".into());
         (m.conf, m.addons) = (conf, addons);
         m.pinned = ["mail", "files", "music", "photos", "maps", "notes"].map(String::from).to_vec();
-        m.apps = m.pinned.iter().map(|id| crate::apps::App { id: id.clone(), name: id.clone(), ..Default::default() }).collect();
+        *m.apps = m.pinned.iter().map(|id| crate::apps::App { id: id.clone(), name: id.clone(), ..Default::default() }).collect();
         m.status = Status {
             desktops: (1..=4).map(|i| Desktop { id: i.to_string(), ..Default::default() }).collect(),
             net: Net::Wifi(80),
             bt: Bt::On,
             ..Default::default()
         };
-        m.tray = (0..trays)
+        *m.tray = (0..trays)
             .map(|i| {
                 let mut dot = Pixmap::new(24, 24).unwrap();
                 paint::fill_rounded(&mut dot, 2.0, 2.0, 20.0, 20.0, 6.0, (60 + 20 * (i % 8) as u8, 140, 200, 255));
@@ -421,6 +432,7 @@ pub mod tests {
                     title: format!("App {i}"),
                     icon_name: String::new(),
                     theme_path: String::new(),
+                    own: vec![],
                     pixmap: Some(dot),
                     status: "Active".into(),
                     menu_path: String::new(),

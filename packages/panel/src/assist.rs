@@ -7,6 +7,7 @@ use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::zones::{self, Layout, Monitor, Rect};
 
 use crate::apps::{self, App};
+use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons};
 use crate::tones;
 use crate::zones::{Rect4, Session};
@@ -101,6 +102,11 @@ fn grid(area: Rect4, n: usize) -> (usize, usize, f32, f32) {
     (cols, rows_fit, area.0 + (area.2 - gw) / 2.0, area.1 + 56.0)
 }
 
+/// What it is drawn from.
+pub fn key(k: &mut Key, a: &Assist, apps_list: &Counted<Vec<App>>) {
+    k.add((a, apps_list));
+}
+
 /// Draws the empty zones (the one whose turn it is with the windows as tiles) over a dimmed screen. `to_surface` maps global
 /// pixels onto the surface. Returns each tile's rectangle and window index.
 #[allow(clippy::too_many_arguments)]
@@ -147,7 +153,7 @@ pub fn paint(
         for (k, win) in a.wins.iter().enumerate().skip(first).take(cols * rows_fit) {
             let slot = k - first;
             let t = (gx + (slot % cols) as f32 * (TILE_W + GAP), gy + (slot / cols) as f32 * (TILE_H + GAP), TILE_W, TILE_H);
-            let over = pointer.is_some_and(|(px, py)| px >= t.0 && px < t.0 + t.2 && py >= t.1 && py < t.1 + t.3);
+            let over = pointer.is_some_and(|p| paint::over(p, t));
             let fill = if over || k == a.sel { tones::at(tones::night().picked, 245) } else { tones::at(tones::night().menu, 240) };
             paint::fill_rounded(pix, t.0 * scale, t.1 * scale, t.2 * scale, t.3 * scale, 10.0 * scale, fill);
             if k == a.sel {

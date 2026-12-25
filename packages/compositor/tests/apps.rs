@@ -41,6 +41,7 @@ mod common;
 mod day;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -6946,6 +6947,9 @@ fn a_narrow_bar_has_one_button_for_the_desktops() {
     for (key, n) in [("Home", "1"), ("End", "5")] {
         t.click(button);
         t.wait(10, "the list of the desktops", |t| t.card().is_some());
+        // (another row lit is another picture: the panel's net looks at it, drawn.rs)
+        t.comp.must("key Down");
+        std::thread::sleep(Duration::from_millis(200));
         t.comp.must(&format!("key {key}"));
         t.comp.must("key Return");
         t.wait(10, key, |t| t.comp.must("workspace") == [n] && !t.popup());
@@ -7291,4 +7295,645 @@ fn the_picture_that_opens_holds_no_dots() {
     });
     std::fs::write(&gate, "").unwrap();
     assert_eq!(l.wait_exit(20), Some(0), "{}", l.log());
+}
+
+// ---- what the panel draws
+
+/// The panel, and how many pictures it gave each of its surfaces (its debug interface).
+struct Drawn {
+    p: App,
+    bus: Bus,
+    comp: Compositor,
+}
+
+/// Pictures by surface and screen, "dock HEADLESS-1".
+type Pictures = BTreeMap<String, u64>;
+
+impl Drawn {
+    /// Two apps that do not run are in the dock, and there is no picture on the wallpaper. `setup` gets the compositor's folder; the
+    /// panel looks for programs in its `bin` first.
+    fn start(screens: &[&str], panel: &Path, setup: impl FnOnce(&Path)) -> Drawn {
+        let comp = Compositor::start_with(screens, |dir| {
+            let home = dir.join("home");
+            let apps = home.join(".local/share/applications");
+            std::fs::create_dir_all(&apps).unwrap();
+            for name in ["one", "two"] {
+                let file = format!("[Desktop Entry]\nType=Application\nName=Test {name}\nExec=ygg-test-{name}\n");
+                std::fs::write(apps.join(format!("ygg-test-{name}.desktop")), file).unwrap();
+            }
+            std::fs::write(home.join(".config/yggdrasil/dock"), "ygg-test-one\nygg-test-two\n").unwrap();
+            std::fs::write(home.join(".config/yggdrasil/wallpaper"), NO_PICTURE).unwrap();
+            setup(dir);
+        });
+        let bus = Bus::start(&comp.dir);
+        let path = format!("{}:/usr/bin", comp.dir.join("bin").display());
+        let own =
+            [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("YGGDRASIL_PANEL_DEBUG", "1"), ("PATH", path.as_str())];
+        let mut p = App::start(&comp, panel, Some(&bus), &own);
+        wait_for(&comp, &mut p, 2 * LONG, "the bar and the dock", |c| {
+            let l = c.layers();
+            ["yggdrasil-panel", "yggdrasil-dock"].iter().all(|ns| layer(&l, ns).is_some_and(|x| x.size.0 > 0))
+                && bus.has("org.yggdrasil.Panel")
+        });
+        let mut d = Drawn { p, bus, comp };
+        d.at_rest();
+        d
+    }
+
+    fn call(&self, args: &[&str]) {
+        self.bus.call(&[&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel"], args].concat()).expect(args[0]);
+    }
+
+    fn pictures(&self) -> Pictures {
+        let said = self.bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel.Debug", "Pictures"]);
+        let said = said.unwrap_or_else(|e| panic!("{e}\n{}", self.p.log()));
+        // a(sst) 2 "bar" "HEADLESS-1" 3 "dock" "HEADLESS-1" 5
+        let words: Vec<&str> = said.split_whitespace().skip(2).map(|w| w.trim_matches('"')).collect();
+        words.chunks(3).map(|w| (format!("{} {}", w[0], w[1]), w[2].parse().unwrap())).collect()
+    }
+
+    fn since(&self, before: &Pictures) -> Pictures {
+        let new = |(name, n): (String, u64)| (n - before.get(&name).copied().unwrap_or(0), name);
+        self.pictures().into_iter().map(new).filter(|(n, _)| *n > 0).map(|(n, name)| (name, n)).collect()
+    }
+
+    /// Waits until nothing was drawn for most of a second.
+    fn at_rest(&mut self) -> Pictures {
+        let end = Instant::now() + Duration::from_secs(LONG);
+        let (mut was, mut since) = (self.pictures(), Instant::now());
+        while since.elapsed() < Duration::from_millis(800) {
+            assert!(self.p.running() && Instant::now() < end, "it never stops drawing: {:?}\n{}", self.since(&was), self.p.log());
+            std::thread::sleep(Duration::from_millis(100));
+            let now = self.pictures();
+            if now != was {
+                (was, since) = (now, Instant::now());
+            }
+        }
+        was
+    }
+
+    /// What is drawn for what `does` does, until nothing is any more; it is waited for the surface `first`. A minute that began meanwhile
+    /// is taken off the bars.
+    fn drawn_for(&mut self, what: &str, first: Option<&str>, does: impl FnOnce(&Drawn)) -> Pictures {
+        let minute = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 60;
+        let (began, before) = (minute(), self.pictures());
+        does(self);
+        let end = Instant::now() + Duration::from_secs(LONG);
+        while first.is_some_and(|f| !self.since(&before).contains_key(f)) {
+            assert!(self.p.running() && Instant::now() < end, "{what}: only {:?} was drawn\n{}", self.since(&before), self.p.log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.at_rest();
+        let mut drawn = self.since(&before);
+        if minute() != began {
+            drawn.iter_mut().filter(|(name, _)| name.starts_with("bar ")).for_each(|(_, n)| *n -= 1);
+            drawn.retain(|_, n| *n > 0);
+        }
+        eprintln!("{what}: {drawn:?}");
+        drawn
+    }
+
+    /// `drawn_for`, where these surfaces and no other are drawn, once each.
+    fn once(&mut self, what: &str, surfaces: &[&str], does: impl FnOnce(&Drawn)) {
+        let drawn = self.drawn_for(what, surfaces.first().copied(), does);
+        let want: Pictures = surfaces.iter().map(|s| (s.to_string(), 1)).collect();
+        assert_eq!(drawn, want, "{what}");
+    }
+
+    /// `drawn_for`, where these surfaces and no other are drawn, some more than once.
+    fn alone(&mut self, what: &str, surfaces: &[&str], does: impl FnOnce(&Drawn)) -> Pictures {
+        let drawn = self.drawn_for(what, surfaces.first().copied(), does);
+        assert_eq!(drawn.keys().map(String::as_str).collect::<Vec<_>>(), surfaces, "{what}");
+        drawn
+    }
+
+    fn popup(&self) -> bool {
+        layer(&self.comp.layers(), "yggdrasil-popup").is_some()
+    }
+}
+
+/// Only what changed is drawn (YGG-588): what the pointer lights, on its own surface and only when it lights something else; at rest
+/// nothing at all, also while music plays; a new minute the bar; each second the calendar that shows it; other colours everything,
+/// once.
+#[test]
+fn only_what_changed_is_drawn() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(400, "what the panel draws");
+    let mut d = Drawn::start(&["--size", "1600x900"], &panel, |_| {});
+    const BAR: &str = "bar HEADLESS-1";
+    const DOCK: &str = "dock HEADLESS-1";
+    let at = |d: &Drawn, x: i32, y: i32| _ = d.comp.must(&format!("pointer {x} {y}"));
+    at(&d, 800, 300);
+    let dock = layer(&d.comp.layers(), "yggdrasil-dock").cloned().unwrap();
+    let icon = dock.size.1 - 24;
+    let (x, y) = (dock.at.0 + 14 + icon / 2, dock.at.1 + 9 + icon / 2);
+
+    d.once("the pointer comes to an app in the dock", &[DOCK], |d| at(d, x, y));
+    d.once("it moves on the same one", &[], |d| (1..8).for_each(|i| at(d, x + i, y + i)));
+    d.once("it goes to the next", &[DOCK], |d| at(d, x + icon + 10, y));
+    d.once("it leaves the dock", &[DOCK], |d| at(d, 800, 300));
+    d.once("it comes to the start button", &[BAR], |d| at(d, 20, 14));
+    d.once("it leaves the bar", &[BAR], |d| at(d, 800, 300));
+    d.once("it moves over the desktop", &[], |d| (1..20).for_each(|i| at(d, 800 + 5 * i, 300)));
+
+    // in the start menu a row lights up, and moving within it draws nothing
+    d.alone("the start menu opens", &["start-menu HEADLESS-1"], |d| d.call(&["ToggleStart"]));
+    let rows = d.alone("the pointer goes down its list", &["start-menu HEADLESS-1"], |d| (0..30).for_each(|i| at(d, 80, 200 + 8 * i)));
+    assert!(rows["start-menu HEADLESS-1"] <= 30, "{rows:?}");
+    d.drawn_for("it stops", None, |d| at(d, 80, 300));
+    d.once("it moves on a row", &[], |d| (1..4).for_each(|i| at(d, 80 + 5 * i, 300)));
+    d.drawn_for("the start menu closes", None, |d| d.call(&["ToggleStart"]));
+    at(&d, 800, 300);
+
+    // the menu of an app in the dock: a row lights up, and goes dark as the pointer goes back to the dock
+    d.once("the pointer comes back to the app", &[DOCK], |d| at(d, x, y));
+    d.alone("the app's menu opens", &["menu HEADLESS-1"], |d| _ = d.comp.must("click right"));
+    d.once("the pointer on its last row", &["menu HEADLESS-1", DOCK], |d| at(d, x, dock.at.1 - 24));
+    d.once("the pointer back in the dock", &["menu HEADLESS-1", DOCK], |d| at(d, x, y));
+    at(&d, 800, 300);
+    d.comp.must("click");
+    d.comp.wait(LONG, "the menu closed", |_| !d.popup());
+
+    // at rest, with something playing: until the minute is over, and then the bar alone
+    let _player = Player::start(&d.bus, "test", "Playing", "");
+    d.at_rest();
+    let (began, before) = (Instant::now(), d.pictures());
+    let first = loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let drawn = d.since(&before);
+        if !drawn.is_empty() {
+            break drawn;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60 + LONG), "a minute passed: {}", d.p.log());
+    };
+    assert_eq!(first, Pictures::from([(BAR.to_string(), 1)]), "the first after {:?}", began.elapsed());
+    // (a minute has just begun)
+    let before = d.pictures();
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(d.since(&before), Pictures::new(), "five seconds of music");
+
+    // the calendar shows seconds: it is drawn with each, alone
+    d.call(&["ToggleCalendar"]);
+    d.comp.wait(LONG, "the calendar", |c| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0));
+    std::thread::sleep(Duration::from_secs(1));
+    let (began, before) = (Instant::now(), d.pictures());
+    std::thread::sleep(Duration::from_secs(4));
+    let (mut drawn, took) = (d.since(&before), began.elapsed().as_secs());
+    let seconds = drawn.remove("calendar HEADLESS-1").unwrap_or(0);
+    assert!((2..=took + 2).contains(&seconds), "{seconds} pictures in {took} s");
+    assert!(drawn.is_empty() || drawn == Pictures::from([(BAR.to_string(), 1)]), "beside the calendar: {drawn:?}");
+    d.call(&["ToggleCalendar"]);
+    d.at_rest();
+
+    // Settings writes a file of its own and puts it in the place of the old one
+    let writes_to = |file: &str, text: &'static str| {
+        let conf = d.comp.dir.join("home/.config/yggdrasil").join(file);
+        move |_: &Drawn| {
+            std::fs::write(conf.with_extension("new"), text).unwrap();
+            std::fs::rename(conf.with_extension("new"), &conf).unwrap();
+        }
+    };
+    let (seen_through, contrast) =
+        (writes_to("panel.conf", "bar_opacity = 20\ndock_opacity = 20\n"), writes_to("panel.conf", "high_contrast = yes\n"));
+    let usual = writes_to("panel.conf", "high_contrast = no\n");
+    let writes = |text| writes_to("appearance.conf", text);
+    let looks = [
+        ("another accent", &[BAR, DOCK][..], writes("style = dark\naccent = 200,40,40\n")),
+        ("the same again", &[], writes("style = dark\naccent = 200,40,40\n# nothing new\n")),
+        ("a colour scheme", &[BAR, DOCK], writes("style = dark\nscheme = momiji\naccent = 200,40,40\n")),
+        ("the light style", &[BAR, DOCK], writes("style = light\nscheme = momiji\naccent = 200,40,40\n")),
+        ("more seen through", &[BAR, DOCK], seen_through),
+        ("high contrast", &[BAR, DOCK], contrast),
+        ("neither", &[BAR, DOCK], usual),
+    ];
+    for (what, drawn, does) in looks {
+        d.once(what, drawn, does);
+    }
+    assert!(d.p.running(), "the panel is still running: {}", d.p.log());
+}
+
+/// Movement follows the screen (YGG-588): the notch slides with its bar and nothing else is drawn, no picture is drawn before the
+/// screen has shown the last one, and nothing wakes the panel once it hangs. On a screen that shows nothing (its flips are held back,
+/// or it is off) a slide and the circle around the pointer still end, by the clock.
+#[test]
+fn a_movement_follows_the_screen_and_ends_without_it() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(300, "the panel's movements");
+    let mut d = Drawn::start(&["--size", "1600x900"], &panel, |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = no\n").unwrap();
+    });
+    const NOTCH: [&str; 2] = ["bar HEADLESS-1", "notch HEADLESS-1"];
+    let gone = |d: &Drawn, what: &str| d.comp.wait(LONG, what, |c| layer(&c.layers(), "yggdrasil-popup").is_none());
+    let opens = |d: &Drawn| {
+        d.comp.must("pointer 800 12");
+        d.comp.must("click");
+        d.comp.wait(LONG, "the notch", |_| d.popup());
+    };
+    let leaves = |d: &Drawn| {
+        d.comp.must("pointer 800 700");
+        gone(d, "the notch slid up");
+    };
+    d.comp.must("pointer 800 700");
+    // (a computer that stands still for the whole of a slide draws only its end: another one then)
+    let slid = (0..10).any(|_| {
+        let down = d.alone("the notch slides down", &NOTCH, opens);
+        let up = d.drawn_for("it slides back up", Some(NOTCH[0]), leaves);
+        assert!(up.keys().all(|s| NOTCH.contains(&s.as_str())), "{up:?}");
+        down[NOTCH[1]] > 2
+    });
+    assert!(slid, "no picture of a slide but its first and its last");
+    let idle = wakeups(&d.p, 3000);
+    assert!(idle <= 6, "after it: {idle} wake-ups in 3 s");
+
+    // the screen shows nothing more: the next picture goes up without its word, but only after a tenth of a second
+    d.comp.must("flips HEADLESS-1 stop");
+    let dock = layer(&d.comp.layers(), "yggdrasil-dock").cloned().unwrap();
+    let took = std::cell::Cell::new(0);
+    let passes = d.drawn_for("the pointer goes to and fro in the dock, unseen", Some("dock HEADLESS-1"), |d| {
+        let began = Instant::now();
+        let app = |i: i32| dock.at.0 + 14 + (dock.size.1 - 24) / 2 + i % 2 * (dock.size.1 - 14);
+        for i in 0..80 {
+            d.comp.must(&format!("pointer {} {}", app(i), dock.at.1 + 30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        took.set(began.elapsed().as_millis() as u64);
+    });
+    // (each time another app is lit; a few more for a panel that is behind)
+    let most = took.get() / 100 + 8;
+    assert!(passes["dock HEADLESS-1"] <= most, "{passes:?}, {most} at most in {} ms", took.get());
+    d.drawn_for("it leaves the dock", Some("dock HEADLESS-1"), |d| _ = d.comp.must("pointer 800 700"));
+    let slow = d.alone("a slide the screen does not show", &NOTCH, opens);
+    assert!(slow["notch HEADLESS-1"] <= 6, "{slow:?}");
+    let slow = d.drawn_for("back up unseen", None, leaves);
+    assert!(slow.get("notch HEADLESS-1").is_none_or(|n| *n <= 6), "{slow:?}");
+    d.comp.must("flips HEADLESS-1 run");
+    d.at_rest();
+
+    // the circle around the pointer (Ctrl twice), on a screen and on one that is off
+    let finder = |d: &Drawn| {
+        d.call(&["CursorTap"]);
+        d.call(&["CursorTap"]);
+        d.comp.wait(LONG, "the circle", |c| layer(&c.layers(), "yggdrasil-find-mouse").is_some());
+        d.comp.wait(LONG, "the circle gone", |c| layer(&c.layers(), "yggdrasil-find-mouse").is_none());
+    };
+    let shown = d.alone("the circle around the pointer", &["finder HEADLESS-1"], finder);
+    assert!(shown["finder HEADLESS-1"] >= 3, "{shown:?}");
+    d.comp.must("power HEADLESS-1 off");
+    let dark = d.drawn_for("the circle on a dark screen", None, finder);
+    // (its 1.4 s with a tenth between two pictures)
+    assert!(dark.get("finder HEADLESS-1").is_none_or(|n| *n <= 20), "{dark:?}");
+    d.call(&["ShowFylgja", "u", "1"]);
+    d.comp.wait(LONG, "the notch on a dark screen", |_| d.popup());
+    d.at_rest();
+    let idle = wakeups(&d.p, 3000);
+    // (Today shows the seconds)
+    assert!(idle <= 20, "the notch open on a dark screen: {idle} wake-ups in 3 s");
+    d.comp.must("power HEADLESS-1 on");
+    d.call(&["ShowFylgja", "u", "1"]);
+    d.comp.wait(LONG, "the notch closed", |_| !d.popup());
+    assert!(d.p.running(), "the panel is still running: {}", d.p.log());
+}
+
+/// On a second screen the bar there is lit alone, and what opens there is drawn there.
+#[test]
+fn what_changes_on_a_second_screen_is_drawn_there() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "what the panel draws on a second screen");
+    let mut d = Drawn::start(&["--outputs", "2", "--size", "1280x720"], &panel, |_| {});
+    let at = |d: &Drawn, x: i32, y: i32| _ = d.comp.must(&format!("pointer {x} {y}"));
+    at(&d, 1900, 400);
+    let shown = d.pictures();
+    assert!(shown.contains_key("bar HEADLESS-1") && shown.contains_key("bar HEADLESS-2"), "{shown:?}");
+    d.once("the pointer comes to the second bar", &["bar HEADLESS-2"], |d| at(d, 1280 + 20, 14));
+    d.once("it leaves it", &["bar HEADLESS-2"], |d| at(d, 1900, 400));
+    d.once("it comes again", &["bar HEADLESS-2"], |d| at(d, 1280 + 20, 14));
+    d.alone("the start menu opens there", &["start-menu HEADLESS-2"], |d| _ = d.comp.must("click"));
+    assert!(d.p.running(), "the panel is still running: {}", d.p.log());
+}
+
+/// The voice island is drawn alone, thirty times a second at most and no faster than the screen shows it; on a screen that shows
+/// nothing it still goes when the conversation is over.
+#[test]
+fn the_voice_island_follows_the_screen_and_goes_without_it() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "the voice island");
+    let folder = |dir: &Path| {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(dir.join("addons")).unwrap();
+        ["ask", "speak", "rest"].iter().for_each(|p| write_script(&bin.join(p), "#!/bin/sh\n"));
+        write_script(&bin.join("pw-record"), "#!/bin/sh\nexec sleep 100\n");
+        let file: String = ["ask", "speak", "rest"].iter().map(|p| format!("{p} = {}\n", bin.join(p).display())).collect();
+        std::fs::write(dir.join("addons/stand-in.conf"), format!("kind = assistant\nname = Stand-in\nruntime = stand-in\n{file}")).unwrap();
+    };
+    let mut d = Drawn::start(&["--size", "1600x900"], &panel, folder);
+    let island = |d: &mut Drawn, shows: bool| {
+        d.call(&["AskPress"]);
+        d.comp.wait(LONG, "the island", |c| layer(&c.layers(), "yggdrasil-voice").is_some() == shows);
+    };
+    for unseen in [false, true] {
+        island(&mut d, true);
+        if unseen {
+            d.comp.must("flips HEADLESS-1 stop");
+        }
+        let (began, before) = (Instant::now(), d.pictures());
+        std::thread::sleep(Duration::from_secs(2));
+        let mut drawn = d.since(&before);
+        let n = drawn.remove("voice HEADLESS-1").unwrap_or(0);
+        let most = began.elapsed().as_millis() as u64 / if unseen { 100 } else { 33 } + 3;
+        assert!((3..=most).contains(&n), "{n} pictures in {:?}, {most} at most (unseen: {unseen})", began.elapsed());
+        drawn.remove("bar HEADLESS-1"); // (a new minute)
+        assert!(drawn.is_empty(), "beside the island: {drawn:?}");
+        island(&mut d, false);
+        d.comp.must("flips HEADLESS-1 run");
+        d.at_rest();
+        let idle = wakeups(&d.p, 3000);
+        assert!(idle <= 6, "after it: {idle} wake-ups in 3 s");
+    }
+    assert!(d.p.running(), "the panel is still running: {}", d.p.log());
+}
+
+/// Every kind of surface is taken through what changes on it, for the panel's own net to look at (drawn.rs): in a debug build a surface
+/// that was not drawn again, although it would be another picture, ends the panel, and its log names it.
+#[test]
+fn every_surface_shows_what_is_there_now() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(400, "a round through the panel's surfaces");
+    let d = Drawn::start(&["--size", "1600x900"], &panel, |dir| {
+        crowd(dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(dir.join("volume"), "Volume: 0.40\n").unwrap();
+        std::fs::write(dir.join("sound"), "").unwrap();
+        write_script(&bin.join("wpctl"), &format!("#!/bin/sh\ncat '{}'\n", dir.join("volume").display()));
+        let events = format!("#!/bin/sh\n[ \"$1\" = subscribe ] && exec tail -f '{}'\n", dir.join("sound").display());
+        write_script(&bin.join("pactl"), &events);
+    });
+    // what is done, and the surface that is drawn for it
+    let draws = |surface: &str, does: &dyn Fn()| {
+        let name = format!("{surface} HEADLESS-1");
+        let before = d.pictures().get(&name).copied().unwrap_or(0);
+        does();
+        d.comp.wait(LONG, surface, |_| d.pictures().get(&name).copied().unwrap_or(0) > before);
+    };
+    let ctl = |what: &str| _ = d.comp.must(what);
+    let conf = d.comp.dir.join("home/.config/yggdrasil");
+    let set = |file: &str, text: &str| {
+        std::fs::write(conf.join("new"), text).unwrap();
+        std::fs::rename(conf.join("new"), conf.join(file)).unwrap();
+    };
+    let tell = |title: &str| {
+        let args = ["Notify", "susssasa{sv}i", "Test", "0", "", title, "A line of text.", "0", "0", "4000"];
+        d.bus.call(&[&["call", NOTIFICATIONS, "/org/freedesktop/Notifications", NOTIFICATIONS], &args[..]].concat()).expect("Notify");
+    };
+    let volume = |says: &str| {
+        std::fs::write(d.comp.dir.join("volume"), format!("Volume: {says}\n")).unwrap();
+        let mut sound = std::fs::File::options().append(true).open(d.comp.dir.join("sound")).unwrap();
+        writeln!(sound, "Event 'change' on sink #53").unwrap();
+    };
+    // a card, drawn anew in other colours and with each thing that happens to it
+    let card = |surface: &str, opens: &[&str], happens: &[&dyn Fn()]| {
+        draws(surface, &|| d.call(opens));
+        for colours in ["style = light\naccent = 9,120,90\n", "style = light\nscheme = aizome\naccent = 9,120,90\n", "style = dark\n"] {
+            draws(surface, &|| set("appearance.conf", colours));
+        }
+        happens.iter().for_each(|does| draws(surface, does));
+        ctl("key Escape");
+        d.comp.wait(LONG, "the card closed", |_| !d.popup());
+    };
+    let typed: &[&dyn Fn()] = &[&|| ctl("type te"), &|| ctl("key BackSpace"), &|| ctl("key ctrl+a")];
+    card("start-menu", &["ToggleStart"], typed);
+    set("panel.conf", "start_theme = folders\n");
+    card("start-menu", &["ToggleStart"], typed);
+
+    set("panel.conf", "notify_pane = yes\n");
+    ["One", "Two"].iter().for_each(|title| draws("toast", &|| tell(title)));
+    card("calendar", &["ToggleCalendar"], &[&|| ctl("pointer 1400 200"), &|| ctl("wheel 1"), &|| tell("Three")]);
+    set("panel.conf", "");
+    let player = Player::start(&d.bus, "test", "Playing", "");
+    // (the arrow puts the ring on a title in the bar)
+    let next = || {
+        draws("bar", &|| ctl("key Right"));
+        ctl("key Return");
+    };
+    card("notch", &["ShowFylgja", "u", "0"], &[&|| volume("0.70"), &|| player.is("Paused", ""), &next]);
+    card("notch", &["ShowFylgja", "u", "3"], &[&|| tell("Four"), &next]);
+    // (the button "Folders" under the pictures, and its list)
+    let to_folders = || ctl(&format!("pointer 940 {}", layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13));
+    let click = || ctl("click");
+    card("notch", &["ShowFylgja", "u", "4"], &[&|| set("wallpaper", "/no/other.png\n"), &to_folders, &click, &click]);
+
+    // an add-on's card, and its item in the bar
+    let bar = layer(&d.comp.layers(), "yggdrasil-panel").cloned().unwrap();
+    let opened = (900..1500).step_by(25).find(|x| {
+        ctl(&format!("pointer {x} {}", bar.size.1 / 2));
+        ctl("click");
+        std::thread::sleep(Duration::from_millis(300));
+        let shows = d.pictures().contains_key("add-on HEADLESS-1");
+        if !shows && d.popup() {
+            ctl("pointer 100 500");
+            ctl("click");
+            d.comp.wait(LONG, "the other card closed", |_| !d.popup());
+        }
+        shows
+    });
+    assert!(opened.is_some(), "no add-on's card: {}", d.p.log());
+    let state = d.comp.dir.join("home/.local/state/yggdrasil");
+    for part in ["add-on", "bar"] {
+        draws(part, &|| {
+            for id in ["weather", "updates", "trash", "timer", "health", "controllers", "agents", "yggdrasil-battery", "screen-sharing"] {
+                let lines = format!(r#"[{{"title": "{part}", "value": "new"}}]"#);
+                let json = format!(r#"{{"text": "{part}", "state": "ok", "lines": {lines}}}"#);
+                std::fs::write(state.join("new"), json).unwrap();
+                std::fs::rename(state.join("new"), state.join(format!("{id}.json"))).unwrap();
+            }
+        });
+    }
+    ctl("pointer 100 500");
+    ctl("click");
+    d.comp.wait(LONG, "the add-on's card closed", |_| !d.popup());
+
+    // what is not a card: the volume, a restart that counts down, the keys and a screen's number
+    draws("osd", &|| volume("0.20"));
+    draws("osd", &|| volume("0.20 [MUTED]"));
+    draws("confirm", &|| d.call(&["Restart"]));
+    ctl("pointer 800 700");
+    (0..2).for_each(|_| draws("confirm", &|| {}));
+    ctl("key Escape");
+    draws("cheat", &|| d.call(&["ToggleShortcuts"]));
+    draws("cheat", &|| set("appearance.conf", "style = light\n"));
+    ctl("key Escape");
+    draws("identify(3)", &|| d.call(&["Identify", "s", "HEADLESS-1=3"]));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(d.bus.has("org.yggdrasil.Panel"), "the panel is still running: {}", d.p.log());
+}
+
+/// The same for what is seldom open, or seldom changes while it is: the words in a new font and the icons of another pack, a name in a
+/// window list, another month, an app installed under the open start menu, the button under the pointer on the restart card, what is
+/// behind the arrow, a reply as it is written, and a folder of wallpapers that goes while the folders are listed.
+#[test]
+fn what_is_seldom_open_shows_what_is_there_now() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(400, "a round through what is seldom open");
+    let mut d = Drawn::start(LAPTOP, &panel, |dir| {
+        crowd(dir);
+        let icons = dir.join("home/.local/share/icons");
+        for (pack, colour) in [("First", "red"), ("Second", "blue")] {
+            let apps = icons.join(pack).join("scalable/apps");
+            std::fs::create_dir_all(&apps).unwrap();
+            let theme = format!("[Icon Theme]\nName={pack}\nDirectories=scalable/apps\n\n[scalable/apps]\nSize=48\nType=Scalable\n");
+            std::fs::write(icons.join(pack).join("index.theme"), theme).unwrap();
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="{colour}"/></svg>"#
+            );
+            std::fs::write(apps.join("ygg-test-one.svg"), svg).unwrap();
+        }
+        let one = "[Desktop Entry]\nType=Application\nName=Test one\nExec=ygg-test-one\nIcon=ygg-test-one\n";
+        std::fs::write(dir.join("home/.local/share/applications/ygg-test-one.desktop"), one).unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/appearance.conf"), "style = dark\nicons = First\n").unwrap();
+        std::fs::create_dir_all(dir.join("home/Walls")).unwrap();
+        let walls = format!("folder = {}\n", dir.join("home/Walls").display());
+        std::fs::write(dir.join("home/.config/yggdrasil/wallpapers.conf"), walls).unwrap();
+    });
+    let count = |d: &Drawn, name: &str| d.pictures().get(&format!("{name} HEADLESS-1")).copied().unwrap_or(0);
+    let draws = |d: &Drawn, surface: &str, does: &dyn Fn()| {
+        let before = count(d, surface);
+        does();
+        d.comp.wait(LONG, surface, |_| count(d, surface) > before);
+    };
+    let home = d.comp.dir.join("home");
+    let puts = |at: &str, text: &str| {
+        let file = home.join(at);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file.with_extension("new"), text).unwrap();
+        std::fs::rename(file.with_extension("new"), &file).unwrap();
+    };
+    let closed = |d: &Drawn, opens: &[&str]| {
+        d.call(opens);
+        d.comp.wait(LONG, "the card closed", |_| !d.popup());
+    };
+    let at = |d: &Drawn, x: i32, y: i32| _ = d.comp.must(&format!("pointer {x} {y}"));
+    const APPEARANCE: &str = ".config/yggdrasil/appearance.conf";
+
+    draws(&d, "dock", &|| puts(APPEARANCE, "style = dark\nicons = Second\n"));
+    let font = "<?xml version=\"1.0\"?><fontconfig><match target=\"pattern\"><test name=\"family\"><string>sans-serif</string></test>\
+        <edit name=\"family\" mode=\"assign\" binding=\"strong\"><string>monospace</string></edit></match></fontconfig>";
+    puts(".config/fontconfig/conf.d/56-yggdrasil-font.conf", font);
+    draws(&d, "bar", &|| puts(APPEARANCE, "style = dark\nicons = Second\nfont = other\n"));
+
+    draws(&d, "start-menu", &|| d.call(&["ToggleStart"]));
+    let two = "[Desktop Entry]\nType=Application\nName=A new one\nExec=ygg-test-new\n";
+    draws(&d, "start-menu", &|| puts(".local/share/applications/ygg-test-new.desktop", two));
+    closed(&d, &["ToggleStart"]);
+
+    // (a second may come between: the net looks at every month all the same)
+    draws(&d, "calendar", &|| d.call(&["ToggleCalendar"]));
+    let card = layer(&d.comp.layers(), "yggdrasil-popup").cloned().unwrap();
+    at(&d, card.at.0 + card.size.0 - 120, card.at.1 + 120);
+    (0..4).for_each(|_| draws(&d, "calendar", &|| _ = d.comp.must("wheel 1")));
+    closed(&d, &["ToggleCalendar"]);
+
+    draws(&d, "confirm", &|| d.call(&["Restart"]));
+    let card = layer(&d.comp.layers(), "yggdrasil-confirm").cloned().unwrap();
+    for x in (20..card.size.0).step_by(20) {
+        at(&d, card.at.0 + x, card.at.1 + card.size.1 - 35);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    draws(&d, "confirm", &|| {});
+    d.comp.must("key Escape");
+    at(&d, 640, 300);
+
+    // the list of an app's windows, while one gets another name
+    let mut c = d.comp.connect();
+    let w = c.window("ygg-test-one", "Its first name");
+    c.draw(&w, (300, 200), BLUE);
+    d.at_rest();
+    let dock = layer(&d.comp.layers(), "yggdrasil-dock").cloned().unwrap();
+    let icon = dock.size.1 - 24;
+    at(&d, dock.at.0 + 14 + icon / 2, dock.at.1 + 9 + icon / 2);
+    d.comp.wait(LONG, "its windows", |_| count(&d, "menu") > 0);
+    d.at_rest();
+    let before = count(&d, "menu");
+    w.toplevel.set_title("Another name".into());
+    c.roundtrip();
+    d.comp.wait(LONG, "the new name in the list", |_| count(&d, "menu") > before);
+    at(&d, 640, 300);
+    d.comp.wait(LONG, "the list gone", |_| !d.popup());
+
+    // a folder of wallpapers goes while the folders are listed (nothing tells the panel: it looks again each second)
+    draws(&d, "notch", &|| d.call(&["ShowFylgja", "u", "4"]));
+    d.at_rest();
+    at(&d, 780, layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13);
+    draws(&d, "notch", &|| _ = d.comp.must("click"));
+    d.at_rest();
+    draws(&d, "notch", &|| std::fs::remove_dir(home.join("Walls")).unwrap());
+    draws(&d, "notch", &|| std::fs::create_dir(home.join("Walls")).unwrap());
+    closed(&d, &["ShowFylgja", "u", "4"]);
+
+    // what there is no room for on the bar, listed behind its arrow
+    let away = |d: &Drawn| {
+        at(d, 100, 500);
+        d.comp.must("click");
+        d.comp.wait(LONG, "the card closed", |_| !d.popup());
+    };
+    let menus = count(&d, "menu");
+    let arrow = (700..1270).step_by(12).find(|x| {
+        at(&d, *x, 14);
+        d.comp.must("click");
+        d.at_rest();
+        let listed = count(&d, "menu") > menus;
+        if !listed && d.popup() {
+            away(&d);
+        }
+        listed
+    });
+    assert!(arrow.is_some(), "no arrow on the bar: {}", d.p.log());
+    draws(&d, "menu", &|| {
+        for id in ["weather", "updates", "trash", "timer", "health", "controllers", "agents"] {
+            puts(&format!(".local/state/yggdrasil/{id}.json"), r#"{"text": "another text of it", "state": "ok"}"#);
+        }
+    });
+    away(&d);
+
+    // a reply as it is written
+    let args = ["Notify", "susssasa{sv}i", "Chat", "0", "", "A message", "Lunch?", "2", "inline-reply", "Reply", "0", "0"];
+    let sends = || _ = d.bus.call(&[&["call", NOTIFICATIONS, "/org/freedesktop/Notifications", NOTIFICATIONS], &args[..]].concat());
+    draws(&d, "toast", &sends);
+    let toast = layer(&d.comp.layers(), "yggdrasil-toast").cloned().unwrap();
+    at(&d, toast.at.0 + 100, toast.at.1 + toast.size.1 - 29);
+    d.comp.wait(LONG, "the reply's field", |c| {
+        c.must("click");
+        std::thread::sleep(Duration::from_millis(300));
+        c.focus().starts_with("layer\tyggdrasil-toast\t")
+    });
+    draws(&d, "toast", &|| _ = d.comp.must("type on"));
+    draws(&d, "toast", &|| _ = d.comp.must("key BackSpace"));
+    assert!(d.p.running(), "the panel is still running: {}", d.p.log());
+}
+
+/// panel.conf written once with another text size and another edge for the taskbar (a layout that is restored, a file edited by
+/// hand): the taskbar is made anew at its edge. Asked for its new size at the old one, the compositor would end the panel.
+#[test]
+fn the_taskbar_moves_and_grows_with_the_text_at_once() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the taskbar's edge and the text size");
+    let base = "reduce_motion = yes\nlayout = windows\n";
+    let comp = Compositor::start_with(LAPTOP, |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/wallpaper"), NO_PICTURE).unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), format!("{base}taskbar_edge = bottom\n")).unwrap();
+    });
+    let bus = Bus::start(&comp.dir);
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    let taskbar = |c: &Compositor| layer(&c.layers(), "yggdrasil-taskbar").map(|l| l.size).unwrap_or_default();
+    let stands = |(w, h): (i32, i32)| h > w && w > 0;
+    wait_for(&comp, &mut p, 2 * LONG, "the taskbar at the bottom", |c| taskbar(c).0 > taskbar(c).1);
+    let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
+    let mut widths = vec![];
+    for (edge, text) in [("left", 150), ("bottom", 100), ("right", 100)] {
+        std::fs::write(&conf, format!("{base}taskbar_edge = {edge}\ntext_scale = {text}\n")).unwrap();
+        wait_for(&comp, &mut p, LONG, edge, |c| taskbar(c).0 > 0 && stands(taskbar(c)) == (edge != "bottom"));
+        widths.push(taskbar(&comp).0);
+    }
+    assert!(widths[0] > widths[2], "as much wider as the text is bigger: {widths:?}");
+    assert!(p.running(), "the panel is still running: {}", p.log());
 }
