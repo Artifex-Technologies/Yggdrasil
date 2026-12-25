@@ -635,8 +635,8 @@ fn the_question_fits_a_small_window_and_can_be_read_out() {
             w.until("all of it fits", |w| !bar(w));
             w.size = vec2(256.0, 160.0);
             w.draw(vec![]);
-            w.draw(vec![]);
-            assert!(bar(&w), "nothing shows that there is more to read");
+            // (it fades in)
+            w.until("a scroll bar shows that there is more to read", bar);
             let whole = |w: &Desk, words: &str| {
                 let inside = Rect::from_min_size(egui::Pos2::ZERO, w.size);
                 w.words.iter().rfind(|(t, ..)| t.contains(words)).is_some_and(|(_, at, seen)| {
@@ -648,16 +648,19 @@ fn the_question_fits_a_small_window_and_can_be_read_out() {
             }
             assert!(whole(&w, title) && whole(&w, "HOME (sdc1)"), "its title and the disk: {:?}", w.words);
             // the rest of the words with the keyboard
-            for _ in 0..8 {
+            let to_its_end = |w: &Desk| {
+                let last = w.words.iter().rfind(|(t, ..)| t.starts_with("Reason: "));
+                last.is_some_and(|(_, at, seen)| (seen.bottom() - at.bottom()).abs() < 1.0 && seen.height() > 5.0)
+            };
+            for _ in 0..100 {
+                if to_its_end(&w) {
+                    break;
+                }
                 w.press(egui::Key::PageDown);
                 std::thread::sleep(Duration::from_millis(100));
                 w.draw(vec![]);
             }
-            let last = w.words.iter().rfind(|(t, ..)| t.starts_with("Reason: ")).unwrap();
-            assert!(
-                (last.2.bottom() - last.1.bottom()).abs() < 1.0 && last.2.height() > 5.0,
-                "the reason is not seen to its end: {last:?}"
-            );
+            assert!(to_its_end(&w), "the reason is not seen to its end: {:?}", w.words);
             let (name, parts) = w.question().unwrap();
             assert_eq!(name, title);
             let has = |role, words: &str| parts.iter().any(|(_, r, name)| *r == role && name.contains(words));
