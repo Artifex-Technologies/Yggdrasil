@@ -19,6 +19,7 @@ use yggdrasil_conf::zones::{self, Layout, Monitor, Rect, ZonesConf};
 use yggdrasil_wm::Desk;
 
 use crate::paint::{self, Fonts};
+use crate::tones;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -439,11 +440,9 @@ pub fn paint(pix: &mut Pixmap, scale: f32, s: &Session, fonts: &Fonts, dark: boo
     let cw = n * THUMB_W + (n - 1.0) * 10.0 + 2.0 * PAD;
     let ch = PAD + 20.0 + th + 22.0 + PAD;
     let (cx, cy) = ((w - cw) / 2.0, 8.0);
-    let (bg, text, dim, tile, zone, edge) = if dark {
-        ((24, 24, 30, 240), (240, 240, 245, 255), (150, 150, 165, 255), (255, 255, 255, 14), (255, 255, 255, 34), (255, 255, 255, 60))
-    } else {
-        ((250, 250, 252, 242), (20, 20, 28, 255), (100, 100, 115, 255), (0, 0, 0, 10), (0, 0, 0, 26), (0, 0, 0, 50))
-    };
+    let t = tones::of(dark);
+    let (bg, text, dim) = (tones::at(t.card, if dark { 240 } else { 242 }), t.text, t.dim_note);
+    let (tile, zone, edge) = (tones::veil(dark, 14, 10), tones::veil(dark, 34, 26), tones::veil(dark, 60, 50));
     // the zone under the pointer, where the window will go
     if let Some(hit) = s.hover {
         if let Some((gx, gy, gw, gh)) = target(s, hit) {

@@ -15,6 +15,7 @@ use resvg::tiny_skia::Pixmap;
 
 use crate::paint::{self, Fonts, Icons};
 use crate::shell::Model;
+use crate::tones;
 use crate::trayui::{Rect, RowAct};
 
 const BROWSERS: [(&str, &[&str]); 10] = [
@@ -252,11 +253,9 @@ pub fn paint(
 ) -> (Rect, Vec<(Rect, RowAct)>) {
     let (w, h) = (pix.width() as f32 / s, pix.height() as f32 / s);
     let dark = model.dark;
-    let (bg, border, text, dim, hover, well) = if dark {
-        ((24, 24, 30, 246), (255, 255, 255, 34), (240, 240, 246, 255), (150, 150, 166, 255), (255, 255, 255, 20), (255, 255, 255, 12))
-    } else {
-        ((250, 250, 252, 248), (0, 0, 0, 30), (24, 24, 32, 255), (110, 110, 126, 255), (0, 0, 0, 14), (0, 0, 0, 10))
-    };
+    let t = tones::of(dark);
+    let (bg, text, dim) = (tones::at(t.card, if dark { 246 } else { 248 }), t.text, t.dim);
+    let (border, hover, well) = (tones::veil(dark, 34, 30), tones::veil(dark, 20, 14), tones::veil(dark, 12, 10));
     let items = crate::shell::dock_items(model);
     let Some(item) = items.iter().find(|i| i.app_id == app_id) else { return ((0.0, 0.0, 0.0, 0.0), vec![]) };
     let wins = item.wins.clone();
@@ -300,7 +299,7 @@ pub fn paint(
             let xr = cross_rect(tile);
             let on_x = over(xr);
             if on_x {
-                paint::fill_rounded(pix, xr.0 * s, xr.1 * s, xr.2 * s, xr.3 * s, 6.0 * s, (232, 72, 84, 255));
+                paint::fill_rounded(pix, xr.0 * s, xr.1 * s, xr.2 * s, xr.3 * s, 6.0 * s, tones::status().red);
             }
             let tw = paint::text_width(&fonts.regular, 18.0 * s, "\u{d7}");
             paint::draw_text(
@@ -309,7 +308,7 @@ pub fn paint(
                 18.0 * s,
                 (xr.0 + xr.2 / 2.0) * s - tw / 2.0,
                 (xr.1 + xr.3 / 2.0) * s,
-                if on_x { (255, 255, 255, 255) } else { text },
+                if on_x { tones::WHITE } else { text },
                 "\u{d7}",
             );
             hits.push((xr, RowAct::CloseWin(wi)));
@@ -343,7 +342,7 @@ pub fn paint(
                 (nw + 10.0) * s,
                 18.0 * s,
                 9.0 * s,
-                (0, 0, 0, 150),
+                tones::at(tones::BLACK, 150),
             );
             paint::draw_text(
                 pix,
@@ -351,7 +350,7 @@ pub fn paint(
                 11.0 * s,
                 (bx + THUMB_W - nw - 9.0) * s,
                 (by + THUMB_H - 13.0) * s,
-                (230, 230, 236, 255),
+                tones::night().soft,
                 note,
             );
         }

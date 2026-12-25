@@ -4,7 +4,8 @@
 use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::shortcuts::{self, Shortcut, GROUPS};
 
-use crate::paint::{self, Fonts, Rgba};
+use crate::paint::{self, Fonts};
+use crate::tones;
 
 /// The live shortcuts: the compositor's bindings, through yggdrasil-wm (none when no compositor answers).
 pub fn load() -> Vec<Shortcut> {
@@ -26,12 +27,9 @@ fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
 /// The card over the whole surface (`s` is its scale).
 pub fn paint(pix: &mut Pixmap, s: f32, list: &[Shortcut], dark: bool, fonts: &Fonts) {
     let (w, h) = (pix.width() as f32 / s, pix.height() as f32 / s);
-    pix.fill(paint::color((0, 0, 0, 110)));
-    let (bg, text, dim, pill): (Rgba, Rgba, Rgba, Rgba) = if dark {
-        ((24, 24, 30, 248), (240, 240, 245, 255), (150, 150, 165, 255), (255, 255, 255, 22))
-    } else {
-        ((250, 250, 252, 248), (20, 20, 28, 255), (100, 100, 115, 255), (0, 0, 0, 16))
-    };
+    pix.fill(paint::color(tones::at(tones::BLACK, 110)));
+    let t = tones::of(dark);
+    let (bg, text, dim, pill) = (tones::at(t.card, 248), t.text, t.dim_note, tones::veil(dark, 22, 16));
     let groups: Vec<(&str, Vec<&Shortcut>)> =
         GROUPS.iter().map(|g| (*g, list.iter().filter(|x| x.group == *g).collect::<Vec<_>>())).filter(|(_, r)| !r.is_empty()).collect();
     // three columns (two on a narrow screen), groups placed in order, each in the shortest column so far

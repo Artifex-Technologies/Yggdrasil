@@ -3588,7 +3588,12 @@ fn a_press_as_a_game_changes_its_resolution_is_the_games() {
     let (sizes, mut before) = ([(640, 400), (1280, 800), (800, 600), (640, 400), (800, 600), (1280, 800)], (1280, 800));
     // how many came at a time that says something: with XWayland held up as a stretch begins, as one changes or ends, and without
     let mut judged = [0, 0, 0];
-    for n in 0..72 {
+    let enough = |judged: &[usize; 3]| judged[0] >= 8 && judged[1] >= 12 && judged[2] >= 18;
+    // (on a busy computer more of them come too late to say something: there are more then)
+    for n in 0..216 {
+        if n >= 72 && enough(&judged) {
+            break;
+        }
         // half of the time XWayland does not get on just then, as on a busy computer; else the press is 0 to 8 ms after the
         // resolution. A third of them are a finger's.
         let (size, held, ms, finger) = (sizes[n % 6], n / 6 % 2 == 1, n as u64 * 5 % 9, n / 12 % 3 == 2);
@@ -3627,11 +3632,7 @@ fn a_press_as_a_game_changes_its_resolution_is_the_games() {
         }
         before = size;
     }
-    assert!(
-        judged[0] >= 8 && judged[1] >= 12 && judged[2] >= 18,
-        "of 12, 24 and 36 presses {judged:?} at a time that says something\n{}",
-        comp.log_tail(20)
-    );
+    assert!(enough(&judged), "of 36, 72 and 108 presses {judged:?} at a time that says something\n{}", comp.log_tail(20));
 }
 
 /// A press that the compositor finds together with a stretched game's picked resolution, made just before or just after it, as on a

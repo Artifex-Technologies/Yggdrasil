@@ -22,18 +22,49 @@ ends it, and painting the screens can take longer than that.
 
 ## Designs
 
-Pick one in Settings > Appearance > Lock screen, or set `design = split|classic|zen|poster` in
-`~/.config/yggdrasil/lock.conf`. Default: Split.
+Pick one in Settings > Appearance > Lock screen, or set `design = characters|doors|split|classic|zen|poster` in
+`~/.config/yggdrasil/lock.conf`. Default: Split. The list is `yggdrasil_conf::lock::DESIGNS`, for the lock and for Settings.
 
+- **Falling characters**: the characters of the start screen and the screensaver, in the accent colour, and in the middle a
+  quiet dark ground with the operating system's logo (its branding's `splash_logo`), the clock, the account's name and the
+  field. They fall at the screensaver's pace (60 pictures a second at most). See "What moves" below.
+- **Paper doors**: sliding doors of paper, as in a Japanese house, that stand open to the wallpaper, with a beam above and
+  floor boards below. The clock and the field stand on the right one; its lattice is only above and below them, never behind
+  text. By day (Settings > Appearance: light) the paper is light with dark ink, in the dark style it is an evening's,
+  as if a lamp stood behind it.
 - **Split**: wallpaper on the left, clock bottom-left, frosted sign-in panel on the right.
   Inspired by the Split design in Omarchy's Lock Screen Explorer (MIT, (c) 2026 SirJul1337);
   it is redrawn natively, no QML or Quickshell code is used.
 - **Classic**, **Zen**, **Poster**: our own.
 
-Behind each of them the wallpaper lies as it does on the desktop: cut around the middle its text file names, and a picture of
-painter's points sharp ([PANEL.md](PANEL.md), "The wallpaper"; `packages/lock/src/wall.rs`). The lock screen draws in logical
-points, though: on a screen with a scale above 100 % the compositor enlarges what it drew, so painter's points are softer
-there than on the desktop. The login screen shows its wallpaper the same way.
+Behind all but Falling characters and Classic the wallpaper lies as it does on the desktop: cut around the middle its text
+file names, and a picture of painter's points sharp ([PANEL.md](PANEL.md), "The wallpaper"; `packages/lock/src/wall.rs`).
+The lock screen draws in logical points, though: on a screen with a scale above 100 % the compositor enlarges what it drew,
+so painter's points are softer there than on the desktop. The login screen shows its wallpaper the same way.
+
+## What moves (YGG-603)
+
+- **In step with the screen** (`packages/lock/src/pace.rs`): the lock paints a screen when the compositor says that it is ready
+  for the surface's next frame. It says so late (once a second) for a screen that is dark, and then nothing is painted, however
+  long the lock stands: the lock asks again and goes on with the second picture after the screen is lit. This holds for every
+  design. Those that stand still are painted only when something on them changes (once a minute for the clock), where the lock
+  painted one picture each second before. A key or a click is painted at once also on a dark screen: the screen lights up with
+  it, and a screen reader is told of what was painted.
+- **What it costs**: the falling characters are drawn into two buffers that are used in turn, and the clock and the field are
+  painted once and laid over them (`rain::Layer`). The characters under the dark ground in the middle, which nobody would see,
+  are not drawn.
+- **How it opens**: with the right password the falling characters fade out in half a second, and the paper doors slide apart in
+  0.7 seconds. The lock itself has to end at once then, and nothing it draws is shown any more. So the start screen's program does
+  it (`yggdrasil-splash --opening`, `packages/lock/src/opening.rs`) over the desktop, where it takes no click and no key. The
+  lock starts it while the password is checked and gives it the pictures, without the dots of the password: other programs can
+  see the screen by then. If it is not ready within a quarter second the desktop is there at once.
+- **Reduce motion** (Settings > Accessibility): the characters stand still, and the desktop is there at once. High contrast too:
+  black, without characters and without lattice.
+- On the login screen the characters stand still, and the doors are an evening's: the start screen comes after it.
+- Proof: pace.rs's tests (60 and 180 Hz, a dark screen for a minute, lit again, a key in the dark, an answer that never comes),
+  opening.rs's (the two programs' halves, one that is slow, what is left of the doors on the way), design.rs's (every text on
+  both papers at 4.5:1 or more, the field on the paper at six screen sizes and text sizes up to 2.5 times, the opened doors put
+  together are the same picture), rain.rs's.
 
 ## Text size and high contrast (YGG-29)
 
@@ -67,7 +98,7 @@ It has a keyboard of its own instead (`packages/lock/src/osk.rs`, shared with th
 - `yggdrasil-lock --preview DESIGN --out FILE --keyboard` draws a design with the keyboard shown.
 - Proof: osk.rs's tests (every printable ASCII character is on a page, Shift for one letter, the pages, the keys inside their
   block and hit where they are drawn, the button beside the field or under it), design.rs's
-  `with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it` (four designs, three screen sizes, the usual
+  `with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it` (six designs, three screen sizes, the usual
   look and 150 % in high contrast), a11y.rs's tests (the keys as buttons with their names, no value anywhere, a reader's clicks);
   on the headless compositor `the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps` (packages/compositor/tests/
   apps.rs: the button clicked, the keyboard drawn, a wrong password clicked in and refused, then the right one typed with

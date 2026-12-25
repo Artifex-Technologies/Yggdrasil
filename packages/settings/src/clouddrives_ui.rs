@@ -911,7 +911,7 @@ impl Panel {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Remove").color(egui::Color32::WHITE)).fill(pal.red)).clicked() {
+                if ui.add(egui::Button::new(RichText::new("Remove").color(pal.on(pal.red))).fill(pal.red)).clicked() {
                     go = true;
                 }
                 if ui.button("Cancel").clicked() {
@@ -958,7 +958,8 @@ mod tests {
             drives: None,
             remotes: None,
             rclone,
-            loaded: Instant::now(),
+            // (never read again: a test that takes longer than that would get this computer's own drives)
+            loaded: Instant::now() + Duration::from_secs(3600),
             loading: false,
             busy: BTreeMap::new(),
             works: 0,

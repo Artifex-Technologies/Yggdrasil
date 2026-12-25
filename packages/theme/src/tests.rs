@@ -65,6 +65,7 @@ fn test_the_accent_is_the_selection() {
 #[test]
 fn test_text_on_a_light_accent_is_dark() {
     assert_eq!(get(&parse_ini(&scheme(true, (255, 255, 255))), "[Colors:Selection]", "ForegroundNormal"), Some("24,20,36"));
+    assert_eq!(get(&parse_ini(&scheme(true, (38, 162, 158))), "[Colors:Selection]", "ForegroundNormal"), Some("24,20,36"), "teal");
     assert_eq!(get(&parse_ini(&scheme(true, (124, 84, 214))), "[Colors:Selection]", "ForegroundNormal"), Some("255,255,255"));
 }
 

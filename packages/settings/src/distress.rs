@@ -287,7 +287,7 @@ impl State {
                     if ui
                         .add_enabled(
                             !self.busy && !self.second_pw.is_empty(),
-                            egui::Button::new(RichText::new("I understand. Save").color(pal.on_accent())).fill(pal.red),
+                            egui::Button::new(RichText::new("I understand. Save").color(pal.on(pal.red))).fill(pal.red),
                         )
                         .clicked()
                     {

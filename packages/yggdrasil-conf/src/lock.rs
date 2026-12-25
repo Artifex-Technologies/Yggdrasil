@@ -1,0 +1,79 @@
+//! The lock screen's design: the ones there are (yggdrasil-lock draws them, Settings > Appearance > Lock screen shows them), and the
+//! chosen one in ~/.config/yggdrasil/lock.conf (`design = split`).
+
+/// A design: its name in lock.conf, its name in Settings, and what it looks like.
+pub struct Design {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+}
+
+/// All of them, in the order Settings shows them.
+pub const DESIGNS: [Design; 6] = [
+    Design {
+        id: "characters",
+        name: "Falling characters",
+        about: "Characters fall in the accent color around the logo, the clock and the field",
+    },
+    Design { id: "doors", name: "Paper doors", about: "Paper doors stand open to the wallpaper, and slide away when you sign in" },
+    Design { id: "split", name: "Split", about: "Wallpaper on the left, a frosted sign-in panel on the right" },
+    Design { id: "classic", name: "Classic", about: "Clock and password field, centered on a dark background" },
+    Design { id: "zen", name: "Zen", about: "The wallpaper, a small clock and a quiet password field" },
+    Design { id: "poster", name: "Poster", about: "A huge stacked clock, the field tucked in the corner" },
+];
+
+/// The one that is drawn when none is chosen, or none of these.
+pub const DEFAULT: &str = "split";
+
+fn path() -> std::path::PathBuf {
+    crate::dirs::config().join("lock.conf")
+}
+
+/// The name in lock.conf of the design that is drawn.
+pub fn chosen() -> &'static str {
+    chosen_in(&std::fs::read_to_string(path()).unwrap_or_default())
+}
+
+fn chosen_in(text: &str) -> &'static str {
+    let named = text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "design").and_then(|(_, v)| of(v));
+    named.map_or(DEFAULT, |d| d.id)
+}
+
+/// The design of this name, in capitals or not.
+pub fn of(name: &str) -> Option<&'static Design> {
+    DESIGNS.iter().find(|d| d.id.eq_ignore_ascii_case(name.trim()))
+}
+
+pub fn choose(id: &str) -> std::io::Result<()> {
+    let file = path();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, text_for(id))
+}
+
+fn text_for(id: &str) -> String {
+    format!("# Which lock screen design yggdrasil-lock draws (set in Settings > Appearance > Lock screen)\ndesign = {id}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chosen_design_is_one_that_there_is() {
+        for (text, id) in [
+            ("", DEFAULT),
+            ("# a word\ndesign = zen\n", "zen"),
+            ("design=Characters", "characters"),
+            ("other = zen\ndesign = no-such-design\n", DEFAULT),
+            ("designer = zen\ndark = poster\ndesign = doors\n", "doors"),
+        ] {
+            assert_eq!(chosen_in(text), id, "{text}");
+        }
+        assert!(of(DEFAULT).is_some());
+        for d in &DESIGNS {
+            assert_eq!(chosen_in(&text_for(d.id)), d.id, "chosen in Settings");
+        }
+    }
+}

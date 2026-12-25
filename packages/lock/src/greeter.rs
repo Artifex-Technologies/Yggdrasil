@@ -28,6 +28,8 @@ mod notice;
 mod osk;
 mod picker;
 mod power;
+#[allow(dead_code)] // there they stand still
+mod rain;
 mod screens;
 mod state;
 mod wall;
@@ -184,6 +186,7 @@ struct App {
     design: design::Design,
     /// Text size and high contrast from the login screen's copy of Settings > Accessibility (yggdrasil_conf::greeter).
     look: design::Look,
+    characters: Option<design::Characters>,
     wallpaper: Option<wall::Wall>,
     walls: std::collections::HashMap<(u32, u32), (Pixmap, Pixmap)>,
     /// The sessions to choose from (F2), and the chosen one.
@@ -789,6 +792,10 @@ impl App {
             power: &buttons,
             field_focus: self.focus.is_none(),
             look: self.look,
+            characters: self.characters.as_ref(),
+            falling: false,
+            // (the drop-downs in the top left corner are drawn for a dark ground)
+            evening: true,
         };
         self.hits = design::paint_all(self.design, &mut pix, &scene, &self.kb);
         // the power buttons are drawn above the keyboard while it shows
@@ -808,6 +815,7 @@ impl App {
             self.open = None;
         }
         self.picks = picker::layout(&self.fonts, w as f32, self.hits.design_h, &pickers, self.open, k);
+        picker::ground(&mut pix, &self.picks, self.design, &self.look);
         picker::draw(&mut pix, &self.fonts, &pickers, &self.picks, self.open, &self.look, scene.accent);
         // over all of it what the power buttons have to say
         self.notice_at = self.confirm.notice().map(|n| {
@@ -1201,6 +1209,7 @@ fn main() {
     });
     let (click_tx, clicks) = channel::<a11y::Clicked>();
     let a11y = a11y::A11y::new(a11y::Shown { window: "Sign in".into(), user: users[0].name.clone(), ..Default::default() }, Some(click_tx));
+    let design = conf("design").and_then(|d| design::Design::parse(&d)).unwrap_or(design::Design::Split);
     let mut app = App {
         qh: qh.clone(),
         conn: conn.clone(),
@@ -1240,7 +1249,8 @@ fn main() {
         sel: 0,
         lock_state: Lock::default(),
         fonts,
-        design: conf("design").and_then(|d| design::Design::parse(&d)).unwrap_or(design::Design::Split),
+        design,
+        characters: design.characters(design::accent()),
         look: design::Look::of(&accessibility()),
         wallpaper,
         walls: Default::default(),
