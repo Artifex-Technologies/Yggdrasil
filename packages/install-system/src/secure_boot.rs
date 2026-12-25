@@ -82,20 +82,26 @@ pub enum Decision {
     Refused(String),
 }
 
-/// Whether Secure Boot is set up, from what the install found (all of it read once, at the start of step 7, before the boot
-/// loader is installed: GRUB's options depend on this), for an OS that asked for it. A TPM 2.0 is needed on GRUB only: its
+/// What the install found, all of it read once, at the start of step 7, before the boot loader is installed.
+pub struct Found<'a> {
+    pub state: State,
+    pub loader: Loader,
+    pub tpm2: bool,
+    pub sbctl_present: bool,
+    pub keys_in_image: bool,
+    pub sbctl_configured: bool,
+    pub others: &'a [String],
+    /// the file system of an encrypted /
+    pub encrypted: Option<&'a str>,
+}
+
+/// Whether Secure Boot is set up (GRUB's options depend on this), for an OS that asked for it. A TPM 2.0 is needed on GRUB only: its
 /// `tpm` module is what verifies the files GRUB loads (`GRUB_OPTIONS`). On systemd-boot the firmware itself checks each
 /// unified kernel image's file, with the kernel, start-up image and command line inside it (not what the image's stub takes from
-/// outside it, which is the OS's choice of stub in its presets).
-pub fn decide(
-    state: State,
-    loader: Loader,
-    tpm2: bool,
-    sbctl_present: bool,
-    keys_in_image: bool,
-    sbctl_configured: bool,
-    others: &[String],
-) -> Decision {
+/// outside it, which is the OS's choice of stub in its presets). A signed start-up image for an encrypted / has to tell the disk
+/// from another one with the same UUID, by a secret on it, and btrfs alone leaves room for one.
+pub fn decide(found: &Found) -> Decision {
+    let Found { state, loader, tpm2, sbctl_present, keys_in_image, sbctl_configured, others, encrypted } = *found;
     let not = |why: &str| Decision::Not(why.to_string());
     match state {
         State::SetupMode => {}
@@ -125,6 +131,9 @@ pub fn decide(
             "another system's boot loader is on the EFI partition ({}) and may stop starting unless Microsoft signed it",
             others.join(", ")
         ));
+    }
+    if let Some(kind) = encrypted.filter(|kind| loader == Loader::SystemdBoot && *kind != "btrfs") {
+        return Decision::Not(format!("on an encrypted disk it needs btrfs, and / is {kind}; choose btrfs for / to have it set up"));
     }
     Decision::SetUp
 }
@@ -473,6 +482,35 @@ mod tests {
 
     fn no(why: &str) -> Decision {
         Decision::Not(why.to_string())
+    }
+
+    /// The decision for an unencrypted /.
+    fn decide(state: State, loader: Loader, tpm2: bool, sbctl: bool, keys: bool, configured: bool, others: &[String]) -> Decision {
+        let found =
+            Found { state, loader, tpm2, sbctl_present: sbctl, keys_in_image: keys, sbctl_configured: configured, others, encrypted: None };
+        super::decide(&found)
+    }
+
+    #[test]
+    fn an_encrypted_disk_needs_btrfs_on_systemd_boot() {
+        let on = |loader, kind| {
+            let found = Found {
+                state: State::SetupMode,
+                loader,
+                tpm2: true,
+                sbctl_present: true,
+                keys_in_image: false,
+                sbctl_configured: false,
+                others: &[],
+                encrypted: Some(kind),
+            };
+            super::decide(&found)
+        };
+        assert_eq!([on(Loader::SystemdBoot, "btrfs"), on(Loader::Grub, "ext4")], [Decision::SetUp, Decision::SetUp]);
+        for kind in ["ext4", "xfs"] {
+            let why = format!("on an encrypted disk it needs btrfs, and / is {kind}; choose btrfs for / to have it set up");
+            assert_eq!(on(Loader::SystemdBoot, kind), no(&why));
+        }
     }
 
     #[test]

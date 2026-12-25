@@ -1127,7 +1127,9 @@ set up only when all of this holds:
   without case): it is not signed with these keys and may stop starting unless Microsoft signed it (a distribution's shim still starts, since
   Microsoft's keys stay). Other disks cannot be checked. On systemd-boot an `EFI/systemd` or `EFI/Linux` already there counts (another
   system's systemd-boot and images, or an earlier install's), and so does the OS's own folder: it is GRUB's, which systemd-boot never
-  writes, so there it is an earlier install's GRUB, whose system may still be there. Such an EFI partition is shared, without Secure Boot.
+  writes, so there it is an earlier install's GRUB, whose system may still be there. Such an EFI partition is shared, without Secure Boot;
+- on systemd-boot, an encrypted / is btrfs. A signed start-up image must not open another disk that somebody has given the same UUID, and
+  what tells them apart is a secret in a place that btrfs leaves free (Labyrinth's keeper puts it there and into its images).
 
 A firmware that has no Secure Boot, or whose state cannot be read, says so as its reason. One that is on or off but not in setup mode is
 told how to have it set up (clear its Secure Boot keys before installing).
