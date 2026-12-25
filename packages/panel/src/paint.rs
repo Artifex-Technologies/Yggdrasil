@@ -448,6 +448,11 @@ impl Fonts {
         let bold = load("sans-serif:bold", 700.0).or_else(|| load("sans-serif", 400.0))?;
         Some(Fonts { regular, bold, id: crate::drawn::next() })
     }
+
+    /// Whether the font has every letter of a text (else it draws boxes).
+    pub fn can_draw(&self, text: &str) -> bool {
+        text.chars().all(|c| self.regular.glyph_id(c).0 != 0)
+    }
 }
 
 /// The width of a text in pixels as it grows, a character at a time.

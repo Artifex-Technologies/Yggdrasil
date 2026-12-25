@@ -714,7 +714,7 @@ struct State {
     slide_set: Option<String>,
     /// When the app folders last changed: the apps are read again when this does (an install or removal; looked at only without
     /// the folder watch).
-    apps_stamp: Vec<Option<std::time::SystemTime>>,
+    apps_stamp: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)>,
     /// The app and icon folders' watch (None, or stopped: past the inotify watch limit they are looked at every 4 s).
     appwatch: Option<appwatch::Watch<State>>,
     /// Fylgja sliding down (opening) or up (closing), and when it began.
@@ -2823,7 +2823,7 @@ impl State {
     /// follow), and draw the icons again from their files.
     fn apps_or_icons_changed(&mut self, c: appwatch::Changed) {
         if c.apps {
-            *self.model.apps = apps::load_all();
+            *self.model.apps = apps::load_all(&self.assets.fonts);
             self.dirty = true;
         }
         if c.icons {
@@ -2899,6 +2899,8 @@ impl State {
                 if sig != self.assets.font_sig {
                     if let Some(f) = paint::Fonts::load() {
                         self.assets.fonts = f;
+                        // (another font may have the letters of other names)
+                        *self.model.apps = apps::load_all(&self.assets.fonts);
                         self.assets.font_sig = sig;
                         self.model.notifs.unmeasure();
                         self.toasts_changed();
@@ -3406,8 +3408,8 @@ impl State {
     fn focus_or_launch(&mut self, n: &notify::Notif) {
         let apps = &self.model.apps;
         let name = n.app.to_lowercase();
-        let app =
-            apps::for_app_id(apps, &n.entry).or_else(|| apps.iter().find(|a| a.name.to_lowercase() == name || a.id.to_lowercase() == name));
+        let app = apps::for_app_id(apps, &n.entry)
+            .or_else(|| apps.iter().find(|a| [&a.name, &a.plain, &a.id].iter().any(|n| n.to_lowercase() == name)));
         let win = self.model.wins.iter().find(|w| {
             let by_app = app.map(|a| shell::app_of(apps, w).map(|x| x.id == a.id).unwrap_or(false)).unwrap_or(false);
             by_app || (!w.app_id.is_empty() && w.app_id.to_lowercase() == name)
@@ -7302,7 +7304,7 @@ fn main() {
         viewporter,
         shm,
         model: Model {
-            apps: apps::load_all().into(),
+            apps: apps::load_all(&fonts).into(),
             pinned: dock::pinned(),
             wins: vec![],
             clock: shown.clock,
