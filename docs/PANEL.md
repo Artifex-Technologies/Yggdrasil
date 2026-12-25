@@ -145,6 +145,21 @@ nothing runs after the one picture (`packages/panel/src/daywall.rs`).
   32 MB, for a PNG of the same size. With any other the still picture shows, with one line in the panel's log, and the file is
   looked at again an hour later.
 
+**Light or dark, and the accent, can go with the picture** (YGG-614; Settings > Appearance > Match wallpaper). The accent is the one
+in the picture's text file, or the color that the picture has most of: a clear color on a small part of it counts more than a pale
+sky, and a few stray points do not count. Its lightness is moved, and its hue kept, until it stands out at 3:1 on the dark and on
+the light ground and the text on it has 4.5:1 (`packages/yggdrasil-conf/src/wallcolours.rs`). A picture without color gives the
+usual accent. The style is light while the sun is up and dark after sunset with a picture that goes through the day, and with the
+slideshow; with a light chosen for the picture it is light for Day and dark for the others; any other picture counts as light or
+dark by its own brightness.
+
+- **When it changes** (`packages/panel/src/follow.rs`): when Match wallpaper, the picture, its light or the slideshow is chosen, when
+  the panel starts, and at sunrise and sunset, for which there is one timer, by the wall clock, and only while the style goes by the
+  sun. A thread works it out, and `ygg-theme` is run only when a value is another one. As with the wallpaper's own light, what comes by
+  itself waits until a game is over, and what I choose does not.
+- **By hand goes first.** Dark mode in quick settings, or Light, Dark or an accent in Settings, ends it for that one. A color scheme
+  brings its own accent; Match wallpaper chosen after it takes the picture's again, and the scheme's other colors stay.
+
 Measured on a 3440x1440 screen with an optimized panel: in the hour of the sunrise, a new picture each minute, it takes 23 ms of
 processor time a minute for Himeji and 33 ms for Yakushima, at noon 12 ms and 20 ms, and two such screens cost no more than
 one, for the picture is made once for each size. With a photo the panel holds 17.4 MB of memory, with Himeji 17.3 MB at first and
@@ -182,7 +197,8 @@ files that are read when the test says so (`wallpaper.rs`). On the headless comp
 work, and the dock answers the pointer all the same; `each_screen_has_the_wallpaper_in_its_own_points_from_one_reading`;
 `a_picture_of_points_is_cut_around_its_middle_on_every_screen`; the wallpaper that goes through the day (`tests/apps/day.rs`), with a
 time and a place of the test's own and its pictures counted: at noon, at sunset and at night, under a full screen window, on dark
-screens, behind the lock, during a game and in a chosen light; and
+screens, behind the lock, during a game and in a chosen light; the look that goes with the picture (`tests/apps/follows.rs`), with
+the ygg-theme of this repository and its calls counted; and
 `a_newer_wallpaper_overtakes_an_older_one_and_a_broken_one_changes_nothing`, which also looks at what is left afterwards: no
 thread, no wake-up, one picture.
 

@@ -4,7 +4,7 @@
 use crate::file::Day;
 use crate::picture::{Look, Phase, View};
 use crate::place::{self, Files};
-use crate::sky::Place as Spot;
+use crate::sky::{self, Daylight, Place as Spot};
 use yggdrasil_conf::scaler::{self, Picture};
 use yggdrasil_conf::wallfacts::Place;
 use yggdrasil_conf::wallpapers::Light;
@@ -48,6 +48,14 @@ impl Moment {
             }
         }
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64)
+    }
+
+    /// Whether the sun is up, and when that is to be looked at again: at the next sunrise or sunset, or after two days in which there
+    /// is none.
+    pub fn sun(&self) -> (bool, i64) {
+        let last = self.time.saturating_add(2 * 86_400);
+        let Daylight { rise, set } = sky::daylight(self.time, last, self.place);
+        (sky::sun(self.time, self.place).height >= sky::EDGE, rise.into_iter().chain(set).min().unwrap_or(last))
     }
 
     /// Whether a picture made for this moment, which looks different from `again` on (`Day::next`), is out of date: also when the

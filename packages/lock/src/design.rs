@@ -1496,7 +1496,7 @@ mod tests {
                 least("a hint", t.hint, STATUS);
                 // the accent, in both of the desktop's styles
                 for dark in [true, false] {
-                    let look = yggdrasil_conf::appearance::Appearance { dark, accent: None, scheme: s.id };
+                    let look = yggdrasil_conf::appearance::Appearance { dark, scheme: s.id, ..Default::default() };
                     for d in [None, Some(Design::Split), Some(Design::Characters)] {
                         least("the accent", accent_of(&look, d), LINES);
                     }

@@ -6,6 +6,8 @@
 //! style = dark          # or light
 //! scheme = aizome           # the colour scheme (scheme.rs); absent: the usual colours
 //! accent = 124,84,214   # r,g,b: the accent in use, a scheme's own too; absent: the operating system's default one
+//! style_from = wallpaper    # the panel sets the style, to go with the wallpaper; absent: it was chosen by hand
+//! accent_from = wallpaper   # the same for the accent
 //! icons = Liki          # the icon pack; absent: Liki
 //! cursor = macOS        # the pointer theme (ygg-theme); absent: Yggdrasil's own
 //! font = lexend          # the fonts last chosen in Settings > Appearance > Fonts (a note: the choice itself is fontconfig's
@@ -24,11 +26,14 @@ pub struct Appearance {
     pub accent: Option<Rgb>,
     /// The chosen scheme's ID (`scheme::of`).
     pub scheme: &'static str,
+    /// The style, and the accent, go with the wallpaper: `dark` and `accent` are what they are now.
+    pub style_follows: bool,
+    pub accent_follows: bool,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Appearance { dark: true, accent: None, scheme: scheme::SCHEMES[0].id }
+        Appearance { dark: true, accent: None, scheme: scheme::SCHEMES[0].id, style_follows: false, accent_follows: false }
     }
 }
 
@@ -68,8 +73,11 @@ fn rgb(v: &str) -> Option<[u8; 3]> {
     (parts.len() == 3).then(|| [parts[0], parts[1], parts[2]])
 }
 
-/// Reads the `style`, `scheme` and `accent` lines. An accent that is the scheme's own for this style is none that was chosen (`render`
-/// writes it for programs that know no schemes).
+/// What a line says that lets a part of the look go with the wallpaper.
+const WALLPAPER: &str = "wallpaper";
+
+/// Reads the `style`, `scheme` and `accent` lines, and where the first and the last come from. An accent that is the scheme's own for
+/// this style is none that was chosen (`render` writes it for programs that know no schemes).
 pub fn parse(text: &str) -> Appearance {
     let mut a = Appearance::default();
     for line in text.lines() {
@@ -79,6 +87,8 @@ pub fn parse(text: &str) -> Appearance {
             "style" => a.dark = v.trim() != "light",
             "accent" => a.accent = rgb(v),
             "scheme" => a.scheme = scheme::of(v.trim()).id,
+            "style_from" => a.style_follows = v.trim() == WALLPAPER,
+            "accent_from" => a.accent_follows = v.trim() == WALLPAPER,
             _ => {}
         }
     }
@@ -93,6 +103,26 @@ fn load_from(own: &Path) -> Appearance {
 /// The current choice (cheap: one small file read).
 pub fn load() -> Appearance {
     load_from(&path())
+}
+
+/// What can go with the wallpaper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Style,
+    Accent,
+}
+
+/// Lets a part of the look go with the wallpaper from now on (Settings' Match wallpaper). The panel hears of the line and does the rest.
+pub fn follow_wallpaper(part: Part) -> std::io::Result<()> {
+    crate::conffile::change(&path(), |old| follow_in(old, part))
+}
+
+fn follow_in(old: &[u8], part: Part) -> Vec<u8> {
+    let key = match part {
+        Part::Style => "style_from",
+        Part::Accent => "accent_from",
+    };
+    crate::conffile::set(old, "# The desktop's look (Settings > Appearance)", &[(key, WALLPAPER.into())], |k| k)
 }
 
 /// The icon pack chosen in Settings > Appearance > Icons (`icons = NAME`); None when none was chosen (Liki is used then).
@@ -184,9 +214,9 @@ pub fn save(a: &Appearance) -> std::io::Result<()> {
     std::fs::rename(tmp, p)
 }
 
-/// The file's text for these values: `style`, `scheme` and `accent` written anew, every other line of the old text (the icon pack,
-/// the pointer theme ygg-theme keeps here, comments) kept as it was. The usual scheme has no line, nor has its accent when nobody chose
-/// one. Another scheme's own accent is written: a program that knows no schemes reads the accent in use there.
+/// The file's text for these values: `style`, `scheme`, `accent` and where they come from written anew, every other line of the old
+/// text (the icon pack, the pointer theme ygg-theme keeps here, comments) kept as it was. The usual scheme has no line, nor has its
+/// accent when nobody chose one. Another scheme's own accent is written: a program that knows no schemes reads the accent in use there.
 pub fn render(a: &Appearance, old: &str) -> String {
     let mut text = format!("style = {}\n", if a.dark { "dark" } else { "light" });
     if !a.scheme().is_usual() {
@@ -195,9 +225,12 @@ pub fn render(a: &Appearance, old: &str) -> String {
     if let Some([r, g, b]) = a.accent.or(a.colours().accent) {
         text.push_str(&format!("accent = {r},{g},{b}\n"));
     }
+    for (key, _) in [("style_from", a.style_follows), ("accent_from", a.accent_follows)].iter().filter(|(_, follows)| *follows) {
+        text.push_str(&format!("{key} = {WALLPAPER}\n"));
+    }
     for line in old.lines() {
         let key = line.split('#').next().unwrap_or("").split_once('=').map(|(k, _)| k.trim());
-        if !matches!(key, Some("style" | "scheme" | "accent")) && !line.trim().is_empty() {
+        if !matches!(key, Some("style" | "scheme" | "accent" | "style_from" | "accent_from")) && !line.trim().is_empty() {
             text.push_str(line);
             text.push('\n');
         }
@@ -242,7 +275,7 @@ mod tests {
         assert_eq!(parse("accent = 0,163,175\n").accent, Some([0, 163, 175]), "the same colour, chosen in the usual scheme");
         // the one of the other style is a choice like any other: Settings offers two such colours
         for (dark, scheme, picked) in [(false, "urushi", [235, 97, 1]), (true, "momiji", [183, 40, 46])] {
-            let a = Appearance { dark, scheme, accent: Some(picked) };
+            let a = Appearance { dark, scheme, accent: Some(picked), ..Appearance::default() };
             assert_eq!(scheme::of(scheme).colours(!dark).accent, a.accent);
             assert_eq!(parse(&render(&a, "")), a);
         }
@@ -268,6 +301,33 @@ mod tests {
         std::fs::write(&own, "style = light\n").unwrap();
         assert_eq!(load_from(&own), light);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Which of the two go with the wallpaper stands on lines of its own, beside the values in force.
+    #[test]
+    fn what_goes_with_the_wallpaper_is_a_line_of_its_own() {
+        let both = "style = light\naccent = 1,2,3\nstyle_from = wallpaper\naccent_from = wallpaper\n";
+        let a = parse(both);
+        assert_eq!(
+            a,
+            Appearance { dark: false, accent: Some([1, 2, 3]), style_follows: true, accent_follows: true, ..Appearance::default() }
+        );
+        assert_eq!(render(&a, &format!("{both}icons = Liki\n")), format!("{both}icons = Liki\n"));
+        assert_eq!(render(&Appearance { style_follows: false, ..a }, both), "style = light\naccent = 1,2,3\naccent_from = wallpaper\n");
+        for other in ["style = light\n", "style_from =\naccent_from = sun\n", "# style_from = wallpaper\n"] {
+            let a = parse(other);
+            assert!(!a.style_follows && !a.accent_follows, "{other:?}");
+        }
+        // one is chosen: nothing else in the file is another
+        let old = "# mine\nstyle = light\nscheme = aizome\naccent = 22,94,131\nglow = 3\n";
+        let new = String::from_utf8(follow_in(old.as_bytes(), Part::Accent)).unwrap();
+        assert_eq!(new, format!("{old}accent_from = wallpaper\n"));
+        assert_eq!(String::from_utf8(follow_in(new.as_bytes(), Part::Accent)).unwrap(), new);
+        assert!(parse(&String::from_utf8(follow_in(b"", Part::Style)).unwrap()).style_follows);
+        // whoever writes the other lines leaves these
+        for text in [render_icons("Liki", both), render_fonts("lexend", "noto-sans-mono", both)] {
+            assert!(text.starts_with(both), "{text}");
+        }
     }
 
     #[test]

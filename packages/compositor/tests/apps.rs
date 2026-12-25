@@ -16,6 +16,7 @@
 //!                            loginctl and systemctl as its only PATH, so it never locks or stops anything of the real desktop
 //!   YGGDRASIL_TEST_IDLE      target/debug/yggdrasil-idle
 //!   YGGDRASIL_TEST_POLKIT    target/debug/yggdrasil-polkit, for its password box (hold.rs has its other one)
+//!   YGGDRASIL_TEST_THEME     target/debug/ygg-theme (packages/theme), which the panel runs in apps/follows.rs
 //!   YGGDRASIL_TEST_ARGUS_APP, YGGDRASIL_TEST_FLIPPER_FAKE
 //!                            the Argus repository's argus-app and flipper-fake (argus-tools/target/debug); the smoke test of the
 //!                            Argus app runs against the fake Flipper on a Unix socket only. Both are optional even in CI (they come
@@ -39,6 +40,8 @@
 mod common;
 #[path = "apps/day.rs"]
 mod day;
+#[path = "apps/follows.rs"]
+mod follows;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

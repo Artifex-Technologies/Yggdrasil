@@ -56,7 +56,8 @@ fn dispatch(argv: &[String]) -> files::R<i32> {
             }
             // the default is not written down (write_appearance leaves it out), so a later change of default reaches this
             // user too
-            files::write_appearance(&files::current()?, Some(name), None)?;
+            files::write_appearance(Some(name), None, |_| {})?;
+            let _turn = files::turn();
             files::apply_cursor(name, true)?;
             println!("Pointer: {name}");
             Ok(0)
@@ -70,7 +71,8 @@ fn dispatch(argv: &[String]) -> files::R<i32> {
                 eprintln!("ygg-theme: the pointer's size is one of 24, 32, 48, 64 or 96");
                 return Ok(1);
             };
-            files::write_appearance(&files::current()?, None, Some(n))?;
+            files::write_appearance(None, Some(n), |_| {})?;
+            let _turn = files::turn();
             files::apply_cursor(&files::cursor_theme()?, true)?;
             println!("Pointer size: {n}");
             Ok(0)
@@ -93,11 +95,13 @@ fn dispatch(argv: &[String]) -> files::R<i32> {
                 }
                 return Ok(0);
             }
+            let _turn = files::turn();
             files::apply_fonts(sans, mono)?;
             println!("Fonts: {sans}, {mono}");
             Ok(0)
         }
         "buttons" => {
+            let _turn = files::turn();
             let left = buttons::write(std::path::Path::new(&files::config()));
             for why in &left {
                 eprintln!("ygg-theme: {why}");
@@ -105,23 +109,41 @@ fn dispatch(argv: &[String]) -> files::R<i32> {
             Ok(i32::from(!left.is_empty()))
         }
         "apply" => {
-            let mut look = files::current()?;
-            // a scheme comes with an accent of its own, unless one is given with it
             let after = |word: &str| argv.iter().position(|a| a == word).and_then(|i| argv.get(i + 1));
-            if let Some(id) = after("--scheme") {
-                let Some(s) = SCHEMES.iter().find(|s| s.id == *id) else {
+            let scheme = match after("--scheme").map(|id| SCHEMES.iter().find(|s| s.id == *id).ok_or(id)) {
+                None => None,
+                Some(Ok(s)) => Some(s.id),
+                Some(Err(id)) => {
                     let all: Vec<_> = SCHEMES.iter().map(|s| s.id).collect();
                     eprintln!("ygg-theme: no colour scheme is called {}; there are {}", pycompat::repr(id), all.join(", "));
                     return Ok(1);
-                };
-                (look.scheme, look.accent) = (s.id, None);
+                }
+            };
+            let accent = after("--accent").and_then(|a| {
+                let given = parse_accent(a).map(|c| [c.0 as u8, c.1 as u8, c.2 as u8]);
+                given.map(Some).or((a == "usual").then_some(None))
+            });
+            let dark = argv.iter().rfind(|a| ["--dark", "--light"].contains(&a.as_str())).map(|a| a == "--dark");
+            // the panel's, to go with the wallpaper: it changes only what still does. What comes by hand goes with it no more
+            let wallpaper = argv.iter().any(|a| a == "--wallpaper");
+            let (was, look) = files::write_appearance(None, None, |look| {
+                if let Some(id) = scheme {
+                    // it comes with an accent of its own, unless one is given with it
+                    (look.scheme, look.accent, look.accent_follows) = (id, None, false);
+                }
+                if let Some(accent) = accent.filter(|_| look.accent_follows || !wallpaper) {
+                    (look.accent, look.accent_follows) = (accent, wallpaper);
+                }
+                if let Some(dark) = dark.filter(|_| look.style_follows || !wallpaper) {
+                    (look.dark, look.style_follows) = (dark, wallpaper);
+                }
+            })?;
+            if wallpaper && was == look {
+                return Ok(0);
             }
-            if let Some(accent) = after("--accent").and_then(|a| parse_accent(a)) {
-                look.accent = Some([accent.0 as u8, accent.1 as u8, accent.2 as u8]);
-            }
-            if let Some(style) = argv.iter().rfind(|a| ["--dark", "--light"].contains(&a.as_str())) {
-                look.dark = style == "--dark";
-            }
+            // chosen anew meanwhile (a click beside the panel's change): who comes last applies what was chosen last
+            let _turn = files::turn();
+            let look = files::current()?;
             files::apply(&look)?;
             let of = if look.scheme().is_usual() { String::new() } else { format!(", scheme {}", look.scheme().name) };
             println!("Yggdrasil {}{of}, accent {}", if look.dark { "dark" } else { "light" }, rgb(ints(look.accent())));

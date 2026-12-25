@@ -262,6 +262,18 @@ fn read_file(path: &str, stop: &dyn Fn() -> bool) -> Result<Source, String> {
     }
 }
 
+/// The picture in a file, for who wants its colours: the kinds that are drawn at each size anew are drawn small. None: it cannot be read.
+pub fn decoded(path: &Path, stop: &dyn Fn() -> bool) -> Option<Picture> {
+    match read_file(path.to_str()?, stop).ok()? {
+        Source::Points(picture, ..) => Some(picture),
+        Source::Drawn(path) => {
+            let drawn = fylgja::load_cover(&path, 256, 256)?;
+            Some(Picture { w: 256, h: 256, alpha: true, data: drawn.take() })
+        }
+        Source::Day(_) => None,
+    }
+}
+
 fn png(file: impl BufRead + Seek) -> Result<Picture, String> {
     let mut decoder = png::Decoder::new(file);
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -704,6 +716,33 @@ pub(crate) mod tests {
         let mut all = vec![0; file.metadata().unwrap().len() as usize];
         file.read_exact_at(&mut all, 0).unwrap();
         all.as_chunks::<4>().0.to_vec()
+    }
+
+    /// What Match wallpaper finds in the pictures themselves: an accent that can be used, and the same at another size.
+    #[test]
+    fn the_twelve_pictures_have_the_same_colours_at_two_sizes() {
+        use yggdrasil_conf::{contrast, scheme::SCHEMES, wallcolours};
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wallpapers");
+        let pictures = yggdrasil_conf::wallpapers::pictures_in(&folder);
+        assert_eq!(pictures.len(), 12);
+        for path in pictures {
+            let whole = decoded(&path, &|| false).unwrap();
+            let found = wallcolours::of(&whole);
+            let accent = found.accent.unwrap();
+            for dark in [true, false] {
+                assert!(contrast::ratio(accent, SCHEMES[0].colours(dark).page) >= 3.0, "{}: {accent:?}", path.display());
+            }
+            assert!(contrast::ratio(contrast::text_on(accent), accent) >= 4.5, "{}: {accent:?}", path.display());
+            for (w, h) in [(430, 180), (1720, 720)] {
+                let mut out = vec![0; w * h * 4];
+                scaler::cover(&whole, &Facts::default().place((whole.w, whole.h), (w, h)), &mut out, w, h, || false);
+                let data = out.as_chunks::<4>().0.iter().flat_map(|[b, g, r, _]| [*r, *g, *b]).collect();
+                let other = wallcolours::of(&Picture { w, h, alpha: false, data });
+                let near = (0..3).all(|k| other.accent.unwrap()[k].abs_diff(accent[k]) <= 6);
+                assert!(near && other.light == found.light, "{} at {w} x {h}: {other:?}, not {found:?}", path.display());
+            }
+            println!("{}: {found:?}", path.display());
+        }
     }
 
     #[test]

@@ -221,6 +221,20 @@ Dark or light (`style`), the colour scheme (`scheme`, [THEME.md](THEME.md#colour
 Settings > Appearance (`yggdrasil-conf`), re-read by programs at most once a second. `accent` is the accent in use: a scheme's own
 one stands there too, so a program that knows no schemes is right about it. No such line: the operating system's default (its
 branding, [INTEGRATIONS.md](INTEGRATIONS.md)), since nobody chose one.
+
+`style_from = wallpaper` and `accent_from = wallpaper` (Match wallpaper in Settings, since 2026-12-25) say that the style, or the
+accent, goes with the desktop's picture. `style` and `accent` are the values in force all the same, so a program that only wants to
+look right needs neither line. Without them both were chosen by hand. The panel finds the values and writes them with
+`ygg-theme apply --wallpaper`, which changes only what still goes with the wallpaper; `ygg-theme apply` with `--dark`, `--light` or
+`--accent` takes that one's line away, and `--scheme` the accent's.
+
+These write the file: `ygg-theme` (`apply`, `cursor`, `cursor-size`; Settings and the panel run it), Settings itself (the icon pack,
+and the two lines above), and the installer, which makes the first one. Each leaves the lines that it does not know as they are.
+`ygg-theme` and the two lines take turns as described below. An `ygg-theme` from before the two lines keeps them too, so a style
+chosen with it holds until the sun or the picture changes.
+
+What was found in a picture is kept in `~/.cache/yggdrasil/wallpaper-colors`, a line for each file (its size, its time, `light` or
+`dark`, its accent or `none`, its path). It can be deleted at any time.
 Used by: the Argus app (`argus-tools/crates/argus-app/src/theme.rs`), every Yggdrasil app through `yggdrasil-ui`.
 
 ### The desktop's other settings files (`~/.config/yggdrasil/*.conf`, `/etc/yggdrasil/*`)

@@ -30,6 +30,7 @@ mod drawn;
 mod finder;
 mod folders;
 mod foldlist;
+mod follow;
 mod fylgja;
 mod lowspace;
 mod media;
@@ -627,6 +628,8 @@ struct State {
     /// The tab chosen on each add-on's card that has tabs, by the add-on's id (the first one until one is chosen).
     addon_tabs: HashMap<String, usize>,
     walls: wallpaper::Walls,
+    /// Light or dark and the accent, as far as they go with the wallpaper.
+    follow: follow::Follow,
     toast_hide_tx: calloop::channel::Sender<u32>,
     /// The pop-up the pointer was moved onto: it stays while the pointer does (one that came up under it does not).
     toast_held: Option<u32>,
@@ -2861,6 +2864,7 @@ impl State {
                 }
                 if self.model.conf.own_wallpaper != old.own_wallpaper {
                     self.slideshow_update(); // the slideshow runs only while the panel draws the wallpaper
+                    self.look_goes_by(true);
                 }
                 // pop-ups switched off: the ones on screen go too, as a question's would stay
                 if old.notify_toasts && !self.model.conf.notify_toasts {
@@ -2914,6 +2918,7 @@ impl State {
                     }
                     self.dirty = true;
                 }
+                self.look_goes_by(true);
             }
             // Settings > Displays: another main display (the dock, notifications and menus move there)
             yggdrasil_conf::display::FILE => {
@@ -2932,6 +2937,7 @@ impl State {
                     self.slideshow_restart(); // chosen by hand: the slideshow counts its time from now
                 }
                 self.wallpaper_changed();
+                self.look_goes_by(yggdrasil_conf::wallpaper() != self.slide_set);
             }
             // folders of my own and the slideshow (here or in Settings)
             yggdrasil_conf::wallpapers::FILE => {
@@ -2940,10 +2946,14 @@ impl State {
                     self.list_wallpapers();
                 }
                 self.slideshow_update();
+                self.look_goes_by(true);
                 self.dirty = true;
             }
             // the weather's place, by which the wallpaper's sun goes
-            "weather.json" => self.light_tick(),
+            "weather.json" => {
+                self.light_tick();
+                self.look_at_the_sun();
+            }
             // Settings > Displays > Window zones: the mice are watched only while zones are on, and a sheet goes with them
             "zones.conf" => {
                 let on = zones::on();
@@ -3034,27 +3044,27 @@ impl State {
     /// Sets the slideshow's timer for `at` (seconds since 1970), making it the first time.
     fn slideshow_arm(&mut self, at: i64) {
         if self.slide_timer.is_none() {
-            let Some(h) = self.handle.clone() else { return };
-            let Ok(timer) = slideshow::Timer::new() else { return };
-            let Ok(fd) = timer.poll_fd() else { return };
-            let source = calloop::generic::Generic::new(fd, calloop::Interest::READ, calloop::Mode::Level);
-            let Ok(token) = h.insert_source(source, |_, _, st: &mut State| {
-                st.slideshow_fire();
-                Ok(calloop::PostAction::Continue)
-            }) else {
-                return;
-            };
-            self.slide_timer = Some((timer, token));
+            self.slide_timer = self.wall_clock_timer(State::slideshow_fire);
         }
         if let Some((t, _)) = &self.slide_timer {
             t.arm(at);
         }
     }
 
+    /// A timer on the wall clock that calls `fire` each time it is up; it is not armed yet.
+    fn wall_clock_timer(&self, fire: fn(&mut State)) -> Option<(slideshow::Timer, calloop::RegistrationToken)> {
+        let timer = slideshow::Timer::new().ok()?;
+        let source = calloop::generic::Generic::new(timer.poll_fd().ok()?, calloop::Interest::READ, calloop::Mode::Level);
+        let token = self.handle.as_ref()?.insert_source(source, move |_, fd, st: &mut State| {
+            slideshow::take(fd);
+            fire(st);
+            Ok(calloop::PostAction::Continue)
+        });
+        Some((timer, token.ok()?))
+    }
+
     /// The slideshow's timer fired: the next picture, unless it is not time yet (the clock was set) or a game runs.
     fn slideshow_fire(&mut self) {
-        let Some((t, _)) = &self.slide_timer else { return };
-        t.read();
         let c = self.model.fylgja.wall_conf.clone();
         let mut place = slideshow::Place::load();
         let now = slideshow::now();
@@ -7246,6 +7256,7 @@ fn main() {
     let (tab_tx, tab_rx) = calloop::channel::channel::<u64>();
     let (thumb_tx, thumb_rx) = calloop::channel::channel::<(String, Pixmap)>();
     let (wall_tx, wall_rx) = calloop::channel::channel::<wallpaper::News>();
+    let (look_tx, look_rx) = calloop::channel::channel::<follow::Done>();
     let (osd_hide_tx, osd_hide_rx) = calloop::channel::channel::<u64>();
     let (toast_hide_tx, toast_hide_rx) = calloop::channel::channel::<u32>();
     let (voice_tx, voice_rx) = calloop::channel::channel::<Result<String, String>>();
@@ -7397,6 +7408,7 @@ fn main() {
         tray_menus: HashMap::new(),
         addon_tabs: HashMap::new(),
         walls: wallpaper::Walls::new(wall_tx),
+        follow: follow::Follow::new(look_tx),
         toast_hide_tx,
         toast_held: None,
         icon_stamp: None,
@@ -7671,6 +7683,14 @@ fn main() {
             }
         })
         .expect("wallpaper channel");
+    event_loop
+        .handle()
+        .insert_source(look_rx, |event, _, st| {
+            if let calloop::channel::Event::Msg(done) = event {
+                st.look_done(done);
+            }
+        })
+        .expect("look channel");
     // what she understood, while she is still working on the answer
     event_loop
         .handle()
@@ -7770,6 +7790,7 @@ fn main() {
                     if changed_files(&fd).iter().any(|n| n == "localtime") {
                         st.clock_tick();
                         st.light_tick();
+                        st.look_at_the_sun();
                     }
                     Ok(calloop::PostAction::Continue)
                 })
@@ -7858,6 +7879,7 @@ fn main() {
 
     state.handle = Some(event_loop.handle());
     state.slideshow_update();
+    state.look_goes_by(false);
     state.arm_timers();
     let stop = event_loop.get_signal();
     let ran = event_loop.run(None, &mut state, |st| {
@@ -7880,6 +7902,7 @@ fn main() {
             st.toasts_stale = true;
             st.check_covered();
             st.light_windows(false);
+            st.look_after_the_game();
         }
         st.check_toasts();
         if st.built_for.is_none() {
@@ -8179,6 +8202,7 @@ impl State {
         if bar {
             self.dirty = true;
             self.light_tick();
+            self.look_after_the_game();
         }
         // the calendar shows seconds: redraw it each second while it is open
         if secs
