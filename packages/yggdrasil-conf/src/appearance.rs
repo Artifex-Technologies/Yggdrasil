@@ -53,7 +53,7 @@ pub fn parse(text: &str) -> Appearance {
 }
 
 fn load_from(own: &Path) -> Appearance {
-    std::fs::read_to_string(own).map(|t| parse(&t)).unwrap_or_default()
+    crate::dirs::text(own).map(|t| parse(&t)).unwrap_or_default()
 }
 
 /// The current choice (cheap: one small file read).

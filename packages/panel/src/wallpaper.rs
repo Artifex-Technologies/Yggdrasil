@@ -5,7 +5,12 @@
 //! There is one thread for each picture file: it reads the file once, makes the picture for every screen that wants it, and ends.
 //! A newer wish ends its work at the next row, or the next piece of the file. A finished picture is shared memory that the
 //! compositor reads as it is, so the panel never copies one. It keeps those the screens show, until others take their place.
+//!
+//! A picture with a day file (`day = NAME.day` in its text file) is made from that in place of the picture file, in the light of the
+//! moment or in the one chosen for it; when it is made again is in daywall.rs. The day file is read anew each time and kept no
+//! longer than the picture takes, for a photo costs no more memory either.
 
+use crate::daywall::{self, After, Lights, Lit, Pick};
 use crate::{fylgja, Kind, State, Surf};
 use calloop::channel::Sender;
 use resvg::tiny_skia::Pixmap;
@@ -13,39 +18,47 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm::WlShm};
 use wayland_client::QueueHandle;
 use yggdrasil_conf::scaler::{self, Picture};
 use yggdrasil_conf::wallfacts::Facts;
+use yggdrasil_conf::wallpapers::Light;
+use yggdrasil_daylight::Day;
 
-/// A picture file, and the size it is made for in the screen's own points.
-pub type Key = (String, u32, u32);
+/// A picture in its light, and the size it is made for in the screen's own points.
+pub type Key = (Pick, u32, u32);
 
 /// What a thread tells the panel.
 pub enum News {
     /// A finished picture: rows of blue, green, red and alpha.
-    Ready(Key, File),
+    Ready(Key, File, After),
     /// A file that cannot be shown, and why.
-    Bad(String, String),
+    Bad(Pick, String),
+    /// The game that runs (its process), if one does.
+    Game(Option<u32>),
 }
 
 /// A picture file as it was read.
 enum Source {
     /// With what its text file says of how it lies on a screen.
-    Points(Picture, Box<Facts>),
+    Points(Picture, Box<Facts>, After),
+    /// A picture's day, and what there is to see of it.
+    Day(Box<Lit>),
     /// The kinds that Settings does not offer and that a file named by hand can still be (SVG, GIF): resvg draws them, at each
     /// size anew.
     Drawn(String),
 }
 
 /// Reads a picture file, as long as it is not told to stop.
-type ReadFile = dyn Fn(&str, &dyn Fn() -> bool) -> Result<Source, String> + Send + Sync;
+type ReadFile = dyn Fn(&Pick, &dyn Fn() -> bool) -> Result<Source, String> + Send + Sync;
 
 /// A picture file that is being made for the screens.
 struct Job {
-    path: String,
+    pick: Pick,
     now: Mutex<Now>,
+    more: Condvar,
 }
 
 #[derive(Default)]
@@ -57,6 +70,10 @@ struct Now {
     /// The thread has ended, or is about to: it takes no more.
     over: bool,
 }
+
+/// How long a thread that has mixed the light of a moment waits for another screen that wants it too: they are told that they are
+/// seen one after the other.
+const OTHERS: Duration = Duration::from_millis(100);
 
 impl Job {
     fn now(&self) -> MutexGuard<'_, Now> {
@@ -73,26 +90,46 @@ impl Job {
     /// The thread's work: the file is read once, whatever it is made for.
     fn work(&self, read: &ReadFile, tell: &Sender<News>) {
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let source = read(&self.path, &|| self.next().is_none())?;
-            while let Some(size) = self.next() {
+            let source = read(&self.pick, &|| self.next().is_none())?;
+            loop {
+                if let Source::Day(_) = source {
+                    let _others = self.more.wait_timeout_while(self.now(), OTHERS, |now| now.todo.is_empty());
+                }
+                let Some(size) = self.next() else { break };
                 let Some(file) = make(&source, size, &|| !self.now().todo.contains(&size))? else { continue };
                 let mut now = self.now();
                 if let Some(i) = now.todo.iter().position(|s| *s == size) {
                     now.todo.remove(i);
                     now.sent.push(size);
-                    let _ = tell.send(News::Ready((self.path.clone(), size.0, size.1), file));
+                    if debug() {
+                        eprintln!("yggdrasil-panel: wallpaper made: {} x {} of {}", size.0, size.1, self.pick.path);
+                    }
+                    let _ = tell.send(News::Ready((self.pick.clone(), size.0, size.1), file, source.after()));
                 }
             }
             Ok(())
         }));
         let made = made.unwrap_or_else(|_| Err("reading it went wrong".into()));
+        // (a day's tables are too small to go back by themselves, and there is one each minute)
+        // SAFETY: it only gives freed memory back to the system
+        unsafe { libc::malloc_trim(0) };
         let mut now = self.now();
         now.over = true;
         // (what is given up half read also ends with an error, but then nothing is wanted any more)
         if let (Err(why), false) = (made, now.todo.is_empty()) {
             let left = std::mem::take(&mut now.todo);
             now.sent.extend(left);
-            let _ = tell.send(News::Bad(self.path.clone(), why));
+            let _ = tell.send(News::Bad(self.pick.clone(), why));
+        }
+    }
+}
+
+impl Source {
+    fn after(&self) -> After {
+        match self {
+            Source::Points(.., after) => after.clone(),
+            Source::Day(lit) => lit.after.clone(),
+            Source::Drawn(_) => After::default(),
         }
     }
 }
@@ -109,7 +146,11 @@ fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<
     };
     let (file, mut map) = memory().map_err(|e| e.to_string())?;
     let done = match source {
-        Source::Points(picture, facts) => {
+        Source::Day(lit) => {
+            let (w, h) = (w as usize, h as usize);
+            lit.day.cover(&lit.look, &lit.facts.place(lit.day.size(), (w, h)), &mut map, w, h, stop)
+        }
+        Source::Points(picture, facts, _) => {
             let (w, h) = (w as usize, h as usize);
             scaler::cover(picture, &facts.place((picture.w, picture.h), (w, h)), &mut map, w, h, stop)
         }
@@ -129,7 +170,7 @@ fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<
 pub fn small(path: &Path, (w, h): (u32, u32), radius: f32) -> Option<Pixmap> {
     let path = path.display().to_string();
     let source = Facts::of(Path::new(&path)).laid().then(|| read_file(&path, &|| false));
-    let Some(Ok(Source::Points(picture, facts))) = source else { return fylgja::load_image(&path, w, h, radius) };
+    let Some(Ok(Source::Points(picture, facts, _))) = source else { return fylgja::load_image(&path, w, h, radius) };
     let mut small = Pixmap::new(w, h)?;
     let (w, h) = (w as usize, h as usize);
     scaler::cover(&picture, &facts.place((picture.w, picture.h), (w, h)), small.data_mut(), w, h, || false);
@@ -144,6 +185,11 @@ pub fn small(path: &Path, (w, h): (u32, u32), radius: f32) -> Option<Pixmap> {
 const MOST_POINTS: u64 = 1 << 28;
 /// How long a file of the other kinds may be, which are read as a whole.
 const MOST_BYTES: u64 = 64 << 20;
+
+/// Whether the panel says in the log what it does.
+fn debug() -> bool {
+    std::env::var_os("YGGDRASIL_PANEL_DEBUG").is_some()
+}
 
 fn not_too_large(w: u64, h: u64) -> Result<(), String> {
     if w * h > MOST_POINTS {
@@ -173,6 +219,24 @@ impl Seek for Wanted<'_> {
     }
 }
 
+/// The day of a picture that has one, else the picture itself.
+fn read(pick: &Pick, stop: &dyn Fn() -> bool) -> Result<Source, String> {
+    let facts = Facts::of(Path::new(&pick.path));
+    if facts.day.is_empty() {
+        return read_file(&pick.path, stop);
+    }
+    match Day::beside(Path::new(&pick.path), &facts.day) {
+        Ok(day) => Ok(Source::Day(Box::new(Lit::new(day, pick, facts)))),
+        Err(why) => {
+            let mut still = read_file(&pick.path, stop)?;
+            if let Source::Points(_, facts, after) = &mut still {
+                *after = daywall::faulty(pick, &facts.day, &why);
+            }
+            Ok(still)
+        }
+    }
+}
+
 /// The kind of these three is told from what is in the file, not from its name (for the others resvg goes by the name too).
 fn read_file(path: &str, stop: &dyn Fn() -> bool) -> Result<Source, String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -183,7 +247,7 @@ fn read_file(path: &str, stop: &dyn Fn() -> bool) -> Result<Source, String> {
         return Err("it is not a file".into());
     }
     let mut file = BufReader::with_capacity(64 << 10, Wanted { file, stop });
-    let points = |picture| Source::Points(picture, Box::new(Facts::of(Path::new(path))));
+    let points = |picture| Source::Points(picture, Box::new(Facts::of(Path::new(path))), After::default());
     let head = file.fill_buf().map_err(|e| e.to_string())?;
     if head.starts_with(b"\x89PNG") {
         png(file).map(points)
@@ -263,7 +327,10 @@ fn picture(w: usize, h: usize, alpha: bool, mut data: Vec<u8>) -> Picture {
 
 /// The finished pictures, and the one being made.
 pub struct Walls {
-    tell: Sender<News>,
+    pub tell: Sender<News>,
+    /// What is chosen, and its light.
+    pub pick: Option<Pick>,
+    pub lights: Lights,
     read: Arc<ReadFile>,
     job: Option<Arc<Job>>,
     /// The pictures the screens show, kept so that a surface made again (a game ends, a screen comes back) has its own at once.
@@ -271,61 +338,77 @@ pub struct Walls {
     /// A picture has come: what no screen shows any more can go.
     tidy: bool,
     /// The file that could not be shown, and whether to try it again all the same.
-    bad: Option<(String, bool)>,
+    bad: Option<(Pick, bool)>,
+    /// What the log was told of a day file.
+    fault: Option<String>,
 }
 
 impl Walls {
     pub fn new(tell: Sender<News>) -> Walls {
-        Walls { tell, read: Arc::new(read_file), job: None, ready: vec![], tidy: false, bad: None }
+        let (pick, lights, read) = (None, Lights::new(), Arc::new(read));
+        Walls { tell, pick, lights, read, job: None, ready: vec![], tidy: false, bad: None, fault: None }
     }
 
     /// Has the picture made for these sizes, and for no others any more. It does not wait: they come as `News`.
-    fn ask(&mut self, path: &str, mut sizes: Vec<(u32, u32)>) {
+    fn ask(&mut self, pick: &Pick, mut sizes: Vec<(u32, u32)>) {
         let mut sent = vec![];
         if let Some(job) = &self.job {
             let mut now = job.now();
-            if job.path != path {
+            if job.pick != *pick {
                 now.todo.clear();
             } else {
                 sizes.retain(|s| !now.sent.contains(s));
                 if !now.over {
                     now.todo = sizes;
+                    job.more.notify_all();
                     return;
                 }
                 sent = now.sent.clone();
             }
         }
-        if sizes.is_empty() || self.bad.as_ref().is_some_and(|(p, again)| p == path && !again) {
+        if sizes.is_empty() || self.bad.as_ref().is_some_and(|(p, again)| p == pick && !again) {
             return;
         }
-        let job = Arc::new(Job { path: path.into(), now: Mutex::new(Now { todo: sizes, sent, over: false }) });
+        let now = Mutex::new(Now { todo: sizes, sent, over: false });
+        let job = Arc::new(Job { pick: pick.clone(), now, more: Condvar::new() });
         self.job = Some(job.clone());
         let (read, tell) = (self.read.clone(), self.tell.clone());
         // (as much stack as the main thread has: resvg goes through an SVG's groups one inside the other)
         let thread = std::thread::Builder::new().name("wallpaper".into()).stack_size(8 << 20);
         if let Err(e) = thread.spawn(move || job.work(&*read, &tell)) {
-            let _ = self.tell.send(News::Bad(path.into(), e.to_string()));
+            let _ = self.tell.send(News::Bad(pick.clone(), e.to_string()));
         }
     }
 
     /// Takes in what a thread says; what was on its way when another picture was chosen counts no more. A file that cannot be
     /// shown gives a line for the log, once.
     pub fn hear(&mut self, news: News) -> Option<String> {
-        let (News::Ready((path, ..), _) | News::Bad(path, _)) = &news;
-        let job = self.job.clone().filter(|j| j.path == *path)?;
+        let of = |pick: &Pick| self.job.clone().filter(|j| j.pick == *pick);
         match news {
-            News::Ready(key, file) => {
-                job.now().sent.retain(|s| *s != (key.1, key.2));
-                self.bad = None;
-                self.ready.push((key, file));
-                self.tidy = true;
+            News::Game(game) => {
+                self.lights.played(game, &mut self.pick);
                 None
             }
-            News::Bad(path, why) => {
+            News::Ready(key, file, after) => {
+                of(&key.0)?.now().sent.retain(|s| *s != (key.1, key.2));
+                self.bad = None;
+                self.lights.made(&after, &key.0);
+                self.ready.push((key, file));
+                self.tidy = true;
+                let new = after.fault.is_some() && after.fault != self.fault;
+                self.fault = after.fault;
+                self.fault.clone().filter(|_| new)
+            }
+            News::Bad(pick, why) => {
+                of(&pick)?;
                 self.job = None;
-                let new = self.bad.as_ref().is_none_or(|(p, _)| *p != path);
-                let line = format!("{path} cannot be shown as the wallpaper: {why}");
-                self.bad = Some((path, false));
+                // (one that goes through the day and was up may be back in a minute: a drive, a package being replaced)
+                if self.ready.iter().any(|(k, _)| k.0.same(&pick) && k.0.moment != pick.moment) {
+                    self.lights.gone(&pick);
+                }
+                let new = self.bad.as_ref().is_none_or(|(p, _)| p.path != pick.path);
+                let line = format!("{} cannot be shown as the wallpaper: {why}", pick.path);
+                self.bad = Some((pick, false));
                 new.then_some(line)
             }
         }
@@ -337,27 +420,37 @@ impl Walls {
         self.bad.as_mut().map(|(_, again)| *again = true).is_some()
     }
 
+    /// The picture that is to be up, and the light chosen for it.
+    fn choose(&mut self, path: &str, light: Light) {
+        self.lights.choose(&mut self.pick, path, light);
+    }
+
     /// No screen has a wallpaper any more.
     pub fn forget(&mut self) {
         if let Some(job) = self.job.take() {
             job.now().todo.clear();
         }
         self.ready.clear();
+        self.pick = None;
+        self.lights.forget();
     }
 
     /// Brings the wallpaper's surfaces up to date, each with its size in the screen's own points: a picture that is there is
     /// shown, one that is not is made, and what the screen shows stays until then.
-    fn show(&mut self, path: &str, mut screens: Vec<(&mut Surf, (u32, u32))>, shm: &WlShm, qh: &QueueHandle<State>) {
+    fn show(&mut self, mut screens: Vec<(&mut Surf, (u32, u32))>, shm: &WlShm, qh: &QueueHandle<State>) {
+        let Some(pick) = self.pick.clone() else { return };
         let mut missing = vec![];
         for (surf, points) in screens.iter_mut().filter(|(s, _)| s.configured && s.w > 0 && s.h > 0) {
             // (a surface that is made again shows what was there before, while the chosen picture is made or if it cannot be)
-            let there = self.ready.iter().filter(|(k, _)| (k.1, k.2) == *points).max_by_key(|(k, _)| k.0 == path);
-            if there.is_none_or(|(k, _)| k.0 != path) && !missing.contains(points) {
+            let there = self.ready.iter().filter(|(k, _)| (k.1, k.2) == *points).max_by_key(|(k, _)| k.0 == pick);
+            // (one that nobody sees keeps an earlier light until somebody does)
+            let waits = there.is_some_and(|(k, _)| self.lights.keeps(surf, &k.0, &pick));
+            if there.is_none_or(|(k, _)| k.0 != pick) && !waits && !missing.contains(points) {
                 missing.push(*points);
             }
             let Some((key, file)) = there else { continue };
             // (one whose news was on its way when another was chosen does not take the place of what is up)
-            if key.0 != path && surf.stamp.as_ref().is_some_and(|s| s.key.0 != key.0) {
+            if key.0 != pick && surf.stamp.as_ref().is_some_and(|s| s.key.0 != key.0) {
                 continue;
             }
             if surf.stamp.as_ref().is_none_or(|s| s.key != *key || s.size != (surf.w, surf.h)) {
@@ -369,9 +462,11 @@ impl Walls {
             let bare = screens.iter().any(|(s, _)| s.stamp.is_none());
             let shown: Vec<&Key> = screens.iter().filter_map(|(s, _)| s.stamp.as_ref().map(|s| &s.key)).collect();
             let size_shown = |k: &Key| shown.iter().any(|s| (s.1, s.2) == (k.1, k.2));
-            self.ready.retain(|(k, _)| shown.contains(&k) || bare && (k.0 == path || !size_shown(k)));
+            self.ready.retain(|(k, _)| shown.contains(&k) || bare && (k.0 == pick || !size_shown(k)));
         }
-        self.ask(path, missing);
+        self.ask(&pick, missing);
+        let up: Vec<(&Surf, Option<&Pick>)> = screens.iter().map(|(s, _)| (&**s, s.stamp.as_ref().map(|s| &s.key.0))).collect();
+        self.lights.ask(&pick, &up, qh);
     }
 }
 
@@ -413,13 +508,14 @@ impl State {
     /// The wallpaper of all screens, as far as it is there.
     pub fn draw_wallpaper(&mut self) {
         let Some(path) = self.model.fylgja.wall_current.as_ref().map(|p| p.display().to_string()) else { return };
+        self.walls.choose(&path, self.model.fylgja.wall_conf.light(Path::new(&path)));
         let points = |s: &Surf| {
             let scale = self.buffer_scale_of(s);
             ((s.w as f32 * scale).round() as u32, (s.h as f32 * scale).round() as u32)
         };
         let points: Vec<(u32, u32)> = self.surfs.iter().map(points).collect();
         let screens = self.surfs.iter_mut().zip(points).filter(|(s, _)| s.kind == Kind::Wallpaper);
-        self.walls.show(&path, screens.collect(), &self.shm, &self.qh);
+        self.walls.show(screens.collect(), &self.shm, &self.qh);
     }
 
     /// A thread has finished a picture, or cannot. Only the wallpaper is drawn: nothing else on the screen has changed.
@@ -433,20 +529,21 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cleanup_tests::{at, wire, Wire};
     use calloop::channel::Channel;
     use std::os::unix::fs::FileExt;
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
     use wayland_client::protocol::wl_compositor::WlCompositor;
     use wayland_client::Proxy;
     use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
     use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
     /// Waits as long as it takes (the limit is only there so that a mistake ends).
-    fn until(what: &str, mut so: impl FnMut() -> bool) {
+    pub fn until(what: &str, mut so: impl FnMut() -> bool) {
         let start = Instant::now();
         while !so() {
             assert!(start.elapsed() < Duration::from_secs(60), "{what}");
@@ -480,7 +577,7 @@ mod tests {
                 "panics" => panic!("a decoder's mistake"),
                 _ => {
                     let picture = Picture { w: 1, h: 1, alpha: false, data: path.as_bytes()[..1].repeat(3) };
-                    Ok(Source::Points(picture, Default::default()))
+                    Ok(Source::Points(picture, Default::default(), After::default()))
                 }
             }
         }
@@ -495,26 +592,28 @@ mod tests {
     }
 
     /// The panel's side of it, with nobody behind the Wayland connection.
-    struct Desk {
-        walls: Walls,
+    pub struct Desk {
+        pub walls: Walls,
         news: Channel<News>,
         files: Arc<Files>,
-        wire: Wire,
+        pub wire: Wire,
         shm: WlShm,
+        /// The light chosen for the picture.
+        pub light: Light,
     }
 
     impl Desk {
-        fn new() -> Desk {
+        pub fn new() -> Desk {
             let (wire, files) = (wire(), Arc::new(Files::default()));
             let (tell, news) = calloop::channel::channel();
             let reading = files.clone();
-            let read = Arc::new(move |path: &str, stop: &dyn Fn() -> bool| reading.read(path, stop));
+            let read = Arc::new(move |pick: &Pick, stop: &dyn Fn() -> bool| reading.read(&pick.path, stop));
             let shm = wire.registry.bind(1, 1, &wire.qh, ());
-            Desk { walls: Walls { read, ..Walls::new(tell) }, news, files, wire, shm }
+            Desk { walls: Walls { read, ..Walls::new(tell) }, news, files, wire, shm, light: Light::Follows }
         }
 
         /// A screen's wallpaper surface, `w` x `h` logical pixels, as the compositor has just configured it.
-        fn surface(&self, w: u32, h: u32) -> Surf {
+        pub fn surface(&self, w: u32, h: u32) -> Surf {
             let (registry, qh) = (&self.wire.registry, &self.wire.qh);
             let wl = registry.bind::<WlCompositor, _, _>(2, 4, qh, ()).create_surface(qh, ());
             let scale = registry.bind::<WpFractionalScaleManagerV1, _, _>(3, 1, qh, ()).get_fractional_scale(&wl, qh, 0);
@@ -541,12 +640,13 @@ mod tests {
             }
         }
 
-        fn show<const N: usize>(&mut self, path: &str, screens: [(&mut Surf, (u32, u32)); N]) {
-            self.walls.show(path, screens.into(), &self.shm, &self.wire.qh);
+        pub fn show<const N: usize>(&mut self, path: &str, screens: [(&mut Surf, (u32, u32)); N]) {
+            self.walls.choose(path, self.light);
+            self.walls.show(screens.into(), &self.shm, &self.wire.qh);
         }
 
         /// Takes in the next thing a thread says; what goes to the log.
-        fn hear(&mut self) -> Option<String> {
+        pub fn hear(&mut self) -> Option<String> {
             let mut news = None;
             until("the thread says something", || {
                 news = self.news.try_recv().ok();
@@ -555,17 +655,48 @@ mod tests {
             self.walls.hear(news.unwrap())
         }
 
+        /// The files are read as they are; how often that was.
+        pub fn real(&mut self) -> Arc<AtomicUsize> {
+            let times = Arc::new(AtomicUsize::new(0));
+            let counted = times.clone();
+            self.walls.read = Arc::new(move |pick: &Pick, stop: &dyn Fn() -> bool| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                read(pick, stop)
+            });
+            times
+        }
+
+        /// How many finished pictures are kept.
+        pub fn kept(&self) -> usize {
+            self.walls.ready.len()
+        }
+
+        /// The moment of the picture that is being made, or was last.
+        pub fn made_for(&self) -> i64 {
+            self.walls.job.as_ref().unwrap().pick.moment.time
+        }
+
+        /// The points of the picture that came last.
+        pub fn pixels(&self) -> Vec<u8> {
+            points(&self.walls.ready.last().unwrap().1).into_flattened()
+        }
+
         /// Every thread there was has ended, and none has anything more to say.
-        fn nothing_goes_on(&mut self) {
+        pub fn nothing_goes_on(&mut self) {
             let job = self.walls.job.take();
             until("the thread ends", || job.as_ref().is_none_or(|j| Arc::strong_count(j) == 1));
             assert!(self.news.try_recv().is_err(), "nothing more is said");
         }
     }
 
+    /// The moment whose light a surface shows.
+    pub fn moment(s: &Surf) -> i64 {
+        s.stamp.as_ref().unwrap().key.0.moment.time
+    }
+
     /// What a surface shows: the picture and its size.
-    fn shown(s: &Surf) -> Option<(&str, (u32, u32))> {
-        s.stamp.as_ref().map(|s| (s.key.0.as_str(), (s.key.1, s.key.2)))
+    pub fn shown(s: &Surf) -> Option<(&str, (u32, u32))> {
+        s.stamp.as_ref().map(|s| (s.key.0.path.as_str(), (s.key.1, s.key.2)))
     }
 
     fn points(file: &File) -> Vec<[u8; 4]> {
@@ -613,7 +744,7 @@ mod tests {
         let sent = d.wire.sent();
         assert!(at(&sent, &s.wl, "attach") < at(&sent, &s.wl, "commit"));
         assert!(at(&sent, &s.wl, "commit") < at(&sent, &old, "destroy"));
-        assert_eq!(d.walls.ready.iter().map(|(k, _)| k.0.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(d.walls.ready.iter().map(|(k, _)| k.0.path.as_str()).collect::<Vec<_>>(), ["b"]);
         // and a redraw of the panel does nothing to it
         d.show("b", [(&mut s, (4, 3))]);
         assert_eq!(d.wire.sent(), []);
@@ -857,16 +988,16 @@ mod tests {
     }
 
     /// A folder of its own that goes with the test.
-    struct Dir(PathBuf);
+    pub struct Dir(pub PathBuf);
 
     impl Dir {
-        fn new(name: &str) -> Dir {
+        pub fn new(name: &str) -> Dir {
             let dir = std::env::temp_dir().join(format!("panel-wallpaper-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             Dir(dir)
         }
 
-        fn file(&self, name: &str, data: &[u8]) -> PathBuf {
+        pub fn file(&self, name: &str, data: &[u8]) -> PathBuf {
             std::fs::write(self.0.join(name), data).unwrap();
             self.0.join(name)
         }
@@ -1031,7 +1162,7 @@ mod tests {
         let path = dir.file("deep.svg", svg.as_bytes());
         let path = path.to_str().unwrap();
         let mut d = Desk::new();
-        d.walls.read = Arc::new(read_file);
+        d.real();
         let mut s = d.surface(4, 3);
         d.show(path, [(&mut s, (4, 3))]);
         assert_eq!(d.hear(), None);
@@ -1098,7 +1229,7 @@ mod tests {
             (&long, "bytes are too many"),
         ];
         let mut d = Desk::new();
-        d.walls.read = Arc::new(read_file);
+        d.real();
         let mut s = d.surface(4, 3);
         for (path, why) in refused {
             let path = path.to_str().unwrap();

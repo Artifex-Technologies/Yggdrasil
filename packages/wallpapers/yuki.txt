@@ -13,3 +13,4 @@ middle_down = 185
 tint = #0e1c42
 accent = #f8cf8d
 strong = #f9953f
+day = yuki.day

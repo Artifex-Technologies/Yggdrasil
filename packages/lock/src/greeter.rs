@@ -28,6 +28,7 @@ mod notice;
 mod osk;
 mod picker;
 mod power;
+mod readable;
 mod screens;
 mod state;
 mod wall;

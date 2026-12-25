@@ -8,8 +8,8 @@ use yggdrasil_conf::scaler::{self, Picture};
 use yggdrasil_conf::wallfacts::Facts;
 
 pub struct Wall {
-    picture: Pixmap,
-    facts: Facts,
+    pub picture: Pixmap,
+    pub facts: Facts,
 }
 
 impl Wall {

@@ -32,9 +32,13 @@
 //! add-ons are not run, and a warning of its security monitor brings no pop-up). It dies with the test.
 //!
 //! The tests of questions give the panel shorter times, which a debug build alone takes: YGGDRASIL_PANEL_TOAST_MS, how long a
-//! pop-up stays (7 s), and YGGDRASIL_PANEL_SEEN_MS, how long a question is there before it takes a press (half a second).
+//! pop-up stays (7 s), and YGGDRASIL_PANEL_SEEN_MS, how long a question is there before it takes a press (half a second). The
+//! tests of a wallpaper that goes through the day (apps/day.rs) tell the panel and the lock screen what time it is in the same way:
+//! YGGDRASIL_TEST_TIME names a file with it.
 
 mod common;
+#[path = "apps/day.rs"]
+mod day;
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};

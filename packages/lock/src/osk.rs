@@ -8,6 +8,7 @@
 //! screen reader gets the keys as buttons with their names, never what was typed (a11y.rs).
 
 use crate::draw::{self, fill_rounded, stroke_rounded, Fonts, Rgba};
+use crate::readable::{self, LARGE};
 use crate::state::Key;
 use tiny_skia::Pixmap;
 
@@ -231,6 +232,9 @@ pub fn draw_button(pix: &mut Pixmap, r: (f32, f32, f32, f32), on: bool, c: &Colo
         (false, true) => ((0, 0, 0, 255), (255, 255, 255, 255)),
         (false, false) => ((255, 255, 255, 30), (240, 236, 250, 255)),
     };
+    if !on && !hc {
+        fill_rounded(pix, x, y, s, s, s / 2.0, (0, 0, 0, readable::shade_for(pix, r, ink, fill.3, LARGE)));
+    }
     fill_rounded(pix, x, y, s, s, s / 2.0, fill);
     if hc && !on {
         stroke_rounded(pix, (x + 1.0, y + 1.0, s - 2.0, s - 2.0), s / 2.0, 2.0, (255, 255, 255, 255));

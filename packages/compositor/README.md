@@ -430,7 +430,8 @@ after the list):
      can end the session.
    - **Out of sight** (minimized, on another workspace, covered by an opaque window, behind the lock, on a screen that is off,
      another terminal shown): about one frame a second, for fifo updates and frame callbacks alike, so a game out of sight
-     keeps going (one that runs its sound or network from its frame loop does not time out) at almost none of its cost. Its
+     keeps going (one that runs its sound or network from its frame loop does not time out) at almost none of its cost. A
+     wallpaper and a lock screen get no frame callback at all then: they are told when they are seen again. A game's
      feedback is discarded at the same pace, once it has been out of sight at two ticks in a row (a window that has only just
      come has no screen until its first frame, a moment later).
    - **SDL programs**: with fifo offered, the system's SDL3 and sdl2-compat choose native Wayland over XWayland by themselves.

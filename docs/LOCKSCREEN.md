@@ -35,6 +35,17 @@ painter's points sharp ([PANEL.md](PANEL.md), "The wallpaper"; `packages/lock/sr
 points, though: on a screen with a scale above 100 % the compositor enlarges what it drew, so painter's points are softer
 there than on the desktop. The login screen shows its wallpaper the same way.
 
+**A wallpaper that goes through the day** ([PANEL.md](PANEL.md), "The wallpaper") has the same light here as on the desktop, or the one
+chosen for it, and goes on with the day while a screen is lit: once a minute at most, and not at all in the dark. It is read
+on a thread that starts before anything else (`packages/lock/src/daywall.rs`), so the screen is locked as fast as with a photo. A
+day file that is missing or damaged is one line in the log and the still picture on the screen. The login screen keeps the still picture.
+
+**Words over a bright picture** (`packages/lock/src/readable.rs`): the clock needs a contrast of 3:1, everything small (the date, the
+name, the field, the messages) 4.5:1. Where the picture under them is too bright for that, and only there, a soft dark shade
+lies behind them, the field and Split's panel get darker, and Poster's minutes take a lighter tone of the accent. Over a dark
+picture nothing changes. The same goes for the login screen. Proof: the tests there and in daywall.rs measure every word that a design
+draws over white, over a bright sky, over black and white in turn, and over Himeji at noon and at half past ten in the evening.
+
 ## Text size and high contrast (YGG-29)
 
 The lock screen draws with the signed-in account's own Settings > Accessibility (its `~/.config/yggdrasil/panel.conf`, read

@@ -17,7 +17,8 @@ fn every_picture_has_a_complete_text_file() {
         files,
         ["fushimi", "hilltown", "himeji", "ine", "kodama", "kurama", "miho", "tatebayashi", "togakushi", "tono", "yakushima", "yuki"]
     );
-    let mut all: BTreeSet<String> = files.iter().flat_map(|f| [format!("{f}.png"), format!("{f}.txt")]).collect();
+    // (packages/daylight/tests/daylight/beside.rs reads the day files)
+    let mut all: BTreeSet<String> = files.iter().flat_map(|f| [format!("{f}.png"), format!("{f}.txt"), format!("{f}.day")]).collect();
     for file in std::fs::read_dir(folder()).unwrap() {
         let file = file.unwrap().file_name().into_string().unwrap();
         assert!(all.remove(&file), "{file} belongs to no picture");
@@ -28,7 +29,7 @@ fn every_picture_has_a_complete_text_file() {
         for line in text.lines() {
             let key = line.split(" = ").next().unwrap();
             let known = ["title", "place", "figure", "about", "maker", "license", "source", "enlarge", "middle", "middle_down"];
-            assert!(known.contains(&key) || ["tint", "accent", "strong"].contains(&key), "{file}: {line}");
+            assert!(known.contains(&key) || ["tint", "accent", "strong", "day"].contains(&key), "{file}: {line}");
         }
         let facts = Facts::of(picture);
         for (key, said) in [
@@ -48,6 +49,7 @@ fn every_picture_has_a_complete_text_file() {
         assert!(facts.about.ends_with('.') && facts.about.matches(". ").count() < 4, "{file}: a few sentences");
         assert!(!facts.sources.is_empty() && facts.sources.iter().all(|s| s.starts_with("https://")), "{file}");
         assert!(facts.tint.is_some() && facts.accent.is_some() && facts.strong.is_some(), "{file} has no colours");
+        assert_eq!(facts.day, format!("{file}.day"));
         // the size, and few colours: both stand at the head of a PNG
         let png = std::fs::read(picture).unwrap();
         let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());

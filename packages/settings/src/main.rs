@@ -63,6 +63,7 @@ mod tune;
 mod ui;
 mod users;
 mod vpn;
+mod wallday;
 mod wallpaper;
 mod wifi_live;
 mod wifi_ui;
@@ -1052,6 +1053,7 @@ struct App {
     mic_meter: Option<media::Meter>,
     /// Appearance > Wallpaper's preview of the lock screen and the desktop (dropped when that page is left).
     wall_preview: Option<wallpaper::Preview>,
+    wall_light: Option<wallday::Row>,
     /// Accessibility > Zoom while its slider is dragged (applied when let go).
     zoom_drag: Option<f32>,
     bt_open: Option<String>,
@@ -1272,6 +1274,7 @@ impl App {
             cam_preview: None,
             mic_meter: None,
             wall_preview: None,
+            wall_light: None,
             zoom_drag: None,
             bt_open: None,
             bt_forget: false,
@@ -1852,6 +1855,7 @@ impl App {
         }
         if !(self.page == Page::Appearance && self.app_sub == AppSub::Wallpaper) {
             self.wall_preview = None;
+            self.wall_light = None;
         }
         if self.page != Page::Vpn && self.vpn_add {
             self.vpn_add = false;

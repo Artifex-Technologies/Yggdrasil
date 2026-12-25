@@ -19,6 +19,8 @@ mod draw;
 #[allow(dead_code)]
 mod osk;
 #[allow(dead_code)]
+mod readable;
+#[allow(dead_code)]
 mod state;
 
 use std::os::fd::AsFd;

@@ -14,6 +14,7 @@
 //!   tint = #101b42                       colours that go with it: a ground, one that stands out on it, and a stronger one
 //!   accent = #ffc6d6
 //!   strong = #f78fb0
+//!   day = himeji.day                     the file beside it with which it goes through the day (packages/daylight)
 //!
 //! The panel, the lock screen, the login screen and Settings all read it here, and `Facts::place` tells each of them which part of
 //! the picture a screen shows.
@@ -44,6 +45,8 @@ pub struct Facts {
     pub tint: Option<[u8; 3]>,
     pub accent: Option<[u8; 3]>,
     pub strong: Option<[u8; 3]>,
+    /// The name of its day file, as it stands there; empty for a picture without one. Whoever opens it checks it (`Day::beside`).
+    pub day: String,
 }
 
 /// Where a picture lies on a screen that it fills.
@@ -112,6 +115,7 @@ impl Facts {
                 "tint" => f.tint = hex(v),
                 "accent" => f.accent = hex(v),
                 "strong" => f.strong = hex(v),
+                "day" => f.day = plain(v, 255),
                 _ => {}
             }
         }
@@ -197,7 +201,7 @@ mod tests {
             "himeji",
             "# a remark\ntitle = Himeji\n place=Himeji, Hyogo Prefecture \nfigure = Osakabe\nabout = A castle = a keep.\n\
              maker = Somebody\nlicense = MPL-2.0\nsource = https://a.example/x=1\nsource = https://b.example\nenlarge = whole\n\
-             middle = 558\nmiddle_down = 143\ntint = #101b42\naccent = #ffc6d6\nstrong = F78FB0\n",
+             middle = 558\nmiddle_down = 143\ntint = #101b42\naccent = #ffc6d6\nstrong = F78FB0\nday = himeji.day\n",
         );
         assert_eq!(
             facts,
@@ -215,6 +219,7 @@ mod tests {
                 tint: Some([0x10, 0x1b, 0x42]),
                 accent: Some([0xff, 0xc6, 0xd6]),
                 strong: Some([0xf7, 0x8f, 0xb0]),
+                day: "himeji.day".into(),
             }
         );
         // its name is the title, for the picture whatever kind of file it is; with none it is the file's name
@@ -228,7 +233,7 @@ mod tests {
     #[test]
     fn odd_lines_are_left_out_and_the_rest_counts() {
         let facts = Facts::parse(
-            "title\nTITLE = loud\nday = himeji.day\ntitle = One\ntitle = T\u{1b}[31mwo\u{202e}\u{7}\nmiddle = -4\nmiddle_down = 1e3\n\
+            "title\nTITLE = loud\nnight = himeji.day\ntitle = One\ntitle = T\u{1b}[31mwo\u{202e}\u{7}\nmiddle = -4\nmiddle_down = 1e3\n\
              enlarge = half\ntint = red\naccent = #12345\nstrong = #1234567\nsource =\n#maker = nobody\r\nplace = A\ttown\r\n= x\n",
         );
         assert_eq!(facts, Facts { title: "T [31mwo".into(), place: "A town".into(), ..Facts::default() }, "the last one of two counts");

@@ -18,7 +18,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect
 use yggdrasil_conf::wallfacts::Facts;
 use yggdrasil_ui::theme::Palette;
 
-use crate::{appmgr, sys, ui, App};
+use crate::{appmgr, sys, ui, wallday, App};
 
 /// What the preview is drawn from: when any of it changes, it is made again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -202,6 +202,12 @@ impl App {
         let mut conf = a.wall_conf.clone();
         let mut changed = false;
         let mut add = false;
+        if let Some(p) = a.wall_current.as_deref().filter(|p| wallday::lives(p)) {
+            if let Some(light) = wallday::row(ui, pal, &mut self.wall_light, p, conf.light(p), a.panel.clock_24h) {
+                conf.set_light(p, light);
+                changed = true;
+            }
+        }
         ui::group(ui, pal, Some("Wallpaper"), |ui| {
             ui.add_space(6.0);
             if a.wallpapers.is_empty() {
@@ -209,7 +215,7 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                for (p, name) in a.wallpapers.iter().zip(&a.wall_names) {
+                for ((p, name), lives) in a.wallpapers.iter().zip(&a.wall_names).zip(&a.wall_lives) {
                     let uri = format!("file://{}", p.display());
                     let img = egui::Image::new(uri)
                         .fit_to_exact_size(vec2(160.0, 90.0))
@@ -218,22 +224,19 @@ impl App {
                     let current = a.wall_current.as_deref() == Some(p.as_path());
                     let resp = ui.add(img);
                     resp.widget_info(|| {
+                        let name = if *lives { format!("{name}, goes through the day") } else { name.clone() };
                         egui::WidgetInfo::selected(
                             egui::Role::Button,
                             true,
                             current,
-                            if current { format!("{name}, current") } else { name.clone() },
+                            if current { format!("{name}, current") } else { name },
                         )
                     });
+                    if *lives {
+                        wallday::sign(ui, resp.rect, name);
+                    }
                     if current {
-                        // the wallpaper now: an outline in the accent just outside it, and a tick in its corner
-                        let r = resp.rect.expand(3.0);
-                        let p = ui.painter();
-                        p.rect_stroke(r, CornerRadius::same(10), Stroke::new(2.5, pal.accent), egui::StrokeKind::Inside);
-                        let c = pos2(resp.rect.right() - 13.0, resp.rect.top() + 13.0);
-                        p.circle_filled(c, 9.0, pal.accent);
-                        let tick = [c + vec2(-4.0, 0.3), c + vec2(-1.2, 3.0), c + vec2(4.0, -2.6)];
-                        p.add(egui::Shape::line(tick.to_vec(), Stroke::new(1.8, pal.on_accent())));
+                        wallday::in_use(ui.painter(), pal, resp.rect);
                     }
                     if resp.on_hover_text(if current { format!("{name} (in use)") } else { name.clone() }).clicked() {
                         chosen = Some(p.display().to_string());
@@ -545,6 +548,7 @@ mod tests {
         let a = sys::Appearance {
             wallpapers: ["/w/himeji.png", "/w/sea.jpg"].map(PathBuf::from).to_vec(),
             wall_names: ["Himeji Castle", "sea"].map(String::from).to_vec(),
+            wall_lives: vec![true, false],
             wall_current: Some("/w/himeji.png".into()),
             ..Default::default()
         };
@@ -557,7 +561,41 @@ mod tests {
         let labels: Vec<String> =
             out.platform_output.accesskit_update.iter().flat_map(|u| &u.nodes).filter_map(|(_, n)| n.label().map(str::to_owned)).collect();
         out.drop_without_applying_deltas();
-        assert!(labels.contains(&"Himeji Castle, current".into()) && labels.contains(&"sea".into()), "{labels:?}");
+        for name in ["Himeji Castle, goes through the day, current", "sea"] {
+            assert!(labels.contains(&name.into()), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_with_a_day_has_its_lights_and_a_sign_and_another_looks_as_before() {
+        let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
+        let packaged = |n: &str| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../wallpapers")).join(n);
+        let mut a = sys::Appearance {
+            wallpapers: ["himeji.png", "tono.png"].map(packaged).to_vec(),
+            wall_names: ["Himeji Castle", "Tono"].map(String::from).to_vec(),
+            wall_lives: vec![true, false],
+            wall_current: Some(packaged("tono.png")),
+            ..Default::default()
+        };
+        let mut words = |a: &sys::Appearance| -> Vec<String> {
+            let texts = ui::headless::frame(&ctx, vec![], |ui| {
+                let c = ui.ctx().clone();
+                assert_eq!(app.wallpaper_choices(ui, &pal, &c, a), None);
+            });
+            texts.into_iter().map(|(t, _)| t).collect()
+        };
+        let before = words(&a);
+        // the title stands on the one that lives
+        assert!(before.contains(&"Himeji Castle".into()) && !before.contains(&"Tono".into()), "{before:?}");
+        assert!(!before.contains(&"Light".into()), "{before:?}");
+        a.wall_current = Some(packaged("himeji.png"));
+        // (its small pictures are made on another thread)
+        while !words(&a).contains(&"Follows the day".into()) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(words(&a)
+            .iter()
+            .any(|w| w.contains("Choose a city in Weather") || w.contains("weather city") || w.contains("in Weather.")));
     }
 
     #[test]

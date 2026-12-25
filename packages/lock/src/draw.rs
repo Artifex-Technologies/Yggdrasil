@@ -49,6 +49,8 @@ pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
 }
 
 pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c: Rgba, s: &str) {
+    #[cfg(test)]
+    let mut under = Vec::new();
     let f = font.as_scaled(PxScale::from(size));
     let baseline = cy + (f.ascent() + f.descent()) / 2.0;
     let mut cursor = x;
@@ -74,6 +76,8 @@ pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c
                 let a = cov * c.3 as f32 / 255.0;
                 let idx = (py * pw + px) as usize;
                 let d = pixels[idx];
+                #[cfg(test)]
+                under.push([d.red(), d.green(), d.blue()]);
                 let blend = |src: u8, dst: u8| ((src as f32 * a) + dst as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
                 let na = ((a * 255.0) + d.alpha() as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
                 let r = blend(c.0, d.red()).min(na);
@@ -84,6 +88,8 @@ pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c
         }
         cursor += adv;
     }
+    #[cfg(test)]
+    crate::readable::tests::UNDER.with_borrow_mut(|all| all.push((s.into(), size, c, under)));
 }
 
 fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {

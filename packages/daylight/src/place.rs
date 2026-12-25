@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 /// How a place was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// Chosen by hand in the weather's settings.
-    Chosen,
+    /// Chosen by hand in the weather's settings, with the name it has there.
+    Chosen(String),
     /// The main city of this time zone ("America/Denver").
     Zone(String),
     /// Only the longitude, from the clock: 15 degrees an hour. In summer time that is 15 degrees too far east.
@@ -46,8 +46,8 @@ impl Files {
 
 /// The place, for a clock that is `hours` ahead of UTC (behind it: below 0).
 pub fn find(files: &Files, hours: f64) -> (Place, Source) {
-    if let Some(place) = chosen(&files.weather) {
-        return (place, Source::Chosen);
+    if let Some((place, name)) = chosen(&files.weather) {
+        return (place, Source::Chosen(name));
     }
     if let Some((place, zone)) = zone(files).and_then(|z| city(&files.zones, z)) {
         return (place, Source::Zone(zone));
@@ -56,20 +56,22 @@ pub fn find(files: &Files, hours: f64) -> (Place, Source) {
     (Place::new(MIDDLE.latitude(), longitude).unwrap_or(MIDDLE), Source::Clock)
 }
 
-/// A text file, unless it is far longer than any of these.
+/// A text file, unless it is far longer than any of these, or none (a pipe would keep the lock screen waiting).
 fn read(path: &Path) -> Option<String> {
     let mut text = String::new();
-    std::fs::File::open(path).ok()?.take(1 << 20).read_to_string(&mut text).ok()?;
+    crate::file::plain(path, 0).ok()??.take(1 << 20).read_to_string(&mut text).ok()?;
     Some(text)
 }
 
 /// The weather's place when it was chosen by hand. One that the weather found by the network address does not count, nor one that
 /// was chosen earlier and is only kept for coming back to it.
-fn chosen(weather: &Path) -> Option<Place> {
+fn chosen(weather: &Path) -> Option<(Place, String)> {
     #[derive(Deserialize)]
     struct Weather {
         lat: f64,
         lon: f64,
+        #[serde(default)]
+        name: String,
         /// Files from before there were modes have a chosen place.
         #[serde(default = "manual")]
         mode: String,
@@ -78,7 +80,7 @@ fn chosen(weather: &Path) -> Option<Place> {
         "manual".into()
     }
     let w: Weather = serde_json::from_str(&read(weather)?).ok()?;
-    Place::new(w.lat, w.lon).filter(|_| w.mode == manual())
+    Some((Place::new(w.lat, w.lon).filter(|_| w.mode == manual())?, w.name))
 }
 
 /// The name of the system's time zone. It is only ever looked for in the tables, never opened as a file.
