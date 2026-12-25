@@ -229,9 +229,9 @@ look right needs neither line. Without them both were chosen by hand. The panel 
 `--accent` takes that one's line away, and `--scheme` the accent's.
 
 These write the file: `ygg-theme` (`apply`, `cursor`, `cursor-size`; Settings and the panel run it), Settings itself (the icon pack,
-and the two lines above), and the installer, which makes the first one. Each leaves the lines that it does not know as they are.
-`ygg-theme` and the two lines take turns as described below. An `ygg-theme` from before the two lines keeps them too, so a style
-chosen with it holds until the sun or the picture changes.
+the fonts, and the two lines above), and the installer, which makes the first one. Each leaves the lines that it does not know as they are.
+`ygg-theme` and the two lines take turns as described below. An `ygg-theme` of 1.1 or older leaves the two lines out
+when it writes, so what it writes counts as chosen by hand, and Match wallpaper is chosen again after the update.
 
 What was found in a picture is kept in `~/.cache/yggdrasil/wallpaper-colors`, a line for each file (its size, its time, `light` or
 `dark`, its accent or `none`, its path). It can be deleted at any time.

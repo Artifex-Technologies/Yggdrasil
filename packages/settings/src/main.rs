@@ -343,7 +343,7 @@ mod accent_tests {
         let pal = yggdrasil_ui::theme::palette(true);
         ui::headless::frame(ctx, events, |ui| {
             let c = ui.ctx().clone();
-            assert_eq!(app.accent_own_row(ui, &pal, &c, Some(now)), None, "nothing comes to rest in a frame or two");
+            assert_eq!(app.accent_own_row(ui, &pal, &c, Some(now), false), None, "nothing comes to rest in a frame or two");
         })
     }
 
@@ -1103,6 +1103,8 @@ struct App {
     wall_preview: Option<wallpaper::Preview>,
     wall_light: Option<wallday::Row>,
     wall_accent: wallmatch::Accent,
+    /// The style in force (appearance.conf), also when no page that shows it is open.
+    dark: bool,
     /// Accessibility > Zoom while its slider is dragged (applied when let go).
     zoom_drag: Option<f32>,
     bt_open: Option<String>,
@@ -1325,6 +1327,7 @@ impl App {
             wall_preview: None,
             wall_light: None,
             wall_accent: Default::default(),
+            dark: true,
             zoom_drag: None,
             bt_open: None,
             bt_forget: false,
@@ -2053,9 +2056,15 @@ impl App {
         }
         chrome::resize_edges(&ctx);
         let accent = theme::system_accent();
-        // the style as the Appearance page last read it; before that page is opened, as the file said when Settings started
-        static DARK_AT_START: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let dark = self.data.appearance.as_ref().map(|a| a.dark).unwrap_or_else(|| *DARK_AT_START.get_or_init(theme::system_dark));
+        // it changes by itself too (Match wallpaper), whatever page or window is in front. What was just clicked is shown until the
+        // file says it
+        if theme::settings_changed(&ctx, "style") {
+            self.dark = theme::system_dark();
+            if let Some(a) = self.data.appearance.as_mut() {
+                a.dark = self.dark;
+            }
+        }
+        let dark = self.data.appearance.as_ref().map_or(self.dark, |a| a.dark);
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
 
@@ -3426,8 +3435,16 @@ impl App {
     }
 
     /// Appearance's "A color of your own": the same picker as Peripherals > Lighting's, for the accent (`now`: the one
-    /// chosen, None for the system's). The colour to apply, once it has come to rest (`accent_settled`).
-    fn accent_own_row(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, now: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    /// chosen, None for the system's). The colour to apply, once it has come to rest (`accent_settled`); the one in use as well while
+    /// it goes with the wallpaper (`follows`), which it then no longer does.
+    fn accent_own_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        ctx: &egui::Context,
+        now: Option<[u8; 3]>,
+        follows: bool,
+    ) -> Option<[u8; 3]> {
         let now = now.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
         let mut own = self.accent_pick.map_or(now, |p| p.0);
         let mut text = std::mem::take(&mut self.accent_text);
@@ -3447,7 +3464,7 @@ impl App {
         match accent_settled(self.accent_pick, typing, ctx.input(|i| i.pointer.any_down())) {
             Some(c) => {
                 self.accent_pick = None;
-                (c != now).then_some(c)
+                (c != now || follows).then_some(c)
             }
             None => {
                 if self.accent_pick.is_some() {
@@ -3505,9 +3522,8 @@ impl App {
                 });
             });
             // (what was clicked goes before a colour of my own that comes to rest with that click)
-            if let Some(c) =
-                self.accent_own_row(ui, pal, ctx, a.accent.or(own)).filter(|_| accent.is_none() && scheme.is_none() && follows.is_none())
-            {
+            let mine = self.accent_own_row(ui, pal, ctx, a.accent.or(own), accent_follows);
+            if let Some(c) = mine.filter(|_| accent.is_none() && scheme.is_none() && follows.is_none()) {
                 accent = Some(c);
             }
         });

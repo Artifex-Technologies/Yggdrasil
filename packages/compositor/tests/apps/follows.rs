@@ -42,7 +42,9 @@ impl Desk {
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         };
         script("ygg-theme", &format!("echo \"$*\" >> '{}'\nexec '{}' \"$@\"", calls.display(), theme.display()));
-        ["gsettings", "liki-minos-icon", "liki-build", "hyprctl", "xrdb"].iter().for_each(|name| script(name, "exit 0"));
+        ["gsettings", "hyprctl", "xrdb"].iter().for_each(|name| script(name, "exit 0"));
+        let icons = comp.dir.join("icons");
+        ["liki-minos-icon", "liki-build"].iter().for_each(|name| script(name, &format!("echo {name} >> '{}'", icons.display())));
         std::os::unix::fs::symlink("/usr/bin/fc-match", bin.join("fc-match")).unwrap();
         let path = bin.display().to_string();
         let picture = living(&comp);
@@ -82,6 +84,14 @@ impl Desk {
 
     fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(&self.calls).unwrap().lines().map(String::from).collect()
+    }
+
+    /// The programs that made the icons anew since this was last asked.
+    fn icons(&self) -> Vec<String> {
+        let file = self.comp.dir.join("icons");
+        let ran = std::fs::read_to_string(&file).unwrap_or_default().lines().map(String::from).collect();
+        let _ = std::fs::remove_file(file);
+        ran
     }
 
     fn set(&self, name: &str, text: &str) {
@@ -171,9 +181,11 @@ fn the_look_goes_with_the_wallpaper_until_something_is_chosen_by_hand() {
     let light = "style = light\n";
     let dark = "style = dark\n";
     d.becomes("noon", &[light, STRONG, STYLE, ACCENT, "# mine\n"], &[], 1);
+    assert_eq!(d.icons(), ["liki-minos-icon", "liki-build"], "in the new accent");
     let by_day = d.taskbar_light();
     now(&d.comp, NIGHT, ATHENS);
     d.becomes("night", &[dark, STRONG, STYLE, ACCENT], &[], 2);
+    assert_eq!(d.icons(), ["liki-minos-icon"], "the accent is the same");
     let end = Instant::now() + Duration::from_secs(LONG);
     while d.taskbar_light() + 60 > by_day {
         assert!(Instant::now() < end, "the taskbar is as light as by day: {by_day}, {}", d.taskbar_light());
@@ -351,4 +363,42 @@ fn match_wallpaper_is_clicked_in_settings() {
     d.comp.must("click left");
     d.becomes("Match wallpaper for the look", &["style = light\n", STYLE, "accent = 0,200,0\n"], &[ACCENT], 1);
     assert!(s.running(), "{}", s.log());
+}
+
+/// Settings' own window goes dark at night too, on a page that has nothing to do with the look.
+#[test]
+fn settings_window_goes_dark_with_the_desktop() {
+    let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+    let _l = limit(400, "Settings at night");
+    let Some(d) = Desk::new(&format!("style = light\n{STRONG}{STYLE}{ACCENT}"), NOON) else { return };
+    let mut d = d.start();
+    let own = [("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("PATH", d.path.as_str()), ("YGG_THEME_KDE", "0")];
+    let mut s = App::start_with(&d.comp, &settings, Some(&d.bus), &[&SOFT[..], &own].concat(), &["sound"]);
+    // most of the window is its ground
+    let light = |c: &Compositor| {
+        let (x, y, w, h) = c.window("yggdrasil-settings").map(|w| w.rect()).filter(|r| r.2 > 0)?;
+        let screen = c.screenshot("HEADLESS-1");
+        let points = (y + 4..y + h - 4).step_by(9).flat_map(|y| (x + 4..x + w - 4).step_by(9).map(move |x| (x as usize, y as usize)));
+        let mut all: Vec<u8> = points.map(|(x, y)| screen.at(x, y).1).collect();
+        all.sort_unstable();
+        Some(all[all.len() / 2])
+    };
+    wait_for(&d.comp, &mut s, 120, "Settings by day", |c| light(c).is_some_and(|l| l > 200));
+    now(&d.comp, NIGHT, ATHENS);
+    d.becomes("night", &["style = dark\n"], &[], 1);
+    wait_for(&d.comp, &mut s, LONG, "Settings at night", |c| light(c).is_some_and(|l| l < 80));
+}
+
+/// Dark and then Match wallpaper again, before the panel has looked at the first: it is day, and the look is light.
+#[test]
+fn match_wallpaper_right_after_a_choice_by_hand_counts() {
+    let _l = limit(300, "two choices at once");
+    let Some(d) = Desk::new(&format!("style = light\n{STRONG}{STYLE}{ACCENT}"), NOON) else { return };
+    let mut d = d.start();
+    d.stays("nothing to do", 0);
+    while_stopped(d.p.as_ref().unwrap().child.id(), || {
+        d.by_hand(&["apply", "--dark"]);
+        d.set("appearance.conf", &(d.look() + STYLE));
+    });
+    d.becomes("Match wallpaper", &["style = light\n", STYLE], &[], 1);
 }

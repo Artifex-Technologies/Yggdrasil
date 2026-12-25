@@ -551,8 +551,15 @@ pub fn parser() -> Parser {
     )
 }
 
+/// What is there already is not written again: most of a pack stays as it is in another accent. The others come whole, or whoever
+/// reads the pack meanwhile finds half an icon.
 fn write(path: &Path, text: &str) {
-    if let Err(e) = std::fs::write(path, text) {
+    if std::fs::read(path).is_ok_and(|there| there == text.as_bytes()) {
+        return;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)) {
         crate::crash("liki-build", format!("{}: {e}", path.display()));
     }
 }
@@ -618,16 +625,14 @@ pub fn main(argv: &[String]) -> i32 {
     let out =
         out_arg.clone().unwrap_or_else(|| join(&join(&py::env_or("XDG_DATA_HOME", || py::expanduser("/.local/share")), "icons"), &name));
     let apps = join(&join(&out, "apps"), "scalable");
+    // the last build's icons; those that this one does not make go at the end
+    let mut left: std::collections::HashSet<PathBuf> = Default::default();
     for (ctx, _) in CONTEXTS {
         let d = join(&join(&out, ctx), "scalable");
         if let Err(e) = std::fs::create_dir_all(&d) {
             crate::crash("liki-build", format!("{}: {e}", d.display()));
         }
-        for f in py::listing(&d, ".svg") {
-            if let Err(e) = std::fs::remove_file(&f) {
-                crate::crash("liki-build", format!("{}: {e}", f.display()));
-            }
-        }
+        left.extend(py::listing(&d, ".svg"));
     }
 
     let read_svg = |path: PathBuf| -> String {
@@ -647,32 +652,32 @@ pub fn main(argv: &[String]) -> i32 {
         let svg = read_svg(join(&join(&src, "native"), format!("{key}.svg")));
         let icon = made(&shape, &style, &svg, &accent);
         for (ctx, n) in names.iter() {
-            write(&join(&join(&join(&out, ctx), "scalable"), format!("{n}.svg")), &icon);
+            let to = join(&join(&join(&out, ctx), "scalable"), format!("{n}.svg"));
+            write(&to, &icon);
+            left.remove(&to);
             written += 1;
         }
     }
     // file types, each in its own colour (not the accent)
     for (n, colour, glyph) in MIME {
-        write(&join(&join(&join(&out, "mimetypes"), "scalable"), format!("{n}.svg")), &mime_icon(colour, glyph));
+        let to = join(&join(&join(&out, "mimetypes"), "scalable"), format!("{n}.svg"));
+        write(&to, &mime_icon(colour, glyph));
+        left.remove(&to);
         written += 1;
     }
     // the system's symbolic icons (Lucide, ISC, in currentColor so the program tints them)
     let symbolic = join(&PathBuf::from(py::dirname(src.as_os_str())), "symbolic");
     for f in py::listing(&symbolic, ".svg") {
         let dest = join(&join(&join(&out, "status"), "scalable"), f.file_name().unwrap_or_default());
-        if let Err(e) = std::fs::copy(&f, &dest) {
-            crate::crash("liki-build", format!("{}: {e}", f.display()));
-        }
+        write(&dest, &read_svg(f));
+        left.remove(&dest);
         written += 1;
     }
-    // the brands' apps (the file is opened before the icon is made, as the script's open(..).write(make(..)) did)
-    let logo = |path: PathBuf, slug: &str| {
+    // the brands' apps
+    let mut logo = |path: PathBuf, slug: &str| {
         let svg = read_svg(join(&join(&src, "icons"), format!("{slug}.svg")));
-        let mut f = std::fs::File::create(&path).unwrap_or_else(|e| crate::crash("liki-build", format!("{}: {e}", path.display())));
-        let icon = made(&shape, &style, &svg, &colour_of(slug));
-        if let Err(e) = std::io::Write::write_all(&mut f, icon.as_bytes()) {
-            crate::crash("liki-build", format!("{}: {e}", path.display()));
-        }
+        write(&path, &made(&shape, &style, &svg, &colour_of(slug)));
+        left.remove(&path);
     };
     let mut seen: std::collections::HashSet<String> = Default::default();
     if !natives_only {
@@ -694,6 +699,11 @@ pub fn main(argv: &[String]) -> i32 {
             seen.insert(icon_name.to_string());
             logo(join(&apps, format!("{icon_name}.svg")), slug);
             written += 1;
+        }
+    }
+    for f in left {
+        if let Err(e) = std::fs::remove_file(&f) {
+            crate::crash("liki-build", format!("{}: {e}", f.display()));
         }
     }
     let dirs: Vec<String> = CONTEXTS.iter().map(|(c, _)| format!("{c}/scalable")).collect();

@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use yggdrasil_conf::appearance::{self, Appearance};
 use yggdrasil_conf::scheme::Rgb;
 use yggdrasil_conf::wallcolours::{self, Found};
@@ -43,6 +44,8 @@ pub struct Done {
     next: Option<i64>,
     /// The game for which a change waits.
     game: Option<u32>,
+    /// The style and the accent that were in force when it ended; None: it broke off.
+    is: Option<(bool, Rgb)>,
 }
 
 pub struct Follow {
@@ -55,11 +58,13 @@ pub struct Follow {
     again: Option<bool>,
     timer: Option<(slideshow::Timer, calloop::RegistrationToken)>,
     game: Option<u32>,
+    /// What was in force when the last thread ended.
+    is: Option<(bool, Rgb)>,
 }
 
 impl Follow {
     pub fn new(tell: Sender<Done>) -> Follow {
-        Follow { tell, ask: None, busy: None, again: None, timer: None, game: None }
+        Follow { tell, ask: None, busy: None, again: None, timer: None, game: None, is: None }
     }
 }
 
@@ -111,22 +116,43 @@ impl Want {
     }
 }
 
+/// How long one of the programs may take: ygg-theme waits up to 20 seconds for each of those that it starts.
+const LONGEST: Duration = Duration::from_secs(60);
+
+/// Whether the program ends well; one that hangs is ended, or nothing would go with the wallpaper any more.
+fn ends_well(child: &mut std::process::Child, longest: Duration) -> bool {
+    let until = Instant::now() + longest;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 /// The thread's work. `old`: what it finds is out of date.
 fn work(ask: &Ask, by_hand: bool, old: &AtomicBool) -> Done {
     let now = Moment::now();
     let old = || old.load(Ordering::Acquire);
-    let want = ask.want(&now, || wallcolours::found(&ask.picture, || wallpaper::decoded(&ask.picture, &old)));
+    let found = || wallcolours::found(&ask.picture, || wallpaper::decoded(&ask.picture, &old));
+    // (a decoder's mistake: a picture that cannot be read. The sun still counts)
+    let want = ask.want(&now, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(found)).ok().flatten());
     // (by this computer's own clock, which the timer goes by)
     let next = want.next.map(|next| slideshow::now() + (next - now.time));
     let was = appearance::load();
-    let Some(args) = want.args(&was) else { return Done { next, game: None } };
+    let Some(args) = want.args(&was) else { return Done { next, game: None, is: values(&was) } };
     let game = if by_hand { None } else { slideshow::game().map(|g| g.pid) };
     if game.is_some() || old() {
-        return Done { next, game };
+        return Done { next, game, is: values(&was) };
     }
     let run = |program: &str, args: &[&str]| {
-        let done = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).status();
-        done.is_ok_and(|s| s.success())
+        let started = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+        started.is_ok_and(|mut child| ends_well(&mut child, LONGEST))
     };
     if !run("ygg-theme", &args.iter().map(String::as_str).collect::<Vec<_>>()) {
         eprintln!("yggdrasil-panel: the look does not go with the wallpaper: ygg-theme {} failed", args.join(" "));
@@ -139,7 +165,11 @@ fn work(ask: &Ask, by_hand: bool, old: &AtomicBool) -> Done {
     if is.accent() != was.accent() {
         run("liki-build", &["--rebuild"]);
     }
-    Done { next, game: None }
+    Done { next, game: None, is: values(&is) }
+}
+
+fn values(look: &Appearance) -> Option<(bool, Rgb)> {
+    Some((look.dark, look.accent()))
 }
 
 impl State {
@@ -156,7 +186,9 @@ impl State {
             accent: look.accent_follows,
             picture,
         });
-        if ask == self.follow.ask {
+        // (the same, and another look: something was chosen by hand and Match wallpaper again before this was looked at)
+        let other = self.follow.is.is_some() && self.follow.is != values(&look);
+        if ask == self.follow.ask && (self.follow.busy.is_some() || !other) {
             return;
         }
         self.follow.ask = ask;
@@ -198,7 +230,7 @@ impl State {
         let thread = std::thread::Builder::new().name("look".into()).stack_size(8 << 20).spawn(move || {
             let work = std::panic::AssertUnwindSafe(|| work(&ask, by_hand, &out_of_date));
             // (a decoder's mistake: the look stays as it is)
-            let done = std::panic::catch_unwind(work).unwrap_or(Done { next: None, game: None });
+            let done = std::panic::catch_unwind(work).unwrap_or(Done { next: None, game: None, is: None });
             // SAFETY: it only gives freed memory back to the system
             unsafe { libc::malloc_trim(0) };
             let _ = tell.send(done);
@@ -209,12 +241,17 @@ impl State {
     /// The thread has ended.
     pub fn look_done(&mut self, done: Done) {
         self.follow.busy = None;
+        self.follow.is = done.is;
         if let Some(by_hand) = self.follow.again.take() {
             return self.look_again(by_hand);
         }
         if self.follow.ask.is_some() {
             self.follow.game = done.game;
             self.look_timer(done.next);
+            // (what came while the thread was ending)
+            if done.is.is_some() && done.is != values(&appearance::load()) {
+                self.look_again(true);
+            }
         }
     }
 
@@ -257,6 +294,16 @@ mod tests {
     }
 
     const BRIGHT: Option<Found> = Some(Found { accent: Some([200, 60, 40]), light: true });
+
+    #[test]
+    fn a_program_that_hangs_is_ended() {
+        let start = |line: &str| Command::new("/bin/sh").args(["-c", line]).spawn().unwrap();
+        assert!(ends_well(&mut start("exit 0"), LONGEST));
+        assert!(!ends_well(&mut start("exit 1"), LONGEST));
+        let mut hangs = start("exec sleep 1000");
+        assert!(!ends_well(&mut hangs, Duration::from_millis(50)));
+        assert!(hangs.try_wait().unwrap().is_some(), "it is gone");
+    }
 
     #[test]
     fn an_ordinary_picture_goes_by_its_own_brightness() {
