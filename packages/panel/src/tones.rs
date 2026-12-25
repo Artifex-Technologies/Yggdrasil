@@ -145,6 +145,11 @@ pub fn set_scheme(id: &str) -> bool {
     SCHEME.replace(n) != n
 }
 
+/// The place of the scheme in use among all.
+pub fn in_use() -> usize {
+    SCHEME.get()
+}
+
 /// The tables of the scheme in use; none for the usual one, and with high contrast, which goes before every scheme.
 fn schemed() -> Option<&'static ([Tones; 2], Night)> {
     static ALL: OnceLock<Vec<([Tones; 2], Night)>> = OnceLock::new();

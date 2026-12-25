@@ -1,6 +1,7 @@
 //! Whether what the panel writes can be read: while a test draws, each text is measured against the ground it is written on. The
 //! cards are drawn here in both styles, with every accent that Settings offers and with high contrast.
 
+use crate::drawn::Moment;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{self, Model, PowerAct};
 use crate::{addons, apps::App, assist, cheatsheet, confirm, fylgja, notify, quick, stats, taskbar, tones, tray, trayui, zones};
@@ -109,7 +110,7 @@ fn addon() -> addons::View {
 fn model(dark: bool) -> Model {
     let mut m = quick::tests_model();
     m.dark = dark;
-    m.apps = ["one", "two", "three"].map(app).to_vec();
+    *m.apps = ["one", "two", "three"].map(app).to_vec();
     m.pinned = vec!["one".into(), "two".into()];
     m.addons = vec![addon()];
     (m.clock, m.clock_secs, m.date, m.user) = ("16:41".into(), "16:41:23".into(), "Wed 2 Dec".into(), "Example User".into());
@@ -175,12 +176,14 @@ fn cards(dark: bool, fonts: &Fonts, icons: &mut Icons) -> Vec<(String, Vec<Seen>
     }
     for section in 0..6 {
         let st = fylgja::FyState { section, open: true, ..Default::default() };
-        card(format!("Fylgja, section {section}"), &mut |pix| _ = fylgja::paint(pix, 1.0, &m, &st, 1.0, away, fonts, icons));
+        card(format!("Fylgja, section {section}"), &mut |pix| {
+            _ = fylgja::paint(pix, 1.0, &m, &st, 1.0, away, &Moment::now(), fonts, icons)
+        });
     }
     let mut toasts = notify::Toasts::default();
     [1, 2].iter().for_each(|id| toasts.add(*id));
     toasts.fill(&m.notifs, None, 900.0, |n| notify::toast_heights(n, fonts));
-    card("pop-ups".into(), &mut |pix| _ = notify::paint_toasts(pix, 1.0, &m.notifs, &toasts, None, None, fonts, icons));
+    card("pop-ups".into(), &mut |pix| _ = notify::paint_toasts(pix, 1.0, &m.notifs, &toasts, None, None, notify::now_secs(), fonts, icons));
     let mut chat = notify::tests::n(3, "Messages", "A title", 103);
     chat.actions = vec![(notify::INLINE_REPLY.into(), "Reply".into())];
     let (mut store, mut toasts) = (notify::Store::default(), notify::Toasts::default());
@@ -190,7 +193,7 @@ fn cards(dark: bool, fonts: &Fonts, icons: &mut Icons) -> Vec<(String, Vec<Seen>
     for text in ["", "on my way"] {
         let reply = notify::Reply { id: 3, text: text.into(), typing: true };
         card(format!("a pop-up's reply, {text:?}"), &mut |pix| {
-            _ = notify::paint_toasts(pix, 1.0, &store, &toasts, None, Some(&reply), fonts, icons);
+            _ = notify::paint_toasts(pix, 1.0, &store, &toasts, None, Some(&reply), notify::now_secs(), fonts, icons);
         });
     }
     card("an add-on's card".into(), &mut |pix| _ = shell::paint_addon(pix, 1.0, &m, 0, fonts, icons, None, None));
@@ -232,7 +235,7 @@ fn cards(dark: bool, fonts: &Fonts, icons: &mut Icons) -> Vec<(String, Vec<Seen>
     card("the keys".into(), &mut |pix| cheatsheet::paint(pix, 1.0, &keys, dark, fonts));
     for act in [PowerAct::Restart, PowerAct::Shutdown] {
         let c = confirm::Confirm { act, until: Instant::now() + Duration::from_secs(21) };
-        card(format!("the question, {act:?}"), &mut |pix| _ = confirm::paint(pix, 1.0, &c, None, fonts));
+        card(format!("the question, {act:?}"), &mut |pix| _ = confirm::paint(pix, 1.0, &c, Instant::now(), None, fonts));
     }
     for pane in [false, true] {
         card(format!("the calendar, {pane}"), &mut |pix| _ = shell::paint_calendar(pix, 1.0, &m, Some(0), fonts, pane));
@@ -392,11 +395,12 @@ fn what_is_under_the_pointer_in_fylgja_can_still_be_read() {
     let (m, mut icons, mut pix) = (model(true), Icons::none(), Pixmap::new(1280, 900).unwrap());
     set_accent("Yellow");
     let st = fylgja::FyState { section: 0, open: true, ..Default::default() };
-    let (_, hits) = fylgja::paint(&mut pix, 1.0, &m, &st, 1.0, (-9.0, -9.0), &fonts, &mut icons);
+    let (_, hits) = fylgja::paint(&mut pix, 1.0, &m, &st, 1.0, (-9.0, -9.0), &Moment::now(), &fonts, &mut icons);
     assert!(!hits.is_empty());
     for h in hits {
         let at = (h.rect.0 + h.rect.2 / 2.0, h.rect.1 + h.rect.3 / 2.0);
-        for (text, ratio, ink, ground) in written(|| _ = fylgja::paint(&mut pix, 1.0, &m, &st, 1.0, at, &fonts, &mut icons)) {
+        for (text, ratio, ink, ground) in written(|| _ = fylgja::paint(&mut pix, 1.0, &m, &st, 1.0, at, &Moment::now(), &fonts, &mut icons))
+        {
             let on_the_volume = ["Master", "60%"].contains(&text.as_str());
             assert!(
                 ratio + 0.01 >= least("Fylgja", &text) || on_the_volume,

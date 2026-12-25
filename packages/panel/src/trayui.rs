@@ -1,8 +1,11 @@
 //! The menus under the bar: an app's own (read over dbusmenu), a dock app's, a desktop's, the taskbar's. A plain list of rows, drawn like
 //! the calendar's card. The list of what is behind the bar's arrow (foldlist.rs) is a card of the same kind.
 
+use std::collections::HashMap;
+
 use resvg::tiny_skia::Pixmap;
 
+use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::Model;
 use crate::tones;
@@ -122,6 +125,14 @@ pub fn lit(rect: Rect, act: &RowAct, pointer: (f32, f32), row: Option<&RowAct>) 
     row.map_or_else(|| crate::quick::over(pointer, rect), |r| r == act)
 }
 
+/// What it is drawn from.
+pub fn key(k: &mut Key, pop: &TrayPop, m: &Model, thumbs: &Counted<HashMap<String, Pixmap>>, row: Option<&RowAct>) {
+    match &pop.mode {
+        TrayMode::Windows { app_id } => crate::previews::key(k, pop.anchor_x, app_id, m, thumbs),
+        _ => _ = k.add((pop, &m.hang, row)),
+    }
+}
+
 /// Draws the card and returns its rectangle and the clickable rows (logical px; `s` is the scale). `row`: see [`lit`].
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint(
@@ -129,7 +140,7 @@ pub fn paint(
     s: f32,
     pop: &TrayPop,
     model: &Model,
-    thumbs: &std::collections::HashMap<String, Pixmap>,
+    thumbs: &HashMap<String, Pixmap>,
     (pointer, row): ((f32, f32), Option<&RowAct>),
     fonts: &Fonts,
     icons: &mut Icons,

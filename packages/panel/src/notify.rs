@@ -31,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use resvg::tiny_skia::Pixmap;
 
+use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, Pal};
 use crate::tones::{self, WHITE};
@@ -1861,7 +1862,7 @@ pub enum ListKey {
 }
 
 fn over(p: (f32, f32), r: Rect) -> bool {
-    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+    paint::over(p, r)
 }
 
 /// The app's icon, or a coloured disc with its first letter when the theme has none. A symbolic icon has no colour of its own
@@ -1947,6 +1948,12 @@ pub fn paint_caret(pix: &mut Pixmap, s: f32, at: (f32, f32), whole: bool, p: &Pa
         paint::stroke_rounded(pix, x, y, w, w, 6.0 * s, 1.5 * s, p.accent);
     }
     r
+}
+
+/// What `paint_list` draws from (and the notification centre's list): the notifications, and how long ago each says it came.
+pub fn list_key(k: &mut Key, store: &Counted<Store>, now: u64) {
+    k.add(store);
+    store.iter().for_each(|n| _ = k.add(ago(n.time, now)));
 }
 
 /// Draws the grouped list inside `area` (logical px; `s` the scale) in the colours `p`, from where it is scrolled to, and returns
@@ -2652,6 +2659,15 @@ fn tail_fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String
 /// The room two questions' pop-ups take from the corner up: where a question that waits is.
 pub const CORNER_H: f32 = 2.0 * (TOAST_FULL + TOAST_ACTIONS_H) + TOAST_GAP;
 
+/// What `paint_toasts` draws from.
+pub fn toasts_key(k: &mut Key, store: &Store, toasts: &Toasts, hover: Option<usize>, reply: Option<&Reply>, now: u64) {
+    k.add((hover, reply));
+    for t in toasts.0.iter().filter(|t| t.place == Place::Up) {
+        let n = store.get(t.id);
+        k.add((t.id, t.high, n, n.map(|n| ago(n.time, now))));
+    }
+}
+
 /// Draws the pop-ups (oldest on top, newest at the bottom corner) and returns their hits in physical pixels: first a card's
 /// close button and its action buttons, then the card, so the buttons win where they overlap.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and its state
@@ -2662,6 +2678,7 @@ pub fn paint_toasts(
     toasts: &Toasts,
     hover: Option<usize>,
     reply: Option<&Reply>,
+    now: u64,
     fonts: &Fonts,
     icons: &mut Icons,
 ) -> Vec<crate::shell::Hit> {
@@ -2669,7 +2686,6 @@ pub fn paint_toasts(
     pix.fill(paint::color((0, 0, 0, 0)));
     let (w, h) = (pix.width() as f32 / s, pix.height() as f32 / s);
     let mut hits = vec![];
-    let now = now_secs();
     let phys = |r: Rect| (r.0 * s, r.1 * s, r.2 * s, r.3 * s);
     let lines = toasts.lines(h);
     let mut bottom = h;
@@ -2871,7 +2887,8 @@ pub mod tests {
             toasts.add(1);
             toasts.fill(&store, None, 400.0, |n| toast_heights(n, &fonts));
             let mut pix = Pixmap::new(TOAST_W, 400).unwrap();
-            let card = paint_toasts(&mut pix, 1.0, &store, &toasts, None, None, &fonts, &mut Icons::none()).last().unwrap().rect;
+            let card =
+                paint_toasts(&mut pix, 1.0, &store, &toasts, None, None, now_secs(), &fonts, &mut Icons::none()).last().unwrap().rect;
             let c = pix.pixel((card.0 + card.2 / 2.0) as u32, card.1 as u32).unwrap().demultiply();
             i32::from(c.red()) - i32::from(c.green())
         };
@@ -4527,6 +4544,7 @@ pub fn clear_caret(hits: &[(Rect, NAct)], id: u32) -> Rect {
 mod render {
     use super::tests::n;
     use super::*;
+    use crate::drawn::Moment;
 
     /// Notifications of `app`'s, each with this title and text, the first the oldest; a question where `asks`.
     fn notes(all: &[(u32, &str, &str, &str, bool)]) -> Store {
@@ -4605,7 +4623,7 @@ mod render {
                 let h = surface_h() as f32;
                 let (s, t) = pop_ups(&[full(1, title, text, buttons, reply)], h, &fonts);
                 let mut pix = Pixmap::new(2 * TOAST_W, 2 * surface_h()).unwrap();
-                let hits = paint_toasts(&mut pix, 2.0, &s, &t, None, None, &fonts, &mut icons);
+                let hits = paint_toasts(&mut pix, 2.0, &s, &t, None, None, now_secs(), &fonts, &mut icons);
                 let at = |a: Action| hits.iter().find(|h| h.action == a).map(|h| h.rect.1 / 2.0 + h.rect.3 / 2.0);
                 let rows = f32::from(u8::from(buttons) + u8::from(reply)) * TOAST_ACTIONS_H;
                 let card = hits.last().unwrap().rect;
@@ -4631,7 +4649,7 @@ mod render {
         let mut tops = |s: &Store, t: &mut Toasts| {
             t.fill(s, None, 600.0, |n| toast_heights(n, &fonts));
             let mut pix = Pixmap::new(TOAST_W, 600).unwrap();
-            let hits = paint_toasts(&mut pix, 1.0, s, t, None, None, &fonts, &mut icons);
+            let hits = paint_toasts(&mut pix, 1.0, s, t, None, None, now_secs(), &fonts, &mut icons);
             let cards = hits.iter().filter(|h| matches!(h.action, crate::shell::Action::ToastOpen(_) | crate::shell::Action::ToastCard(_)));
             cards.map(|h| h.rect.1).collect::<Vec<_>>()
         };
@@ -4676,7 +4694,7 @@ mod render {
         ] {
             let (s, t) = pop_ups(&all, room, &fonts);
             let mut pix = Pixmap::new(2 * TOAST_W, 2 * room as u32).unwrap();
-            let hits = paint_toasts(&mut pix, 2.0, &s, &t, None, None, &fonts, &mut icons);
+            let hits = paint_toasts(&mut pix, 2.0, &s, &t, None, None, now_secs(), &fonts, &mut icons);
             // of each the x, two buttons, the reply field and Send, and the card
             assert_eq!(hits.len(), 6 * cards, "in {room}");
             for card in hits.chunks(6).map(|c| c[5].rect) {
@@ -5129,7 +5147,7 @@ mod render {
                 (warned.icon, warned.time) = ("dialog-warning".into(), now);
                 let (store, ups) = pop_ups(&[asked, warned], surface_h() as f32, &fonts);
                 picture("pop-up", (TOAST_W, surface_h()), &mut |pix, icons| {
-                    let hits = paint_toasts(pix, s, &store, &ups, None, None, &fonts, icons);
+                    let hits = paint_toasts(pix, s, &store, &ups, None, None, now_secs(), &fonts, icons);
                     let top = hits.iter().map(|h| h.rect.1 / s).fold(f32::MAX, f32::min);
                     (0.0, top, TOAST_W as f32, surface_h() as f32 - top)
                 });
@@ -5141,16 +5159,16 @@ mod render {
                         s.toggle_group("mail");
                         s
                     };
-                    m.notifs = fresh();
+                    m.notifs = fresh().into();
                     picture(&format!("notch-{open}"), (640, 420), &mut |pix, icons| {
                         m.notifs.settle(fylgja::notifs_size(420.0), &fonts);
                         if open == "open" {
                             m.notifs.toggle_whole(4);
                             m.notifs.settle(fylgja::notifs_size(420.0), &fonts);
                         }
-                        fylgja::paint(pix, s, &m, &fy, 1.0, (0.0, 0.0), &fonts, icons).0
+                        fylgja::paint(pix, s, &m, &fy, 1.0, (0.0, 0.0), &Moment { secs: now, ..Moment::now() }, &fonts, icons).0
                     });
-                    m.notifs = fresh();
+                    m.notifs = fresh().into();
                     picture(&format!("pane-{open}"), (420, 860), &mut |pix, icons| {
                         shell::paint_calendar(pix, s, &m, Some(0), &fonts, true);
                         let area = shell::pane_list(420.0, 860.0, true);
@@ -5161,12 +5179,22 @@ mod render {
                         paint_list(pix, s, area, &m.notifs, &quick::pal(m.dark), (0.0, 0.0), now, &fonts, icons);
                         shell::pane_rect(420.0, 860.0)
                     });
-                    m.notifs = fresh();
+                    m.notifs = fresh().into();
                     picture(&format!("centre-{open}"), (720, 860), &mut |pix, icons| {
                         if open == "open" {
                             m.notifs.toggle_whole(4);
                         }
-                        centre::paint(pix, s, &mut m, &centre::CState::default(), (0.0, 0.0), now, &fonts, icons).card
+                        centre::paint(
+                            pix,
+                            s,
+                            &mut m,
+                            &centre::CState::default(),
+                            (0.0, 0.0),
+                            &Moment { secs: now, ..Moment::now() },
+                            &fonts,
+                            icons,
+                        )
+                        .card
                     });
                 }
             }
@@ -5250,7 +5278,7 @@ mod render {
         long.actions = (0..3).map(|i| (i.to_string(), "Remember this answer for good".into())).collect();
         let mut draw = |pix: &mut Pixmap, all: &[Notif], reply: Option<&Reply>| {
             let (s, t) = pop_ups(all, surface_h() as f32, &fonts);
-            paint_toasts(pix, 2.0, &s, &t, None, reply, &fonts, &mut icons)
+            paint_toasts(pix, 2.0, &s, &t, None, reply, now_secs(), &fonts, &mut icons)
         };
         let lh = draw(&mut pix, &[long], None);
         let card = lh.last().unwrap().rect;

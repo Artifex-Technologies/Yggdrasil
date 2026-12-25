@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use resvg::tiny_skia::Pixmap;
 
+use crate::drawn::Key;
 use crate::fylgja::{FAct, FHit, Slider};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::Model;
@@ -474,7 +475,7 @@ pub fn tile_pages(m: &Model) -> usize {
 }
 
 pub fn over(p: (f32, f32), r: Rect) -> bool {
-    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+    paint::over(p, r)
 }
 
 /// How tall the flyout's card is on its page (the card of what is playing comes on top of it).
@@ -612,6 +613,12 @@ fn slider(pix: &mut Pixmap, s: f32, r: Rect, percent: u32, p: &Pal) {
     paint::fill_circle(pix, (r.0 + fill) * s, cy * s, 5.5 * s, paint::accent(255));
 }
 
+/// What it is drawn from.
+pub fn key(k: &mut Key, m: &Model, st: &QState) {
+    let d = &m.fylgja;
+    k.add((st, &m.hang, &d.snap, &d.quick, &d.media, &d.art, battery(m)));
+}
+
 /// Draws the flyout on a pop-up surface of `pix`'s size (`s` pixels to its units), beside the taskbar (`m.hang`). Returns the
 /// rectangle it covers (both cards) and what each part does when clicked.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, model, state, pointer, fonts and icons
@@ -636,7 +643,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, st: &QState, pointer: (f32, f3
         let r = (x, y, CARD_W, MEDIA_H);
         card(pix, r);
         let art = (x + PAD, y + (MEDIA_H - 58.0) / 2.0);
-        match &m.fylgja.art {
+        match &*m.fylgja.art {
             Some(a) => paint::draw_pixmap(pix, a, (art.0 * s) as i32, (art.1 * s) as i32),
             None => paint::fill_rounded(pix, art.0 * s, art.1 * s, 58.0 * s, 58.0 * s, 8.0 * s, p.tile),
         }
@@ -1100,7 +1107,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
 #[cfg(test)]
 pub fn tests_model() -> Model {
     Model {
-        apps: vec![],
+        apps: Default::default(),
         pinned: vec![],
         wins: vec![],
         clock: String::new(),
@@ -1114,7 +1121,7 @@ pub fn tests_model() -> Model {
         notch_tab: None,
         notch_focus: None,
         notifs: Default::default(),
-        tray: vec![],
+        tray: Default::default(),
         addons: vec![],
         now_secs: 0,
         hang: None,

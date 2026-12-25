@@ -18,6 +18,7 @@ use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::zones::{self, Layout, Monitor, Rect, ZonesConf};
 use yggdrasil_wm::Desk;
 
+use crate::drawn::Key;
 use crate::paint::{self, Fonts};
 use crate::tones;
 
@@ -426,6 +427,11 @@ const PAD: f32 = 14.0;
 
 /// A zone's rectangle on the sheet with its (layout, zone index).
 pub type ZoneHit = (Rect4, (usize, usize));
+
+/// What it is drawn from.
+pub fn key(k: &mut Key, s: &Session) {
+    k.add((s.mode, &s.monitor, &s.layouts, s.gap, s.hover));
+}
 
 /// The sheet under the notch: a card with one small picture per layout, its zones drawn in it. Returns each zone's rectangle on
 /// the surface (logical pixels) with its layout and zone index. Also lights, at its real size and place, the zone under the

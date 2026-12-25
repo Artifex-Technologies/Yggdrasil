@@ -25,6 +25,7 @@ mod confirm;
 mod convo;
 mod covers;
 mod devices;
+mod drawn;
 mod finder;
 mod folders;
 mod foldlist;
@@ -72,6 +73,7 @@ use memmap2::MmapMut;
 use resvg::tiny_skia::Pixmap;
 use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
@@ -102,6 +104,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{Layer,
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1};
 use xkbcommon::xkb;
 
+use drawn::Counted;
 use shell::{Action, Hit, Model, Win};
 use yggdrasil_conf::notifyrules::NotifyRules;
 use yggdrasil_conf::{nightlight, DesktopLayout, DockPos, PanelConf, StartTheme, TaskbarEdge};
@@ -147,6 +150,21 @@ enum Kind {
 /// The panel's own D-Bus service, so a key press elsewhere (the Super key, through yggdrasil-panelctl) can reach it:
 /// `busctl --user call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ToggleStart`.
 struct PanelBus(calloop::channel::Sender<BusMsg>, media::Players);
+
+/// How many pictures each surface was given since the panel started, by what it is (`State::surface_name`) and the screen it is on.
+type Pictures = Arc<std::sync::Mutex<std::collections::BTreeMap<(String, String), u64>>>;
+
+/// For tests, and to see what is drawn: on the bus only with YGGDRASIL_PANEL_DEBUG set.
+/// `busctl --user call org.yggdrasil.Panel /Panel org.yggdrasil.Panel.Debug Pictures`.
+struct DebugBus(Pictures);
+
+#[zbus::interface(name = "org.yggdrasil.Panel.Debug")]
+impl DebugBus {
+    fn pictures(&self) -> Vec<(String, String, u64)> {
+        let count = self.0.lock().map(|c| c.clone()).unwrap_or_default();
+        count.into_iter().map(|((name, screen), n)| (name, screen, n)).collect()
+    }
+}
 
 /// What a request over D-Bus asks the panel to do.
 #[derive(Clone, Debug)]
@@ -297,7 +315,7 @@ enum PopupKind {
 
 /// The start menu's state: what was typed, how far its lists are scrolled, and (Folders theme) which
 /// folder is open at the side and whether the power choices are showing.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct StartState {
     query: String,
     /// Ctrl+A: the whole query is selected.
@@ -356,6 +374,8 @@ struct Surf {
     stamp: Option<wallpaper::Shown>,
     /// The waiting questions it shows (the pop-ups, or an open list), each since when it is where it is.
     seen: notify::Seen,
+    /// The picture it shows, and when the next one may follow (drawn.rs).
+    drawn: drawn::Surface,
     /// What it hides of the surfaces made before it, as it was last drawn (`State::hides`).
     hides: Vec<notify::Rect>,
 }
@@ -470,7 +490,14 @@ struct State {
     cursor_mgr: Option<WpCursorShapeManagerV1>,
     seat: Option<WlSeat>,
     next_key: u32,
+    /// Something happened: every surface is to be looked at again (`redraw`), and drawn if its picture is another one (drawn.rs).
     dirty: bool,
+    /// The moment the look now is for.
+    now: drawn::Moment,
+    /// The moment the power confirmation's bar shows: it moves with each second, not with whatever else is drawn.
+    confirm_at: Instant,
+    /// How many pictures each surface was given, for who asks for that (`DebugBus`).
+    pictures: Option<Pictures>,
     /// A surface had no buffer to draw into (all with the compositor): the next one that comes back redraws.
     buffers_starved: bool,
     /// The calendar popover, when open: its output and how many months from this one it shows.
@@ -558,10 +585,9 @@ struct State {
     /// The Identify numbers are showing until then.
     identify_until: Option<Instant>,
     osd_hide_tx: calloop::channel::Sender<u64>,
-    /// Find my mouse: the Ctrl taps, the spotlight being shown, and the ticks that animate it (only while it shows).
+    /// Find my mouse: the Ctrl taps, and the spotlight being shown.
     finder_taps: finder::Taps,
     finder: Option<finder::Spot>,
-    finder_tick_tx: calloop::channel::Sender<()>,
     /// The keyboard shortcuts card, while it is open: what it lists.
     cheat: Option<Vec<yggdrasil_conf::shortcuts::Shortcut>>,
     /// The Notification Center pane (when on): what can be clicked in its list, and where the list starts.
@@ -617,7 +643,7 @@ struct State {
     /// latest rest, whether the pointer is still on the tab, and its screen.
     tab_tx: calloop::channel::Sender<u64>,
     /// Pictures of windows for the dock's window list, by window uuid, and where finished ones arrive.
-    thumbs: HashMap<String, Pixmap>,
+    thumbs: Counted<HashMap<String, Pixmap>>,
     thumb_tx: calloop::channel::Sender<(String, Pixmap)>,
     tab_gen: u64,
     tab_on: bool,
@@ -641,10 +667,8 @@ struct State {
     /// A question for the assistant being recorded, and when it began; its answer comes back on `voice_tx`.
     rec: Option<(std::process::Child, std::path::PathBuf)>,
     rec_since: Option<std::time::Instant>,
-    /// The voice island's state while it is showing, and whether its animation ticker should keep going.
+    /// The voice island's state while it is showing.
     viz: Option<voicewave::Viz>,
-    viz_alive: Arc<AtomicBool>,
-    viz_tx: calloop::channel::Sender<()>,
     /// The assistant has been asked to speak (when); its loudness comes from the envelope file the speaking script writes.
     speech_since: Option<std::time::Instant>,
     /// Her voice saying an answer sentence by sentence while the rest is still being written.
@@ -669,7 +693,8 @@ struct State {
     /// The conversation's id (her session continues across its turns), and how many turns in a row had nothing to hear.
     conv_id: Option<String>,
     conv_misses: u32,
-    last_tick: Option<std::time::Instant>,
+    /// When the island's last step was (`viz_next`).
+    last_tick: Instant,
     voice_tx: calloop::channel::Sender<Result<String, String>>,
     /// What the assistant understood of the question, sent as soon as it is known (before her answer).
     heard_tx: calloop::channel::Sender<String>,
@@ -685,9 +710,8 @@ struct State {
     apps_stamp: Vec<Option<std::time::SystemTime>>,
     /// The app and icon folders' watch (None, or stopped: past the inotify watch limit they are looked at every 4 s).
     appwatch: Option<appwatch::Watch<State>>,
-    /// Fylgja sliding down (opening) or up (closing): when it began, and ticks that redraw it.
+    /// Fylgja sliding down (opening) or up (closing), and when it began.
     fy_anim: Option<(std::time::Instant, bool)>,
-    anim_tx: calloop::channel::Sender<()>,
     /// Turns key presses into letters (set when the compositor sends its keymap).
     xkb: Option<xkb::State>,
     pointer_pos: (f32, f32),
@@ -1435,6 +1459,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
         // the scale is asked for first, and so known with the size: the picture is made once
@@ -1473,6 +1498,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
     }
@@ -1510,6 +1536,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
     }
@@ -1560,6 +1587,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
     }
@@ -1617,6 +1645,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
     }
@@ -1652,6 +1681,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
     }
@@ -1844,6 +1874,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
         if matches!(kind, PopupKind::Fylgja(_) | PopupKind::Quick(_)) {
@@ -2359,30 +2390,30 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
     }
 
-    /// Makes the island appear (if it is not) and starts its animation ticker.
+    /// Makes the island appear (if it is not); it moves from then on (`viz_next`).
     fn start_viz(&mut self) {
         if self.viz.is_none() {
             self.viz = Some(voicewave::Viz { mode: voicewave::Mode::Listening, level: 0.0, phase: 0.0, shown: 0.0 });
+            self.last_tick = Instant::now();
         }
         self.ensure_voice_surface();
-        if !self.viz_alive.swap(true, Ordering::AcqRel) {
-            let (alive, tx) = (self.viz_alive.clone(), self.viz_tx.clone());
-            std::thread::spawn(move || {
-                while alive.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(33));
-                    if tx.send(()).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
     }
 
-    /// One step of the island's animation (about 30 a second while it shows).
+    /// When the island's next step is: thirty a second are enough for a wave, each once the screen has shown the last one. A step also
+    /// listens for the end of what is said, so they go on by the clock when no screen shows them.
+    fn viz_next(&self) -> Option<Instant> {
+        self.viz?;
+        let step = self.last_tick + VIZ_STEP;
+        let free = self.surfs.iter().find(|s| s.kind == Kind::Voice).and_then(|s| s.drawn.free_at());
+        Some(free.map_or(step, |f| step.max(f)))
+    }
+
+    /// One step of the island's animation (`viz_next` says when).
     fn viz_tick(&mut self) {
         let mode = match &self.model.fylgja.voice {
             fylgja::Voice::Listening(_) => Some(voicewave::Mode::Listening),
@@ -2398,20 +2429,21 @@ impl State {
             None => 0.0,
         };
         // a tapped recording ends when you stop talking
-        let dt = self.last_tick.map(|t| t.elapsed().as_millis() as u32).unwrap_or(33).min(200);
-        self.last_tick = Some(std::time::Instant::now());
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last_tick).min(Duration::from_millis(200));
+        self.last_tick = now;
+        self.now = drawn::Moment::now();
         if mode == Some(voicewave::Mode::Listening) && self.vad_mode {
-            match self.vad.feed(raw, dt) {
+            match self.vad.feed(raw, dt.as_millis() as u32) {
                 convo::Event::EndOfSpeech => self.send_recording(),
                 convo::Event::GaveUp => self.conversation_faded("I stopped listening: it was quiet for a while."),
                 _ => {}
             }
         }
-        let Some(v) = self.viz.as_mut() else {
-            self.viz_alive.store(false, Ordering::Release);
-            return;
-        };
-        v.phase += 0.14;
+        let Some(v) = self.viz.as_mut() else { return };
+        // as fast on a screen that is slow to show it
+        let steps = dt.as_secs_f32() / VIZ_STEP.as_secs_f32();
+        v.phase += 0.14 * steps;
         v.level = voicewave::smooth(v.level, raw);
         let target = if let Some(m) = mode {
             v.mode = m;
@@ -2420,14 +2452,13 @@ impl State {
             0.0
         };
         // reduce motion: it is there, or gone, at once
-        v.shown = if paint::reduce_motion() { target } else { v.shown + (target - v.shown) * 0.22 };
+        v.shown = if paint::reduce_motion() { target } else { v.shown + (target - v.shown) * (1.0 - 0.78f32.powf(steps)) };
         if mode.is_none() && v.shown < 0.03 {
             // the conversation is over, however it ended; one that goes on listens again in a moment
             if self.listen_at.is_none() {
                 assistant::rest_for_a_game(true);
             }
             self.viz = None;
-            self.viz_alive.store(false, Ordering::Release);
             if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Voice) {
                 if Self::keep_voice_surface() {
                     // one last, empty frame: the surface stays, see-through
@@ -2509,31 +2540,13 @@ impl State {
             self.take_surf(i).destroy();
         }
         self.add_overlay(output, Kind::Finder, "yggdrasil-find-mouse", false);
-        // about sixty frames a second while it shows, then nothing
-        let tx = self.finder_tick_tx.clone();
-        std::thread::spawn(move || {
-            let end = Instant::now() + finder::LENGTH + Duration::from_millis(40);
-            while Instant::now() < end {
-                if tx.send(()).is_err() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(16));
-            }
-            let _ = tx.send(());
-        });
     }
 
-    /// A frame of the spotlight, or its end.
-    fn tick_finder(&mut self) {
-        let done = self.finder.as_ref().is_none_or(|f| f.done(Instant::now()));
-        let i = self.surfs.iter().position(|s| s.kind == Kind::Finder);
-        if done {
-            self.finder = None;
-            if let Some(i) = i {
-                self.take_surf(i).destroy();
-            }
-        } else if let Some(i) = i {
-            self.draw(i);
+    /// The spotlight has had its time.
+    fn end_finder(&mut self) {
+        self.finder = None;
+        if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Finder) {
+            self.take_surf(i).destroy();
         }
         let _ = self.conn.flush();
     }
@@ -2587,6 +2600,7 @@ impl State {
                 fscale: 0.0,
                 stamp: None,
                 seen: Default::default(),
+                drawn: Default::default(),
                 hides: vec![],
             });
         }
@@ -2645,6 +2659,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
     }
@@ -2721,6 +2736,7 @@ impl State {
                 fscale: 0.0,
                 stamp: None,
                 seen: Default::default(),
+                drawn: Default::default(),
                 hides: vec![],
             });
         }
@@ -2730,6 +2746,7 @@ impl State {
     /// Log out, restart or shut down after a countdown (Yggdrasil's own session).
     fn start_confirm(&mut self, act: shell::PowerAct) {
         self.confirm = Some(confirm::Confirm::new(act));
+        self.confirm_at = Instant::now();
         self.add_confirm_surface();
         self.dirty = true;
     }
@@ -2775,6 +2792,7 @@ impl State {
             fscale: 0.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         });
     }
@@ -2796,7 +2814,7 @@ impl State {
     /// follow), and draw the icons again from their files.
     fn apps_or_icons_changed(&mut self, c: appwatch::Changed) {
         if c.apps {
-            self.model.apps = apps::load_all();
+            *self.model.apps = apps::load_all();
             self.dirty = true;
         }
         if c.icons {
@@ -2929,7 +2947,7 @@ impl State {
     /// The pictures the notch's Wallpaper section offers: the built-in folders' and my own folders' (those that are there).
     fn list_wallpapers(&mut self) {
         let fy = &mut self.model.fylgja;
-        fy.walls = yggdrasil_conf::wallpapers::pictures(&fy.wall_conf);
+        *fy.walls = yggdrasil_conf::wallpapers::pictures(&fy.wall_conf);
         fy.wall_names = fy.walls.iter().map(|p| yggdrasil_conf::wallfacts::name(p)).collect();
         fy.wall_page = fy.wall_page.min(fy.walls.len().div_ceil(fylgja::WALL_PAGE).max(1) - 1);
     }
@@ -3055,8 +3073,8 @@ impl State {
         if c.expired() {
             self.end_confirm(true);
         } else if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Confirm) {
-            self.draw(i);
-            let _ = self.conn.flush();
+            self.confirm_at = Instant::now();
+            self.relight(i);
         }
     }
 
@@ -3265,6 +3283,7 @@ impl State {
                 fscale: 0.0,
                 stamp: None,
                 seen: Default::default(),
+                drawn: Default::default(),
                 hides: vec![],
             });
         }
@@ -3628,7 +3647,7 @@ impl State {
         self.dirty = true;
     }
 
-    /// Starts Fylgja sliding down (`opening`) or back up, redrawing for as long as it takes.
+    /// Starts Fylgja sliding down (`opening`) or back up. Its pictures follow the screen (`step`); it ends by the clock (`end_slide`).
     fn start_anim(&mut self, opening: bool) {
         if paint::reduce_motion() {
             // reduce motion: no slide, it is open or gone at once
@@ -3640,16 +3659,16 @@ impl State {
             self.dirty = true;
             return;
         }
-        self.fy_anim = Some((std::time::Instant::now(), opening));
-        let tx = self.anim_tx.clone();
-        std::thread::spawn(move || {
-            for _ in 0..=(fylgja::SLIDE_MS / 16 + 2) {
-                std::thread::sleep(Duration::from_millis(16));
-                if tx.send(()).is_err() {
-                    break;
-                }
-            }
-        });
+        self.fy_anim = Some((Instant::now(), opening));
+        self.dirty = true;
+    }
+
+    /// The slide has had its time, whether or not a screen showed it: the card hangs, or has gone.
+    fn end_slide(&mut self) {
+        if let Some((_, false)) = self.fy_anim.take() {
+            self.close_popup();
+        }
+        self.dirty = true;
     }
 
     /// How far down Fylgja hangs now: 1 when settled, between 0 and 1 while it slides.
@@ -3658,8 +3677,8 @@ impl State {
             return f;
         }
         match self.fy_anim {
-            Some((t, true)) => fylgja::ease(t.elapsed().as_millis()),
-            Some((t, false)) => 1.0 - fylgja::ease(t.elapsed().as_millis()),
+            Some((t, true)) => fylgja::ease(self.now.at.saturating_duration_since(t).as_millis()),
+            Some((t, false)) => 1.0 - fylgja::ease(self.now.at.saturating_duration_since(t).as_millis()),
             None => 1.0,
         }
     }
@@ -3977,7 +3996,6 @@ impl State {
                 self.preview_close = None;
             }
         }
-        self.dirty = true; // the row under the pointer lights up
         false
     }
 
@@ -4077,7 +4095,6 @@ impl State {
             self.retract_fylgja();
             return true;
         }
-        self.dirty = true; // buttons light up under the pointer
         false
     }
 
@@ -4299,6 +4316,7 @@ impl State {
         if cat != st.cat {
             st.cat = cat;
             st.sub_scroll = 0;
+            self.dirty = true;
         }
     }
 
@@ -4962,11 +4980,17 @@ impl State {
         }
     }
 
+    /// Looks at every surface again, for whatever happened (`dirty`). One that moves and whose last picture has not reached the screen yet
+    /// is looked at when it has (`step`).
     fn redraw(&mut self) {
+        self.now = drawn::Moment::now();
         self.sync_notch();
         self.resize_dock();
         for i in 0..self.surfs.len() {
-            self.draw(i);
+            let moves = self.moves(i);
+            if self.surfs.get_mut(i).is_some_and(|s| !s.drawn.waits(moves, self.now.at)) {
+                self.draw(i);
+            }
         }
         let _ = self.conn.flush();
         self.dirty = false;
@@ -4980,17 +5004,69 @@ impl State {
         self.a11y_sync();
     }
 
-    fn draw(&mut self, i: usize) {
-        let slide = self.fy_slide();
-        let (kind, w, h, hover, configured) = {
-            let s = &self.surfs[i];
-            (s.kind, s.w, s.h, s.hover, s.configured)
-        };
+    /// The next picture of the surfaces that move, now that the screen is ready for it, and of those with something else lit: these alone.
+    fn step(&mut self) {
+        self.now = drawn::Moment::now();
+        self.sync_notch();
+        for i in 0..self.surfs.len() {
+            if self.surfs.get_mut(i).is_some_and(|s| s.drawn.is_due()) {
+                self.draw(i);
+            }
+        }
+        let _ = self.conn.flush();
+    }
+
+    /// Whether surface `i` goes on moving by itself: Fylgja's card and the bar it hangs from while it slides, and the spotlight. (The
+    /// voice island goes at a pace of its own: `viz_next`.)
+    fn steps(&self, i: usize) -> bool {
+        match self.surfs[i].kind {
+            Kind::Popup | Kind::Bar { slim: false } => self.fy_anim.is_some(),
+            Kind::Finder => self.finder.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether what surface `i` shows changes from picture to picture, so that each waits for the screen: it goes on by itself, or follows
+    /// the pointer or a finger.
+    fn moves(&self, i: usize) -> bool {
+        let pulled = self.fy_pull.is_some() && matches!(self.surfs[i].kind, Kind::Popup | Kind::Bar { slim: false });
+        self.steps(i) || pulled || self.surfs[i].kind == Kind::Voice && self.viz.is_some() || self.pointer_surface == Some(i)
+    }
+
+    /// Something else is lit on surface `i`: that one alone is looked at.
+    fn relight(&mut self, i: usize) {
+        if let Some(s) = self.surfs.get_mut(i) {
+            s.drawn.wants(Instant::now());
+        }
+    }
+
+    /// The pointer moved, came or went: the open pop-up is looked at when something else is lit there now.
+    fn relight_popup(&mut self) {
+        let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Popup) else { return };
+        let pointer = self.pointer_for(i);
+        if self.surfs[i].drawn.shown.as_ref().is_none_or(|p| p.other_lit(pointer)) {
+            self.relight(i);
+        }
+    }
+
+    /// The pointer as the painter of surface `i` is told it.
+    fn pointer_for(&self, i: usize) -> (f32, f32) {
+        match (self.surfs[i].kind, &self.popup) {
+            (Kind::Popup, Some(Popup { kind: PopupKind::Tray(_), .. })) => self.pointer_on_popup(),
+            _ => self.pointer_pos,
+        }
+    }
+
+    /// Makes surface `i` show what it is to show now. The key of that picture is worked out first, and a surface that shows it already is
+    /// not painted, only what follows a look is done; see drawn.rs. Returns whether it was so, and nothing was committed.
+    fn draw(&mut self, i: usize) -> bool {
+        let Some((kind, w, h, configured)) = self.surfs.get(i).map(|s| (s.kind, s.w, s.h, s.configured)) else { return false };
         if !configured || w == 0 || h == 0 {
-            return;
+            return false;
         }
         if kind == Kind::Wallpaper {
-            return self.draw_wallpaper();
+            self.draw_wallpaper();
+            return false;
         }
         // A popup surface with no popover to show would be drawn empty and still take every click over the screen (YGG-79,
         // after touch use on the laptop): it goes instead, and the journal says so.
@@ -4998,69 +5074,107 @@ impl State {
             eprintln!("yggdrasil-panel: a popup surface was left with nothing to show; removed (YGG-79)");
             self.drop_popup_surfaces();
             self.dirty = true;
-            return;
+            return false;
         }
         self.scale_surface(i);
         // the buffer is `bs` times the surface; what is in it is drawn `s` times its own units (bigger with the text size)
         let bs = self.buffer_scale_of(&self.surfs[i]);
         let s = self.scale_of(&self.surfs[i]);
         let (pw, ph) = ((w as f32 * bs).round() as u32, (h as f32 * bs).round() as u32);
-        // the buffer first: without one the old picture stays, and what can be clicked stays that picture's
-        let Some(idx) = self.free_buffer(i, pw, ph) else { return };
-        let Some(mut pix) = Pixmap::new(pw, ph) else { return };
-        let mut start_scroll: Option<(i32, i32)> = None;
-        let hits = match kind {
-            Kind::Confirm => match self.confirm {
-                Some(c) => confirm::paint(&mut pix, s, &c, hover, &self.assets.fonts),
-                None => vec![],
-            },
-            Kind::Finder => {
-                if let Some(spot) = &self.finder {
-                    finder::paint(&mut pix, s, spot, Instant::now());
-                }
-                vec![]
+        if kind == Kind::Popup {
+            self.ask_pictures(s);
+        }
+        let meanwhile = self.meanwhile();
+        let (key, pointer) = (self.key(i, (pw, ph), (bs, s), &meanwhile), self.pointer_for(i));
+        let same = self.surfs[i].drawn.shown.as_ref().is_some_and(|p| p.is(key, pointer));
+        if same {
+            self.surfs[i].bufs.retain(|b| (b.w, b.h) == (pw, ph) || b.busy.load(Ordering::Acquire));
+            #[cfg(debug_assertions)]
+            self.net(i, (pw, ph), (bs, s), &meanwhile);
+            // the same picture twice in a movement: on to the next one
+            if self.steps(i) {
+                self.ask_frame(i);
+                self.surfs[i].wl.commit();
             }
-            Kind::Cheat => {
-                if let Some(list) = &self.cheat {
-                    cheatsheet::paint(&mut pix, s, list, self.model.dark, &self.assets.fonts);
-                }
-                vec![]
+        } else {
+            // the buffer first: without one the old picture stays, and what can be clicked stays that picture's
+            let Some(idx) = self.free_buffer(i, pw, ph) else { return false };
+            let Some(mut pix) = Pixmap::new(pw, ph) else { return false };
+            let (hits, asked) = paint::asking(|| self.paint_surface(i, &mut pix, bs, s));
+            self.surfs[i].hits = hits;
+            // (again: the painters keep what they worked out, where a list starts for one)
+            let key = self.key(i, (pw, ph), (bs, s), &meanwhile);
+            self.takes_input(i, bs);
+            let surf = &mut self.surfs[i];
+            let b = &mut surf.bufs[idx];
+            // tiny-skia is premultiplied RGBA; wl_shm's ARGB8888 (little-endian) is BGRA in memory.
+            for (dst, src) in b.map.as_chunks_mut::<4>().0.iter_mut().zip(pix.data().as_chunks::<4>().0) {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+                dst[3] = src[3];
             }
-            Kind::Identify(n) => {
-                paint_identify(&mut pix, s, n, &self.assets.fonts);
-                vec![]
+            b.busy.store(true, Ordering::Release);
+            match &surf.frac {
+                // the buffer is `s` times the surface; the viewport says how big the surface is
+                Some((_, vp)) => vp.set_destination(w as i32, h as i32),
+                None => surf.wl.set_buffer_scale(bs.round().max(1.0) as i32),
             }
-            Kind::Osd => {
-                if let Some(st) = self.osd {
-                    osd::paint(&mut pix, s, &st, &self.assets.fonts, &mut self.assets.icons);
-                }
-                vec![]
+            surf.wl.attach(Some(&b.buffer), 0, 0);
+            surf.wl.damage_buffer(0, 0, pw as i32, ph as i32);
+            if self.moves(i) {
+                self.ask_frame(i);
             }
-            Kind::Voice => {
-                if let Some(v) = self.viz {
-                    voicewave::paint(&mut pix, s, &v, voicewave::palette(self.model.conf.voice_wave));
-                }
-                vec![]
+            self.surfs[i].wl.commit();
+            self.count_picture(i);
+            let shown = drawn::Shown {
+                key,
+                asked,
+                #[cfg(debug_assertions)]
+                was: (pix, self.gave(i)),
+            };
+            self.surfs[i].drawn.shown = Some(shown);
+        }
+        self.looked_at(i);
+        same
+    }
+
+    /// With its next commit, asks to be told when the screen is ready for surface `i`'s next picture.
+    fn ask_frame(&mut self, i: usize) {
+        let s = &mut self.surfs[i];
+        if s.drawn.asks(self.now.at) {
+            s.wl.frame(&self.qh, s.id);
+        }
+    }
+
+    /// What follows every look at a surface, painted or not: what it shows is in sight from now on.
+    fn looked_at(&mut self, i: usize) {
+        let kind = self.surfs[i].kind;
+        if kind == Kind::Toast {
+            // their time starts now, not when they came: at sign-in drawing the desktop can take longer than they stay
+            for id in self.toasts.drawn(Instant::now()) {
+                self.time_toast(id);
             }
-            Kind::Toast => {
-                let (store, toasts, reply, fonts) = (&self.model.notifs, &self.toasts, self.reply.as_ref(), &self.assets.fonts);
-                let mut paint = |hover| notify::paint_toasts(&mut pix, s, store, toasts, hover, reply, fonts, &mut self.assets.icons);
-                let mut hits = paint(hover);
-                // the cards moved under a pointer that did not: what is under it now lights up
-                if hover.is_some() && self.pointer_surface == Some(i) {
-                    let now = hit_at(&hits, self.pointer_pos, s);
-                    if now != hover {
-                        hits = paint(now);
-                        self.surfs[i].hover = now;
-                    }
-                }
-                // their time starts now, not when they came: at sign-in drawing the desktop can take longer than they stay
-                for id in self.toasts.drawn(Instant::now()) {
-                    self.time_toast(id);
-                }
-                // only the cards take clicks: the rest of this surface is see-through, for whatever is under it
+        }
+        if matches!(kind, Kind::Toast | Kind::Popup) {
+            let cards = self.surfs[i].hits.iter().filter_map(|h| Some((h.rect, notify::toast_part(&h.action)?)));
+            let parts: Vec<(notify::Rect, notify::NAct)> = if kind == Kind::Toast { cards.collect() } else { self.list_hits() };
+            self.surfs[i].seen.drawn(&self.model.notifs, &parts, Instant::now());
+        }
+        let hides = self.hides(&self.surfs[i]);
+        let mut went = std::mem::replace(&mut self.surfs[i].hides, hides);
+        went.retain(|r| !self.surfs[i].hides.contains(r));
+        self.uncover(i, &went);
+    }
+
+    /// Where a surface takes clicks, for those where that is not all of it. Goes with the picture, by its commit.
+    fn takes_input(&self, i: usize, bs: f32) {
+        let surf = &self.surfs[i];
+        let region = match (surf.kind, &self.popup) {
+            // only the cards take clicks: the rest of this surface is see-through, for whatever is under it
+            (Kind::Toast, _) => {
                 let region = self.compositor.create_region(&self.qh, ());
-                for h in &hits {
+                for h in &surf.hits {
                     if matches!(h.action, Action::ToastOpen(_) | Action::ToastCard(_)) {
                         region.add(
                             (h.rect.0 / bs) as i32,
@@ -5070,15 +5184,220 @@ impl State {
                         );
                     }
                 }
-                self.surfs[i].wl.set_input_region(Some(&region));
-                region.destroy();
+                region
+            }
+            // during a drag the sheet takes no pointer input: when the button comes up the pointer must land on the
+            // dragged app itself, or an app that drags itself (VS Code and other Electron apps) never hears the drag
+            // ended and picks the window up again on the next move. The panel asks the compositor where the pointer
+            // is (zones_follow).
+            (Kind::Popup, Some(Popup { kind: PopupKind::Zones(z), .. })) => {
+                let region = self.compositor.create_region(&self.qh, ());
+                if z.mode != zones::Mode::Drag {
+                    region.add(0, 0, i32::MAX / 2, i32::MAX / 2);
+                }
+                region
+            }
+            _ => return,
+        };
+        surf.wl.set_input_region(Some(&region));
+        region.destroy();
+    }
+
+    /// Asks for the pictures the open pop-up shows and that another thread makes: the cover of what plays, the small wallpapers.
+    fn ask_pictures(&mut self, s: f32) {
+        let song = self.song_shows();
+        let fy = &mut self.model.fylgja;
+        if song {
+            self.covers.wants(&mut fy.art, fy.media.as_ref().and_then(|m| m.art.as_deref()), s);
+        }
+        if matches!(&self.popup, Some(Popup { kind: PopupKind::Fylgja(st), .. }) if st.open && st.section == fylgja::WALLPAPER) {
+            let want = fylgja::wall_pages_shown(&fy.walls, fy.wall_page);
+            let k = s.ceil().max(1.0) as u32;
+            fy.thumbs.ask(&want, (94 * k, 53 * k));
+        }
+    }
+
+    /// What other threads have put there for the open pop-up.
+    fn meanwhile(&self) -> fylgja::Meanwhile {
+        match &self.popup {
+            Some(Popup { kind: PopupKind::Fylgja(st), .. }) => fylgja::Meanwhile::at(&self.model, st, self.now.at),
+            _ => Default::default(),
+        }
+    }
+
+    /// The key of the picture surface `i` would show now (drawn.rs). What every painter may use first, then what this kind shows. A
+    /// painter that uses something new says it in its key, the function beside it.
+    fn key(&self, i: usize, size: (u32, u32), scales: (f32, f32), meanwhile: &fylgja::Meanwhile) -> u128 {
+        let (surf, m) = (&self.surfs[i], &self.model);
+        let mut key = drawn::Key::new();
+        let k = &mut key;
+        k.add((surf.kind, size, scales, surf.w, surf.h, m.dark, tones::in_use()));
+        // (high contrast and reduce motion are among the settings)
+        k.add((paint::accent(255), paint::night_accent(255), self.assets.fonts.id, self.assets.icons.id, &m.conf));
+        match surf.kind {
+            Kind::Confirm => _ = k.add((self.confirm, self.confirm_at, surf.hover)),
+            Kind::Finder => _ = k.add(self.finder.as_ref().map(|f| (f.x, f.y, self.now.at.saturating_duration_since(f.start)))),
+            Kind::Cheat => _ = k.add(&self.cheat),
+            Kind::Osd => _ = k.add(self.osd),
+            Kind::Voice => _ = k.add(self.viz),
+            Kind::Toast => notify::toasts_key(k, &m.notifs, &self.toasts, surf.hover, self.reply.as_ref(), self.now.secs),
+            Kind::Popup => self.popup_key(k, meanwhile),
+            Kind::Bar { slim } => shell::bar_key(k, m, slim, surf.hover, self.folds.get(&surf.id).unwrap_or(&Default::default())),
+            Kind::Taskbar => taskbar::key(k, m, surf.hover, &self.folds.get(&surf.id).unwrap_or(&Default::default()).end),
+            Kind::Dock => shell::dock_key(k, m, surf.hover),
+            Kind::Identify(_) | Kind::TaskbarDrop | Kind::AutohideEdge | Kind::Wallpaper => {}
+        }
+        key.done()
+    }
+
+    fn popup_key(&self, k: &mut drawn::Key, meanwhile: &fylgja::Meanwhile) {
+        let m = &self.model;
+        match &self.popup {
+            Some(Popup { kind: PopupKind::Start(st), .. }) => {
+                k.add(st);
+                shell::start_key(k, m);
+            }
+            Some(Popup { kind: PopupKind::Fylgja(st), .. }) => fylgja::key(k, m, st, self.fy_slide(), &self.now, meanwhile),
+            Some(Popup { kind: PopupKind::Quick(st), .. }) => quick::key(k, m, st),
+            Some(Popup { kind: PopupKind::Centre(st), .. }) => centre::key(k, m, st, &self.now),
+            Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Folded(_), anchor_x }), .. }) => {
+                foldlist::key(k, *anchor_x, self.key_row.as_ref(), &self.folded_rows(), m)
+            }
+            Some(Popup { kind: PopupKind::Tray(pop), .. }) => trayui::key(k, pop, m, &self.thumbs, self.key_row.as_ref()),
+            Some(Popup { kind: PopupKind::Zones(z), .. }) => zones::key(k, z),
+            Some(Popup { kind: PopupKind::Assist(a), .. }) => assist::key(k, a, &m.apps),
+            Some(Popup { kind: PopupKind::Addon(i), .. }) => shell::addon_key(k, m, *i, self.addon_field.as_ref().map(|(_, t)| t.as_str())),
+            Some(Popup { kind: PopupKind::Calendar { offset }, .. }) => {
+                shell::calendar_key(k, m, *offset);
+                if m.conf.notify_pane {
+                    notify::list_key(k, &m.notifs, self.now.secs);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The net under the keys (drawn.rs): surface `i` was not drawn again, so what would be drawn now is what it shows.
+    #[cfg(debug_assertions)]
+    fn net(&mut self, i: usize, (pw, ph): (u32, u32), (bs, s): (f32, f32), meanwhile: &fylgja::Meanwhile) {
+        if !drawn::net() {
+            return;
+        }
+        let Some(mut pix) = Pixmap::new(pw, ph) else { return };
+        let hits = self.paint_surface(i, &mut pix, bs, s);
+        self.surfs[i].hits = hits;
+        // another thread put something there in between: that is drawn the next time
+        if self.meanwhile() != *meanwhile {
+            return;
+        }
+        let (gave, key) = (self.gave(i), self.key(i, (pw, ph), (bs, s), meanwhile));
+        let Some(shown) = &self.surfs[i].drawn.shown else { return };
+        let name = self.surface_name(i);
+        let wrong = shown.holds(&name, &pix, gave).and_then(|()| {
+            (shown.key == key).then_some(()).ok_or_else(|| format!("drawing the {name} again made something else of what it is drawn from"))
+        });
+        if let Err(e) = wrong {
+            panic!("yggdrasil-panel: {e} (drawn.rs says what a key is)");
+        }
+    }
+
+    /// What the painter of surface `i` gave back with its picture, as a key.
+    #[cfg(debug_assertions)]
+    fn gave(&self, i: usize) -> u128 {
+        let mut k = drawn::Key::new();
+        k.add(&self.surfs[i].hits);
+        if self.surfs[i].kind == Kind::Popup {
+            k.add((self.popup_card, &self.start_hits, self.start_max, &self.fy_hits, self.centre_list, self.centre_month));
+            k.add((&self.centre_hits, &self.tray_hits, &self.zone_hits, self.assist_area, &self.assist_hits));
+            k.add((&self.addon_hits, &self.pane_hits, self.pane_top));
+        }
+        k.done()
+    }
+
+    /// What a surface is called where its pictures are counted, and by the net: its kind, and the kind of pop-up.
+    fn surface_name(&self, i: usize) -> String {
+        let kind = match (self.surfs[i].kind, &self.popup) {
+            (Kind::Bar { .. }, _) => "bar",
+            (Kind::Dock, _) => "dock",
+            (Kind::Taskbar, _) => "taskbar",
+            (Kind::Popup, Some(p)) => match p.kind {
+                PopupKind::Start(_) => "start-menu",
+                PopupKind::Fylgja(_) => "notch",
+                PopupKind::Quick(_) => "quick-settings",
+                PopupKind::Centre(_) => "notification-centre",
+                PopupKind::Tray(_) => "menu",
+                PopupKind::Zones(_) => "zones",
+                PopupKind::Assist(_) => "assist",
+                PopupKind::Addon(_) => "add-on",
+                PopupKind::Calendar { .. } => "calendar",
+            },
+            (kind, _) => return format!("{kind:?}").to_lowercase(),
+        };
+        kind.to_string()
+    }
+
+    fn count_picture(&self, i: usize) {
+        let Some(count) = &self.pictures else { return };
+        let screen = self.outputs.get(&self.surfs[i].output).map(|o| o.name.clone()).unwrap_or_default();
+        if let Ok(mut count) = count.lock() {
+            *count.entry((self.surface_name(i), screen)).or_default() += 1;
+        }
+    }
+
+    /// Paints what surface `i` shows, and returns what can be clicked. All that this uses is in `key`, but for the pointer's place, which
+    /// the painters ask about with `paint::over`.
+    fn paint_surface(&mut self, i: usize, pix: &mut Pixmap, bs: f32, s: f32) -> Vec<Hit> {
+        let (kind, hover, slide) = (self.surfs[i].kind, self.surfs[i].hover, self.fy_slide());
+        let mut start_scroll: Option<(i32, i32)> = None;
+        let hits = match kind {
+            Kind::Confirm => match self.confirm {
+                Some(c) => confirm::paint(pix, s, &c, self.confirm_at, hover, &self.assets.fonts),
+                None => vec![],
+            },
+            Kind::Finder => {
+                if let Some(spot) = &self.finder {
+                    finder::paint(pix, s, spot, self.now.at);
+                }
+                vec![]
+            }
+            Kind::Cheat => {
+                if let Some(list) = &self.cheat {
+                    cheatsheet::paint(pix, s, list, self.model.dark, &self.assets.fonts);
+                }
+                vec![]
+            }
+            Kind::Identify(n) => {
+                paint_identify(pix, s, n, &self.assets.fonts);
+                vec![]
+            }
+            Kind::Osd => {
+                if let Some(st) = self.osd {
+                    osd::paint(pix, s, &st, &self.assets.fonts, &mut self.assets.icons);
+                }
+                vec![]
+            }
+            Kind::Voice => {
+                if let Some(v) = self.viz {
+                    voicewave::paint(pix, s, &v, voicewave::palette(self.model.conf.voice_wave));
+                }
+                vec![]
+            }
+            Kind::Toast => {
+                let (store, toasts, reply, fonts) = (&self.model.notifs, &self.toasts, self.reply.as_ref(), &self.assets.fonts);
+                let now = self.now.secs;
+                let mut paint = |hover| notify::paint_toasts(pix, s, store, toasts, hover, reply, now, fonts, &mut self.assets.icons);
+                let mut hits = paint(hover);
+                // the cards moved under a pointer that did not: what is under it now lights up
+                if hover.is_some() && self.pointer_surface == Some(i) {
+                    let now = hit_at(&hits, self.pointer_pos, s);
+                    if now != hover {
+                        hits = paint(now);
+                        self.surfs[i].hover = now;
+                    }
+                }
                 hits
             }
             Kind::Popup => {
-                if self.song_shows() {
-                    let fy = &mut self.model.fylgja;
-                    self.covers.wants(&mut fy.art, fy.media.as_ref().and_then(|m| m.art.as_deref()), s);
-                }
                 match &mut self.popup {
                     Some(Popup { kind: PopupKind::Start(st), .. }) => {
                         let sp = if self.model.conf.start_theme == StartTheme::Folders {
@@ -5095,7 +5414,7 @@ impl State {
                                 power_open: st.power_open,
                             };
                             let sp = shell::paint_start_folders(
-                                &mut pix,
+                                pix,
                                 s,
                                 &self.model,
                                 &view,
@@ -5107,7 +5426,7 @@ impl State {
                             sp
                         } else {
                             shell::paint_start(
-                                &mut pix,
+                                pix,
                                 s,
                                 &self.model,
                                 &st.query,
@@ -5124,22 +5443,17 @@ impl State {
                         self.start_max = sp.max_scroll;
                     }
                     Some(Popup { kind: PopupKind::Fylgja(st), .. }) => {
-                        if st.open && st.section == fylgja::WALLPAPER {
-                            let fy = &mut self.model.fylgja;
-                            let want = fylgja::wall_pages_shown(&fy.walls, fy.wall_page);
-                            let k = s.ceil().max(1.0) as u32;
-                            fy.thumbs.ask(&want, (94 * k, 53 * k));
-                        }
                         if st.open && st.section == fylgja::NOTIFS {
-                            self.model.notifs.settle(fylgja::notifs_size(pix.height() as f32 / s), &self.assets.fonts);
+                            self.model.notifs.quiet().settle(fylgja::notifs_size(pix.height() as f32 / s), &self.assets.fonts);
                         }
                         let (card, hits) = fylgja::paint(
-                            &mut pix,
+                            pix,
                             s,
                             &self.model,
                             st,
                             slide,
                             self.pointer_pos,
+                            &self.now,
                             &self.assets.fonts,
                             &mut self.assets.icons,
                         );
@@ -5148,14 +5462,13 @@ impl State {
                     }
                     Some(Popup { kind: PopupKind::Quick(st), .. }) => {
                         let (card, hits) =
-                            quick::paint(&mut pix, s, &self.model, st, self.pointer_pos, &self.assets.fonts, &mut self.assets.icons);
+                            quick::paint(pix, s, &self.model, st, self.pointer_pos, &self.assets.fonts, &mut self.assets.icons);
                         self.popup_card = card;
                         self.fy_hits = hits;
                     }
                     Some(Popup { kind: PopupKind::Centre(st), .. }) => {
-                        let now = notify::now_secs();
-                        let fonts = &self.assets.fonts;
-                        let out = centre::paint(&mut pix, s, &mut self.model, st, self.pointer_pos, now, fonts, &mut self.assets.icons);
+                        let (now, fonts) = (self.now, &self.assets.fonts);
+                        let out = centre::paint(pix, s, &mut self.model, st, self.pointer_pos, &now, fonts, &mut self.assets.icons);
                         self.popup_card = out.card;
                         self.centre_list = out.list;
                         self.centre_month = out.month;
@@ -5164,12 +5477,12 @@ impl State {
                     Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Folded(_), anchor_x }), .. }) => {
                         let at = (*anchor_x, self.pointer_on_popup(), self.key_row.as_ref());
                         let (rows, icons) = (self.folded_rows(), &mut self.assets.icons);
-                        (self.popup_card, self.tray_hits) = foldlist::paint(&mut pix, s, at, &rows, &self.model, &self.assets.fonts, icons);
+                        (self.popup_card, self.tray_hits) = foldlist::paint(pix, s, at, &rows, &self.model, &self.assets.fonts, icons);
                     }
                     Some(Popup { kind: PopupKind::Tray(pop), .. }) => {
                         let pop = pop.clone();
                         let (card, hits) = trayui::paint(
-                            &mut pix,
+                            pix,
                             s,
                             &pop,
                             &self.model,
@@ -5182,19 +5495,9 @@ impl State {
                         self.tray_hits = hits;
                     }
                     Some(Popup { kind: PopupKind::Zones(z), .. }) => {
-                        let (card, hits) = zones::paint(&mut pix, s, z, &self.assets.fonts, self.model.dark);
+                        let (card, hits) = zones::paint(pix, s, z, &self.assets.fonts, self.model.dark);
                         self.popup_card = card;
                         self.zone_hits = hits;
-                        // during a drag the sheet takes no pointer input: when the button comes up the pointer must land on the
-                        // dragged app itself, or an app that drags itself (VS Code and other Electron apps) never hears the drag
-                        // ended and picks the window up again on the next move. The panel asks the compositor where the pointer
-                        // is (zones_follow).
-                        let region = self.compositor.create_region(&self.qh, ());
-                        if z.mode != zones::Mode::Drag {
-                            region.add(0, 0, i32::MAX / 2, i32::MAX / 2);
-                        }
-                        self.surfs[i].wl.set_input_region(Some(&region));
-                        region.destroy();
                     }
                     Some(Popup { kind: PopupKind::Assist(a), .. }) => {
                         // the surface starts under the bar at the screen's left edge
@@ -5208,14 +5511,14 @@ impl State {
                             .map(|r| (r.0 as f32 - origin.0, r.1 as f32 - origin.1, r.2 as f32, r.3 as f32))
                             .unwrap_or_default();
                         self.assist_hits =
-                            assist::paint(&mut pix, s, a, origin, &self.model.apps, pointer, &self.assets.fonts, &mut self.assets.icons);
+                            assist::paint(pix, s, a, origin, &self.model.apps, pointer, &self.assets.fonts, &mut self.assets.icons);
                         // the whole surface: a click anywhere that is not a tile stops
                         self.popup_card = (0.0, 0.0, pix.width() as f32 / s, pix.height() as f32 / s);
                     }
                     Some(Popup { kind: PopupKind::Addon(i), .. }) => {
                         let field = self.addon_field.as_ref().map(|(_, t)| t.as_str());
                         (self.popup_card, self.addon_hits) = shell::paint_addon(
-                            &mut pix,
+                            pix,
                             s,
                             &self.model,
                             *i,
@@ -5231,19 +5534,19 @@ impl State {
                         // the Notification Center: the list under the calendar, in a pane down the right edge. The month makes way
                         // where it would leave a question no room
                         let month = !pane || !self.model.notifs.waits() || shell::pane_list(w, h, true).3 >= notify::QUESTION_LIST_H;
-                        let card = shell::paint_calendar(&mut pix, s, &self.model, month.then_some(*offset), fonts, pane);
+                        let card = shell::paint_calendar(pix, s, &self.model, month.then_some(*offset), fonts, pane);
                         if pane {
                             self.popup_card = shell::pane_rect(w, h);
                             let area = shell::pane_list(w, h, month);
-                            self.model.notifs.settle((area.2, area.3), fonts);
+                            self.model.notifs.quiet().settle((area.2, area.3), fonts);
                             self.pane_hits = notify::paint_list(
-                                &mut pix,
+                                pix,
                                 s,
                                 area,
                                 &self.model.notifs,
                                 &quick::pal(self.model.dark),
                                 self.pointer_pos,
-                                notify::now_secs(),
+                                self.now.secs,
                                 fonts,
                                 &mut self.assets.icons,
                             );
@@ -5259,20 +5562,20 @@ impl State {
             }
             Kind::Bar { slim } => {
                 let fold = self.folds.entry(self.surfs[i].id).or_default();
-                shell::paint_bar(&mut pix, s, slim, &self.model, &self.assets.fonts, &mut self.assets.icons, hover, fold)
+                shell::paint_bar(pix, s, slim, &self.model, &self.assets.fonts, &mut self.assets.icons, hover, fold)
             }
             Kind::Taskbar => {
                 let edge = self.model.conf.taskbar_edge;
                 let end = &mut self.folds.entry(self.surfs[i].id).or_default().end;
-                taskbar::paint(&mut pix, s, &self.model, edge, &self.assets.fonts, &mut self.assets.icons, hover, end)
+                taskbar::paint(pix, s, &self.model, edge, &self.assets.fonts, &mut self.assets.icons, hover, end)
             }
             Kind::TaskbarDrop => {
-                taskbar::paint_drop(&mut pix, bs);
+                taskbar::paint_drop(pix, bs);
                 vec![]
             }
             // see-through: it only takes the pointer (and the wallpaper is not drawn here)
             Kind::AutohideEdge | Kind::Wallpaper => vec![],
-            Kind::Dock => shell::paint_dock(&mut pix, s, &self.model, &self.assets.fonts, &mut self.assets.icons, hover),
+            Kind::Dock => shell::paint_dock(pix, s, &self.model, &self.assets.fonts, &mut self.assets.icons, hover),
         };
         if let Some((sc, ssc)) = start_scroll {
             if let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut self.popup {
@@ -5280,34 +5583,7 @@ impl State {
                 st.sub_scroll = ssc;
             }
         }
-        let surf = &mut self.surfs[i];
-        surf.hits = hits;
-        let b = &mut surf.bufs[idx];
-        // tiny-skia is premultiplied RGBA; wl_shm's ARGB8888 (little-endian) is BGRA in memory.
-        for (dst, src) in b.map.as_chunks_mut::<4>().0.iter_mut().zip(pix.data().as_chunks::<4>().0) {
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
-            dst[3] = src[3];
-        }
-        b.busy.store(true, Ordering::Release);
-        match &surf.frac {
-            // the buffer is `s` times the surface; the viewport says how big the surface is
-            Some((_, vp)) => vp.set_destination(w as i32, h as i32),
-            None => surf.wl.set_buffer_scale(bs.round().max(1.0) as i32),
-        }
-        surf.wl.attach(Some(&b.buffer), 0, 0);
-        surf.wl.damage_buffer(0, 0, pw as i32, ph as i32);
-        surf.wl.commit();
-        if matches!(kind, Kind::Toast | Kind::Popup) {
-            let cards = self.surfs[i].hits.iter().filter_map(|h| Some((h.rect, notify::toast_part(&h.action)?)));
-            let parts: Vec<(notify::Rect, notify::NAct)> = if kind == Kind::Toast { cards.collect() } else { self.list_hits() };
-            self.surfs[i].seen.drawn(&self.model.notifs, &parts, Instant::now());
-        }
-        let hides = self.hides(&self.surfs[i]);
-        let mut went = std::mem::replace(&mut self.surfs[i].hides, hides);
-        went.retain(|r| !self.surfs[i].hides.contains(r));
-        self.uncover(i, &went);
+        hits
     }
 
     /// A buffer of surface `i` for a picture of this size, as its place among them (`pick_buffer`); None when it cannot be drawn now.
@@ -5851,7 +6127,7 @@ impl State {
         }
         if new != self.surfs[i].hover {
             self.surfs[i].hover = new;
-            self.dirty = true;
+            self.relight(i);
         }
         // Fylgja opens when the pointer has rested on the notch's tab for a moment, and closes when it leaves
         if matches!(self.surfs[i].kind, Kind::Bar { .. }) {
@@ -5975,6 +6251,16 @@ impl Dispatch<WlSurface, ()> for State {
     fn event(_: &mut Self, _: &WlSurface, _: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
+/// The screen is ready for a surface's next picture; the loop draws it, if there is one (`step`).
+impl Dispatch<WlCallback, usize> for State {
+    fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, id: &usize, _: &Connection, _: &QueueHandle<Self>) {
+        if let (wl_callback::Event::Done { .. }, Some(i)) = (event, state.surfs.iter().position(|s| s.id == *id)) {
+            let steps = state.steps(i);
+            state.surfs[i].drawn.ready(steps);
+        }
+    }
+}
+
 impl Dispatch<WlBuffer, Arc<AtomicBool>> for State {
     fn event(state: &mut Self, _: &WlBuffer, event: wl_buffer::Event, busy: &Arc<AtomicBool>, _: &Connection, _: &QueueHandle<Self>) {
         if let wl_buffer::Event::Release = event {
@@ -6019,7 +6305,11 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for State {
                     // (drawn after this too: a new scale may come with the next event, and the picture is made for both)
                     state.dirty = true;
                 } else {
-                    state.draw(i);
+                    state.now = drawn::Moment::now();
+                    if state.draw(i) {
+                        // what was acknowledged takes a commit
+                        state.surfs[i].wl.commit();
+                    }
                 }
                 let _ = state.conn.flush();
             }
@@ -6350,13 +6640,14 @@ impl State {
         }
         if let Some(i) = self.pointer_surface {
             if self.surfs.get_mut(i).map(|s| s.hover.take().is_some()).unwrap_or(false) {
-                self.dirty = true;
+                self.relight(i);
             }
         }
         let mouse = self.mouse_at.and_then(|(id, x, y)| Some((self.surfs.iter().position(|s| s.id == id)?, x, y)));
         if let Some((i, x, y)) = mouse {
             self.pointer_surface = Some(i);
             self.pointer_pos = self.own_units(x, y);
+            self.relight_popup();
         }
     }
 }
@@ -6376,6 +6667,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 if state.fylgja_pointer_moved() || state.preview_pointer_moved() {
                     return;
                 }
+                state.relight_popup();
                 state.hover_at();
             }
             wl_pointer::Event::Leave { .. } => {
@@ -6393,10 +6685,10 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                     }
                 }
                 if let Some(i) = state.pointer_surface.take() {
-                    let list = matches!(&state.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys());
-                    if state.surfs.get_mut(i).map(|s| s.hover.take().is_some()).unwrap_or(false) || list {
-                        state.dirty = true;
+                    if state.surfs.get_mut(i).map(|s| s.hover.take().is_some()).unwrap_or(false) {
+                        state.relight(i);
                     }
+                    state.relight_popup();
                 }
             }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
@@ -6418,20 +6710,12 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 if state.fylgja_pointer_moved() || state.preview_pointer_moved() {
                     return;
                 }
-                if matches!(state.popup, Some(Popup { kind: PopupKind::Start(_), .. })) {
-                    state.dirty = true; // the row under the pointer lights up
-                    state.start_hover();
-                }
-                if !state.addon_hits.is_empty() && matches!(state.popup, Some(Popup { kind: PopupKind::Addon(_), .. })) {
-                    state.dirty = true; // the card's buttons light up
-                }
-                if matches!(state.popup, Some(Popup { kind: PopupKind::Assist(_) | PopupKind::Quick(_) | PopupKind::Centre(_), .. })) {
-                    state.dirty = true; // the tile or the row under the pointer lights up
-                }
+                state.start_hover();
                 if matches!(&state.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys()) {
-                    state.key_row = None; // the pointer lights its rows now, not the keys
-                    state.dirty = true;
+                    // the pointer lights its rows now, not the keys
+                    state.dirty |= state.key_row.take().is_some();
                 }
+                state.relight_popup();
                 state.hover_at()
             }
             wl_pointer::Event::AxisSource { axis_source } => {
@@ -6941,14 +7225,11 @@ fn main() {
     let (tab_tx, tab_rx) = calloop::channel::channel::<u64>();
     let (thumb_tx, thumb_rx) = calloop::channel::channel::<(String, Pixmap)>();
     let (wall_tx, wall_rx) = calloop::channel::channel::<wallpaper::News>();
-    let (anim_tx, anim_rx) = calloop::channel::channel::<()>();
     let (osd_hide_tx, osd_hide_rx) = calloop::channel::channel::<u64>();
-    let (finder_tick_tx, finder_tick_rx) = calloop::channel::channel::<()>();
     let (toast_hide_tx, toast_hide_rx) = calloop::channel::channel::<u32>();
     let (voice_tx, voice_rx) = calloop::channel::channel::<Result<String, String>>();
     let (heard_tx, heard_rx) = calloop::channel::channel::<String>();
     let (say_tx, say_rx) = calloop::channel::channel::<String>();
-    let (viz_tx, viz_rx) = calloop::channel::channel::<()>();
     let (song_tx, song_rx) = calloop::channel::channel::<Option<media::Song>>();
     let (cover_tx, cover_rx) = calloop::channel::channel::<covers::Cover>();
     let song = quick::fixture_media().map(media::Song::still);
@@ -6973,7 +7254,7 @@ fn main() {
         viewporter,
         shm,
         model: Model {
-            apps: apps::load_all(),
+            apps: apps::load_all().into(),
             pinned: apps::pinned(),
             wins: vec![],
             clock: shown.clock,
@@ -6992,8 +7273,8 @@ fn main() {
             notch_w: 0.0,
             notch_tab: None,
             notch_focus: None,
-            notifs: notify::Store::load(notify::state_path()),
-            tray: vec![],
+            notifs: notify::Store::load(notify::state_path()).into(),
+            tray: Default::default(),
             addons: vec![],
             now_secs: shown_at,
             hang: None,
@@ -7019,6 +7300,9 @@ fn main() {
         seat: None,
         next_key: 0,
         dirty: false,
+        now: drawn::Moment::now(),
+        confirm_at: Instant::now(),
+        pictures: std::env::var_os("YGGDRASIL_PANEL_DEBUG").map(|_| Pictures::default()),
         buffers_starved: false,
         popup: None,
         popup_card: (0.0, 0.0, 0.0, 0.0),
@@ -7067,7 +7351,6 @@ fn main() {
         osd_hide_tx,
         finder_taps: Default::default(),
         finder: None,
-        finder_tick_tx,
         cheat: None,
         pane_hits: vec![],
         pane_top: 0.0,
@@ -7098,7 +7381,7 @@ fn main() {
         addons_now: addons::Now::new(),
         stats_wanted: Arc::new(AtomicBool::new(false)),
         tab_tx,
-        thumbs: HashMap::new(),
+        thumbs: Default::default(),
         thumb_tx,
         tab_gen: 0,
         tab_on: false,
@@ -7113,8 +7396,6 @@ fn main() {
         rec: None,
         rec_since: None,
         viz: None,
-        viz_alive: Arc::new(AtomicBool::new(false)),
-        viz_tx,
         speech_since: None,
         speaker: None,
         drop_answers: 0,
@@ -7129,7 +7410,7 @@ fn main() {
         conv_last: None,
         conv_id: None,
         conv_misses: 0,
-        last_tick: None,
+        last_tick: Instant::now(),
         voice_tx,
         heard_tx,
         say_tx,
@@ -7139,7 +7420,6 @@ fn main() {
         apps_stamp: apps::stamp(),
         appwatch: None,
         fy_anim: None,
-        anim_tx,
         xkb: None,
         pointer_pos: (0.0, 0.0),
         click_output: None,
@@ -7159,10 +7439,15 @@ fn main() {
 
     // The D-Bus service runs on its own thread and hands requests to the event loop through a channel.
     let (bus_tx, bus_rx) = calloop::channel::channel::<BusMsg>();
+    let pictures = state.pictures.clone();
     std::thread::spawn(move || {
         let conn = crate::bus::session()
             .and_then(|b| b.name("org.yggdrasil.Panel"))
             .and_then(|b| b.serve_at("/Panel", PanelBus(bus_tx, players)))
+            .and_then(|b| match pictures {
+                Some(p) => b.serve_at("/Panel", DebugBus(p)),
+                None => Ok(b),
+            })
             .and_then(|b| b.build());
         match conn {
             Ok(_conn) => {
@@ -7247,7 +7532,6 @@ fn main() {
             }
         })
         .expect("osd channel");
-    event_loop.handle().insert_source(finder_tick_rx, |_, _, st| st.tick_finder()).expect("find-my-mouse channel");
     event_loop
         .handle()
         .insert_source(osd_hide_rx, |event, _, st| {
@@ -7299,18 +7583,18 @@ fn main() {
             if let calloop::channel::Event::Msg(m) = event {
                 match m {
                     tray::TrayMsg::Set(it) => {
-                        match st.model.tray.iter().position(|t| t.key == it.key) {
-                            Some(i) => st.model.tray[i] = it,
-                            None => st.model.tray.push(it),
+                        if tray::set(&mut st.model.tray, &mut st.assets.icons, *it) {
+                            st.show_addons();
                         }
-                        st.show_addons();
                     }
                     tray::TrayMsg::Remove(k) => {
-                        st.model.tray.retain(|t| t.key != k);
+                        let gone: Vec<_> = st.model.tray.extract_if(.., |t| t.key == k).collect();
+                        tray::forget(&mut st.assets.icons, &gone);
                         st.show_addons();
                     }
                     tray::TrayMsg::Clear => {
-                        st.model.tray.clear();
+                        let gone = std::mem::take(&mut *st.model.tray);
+                        tray::forget(&mut st.assets.icons, &gone);
                         st.show_addons();
                     }
                     tray::TrayMsg::CardMenu(key, items) => {
@@ -7360,23 +7644,6 @@ fn main() {
             }
         })
         .expect("wallpaper channel");
-    // each step of Fylgja sliding: redraw, and finish a close once it has gone up
-    event_loop
-        .handle()
-        .insert_source(anim_rx, |event, _, st| {
-            if let calloop::channel::Event::Msg(()) = event {
-                if let Some((t, opening)) = st.fy_anim {
-                    if t.elapsed().as_millis() >= fylgja::SLIDE_MS {
-                        st.fy_anim = None;
-                        if !opening {
-                            st.close_popup();
-                        }
-                    }
-                    st.dirty = true;
-                }
-            }
-        })
-        .expect("animation channel");
     // what she understood, while she is still working on the answer
     event_loop
         .handle()
@@ -7416,15 +7683,6 @@ fn main() {
             }
         })
         .expect("voice channel");
-    // the voice island's animation, and the held shortcut
-    event_loop
-        .handle()
-        .insert_source(viz_rx, |event, _, st| {
-            if let calloop::channel::Event::Msg(()) = event {
-                st.viz_tick();
-            }
-        })
-        .expect("voice island channel");
 
     // Desktops, network and Bluetooth are read on a worker thread when they change; it sends what it read
     let (status_tx, status_rx) = calloop::channel::channel::<status::Status>();
@@ -7590,14 +7848,19 @@ fn main() {
         if st.built_for.is_none() {
             st.build_surfaces();
         }
-        if st.dirty {
-            st.redraw();
+        if st.dirty || st.surfs.iter().any(|s| s.drawn.has_due()) {
+            if st.dirty {
+                st.redraw();
+            } else {
+                st.step();
+            }
             // where an open card reaches is known once it is drawn, and whether a countdown is to be seen
             st.check_toasts();
             st.arm_timers();
         }
         if st.dirty {
             st.redraw();
+            st.arm_timers();
         }
         if std::mem::take(&mut st.new_window) {
             assistant::rest_for_a_game(false);
@@ -7642,6 +7905,9 @@ const TOAST_MARGIN: i32 = 16;
 const HOVER: Duration = Duration::from_millis(400);
 /// A finger held on a dock app this long is a long press: the app's menu opens, as with a right click.
 const HOLD: Duration = Duration::from_millis(500);
+const SLIDE: Duration = Duration::from_millis(fylgja::SLIDE_MS as u64);
+/// How often the voice island's wave takes a step.
+const VIZ_STEP: Duration = Duration::from_millis(33);
 
 impl State {
     fn tick_wanted(&self, t: Tick) -> bool {
@@ -7674,7 +7940,7 @@ impl State {
 
     /// The next moment something waits for: a held key's next repeat (start menu, a pop-up's reply field), Snap Assist after a drop,
     /// listening again in a conversation, the dock's window list after the pointer rested on an app, that list closing after the
-    /// pointer left it, and a dock app's menu after a finger was held on it.
+    /// pointer left it, a dock app's menu after a finger was held on it, and the steps and the ends of what moves.
     fn next_deadline(&mut self) -> Option<Instant> {
         if self.repeat.is_some() && !self.keys_repeat() {
             self.repeat = None;
@@ -7682,10 +7948,25 @@ impl State {
         // a finger does not rest the way a pointer does: held, it opens the app's menu instead (dock_hold)
         let hover = self.dock_hover.as_ref().filter(|_| self.popup.is_none() && !self.finger_down()).map(|(_, since, _, _)| *since + HOVER);
         let hold = self.dock_hold.as_ref().map(|(_, since, _, _)| *since + HOLD);
-        [self.repeat.map(|(_, at)| at), self.assist_after.as_ref().map(|(_, _, at)| *at), self.listen_at, hover, self.preview_close, hold]
-            .into_iter()
-            .flatten()
-            .min()
+        // what moves: its next picture when the screen says nothing, and its end, which waits for no screen
+        let pictures = (0..self.surfs.len()).filter_map(|i| self.surfs[i].drawn.deadline(self.steps(i))).min();
+        let slide = self.fy_anim.map(|(t, _)| t + SLIDE);
+        let finder = self.finder.as_ref().map(|f| f.start + finder::LENGTH);
+        [
+            self.repeat.map(|(_, at)| at),
+            self.assist_after.as_ref().map(|(_, _, at)| *at),
+            self.listen_at,
+            hover,
+            self.preview_close,
+            hold,
+            pictures,
+            slide,
+            finder,
+            self.viz_next(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// What was waited for, when its moment has come.
@@ -7736,6 +8017,19 @@ impl State {
             if self.windows_popup_open() {
                 self.close_popup();
             }
+        }
+        if self.fy_anim.is_some_and(|(t, _)| now >= t + SLIDE) {
+            self.end_slide();
+        }
+        if self.finder.as_ref().is_some_and(|f| f.done(now)) {
+            self.end_finder();
+        }
+        if self.viz_next().is_some_and(|t| now >= t) {
+            self.viz_tick();
+        }
+        for i in 0..self.surfs.len() {
+            let steps = self.steps(i);
+            self.surfs[i].drawn.run_late(steps, now);
         }
     }
 
@@ -8166,6 +8460,7 @@ mod cleanup_tests {
             fscale: 1.0,
             stamp: None,
             seen: Default::default(),
+            drawn: Default::default(),
             hides: vec![],
         };
         // taken out of the list without destroy(): the Drop does it all the same

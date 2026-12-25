@@ -20,6 +20,7 @@
 use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::notifyrules::NotifyRules;
 
+use crate::drawn::{Key, Moment};
 use crate::notify::{self, ButtonLook, Group, Line, Look, NAct, Notif, On, Scroll, Store};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, over, Pal};
@@ -244,7 +245,7 @@ pub fn layout(m: &mut Model, st: &CState, groups: &[Group], note: Option<Note>, 
     let fits = |cal: &Option<bool>| !waits || room - cal_room(*cal) >= GROUP_H + ITEM_H + notify::BUTTONS_H;
     let cal = [Some(st.keep.calendar), Some(false)].into_iter().find(fits).flatten();
     let list_room = (room - cal_room(cal)).max(0.0);
-    m.notifs.place(lines, list_room, true);
+    m.notifs.quiet().place(lines, list_room, true);
     let start = m.notifs.scroll;
     let whole = |r: &Row| matches!(r, Row::Item(g, i) if m.notifs.is_whole(groups[*g].items[*i].id) == Some(true));
     let (mut shown, mut list_h) = (0, -start.into);
@@ -392,6 +393,12 @@ pub fn more_words(n: usize) -> String {
     format!("+{n} notification{}", if n == 1 { "" } else { "s" })
 }
 
+/// What it is drawn from.
+pub fn key(k: &mut Key, m: &Model, st: &CState, now: &Moment) {
+    k.add((st, &m.hang, m.today, note(m, &st.rules, now.secs, now.minute), m.conf.focus_left(now.secs).map(minutes_left)));
+    notify::list_key(k, &m.notifs, now.secs);
+}
+
 /// Draws the notification centre on a pop-up surface of `pix`'s size (`s` pixels to its units) beside the taskbar, at `now`
 /// (seconds since 1970).
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, model, state, pointer, time, fonts and icons
@@ -401,7 +408,7 @@ pub fn paint(
     m: &mut Model,
     st: &CState,
     pointer: (f32, f32),
-    now: u64,
+    at: &Moment,
     fonts: &Fonts,
     icons: &mut Icons,
 ) -> CPaint {
@@ -411,10 +418,11 @@ pub fn paint(
     for r in rows(&groups, &m.notifs) {
         if let Row::Item(g, i) = r {
             let n = &groups[g].items[i];
-            m.notifs.measure(n, look(n), fonts);
+            m.notifs.quiet().measure(n, look(n), fonts);
         }
     }
-    let note = note(m, &st.rules, now, yggdrasil_conf::notifyrules::minute_now());
+    let now = at.secs;
+    let note = note(m, &st.rules, now, at.minute);
     let l = layout(m, st, &groups, note, area);
     let p = quick::pal(m.dark);
     let mut hits: Vec<CHit> = vec![];
@@ -871,7 +879,9 @@ mod tests {
             m.hang = Some(crate::taskbar::Hang { edge: TaskbarEdge::Bottom, along: 1500.0, inset: 0.0 });
             m.notifs.focus = Some((1, On::Button(0)));
             let mut pix = Pixmap::new(1600, 852).unwrap();
-            let hits = paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), 100, &fonts, &mut icons).hits;
+            let hits =
+                paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), &Moment { secs: 100, ..Moment::now() }, &fonts, &mut icons)
+                    .hits;
             if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
                 pix.save_png(std::path::Path::new(&dir).join("centre-question.png")).unwrap();
             }
@@ -914,7 +924,7 @@ mod tests {
             m.notifs.opened();
             let mut draw = |m: &mut Model| {
                 let mut pix = Pixmap::new(w as u32, h as u32).unwrap();
-                paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), 100, &fonts, &mut icons)
+                paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), &Moment { secs: 100, ..Moment::now() }, &fonts, &mut icons)
             };
             let out = draw(&mut m);
             let place = |a: NAct| out.hits.iter().find(|h| h.act == CAct::N(a.clone())).map(|h| h.rect);
@@ -942,7 +952,8 @@ mod tests {
         let whole = 2.0 * MARGIN + HEAD_H + GROUP_H + ITEM_H + notify::BUTTONS_H + LIST_FOOT;
         for (h, buttons) in [(whole, 2), (whole - GROUP_H, 2), (whole - GROUP_H - 25.0, 0), (whole - GROUP_H - 60.0, 0)] {
             let mut pix = Pixmap::new(500, h.ceil() as u32).unwrap();
-            let out = paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), 9, &fonts, &mut icons);
+            let out =
+                paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), &Moment { secs: 9, ..Moment::now() }, &fonts, &mut icons);
             let end = out.card.1 + out.card.3 - LIST_FOOT;
             let row = out.hits.iter().find(|x| x.act == CAct::N(NAct::Row(1))).expect("the question").rect;
             assert!(row.3 > 0.0 && row.1 + row.3 <= end + 0.5, "{h}: {row:?} above {end}");
@@ -965,7 +976,7 @@ mod tests {
         m.notifs.add(Notif { asks: Some(":1.5".into()), ..long(4, "Firewall") });
         let mut draw = |m: &mut Model, pointer: (f32, f32)| {
             let mut pix = Pixmap::new(500, 1600).unwrap();
-            let out = paint(&mut pix, 1.0, m, &CState::default(), pointer, 9, &fonts, &mut icons);
+            let out = paint(&mut pix, 1.0, m, &CState::default(), pointer, &Moment { secs: 9, ..Moment::now() }, &fonts, &mut icons);
             out.hits.into_iter().filter_map(|h| if let CAct::N(a) = h.act { Some((h.rect, a)) } else { None }).collect::<Vec<_>>()
         };
         let row = |hits: &[(Rect, NAct)], id: u32| hits.iter().find(|h| matches!(h.1, NAct::Open(i) | NAct::Row(i) if i == id)).unwrap().0;
@@ -1008,7 +1019,7 @@ mod tests {
         m.notifs.add(Notif { body: notify::WARNING.repeat(3), actions, asks: Some(":1.5".into()), ..n(1, "Firewall", 3) });
         let mut draw = |m: &mut Model| {
             let mut pix = Pixmap::new(500, 260).unwrap();
-            paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), 9, &fonts, &mut icons)
+            paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), &Moment { secs: 9, ..Moment::now() }, &fonts, &mut icons)
         };
         let has = |out: &CPaint, a: NAct| out.hits.iter().find(|h| h.act == CAct::N(a.clone())).map(|h| h.rect);
         draw(&mut m);
@@ -1035,7 +1046,7 @@ mod tests {
         m.notifs.add(Notif { body: notify::WARNING.repeat(4), ..n(1, "Updates", 3) });
         let mut draw = |m: &mut Model| {
             let mut pix = Pixmap::new(500, 780).unwrap();
-            paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), 9, &fonts, &mut icons)
+            paint(&mut pix, 1.0, m, &CState::default(), (0.0, 0.0), &Moment { secs: 9, ..Moment::now() }, &fonts, &mut icons)
         };
         draw(&mut m);
         m.notifs.toggle_whole(1);
@@ -1061,7 +1072,8 @@ mod tests {
         }
         for whole in [false, true] {
             let mut pix = Pixmap::new(500, 2400).unwrap();
-            let hits = paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), 9, &fonts, &mut icons).hits;
+            let hits =
+                paint(&mut pix, 1.0, &mut m, &CState::default(), (0.0, 0.0), &Moment { secs: 9, ..Moment::now() }, &fonts, &mut icons).hits;
             for (id, dot) in [(1, 0.0), (2, DOT)] {
                 let at = |a: NAct| hits.iter().find(|h| h.act == CAct::N(a.clone())).unwrap().rect;
                 let (row, caret, note) = (at(NAct::Open(id)), at(NAct::Whole(id)), m.notifs.get(id).unwrap());
@@ -1190,7 +1202,7 @@ mod tests {
         let mut pix = Pixmap::new(1600, 852).unwrap();
         let acts = |p: &CPaint| p.hits.iter().map(|h| h.act.clone()).collect::<Vec<_>>();
         let st = CState::default();
-        let got = acts(&paint(&mut pix, 1.0, &mut m, &st, (0.0, 0.0), now, &fonts, &mut icons));
+        let got = acts(&paint(&mut pix, 1.0, &mut m, &st, (0.0, 0.0), &Moment { secs: now, ..Moment::now() }, &fonts, &mut icons));
         for a in [
             CAct::N(NAct::ToggleDnd),
             CAct::N(NAct::ClearAll),
@@ -1210,12 +1222,12 @@ mod tests {
         let mut empty = model_with(&[]);
         empty.hang = m.hang;
         let st5 = CState { keep: Keep { calendar: false, minutes: 5 }, ..CState::default() };
-        let got = acts(&paint(&mut pix, 1.0, &mut empty, &st5, (0.0, 0.0), now, &fonts, &mut icons));
+        let got = acts(&paint(&mut pix, 1.0, &mut empty, &st5, (0.0, 0.0), &Moment { secs: now, ..Moment::now() }, &fonts, &mut icons));
         assert!(!got.contains(&CAct::N(NAct::ClearAll)) && !got.contains(&CAct::Minutes(false)) && got.contains(&CAct::Minutes(true)));
         assert!(!got.contains(&CAct::Month(1)), "the month folded away: no arrows");
         // a Focus running: the note's link, End focus, no Focus button
         m.conf.start_focus(now, 25);
-        let got = acts(&paint(&mut pix, 1.0, &mut m, &st, (0.0, 0.0), now, &fonts, &mut icons));
+        let got = acts(&paint(&mut pix, 1.0, &mut m, &st, (0.0, 0.0), &Moment { secs: now, ..Moment::now() }, &fonts, &mut icons));
         assert!(got.contains(&CAct::Settings) && got.contains(&CAct::EndFocus) && !got.contains(&CAct::Focus(30)));
         assert_eq!(reader_words(&CAct::EndFocus, &m, now + 61).unwrap().0, "End focus, 24 min left");
         assert_eq!(reader_words(&CAct::N(NAct::ToggleDnd), &m, now).unwrap().0, "Do not disturb, on");

@@ -14,6 +14,7 @@ use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::{PanelConf, TaskbarAlign, TaskbarEdge};
 
 use crate::barplan::{self, Item, Plan, Show, Which};
+use crate::drawn::Key;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::pills;
 use crate::shell::{self, Action, Hit, Model};
@@ -219,6 +220,13 @@ fn status_len(vertical: bool, battery: bool) -> f32 {
     } else {
         12.0 + 2.0 * STATUS_SLOT + if battery { BATTERY_SLOT } else { 0.0 }
     }
+}
+
+/// What `paint` draws from.
+pub fn key(k: &mut Key, m: &Model, hover: Option<usize>, end: &Plan) {
+    k.add((hover, end, m.fylgja.snap.master));
+    pills::key(k, m);
+    shell::apps_key(k, m);
 }
 
 /// The taskbar on a surface of `pix`'s size (`s` pixels to its units) along `edge`. Returns its click areas in pixels. `end` keeps what

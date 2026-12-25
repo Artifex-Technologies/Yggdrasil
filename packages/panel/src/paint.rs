@@ -18,6 +18,8 @@ thread_local! {
     /// Settings > Accessibility's High contrast and Reduce motion as last read from panel.conf (`set_access`). Kept per thread:
     /// the panel draws on its main thread only, and each test then draws with its own.
     static ACCESS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+    /// What the painter at work asked about the pointer so far (`asking`); None while nobody listens.
+    static ASKED: std::cell::RefCell<Option<Vec<Asked>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The most the panel grows with Settings > Accessibility's text size: past it the bar's pills no longer fit beside the notch
@@ -37,6 +39,35 @@ pub fn set_access(c: &yggdrasil_conf::PanelConf) {
 /// High contrast is on: the panel is black and white (whatever the style), its accent brightened to read at 7:1 on black.
 pub fn high_contrast() -> bool {
     ACCESS.with(|a| a.get().0)
+}
+
+/// A question a painter asked about the pointer (`over`): whether it is on `rect`, and the answer it was drawn with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Asked {
+    pub rect: (f32, f32, f32, f32),
+    pub answer: bool,
+}
+
+impl Asked {
+    pub fn on(&self, p: (f32, f32)) -> bool {
+        let r = self.rect;
+        p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+    }
+}
+
+/// Whether a painter draws `r` as pointed at with the pointer at `p`. Every painter asks here, so that `asking` hears of it.
+pub fn over(p: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
+    let mut asked = Asked { rect: r, answer: false };
+    asked.answer = asked.on(p);
+    ASKED.with_borrow_mut(|a| a.iter_mut().for_each(|a| a.push(asked)));
+    asked.answer
+}
+
+/// Draws, and tells what was asked about the pointer meanwhile (`drawn::Shown::asked`).
+pub fn asking<R>(draw: impl FnOnce() -> R) -> (R, Vec<Asked>) {
+    ASKED.set(Some(vec![]));
+    let r = draw();
+    (r, ASKED.take().unwrap_or_default())
 }
 
 /// Reduce motion is on: what slides or grows is shown at its end at once.
@@ -394,6 +425,8 @@ pub fn fill_polygon(pix: &mut Pixmap, pts: &[(f32, f32)], c: Rgba) {
 pub struct Fonts {
     pub regular: FontVec,
     pub bold: FontVec,
+    /// Another one each time they are loaded, for the keys (drawn.rs).
+    pub id: u64,
 }
 
 fn fc_match(pattern: &str) -> Option<PathBuf> {
@@ -413,7 +446,7 @@ impl Fonts {
         };
         let regular = load("sans-serif", 400.0)?;
         let bold = load("sans-serif:bold", 700.0).or_else(|| load("sans-serif", 400.0))?;
-        Some(Fonts { regular, bold })
+        Some(Fonts { regular, bold, id: crate::drawn::next() })
     }
 }
 
@@ -509,6 +542,9 @@ pub const LOOSE_ICONS: &str = "/usr/share/pixmaps";
 /// ever drawn (YGG-88).
 const ICONS_KEPT_BYTES: usize = 16 << 20;
 
+/// Between the path and the time in the name of a picture that is not of the pack (`Icons::get_own`).
+const OWN: char = '\0';
+
 /// An icon drawn (or found missing) and when it was last used.
 struct Drawn {
     pix: Option<Pixmap>,
@@ -530,11 +566,20 @@ pub struct Icons {
     themes: Vec<String>,
     /// What the icon folders looked like when the cache was filled (see `refresh_if_changed`).
     fp: u64,
+    /// Another one each time the icons are looked for anew, for the keys (drawn.rs).
+    pub id: u64,
 }
 
 impl Icons {
     pub fn new() -> Icons {
-        let mut i = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: Self::chain(selected_icon_theme().as_deref()), fp: 0 };
+        let mut i = Icons {
+            cache: HashMap::new(),
+            weight: 0,
+            uses: 0,
+            themes: Self::chain(selected_icon_theme().as_deref()),
+            fp: 0,
+            id: crate::drawn::next(),
+        };
         i.fp = i.fingerprint();
         i
     }
@@ -731,6 +776,24 @@ impl Icons {
     pub fn clear(&mut self) {
         self.cache.clear();
         self.weight = 0;
+        self.id = crate::drawn::next();
+    }
+
+    /// A picture from a file that is not of the pack, as it was at `time` (a tray icon from its app's own folder, `tray::Own`).
+    pub fn get_own(&mut self, path: &Path, time: std::time::SystemTime, size: u32) -> Option<&Pixmap> {
+        let path = path.display().to_string();
+        self.cached((format!("{path}{OWN}{time:?}"), size), |_| crate::fylgja::load_image(&path, size, size, 0.0))
+    }
+
+    /// The app they were read for is gone, or has others: these files' pictures go.
+    pub fn forget_own(&mut self, paths: &[&Path]) {
+        let of = |name: &str| name.rsplit_once(OWN).is_some_and(|(p, _)| paths.contains(&Path::new(p)));
+        let gone: Vec<(String, u32)> = self.cache.keys().filter(|k| of(&k.0)).cloned().collect();
+        for k in gone {
+            if let Some(d) = self.cache.remove(&k) {
+                self.weight -= d.weight(&k);
+            }
+        }
     }
 
     /// The icon under `key`, drawn by `draw` the first time it is asked for; past `ICONS_KEPT_BYTES` the least recently used go
@@ -1154,7 +1217,7 @@ mod icon_cache_tests {
 
     #[test]
     fn the_icons_drawn_stay_under_their_weight_and_the_ones_in_use_stay() {
-        let mut icons = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: vec![], fp: 0 };
+        let mut icons = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: vec![], fp: 0, id: 0 };
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><path d='M0 0h10v10H0z'/></svg>";
         // 256 px icons (256 kB each) in 200 colours: 50 MB drawn, one of them used all along
         for c in 0..200u32 {

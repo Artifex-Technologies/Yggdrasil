@@ -222,6 +222,27 @@ well.
 Tests: `packages/compositor/tests/hold.rs`, `packages/session/tests/own_session.rs`, `packages/yggdrasil-conf/tests/hold.rs`, all
 with a made-up logind and a made-up note.
 
+## Only what changed is drawn
+
+The processor draws the panel, so each picture counts, on a Raspberry Pi above all. When something happens the panel looks at each
+of its surfaces (the bar, the dock, a pop-up ...) again, and it draws only those that would show something else
+(`packages/panel/src/drawn.rs`):
+
+- **Each surface has a key**: a number made of everything its picture is drawn from. When that is the number of the picture it shows,
+  nothing is painted and nothing is sent. The function that puts it together stands beside the painter (`dock_key` by `paint_dock`):
+  who draws from something new says so there. Large parts (the notifications, the apps) are in it as a number that is another one
+  after every change. Where the pointer is, is not in it; the painters ask whether it is on a rectangle (`paint::over`), and the
+  picture stays while the answers do.
+- **The net under it**: in a debug build a picture that is not drawn is drawn all the same, on the side, and has to be the shown one
+  byte for byte. A part that was forgotten in a key ends the panel there, with the surface's name and the first point that differs, in
+  every test that comes by. `YGGDRASIL_PANEL_NET=off` puts it off where time is measured; a release build does not have it.
+- **Movement follows the screen**: a surface that moves (the notch's slide, the circle around the pointer, the voice island) asks the
+  compositor with each picture when the next one is wanted, and what the pointer lights waits for that too. Nothing asks once the
+  movement is over. Its end goes by the clock, so it also ends on a screen that is off.
+
+With `YGGDRASIL_PANEL_DEBUG` set, `busctl --user call org.yggdrasil.Panel /Panel org.yggdrasil.Panel.Debug Pictures` counts the pictures
+of each surface.
+
 ## Idle when nothing happens
 
 No timer ticks, no program is started, nothing is looked at. The panel's short timers run only during what they are for (a

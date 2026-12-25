@@ -6,6 +6,7 @@ use resvg::tiny_skia::Pixmap;
 
 use crate::addons::{Level, View};
 use crate::barplan::Which;
+use crate::drawn::Key;
 use crate::paint::{self, Fonts, Icons};
 use crate::pills;
 use crate::shell::{Action, Model};
@@ -26,6 +27,7 @@ const ICON_X: f32 = 14.0;
 const NAME_X: f32 = 42.0;
 
 /// One row: what it stands for, and what its pill does when it is clicked.
+#[derive(Debug)]
 pub struct Row {
     pub which: Which,
     pub act: Action,
@@ -104,6 +106,12 @@ pub fn arrow(rows: &[Row], m: &Model, open: bool) -> crate::a11y::Arrow {
 pub fn counting(rows: &[Row], m: &Model) -> bool {
     let counts = |id: &str| pills::addon(m, id).is_some_and(|(_, a)| a.counts().is_some());
     rows.iter().any(|r| matches!(&r.which, Which::Addon(id) if counts(id)))
+}
+
+/// What it is drawn from.
+pub fn key(k: &mut Key, at: f32, row: Option<&RowAct>, rows: &[Row], m: &Model) {
+    k.add((at, row, rows, &m.hang));
+    pills::key(k, m);
 }
 
 /// Draws the list hanging from `at` on the bar, one row lit (`trayui::lit`); in columns side by side when it is longer than the screen.
