@@ -324,8 +324,9 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
   switcher would use, for 1.5 s. Win + Tab shows the hint "Task view is not available yet" the same way. A hint is one picture
   drawn when it appears, ended by one timer; the screen is drawn when it appears and once more when it goes, and nothing of it
   is drawn, kept or timed while no hint shows. The control socket's `hint` gives its line while one shows.
-- **The look**: Yggdrasil's dark panel and cards, the accent chosen in Settings > Appearance (else the operating system's, else
-  Yggdrasil's purple) as the chosen card's outline, rounded corners as on the windows. The icon is the one the app's desktop
+- **The look**: dark panel and cards in the colour scheme chosen in Settings > Appearance ([THEME.md](THEME.md), "Colour
+  schemes"), the accent chosen there (else the scheme's, else the operating system's, else Yggdrasil's purple) as the chosen
+  card's outline, rounded corners as on the windows. The icon is the one the app's desktop
   entry names (found from the window's app id, then the entry's StartupWMClass, as the dock finds it), from the icon pack chosen
   in Settings, hicolor or Liki; an app without one gets the first letter of its name in an accent circle.
 - **What each renderer does.** Both renderers draw the cards the same way: each picture is the window's own texture, scaled

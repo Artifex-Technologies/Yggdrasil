@@ -103,23 +103,90 @@ pub struct Scene<'a> {
 pub struct Look {
     pub text: f32,
     pub high_contrast: bool,
+    /// The colours outside high contrast.
+    pub tones: Tones,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { text: 1.0, high_contrast: false }
+        Look { text: 1.0, high_contrast: false, tones: Tones::USUAL }
     }
 }
 
 impl Look {
     pub fn of(a: &yggdrasil_conf::greeter::Access) -> Look {
-        Look { text: f32::from(a.text_scale) / 100.0, high_contrast: a.high_contrast }
+        Look { text: f32::from(a.text_scale) / 100.0, high_contrast: a.high_contrast, ..Look::default() }
     }
 
-    /// The signed-in account's own choice (its panel.conf), as the lock screen draws it.
+    /// The signed-in account's own choice (its panel.conf and its colour scheme), as the lock screen draws it.
     pub fn own() -> Look {
-        Look::of(&yggdrasil_conf::greeter::Access::of(&yggdrasil_conf::PanelConf::load()))
+        Look::chosen(&yggdrasil_conf::PanelConf::load(), &yggdrasil_conf::appearance::load())
     }
+
+    fn chosen(panel: &yggdrasil_conf::PanelConf, look: &yggdrasil_conf::appearance::Appearance) -> Look {
+        Look { tones: Tones::of(look.scheme()), ..Look::of(&yggdrasil_conf::greeter::Access::of(panel)) }
+    }
+}
+
+/// What the designs draw over a wallpaper or a dark ground of their own: the usual colours, or a colour scheme's dark ones (YGG-603).
+/// What a design is a picture of has the same colours in every scheme: the doors' paper and wood, the dark that the characters fall in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tones {
+    pub text: Rgba,
+    dim: Rgba,
+    hint: Rgba,
+    /// The date beside the big clock.
+    date: Rgba,
+    /// Where there is no wallpaper, and beside the on-screen keyboard.
+    ground: Rgba,
+    /// Split's panel, laid thinly over the wallpaper, and the block under the on-screen keyboard's keys.
+    pub panel: Rgba,
+    /// A list or a box over the design.
+    pub list: Rgba,
+    /// Classic: its ground, the clock, the date, the name.
+    classic: [Rgba; 4],
+}
+
+impl Tones {
+    pub const USUAL: Tones = Tones {
+        text: (240, 236, 250, 255),
+        dim: (190, 184, 208, 255),
+        hint: (190, 184, 205, 200),
+        date: (230, 226, 240, 220),
+        ground: (12, 9, 22, 255),
+        panel: (14, 10, 26, 255),
+        list: (22, 18, 36, 255),
+        classic: [(10, 10, 16, 255), (240, 240, 246, 255), (160, 160, 176, 255), (200, 200, 214, 255)],
+    };
+
+    /// Those of the scheme chosen in Settings > Appearance.
+    pub fn own() -> Tones {
+        Tones::of(yggdrasil_conf::appearance::load().scheme())
+    }
+
+    pub fn of(scheme: &yggdrasil_conf::scheme::Scheme) -> Tones {
+        if scheme.is_usual() {
+            return Tones::USUAL;
+        }
+        let c = scheme.colours(true);
+        let n = |[r, g, b]: [u8; 3]| (r, g, b, 255);
+        let (text, dim, ground) = (n(c.text), n(c.dim), n(c.strip));
+        Tones {
+            text,
+            dim,
+            hint: at(dim, 225),
+            date: at(text, 220),
+            ground,
+            panel: ground,
+            list: n(c.side),
+            classic: [ground, text, dim, text],
+        }
+    }
+}
+
+/// `c` at opacity `a`.
+pub fn at((r, g, b, _): Rgba, a: u8) -> Rgba {
+    (r, g, b, a)
 }
 
 /// A power button as the login screen shows it: its label (the question while it asks), and whether it has the keyboard
@@ -131,8 +198,6 @@ pub struct PowerButton<'a> {
     pub asking: bool,
 }
 
-const TEXT: Rgba = (240, 236, 250, 255);
-const DIM: Rgba = (190, 184, 208, 255);
 const WHITE: Rgba = (255, 255, 255, 255);
 const BLACK: Rgba = (0, 0, 0, 255);
 /// Dim text in high contrast: 15:1 on black.
@@ -168,9 +233,9 @@ pub fn ink(s: &Scene) -> Ink {
     } else {
         Ink {
             hc: false,
-            text: TEXT,
-            dim: DIM,
-            hint: (190, 184, 205, 200),
+            text: s.look.tones.text,
+            dim: s.look.tones.dim,
+            hint: s.look.tones.hint,
             error: (240, 110, 110, 255),
             accent: s.accent,
             on_accent: on(s.accent),
@@ -194,12 +259,16 @@ fn paper_ink(s: &Scene) -> Ink {
         return usual;
     }
     if s.evening {
-        // (the lamplit paper is lighter than the grounds of the other designs, and warm)
+        // (the lamplit paper is lighter than the grounds of the other designs, and warm; an accent for those may be too dark on it)
+        let rgb = |c: Rgba| [c.0, c.1, c.2];
+        let [r, g, b] = yggdrasil_conf::contrast::toward(rgb(usual.accent), &[rgb(LAMPLIT)], yggdrasil_conf::contrast::LINES);
         return Ink {
             text: (250, 241, 226, 255),
-            dim: (218, 206, 190, 255),
+            dim: (235, 225, 211, 255),
             hint: (240, 231, 218, 255),
             error: (255, 178, 168, 255),
+            accent: (r, g, b, 255),
+            on_accent: on((r, g, b, 255)),
             ..usual
         };
     }
@@ -289,7 +358,8 @@ fn background(pix: &mut Pixmap, s: &Scene, dim: u8) {
         pix.fill(Color::BLACK);
         return;
     }
-    pix.fill(Color::from_rgba8(12, 9, 22, 255));
+    let (r, g, b, _) = s.look.tones.ground;
+    pix.fill(Color::from_rgba8(r, g, b, 255));
     if let Some(w) = s.wall {
         pix.draw_pixmap(0, 0, w.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
@@ -458,14 +528,14 @@ pub fn paint_all(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> 
     let (w, h) = (pix.width(), pix.height());
     let k = s.look.text;
     let ink = if d == Design::Doors { paper_ink(s) } else { ink(s) };
-    let colours = keyboard_colours(&ink);
+    let colours = keyboard_colours(&ink, &s.look.tones);
     let mut hits = Hits { design_h: h as f32, ..Default::default() };
     let field = match kb.shown.then(|| kb.area(w as f32, h as f32, k)) {
         Some((_, top, _, _)) => {
             let top_h = (top.floor() as u32).clamp(1, h);
             let Some(mut upper) = Pixmap::new(w, top_h) else { return hits };
             let field = paint(d, &mut upper, s);
-            let bg = ink.or((12, 9, 22, 255), BLACK);
+            let bg = ink.or(s.look.tones.ground, BLACK);
             // (clear above it where the characters fall)
             pix.fill(Color::TRANSPARENT);
             if let Some(strip) = Rect::from_xywh(0.0, top_h as f32, w as f32, (h - top_h) as f32) {
@@ -484,8 +554,16 @@ pub fn paint_all(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> 
     hits
 }
 
-fn keyboard_colours(ink: &Ink) -> osk::Colours {
-    osk::Colours { high_contrast: ink.hc, accent: ink.accent, on_accent: ink.on_accent, button: (ink.fill, ink.text) }
+fn keyboard_colours(ink: &Ink, tones: &Tones) -> osk::Colours {
+    let block = ink.or(at(tones.panel, 235), BLACK);
+    // (the block is dark by day too, where the doors have the accent for light paper)
+    let [r, g, b] = yggdrasil_conf::contrast::toward(
+        [ink.accent.0, ink.accent.1, ink.accent.2],
+        &[[block.0, block.1, block.2]],
+        yggdrasil_conf::contrast::LINES,
+    );
+    let accent = (r, g, b, 255);
+    osk::Colours { high_contrast: ink.hc, accent, on_accent: ink.or(on(accent), BLACK), block, button: (ink.fill, ink.text) }
 }
 
 /// The power buttons' height, the room around them and between them, and their text size (the login screen's drop-downs,
@@ -566,7 +644,7 @@ fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
         (h * 0.028).max(16.0) * t.min(1.5),
         76.0 * h / 1080.0 + 8.0,
         h - 64.0 * h / 1080.0 - big * 0.25 + 4.0,
-        ink.or((230, 226, 240, 220), HC_DIM),
+        ink.or(s.look.tones.date, HC_DIM),
         &s.date,
     );
     // the panel: the wallpaper blurred and darkened, a dark wash over it, a thin edge on its left (high contrast: black, the
@@ -586,7 +664,8 @@ fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
                 Some(&panel_mask(pix.width(), pix.height(), px)),
             );
         }
-        pix.fill_rect(Rect::from_xywh(px, 0.0, pw, h).unwrap(), &flat(14, 10, 26, 150), Transform::identity(), None);
+        let (r, g, b, _) = s.look.tones.panel;
+        pix.fill_rect(Rect::from_xywh(px, 0.0, pw, h).unwrap(), &flat(r, g, b, 150), Transform::identity(), None);
     }
     let edge = ink.or((255, 255, 255, 36), WHITE);
     pix.fill_rect(Rect::from_xywh(px, 0.0, 1.0, h).unwrap(), &flat(edge.0, edge.1, edge.2, edge.3), Transform::identity(), None);
@@ -616,18 +695,19 @@ fn classic(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let ink = ink(s);
     let t = text_scale(s, h);
-    let bg = ink.or((10, 10, 16, 255), BLACK);
+    let [ground, clock, date, name] = s.look.tones.classic;
+    let bg = ink.or(ground, BLACK);
     pix.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
     let f = s.fonts;
     let k = h / 720.0;
     let tw = draw::text_width(&f.bold, 104.0 * k, &s.time);
-    draw::draw_text(pix, &f.bold, 104.0 * k, (w - tw) / 2.0, h * 0.26, ink.or((240, 240, 246, 255), WHITE), &s.time);
+    draw::draw_text(pix, &f.bold, 104.0 * k, (w - tw) / 2.0, h * 0.26, ink.or(clock, WHITE), &s.time);
     let dw = draw::text_width(&f.regular, 24.0 * k, &s.date);
-    draw::draw_text(pix, &f.regular, 24.0 * k, (w - dw) / 2.0, h * 0.26 + 76.0 * k, ink.or((160, 160, 176, 255), HC_DIM), &s.date);
+    draw::draw_text(pix, &f.regular, 24.0 * k, (w - dw) / 2.0, h * 0.26 + 76.0 * k, ink.or(date, HC_DIM), &s.date);
     let (fw, fh) = ((380.0 * k * t).min(w - 40.0), 52.0 * k * t);
     let (fx, fy) = ((w - fw) / 2.0, h * 0.58);
     let uw = draw::text_width(&f.bold, 18.0 * k * t, s.user);
-    draw::draw_text(pix, &f.bold, 18.0 * k * t, (w - uw) / 2.0, fy - 26.0 * k * t, ink.or((200, 200, 214, 255), WHITE), s.user);
+    draw::draw_text(pix, &f.bold, 18.0 * k * t, (w - uw) / 2.0, fy - 26.0 * k * t, ink.or(name, WHITE), s.user);
     field(pix, s, &ink, (fx, fy, fw, fh));
     let mw = draw::text_width(&f.regular, 16.0 * t, s.message);
     message(pix, s, &ink, (w - mw) / 2.0, fy + fh + 34.0 * k * t, 16.0 * t);
@@ -916,7 +996,7 @@ pub fn doors_apart(s: &Scene, w: u32, h: u32) -> Option<(Pixmap, Vec<DoorPicture
     shades(&mut all, &parts);
     let ink = paper_ink(s);
     let field = leaves(&mut all, s, &parts, &ink, t);
-    osk::draw_button(&mut all, osk::button_rect(field, w as f32, s.look.text), false, &keyboard_colours(&ink));
+    osk::draw_button(&mut all, osk::button_rect(field, w as f32, s.look.text), false, &keyboard_colours(&ink, &s.look.tones));
     let wide = shade(h as f32) as u32;
     let (top, high) = (parts.wide.1 as u32, parts.wide.3 as u32);
     let cut = |x: u32, to: u32| Some(((x, top), all.clone_rect(tiny_skia::IntRect::from_xywh(x as i32, top as i32, to - x, high)?)?));
@@ -1090,10 +1170,16 @@ pub fn current_hour() -> u32 {
     }
 }
 
-/// The desktop's accent colour (Settings > Appearance), else the operating system's default (its branding), else Yggdrasil's.
-pub fn accent() -> (u8, u8, u8, u8) {
-    let a = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
-    (a[0], a[1], a[2], 255)
+/// The desktop's accent colour (Settings > Appearance), else the operating system's default (its branding), else Yggdrasil's: for the lock
+/// screen's design D, or for a dark ground, which the login screen, the start messages and every design but the doors by day have whatever
+/// the style is.
+pub fn accent(d: Option<Design>) -> Rgba {
+    accent_of(&yggdrasil_conf::appearance::load(), d)
+}
+
+fn accent_of(look: &yggdrasil_conf::appearance::Appearance, d: Option<Design>) -> Rgba {
+    let [r, g, b] = look.accent_on(look.dark || d != Some(Design::Doors));
+    (r, g, b, 255)
 }
 
 #[cfg(test)]
@@ -1190,7 +1276,7 @@ mod tests {
             return;
         };
         for (_, d) in ALL {
-            for look in [Look::default(), Look { text: 1.5, high_contrast: true }] {
+            for look in [Look::default(), Look { text: 1.5, high_contrast: true, ..Look::default() }] {
                 for (w, h) in [(1280, 720), (1920, 1080), (800, 1280)] {
                     let mut pix = Pixmap::new(w, h).unwrap();
                     let scene = Scene {
@@ -1242,7 +1328,7 @@ mod tests {
         assert_eq!(readable_on_black((250, 250, 250, 255)), (250, 250, 250, 255), "bright enough already");
         assert_eq!(
             Look::of(&yggdrasil_conf::greeter::Access { text_scale: 150, high_contrast: true }),
-            Look { text: 1.5, high_contrast: true }
+            Look { text: 1.5, high_contrast: true, ..Look::default() }
         );
     }
 
@@ -1256,7 +1342,7 @@ mod tests {
             let c = p.pixel(x, y).unwrap();
             (c.red(), c.green(), c.blue())
         };
-        let p = split_with(&fonts, None, Some("EU"), Look { text: 1.5, high_contrast: true });
+        let p = split_with(&fonts, None, Some("EU"), Look { text: 1.5, high_contrast: true, ..Look::default() });
         // no wallpaper, no shades: black; the panel's edge white
         assert_eq!(at(&p, 10, 10), (0, 0, 0));
         assert_eq!(at(&p, 600, 700), (0, 0, 0));
@@ -1302,7 +1388,102 @@ mod tests {
     const SIZES: [(u32, u32); 8] = [(3440, 1440), (1920, 1080), (1366, 768), (1024, 600), (800, 1280), (640, 360), (1280, 440), (640, 198)];
 
     fn looks() -> impl Iterator<Item = Look> {
-        [1.0, 1.5, 2.5].into_iter().flat_map(|text| [false, true].map(|high_contrast| Look { text, high_contrast }))
+        [1.0, 1.5, 2.5].into_iter().flat_map(|text| [false, true].map(|high_contrast| Look { text, high_contrast, ..Look::default() }))
+    }
+
+    /// YGG-603: a scheme gives the lock screen its dark colours, whatever the desktop's style; every text reads on what it can stand on.
+    #[test]
+    fn a_colour_scheme_reads_on_the_lock_screen() {
+        use yggdrasil_conf::contrast::{ratio, LINES, STATUS, TEXT};
+        use yggdrasil_conf::scheme::{mix, SCHEMES};
+        assert_eq!(Tones::of(&SCHEMES[0]), Tones::USUAL);
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for s in &SCHEMES[1..] {
+            let t = Tones::of(s);
+            let rgb = |c: Rgba| [c.0, c.1, c.2];
+            for ground in [t.ground, t.panel, t.list, t.classic[0]].map(rgb) {
+                // (thin text lets its ground through)
+                let least = |what: &str, c: Rgba, level: f32| {
+                    let r = ratio(mix(ground, rgb(c), f32::from(c.3) / 255.0), ground);
+                    assert!(r >= level, "{}: {what} on {ground:?} is {r:.2}:1", s.id);
+                };
+                least("text", t.text, TEXT);
+                least("the date", t.date, TEXT);
+                least("Classic's clock", t.classic[1], TEXT);
+                least("Classic's name", t.classic[3], TEXT);
+                least("dim text", t.dim, STATUS);
+                least("Classic's date", t.classic[2], STATUS);
+                // (the field lies over the ground)
+                let field = mix(ground, [255; 3], f32::from(FILL.3) / 255.0);
+                assert!(ratio(rgb(t.dim), field) >= STATUS, "{}: the field's words, {:.2}:1", s.id, ratio(rgb(t.dim), field));
+                least("a hint", t.hint, STATUS);
+                // the accent, in both of the desktop's styles
+                for dark in [true, false] {
+                    let look = yggdrasil_conf::appearance::Appearance { dark, accent: None, scheme: s.id };
+                    for d in [None, Some(Design::Split), Some(Design::Characters)] {
+                        least("the accent", accent_of(&look, d), LINES);
+                    }
+                    let scene = Scene { evening: dark, accent: accent_of(&look, Some(Design::Doors)), ..usual(&fonts, Look::default()) };
+                    let ink = paper_ink(&scene);
+                    assert_eq!(ink.on_accent, on(ink.accent));
+                    for paper in if dark { [LAMPLIT, UNLIT] } else { [PAPER; 2] } {
+                        let r = ratio(rgb(ink.accent), rgb(paper));
+                        assert!(r >= LINES, "{}, dark {dark}: the accent on the doors' paper {paper:?}, {r:.2}:1", s.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_designs_are_drawn_in_the_scheme_s_colours() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let ai = Tones::of(yggdrasil_conf::scheme::of("aizome"));
+        let corner = |d: Design, look: Look| {
+            let mut pix = Pixmap::new(1280, 720).unwrap();
+            paint(d, &mut pix, &usual(&fonts, look));
+            let c = pix.pixel(4, 360).unwrap();
+            (c.red(), c.green(), c.blue(), 255)
+        };
+        let look = Look { tones: ai, ..Look::default() };
+        let account = yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() };
+        let own = Look::chosen(&account, &yggdrasil_conf::appearance::parse("scheme = aizome\nstyle = light\n"));
+        assert_eq!((own.tones, own.high_contrast), (ai, true));
+        assert_eq!((corner(Design::Split, look), corner(Design::Split, Look::default())), (ai.ground, Tones::USUAL.ground));
+        assert_eq!((corner(Design::Classic, look), corner(Design::Classic, Look::default())), (ai.classic[0], Tones::USUAL.classic[0]));
+        // high contrast goes before it
+        assert_eq!(corner(Design::Split, Look { high_contrast: true, ..look }), BLACK);
+        let drawn = ink(&usual(&fonts, look));
+        assert_eq!((drawn.text, drawn.dim, drawn.hint), (ai.text, ai.dim, ai.hint));
+        // Split's panel lies over a wallpaper
+        let mut white = Pixmap::new(1280, 720).unwrap();
+        white.fill(Color::WHITE);
+        let split = |look: Look| {
+            let mut pix = Pixmap::new(1280, 720).unwrap();
+            paint(Design::Split, &mut pix, &Scene { wall: Some(&white), blurred: Some(&white), ..usual(&fonts, look) });
+            // (between the field and the screen's edge)
+            let c = pix.pixel(1270, 360).unwrap();
+            [c.red(), c.green(), c.blue()]
+        };
+        for look in [look, Look::default()] {
+            let (p, seen) = (look.tones.panel, split(look));
+            let want = yggdrasil_conf::scheme::mix([255; 3], [p.0, p.1, p.2], 150.0 / 255.0);
+            assert!(seen.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2), "the panel over white: {seen:?}, not {want:?}");
+        }
+        // beside and under the on-screen keyboard
+        let mut pix = Pixmap::new(1280, 720).unwrap();
+        let kb = osk::Keyboard { shown: true, ..Default::default() };
+        paint_all(Design::Split, &mut pix, &usual(&fonts, look), &kb);
+        let c = pix.pixel(1, 718).unwrap();
+        assert_eq!((c.red(), c.green(), c.blue(), 255), ai.ground);
+        let ink = ink(&usual(&fonts, look));
+        assert_eq!(keyboard_colours(&ink, &look.tones).block, at(ai.panel, 235));
     }
 
     #[test]
@@ -1311,8 +1492,9 @@ mod tests {
             eprintln!("skipped: no fonts (fc-match)");
             return;
         };
-        for (evening, paper) in [(false, PAPER), (true, LAMPLIT), (true, UNLIT)] {
-            let ink = paper_ink(&Scene { evening, ..usual(&fonts, Look::default()) });
+        let schemes = yggdrasil_conf::scheme::SCHEMES.iter().map(|s| (s.id, Look { tones: Tones::of(s), ..Look::default() }));
+        for ((scheme, look), (evening, paper)) in schemes.flat_map(|s| [(false, PAPER), (true, LAMPLIT), (true, UNLIT)].map(|p| (s, p))) {
+            let ink = paper_ink(&Scene { evening, ..usual(&fonts, look) });
             // (some of what lies under a colour shows through it: the field's ground lies over the paper)
             let over =
                 |under: u8, c: u8, alpha: u8| ((u32::from(c) * u32::from(alpha) + u32::from(under) * (255 - u32::from(alpha))) / 255) as u8;
@@ -1322,12 +1504,13 @@ mod tests {
                 ("the time", ink.text, paper),
                 ("the date", ink.dim, paper),
                 ("a message", ink.error, paper),
-                ("the field's words", ink.hint, field),
+                ("a hint", ink.hint, paper),
+                ("the field's words", ink.dim, field),
                 ("the dots", ink.text, field),
             ] {
                 let c = [over(ground.0, c.0, c.3), over(ground.1, c.1, c.3), over(ground.2, c.2, c.3)];
                 let ratio = yggdrasil_conf::contrast::ratio(c, [ground.0, ground.1, ground.2]);
-                assert!(ratio >= 4.5, "{what} on {paper:?}: {ratio:.2}");
+                assert!(ratio >= 4.5, "{what} on {paper:?}, {scheme}: {ratio:.2}");
             }
         }
     }
@@ -1357,7 +1540,12 @@ mod tests {
                     };
                     paint_all(Design::Doors, &mut pix, &s, &osk::Keyboard::default());
                     let field = doors(&mut blank, &nothing);
-                    osk::draw_button(&mut blank, osk::button_rect(field, w as f32, look.text), false, &keyboard_colours(&paper_ink(&s)));
+                    osk::draw_button(
+                        &mut blank,
+                        osk::button_rect(field, w as f32, look.text),
+                        false,
+                        &keyboard_colours(&paper_ink(&s), &s.look.tones),
+                    );
                     let Doors { wide: paper, narrow } = Doors::of(w as f32, h as f32, text_scale(&s, h as f32));
                     let what = format!("{look:?} {w}x{h}");
                     // what is to be seen between the two is at least four times the narrow one
@@ -1422,7 +1610,7 @@ mod tests {
         // (with the on-screen keyboard too: what is left of 1366x768, 1280x720 and 1024x768)
         for (w, h) in [(1366u32, 768u32), (1280, 720), (1024, 600), (800, 1280), (1080, 1920), (1366, 422), (1280, 440), (1024, 428)] {
             for text in [1.0, 1.5, 1.75, 2.0, 2.5] {
-                let look = Look { text, high_contrast: false };
+                let look = Look { text, high_contrast: false, ..Look::default() };
                 let hint = "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user";
                 let of = |message, characters| Scene { message, characters, power: &power, ..usual(&fonts, look) };
                 let (mut said, mut silent, mut plain) =

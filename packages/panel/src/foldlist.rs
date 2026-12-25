@@ -158,7 +158,7 @@ pub fn paint(
             Which::Addon(id) => {
                 let Some((_, a)) = pills::addon(m, id) else { continue };
                 addon = Some(a);
-                let col = a.level.colour(text);
+                let col = a.level.colour(text, m.dark);
                 if !pills::draw_icon(pix, s, icons, a, (((x + ICON_X) * s) as i32, mid * s), ICON, col) {
                     if let Some(p) = a.ring {
                         paint::stroke_arc(pix, centre.0 * s, centre.1 * s, 6.5 * s, 2.4 * s, 1.0, (text.0, text.1, text.2, 60));
@@ -170,7 +170,7 @@ pub fn paint(
             Which::Battery => {
                 let Some((_, a, pct, charging)) = pills::battery(m) else { continue };
                 addon = Some(a);
-                crate::shell::draw_battery(pix, s, x + 11.0, mid, pct, charging, a.level, text);
+                crate::shell::draw_battery(pix, s, x + 11.0, mid, pct, charging, a.level, (text, m.dark));
                 a.name.as_str()
             }
             Which::Bluetooth => {
@@ -189,7 +189,7 @@ pub fn paint(
             let own = paint::text_width(&fonts.regular, 13.0, name).min(room * 0.6);
             let says = crate::fylgja::fit(&fonts.regular, 12.0 * s, &a.display(m.now_secs), (room - own - 12.0) * s);
             let wide = paint::text_width(&fonts.regular, 12.0, &pills::measured(a, m.now_secs, &fonts.regular)).min(room - own - 12.0);
-            paint::draw_text(pix, &fonts.regular, 12.0 * s, (x + cw - 14.0 - wide) * s, mid * s, a.level.colour(dim), &says);
+            paint::draw_text(pix, &fonts.regular, 12.0 * s, (x + cw - 14.0 - wide) * s, mid * s, a.level.colour(dim, m.dark), &says);
             room -= wide + 12.0;
         }
         let name = crate::fylgja::fit(&fonts.regular, 13.0 * s, name, room * s);

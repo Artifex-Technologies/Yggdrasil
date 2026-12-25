@@ -801,7 +801,7 @@ fn the_switcher_draws_only_when_something_changes_and_nothing_once_closed() {
     assert_eq!(frames_drawn(&comp), closed, "nothing drawn once closed");
 }
 
-/// The switcher's dark panel (switcher.rs, `PANEL`): what the hint is drawn in.
+/// The switcher's dark panel (switcher.rs, `Tones::of`): what the hint is drawn in.
 const PANEL: (u8, u8, u8) = (18, 18, 26);
 
 #[test]

@@ -108,7 +108,7 @@ impl eframe::App for App {
                 }
             }
         }
-        let pal = theme::palette(theme::system_dark());
+        let pal = theme::palette_for(theme::system_dark(), theme::system_accent());
         ui.add_space(8.0);
         match self.screen {
             Screen::Finished => {

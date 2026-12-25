@@ -504,7 +504,7 @@ fn main() {
         std::process::exit(1);
     };
     let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
-    let accent = design::accent();
+    let accent = design::accent(None);
     let mut app = App {
         compositor,
         shm,

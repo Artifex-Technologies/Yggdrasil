@@ -1721,7 +1721,7 @@ fn dim() -> Rgba {
 
 /// The list's colours on the notch's card, which is black whatever the style (`quick::pal` has the pane's, which follow it).
 pub fn on_black() -> Pal {
-    let p = quick::pal(true);
+    let p = Pal { accent: paint::night_accent(255), on_accent: paint::on_night_accent(), ..quick::pal(true) };
     if paint::high_contrast() {
         return p;
     }
@@ -1944,7 +1944,7 @@ pub fn paint_caret(pix: &mut Pixmap, s: f32, at: (f32, f32), whole: bool, p: &Pa
     crate::centre::caret(pix, s, at, whole, if over(pointer, r) { p.text } else { p.dim });
     if focus {
         let (x, y, w) = ((r.0 + 1.75) * s, (r.1 + 1.75) * s, (CARET - 3.5) * s);
-        paint::stroke_rounded(pix, x, y, w, w, 6.0 * s, 1.5 * s, paint::accent(255));
+        paint::stroke_rounded(pix, x, y, w, w, 6.0 * s, 1.5 * s, p.accent);
     }
     r
 }
@@ -1993,7 +1993,7 @@ pub fn paint_list(
     let dw = paint::text_width(&fonts.regular, 11.0 * s, dl) / s + 18.0;
     let db = (ax + aw / 2.0 - dw / 2.0 + 20.0, fy, dw, 22.0);
     let (ground, ink) = match (store.dnd, over(pointer, db)) {
-        (true, _) => (paint::accent(255), paint::on_accent()),
+        (true, _) => (p.accent, p.on_accent),
         (false, hot) => (if hot { p.hot } else { p.tile }, p.text),
     };
     paint::fill_rounded(pix, db.0 * s, db.1 * s, db.2 * s, db.3 * s, 11.0 * s, ground);
@@ -2083,7 +2083,7 @@ fn paint_row(
             if own.is_none() {
                 let badge = g.items.len().to_string();
                 let bw = (paint::text_width(bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
-                let (ground, ink) = if urgent { (tones::status().red, WHITE) } else { (paint::accent(255), paint::on_accent()) };
+                let (ground, ink) = if urgent { (tones::status().red, WHITE) } else { (p.accent, p.on_accent) };
                 paint::fill_rounded(pix, (right - bw) * s, (y + 27.0) * s, bw * s, 17.0 * s, 8.5 * s, ground);
                 let lw = paint::text_width(bold, 10.5 * s, &badge);
                 paint::draw_text(pix, bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, ink, &badge);
@@ -2141,12 +2141,12 @@ fn paint_row(
     }
 }
 
-/// How an app's buttons look: their text and ground, their outline if they have one, and the text of the one pointed at (its
-/// ground is the accent).
+/// How an app's buttons look: their text and ground, their outline if they have one, and the ground and text of the one pointed at.
 pub struct ButtonLook {
     pub ink: Rgba,
     pub ground: Rgba,
     pub line: Option<Rgba>,
+    pub accent: Rgba,
     pub lit: Rgba,
 }
 
@@ -2154,7 +2154,13 @@ impl ButtonLook {
     /// On a card in these colours; outlined with high contrast.
     pub fn of(p: &Pal) -> ButtonLook {
         let hc = paint::high_contrast();
-        ButtonLook { ink: p.text, ground: if hc { p.tile } else { p.track }, line: hc.then_some(p.border), lit: paint::on_accent() }
+        ButtonLook {
+            ink: p.text,
+            ground: if hc { p.tile } else { p.track },
+            line: hc.then_some(p.border),
+            accent: p.accent,
+            lit: p.on_accent,
+        }
     }
 }
 
@@ -2180,7 +2186,7 @@ pub fn paint_buttons(
         let b = (x, at.1, widths[i], 26.0);
         let label = if b.2 < wanted[i] { &fit(&fonts.bold, 11.5 * s, label, (b.2 - 24.0) * s) } else { label };
         let on = lit(i, b);
-        let (ground, ink) = if on { (paint::accent(255), look.lit) } else { (look.ground, look.ink) };
+        let (ground, ink) = if on { (look.accent, look.lit) } else { (look.ground, look.ink) };
         paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 13.0 * s, ground);
         // an outline of `width` (in units) `out` units outside the button
         let mut line = |out: f32, width: f32, c: Rgba| {
@@ -2191,7 +2197,7 @@ pub fn paint_buttons(
             line(0.0, 1.0, c);
         }
         if focus == Some(i) {
-            line(3.0, 1.5, paint::accent(255));
+            line(3.0, 1.5, look.accent);
         }
         paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, ink, label);
         out.push(b);
@@ -2761,7 +2767,7 @@ pub fn paint_toasts(
                     (f.3 - 1.0) * s,
                     13.0 * s,
                     s,
-                    paint::accent(255),
+                    paint::night_accent(255),
                 );
             }
             let inner = (f.2 - 24.0) * s;
@@ -2783,7 +2789,7 @@ pub fn paint_toasts(
             }
             // a caret that stands still (a blinking one would wake the panel twice a second)
             if typing {
-                paint::fill_rounded(pix, caret_x * s, (f.1 + 6.0) * s, (1.5 * s).max(1.0), 14.0 * s, 0.0, paint::accent(255));
+                paint::fill_rounded(pix, caret_x * s, (f.1 + 6.0) * s, (1.5 * s).max(1.0), 14.0 * s, 0.0, paint::night_accent(255));
             }
             hits.push(Hit { rect: phys(f), action: Action::ToastReply(n.id) });
             let b = (right - sw, ry, sw, 26.0);
@@ -2796,7 +2802,7 @@ pub fn paint_toasts(
                 b.3 * s,
                 13.0 * s,
                 match (ready, hover == Some(fi + 1)) {
-                    (true, _) => paint::accent(255),
+                    (true, _) => paint::night_accent(255),
                     (false, true) => tones::white(40),
                     (false, false) => tones::white(28),
                 },
@@ -2807,7 +2813,7 @@ pub fn paint_toasts(
                 11.5 * s,
                 (b.0 + 12.0) * s,
                 (b.1 + 13.0) * s,
-                if ready { paint::on_accent() } else { dim() },
+                if ready { paint::on_night_accent() } else { dim() },
                 send,
             );
             hits.push(Hit { rect: phys(b), action: Action::ToastSend(n.id) });

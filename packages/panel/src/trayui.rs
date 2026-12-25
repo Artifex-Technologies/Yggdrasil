@@ -216,7 +216,15 @@ pub fn paint(
     let mut hits = vec![];
     for r in &rows {
         if r.sep {
-            paint::fill_rounded(pix, (cx + 12.0) * s, (y + SEP_H / 2.0) * s, (CARD_W - 24.0) * s, s.max(1.0), 0.5, tones::white(30));
+            paint::fill_rounded(
+                pix,
+                (cx + 12.0) * s,
+                (y + SEP_H / 2.0) * s,
+                (CARD_W - 24.0) * s,
+                s.max(1.0),
+                0.5,
+                tones::veil(model.dark, 30, 30),
+            );
             y += SEP_H;
             continue;
         }

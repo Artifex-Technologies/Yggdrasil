@@ -77,7 +77,7 @@ impl Look {
     pub fn load() -> Look {
         let a = yggdrasil_conf::appearance::load();
         let p = yggdrasil_conf::PanelConf::load();
-        Look { controls: p.layout, ..Look::new(a.accent, a.dark, p.reduce_motion) }
+        Look { controls: p.layout, ..Look::new(Some(a.accent()), a.dark, p.reduce_motion) }
     }
 
     /// The files it is read from, to read it again when one changes.

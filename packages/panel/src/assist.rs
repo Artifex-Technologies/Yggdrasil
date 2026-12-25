@@ -128,7 +128,7 @@ pub fn paint(
             continue;
         }
         paint::fill_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, tones::at(tones::night().well, 200));
-        paint::stroke_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, 2.0 * scale, paint::accent(220));
+        paint::stroke_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, 2.0 * scale, paint::night_accent(220));
         let head = "Choose a window for this space";
         paint::draw_text(pix, &fonts.bold, 14.0 * scale, (r.0 + 24.0) * scale, (r.1 + 26.0) * scale, tones::of(true).text, head);
         let hint = "Click elsewhere or Esc to stop";
@@ -159,7 +159,7 @@ pub fn paint(
                     t.3 * scale,
                     10.0 * scale,
                     2.0 * scale,
-                    paint::accent(255),
+                    paint::night_accent(255),
                 );
             }
             let app = apps::for_app_id(apps_list, &win.class);

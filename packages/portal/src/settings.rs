@@ -21,7 +21,7 @@ pub enum PortalError {
 /// The appearance values, as the portal specification wants them: color-scheme 1 dark / 2 light, accent-color as three 0..1
 /// doubles, contrast 0 (normal).
 pub fn values(a: &yggdrasil_conf::appearance::Appearance) -> Vec<(&'static str, OwnedValue)> {
-    let [r, g, b] = a.accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
+    let [r, g, b] = a.accent();
     let f = |x: u8| x as f64 / 255.0;
     vec![
         ("color-scheme", OwnedValue::from(if a.dark { 1u32 } else { 2u32 })),
@@ -135,11 +135,11 @@ mod tests {
 
     #[test]
     fn values_follow_the_spec() {
-        let v = values(&Appearance { dark: false, accent: Some([255, 0, 51]) });
+        let v = values(&Appearance { dark: false, accent: Some([255, 0, 51]), ..Appearance::default() });
         assert_eq!(u32::try_from(&v[0].1).unwrap(), 2, "light is 2");
         let (r, g, b): (f64, f64, f64) = v[1].1.try_clone().unwrap().try_into().unwrap();
         assert_eq!((r, g, b), (1.0, 0.0, 0.2));
-        assert_eq!(u32::try_from(&values(&Appearance { dark: true, accent: None })[0].1).unwrap(), 1, "dark is 1");
+        assert_eq!(u32::try_from(&values(&Appearance::default())[0].1).unwrap(), 1, "dark is 1");
     }
 
     #[test]

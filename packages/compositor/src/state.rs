@@ -2833,7 +2833,7 @@ impl App {
                 // one card is shown too (as Windows does), chosen; letting go of Alt then brings its window forward
                 let i = if dir > 0 { 1.min(entries.len() - 1) } else { entries.len() - 1 };
                 self.end_hint();
-                self.switcher = Some(switcher::Switcher::new(entries, i, self.switcher_output(), accent()));
+                self.switcher = Some(switcher::Switcher::new(entries, i, self.switcher_output(), switcher::Tones::load()));
                 // the keyboard is the switcher's while it is open, as on Windows, KWin and Mutter: the window leaves it now
                 // (wl_keyboard.leave; an X11 window loses the X input focus), so the keys meant for the switcher, Alt's release
                 // among them, reach no program. The window kept it before, saw Alt go down and up with nothing between, took
@@ -3386,7 +3386,7 @@ impl App {
             if let Some((ws, sel)) = self.chooser {
                 if self.chooser_art.as_ref().map(|(k, _)| *k != (ws, sel)).unwrap_or(true) {
                     if let Some(f) = &self.fonts {
-                        self.chooser_art = Some(((ws, sel), switcher::make_chooser(f, ws, sel, accent())));
+                        self.chooser_art = Some(((ws, sel), switcher::make_chooser(f, ws, sel, &switcher::Tones::load())));
                     }
                 }
                 if let Some((_, buf)) = &self.chooser_art {
@@ -5169,13 +5169,6 @@ impl App {
         }
         t.send_pending_configure();
     }
-}
-
-/// The accent for the switcher and chooser: the one chosen in Settings > Appearance, else the operating system's default (its
-/// branding), else Yggdrasil's. Read when one of them is drawn anew.
-fn accent() -> (u8, u8, u8) {
-    let a = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
-    (a[0], a[1], a[2])
 }
 
 #[cfg(test)]

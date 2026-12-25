@@ -804,7 +804,7 @@ impl App {
             message: message.to_string(),
             hint,
             waiting: self.lock_state.waiting(Instant::now()),
-            accent: design::accent(),
+            accent: design::accent(Some(self.design)),
             evening: yggdrasil_conf::appearance::load().dark,
         }
     }
@@ -887,7 +887,7 @@ fn preview(args: &[String]) -> ! {
     let user = get("--user").unwrap_or_else(user_name);
     let message = get("--message").unwrap_or_default();
     let initials = design::initials(&design::full_name(&user), &user);
-    let characters = d.characters(design::accent());
+    let characters = d.characters(design::accent(Some(d)));
     let scene = design::Scene {
         fonts: &fonts,
         user: &user,
@@ -902,10 +902,10 @@ fn preview(args: &[String]) -> ! {
         blurred: blurred.as_ref(),
         avatar: avatar.as_ref(),
         initials: initials.as_deref(),
-        accent: design::accent(),
+        accent: design::accent(Some(d)),
         power: &[],
         field_focus: true,
-        look: design::Look::default(),
+        look: design::Look { tones: design::Tones::own(), ..Default::default() },
         characters: characters.as_ref(),
         falling: false,
         evening: yggdrasil_conf::appearance::load().dark,
@@ -967,7 +967,7 @@ fn main() {
     // "locked" once every screen that is on has shown that (a second at most); no key is taken before.
     let lock = manager.lock(&qh, ());
     let (design, look) = (design::chosen(), design::Look::own());
-    let characters = design.characters(design::accent());
+    let characters = design.characters(design::accent(Some(design)));
     let falls = characters.as_ref().is_some_and(|c| c.atlas.is_some());
     let may_move = !look.high_contrast && !yggdrasil_conf::PanelConf::load().reduce_motion;
     let (click_tx, clicks) = channel::<a11y::Clicked>();
