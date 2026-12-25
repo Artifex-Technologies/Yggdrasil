@@ -1100,6 +1100,15 @@ impl<'a> Ctx<'a> {
         Ok(pycompat::strip(&self.capture(&["blkid", "-s", "UUID", "-o", "value", dev], true)?).to_string())
     }
 
+    /// How /etc/fstab names the file system on DEV. The encrypted disk goes by its name once it is opened, which nothing else has: a
+    /// UUID can be given to a USB stick as well, and udev's link of that name then leads to whichever of the two it saw last.
+    fn in_fstab(&mut self, dev: &str) -> R<String> {
+        if self.opened && dev == format!("/dev/mapper/{}", self.os.mapper) {
+            return Ok(dev.to_string());
+        }
+        Ok(format!("UUID={}", self.uuid_of(dev)?))
+    }
+
     /// uses: (device, role, file system to make or None to keep); a role is the mount point, but for the EFI partition's (the
     /// layout's `esp`). Formats, mounts / first and the rest under it. A new btrfs / gets the subvolumes (@home only when /home
     /// has no partition of its own). Returns the fstab lines.
@@ -1128,18 +1137,18 @@ impl<'a> Ctx<'a> {
             }
             self.run(&strings(&["umount", &target]), None, true)?;
             let opts = "compress=zstd:1,noatime";
-            let ru = self.uuid_of(&root_dev)?;
+            let root = self.in_fstab(&root_dev)?;
             for (sub, place) in &subs {
                 let dst = py::join(&target, place);
                 py::makedirs(&dst)?;
                 self.run(&strings(&["mount", "-o", &format!("{opts},subvol={sub}"), &root_dev, &dst]), None, true)?;
-                fstab.push(format!("UUID={ru} /{place} btrfs {opts},subvol=/{sub} 0 0"));
+                fstab.push(format!("{root} /{place} btrfs {opts},subvol=/{sub} 0 0"));
             }
         } else {
             self.run(&strings(&["mount", &root_dev, &target]), None, true)?;
             self.mounted.push(target.clone());
-            let u = self.uuid_of(&root_dev)?;
-            fstab.push(format!("UUID={u} / {} noatime 0 1", root_fs.unwrap_or_default()));
+            let root = self.in_fstab(&root_dev)?;
+            fstab.push(format!("{root} / {} noatime 0 1", root_fs.unwrap_or_default()));
         }
         let layout = self.layout;
         let mut rest: Vec<&Use> = uses.iter().filter(|u| u.1 != "/" && u.1 != "swap").collect();

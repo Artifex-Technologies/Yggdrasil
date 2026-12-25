@@ -885,6 +885,8 @@ above:
   system's.
 - Step 3, for an encrypted disk: the password's key slot is Argon2id calibrated to 2 s with cryptsetup's own threads and
   memory (`--pbkdf argon2id --iter-time 2000`), since GRUB never reads it ("The encrypted disk's key slots", below).
+- Step 6, fstab: what is on the encrypted disk goes by the name it is opened under, `/dev/mapper/<id>-root`, on every boot loader.
+  By its UUID a file system on any other disk, a stick's for one, could be mounted at `/home` in its place.
 - Step 6, right after fstab: `/etc/kernel/cmdline`, one line (0644): the OS's `kernel_options`, `root=UUID=<uuid>` (on an
   encrypted disk `root=/dev/mapper/<id>-root`, the name the disk is opened under, and no `rd.luks` words),
   `rootflags=subvol=@` on btrfs, and `rw`. It is there before anything can build an image (the OS's `cleanup` may), so no
