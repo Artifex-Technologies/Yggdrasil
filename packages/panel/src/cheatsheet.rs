@@ -5,23 +5,11 @@ use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::shortcuts::{self, Shortcut, GROUPS};
 
 use crate::paint::{self, Fonts};
-use crate::tones;
+use crate::{shell, tones};
 
 /// The live shortcuts: the compositor's bindings, through yggdrasil-wm (none when no compositor answers).
 pub fn load() -> Vec<Shortcut> {
     yggdrasil_wm::Desk::detect().and_then(|d| d.binds()).map(|b| shortcuts::list(&b)).unwrap_or_default()
-}
-
-/// `text` cut to fit `max` pixels, with an ellipsis.
-fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
-    if paint::text_width(font, size, text) <= max {
-        return text.to_string();
-    }
-    let mut t: String = text.to_string();
-    while !t.is_empty() && paint::text_width(font, size, &format!("{t}…")) > max {
-        t.pop();
-    }
-    format!("{}…", t.trim_end())
 }
 
 /// The card over the whole surface (`s` is its scale).
@@ -80,12 +68,12 @@ pub fn paint(pix: &mut Pixmap, s: f32, list: &[Shortcut], dark: bool, fonts: &Fo
             if y + row_h > bottom {
                 break;
             }
-            let keys = fit(&fonts.bold, 12.0 * s, &r.keys, (cw * 0.45) * s);
+            let keys = shell::fit_text(&fonts.bold, 12.0 * s, &r.keys, (cw * 0.45) * s);
             let kw = paint::text_width(&fonts.bold, 12.0 * s, &keys) / s;
             paint::fill_rounded(pix, gx * s, (y + 2.0) * s, (kw + 14.0) * s, 21.0 * s, 6.0 * s, pill);
             paint::draw_text(pix, &fonts.bold, 12.0 * s, (gx + 7.0) * s, (y + 12.5) * s, text, &keys);
             let tx = gx + kw + 24.0;
-            let what = fit(&fonts.regular, 12.5 * s, &r.what, (gx + cw - 16.0 - tx) * s);
+            let what = shell::fit_text(&fonts.regular, 12.5 * s, &r.what, (gx + cw - 16.0 - tx) * s);
             paint::draw_text(pix, &fonts.regular, 12.5 * s, tx * s, (y + 12.5) * s, text, &what);
             y += row_h;
         }

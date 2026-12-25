@@ -1914,7 +1914,7 @@ pub fn draw_app_icon(
     paint::draw_text(pix, &fonts.bold, size * 0.5 * s, (x + size / 2.0) * s - lw / 2.0, (y + size / 2.0) * s, ink, &letter);
 }
 
-fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
+fn fit(font: &paint::Face, size: f32, text: &str, max: f32) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     crate::fylgja::fit(font, size, line, max)
 }
@@ -1924,7 +1924,7 @@ fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
 pub fn paint_lines(
     pix: &mut Pixmap,
     s: f32,
-    (font, size): (&ab_glyph::FontVec, f32),
+    (font, size): (&paint::Face, f32),
     (x, y): (f32, f32),
     lines: &[String],
     ink: Rgba,
@@ -2647,7 +2647,7 @@ impl Reply {
 }
 
 /// The end of `text` that fits in `max` physical pixels (a field shows the end of what is typed, where the caret is).
-fn tail_fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
+fn tail_fit(font: &paint::Face, size: f32, text: &str, max: f32) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut start = 0;
     while start < chars.len() && paint::text_width(font, size, &chars[start..].iter().collect::<String>()) > max {

@@ -2,7 +2,6 @@
 //! each is drawn, in full and small. What the plan folded is behind the arrow, in the list it opens (foldlist.rs). The taskbar's far
 //! end holds the same things and takes from here what the two have in common.
 
-use ab_glyph::FontVec;
 use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::signs;
 
@@ -77,7 +76,7 @@ pub fn addon_item(a: &View, full: f32, small: Option<f32>) -> Item {
 
 /// The text an add-on's length is measured by: while it counts down every digit is the widest there is, or everything beside it
 /// would move every second.
-pub fn measured(a: &View, now: i64, font: &FontVec) -> String {
+pub fn measured(a: &View, now: i64, font: &paint::Face) -> String {
     let text = a.display(now);
     if a.counts().is_none() {
         return text;
