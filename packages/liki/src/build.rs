@@ -7,8 +7,6 @@ use crate::py::{self, f1, g, join};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub const PURPLE: &str = "7c54d6";
-
 /// The shapes, in the order argparse lists them, with how large the logo is on each (a share of the canvas).
 pub const GLYPH_SIZE: [(&str, f64); 5] = [("glyph", 0.84), ("squircle", 0.56), ("rounded", 0.58), ("circle", 0.52), ("hexagon", 0.48)];
 const SHAPES: [&str; 5] = ["glyph", "squircle", "rounded", "circle", "hexagon"];
@@ -436,11 +434,12 @@ fn config_home() -> PathBuf {
 }
 
 /// The desktop's accent colour (Settings > Appearance: `accent = r,g,b` in ~/.config/yggdrasil/appearance.conf) as rrggbb;
-/// Labyrinth purple when it is not set, or when the first accent line that is not three whole numbers is met.
+/// the operating system's when it is not set, or when the first accent line that is not three whole numbers is met.
 pub fn accent_hex() -> String {
+    let usual = || yggdrasil_conf::integrations::default_accent().map(|c| format!("{c:02x}")).concat();
     let path = join(&join(&config_home(), "yggdrasil"), "appearance.conf");
     let Ok(Ok(text)) = py::read_text(&path, true) else {
-        return PURPLE.into();
+        return usual();
     };
     for line in text.split_inclusive('\n') {
         let before_hash = line.split('#').next().unwrap();
@@ -448,13 +447,13 @@ pub fn accent_hex() -> String {
         if pycompat::strip(key) == "accent" {
             let parts: Vec<&str> = value.split(',').collect();
             if parts.len() != 3 {
-                return PURPLE.into();
+                return usual();
             }
             let mut c = [0i128; 3];
             for (k, p) in parts.iter().enumerate() {
                 match pycompat::int(p) {
                     Some(v) => c[k] = v,
-                    None => return PURPLE.into(),
+                    None => return usual(),
                 }
             }
             if c.iter().all(|v| (0..256).contains(v)) {
@@ -462,7 +461,7 @@ pub fn accent_hex() -> String {
             }
         }
     }
-    PURPLE.into()
+    usual()
 }
 
 pub fn conf_path() -> PathBuf {
@@ -728,6 +727,8 @@ pub fn main(argv: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PURPLE: &str = "7c54d6";
 
     #[test]
     fn the_logo_is_found_through_names_parts_suffixes_and_aliases() {

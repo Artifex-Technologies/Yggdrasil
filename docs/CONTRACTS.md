@@ -205,8 +205,10 @@ then says nothing about updates being tried.
 
 ### The appearance file (`~/.config/yggdrasil/appearance.conf`)
 
-Dark or light and the accent colour, written by Settings > Appearance (`yggdrasil-conf`), re-read by programs at most once a
-second.
+Dark or light (`style`), the colour scheme (`scheme`, [THEME.md](THEME.md#colour-schemes)) and the accent colour, written by
+Settings > Appearance (`yggdrasil-conf`), re-read by programs at most once a second. `accent` is the accent in use: a scheme's own
+one stands there too, so a program that knows no schemes is right about it. No such line: the operating system's default (its
+branding, [INTEGRATIONS.md](INTEGRATIONS.md)), since nobody chose one.
 Used by: the Argus app (`argus-tools/crates/argus-app/src/theme.rs`), every Yggdrasil app through `yggdrasil-ui`.
 
 ### The desktop's other settings files (`~/.config/yggdrasil/*.conf`, `/etc/yggdrasil/*`)

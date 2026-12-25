@@ -41,8 +41,10 @@ pub struct Viz {
 pub fn palette(index: u8) -> [Rgba; 3] {
     match index {
         1 => tones::WAVE_SIRI,
-        2 => [paint::accent_light(26), paint::accent_light(72), paint::accent_pale(0.85)], // lighter and lighter
-        _ => tones::WAVE_COPPER,                                                           // like the ribbon the owner chose
+        // lighter and lighter
+        2 => [paint::lighter(paint::night_accent(255), 26), paint::lighter(paint::night_accent(255), 72), paint::accent_pale(0.85)],
+        // like the ribbon the owner chose
+        _ => tones::WAVE_COPPER,
     }
 }
 

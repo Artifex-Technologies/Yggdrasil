@@ -12,18 +12,20 @@ use std::time::{Duration, Instant};
 type Seen = (String, f32, Rgba, [u8; 3]);
 
 thread_local! {
-    static ACCENT: Cell<Option<[u8; 3]>> = const { Cell::new(None) };
+    /// the accent, and the one on what is dark in both styles
+    static ACCENT: Cell<Option<[[u8; 3]; 2]>> = const { Cell::new(None) };
     static SEEN: RefCell<Option<Vec<Seen>>> = const { RefCell::new(None) };
 }
 
-/// The accent of this test alone: the panel's own is one for all threads.
-pub fn accent() -> Option<u32> {
-    ACCENT.get().map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]))
+/// The accent of this test alone, 1 for `night_accent`: the panel's own is one for all threads.
+pub fn accent(which: usize) -> Option<u32> {
+    let [r, g, b] = ACCENT.get()?[which];
+    Some(u32::from_be_bytes([0, r, g, b]))
 }
 
 /// One of Settings' accents for this test.
 pub fn set_accent(name: &str) {
-    ACCENT.set(Some(accents().iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} is none of Settings'")).1));
+    ACCENT.set(Some([accents().iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} is none of Settings'")).1; 2]));
 }
 
 /// `text` is about to be written on `pix` in `ink`, from `x` on, `w` wide and with its middle at `cy`.
@@ -300,8 +302,6 @@ fn least(card: &str, text: &str) -> f32 {
         ("the calendar", _) => 2.2,
         // a choice that cannot be made, and white on the red of an app that asks for attention
         ("an app's menu", "Off") | ("Fylgja", "2") => 3.6,
-        // an alert's value, in the bar's red on a light card
-        ("an add-on's card", "31%") => 3.0,
         // the small words under a name
         ("quick settings", "Connected" | "In use") => 4.3,
         _ => 4.5,
@@ -342,10 +342,12 @@ fn the_words_on_a_button_and_on_what_is_chosen_read_in_every_accent() {
     for high_contrast in [false, true] {
         paint::set_access(&yggdrasil_conf::PanelConf { high_contrast, ..Default::default() });
         for (name, rgb) in accents() {
-            ACCENT.set(Some(rgb));
+            ACCENT.set(Some([rgb; 2]));
             let ink = paint::on_accent();
             let least = if name == "Red" && !high_contrast { 4.2 } else { 4.5 };
-            for (what, ground) in [("button", paint::button as fn(bool) -> Rgba), ("chosen", paint::chosen)] {
+            for (what, ground) in
+                [("button", paint::button as fn(bool) -> Rgba), ("night button", paint::night_button), ("chosen", paint::chosen)]
+            {
                 for hot in [false, true] {
                     // (one that lets some of a card through, on either style's)
                     for under in [tones::of(true).card, tones::of(false).card].map(|c| [c.0, c.1, c.2]) {
@@ -361,6 +363,25 @@ fn the_words_on_a_button_and_on_what_is_chosen_read_in_every_accent() {
                 }
             }
         }
+    }
+}
+
+/// In a colour scheme's light style the accent on what is dark in both styles is another one, and has its own ink.
+#[test]
+fn a_button_on_what_is_always_dark_is_in_the_accent_for_that() {
+    let scheme = &yggdrasil_conf::scheme::SCHEMES[1];
+    let [light, dark] = [false, true].map(|dark| scheme.colours(dark).accent.unwrap());
+    ACCENT.set(Some([light, dark]));
+    assert_eq!(paint::night_button(false), {
+        ACCENT.set(Some([dark; 2]));
+        paint::button(false)
+    });
+    ACCENT.set(Some([light, dark]));
+    assert_ne!(paint::night_button(false), paint::button(false));
+    for hot in [false, true] {
+        let (ink, ground) = (paint::on_night_accent(), paint::night_button(hot));
+        let ratio = yggdrasil_conf::contrast::ratio([ink.0, ink.1, ink.2], [ground.0, ground.1, ground.2]);
+        assert!(ratio >= 4.5, "{ratio:.1}:1, hot {hot}");
     }
 }
 

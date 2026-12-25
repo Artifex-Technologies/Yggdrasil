@@ -1061,6 +1061,8 @@ pub struct Appearance {
     /// The id of the pointer theme in use.
     pub cursor: String,
     pub dark: bool,
+    /// The colour scheme's name in appearance.conf.
+    pub scheme: &'static str,
     pub accent: Option<[u8; 3]>,
     /// The pictures on offer (the built-in folders', then my own folders'), the one in use, and the folders and the slideshow.
     pub wallpapers: Vec<std::path::PathBuf>,
@@ -1082,6 +1084,7 @@ pub fn appearance() -> Appearance {
         cursors: cursor_themes(),
         cursor: current_cursor(),
         dark: look.dark,
+        scheme: look.scheme,
         accent,
         wall_names: wallpapers.iter().map(|p| yggdrasil_conf::wallfacts::name(p)).collect(),
         wallpapers,

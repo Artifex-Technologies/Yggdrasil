@@ -52,12 +52,51 @@ const CARD_RADIUS: f32 = 10.0;
 const PICTURE_RADIUS: f64 = 6.0;
 const OUTLINE: f32 = 3.0;
 const ICON: f32 = 20.0;
-/// Yggdrasil's dark style, as the profile question and the window controls are drawn.
-const PANEL: [u8; 4] = [18, 18, 26, 255];
-const CARD: (u8, u8, u8, u8) = (34, 34, 46, 255);
-const CARD_CHOSEN: (u8, u8, u8, u8) = (50, 50, 68, 255);
-const WELL: (u8, u8, u8, u8) = (24, 24, 32, 255);
-const TEXT: (u8, u8, u8, u8) = (240, 240, 248, 255);
+
+type Rgba = (u8, u8, u8, u8);
+
+/// What the switcher, the hint and the profile question are drawn in: the dark style, whatever the desktop's is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tones {
+    accent: Rgba,
+    /// What is written on the accent.
+    on_accent: Rgba,
+    panel: Rgba,
+    card: Rgba,
+    chosen: Rgba,
+    well: Rgba,
+    text: Rgba,
+    dim: Rgba,
+}
+
+impl Tones {
+    /// The accent and the colour scheme chosen in Settings > Appearance, else the operating system's accent (its branding) and the usual
+    /// colours. Read when one of the three is drawn anew.
+    pub fn load() -> Tones {
+        Tones::of(&yggdrasil_conf::appearance::load(), yggdrasil_conf::PanelConf::load().high_contrast)
+    }
+
+    /// With high contrast, which goes before every scheme, the usual colours.
+    pub fn of(look: &yggdrasil_conf::appearance::Appearance, high_contrast: bool) -> Tones {
+        let n = |[r, g, b]: [u8; 3]| (r, g, b, 255);
+        let (accent, on_accent) = (n(look.accent_on(true)), n(yggdrasil_conf::contrast::text_on(look.accent_on(true))));
+        if high_contrast || look.scheme().is_usual() {
+            return Tones {
+                accent,
+                on_accent,
+                panel: (18, 18, 26, 255),
+                card: (34, 34, 46, 255),
+                chosen: (50, 50, 68, 255),
+                well: (24, 24, 32, 255),
+                text: (240, 240, 248, 255),
+                dim: (160, 160, 176, 255),
+            };
+        }
+        let c = look.scheme().colours(true);
+        let (panel, card, chosen, well) = (n(c.side), n(c.field), n(c.hover), n(c.page));
+        Tones { accent, on_accent, panel, card, chosen, well, text: n(c.text), dim: n(c.dim) }
+    }
+}
 
 /// Where the cards go on one screen (each rectangle relative to the screen's corner).
 #[derive(Clone, Debug, PartialEq)]
@@ -236,7 +275,7 @@ pub struct Switcher {
     pub entries: Vec<Vec<WlSurface>>,
     pub index: usize,
     pub output: Output,
-    accent: (u8, u8, u8),
+    tones: Tones,
     art: Vec<(WlSurface, ArtKey, MemoryRenderBuffer)>,
     icons: Vec<((String, u32), Option<Pixmap>)>,
     corner: Option<(i32, MemoryRenderBuffer)>,
@@ -244,8 +283,8 @@ pub struct Switcher {
 }
 
 impl Switcher {
-    pub fn new(entries: Vec<Vec<WlSurface>>, index: usize, output: Output, accent: (u8, u8, u8)) -> Switcher {
-        Switcher { entries, index, output, accent, art: vec![], icons: vec![], corner: None, strips: [Id::new(), Id::new(), Id::new()] }
+    pub fn new(entries: Vec<Vec<WlSurface>>, index: usize, output: Output, tones: Tones) -> Switcher {
+        Switcher { entries, index, output, tones, art: vec![], icons: vec![], corner: None, strips: [Id::new(), Id::new(), Id::new()] }
     }
 
     /// A window has gone: off its card, and a card left empty goes.
@@ -303,7 +342,7 @@ fn art_px(size: Size<i32, Logical>, scale: f64) -> (u32, u32) {
 /// A card's frame, drawn as its key says (the card's size in logical pixels, the scale, the title and app, chosen or not): its background (the accent outline when chosen), the title
 /// bar with the icon (the app's, else its first letter in an accent circle) and the title, and the well its picture sits in.
 /// Without a font (none found) the text is left out.
-fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, accent: (u8, u8, u8)) -> MemoryRenderBuffer {
+fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, t: &Tones) -> MemoryRenderBuffer {
     let (title, app_id, size, chosen) = (key.title.as_str(), key.app_id.as_str(), key.size, key.chosen);
     let scale = f64::from_bits(key.scale);
     let f = scale as f32;
@@ -311,14 +350,14 @@ fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, accent: 
     let mut pix = Pixmap::new(pw, ph).expect("card size");
     let (w, h) = (pw as f32, ph as f32);
     if chosen {
-        fill_rounded(&mut pix, 0.0, 0.0, w, h, CARD_RADIUS * f, (accent.0, accent.1, accent.2, 255));
+        fill_rounded(&mut pix, 0.0, 0.0, w, h, CARD_RADIUS * f, t.accent);
         let o = OUTLINE * f;
-        fill_rounded(&mut pix, o, o, w - 2.0 * o, h - 2.0 * o, (CARD_RADIUS - OUTLINE) * f, CARD_CHOSEN);
+        fill_rounded(&mut pix, o, o, w - 2.0 * o, h - 2.0 * o, (CARD_RADIUS - OUTLINE) * f, t.chosen);
     } else {
-        fill_rounded(&mut pix, 0.0, 0.0, w, h, CARD_RADIUS * f, CARD);
+        fill_rounded(&mut pix, 0.0, 0.0, w, h, CARD_RADIUS * f, t.card);
     }
     let (inset, title_h) = (INSET as f32 * f, TITLE_H as f32 * f);
-    fill_rounded(&mut pix, inset, inset + title_h, w - 2.0 * inset, h - 2.0 * inset - title_h, PICTURE_RADIUS as f32 * f, WELL);
+    fill_rounded(&mut pix, inset, inset + title_h, w - 2.0 * inset, h - 2.0 * inset - title_h, PICTURE_RADIUS as f32 * f, t.well);
     let side = ICON * f;
     let (ix, iy) = (inset + 3.0 * f, inset + (title_h - side) / 2.0);
     match icon {
@@ -331,7 +370,7 @@ fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, accent: 
             None,
         ),
         None => {
-            fill_circle(&mut pix, ix + side / 2.0, iy + side / 2.0, side / 2.0, (accent.0, accent.1, accent.2, 255));
+            fill_circle(&mut pix, ix + side / 2.0, iy + side / 2.0, side / 2.0, t.accent);
             if let Some(fonts) = fonts {
                 let letter = app_id
                     .chars()
@@ -341,14 +380,14 @@ fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, accent: 
                     .unwrap_or_else(|| "?".into());
                 let size = 12.0 * f;
                 let lx = ix + side / 2.0 - text_width(&fonts.bold, size, &letter) / 2.0;
-                draw_text(&mut pix, &fonts.bold, size, lx, iy + side / 2.0, on(accent, 255), &letter);
+                draw_text(&mut pix, &fonts.bold, size, lx, iy + side / 2.0, t.on_accent, &letter);
             }
         }
     }
     if let Some(fonts) = fonts {
         let size = 13.0 * f;
         let tx = ix + side + 8.0 * f;
-        draw_text(&mut pix, &fonts.regular, size, tx, inset + title_h / 2.0, TEXT, &clip(fonts, size, title, w - tx - inset));
+        draw_text(&mut pix, &fonts.regular, size, tx, inset + title_h / 2.0, t.text, &clip(fonts, size, title, w - tx - inset));
     }
     to_buffer(&pix)
 }
@@ -435,7 +474,7 @@ where
             None => {
                 let px = (ICON as f64 * s).round() as u32;
                 let icon = sw.icon(&card.app_id, card.steam.as_deref(), px).cloned();
-                let buf = card_art(fonts, &key, icon.as_ref(), sw.accent);
+                let buf = card_art(fonts, &key, icon.as_ref(), &sw.tones);
                 sw.art.retain(|(x, _, _)| *x != first);
                 sw.art.push((first, key, buf));
                 sw.art.len() - 1
@@ -452,7 +491,7 @@ where
     let r = ((PANEL_RADIUS as f64 * s).round() as i32).min(p.size.w / 2).min(p.size.h / 2).max(1);
     if sw.corner.as_ref().is_none_or(|(cr, _)| *cr != r) {
         let mut pix = Pixmap::new(2 * r as u32, 2 * r as u32).expect("corner size");
-        fill_rounded(&mut pix, 0.0, 0.0, 2.0 * r as f32, 2.0 * r as f32, r as f32, (PANEL[0], PANEL[1], PANEL[2], PANEL[3]));
+        fill_rounded(&mut pix, 0.0, 0.0, 2.0 * r as f32, 2.0 * r as f32, r as f32, sw.tones.panel);
         sw.corner = Some((r, to_buffer(&pix)));
     }
     if let Some((_, buf)) = &sw.corner {
@@ -470,7 +509,7 @@ where
         band(p.loc.x + r, p.loc.y + p.size.h - r, p.size.w - 2 * r, r),
     ]) {
         if geo.size.w > 0 && geo.size.h > 0 {
-            out.push(R::Elem::from(crate::look::Strip::new(id.clone(), geo, PANEL)));
+            out.push(R::Elem::from(crate::look::Strip::new(id.clone(), geo, <[u8; 4]>::from(sw.tones.panel))));
         }
     }
     out
@@ -526,16 +565,16 @@ pub fn hint_rect(text_w: f32, screen: Size<i32, Logical>) -> Rectangle<i32, Logi
 
 /// The hint's panel of `size` at `scale`: the switcher's dark panel with the line in the middle (left out without a font).
 fn hint_art(fonts: Option<&Fonts>, text: &str, size: Size<i32, Logical>, scale: f64) -> MemoryRenderBuffer {
-    let f = scale as f32;
+    let (f, t) = (scale as f32, Tones::load());
     let (pw, ph) = art_px(size, scale);
     let mut pix = Pixmap::new(pw, ph).expect("hint size");
     let (w, h) = (pw as f32, ph as f32);
-    fill_rounded(&mut pix, 0.0, 0.0, w, h, PANEL_RADIUS as f32 * f, (PANEL[0], PANEL[1], PANEL[2], PANEL[3]));
+    fill_rounded(&mut pix, 0.0, 0.0, w, h, PANEL_RADIUS as f32 * f, t.panel);
     if let Some(fonts) = fonts {
         let size = HINT_TEXT * f;
         let line = clip(fonts, size, text, w - 2.0 * HINT_PAD as f32 * f);
         let x = (w - text_width(&fonts.regular, size, &line)) / 2.0;
-        draw_text(&mut pix, &fonts.regular, size, x, h / 2.0, TEXT, &line);
+        draw_text(&mut pix, &fonts.regular, size, x, h / 2.0, t.text, &line);
     }
     to_buffer(&pix)
 }
@@ -570,17 +609,15 @@ pub fn chooser_size() -> (i32, i32) {
     (CHOOSER_PAD * 2 + 2 * CHOOSER_W + CHOOSER_GAP, CHOOSER_PAD * 2 + CHOOSER_H + 34)
 }
 
-/// Text and signs on the accent: white or near-black (yggdrasil_conf::contrast::text_on), at opacity `a`.
-fn on((r, g, b): (u8, u8, u8), a: u8) -> (u8, u8, u8, u8) {
-    let [r, g, b] = yggdrasil_conf::contrast::text_on([r, g, b]);
-    (r, g, b, a)
+/// The question shown when an empty workspace is opened and the default profile is "ask": two cards, one chosen.
+pub fn make_chooser(fonts: &Fonts, workspace: usize, selected: usize, t: &Tones) -> MemoryRenderBuffer {
+    to_buffer(&chooser_picture(fonts, workspace, selected, t))
 }
 
-/// The question shown when an empty workspace is opened and the default profile is "ask": two cards, one chosen.
-pub fn make_chooser(fonts: &Fonts, workspace: usize, selected: usize, accent: (u8, u8, u8)) -> MemoryRenderBuffer {
+fn chooser_picture(fonts: &Fonts, workspace: usize, selected: usize, t: &Tones) -> Pixmap {
     let (w, h) = chooser_size();
     let mut pix = Pixmap::new(w as u32, h as u32).expect("chooser size");
-    fill_rounded(&mut pix, 0.0, 0.0, w as f32, h as f32, 18.0, (18, 18, 26, 240));
+    fill_rounded(&mut pix, 0.0, 0.0, w as f32, h as f32, 18.0, (t.panel.0, t.panel.1, t.panel.2, 240));
     fill_rounded(&mut pix, 0.0, 0.0, w as f32, 1.0, 0.0, (255, 255, 255, 20));
     draw_text(
         &mut pix,
@@ -588,7 +625,7 @@ pub fn make_chooser(fonts: &Fonts, workspace: usize, selected: usize, accent: (u
         15.0,
         CHOOSER_PAD as f32,
         24.0,
-        (240, 240, 248, 255),
+        t.text,
         &format!("Workspace {}: how should windows behave here?", workspace + 1),
     );
     let cards = [("Standard", "Windows float. You move and size them."), ("Tiling", "Windows tile on their own, side by side.")];
@@ -596,16 +633,11 @@ pub fn make_chooser(fonts: &Fonts, workspace: usize, selected: usize, accent: (u
         let x = (CHOOSER_PAD + i as i32 * (CHOOSER_W + CHOOSER_GAP)) as f32;
         let y = (CHOOSER_PAD + 22) as f32;
         let chosen = i == selected;
-        fill_rounded(
-            &mut pix,
-            x,
-            y,
-            CHOOSER_W as f32,
-            CHOOSER_H as f32,
-            12.0,
-            if chosen { (accent.0, accent.1, accent.2, 255) } else { (40, 40, 54, 255) },
-        );
-        let ink = |a: u8| if chosen { on(accent, a) } else { (255, 255, 255, a) };
+        let ink = |a: u8| {
+            let (r, g, b, _) = if chosen { t.on_accent } else { t.text };
+            (r, g, b, a)
+        };
+        fill_rounded(&mut pix, x, y, CHOOSER_W as f32, CHOOSER_H as f32, 12.0, if chosen { t.accent } else { t.card });
         draw_text(&mut pix, &fonts.bold, 17.0, x + 16.0, y + 30.0, ink(255), name);
         draw_text(
             &mut pix,
@@ -633,15 +665,68 @@ pub fn make_chooser(fonts: &Fonts, workspace: usize, selected: usize, accent: (u
         11.0,
         CHOOSER_PAD as f32,
         h as f32 - 12.0,
-        (160, 160, 176, 255),
+        t.dim,
         "Left / Right to choose, Enter to confirm, Escape for standard",
     );
-    to_buffer(&pix)
+    pix
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// YGG-603: what the switcher and the question write reads in every colour scheme, on a scheme's own accent too.
+    #[test]
+    fn the_switcher_s_words_read_in_every_scheme() {
+        use yggdrasil_conf::appearance::parse;
+        use yggdrasil_conf::contrast::{ratio, LINES, STATUS, TEXT};
+        let rgb = |c: Rgba| [c.0, c.1, c.2];
+        for s in &yggdrasil_conf::scheme::SCHEMES {
+            // (the cards are dark in both styles)
+            let of = |style: &str, accent: &str| Tones::of(&parse(&format!("scheme = {}\nstyle = {style}\n{accent}", s.id)), false);
+            let t = of("dark", "");
+            for ground in [t.panel, t.card, t.chosen, t.well] {
+                assert!(ratio(rgb(t.text), rgb(ground)) >= TEXT, "{}: text on {ground:?}", s.id);
+            }
+            assert!(ratio(rgb(t.dim), rgb(t.panel)) >= STATUS, "{}: dim text", s.id);
+            assert!(ratio(rgb(t.accent), rgb(t.panel)) >= LINES, "{}: the outline of the chosen card", s.id);
+            for t in [t, of("light", ""), of("dark", "accent = 255,230,0\n")] {
+                assert!(ratio(rgb(t.on_accent), rgb(t.accent)) >= 4.2, "{}: {:?} on {:?}", s.id, t.on_accent, t.accent);
+            }
+            assert_eq!(of("light", ""), t, "{}: the accent too is the one for the dark", s.id);
+            // high contrast goes before the scheme, not before the accent
+            let high = Tones::of(&parse(&format!("scheme = {}\n", s.id)), true);
+            assert_eq!((high.panel, high.accent), ((18, 18, 26, 255), t.accent));
+            assert_eq!(of("dark", "accent = 1,2,3\n").accent, (1, 2, 3, 255));
+            assert_eq!(s.is_usual(), t.panel == (18, 18, 26, 255), "{}", s.id);
+        }
+    }
+
+    /// The question's chosen card is filled with the accent and written on in what reads there; the other one is a plain card.
+    #[test]
+    fn the_question_shows_which_card_is_chosen() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let t = Tones::of(&yggdrasil_conf::appearance::parse("accent = 255,230,0\n"), false);
+        let (w, _) = chooser_size();
+        for selected in [0, 1] {
+            let pix = chooser_picture(&fonts, 0, selected, &t);
+            for i in 0..2 {
+                let (x, y) = (CHOOSER_PAD + i * (CHOOSER_W + CHOOSER_GAP), CHOOSER_PAD + 22);
+                let at = |x: i32, y: i32| {
+                    let c = pix.pixels()[(y * w + x) as usize].demultiply();
+                    (c.red(), c.green(), c.blue(), 255)
+                };
+                let (ground, ink) = if i as usize == selected { (t.accent, t.on_accent) } else { (t.card, t.text) };
+                assert_eq!(at(x + CHOOSER_W - 8, y + CHOOSER_H / 2), ground, "card {i}, {selected} chosen");
+                // its name
+                let drawn = (y + 18..y + 42).flat_map(|y| (x + 14..x + 90).map(move |x| (x, y))).any(|(x, y)| at(x, y) == ink);
+                assert!(drawn, "the name on card {i} is not in {ink:?}, {selected} chosen");
+            }
+        }
+    }
 
     fn screen() -> Size<i32, Logical> {
         (1920, 1080).into()

@@ -100,7 +100,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, spot: &Spot, now: Instant) {
         let clear = Paint { blend_mode: BlendMode::Clear, anti_alias: true, ..Paint::default() };
         pix.fill_path(&circle, &clear, FillRule::Winding, Transform::identity(), None);
     }
-    paint::stroke_arc(pix, cx, cy, r * s, 3.0 * s, 1.0, paint::accent((230.0 * fade) as u8));
+    paint::stroke_arc(pix, cx, cy, r * s, 3.0 * s, 1.0, paint::night_accent((230.0 * fade) as u8));
 }
 
 #[cfg(test)]

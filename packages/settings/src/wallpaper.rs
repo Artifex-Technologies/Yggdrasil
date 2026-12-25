@@ -26,6 +26,7 @@ pub struct Key {
     pub wallpaper: Option<String>,
     pub dark: bool,
     pub accent: Option<[u8; 3]>,
+    pub scheme: &'static str,
     pub icon_theme: String,
     pub design: String,
 }
@@ -307,6 +308,7 @@ impl App {
             wallpaper: yggdrasil_conf::wallpaper(),
             dark: a.dark,
             accent: a.accent,
+            scheme: a.scheme,
             icon_theme: a.icon_theme.clone(),
             design: yggdrasil_conf::lock::chosen().into(),
         };
@@ -459,6 +461,7 @@ mod tests {
                 wallpaper: yggdrasil_conf::wallpaper(),
                 dark: a.dark,
                 accent: a.accent,
+                scheme: a.scheme,
                 icon_theme: a.icon_theme.clone(),
                 design: yggdrasil_conf::lock::chosen().into(),
             },
@@ -550,5 +553,6 @@ mod tests {
     fn a_change_to_any_part_makes_the_preview_again() {
         let a = Key { design: "zen".into(), ..Default::default() };
         assert_ne!(a, Key { accent: Some([1, 2, 3]), ..a.clone() });
+        assert_ne!(a, Key { scheme: "aizome", ..a.clone() });
     }
 }

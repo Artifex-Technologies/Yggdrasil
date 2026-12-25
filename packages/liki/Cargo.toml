@@ -36,6 +36,7 @@ path = "src/bin/liki-minos-icon.rs"
 [dependencies]
 libc = "0.2"
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+yggdrasil-conf = { path = "../yggdrasil-conf" }
 yggdrasil-pycompat = { path = "../pycompat" }
 
 [profile.release]

@@ -317,11 +317,11 @@ pub fn asks(app_id: &str) -> bool {
 }
 
 /// The colour an asking window blinks in: the highlight (what is picked on a map: the time zone picker's chosen zone), which is
-/// the operating system's (`os`) or Yggdrasil's orange, a little deeper on the light style.
+/// the colour scheme's, or in the usual one the operating system's (`os`) or Yggdrasil's orange, a little deeper on the light style.
 pub fn ask_colour(dark: bool, os: Option<[u8; 3]>) -> paint::Rgba {
     match os {
-        Some([r, g, b]) => (r, g, b, 255),
-        None => tones::of(dark).highlight,
+        Some([r, g, b]) if tones::usual() => (r, g, b, 255),
+        _ => tones::of(dark).highlight,
     }
 }
 
@@ -526,7 +526,7 @@ fn paint_notch(
                     h0 - line,
                     10.0 * s - line / 2.0,
                     line,
-                    paint::accent(255),
+                    paint::night_accent(255),
                 );
             }
             let col = if i == sel { tones::WHITE } else { paint::hc_or(tones::night().dim, paint::HC_DIM) };
@@ -666,9 +666,19 @@ pub fn paint_bar(
 }
 
 /// A battery as a Mac draws it: an outline that fills to `pct` (green with a bolt while charging, amber and red when low),
-/// 23 x 11.5 units with its nub, its left side at `bx` and its middle at `cy` (units; `s` pixels to one), its outline in `ink`.
+/// 23 x 11.5 units with its nub, its left side at `bx` and its middle at `cy` (units; `s` pixels to one), its outline in `ink`; `dark`:
+/// the style of what it stands on.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap and scale, where, and what it shows
-pub fn draw_battery(pix: &mut Pixmap, s: f32, bx: f32, cy: f32, pct: f32, charging: bool, level: crate::addons::Level, ink: Rgba) {
+pub fn draw_battery(
+    pix: &mut Pixmap,
+    s: f32,
+    bx: f32,
+    cy: f32,
+    pct: f32,
+    charging: bool,
+    level: crate::addons::Level,
+    (ink, dark): (Rgba, bool),
+) {
     let (bw, bh, nub) = (23.0 * s, 11.5 * s, 2.0 * s);
     let (bx, cy) = (bx * s, cy * s);
     let by = cy - bh / 2.0;
@@ -676,10 +686,8 @@ pub fn draw_battery(pix: &mut Pixmap, s: f32, bx: f32, cy: f32, pct: f32, chargi
     paint::stroke_rounded(pix, bx, by, bw, bh, cr, 1.1 * s, outline);
     paint::fill_rounded(pix, bx + bw + 0.6 * s, cy - 2.5 * s, nub, 5.0 * s, 1.0 * s, outline);
     let fill = match level {
-        _ if charging => tones::status().charging,
-        crate::addons::Level::Alert => tones::status().alert,
-        crate::addons::Level::Warn => tones::status().warn,
-        crate::addons::Level::Ok => ink,
+        _ if charging => tones::signals(dark).charging,
+        level => level.colour(ink, dark),
     };
     let inset = 2.0 * s;
     let fw = (bw - inset * 2.0) * pct.clamp(0.0, 100.0) / 100.0;
@@ -687,7 +695,7 @@ pub fn draw_battery(pix: &mut Pixmap, s: f32, bx: f32, cy: f32, pct: f32, chargi
         paint::fill_rounded(pix, bx + inset, by + inset, fw.max(1.5 * s), bh - inset * 2.0, 1.5 * s, fill);
     }
     if charging {
-        // a bolt across the middle, dark over the green
+        // a bolt across the middle, dark or light over the green
         let (mx, my, u) = (bx + bw / 2.0, cy, s);
         let bolt = [
             (mx + 1.2 * u, my - 4.6 * u),
@@ -697,7 +705,8 @@ pub fn draw_battery(pix: &mut Pixmap, s: f32, bx: f32, cy: f32, pct: f32, chargi
             (mx + 2.6 * u, my - 0.6 * u),
             (mx + 0.2 * u, my - 0.6 * u),
         ];
-        paint::fill_polygon(pix, &bolt, tones::status().bolt);
+        let light = !dark && !paint::high_contrast();
+        paint::fill_polygon(pix, &bolt, if light { tones::status().bolt_light } else { tones::status().bolt });
     }
 }
 
@@ -871,14 +880,14 @@ pub fn paint_addon(
         y += tabs_h;
     }
     for l in &lines {
-        let col = if l.alert { tones::status().alert } else { text };
+        let col = if l.alert { tones::signals(dark).alert } else { text };
         paint::draw_text(pix, &fonts.regular, 12.5 * s, x0 * s, (y + 6.0) * s, text, &l.title);
         let vw = paint::text_width(&fonts.bold, 12.5 * s, &l.value);
         paint::draw_text(pix, &fonts.bold, 12.5 * s, (cx + cw - pad) * s - vw, (y + 6.0) * s, col, &l.value);
         y += 14.0;
         if let Some(p) = l.percent {
             paint::fill_rounded(pix, x0 * s, (y + 6.0) * s, iw * s, 6.0 * s, 3.0 * s, tones::veil(dark, 30, 25));
-            let fill = if l.alert { tones::status().alert } else { paint::accent(255) };
+            let fill = if l.alert { tones::signals(dark).alert } else { paint::accent(255) };
             if p > 0.0 {
                 paint::fill_rounded(pix, x0 * s, (y + 6.0) * s, (iw * p / 100.0).max(6.0) * s, 6.0 * s, 3.0 * s, fill);
             }
@@ -1468,7 +1477,7 @@ pub fn paint_start(
             let track = bottom - 6.0 - top;
             let th = (track * visible as f32 / apps.len() as f32).max(24.0);
             let ty = top + (track - th) * scroll as f32 / max_scroll as f32;
-            rr(pix, cx + cw - 9.0, ty, 3.0, th, 1.5, tones::white(40));
+            rr(pix, cx + cw - 9.0, ty, 3.0, th, 1.5, tones::veil(m.dark, 40, 60));
         }
     } else {
         // search results
@@ -1800,7 +1809,7 @@ pub fn paint_start_folders(
         if max_scroll > 0 {
             let track = bottom - 4.0 - top;
             let th = (track * visible as f32 / lines.len() as f32).max(24.0);
-            rr(pix, cx + cw - 7.0, top + (track - th) * scroll as f32 / max_scroll as f32, 3.0, th, 1.5, tones::white(40));
+            rr(pix, cx + cw - 7.0, top + (track - th) * scroll as f32 / max_scroll as f32, 3.0, th, 1.5, tones::veil(m.dark, 40, 60));
         }
     }
 
@@ -2310,6 +2319,9 @@ mod tests {
         assert_eq!(ask_colour(true, None), (255, 140, 50, 255));
         assert_eq!(ask_colour(false, None), (234, 108, 16, 255));
         assert_eq!(ask_colour(true, Some([1, 2, 3])), (1, 2, 3, 255));
+        tones::set_scheme("aizome");
+        assert_eq!(ask_colour(true, Some([1, 2, 3])), (235, 97, 1, 255), "a scheme has its own");
+        tones::set_scheme("");
         // behind the icon, as wide as the pointer's own highlight there, and nowhere else
         let mut pix = Pixmap::new(80, 80).unwrap();
         paint_ask(&mut pix, (14.0, 14.0, 52.0, 52.0), 1.0, ask_colour(true, None));

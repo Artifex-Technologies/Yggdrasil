@@ -494,7 +494,7 @@ fn head(
     let lw = paint::text_width(&fonts.regular, 12.0 * s, link) / s;
     let lr = (tx - 4.0, r.1 + 46.0, lw + 8.0, 22.0);
     let hot = over(pointer, lr);
-    let ink = if paint::high_contrast() { p.text } else { paint::accent(255) };
+    let ink = paint::accent_words(p.text, &[paint::seen(p.tile, p.bg), paint::seen(p.hot, p.bg)]);
     paint::draw_text(pix, &fonts.regular, 12.0 * s, tx * s, (lr.1 + 11.0) * s, ink, link);
     if hot {
         paint::fill_rounded(pix, tx * s, (lr.1 + 18.0) * s, lw * s, s, 0.0, ink);
@@ -624,7 +624,7 @@ fn paint_row(
             let lw = paint::text_width(&fonts.regular, 12.0 * s, &label) / s;
             let r = (x + 14.0, y + 2.0, lw + 16.0, MORE_H - 6.0);
             ground(pix, s, r, over(pointer, r), p);
-            let ink = if paint::high_contrast() { p.text } else { paint::accent(255) };
+            let ink = paint::accent_words(p.text, &[paint::seen(p.tile, p.bg), paint::seen(p.hot, p.bg)]);
             paint::draw_text(pix, &fonts.regular, 12.0 * s, (r.0 + 8.0) * s, (r.1 + r.3 / 2.0) * s, ink, &label);
             hits.push((r, NAct::Toggle(groups[*g].key.clone())));
         }

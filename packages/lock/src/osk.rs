@@ -174,6 +174,8 @@ pub struct Colours {
     pub high_contrast: bool,
     pub accent: Rgba,
     pub on_accent: Rgba,
+    /// What the keys lie on.
+    pub block: Rgba,
     /// The button beside the field while no keyboard shows: its ground and its sign.
     pub button: (Rgba, Rgba),
 }
@@ -183,7 +185,7 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, kb: &Keyboard, keys: &[Placed], k: 
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let (ax, ay, aw, ah) = kb.area(w, h, k);
     let hc = c.high_contrast;
-    fill_rounded(pix, ax, ay, aw, ah + 16.0, 14.0, if hc { (0, 0, 0, 255) } else { (14, 10, 26, 235) });
+    fill_rounded(pix, ax, ay, aw, ah + 16.0, 14.0, c.block);
     if hc {
         stroke_rounded(pix, (ax + 1.0, ay + 1.0, aw - 2.0, ah + 14.0), 14.0, 2.0, (255, 255, 255, 255));
     }

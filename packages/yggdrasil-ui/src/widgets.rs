@@ -101,8 +101,7 @@ pub fn layout_choice(ui: &mut egui::Ui, pal: &Palette, current: DesktopLayout) -
             let pic = Rect::from_min_size(rect.min + vec2(14.0, 12.0), vec2(rect.width() - 28.0, 86.0));
             layout_picture(p, pic, layout, pal);
             let font = |size: f32| egui::FontId::proportional(size);
-            let text = if on { pal.accent } else { pal.text };
-            p.text(pos2(rect.center().x, pic.bottom() + 16.0), egui::Align2::CENTER_CENTER, name, font(14.0), text);
+            p.text(pos2(rect.center().x, pic.bottom() + 16.0), egui::Align2::CENTER_CENTER, name, font(14.0), pal.text);
             p.text(pos2(rect.center().x, pic.bottom() + 34.0), egui::Align2::CENTER_CENTER, what, font(12.0), pal.dim);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
                 out = Some(layout);

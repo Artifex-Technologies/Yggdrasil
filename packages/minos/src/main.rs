@@ -4877,7 +4877,7 @@ impl eframe::App for App {
         if theme::settings_changed(&ctx, "minos") {
             let look = yggdrasil_conf::appearance::load();
             self.st.dark = look.dark;
-            self.st.system_accent = look.accent;
+            self.st.system_accent = theme::system_accent();
             let conf = yggdrasil_conf::PanelConf::load();
             self.st.drive_status = conf.drive_status;
             self.st.opacity = if conf.minos_transparent { conf.minos_opacity } else { 100 };
@@ -5438,7 +5438,7 @@ impl eframe::App for App {
                         let label = if there { "Replace".to_string() } else { pk.button() };
                         let size = vec2(110.0, 34.0);
                         // the main button first (it sits on the far right), filled with the accent so it is easy to see
-                        let main = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE))
+                        let main = egui::Button::new(RichText::new(label).size(15.0).strong().color(pal.on_accent()))
                             .fill(pal.accent)
                             .min_size(size);
                         if ui.add_enabled(ok, main).clicked() {
@@ -6439,9 +6439,9 @@ fn drag_scrolls(ctx: &egui::Context) -> egui::containers::scroll_area::DragScrol
     }
 }
 
+/// The accent of what is drawn over the window while something is dragged.
 fn accent_colour() -> Color32 {
-    let a = yggdrasil_conf::integrations::default_accent();
-    Color32::from_rgb(a[0], a[1], a[2])
+    theme::palette_for(theme::system_dark(), theme::system_accent()).accent
 }
 
 #[cfg(test)]

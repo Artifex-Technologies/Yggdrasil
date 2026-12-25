@@ -868,6 +868,9 @@ pub fn set_dark(dark: bool) {
     std::thread::spawn(move || {
         let _ = Command::new("ygg-theme").args(["apply", if dark { "--dark" } else { "--light" }]).status();
         let _ = Command::new("liki-minos-icon").args(["-", if dark { "dark" } else { "light" }]).status();
+        if yggdrasil_conf::appearance::load().accent_follows_style() {
+            let _ = Command::new("liki-build").arg("--rebuild").status();
+        }
     });
 }
 
@@ -1065,9 +1068,9 @@ fn tile(
     // high contrast: an accent bright enough to read with black or white on it, and every tile outlined
     let hc = paint::high_contrast();
     let fill = match (on, hot) {
-        (true, true) if hc => paint::accent(255),
-        (true, true) => paint::accent_light(16),
-        (true, false) => paint::accent(255),
+        (true, true) if hc => paint::night_accent(255),
+        (true, true) => paint::lighter(paint::night_accent(255), 16),
+        (true, false) => paint::night_accent(255),
         (false, true) => paint::hc_or(tones::night().tile_lit, paint::HC_HOVER),
         (false, false) => paint::hc_or(tones::night().tile, paint::HC_TILE),
     };
@@ -1077,7 +1080,7 @@ fn tile(
         let line = if on && hot { paint::HC_TEXT } else { paint::HC_LINE };
         paint::stroke_rounded(pix, (x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (h - 1.0) * s, 14.0 * s, s, line);
     }
-    let ink = if on { paint::on_accent() } else { WHITE };
+    let ink = if on { paint::on_night_accent() } else { WHITE };
     let chev = if more.is_some() { 26.0 } else { 0.0 };
     paint::fill_circle(pix, (x + 24.0) * s, (y + h / 2.0) * s, 14.0 * s, tones::at(ink, if on { 40 } else { 20 }));
     if let Some(ic) = icons.get_tinted(icon, (16.0 * s) as u32, ink) {
@@ -1256,11 +1259,11 @@ fn paint_wallpaper(
                 (rect.3 + 2.0 * o) * s,
                 8.0 * s,
                 2.5 * s,
-                paint::accent(255),
+                paint::night_accent(255),
             );
             let c = (rect.0 + rect.2 - 10.0, rect.1 + 10.0);
-            paint::fill_circle(pix, c.0 * s, c.1 * s, 7.5 * s, paint::accent(255));
-            tick(pix, s, c, 3.6, paint::on_accent());
+            paint::fill_circle(pix, c.0 * s, c.1 * s, 7.5 * s, paint::night_accent(255));
+            tick(pix, s, c, 3.6, paint::on_night_accent());
         } else if over(pointer, rect) && st.wall_menu.is_none() {
             paint::stroke_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, 2.0 * s, tones::white(150));
         }
@@ -1279,9 +1282,9 @@ fn paint_wallpaper(
         track.2 * s,
         track.3 * s,
         8.0 * s,
-        if on { paint::accent(255) } else { tones::night().off },
+        if on { paint::night_accent(255) } else { tones::night().off },
     );
-    let knob = if on { paint::on_accent() } else { WHITE };
+    let knob = if on { paint::on_night_accent() } else { WHITE };
     paint::fill_circle(pix, (track.0 + if on { 22.0 } else { 8.0 }) * s, (track.1 + 8.0) * s, 6.0 * s, knob);
     let label = "Slideshow";
     let lw = paint::text_width(&fonts.regular, 12.0 * s, label) / s;
@@ -1338,7 +1341,7 @@ fn paint_wallpaper(
         WallMenu::Every => {
             for (i, &every) in wallpapers::EVERY.iter().enumerate() {
                 let r = row(i);
-                hover(pix, r, (every == d.wall_conf.every).then(|| paint::accent(90)));
+                hover(pix, r, (every == d.wall_conf.every).then(|| paint::night_accent(90)));
                 text_at(pix, r.0 + 10.0, r, WHITE, &wallpapers::every_label(every));
                 hits.push(FHit { rect: r, act: FAct::Every(every) });
             }
@@ -1355,8 +1358,8 @@ fn paint_wallpaper(
                     let inside = d.wall_conf.in_slideshow(folder.map(PathBuf::as_path));
                     let b = (r.0 + 9.0, r.1 + r.3 / 2.0 - 7.0, 14.0, 14.0);
                     if inside {
-                        paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, paint::accent(255));
-                        tick(pix, s, (b.0 + 7.0, b.1 + 7.0), 3.4, paint::on_accent());
+                        paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, paint::night_accent(255));
+                        tick(pix, s, (b.0 + 7.0, b.1 + 7.0), 3.4, paint::on_night_accent());
                     } else {
                         paint::stroke_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, 1.5 * s, dim());
                     }
@@ -1571,7 +1574,7 @@ fn paint_controls(
             fillw * s,
             vr.3 * s,
             15.0 * s,
-            if muted { tones::night().muted } else { paint::accent(255) },
+            if muted { tones::night().muted } else { paint::night_accent(255) },
         );
     }
     let speaker = if muted { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" };
@@ -1602,8 +1605,8 @@ fn paint_controls(
     };
     // on the volume's fill they are in the ink of the accent, beside it white: a word that the fill ends in has both
     let (bar, end) = ((vr.0 * s, vr.1 * s, vr.2 * s, vr.3 * s), (x0 + fillw) * s);
-    if snap.master.is_some() && !muted && paint::on_accent() != WHITE {
-        paint::beside(pix, bar, (bar.0, end), |pix| words(pix, paint::on_accent()));
+    if snap.master.is_some() && !muted && paint::on_night_accent() != WHITE {
+        paint::beside(pix, bar, (bar.0, end), |pix| words(pix, paint::on_night_accent()));
         paint::beside(pix, bar, (end, bar.0 + bar.2), |pix| words(pix, WHITE));
     } else {
         words(pix, WHITE);
@@ -1679,7 +1682,7 @@ fn paint_controls(
             let end = clock(md.len_us);
             let ew = paint::text_width(&fonts.regular, 10.0 * s, &end);
             paint::draw_text(pix, &fonts.regular, 10.0 * s, (x0 + inner - 14.0) * s - ew, by * s, dim(), &end);
-            slider(pix, s, bx, by, bw, ((md.pos_us as f32 / md.len_us as f32) * 100.0).min(100.0) as u32, paint::accent(255));
+            slider(pix, s, bx, by, bw, ((md.pos_us as f32 / md.len_us as f32) * 100.0).min(100.0) as u32, paint::night_accent(255));
         }
     }
 
@@ -1706,7 +1709,7 @@ fn paint_controls(
                     rect.2 * s,
                     rect.3 * s,
                     8.0 * s,
-                    if current { paint::accent(90) } else { tones::white(24) },
+                    if current { paint::night_accent(90) } else { tones::white(24) },
                 );
             }
             paint::draw_text(
@@ -2098,7 +2101,7 @@ mod tests {
             let p = pix.pixel(x as u32, y as u32).unwrap().demultiply();
             (p.red(), p.green(), p.blue())
         };
-        let (ar, ag, ab, _) = paint::accent(255);
+        let (ar, ag, ab, _) = paint::night_accent(255);
         for (i, p) in m.fylgja.walls.iter().enumerate() {
             let r = thumb_rect(card, i);
             assert!(hits.iter().any(|h| h.rect == r && h.act == FAct::Wall(p.clone())), "each thumbnail can be clicked");
@@ -2276,7 +2279,7 @@ mod tests {
     fn what_stands_on_the_accent_is_in_its_ink() {
         let Some(fonts) = Fonts::load() else { return };
         paint::set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
-        assert_eq!(paint::on_accent(), tones::BLACK);
+        assert_eq!(paint::on_night_accent(), tones::BLACK);
         let mut icons = Icons::new();
         const S: f32 = 2.0;
         let mut draw = |m: &Model, section: usize| {

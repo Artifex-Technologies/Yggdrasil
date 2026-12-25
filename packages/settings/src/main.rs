@@ -84,6 +84,7 @@ use eframe::egui::{self, vec2, CornerRadius, Margin, RichText, Sense};
 use icons::Icon;
 use theme::Palette;
 use yggdrasil_conf::nightlight;
+use yggdrasil_conf::scheme::Scheme;
 use yggdrasil_ui::{chrome, focus, theme, winsize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -204,7 +205,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
         "Appearance",
         Icon::Appearance,
         "Personal",
-        "theme dark light accent wallpaper icons font typeface dyslexia dyslexic hyperlegible lexend layout macos windows taskbar dock top bar add-ons plugins notifications lock screen workspaces boot",
+        "theme dark light accent color scheme colour yggdrasil aizome indigo urushi vermilion momiji maple japanese wallpaper icons font typeface dyslexia dyslexic hyperlegible lexend layout macos windows taskbar dock top bar add-ons plugins notifications lock screen workspaces boot",
     ),
     (
         Page::CloudStorage,
@@ -366,6 +367,50 @@ mod accent_tests {
         assert_eq!(app.accent_text, "hsl(120 100% 25%)", "what is typed stays as typed");
         frame(&ctx, &mut app, [224, 60, 70], vec![]);
         assert_eq!(app.accent_pick.map(|p| p.0), Some([0, 128, 0]), "still waiting: the code is being typed");
+    }
+}
+
+#[cfg(test)]
+mod scheme_tests {
+    use super::*;
+
+    fn page(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        let pal = yggdrasil_ui::theme::palette(true);
+        ui::headless::frame(ctx, events, |ui| {
+            let c = ui.ctx().clone();
+            app.page_appearance(ui, &pal, &c);
+        })
+    }
+
+    /// YGG-603: every scheme is there by its name, and picked it is shown at once, with its own accent.
+    #[test]
+    fn a_scheme_is_picked_on_the_appearance_page() {
+        let ctx = egui::Context::default();
+        let mut app = App::bare();
+        (app.page, app.app_sub, app.bar_addons) = (Page::Appearance, AppSub::Main, Some(vec![]));
+        app.data.appearance = Some(sys::Appearance { accent: Some([1, 2, 3]), dark: true, ..Default::default() });
+        let texts = page(&ctx, &mut app, vec![]);
+        for s in &yggdrasil_conf::scheme::SCHEMES {
+            assert!(texts.iter().any(|(t, _)| t == s.name) && texts.iter().any(|(t, _)| t == s.about), "{}", s.name);
+        }
+        assert_eq!(app.accent_text, "#010203");
+        let alone = |ctx: &egui::Context, events, now: &str| {
+            let mut picked = None;
+            let texts = ui::headless::frame(ctx, events, |ui| {
+                picked = scheme_choice(ui, &yggdrasil_ui::theme::palette(true), true, yggdrasil_conf::scheme::of(now));
+            });
+            (texts, picked.map(|s| s.id))
+        };
+        for (now, want) in [("", Some("urushi")), ("urushi", None)] {
+            let ctx = egui::Context::default();
+            let at = ui::headless::at(&alone(&ctx, vec![], now).0, "Shu-urushi");
+            let picks: Vec<_> = ui::headless::click(at).into_iter().filter_map(|e| alone(&ctx, e, now).1).collect();
+            assert_eq!(picks, Vec::from_iter(want), "in use: {now:?}");
+        }
+        // the accent in use is the scheme's own
+        app.data.appearance = Some(sys::Appearance { scheme: "aizome", dark: true, ..Default::default() });
+        page(&ctx, &mut app, vec![]);
+        assert_eq!(app.accent_text, "#00a3af");
     }
 }
 
@@ -1626,6 +1671,63 @@ fn app_sub_from(sub: &str) -> AppSub {
         "boot" => AppSub::Boot,
         _ => AppSub::Main,
     }
+}
+
+/// The colour schemes: a card for each with a small window in its colours for the style in use, its name and what it is, the one in use
+/// outlined in the accent. Returns the scheme clicked when it is not the one in use. To screen readers each is a radio button.
+fn scheme_choice(ui: &mut egui::Ui, pal: &Palette, dark: bool, current: &'static Scheme) -> Option<&'static Scheme> {
+    let mut out = None;
+    let (width, inner) = (172.0, 172.0 - 24.0);
+    // (as many lines as a wide font needs; the cards are as high as the longest of them)
+    let words = |text: &str, size: f32, colour| {
+        let mut job = egui::text::LayoutJob::simple(text.into(), egui::FontId::proportional(size), colour, inner);
+        job.halign = egui::Align::Center;
+        ui.painter().layout_job(job)
+    };
+    let cards = yggdrasil_conf::scheme::SCHEMES.iter().map(|s| (s, words(s.name, 14.0, pal.text), words(s.about, 12.0, pal.dim)));
+    let cards: Vec<_> = cards.collect();
+    let height = cards.iter().map(|(_, name, about)| 12.0 + 54.0 + 6.0 + name.size().y + 2.0 + about.size().y + 10.0).fold(126.0, f32::max);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+        for (s, name, about) in cards {
+            let on = std::ptr::eq(s, current);
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("{}: {}", s.name, s.about)));
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() && !on { pal.hover } else { pal.field });
+            let edge = if on { egui::Stroke::new(2.0, pal.accent) } else { egui::Stroke::new(1.0, pal.border) };
+            p.rect_stroke(rect, CornerRadius::same(10), edge, egui::StrokeKind::Inside);
+            let r = egui::Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(inner, 54.0));
+            scheme_picture(p, r, &yggdrasil_ui::theme::palette_of(s, dark, None));
+            let below = r.bottom() + 6.0 + name.size().y + 2.0;
+            p.galley(egui::pos2(rect.center().x, r.bottom() + 6.0), name, pal.text);
+            p.galley(egui::pos2(rect.center().x, below), about, pal.dim);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                out = Some(s);
+            }
+        }
+    });
+    ui.add_space(8.0);
+    out
+}
+
+/// A small window in the colours of `c`: its list at the side with a chosen row, text, a field and a button.
+fn scheme_picture(p: &egui::Painter, r: egui::Rect, c: &Palette) {
+    let part = |x: f32, y: f32, w: f32, h: f32| egui::Rect::from_min_size(r.min + vec2(x, y), vec2(w, h));
+    let bar = |rect, colour| p.rect_filled(rect, CornerRadius::same(2), colour);
+    p.rect_filled(r, CornerRadius::same(6), c.bg);
+    p.rect_filled(part(0.0, 0.0, 44.0, r.height()), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, c.sidebar);
+    bar(part(5.0, 8.0, 34.0, 9.0), c.select);
+    for (i, w) in [22.0, 26.0, 18.0].into_iter().enumerate() {
+        bar(part(9.0, 11.0 + 13.0 * i as f32, w, 3.0), if i == 0 { c.text } else { c.dim });
+    }
+    bar(part(54.0, 10.0, 56.0, 4.0), c.text);
+    bar(part(54.0, 19.0, 74.0, 3.0), c.dim);
+    bar(part(54.0, 30.0, 48.0, 14.0), c.field);
+    p.rect_stroke(part(54.0, 30.0, 48.0, 14.0), CornerRadius::same(2), egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
+    p.rect_filled(part(108.0, 30.0, 28.0, 14.0), CornerRadius::same(4), c.accent);
+    bar(part(115.0, 35.5, 14.0, 3.0), c.on_accent());
+    p.rect_stroke(r, CornerRadius::same(6), egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
 }
 
 /// The Tiling switch beside the layout choice (both layouts): on makes tiling the default of every workspace, off makes it
@@ -3340,6 +3442,7 @@ impl App {
     fn page_appearance(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(a) = self.data.appearance.clone() else { return loading(ui) };
         let mut style: Option<bool> = None;
+        let mut scheme: Option<&'static Scheme> = None;
         let mut accent: Option<[u8; 3]> = None;
         let mut wallpaper: Option<String> = None;
         let mut icon_use: Option<String> = None;
@@ -3358,13 +3461,17 @@ impl App {
                         style = Some(i == 1);
                     }
                 });
+                ui::row(ui, pal, false, "Color scheme", Some("The panel, the lock screen and the apps"), |_| {});
+                scheme = scheme_choice(ui, pal, a.dark, yggdrasil_conf::scheme::of(a.scheme));
+                let own = yggdrasil_conf::scheme::of(a.scheme).colours(a.dark).accent;
+                // the one in use, unless it is the scheme's own, which has a place of its own
+                let picked = a.accent.or_else(|| own.is_none().then(yggdrasil_conf::integrations::default_accent));
                 ui::row(ui, pal, false, "Accent color", Some("Selections, switches, the active window border"), |ui| {
                     for (name, rgb) in sys::ACCENTS.iter().rev() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                         let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                         ui.painter().circle_filled(rect.center(), 10.0, c);
-                        let current =
-                            a.accent == Some(*rgb) || (a.accent.is_none() && *rgb == yggdrasil_conf::integrations::default_accent());
+                        let current = picked == Some(*rgb);
                         // one of a set to screen readers: a radio button named after the colour, checked when in use
                         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, current, *name));
                         if current {
@@ -3382,8 +3489,22 @@ impl App {
                             accent = Some(*rgb);
                         }
                     }
+                    // a scheme's own accent stands first
+                    if let Some([r, g, b]) = own {
+                        let name = format!("{}'s own", yggdrasil_conf::scheme::of(a.scheme).name);
+                        let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        ui.painter().circle_filled(rect.center(), 10.0, egui::Color32::from_rgb(r, g, b));
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, a.accent.is_none(), &name));
+                        if a.accent.is_none() {
+                            ui.painter().circle_stroke(rect.center(), 12.5, egui::Stroke::new(2.0, pal.text));
+                        }
+                        if resp.on_hover_text(name).clicked() {
+                            scheme = Some(yggdrasil_conf::scheme::of(a.scheme));
+                        }
+                    }
                 });
-                if let Some(c) = self.accent_own_row(ui, pal, ctx, a.accent) {
+                // (what was clicked goes before a colour of my own that comes to rest with that click)
+                if let Some(c) = self.accent_own_row(ui, pal, ctx, a.accent.or(own)).filter(|_| accent.is_none() && scheme.is_none()) {
                     accent = Some(c);
                 }
             });
@@ -3393,6 +3514,12 @@ impl App {
                 self.accent_pick = None;
                 if let Some(ap) = self.data.appearance.as_mut() {
                     ap.accent = Some(c);
+                }
+            } else if let Some(s) = scheme {
+                // it comes with its own accent
+                self.accent_pick = None;
+                if let Some(ap) = self.data.appearance.as_mut() {
+                    (ap.scheme, ap.accent) = (s.id, None);
                 }
             }
         }
@@ -3801,6 +3928,10 @@ impl App {
                 sys::act("ygg-theme", &["apply", if dark { "--dark" } else { "--light" }])?;
                 // Minos's icon follows: its dark or light version
                 let _ = std::process::Command::new("liki-minos-icon").args(["-", if dark { "dark" } else { "light" }]).status();
+                // and the Liki pack, when the accent is another one now
+                if yggdrasil_conf::appearance::load().accent_follows_style() {
+                    let _ = std::process::Command::new("liki-build").arg("--rebuild").status();
+                }
                 Ok(())
             });
         }
@@ -3811,6 +3942,15 @@ impl App {
                 sys::act("ygg-theme", &["apply", "--accent", &rgb])?;
                 // Minos's icon takes the new accent (when another pack is in use), and so does the Liki pack
                 let _ = std::process::Command::new("liki-minos-icon").args([format!("{r},{g},{b}"), String::new()]).status();
+                let _ = std::process::Command::new("liki-build").arg("--rebuild").status();
+                Ok(())
+            });
+        }
+        if let (Some(s), None) = (scheme, accent) {
+            self.change(ctx, move || {
+                sys::act("ygg-theme", &["apply", "--scheme", s.id])?;
+                // (the accent is the scheme's now)
+                let _ = std::process::Command::new("liki-minos-icon").status();
                 let _ = std::process::Command::new("liki-build").arg("--rebuild").status();
                 Ok(())
             });

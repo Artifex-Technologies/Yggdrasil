@@ -124,6 +124,40 @@ fn a_settings_folder_it_cannot_write_in_stops_it_with_the_error_after_its_name()
     );
 }
 
+/// A scheme brings its own accent, another one can be chosen after it, and what else is noted in the file stays.
+#[test]
+fn a_scheme_is_chosen_with_its_own_accent() {
+    let h = home();
+    let conf = ".config/yggdrasil/appearance.conf";
+    h.write(conf, "style = dark\naccent = 1,2,3\nicons = Papirus\nfont = lexend\ncursor_size = 32\n");
+    let said = |args: &[&str]| {
+        let r = h.run(args, "1");
+        (r.status.code(), String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr))
+    };
+    assert_eq!(said(&["apply", "--scheme", "aizome"]), (Some(0), "Yggdrasil dark, scheme Aizome, accent 0,163,175\n".into()));
+    let rest = "icons = Papirus\nfont = lexend\ncursor_size = 32\n";
+    assert_eq!(h.read(conf), format!("style = dark\nscheme = aizome\naccent = 0,163,175\n{rest}"), "the accent in use, for every reader");
+    let css = h.read(".config/gtk-4.0/gtk.css");
+    assert!(css.contains("window_bg_color rgb(8,19,44)") && css.contains("accent_bg_color rgb(0,163,175)"));
+    assert_eq!(section(&h.read(".config/kdeglobals"), "[Colors:Window]", "BackgroundNormal").as_deref(), Some("8,19,44"));
+    // the light style has the scheme's other accent
+    assert_eq!(said(&["apply", "--light"]).1, "Yggdrasil light, scheme Aizome, accent 22,94,131\n");
+    assert_eq!(section(&h.read(".config/kdeglobals"), "[Colors:Window]", "BackgroundNormal").as_deref(), Some("251,250,245"));
+    assert_eq!(said(&["apply", "--accent", "9,8,7"]).1, "Yggdrasil light, scheme Aizome, accent 9,8,7\n");
+    assert_eq!(said(&["cursor-size", "48"]).0, Some(0));
+    assert_eq!(h.read(conf), "style = light\nscheme = aizome\naccent = 9,8,7\nicons = Papirus\nfont = lexend\ncursor_size = 48\n");
+    assert_eq!(said(&["apply", "--scheme", "momiji", "--accent", "4,5,6"]).1, "Yggdrasil light, scheme Momiji, accent 4,5,6\n");
+    // a name that is none changes nothing
+    let before = h.read(conf);
+    let (code, words) = said(&["apply", "--scheme", "sakura", "--dark"]);
+    assert_eq!((code, h.read(conf)), (Some(1), before));
+    assert_eq!(words, "ygg-theme: no colour scheme is called 'sakura'; there are yggdrasil, aizome, urushi, momiji\n");
+    // the usual colours again: no line for them
+    said(&["apply", "--scheme", "yggdrasil", "--dark"]);
+    assert_eq!(h.read(conf), "style = dark\nicons = Papirus\nfont = lexend\ncursor_size = 48\n");
+    assert!(h.read(".config/gtk-4.0/gtk.css").contains("window_bg_color rgb(16,17,22)"));
+}
+
 // ---- the pointer
 
 #[test]

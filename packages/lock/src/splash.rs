@@ -418,7 +418,7 @@ fn main() {
         return;
     };
     let alpha_mgr: Option<WpAlphaModifierV1> = globals.bind(&qh, 1..=1, ()).ok();
-    let accent = design::accent();
+    let accent = design::accent(None);
     let mut app = App {
         qh: qh.clone(),
         conn: conn.clone(),

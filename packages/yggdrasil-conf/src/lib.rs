@@ -31,6 +31,7 @@ pub mod notifyrules;
 pub mod osk;
 pub mod power_supply;
 pub mod scaler;
+pub mod scheme;
 pub mod secure_boot;
 pub mod shortcuts;
 pub mod signs;

@@ -91,11 +91,11 @@ pub enum Level {
 
 impl Level {
     /// The colour an add-on's text has: `ink` like the rest of the bar, amber or red when it says something needs attention.
-    pub fn colour(self, ink: crate::paint::Rgba) -> crate::paint::Rgba {
+    pub fn colour(self, ink: crate::paint::Rgba, dark: bool) -> crate::paint::Rgba {
         match self {
             Level::Ok => ink,
-            Level::Warn => tones::status().warn,
-            Level::Alert => tones::status().alert,
+            Level::Warn => tones::signals(dark).warn,
+            Level::Alert => tones::signals(dark).alert,
         }
     }
 }
@@ -825,10 +825,14 @@ mod tests {
     #[test]
     fn a_warning_is_amber_and_an_alert_is_red() {
         let ink = (1, 2, 3, 255);
-        let [ok, warn, alert] = [Level::Ok, Level::Warn, Level::Alert].map(|l| l.colour(ink));
-        assert_eq!(ok, ink, "like the text beside it");
-        assert!(warn.0 > 200 && warn.1 > 150 && warn.2 < 130, "{warn:?}");
-        assert!(alert.0 > 200 && alert.1 < 130 && alert.2 < 130, "{alert:?}");
+        for dark in [true, false] {
+            let [ok, warn, alert] = [Level::Ok, Level::Warn, Level::Alert].map(|l| l.colour(ink, dark));
+            assert_eq!(ok, ink, "like the text beside it");
+            assert!(warn.0 > warn.1 && warn.1 > warn.2 + 50, "{warn:?}");
+            assert!(alert.0 > alert.1 + 80 && alert.0 > alert.2 + 80, "{alert:?}");
+            assert_eq!((warn, alert), (tones::signals(dark).warn, tones::signals(dark).alert), "this style's");
+        }
+        assert_ne!(tones::signals(true).warn, tones::signals(false).warn);
     }
 
     #[test]
