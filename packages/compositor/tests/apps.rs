@@ -4113,6 +4113,8 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
     let mut p = App::start(&comp, &panel, Some(&bus), &env);
     let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
     let saved = |key: &str| std::fs::read_to_string(&conf).unwrap_or_default().lines().any(|l| l.replace(' ', "") == key);
+    // (written beside everything else: a moment after it is to be seen)
+    let remembered = |c: &Compositor, key: &str| c.wait(LONG, key, |_| saved(key));
 
     wait_for(&comp, &mut p, 60, "the taskbar", |c| taskbar(c).is_some());
     let bar = taskbar(&comp).unwrap();
@@ -4138,7 +4140,7 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
     wait_for(&comp, &mut p, 5, "the taskbar on the left edge", |c| taskbar(c).is_some_and(|b| (b.at, b.size) == ((0, 0), (64, 900))));
     assert!(layer(&comp.layers(), "yggdrasil-taskbar-drop").is_none(), "the preview goes with the drop");
     assert_eq!(free_of(&comp), (64, 0, 1536, 900));
-    assert!(saved("taskbar_edge=left"), "remembered: {}", std::fs::read_to_string(&conf).unwrap_or_default());
+    remembered(&comp, "taskbar_edge=left");
 
     // its menu, from its empty part above the start button: Taskbar settings, Left, Top, Right, Bottom, Lock the taskbar (30 px
     // rows from 6 px into the card, the card 10 px beside the taskbar and centred on the click); "Top" moves it to the top
@@ -4150,7 +4152,7 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
     comp.must("click left");
     wait_for(&comp, &mut p, 5, "the taskbar at the top", |c| taskbar(c).is_some_and(|b| (b.at, b.size) == ((0, 0), (1600, 48))));
     assert_eq!(free_of(&comp), (0, 48, 1600, 852));
-    assert!(saved("taskbar_edge=top"));
+    remembered(&comp, "taskbar_edge=top");
 
     // locked from its menu (the last entry, 10 px under the taskbar): a drag no longer moves it
     comp.must("pointer 300 24");
@@ -4346,7 +4348,8 @@ fn quick_settings_opens_beside_the_taskbar_with_its_pages() {
 fn the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
     let _l = limit(120, "the notification centre");
-    let base = "reduce_motion = yes\nlayout = windows\n";
+    // with a remark, a word and a key that the panel does not know: its saves leave them (YGG-625)
+    let base = "# mine\nstart_theme = tiles-2\ndock_shape = round\nreduce_motion = yes\nlayout = windows\n";
     let comp = Compositor::start_with(&["--size", "1600x900"], |dir| {
         std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), base).unwrap();
         std::fs::write(dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
@@ -4395,6 +4398,7 @@ fn the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself() {
     let until: u64 = value("notify_dnd_until").and_then(|v| v.parse().ok()).unwrap_or(0);
     let left = until.saturating_sub(now());
     assert!((29 * 60..=30 * 60).contains(&left), "its end 30 minutes on: {left} s");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), format!("{base}notify_dnd = yes\nnotify_dnd_until = {until}\n"));
     comp.must("key Escape");
     wait_for(&comp, &mut p, 3, "the notification centre closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     std::thread::sleep(Duration::from_millis(1500));

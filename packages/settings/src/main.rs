@@ -2692,10 +2692,10 @@ impl App {
         ui::group(ui, pal, None, |ui| {
             ui::row(ui, pal, true, "Developer options", Some("On: more technical settings show under Power (limits for each power mode) and Apps (which kind of connection an app may use)"), |ui| {
                 if ui::quiet(ui, pal, "Turn off").clicked() {
-                    let mut c = yggdrasil_conf::PanelConf::load();
-                    c.developer = false;
+                    let was = yggdrasil_conf::PanelConf::load();
+                    let c = yggdrasil_conf::PanelConf { developer: false, ..was };
                     self.page = Page::About;
-                    self.change(ctx, move || c.save());
+                    self.change(ctx, move || c.save(&was));
                 }
             });
         });
@@ -2744,9 +2744,9 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button("Turn on").clicked() {
                         self.dev_prompt = false;
-                        let mut c = yggdrasil_conf::PanelConf::load();
-                        c.developer = true;
-                        self.change(ctx, move || c.save());
+                        let was = yggdrasil_conf::PanelConf::load();
+                        let c = yggdrasil_conf::PanelConf { developer: true, ..was };
+                        self.change(ctx, move || c.save(&was));
                     }
                     if ui.button("Not now").clicked() {
                         self.dev_prompt = false;
@@ -2758,9 +2758,9 @@ impl App {
             ui::group(ui, pal, None, |ui| {
                 ui::row(ui, pal, true, "Developer options", Some("On: more technical settings show under Power and Apps"), |ui| {
                     if ui::quiet(ui, pal, "Turn off").clicked() {
-                        let mut c = yggdrasil_conf::PanelConf::load();
-                        c.developer = false;
-                        self.change(ctx, move || c.save());
+                        let was = yggdrasil_conf::PanelConf::load();
+                        let c = yggdrasil_conf::PanelConf { developer: false, ..was };
+                        self.change(ctx, move || c.save(&was));
                     }
                 });
             });
@@ -3451,7 +3451,8 @@ impl App {
         let mut cursor_use: Option<String> = None;
         let mut icon_install: Option<String> = None;
         let mut brand_build = false;
-        let mut conf = a.panel;
+        let was = a.panel;
+        let mut conf = was;
         let mut conf_changed = false;
         let mut layout_changed = false;
         let mut open_access = false;
@@ -3911,14 +3912,14 @@ impl App {
             self.layout_later = false;
             let (tx, ctx2) = (self.tx.clone(), ctx.clone());
             self.change(ctx, move || {
-                conf.save()?;
+                conf.save(&was)?;
                 let _ = tx.send(Msg::LayoutLater(sys::gtk_window_open()));
                 ctx2.request_repaint();
                 // the window buttons GTK programs draw themselves
                 sys::act("ygg-theme", &["buttons"])
             });
         } else if conf_changed {
-            self.change(ctx, move || conf.save());
+            self.change(ctx, move || conf.save(&was));
         }
         if open_access {
             self.open_page(Page::Accessibility, ctx);
@@ -5028,7 +5029,8 @@ impl App {
         let name = yggdrasil_conf::integrations::first("assistant")
             .and_then(|i| i.get("name").map(str::to_string))
             .unwrap_or_else(|| "The assistant".into());
-        let mut conf = yggdrasil_conf::PanelConf::load();
+        let was = yggdrasil_conf::PanelConf::load();
+        let mut conf = was;
         let mut conf_changed = false;
         ui::group(ui, pal, Some("Speaking"), |ui| {
             ui::row(
@@ -5061,7 +5063,7 @@ impl App {
             );
         });
         if conf_changed {
-            self.change(ctx, move || conf.save());
+            self.change(ctx, move || conf.save(&was));
         }
         let Some(states) = self.data.assistant.clone() else { return loading(ui) };
         if states.is_empty() {
@@ -5868,7 +5870,8 @@ impl App {
         let Some(t) = self.data.time.clone() else { return loading(ui) };
         let mut ntp = t.ntp;
         let mut ntp_changed = false;
-        let mut clock = yggdrasil_conf::PanelConf::load();
+        let was = yggdrasil_conf::PanelConf::load();
+        let mut clock = was;
         let mut clock_changed = false;
         let mut zone: Option<String> = None;
         let mut autozone = t.autozone;
@@ -5930,7 +5933,7 @@ impl App {
             self.change(ctx, move || sys::act("timedatectl", &["set-timezone", &z]));
         }
         if clock_changed {
-            self.change(ctx, move || clock.save());
+            self.change(ctx, move || clock.save(&was));
         }
     }
 
