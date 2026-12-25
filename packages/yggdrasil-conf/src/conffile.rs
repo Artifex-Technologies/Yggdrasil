@@ -1,4 +1,4 @@
-//! How the desktop's settings files are changed (panel.conf, display.conf, lock.conf). Several programs write
+//! How the desktop's settings files are changed (panel.conf, display.conf, lock.conf, the dock's list). Several programs write
 //! them, also programs of two versions while an update is under way, so a save is a change to the file as it is now and never the
 //! whole file as one program knows it: a line that program does not know stays as it is.
 //!
@@ -91,7 +91,7 @@ fn led_to(p: &Path) -> io::Result<PathBuf> {
 
 /// The file's content; None when there is no file. A file that is there and cannot be read is an error: written anew, what it
 /// holds would be lost.
-fn read(file: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read(file: &Path) -> io::Result<Option<Vec<u8>>> {
     match bytes(file) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         r => r.map(Some),
@@ -128,12 +128,12 @@ fn beside<T>(p: &Path, make: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<
 }
 
 /// The file's lines with their line ends.
-fn lines(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn lines(b: &[u8]) -> impl Iterator<Item = &[u8]> {
     b.split_inclusive(|c| *c == b'\n')
 }
 
 /// How the file's lines end: as Windows ends them when one does.
-fn end_of(b: &[u8]) -> &'static str {
+pub(crate) fn end_of(b: &[u8]) -> &'static str {
     if b.windows(2).any(|w| w == b"\r\n") {
         "\r\n"
     } else {
@@ -142,7 +142,7 @@ fn end_of(b: &[u8]) -> &'static str {
 }
 
 /// Adds a line, on a line of its own also when the last one has no end.
-fn add(b: &mut Vec<u8>, line: &str, end: &str) {
+pub(crate) fn add(b: &mut Vec<u8>, line: &str, end: &str) {
     if !b.is_empty() && !b.ends_with(b"\n") {
         b.extend(end.as_bytes());
     }

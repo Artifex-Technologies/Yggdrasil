@@ -4085,6 +4085,49 @@ fn free_of(comp: &Compositor) -> (i32, i32, i32, i32) {
     (at.0, at.1, size.0, size.1)
 }
 
+/// The last app is taken off the dock with its menu: only the Trash stays there, also when the panel is started again, on a
+/// computer with a default list too (YGG-618: the default apps came back).
+#[test]
+fn a_dock_emptied_by_hand_stays_empty() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "the last app off the dock");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    let apps = home.join(".local/share/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(apps.join("ygg-test-app.desktop"), "[Desktop Entry]\nType=Application\nName=App\nExec=true\n").unwrap();
+    let list = home.join(".config/yggdrasil/dock");
+    std::fs::write(&list, "ygg-test-app\n").unwrap();
+    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    // this many icons, the Trash among them
+    let holds =
+        |c: &Compositor, n: i32| layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + n * (d.size.1 - 24) + (n - 1) * 10);
+    wait_for(&comp, &mut p, LONG, "the dock with the app", |c| holds(c, 2));
+    let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
+    let half = (dock.size.1 - 24) / 2;
+    let x = dock.at.0 + 14 + half;
+    comp.must(&format!("pointer {x} {}", dock.at.1 + 9 + half));
+    comp.must("click right");
+    let menu = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").filter(|l| l.size.0 > 0).cloned();
+    wait_for(&comp, &mut p, LONG, "the app's menu", |c| menu(c).is_some());
+    // its last entry, Remove from dock: the rows are 30 px high, 6 px inside the card, which hangs 4 px above the surface's end
+    let m = menu(&comp).unwrap();
+    comp.must(&format!("pointer {x} {}", m.at.1 + m.size.1 - 25));
+    comp.must("click left");
+    wait_for(&comp, &mut p, LONG, "the dock without the app", |c| holds(c, 1));
+    // stopped the moment it is to be seen: the panel writes the list before it goes
+    unsafe { libc::kill(p.child.id() as i32, libc::SIGTERM) };
+    p.wait_exit(LONG);
+    assert!(!p.running(), "the panel stops: {}", p.log());
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "# empty on purpose: no app is pinned\n", "{}", p.log());
+    comp.wait(LONG, "the panel gone", |c| layer(&c.layers(), "yggdrasil-dock").is_none());
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, LONG, "the dock at the next start", |c| layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 > 0));
+    assert!(holds(&comp, 1), "{:?}", comp.layers());
+}
+
 /// Settings > Appearance > Layout, Windows-style: no top bar and no dock, one taskbar along the main display's bottom that
 /// reserves its height. Unlocked, a drag from its empty part to another edge shows the drop preview there and moves it there on
 /// release, and the edge is remembered; its menu (a right click on its empty part) moves it too and locks it; locked, a drag

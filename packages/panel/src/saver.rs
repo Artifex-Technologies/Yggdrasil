@@ -1,5 +1,5 @@
-//! The panel's settings are written on a thread of their own, one save after the other in the order they were made: a save goes to
-//! the disk and waits for another program's, a sixth of a second at times, and the bar would stand still.
+//! The panel's settings and the dock's list are written on a thread of their own, one save after the other in the order they were
+//! made: a save goes to the disk and waits for another program's, a sixth of a second at times, and the bar would stand still.
 //!
 //! The panel does not end before the saves that wait are done: at the end of its loop the `Saver` is dropped, and a SIGTERM (the
 //! session ends, the unit is stopped or started again) goes to this thread, which writes what waits and lets the panel die of the

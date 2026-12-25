@@ -1601,7 +1601,9 @@ impl App {
                     })
                     .clicked()
                 {
-                    yggdrasil_conf::dock::set_pinned(&id, !pinned);
+                    if let Err(e) = yggdrasil_conf::dock::set_pinned(&id, !pinned) {
+                        eprintln!("agora: the dock's list was not saved: {e}");
+                    }
                 }
             });
         }

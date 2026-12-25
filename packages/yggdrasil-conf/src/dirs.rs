@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::conffile;
+
 const NAME: &str = "yggdrasil";
 
 fn home() -> PathBuf {
@@ -136,17 +138,21 @@ const RENAMED_APPS: [(&str, &str); 4] = [
 ];
 
 fn rename_apps_in(list: &Path) {
-    let Ok(text) = std::fs::read_to_string(list) else { return };
-    let new: Vec<String> = text
-        .lines()
-        .map(|l| {
-            let id = l.trim().trim_end_matches(".desktop");
-            RENAMED_APPS.iter().find(|(old, _)| *old == id).map(|(_, n)| n.to_string()).unwrap_or_else(|| l.to_string())
-        })
-        .collect();
-    let out = new.join("\n") + if text.ends_with('\n') { "\n" } else { "" };
-    if out != text {
-        let _ = std::fs::write(list, out);
+    let renamed = |old: &[u8]| {
+        let mut out = vec![];
+        for line in conffile::lines(old) {
+            let text = String::from_utf8_lossy(line);
+            let id = text.trim().trim_end_matches(".desktop");
+            match RENAMED_APPS.iter().find(|(old, _)| *old == id) {
+                Some((_, new)) => conffile::add(&mut out, new, conffile::end_of(old)),
+                None => out.extend(line),
+            }
+        }
+        out
+    };
+    // looked at without the lock first: nearly always there is nothing to do, and every program comes by here as it starts
+    if conffile::read(list).is_ok_and(|old| old.is_some_and(|old| renamed(&old) != old)) {
+        let _ = conffile::change(list, renamed);
     }
 }
 

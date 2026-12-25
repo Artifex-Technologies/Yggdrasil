@@ -105,7 +105,7 @@ use xkbcommon::xkb;
 
 use shell::{Action, Hit, Model, Win};
 use yggdrasil_conf::notifyrules::NotifyRules;
-use yggdrasil_conf::{nightlight, DesktopLayout, DockPos, PanelConf, StartTheme, TaskbarEdge};
+use yggdrasil_conf::{dock, nightlight, DesktopLayout, DockPos, PanelConf, StartTheme, TaskbarEdge};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -646,7 +646,7 @@ struct State {
     viz: Option<voicewave::Viz>,
     viz_alive: Arc<AtomicBool>,
     viz_tx: calloop::channel::Sender<()>,
-    /// Writes panel.conf, away from this thread.
+    /// Writes panel.conf and the dock's list, away from this thread.
     saver: saver::Saver,
     /// The assistant has been asked to speak (when); its loudness comes from the envelope file the speaking script writes.
     speech_since: Option<std::time::Instant>,
@@ -2810,7 +2810,7 @@ impl State {
     /// Once a second while the countdown runs: draw the seconds left, or go ahead when they ran out.
     /// A file in the settings folder was written, replaced or removed: take up what it holds now.
     fn config_changed(&mut self, name: &str) {
-        if name == "panel.conf" && self.saver.open() {
+        if matches!(name, "panel.conf" | "dock") && self.saver.open() {
             // what was changed here a moment ago is not in it yet: read now, it would be taken back until it is
             if !self.saver.changed.iter().any(|n| n == name) {
                 self.saver.changed.push(name.to_string());
@@ -2858,7 +2858,7 @@ impl State {
             "notifications.conf" => self.hush_toasts(),
             // Agora pinned or unpinned an app
             "dock" => {
-                let pinned = apps::pinned();
+                let pinned = dock::pinned();
                 if pinned != self.model.pinned {
                     self.model.pinned = pinned;
                     self.dirty = true;
@@ -3916,12 +3916,10 @@ impl State {
                 run(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
             }
             3 => {
-                if let Some(pos) = self.model.pinned.iter().position(|p| p == app_id) {
-                    self.model.pinned.remove(pos);
-                } else {
-                    self.model.pinned.push(app_id.to_string());
-                }
-                apps::save_pinned(&self.model.pinned);
+                let on = !self.model.pinned.iter().any(|p| p == app_id);
+                self.model.pinned = dock::with(std::mem::take(&mut self.model.pinned), app_id, on);
+                let id = app_id.to_string();
+                self.saver.save("the dock's list was", move || dock::set_pinned(&id, on).map_err(|e| e.to_string()));
                 self.resize_dock();
             }
             _ => {}
@@ -5741,7 +5739,8 @@ impl State {
     fn dock_drag_released(&mut self) {
         let Some((id, _, dragging)) = self.dock_press.take() else { return };
         if dragging {
-            apps::save_pinned(&self.model.pinned);
+            let order = self.model.pinned.clone();
+            self.saver.save("the dock's order was", move || dock::reorder(&order).map_err(|e| e.to_string()));
             self.dirty = true;
         } else {
             self.click(Action::Dock(id));
@@ -6998,7 +6997,7 @@ fn main() {
         shm,
         model: Model {
             apps: apps::load_all(),
-            pinned: apps::pinned(),
+            pinned: dock::pinned(),
             wins: vec![],
             clock: shown.clock,
             clock_secs: shown.secs,

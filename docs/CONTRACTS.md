@@ -243,6 +243,14 @@ all, and a save is refused. Programs take turns with an exclusive `flock` on the
 whether the file is still the one it read before it replaces it. Another program that changes these files does the same, or
 replaces them by a rename.
 
+**The pinned apps** (`~/.config/yggdrasil/dock`, else `/etc/yggdrasil/dock`, else `/usr/share/yggdrasil/dock`;
+`packages/yggdrasil-conf/src/dock.rs`): one desktop id per line, with or without `.desktop`, `#` remarks. The panel and Agora
+change the user's list in the same way as the files above, and leave its remarks where they are. A list that names no app counts
+as missing, so the next one is shown: that goes for an empty file too, which older versions left when the last app was taken off.
+Since 2026-12-25 a list that is empty on purpose says so with the line `# empty on purpose: no app is pinned`; an older
+Yggdrasil shows the default list for it. The id `finder` alone means `minos`.
+Used by: Labyrinth OS (`/etc/yggdrasil/dock`, and the live session's own list).
+
 ### A wallpaper's text file (`NAME.txt` beside `NAME.png`)
 
 What a picture says of itself, for any picture that is offered as a wallpaper: a file in the same folder with the same name and
