@@ -39,8 +39,9 @@ system's boot loader on the EFI partition), signs everything the firmware starts
 start ([INSTALLER.md](INSTALLER.md), "Secure Boot"). On GRUB it builds GRUB with `--disable-shim-lock --modules=tpm` for each copy it
 writes (an EFI partition kept as it was gets one) and signs GRUB's files, the kernels and memtest. A program of the OS that installs
 GRUB again (a rescue) gives it the same two options whenever the system has sbctl keys, and signs what it writes. On systemd-boot it
-signs systemd-boot's program and the images ("systemd-boot installs", below, says what a program that repairs it keeps signed). An
-older Yggdrasil ignores the key and installs as it did. Used by: Labyrinth OS's installer integration.
+signs systemd-boot's program, and the OS's `finish` program signs the images and memtest with the same keys ("systemd-boot
+installs", below). On both the installer looks after that program whether everything is signed; Secure Boot is not set up
+otherwise. An older Yggdrasil ignores the key and installs as it did. Used by: Labyrinth OS's installer integration.
 
 The installer integration may say `boot_loader = systemd-boot`: the install then starts the system through systemd-boot and
 unified kernel images, keeping the contract below ("systemd-boot installs"); any other value, or none, is GRUB, as before.
@@ -116,18 +117,29 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   the OS's finishing program may narrow `default` to one image and set its own `timeout` (Labyrinth OS: `menu-hidden`, with
   systemd-boot's one-shot timeout showing the menu for 2 s after a start that did not reach the login screen).
 - Once the install has made sbctl's keys (`/var/lib/sbctl/keys`, for an OS with `secure_boot = yes`), nothing the firmware
-  starts may be unsigned. sbctl's list (`/var/lib/sbctl/files.json`) holds, each signed with `sbctl sign -s`, systemd-boot's
-  program on the EFI partition (`EFI/systemd/systemd-bootx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when the
-  installer formatted the EFI partition, memtest (`/boot/memtest86+/memtest86x64.efi`) when it is there, and
-  `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` with its signed copy `systemd-bootx64.efi.signed` beside it as the output
-  (`sbctl sign -s -o`), which bootctl install and update copy whenever it is there. The unified kernel images are never in the
-  list: mkinitcpio's sbctl hook signs every image it builds, and the snapshot keeper signs its own with `sbctl sign -o`, never
-  `-s`. A `/boot/vmlinuz-*` is never signed. The installed system's first start checks, before it enrolls the keys, every file
-  in sbctl's list and every `.efi` file under `/boot/EFI/Linux` and `/boot/snapshots`, and enrolls nothing when
-  `/boot/EFI/Linux` has none. A program of the OS that repairs the boot files (a rescue) does it inside the installed system,
-  with its keys: `bootctl install --variables=no` (or, on an EFI partition another system shares, the program copied as the
-  installer copies it, the `.efi.signed` file when there is one), `mkinitcpio -P`, then `sbctl sign-all` when the keys exist,
-  and signs any image it writes itself without `-s`.
+  starts may be unsigned, and nothing that lies on `/boot` or on the EFI partition is ever read to be signed: somebody who can
+  write there could have put it there. The installer signs one file, `/usr/lib/systemd/boot/efi/systemd-bootx64.efi`, to
+  `systemd-bootx64.efi.signed` beside it (`sbctl sign -s -o`: sbctl's list, `/var/lib/sbctl/files.json`, holds this pair and
+  nothing outside `/`), and copies that onto the EFI partition: over `EFI/systemd/systemd-bootx64.efi`, and over the fallback
+  copy `EFI/BOOT/BOOTX64.EFI` when it formatted the partition. bootctl install and update copy the `.efi.signed` file whenever
+  it is there. The rest is the OS's to sign, from files on `/`, in its finishing program, which runs once the keys are there:
+  the unified kernel images it builds, its snapshot entries' images, and memtest (`/boot/memtest86+/memtest86x64.efi`) when
+  it is there. None of them belongs in sbctl's list. A `/boot/vmlinuz-*` is never signed. Every later build is signed the same
+  way: on `/`, before it is put on `/boot` (`sbctl sign -o OUT IN`, without `-s`). Memtest's package puts its program only on
+  `/boot`: the OS takes it from there once, when it is what the package's record says, keeps it on `/` and signs it there.
+- sbctl's own hook for mkinitcpio (`/usr/lib/initcpio/post/sbctl`) does not keep to that: with keys there it signs the image where
+  it lies on `/boot`, or the kernel there when the preset makes no unified image. An OS puts its own program in its place, at
+  `/etc/initcpio/post/sbctl`; the installer cannot tell how a file was signed, only whether it is.
+- An OS that takes snapshots of `/` keeps `/var/lib/sbctl` out of them (Labyrinth OS makes it a btrfs subvolume of its own
+  before the installer makes the keys): whoever can read a snapshot could sign with them otherwise.
+- After the finishing program the installer looks at everything a start may start: systemd-boot's program on the EFI
+  partition, the fallback copy when it is a systemd-boot, the `.efi.signed` file, every `.efi` file under `/boot/EFI/Linux`
+  and `/boot/snapshots`, and memtest when it is there. One that is not signed with the keys, and Secure Boot is not set up. No
+  systemd-boot on the EFI partition, or no image in `/boot/EFI/Linux`, stops the install: that system would not start. Other
+  files that the OS's own menu entries name are not looked at; the OS has to sign them itself. The installed system's first
+  start looks once more before it enrolls the keys, and then at the files in sbctl's list too. A program of the OS that
+  repairs the boot files (a rescue) keeps to the same rule: it signs on `/`, with the installed system's keys, and copies what
+  it signed.
 - A system starts through systemd-boot when `/etc/kernel/cmdline` exists; otherwise it is on GRUB.
 
 Used by: Labyrinth OS (its clean-up and finishing programs, its snapshot keeper, rollback and rescue), Settings > Restore,

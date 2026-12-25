@@ -2949,7 +2949,7 @@ fn with_systemd_boot_the_whole_disk_starts_from_a_2_gib_efi_partition() {
     }
     assert_eq!(live.read("etc/default/grub"), grub_before, "GRUB's settings as the image has them");
     assert_eq!(live.read("boot/loader/loader.conf"), SD_LOADER_CONF);
-    assert_eq!(live.read("boot/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
+    assert_eq!(live.read("boot/EFI/systemd/systemd-bootx64.efi"), fake::SYSTEMD_BOOT_TEXT);
     assert_eq!(live.read("boot/EFI/Linux/example-linux.efi"), "MZ linux's unified kernel image\n");
     assert!(inside.contains(&"systemctl enable systemd-boot-update.service".to_string()), "{inside:?}");
     let parts: Vec<String> =
@@ -3144,7 +3144,7 @@ fn with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_a
     // Windows' EFI partition: its files as they were, and systemd-boot's program, its marker and its settings beside them
     let mut expected: Vec<(String, String)> = fake::windows_esp_files();
     expected.extend([
-        ("EFI/systemd/systemd-bootx64.efi".to_string(), "MZ systemd-boot\n".to_string()),
+        ("EFI/systemd/systemd-bootx64.efi".to_string(), fake::SYSTEMD_BOOT_TEXT.to_string()),
         ("loader/entries.srel".into(), "type1\n".into()),
         ("loader/loader.conf".into(), SD_LOADER_CONF.into()),
     ]);
@@ -3220,7 +3220,7 @@ fn an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition() {
     assert!(f.out.contains(
         &"INFO the EFI partition's loader.conf is replaced; the one it had is kept as loader/loader.conf.before-example".to_string()
     ));
-    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
+    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), fake::SYSTEMD_BOOT_TEXT);
     assert!(!on_esp.iter().any(|p| p.ends_with(".part")), "{on_esp:?}");
     // a second install keeps the first copy of the other system's settings
     let (live, mut f) = on_systemd_boot("");
@@ -3296,8 +3296,8 @@ fn an_efi_partition_and_a_boot_partition_both_made_now() {
     assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /efi vfat umask=0077 0 2\n"), "{fstab}");
     assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz2 /boot vfat umask=0077 0 2\n"), "{fstab}");
     assert_eq!(live.read("efi/loader/loader.conf"), SD_LOADER_CONF);
-    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
-    assert_eq!(live.read("efi/EFI/BOOT/BOOTX64.EFI"), "MZ systemd-boot\n");
+    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), fake::SYSTEMD_BOOT_TEXT);
+    assert_eq!(live.read("efi/EFI/BOOT/BOOTX64.EFI"), fake::SYSTEMD_BOOT_TEXT);
     assert_eq!(live.read("boot/EFI/Linux/example-linux.efi"), "MZ linux's unified kernel image\n");
     assert!(!std::path::Path::new(&format!("{}/boot/loader/loader.conf", live.target())).exists(), "loader.conf is the EFI partition's");
     assert!(!f.out.iter().any(|l| l.contains("an earlier") || l.contains("loader.conf is replaced")), "{:?}", f.out);
@@ -3343,7 +3343,7 @@ fn the_os_s_own_hook_may_make_the_ukis() {
     }
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     let seen: Vec<&str> = f.seen.iter().map(|(_, s)| s.as_deref().unwrap_or("missing")).collect();
-    assert_eq!(seen, ["the kernel\n", "MZ systemd-boot\n", SD_LOADER_CONF, "the kernel\n", "MZ systemd-boot\n", SD_LOADER_CONF]);
+    assert_eq!(seen, ["the kernel\n", fake::SYSTEMD_BOOT_TEXT, SD_LOADER_CONF, "the kernel\n", fake::SYSTEMD_BOOT_TEXT, SD_LOADER_CONF]);
     assert!(f.out.contains(&format!("INFO the kernel copy /{copy} follows its package")), "{:?}", f.out);
     let boot: Vec<String> = files_under(&live, "boot").into_iter().map(|(p, _)| p).collect();
     assert!(!boot.iter().any(|p| p.contains("vmlinuz")), "{boot:?}");
@@ -3629,7 +3629,7 @@ fn an_encrypted_disk_on_systemd_boot_beside_windows() {
     );
     assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=/dev/mapper/example-root rootflags=subvol=@ rw\n");
     assert!(
-        f.seen.iter().all(|(_, s)| s.as_deref() == Some("MZ systemd-boot\n")),
+        f.seen.iter().all(|(_, s)| s.as_deref() == Some(fake::SYSTEMD_BOOT_TEXT)),
         "systemd-boot on Windows' EFI partition first: {:?}",
         f.seen
     );
@@ -3778,7 +3778,8 @@ FILES+=(/crypto_keyfile.bin)
 /// A signed program there passes; the unsigned one a bootctl that did nothing left there does not.
 #[test]
 fn systemd_boot_s_signed_copy_is_what_the_efi_partition_gets_and_is_checked_against() {
-    let signed = "MZ systemd-boot\nsigned by the OS's own keys\n";
+    let signed = format!("{}signed by the OS's own keys\n", fake::SYSTEMD_BOOT_TEXT);
+    let signed = signed.as_str();
     let with_signed_copy = |f: &mut fake::Fake| f.medium.push((format!("{}.signed", fake::SYSTEMD_BOOT), signed.into()));
     // an EFI partition made now: bootctl's copies, both signed
     let (live, mut f) = on_systemd_boot("");
@@ -3798,7 +3799,7 @@ fn systemd_boot_s_signed_copy_is_what_the_efi_partition_gets_and_is_checked_agai
     let (live, mut f) = on_systemd_boot("");
     with_signed_copy(&mut f);
     f.answers.push((vec!["bootctl".into()], String::new()));
-    f.medium.push(("boot/EFI/systemd/systemd-bootx64.efi".into(), "MZ systemd-boot\n".into()));
+    f.medium.push(("boot/EFI/systemd/systemd-bootx64.efi".into(), fake::SYSTEMD_BOOT_TEXT.into()));
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
     assert_eq!(
         f.out.last().unwrap(),
