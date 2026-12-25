@@ -10,6 +10,7 @@ use std::path::Path;
 use resvg::tiny_skia::{self, BlendMode, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use crate::paint::{self, Rgba};
+use crate::tones;
 
 pub const WIDTH: u32 = 420;
 pub const HEIGHT: u32 = 104;
@@ -39,9 +40,9 @@ pub struct Viz {
 /// The three curve colours.
 pub fn palette(index: u8) -> [Rgba; 3] {
     match index {
-        1 => [(32, 133, 252, 255), (94, 252, 169, 255), (253, 71, 103, 255)], // Siri
-        2 => [(150, 100, 240, 255), (196, 150, 255, 255), (236, 222, 255, 255)], // accent: the default purple (124,84,214), lighter and lighter
-        _ => [(214, 120, 52, 255), (255, 178, 92, 255), (255, 226, 176, 255)],   // copper, like the ribbon the owner chose
+        1 => tones::WAVE_SIRI,
+        2 => [paint::accent_light(26), paint::accent_light(72), paint::accent_pale(0.85)], // lighter and lighter
+        _ => tones::WAVE_COPPER,                                                           // like the ribbon the owner chose
     }
 }
 
@@ -73,7 +74,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, v: &Viz, colors: [Rgba; 3]) {
     let pw = full * (0.55 + 0.45 * a);
     let ph = (12.0 * s) + (h - 12.0 * s) * a;
     let px = (w - pw) / 2.0;
-    paint::fill_rounded(pix, px, -20.0 * s, pw, 20.0 * s + ph, 30.0 * s, (0, 0, 0, 255));
+    paint::fill_rounded(pix, px, -20.0 * s, pw, 20.0 * s + ph, 30.0 * s, tones::BLACK);
     if a < 0.6 {
         return;
     }
@@ -88,7 +89,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, v: &Viz, colors: [Rgba; 3]) {
     mid.line_to(w / 2.0 + half, cy);
     if let Some(p) = mid.finish() {
         let mut pt = Paint::default();
-        pt.set_color(paint::color((255, 255, 255, (70.0 * fade) as u8)));
+        pt.set_color(paint::color(tones::white((70.0 * fade) as u8)));
         pt.anti_alias = true;
         pix.stroke_path(&p, &pt, &Stroke { width: 1.0 * s, ..Default::default() }, Transform::identity(), None);
     }

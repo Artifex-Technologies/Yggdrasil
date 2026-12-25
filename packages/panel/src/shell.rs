@@ -9,6 +9,7 @@ use crate::apps::{self, App};
 use crate::barplan::{self, Fold, Item, Show, Which};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::pills;
+use crate::tones;
 use yggdrasil_conf::{ColorMode, DockPos, PanelConf, TaskbarEdge};
 
 // Window state flags (as the panel keeps them; set from wlr-foreign-toplevel's states).
@@ -34,27 +35,22 @@ pub struct Look {
 /// text, the dim text and lines light enough to meet the levels of `yggdrasil_conf::contrast`.
 pub fn look(mode: ColorMode, opacity: u32, dark: bool) -> Look {
     if paint::high_contrast() {
-        return Look { bg: (0, 0, 0, 255), border: paint::HC_LINE, text: paint::HC_TEXT, dim: paint::HC_DIM, hover: paint::HC_HOVER };
+        return Look { bg: tones::BLACK, border: paint::HC_LINE, text: paint::HC_TEXT, dim: paint::HC_DIM, hover: paint::HC_HOVER };
     }
-    let (r, g, b) = match (mode, dark) {
-        (ColorMode::Theme, true) => (18, 11, 30),
-        (ColorMode::Theme, false) => (240, 234, 252),
-        (ColorMode::Neutral, true) => (22, 22, 26),
-        (ColorMode::Neutral, false) => (246, 246, 249),
+    let t = tones::of(dark);
+    let ground = match mode {
+        ColorMode::Theme => t.shelf_tinted,
+        ColorMode::Neutral => t.shelf_plain,
     };
     let alpha = (opacity.min(100) as f32 * 2.55).round() as u8;
     // The edge line fades with the shelf, and is gone when the shelf is.
     let edge = alpha.min(40) / 2 + if alpha > 0 { 6 } else { 0 };
-    if dark {
-        Look {
-            bg: (r, g, b, alpha),
-            border: (255, 255, 255, edge),
-            text: (236, 230, 248, 255),
-            dim: (178, 168, 200, 255),
-            hover: (255, 255, 255, 34),
-        }
-    } else {
-        Look { bg: (r, g, b, alpha), border: (0, 0, 0, edge), text: (28, 22, 44, 255), dim: (96, 88, 120, 255), hover: (0, 0, 0, 30) }
+    Look {
+        bg: tones::at(ground, alpha),
+        border: tones::veil(dark, edge, edge),
+        text: t.shelf_text,
+        dim: t.shelf_dim,
+        hover: tones::veil(dark, 34, 30),
     }
 }
 
@@ -325,8 +321,7 @@ pub fn asks(app_id: &str) -> bool {
 pub fn ask_colour(dark: bool, os: Option<[u8; 3]>) -> paint::Rgba {
     match os {
         Some([r, g, b]) => (r, g, b, 255),
-        None if dark => (255, 140, 50, 255),
-        None => (234, 108, 16, 255),
+        None => tones::of(dark).highlight,
     }
 }
 
@@ -503,7 +498,7 @@ fn paint_notch(
     let cy_tab = h / 2.0;
     // drawn from above the edge so the top corners are square and the bottom ones round
     let th = if m.notch_open { h } else { py + ph };
-    paint::fill_rounded(pix, nx, -12.0 * s, nw, 12.0 * s + th, if m.notch_open { 0.0 } else { 10.0 * s }, (0, 0, 0, 255));
+    paint::fill_rounded(pix, nx, -12.0 * s, nw, 12.0 * s + th, if m.notch_open { 0.0 } else { 10.0 * s }, tones::BLACK);
     // Fylgja's section titles, always shown while the full notch is open; the current one is lit
     if let Some(sel) = m.notch_tab {
         let names = crate::fylgja::SECTIONS;
@@ -515,9 +510,9 @@ fn paint_notch(
         for (i, n) in names.iter().enumerate() {
             let rect = (x - gap / 2.0, 0.0, widths[i] + gap, h);
             if i == sel {
-                paint::fill_rounded(pix, x - 9.0 * s, cy_tab - 10.0 * s, widths[i] + 18.0 * s, 20.0 * s, 10.0 * s, (255, 255, 255, 30));
+                paint::fill_rounded(pix, x - 9.0 * s, cy_tab - 10.0 * s, widths[i] + 18.0 * s, 20.0 * s, 10.0 * s, tones::white(30));
             } else if hover == Some(base + hits.len()) {
-                paint::fill_rounded(pix, x - 9.0 * s, cy_tab - 10.0 * s, widths[i] + 18.0 * s, 20.0 * s, 10.0 * s, (255, 255, 255, 14));
+                paint::fill_rounded(pix, x - 9.0 * s, cy_tab - 10.0 * s, widths[i] + 18.0 * s, 20.0 * s, 10.0 * s, tones::white(14));
             }
             // the keyboard's focus: a ring in the accent round the title's pill, as the start menu rings its focused button
             if m.notch_focus == Some(i) {
@@ -534,7 +529,7 @@ fn paint_notch(
                     paint::accent(255),
                 );
             }
-            let col = if i == sel { (255, 255, 255, 255) } else { paint::hc_or((150, 150, 165, 255), paint::HC_DIM) };
+            let col = if i == sel { tones::WHITE } else { paint::hc_or(tones::night().dim, paint::HC_DIM) };
             paint::draw_text(pix, &fonts.bold, 11.5 * s, x, cy_tab, col, n);
             hits.push(Hit { rect, action: Action::NotchSection(i) });
             x += widths[i] + gap;
@@ -681,9 +676,9 @@ pub fn draw_battery(pix: &mut Pixmap, s: f32, bx: f32, cy: f32, pct: f32, chargi
     paint::stroke_rounded(pix, bx, by, bw, bh, cr, 1.1 * s, outline);
     paint::fill_rounded(pix, bx + bw + 0.6 * s, cy - 2.5 * s, nub, 5.0 * s, 1.0 * s, outline);
     let fill = match level {
-        _ if charging => (52, 199, 89, 255),
-        crate::addons::Level::Alert => (240, 96, 96, 255),
-        crate::addons::Level::Warn => (232, 176, 72, 255),
+        _ if charging => tones::status().charging,
+        crate::addons::Level::Alert => tones::status().alert,
+        crate::addons::Level::Warn => tones::status().warn,
         crate::addons::Level::Ok => ink,
     };
     let inset = 2.0 * s;
@@ -702,7 +697,7 @@ pub fn draw_battery(pix: &mut Pixmap, s: f32, bx: f32, cy: f32, pct: f32, chargi
             (mx + 2.6 * u, my - 0.6 * u),
             (mx + 0.2 * u, my - 0.6 * u),
         ];
-        paint::fill_polygon(pix, &bolt, (20, 20, 24, 255));
+        paint::fill_polygon(pix, &bolt, tones::status().bolt);
     }
 }
 
@@ -838,19 +833,12 @@ pub fn paint_addon(
     };
     let dark = m.dark;
     let hc = paint::high_contrast();
-    let (bg, text, dim) = if hc {
-        ((0, 0, 0, 255), paint::HC_TEXT, paint::HC_DIM)
-    } else if dark {
-        ((24, 24, 30, 245), (240, 240, 245, 255), (150, 150, 165, 255))
-    } else {
-        ((250, 250, 252, 245), (20, 20, 28, 255), (100, 100, 115, 255))
-    };
+    let t = tones::of(dark);
+    let (bg, text, dim) = if hc { (tones::BLACK, paint::HC_TEXT, paint::HC_DIM) } else { (tones::at(t.card, 245), t.text, t.dim_note) };
     let (soft, edge, hover_fill) = if hc {
         (paint::HC_TILE, paint::HC_LINE, paint::HC_HOVER)
-    } else if dark {
-        ((255, 255, 255, 12), (255, 255, 255, 34), (255, 255, 255, 34))
     } else {
-        ((0, 0, 0, 10), (0, 0, 0, 30), (0, 0, 0, 22))
+        (tones::veil(dark, 12, 10), tones::veil(dark, 34, 30), tones::veil(dark, 34, 22))
     };
     let over = |r: Rect| pointer.is_some_and(|(px, py)| px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3);
     paint::fill_rounded(pix, cx * s, cy * s, cw * s, ch * s, 14.0 * s, bg);
@@ -883,22 +871,14 @@ pub fn paint_addon(
         y += tabs_h;
     }
     for l in &lines {
-        let col = if l.alert { (240, 96, 96, 255) } else { text };
+        let col = if l.alert { tones::status().alert } else { text };
         paint::draw_text(pix, &fonts.regular, 12.5 * s, x0 * s, (y + 6.0) * s, text, &l.title);
         let vw = paint::text_width(&fonts.bold, 12.5 * s, &l.value);
         paint::draw_text(pix, &fonts.bold, 12.5 * s, (cx + cw - pad) * s - vw, (y + 6.0) * s, col, &l.value);
         y += 14.0;
         if let Some(p) = l.percent {
-            paint::fill_rounded(
-                pix,
-                x0 * s,
-                (y + 6.0) * s,
-                iw * s,
-                6.0 * s,
-                3.0 * s,
-                if dark { (255, 255, 255, 30) } else { (0, 0, 0, 25) },
-            );
-            let fill = if l.alert { (240, 96, 96, 255) } else { paint::accent(255) };
+            paint::fill_rounded(pix, x0 * s, (y + 6.0) * s, iw * s, 6.0 * s, 3.0 * s, tones::veil(dark, 30, 25));
+            let fill = if l.alert { tones::status().alert } else { paint::accent(255) };
             if p > 0.0 {
                 paint::fill_rounded(pix, x0 * s, (y + 6.0) * s, (iw * p / 100.0).max(6.0) * s, 6.0 * s, 3.0 * s, fill);
             }
@@ -915,7 +895,11 @@ pub fn paint_addon(
     let button = |pix: &mut Pixmap, icons: &mut Icons, r: Rect, label: &str, icon: &str, accent: bool| {
         let hov = over(r);
         let fill = if accent {
-            paint::accent(if hov || hc { 255 } else { 220 })
+            if hc {
+                paint::accent(255)
+            } else {
+                paint::button(hov)
+            }
         } else if hov {
             hover_fill
         } else {
@@ -953,15 +937,7 @@ pub fn paint_addon(
                         None => (*from as f32 / 100.0).clamp(0.0, 1.0),
                     };
                     let (bx, bw) = (x0 + 14.0, iw - 28.0);
-                    paint::fill_rounded(
-                        pix,
-                        bx * s,
-                        (y + 84.0) * s,
-                        bw * s,
-                        4.0 * s,
-                        2.0 * s,
-                        if dark { (255, 255, 255, 30) } else { (0, 0, 0, 25) },
-                    );
+                    paint::fill_rounded(pix, bx * s, (y + 84.0) * s, bw * s, 4.0 * s, 2.0 * s, tones::veil(dark, 30, 25));
                     if frac > 0.0 {
                         paint::fill_rounded(pix, bx * s, (y + 84.0) * s, (bw * frac).max(4.0) * s, 4.0 * s, 2.0 * s, paint::accent(255));
                     }
@@ -1119,11 +1095,10 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: Option<i32>, 
     let w = pix.width() as f32 / s;
     let dark = m.dark;
     let (bg, border, text, dim, faint): (Rgba, Rgba, Rgba, Rgba, Rgba) = if paint::high_contrast() {
-        ((0, 0, 0, 255), paint::HC_LINE, paint::HC_TEXT, paint::HC_DIM, paint::HC_DIM)
-    } else if dark {
-        ((18, 18, 24, 240), (255, 255, 255, 36), (240, 240, 246, 255), (160, 160, 176, 255), (96, 96, 110, 255))
+        (tones::BLACK, paint::HC_LINE, paint::HC_TEXT, paint::HC_DIM, paint::HC_DIM)
     } else {
-        ((250, 250, 252, 244), (0, 0, 0, 30), (24, 24, 32, 255), (96, 96, 112, 255), (170, 170, 182, 255))
+        let t = tones::of(dark);
+        (tones::at(t.pane, if dark { 240 } else { 244 }), tones::veil(dark, 36, 30), t.text, t.dim_month, t.faint)
     };
     let (cw, pad) = (CAL_W, 16.0);
     let ch = cal_card_h(offset.is_some());
@@ -1193,12 +1168,12 @@ pub fn paint_month(
             let mid_y = y + 22.0 + row * (r as f32 + 0.5);
             let is_today = *in_month && (year, month, *day) == today;
             if is_today {
-                paint::fill_circle(pix, mid_x * s, mid_y * s, 15.0 * s, if dark { (255, 255, 255, 70) } else { paint::accent(255) });
+                paint::fill_circle(pix, mid_x * s, mid_y * s, 15.0 * s, if dark { tones::white(70) } else { paint::accent(255) });
             }
             let label = day.to_string();
             let lw = paint::text_width(&fonts.bold, 15.0 * s, &label);
             let color = if is_today && !dark {
-                (255, 255, 255, 255)
+                paint::on_accent()
             } else if *in_month {
                 text
             } else {
@@ -1346,7 +1321,7 @@ struct StartPal {
 fn start_pal(dark: bool) -> StartPal {
     if paint::high_contrast() {
         return StartPal {
-            bg: (0, 0, 0, 255),
+            bg: tones::BLACK,
             border: paint::HC_LINE,
             field: paint::HC_TILE,
             text: paint::HC_TEXT,
@@ -1355,26 +1330,15 @@ fn start_pal(dark: bool) -> StartPal {
             select: paint::hc_select(),
         };
     }
-    if dark {
-        StartPal {
-            bg: (14, 15, 20, 250),
-            border: (38, 39, 53, 255),
-            field: (27, 28, 37, 255),
-            text: (230, 231, 238, 255),
-            dim: (154, 155, 171, 255),
-            hover: (255, 255, 255, 20),
-            select: (58, 42, 107, 255),
-        }
-    } else {
-        StartPal {
-            bg: (248, 248, 251, 250),
-            border: (214, 214, 224, 255),
-            field: (234, 234, 242, 255),
-            text: (28, 28, 38, 255),
-            dim: (104, 104, 122, 255),
-            hover: (0, 0, 0, 16),
-            select: (218, 206, 246, 255),
-        }
+    let t = tones::of(dark);
+    StartPal {
+        bg: tones::at(t.start, 250),
+        border: t.start_line,
+        field: t.start_field,
+        text: t.start_text,
+        dim: t.start_dim,
+        hover: tones::veil(dark, 20, 16),
+        select: paint::seen_or(paint::select(t.start, t.start_text, if dark { 0.42 } else { 0.25 }), t.start, t.start_line),
     }
 }
 
@@ -1383,11 +1347,12 @@ fn app_icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, fonts: &Fonts, app: &Ap
     match icons.get_app(&app.icon, (size * s) as u32) {
         Some(p) => paint::draw_pixmap(pix, p, (x * s) as i32, (y * s) as i32),
         None => {
-            paint::fill_rounded(pix, x * s, y * s, size * s, size * s, size * 0.24 * s, (84, 58, 140, 255));
+            let (tile, ink) = paint::letter_tile();
+            paint::fill_rounded(pix, x * s, y * s, size * s, size * s, size * 0.24 * s, tile);
             let letter: String = app.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
             let ls = size * 0.5 * s;
             let lw = paint::text_width(&fonts.bold, ls, &letter);
-            paint::draw_text(pix, &fonts.bold, ls, x * s + (size * s - lw) / 2.0, (y + size / 2.0) * s, (236, 230, 248, 255), &letter);
+            paint::draw_text(pix, &fonts.bold, ls, x * s + (size * s - lw) / 2.0, (y + size / 2.0) * s, ink, &letter);
         }
     }
 }
@@ -1503,7 +1468,7 @@ pub fn paint_start(
             let track = bottom - 6.0 - top;
             let th = (track * visible as f32 / apps.len() as f32).max(24.0);
             let ty = top + (track - th) * scroll as f32 / max_scroll as f32;
-            rr(pix, cx + cw - 9.0, ty, 3.0, th, 1.5, (255, 255, 255, 40));
+            rr(pix, cx + cw - 9.0, ty, 3.0, th, 1.5, tones::white(40));
         }
     } else {
         // search results
@@ -1548,7 +1513,7 @@ pub fn paint_start(
     paint::fill_circle(pix, ax * s, my * s, 15.0 * s, paint::accent(255));
     let initial: String = m.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     let iw = paint::text_width(&fonts.bold, 15.0 * s, &initial) / s;
-    text(pix, &fonts.bold, 15.0, ax - iw / 2.0, my, paint::hc_or((255, 255, 255, 255), paint::on_accent()), &initial);
+    text(pix, &fonts.bold, 15.0, ax - iw / 2.0, my, paint::on_accent(), &initial);
     text(pix, &fonts.regular, 13.5, tx, my, pal.text, &name);
     hits.push(StartHit { rect: ubtn, act: StartAct::TogglePower });
     if let Some((px, py, pw, ph)) = cover {
@@ -1598,10 +1563,11 @@ pub fn can_hibernate() -> bool {
     hibernate_ok(&read("/sys/power/state"), &read("/proc/cmdline"), &read("/proc/meminfo"), &read("/proc/swaps"))
 }
 
-/// A folder's glyph: a small purple folder.
-fn folder_glyph(pix: &mut Pixmap, s: f32, x: f32, y: f32) {
-    paint::fill_rounded(pix, x * s, y * s, 9.0 * s, 6.0 * s, 2.0 * s, (150, 110, 235, 255));
-    paint::fill_rounded(pix, x * s, (y + 3.0) * s, 18.0 * s, 13.0 * s, 3.0 * s, paint::accent(255));
+/// A folder's glyph: a small folder in the accent, on the menu's `ground`.
+fn folder_glyph(pix: &mut Pixmap, s: f32, x: f32, y: f32, ground: Rgba) {
+    let c = paint::accent_sign(ground);
+    paint::fill_rounded(pix, x * s, y * s, 9.0 * s, 6.0 * s, 2.0 * s, paint::lighter(c, 26));
+    paint::fill_rounded(pix, x * s, (y + 3.0) * s, 18.0 * s, 13.0 * s, 3.0 * s, c);
 }
 
 /// Where the keyboard is in the Folders start menu: Tab goes round Search, the list, and the power choices.
@@ -1824,9 +1790,9 @@ pub fn paint_start_folders(
                     } else if inside(r) {
                         rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.hover);
                     }
-                    folder_glyph(pix, s, r.0 + 8.0, r.1 + 7.0);
+                    folder_glyph(pix, s, r.0 + 8.0, r.1 + 7.0, pal.bg);
                     text(pix, &fonts.regular, 13.5, r.0 + 40.0, r.1 + 16.0, pal.text, folders[*i].0);
-                    text(pix, &fonts.regular, 13.5, r.0 + r.2 - 18.0, r.1 + 16.0, pal.dim, ">");
+                    text(pix, &fonts.regular, 13.5, r.0 + r.2 - 18.0, r.1 + 16.0, if open { pal.text } else { pal.dim }, ">");
                     hits.push(StartHit { rect: r, act: StartAct::Folder(*i) });
                 }
             }
@@ -1834,7 +1800,7 @@ pub fn paint_start_folders(
         if max_scroll > 0 {
             let track = bottom - 4.0 - top;
             let th = (track * visible as f32 / lines.len() as f32).max(24.0);
-            rr(pix, cx + cw - 7.0, top + (track - th) * scroll as f32 / max_scroll as f32, 3.0, th, 1.5, (255, 255, 255, 40));
+            rr(pix, cx + cw - 7.0, top + (track - th) * scroll as f32 / max_scroll as f32, 3.0, th, 1.5, tones::white(40));
         }
     }
 
@@ -1843,7 +1809,7 @@ pub fn paint_start_folders(
     paint::fill_circle(pix, (cx + 30.0) * s, my * s, 14.0 * s, paint::accent(255));
     let initial: String = m.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     let iw = paint::text_width(&fonts.bold, 14.0 * s, &initial) / s;
-    text(pix, &fonts.bold, 14.0, cx + 30.0 - iw / 2.0, my, paint::hc_or((255, 255, 255, 255), paint::on_accent()), &initial);
+    text(pix, &fonts.bold, 14.0, cx + 30.0 - iw / 2.0, my, paint::on_accent(), &initial);
     text(pix, &fonts.regular, 13.0, cx + 52.0, my, pal.text, &fit_text(&fonts.regular, 13.0 * s, &m.user, (cw - 120.0) * s));
     rr(
         pix,
@@ -2003,12 +1969,13 @@ pub fn paint_dock(pix: &mut Pixmap, s: f32, m: &Model, fonts: &Fonts, icons: &mu
         match icons.get_app(&it.icon, isz) {
             Some(p) => paint::draw_pixmap(pix, p, x.round() as i32, y.round() as i32),
             None => {
-                // No icon in the theme: a purple tile with the app's first letter.
-                paint::fill_rounded(pix, x, y, icon * s, icon * s, 11.0 * s, (84, 58, 140, 255));
+                // No icon in the theme: a tile in a deep shade of the accent with the app's first letter.
+                let (tile, ink) = paint::letter_tile();
+                paint::fill_rounded(pix, x, y, icon * s, icon * s, 11.0 * s, tile);
                 let letter: String = it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
                 let size = icon * 0.5 * s;
                 let lw = paint::text_width(&fonts.bold, size, &letter);
-                paint::draw_text(pix, &fonts.bold, size, x + (icon * s - lw) / 2.0, y + icon * s / 2.0, (236, 230, 248, 255), &letter);
+                paint::draw_text(pix, &fonts.bold, size, x + (icon * s - lw) / 2.0, y + icon * s / 2.0, ink, &letter);
             }
         }
         // Running indicator under the icon: one dot per window, the focused one lit, never wider

@@ -408,11 +408,12 @@ pub fn paint(
         match icons.get_app(&it.icon, isz) {
             Some(p) => paint::draw_pixmap(pix, p, ix, iy),
             None => {
-                // no icon in the theme: a tile in the accent's purple with the app's first letter, as the dock draws it
-                paint::fill_rounded(pix, ix as f32, iy as f32, ICON * s, ICON * s, 6.0 * s, (84, 58, 140, 255));
+                // no icon in the theme: a tile in a deep shade of the accent with the app's first letter, as the dock draws it
+                let (tile, ink) = paint::letter_tile();
+                paint::fill_rounded(pix, ix as f32, iy as f32, ICON * s, ICON * s, 6.0 * s, tile);
                 let letter: String = it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
                 let lw = paint::text_width(&fonts.bold, 13.0 * s, &letter);
-                paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - lw / 2.0, cy * s, (236, 230, 248, 255), &letter);
+                paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - lw / 2.0, cy * s, ink, &letter);
             }
         }
         // running: a short line on the side toward the screen's edge; the focused app's is longer and in the accent

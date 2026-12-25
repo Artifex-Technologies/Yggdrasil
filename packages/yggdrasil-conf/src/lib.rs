@@ -357,7 +357,7 @@ pub struct PanelConf {
     pub color_filter: ColorFilter,
     /// The assistant says its answer aloud after a spoken question (Super+S).
     pub assistant_speaks: bool,
-    /// The colours of the voice island wave: 0 copper, 1 Siri, 2 the accent purple (the default).
+    /// The colours of the voice island wave: 0 copper, 1 Siri, 2 the accent (the default).
     pub voice_wave: u8,
     /// Which security alerts become notifications: "off", "critical", "warning" (and critical) or "info" (all).
     pub security_alerts: AlertLevel,

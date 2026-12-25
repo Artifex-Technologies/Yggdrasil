@@ -54,6 +54,8 @@ use std::time::{Duration, Instant};
 
 use yggdrasil_conf::signs;
 
+use crate::tones;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Feed {
     Command { cmd: Vec<String>, interval: u64 },
@@ -92,8 +94,8 @@ impl Level {
     pub fn colour(self, ink: crate::paint::Rgba) -> crate::paint::Rgba {
         match self {
             Level::Ok => ink,
-            Level::Warn => (232, 176, 72, 255),
-            Level::Alert => (240, 96, 96, 255),
+            Level::Warn => tones::status().warn,
+            Level::Alert => tones::status().alert,
         }
     }
 }

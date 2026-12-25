@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use ab_glyph::{point, Font, FontVec, GlyphId, PxScale, PxScaleFont, ScaleFont, VariableFont};
 use resvg::tiny_skia::{self, Color, FillRule, IntRect, Paint, Path as SkPath, PathBuilder, Pixmap, Transform};
 
+use crate::tones;
+
 pub type Rgba = (u8, u8, u8, u8);
 
 static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x007c_54d6);
@@ -76,7 +78,7 @@ pub fn hc_accent(rgb: [u8; 3]) -> [u8; 3] {
 pub fn hc_on_accent(c: [u8; 3]) -> Rgba {
     let ratio = |t: [u8; 3]| yggdrasil_conf::contrast::ratio(t, c);
     if ratio([0, 0, 0]) >= ratio([255, 255, 255]) {
-        (0, 0, 0, 255)
+        tones::BLACK
     } else {
         HC_TEXT
     }
@@ -98,7 +100,7 @@ pub fn hc_select_for([r, g, b]: [u8; 3]) -> Rgba {
         })
         .find(|c| yggdrasil_conf::contrast::ratio(*c, [255, 255, 255]) >= yggdrasil_conf::contrast::TEXT)
         .map(|[r, g, b]| (r, g, b, 255))
-        .unwrap_or((0, 0, 0, 255))
+        .unwrap_or(tones::BLACK)
 }
 
 /// Text on the accent color: white or near-black, whichever stands out more; with high contrast, black or white.
@@ -109,6 +111,107 @@ pub fn on_accent() -> Rgba {
     }
     let [r, g, b] = yggdrasil_conf::contrast::text_on([r, g, b]);
     (r, g, b, 255)
+}
+
+/// The accent `by` levels lighter in each channel: a button in the accent under the pointer, what goes with something in the accent.
+pub fn accent_light(by: u8) -> Rgba {
+    lighter(accent(255), by)
+}
+
+/// `c`, `by` levels lighter in each channel.
+pub fn lighter((r, g, b, a): Rgba, by: u8) -> Rgba {
+    (r.saturating_add(by), g.saturating_add(by), b.saturating_add(by), a)
+}
+
+/// The ground of a button in the accent, a step quieter until the pointer is on it. It gets lighter from the accent where its text is dark,
+/// and comes up to it where the text is white: so neither step takes from the text.
+pub fn button(hot: bool) -> Rgba {
+    match (on_accent() == tones::WHITE, hot) {
+        (true, false) => accent(220),
+        (true, true) | (false, false) => accent(255),
+        (false, true) => accent_light(16),
+    }
+}
+
+/// The ground of what is chosen, in the full accent; under the pointer it gives way to the side its text is not on.
+pub fn chosen(hot: bool) -> Rgba {
+    match (on_accent() == tones::WHITE, hot) {
+        (_, false) => accent(255),
+        (true, true) => accent(220),
+        (false, true) => accent_light(16),
+    }
+}
+
+/// The accent with `share` of white in it: paler, where `accent_light` is brighter.
+pub fn accent_pale(share: f32) -> Rgba {
+    mix(accent(255), tones::WHITE, share)
+}
+
+/// `share` of the accent over `ground`.
+pub fn accent_over(ground: Rgba, share: f32) -> Rgba {
+    mix(ground, accent(255), share)
+}
+
+fn mix(ground: Rgba, over: Rgba, share: f32) -> Rgba {
+    let m = |under: u8, over: u8| (f32::from(under) + (f32::from(over) - f32::from(under)) * share).round() as u8;
+    (m(ground.0, over.0), m(ground.1, over.1), m(ground.2, over.2), 255)
+}
+
+/// The contrast of two colours, as if they were opaque.
+fn ratio(a: Rgba, b: Rgba) -> f32 {
+    yggdrasil_conf::contrast::ratio([a.0, a.1, a.2], [b.0, b.1, b.2])
+}
+
+/// Whether `text` on `ground` can be read: 4.5:1 (WCAG's AA level for text).
+fn reads(text: Rgba, ground: Rgba) -> bool {
+    ratio(text, ground) >= yggdrasil_conf::contrast::STATUS
+}
+
+/// What is chosen in a list on `ground` with `text` on it: `most` of the accent, or as much less as leaves the text readable.
+pub fn select(ground: Rgba, text: Rgba, most: f32) -> Rgba {
+    select_for(accent(255), ground, text, most)
+}
+
+/// `c`, or `plain` where `c` would not be seen on `ground`: an accent may be as light or as dark as the ground itself.
+pub fn seen_or(c: Rgba, ground: Rgba, plain: Rgba) -> Rgba {
+    if stands_off(c, ground) {
+        c
+    } else {
+        plain
+    }
+}
+
+/// Whether `c` is seen as an area on `ground`: one channel at least 24 levels away.
+fn stands_off(c: Rgba, ground: Rgba) -> bool {
+    [(c.0, ground.0), (c.1, ground.1), (c.2, ground.2)].iter().any(|(a, b)| a.abs_diff(*b) >= 24)
+}
+
+/// The accent as a sign on `ground`: moved toward white or black until it is to be seen there (3:1).
+pub fn accent_sign(ground: Rgba) -> Rgba {
+    let (c, back) = (accent(255), [ground.0, ground.1, ground.2]);
+    let [r, g, b] = yggdrasil_conf::contrast::toward([c.0, c.1, c.2], &[back], yggdrasil_conf::contrast::LINES);
+    (r, g, b, 255)
+}
+
+/// `select` for an accent.
+fn select_for(accent: Rgba, ground: Rgba, text: Rgba, most: f32) -> Rgba {
+    (0..10).map(|i| mix(ground, accent, most * (10 - i) as f32 / 10.0)).find(|c| reads(text, *c)).unwrap_or(ground)
+}
+
+/// The tile that stands for a program without an icon, a deep shade of the accent, and its letter.
+pub fn letter_tile() -> (Rgba, Rgba) {
+    letter_tile_for(accent(255))
+}
+
+/// `letter_tile` for an accent: as deep as it must be for the letter, light or dark, to be read (with high contrast at its 7:1).
+fn letter_tile_for(accent: Rgba) -> (Rgba, Rgba) {
+    use yggdrasil_conf::contrast::{STATUS, TEXT};
+    let (light, level) = (tones::of(true).shelf_text, if high_contrast() { TEXT } else { STATUS });
+    let on = |tile: Rgba| {
+        let [r, g, b] = yggdrasil_conf::contrast::text_on([tile.0, tile.1, tile.2]);
+        [light, (r, g, b, 255)].into_iter().find(|letter| ratio(*letter, tile) >= level).map(|letter| (tile, letter))
+    };
+    (0..10).find_map(|i| on(mix(tones::BLACK, accent, 0.68 * (10 - i) as f32 / 10.0))).unwrap_or((tones::BLACK, light))
 }
 
 /// Read the accent colour (Settings > Appearance, `~/.config/yggdrasil/appearance.conf`; the operating system's default when none
@@ -633,6 +736,20 @@ pub fn between(pix: &mut Pixmap, r: (f32, f32, f32, f32), (top, end): (f32, f32)
     }
 }
 
+/// Runs `draw`, which draws within `r`, but keeps only what it draws from `left` to `right` (all in pixels).
+pub fn beside(pix: &mut Pixmap, r: (f32, f32, f32, f32), (left, right): (f32, f32), draw: impl FnOnce(&mut Pixmap)) {
+    let strip = |from: f32, to: f32| {
+        let at = IntRect::from_ltrb(from as i32, r.1.floor().max(0.0) as i32, to as i32, (r.1 + r.3).ceil() as i32)?;
+        Some((at, pix.clone_rect(at)?))
+    };
+    let kept = [strip(r.0.floor(), left.round()), strip(right.round(), (r.0 + r.2).ceil())];
+    draw(pix);
+    let back = tiny_skia::PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+    for (at, was) in kept.into_iter().flatten() {
+        pix.draw_pixmap(at.x(), at.y(), was.as_ref(), &back, Transform::identity(), None);
+    }
+}
+
 pub fn draw_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32) {
     dst.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
 }
@@ -697,6 +814,72 @@ pub fn area_resize_rows(sw: u32, sh: u32, dw: u32, dh: u32, mut row: impl FnMut(
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod accent_tests {
+    use super::*;
+
+    const PURPLE: Rgba = (124, 84, 214, 255);
+    /// The accents of Settings that are lightest and darkest, some between, and what somebody may write by hand.
+    const ACCENTS: [Rgba; 9] = [
+        PURPLE,
+        (255, 214, 10, 255),
+        (255, 159, 10, 255),
+        (101, 0, 11, 255),
+        (0, 122, 255, 255),
+        (255, 255, 255, 255),
+        (0, 0, 0, 255),
+        (128, 128, 128, 255),
+        (255, 230, 0, 255),
+    ];
+
+    /// Whether two colours are the same to the eye: no channel is more than `by` levels away.
+    fn near(a: Rgba, b: Rgba, by: u8) -> bool {
+        a.0.abs_diff(b.0) <= by && a.1.abs_diff(b.1) <= by && a.2.abs_diff(b.2) <= by && a.3 == b.3
+    }
+
+    /// The start menu's chosen row and the tile with a letter follow the accent; with the standard purple they are what they were
+    /// as fixed colours, and with every other one they can be read.
+    #[test]
+    fn a_chosen_row_and_a_letters_tile_follow_the_accent_and_stay_readable() {
+        let (dark, light) = (tones::of(true), tones::of(false));
+        assert!(near(select_for(PURPLE, dark.start, dark.start_text, 0.42), (58, 42, 107, 255), 6));
+        assert!(near(select_for(PURPLE, light.start, light.start_text, 0.25), (218, 206, 246, 255), 4));
+        assert!(near(letter_tile_for(PURPLE).0, (84, 58, 140, 255), 6));
+        assert_eq!(letter_tile_for(PURPLE).1, dark.shelf_text);
+        for a in ACCENTS {
+            for (t, most) in [(dark, 0.42), (light, 0.25)] {
+                let chosen = select_for(a, t.start, t.start_text, most);
+                assert!(reads(t.start_text, chosen), "text on a row chosen in {a:?}: {chosen:?}");
+            }
+            let (tile, letter) = letter_tile_for(a);
+            assert!(reads(letter, tile), "the letter {letter:?} on {tile:?} for {a:?}");
+        }
+        // with high contrast the letter has that one's level
+        set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        for a in ACCENTS {
+            let [r, g, b] = hc_accent([a.0, a.1, a.2]);
+            let (tile, letter) = letter_tile_for((r, g, b, 255));
+            assert!(ratio(letter, tile) >= yggdrasil_conf::contrast::TEXT, "the letter {letter:?} on {tile:?} for {a:?}");
+        }
+        set_access(&yggdrasil_conf::PanelConf::default());
+        // the accent as it is: no less of it than the text needs
+        let yellow = select_for(ACCENTS[1], dark.start, dark.start_text, 0.42);
+        assert!(yellow.0 > 90 && yellow.2 < 30, "a yellow row stays yellow: {yellow:?}");
+    }
+
+    #[test]
+    fn a_lighter_accent_never_turns_over() {
+        assert_eq!(mix((10, 20, 30, 245), (110, 120, 130, 255), 0.5), (60, 70, 80, 255), "opaque, whatever lies under it");
+        let (r, g, b, _) = accent(255);
+        assert_eq!(accent_light(0), (r, g, b, 255));
+        assert_eq!(accent_light(255), (255, 255, 255, 255));
+        assert_eq!((accent_pale(0.0), accent_pale(1.0)), ((r, g, b, 255), tones::WHITE));
+        // the sliders of the apps' volumes and the voice wave's palest curve, as they were as fixed colours
+        assert!(near(mix(PURPLE, tones::WHITE, 0.40), (176, 150, 232, 255), 4));
+        assert!(near(mix(PURPLE, tones::WHITE, 0.85), (236, 222, 255, 255), 8));
+    }
 }
 
 #[cfg(test)]

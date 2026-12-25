@@ -18,6 +18,7 @@ use resvg::tiny_skia::Pixmap;
 use crate::fylgja::{FAct, FHit, Slider};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::Model;
+use crate::tones;
 
 pub type Rect = (f32, f32, f32, f32);
 
@@ -383,38 +384,26 @@ pub struct Pal {
 pub fn pal(dark: bool) -> Pal {
     if paint::high_contrast() {
         return Pal {
-            bg: (0, 0, 0, 255),
+            bg: tones::BLACK,
             border: paint::HC_LINE,
             text: paint::HC_TEXT,
             dim: paint::HC_DIM,
             tile: paint::HC_TILE,
             hot: paint::HC_HOVER,
-            foot: (0, 0, 0, 255),
+            foot: tones::BLACK,
             track: paint::HC_DIM,
         };
     }
-    if dark {
-        Pal {
-            bg: (24, 24, 30, 246),
-            border: (255, 255, 255, 34),
-            text: (240, 240, 246, 255),
-            dim: (150, 150, 166, 255),
-            tile: (255, 255, 255, 16),
-            hot: (255, 255, 255, 30),
-            foot: (17, 17, 22, 246),
-            track: (255, 255, 255, 50),
-        }
-    } else {
-        Pal {
-            bg: (250, 250, 252, 248),
-            border: (0, 0, 0, 30),
-            text: (24, 24, 32, 255),
-            dim: (110, 110, 126, 255),
-            tile: (0, 0, 0, 12),
-            hot: (0, 0, 0, 24),
-            foot: (240, 240, 244, 248),
-            track: (0, 0, 0, 40),
-        }
+    let (t, a) = (tones::of(dark), if dark { 246 } else { 248 });
+    Pal {
+        bg: tones::at(t.card, a),
+        border: tones::veil(dark, 34, 30),
+        text: t.text,
+        dim: t.dim,
+        tile: tones::veil(dark, 16, 12),
+        hot: tones::veil(dark, 30, 24),
+        foot: tones::at(t.foot, a),
+        track: tones::veil(dark, 50, 40),
     }
 }
 
@@ -703,7 +692,7 @@ fn main_page(
         let split = if t.more.is_some() { 30.0 } else { 0.0 };
         let main = (b.0, b.1, b.2 - split, b.3);
         if over(pointer, main) {
-            paint::fill_rounded(pix, main.0 * s, main.1 * s, main.2 * s, main.3 * s, 10.0 * s, (255, 255, 255, 26));
+            paint::fill_rounded(pix, main.0 * s, main.1 * s, main.2 * s, main.3 * s, 10.0 * s, tones::white(26));
         }
         if !icon(pix, s, icons, t.icon, (main.0 + main.2 / 2.0, main.1 + main.3 / 2.0), 18.0, ink) {
             let l: String = t.label.chars().take(1).collect();
@@ -714,9 +703,9 @@ fn main_page(
         if let Some(more) = &t.more {
             let c = (b.0 + b.2 - split, b.1, split, b.3);
             if over(pointer, c) {
-                paint::fill_rounded(pix, c.0 * s, c.1 * s, c.2 * s, c.3 * s, 10.0 * s, (255, 255, 255, 26));
+                paint::fill_rounded(pix, c.0 * s, c.1 * s, c.2 * s, c.3 * s, 10.0 * s, tones::white(26));
             }
-            let line = if t.on { (255, 255, 255, 70) } else { p.border };
+            let line = if t.on { tones::at(paint::on_accent(), 70) } else { p.border };
             paint::fill_rounded(pix, c.0 * s, (c.1 + 12.0) * s, s, (c.3 - 24.0) * s, 0.0, line);
             chevron(pix, s, (c.0 + c.2 / 2.0, c.1 + c.3 / 2.0), false, ink);
             hits.push(FHit { rect: c, act: more.clone() });
