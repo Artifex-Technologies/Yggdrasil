@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use pkg_root::service::{self, Transaction};
 use serde_json::{from_value, json, Value};
+use yggdrasil_conf::restart;
 
 use crate::install::{self, Job, Names, Op, Shared, Status, Step, System, Undo, AUR, JOINED};
 
@@ -30,7 +31,7 @@ impl Place {
     }
 
     fn notes(&self) -> PathBuf {
-        self.state.join("running")
+        restart::job_notes(&self.state)
     }
 
     /// This account's transactions, the oldest first.
@@ -84,7 +85,15 @@ impl Note {
         fs::create_dir_all(place.notes()).ok()?;
         let path = place.notes().join(format!("{name}.json"));
         let file = File::options().read(true).write(true).create(true).truncate(false).open(path).ok()?;
-        file.try_lock().ok()?;
+        // (somebody who only looks whether a job runs, restart.rs, has it for a moment)
+        let mut tries = 1;
+        while file.try_lock().is_err() {
+            if tries == 10 {
+                return None;
+            }
+            tries += 1;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         Some(Note { place: place.clone(), name: name.into(), file })
     }
 
@@ -731,7 +740,8 @@ pub mod tests {
     #[test]
     fn the_note_of_an_agora_that_was_killed_is_the_next_ones() {
         let steps = |d: &Path| {
-            let wait = format!("echo waits; touch '{0}/waits'; while [ ! -e '{0}/go' ]; do sleep 0.02; done", d.display());
+            // (without the folder the test is over: the shell outlives its Agora, and would wait for ever)
+            let wait = format!("echo waits; touch '{0}/waits'; while [ -d '{0}' ] && [ ! -e '{0}/go' ]; do sleep 0.02; done", d.display());
             [("sh".to_string(), vec!["-c".to_string(), "echo first".into()]), ("sh".to_string(), vec!["-c".to_string(), wait])]
         };
         let begin = |d: &Path| {

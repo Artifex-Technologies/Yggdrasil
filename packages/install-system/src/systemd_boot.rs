@@ -20,11 +20,12 @@
 //!   replace the firmware's fallback copy, which is the other system's) and `loader_settings` follows. Nothing there changes
 //!   before the click, as another system may start from it. Then the firmware's boot entry (install.rs, `boot_entry`). There
 //!   is no GRUB menu to write, and Windows needs no entry of ours: systemd-boot lists Windows' boot manager by itself;
-//! - step 9, for an OS that asks for Secure Boot on a computer that allows it (secure_boot.rs, `systemd_boot_files`): the
-//!   program on the EFI partition (put there by bootctl or `kept_esp`, and checked against `source`) and its fallback copy
-//!   signed where they are, the new system's program signed to `PROGRAM_SIGNED` (which bootctl copies from then on), the
-//!   unified kernel images and memtest. Nothing of it is checked by the firmware before the keys are enrolled, at the first
-//!   start;
+//! - step 9, for an OS that asks for Secure Boot on a computer that allows it (secure_boot.rs): the new system's program signed
+//!   to `PROGRAM_SIGNED` (which bootctl copies from then on), and that copy put on the EFI partition over the program and its
+//!   fallback copy (`signed_program`). Nothing that lies on /boot or on the EFI partition is ever read to be signed. The
+//!   images are the OS's own to build and to sign, and memtest too: its last checks do both once the keys are there, and
+//!   after them everything a start may start must be found signed (install.rs, `secure_boot_check`). Nothing of it is checked
+//!   by the firmware before the keys are enrolled, at the first start;
 //! - the end of step 9, for an encrypted disk: the install key's slot is removed and the key forgotten, so the password's is
 //!   the disk's only slot (install.rs, `remove_install_key`).
 
@@ -43,6 +44,8 @@ pub const PROGRAM: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
 pub const PROGRAM_SIGNED: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed";
 /// Its place on the EFI partition.
 pub const ON_ESP: &str = "EFI/systemd/systemd-bootx64.efi";
+/// The firmware's fallback copy there, which bootctl install writes too.
+pub const FALLBACK: &str = "EFI/BOOT/BOOTX64.EFI";
 /// The file the firmware's boot entry starts (efibootmgr -l).
 pub const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 /// The unit that puts a newer systemd-boot on the EFI partition at the start after systemd was updated.
@@ -284,6 +287,17 @@ impl Ctx<'_> {
         }
         write_synced(&format!("{esp}/{ON_ESP}"), &program)?;
         write_synced(&format!("{esp}/loader/entries.srel"), b"type1\n")
+    }
+
+    /// Under Secure Boot (step 9), once the new system's program is signed (`PROGRAM_SIGNED`): that copy in the program's place on the
+    /// EFI partition, as bootctl puts it there at every later update, and in the fallback copy's when bootctl wrote one (`fallback`).
+    pub(crate) fn signed_program(&self, fallback: bool) -> R<()> {
+        let program = std::fs::read(self.t(PROGRAM_SIGNED)).map_err(|e| py::oserror(&e, PROGRAM_SIGNED))?;
+        let esp = self.t(self.layout.esp);
+        if fallback {
+            write_synced(&format!("{esp}/{FALLBACK}"), &program)?;
+        }
+        write_synced(&format!("{esp}/{ON_ESP}"), &program)
     }
 
     /// After bootctl (step 7), or after `kept_esp` (step 9), and before Secure Boot's signatures (also step 9): systemd-boot's

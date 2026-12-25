@@ -1401,7 +1401,7 @@ pub const KEEP_JOBS: usize = 20;
 /// Where Agora keeps what it needs of its jobs: ~/.local/state/yggdrasil/agora.
 #[cfg(not(test))]
 pub fn state_dir() -> PathBuf {
-    yggdrasil_conf::dirs::state().join("agora")
+    yggdrasil_conf::restart::agora()
 }
 
 /// In the tests: a folder of their own, so the jobs they run leave nothing in the account's state folder (where they

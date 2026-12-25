@@ -51,6 +51,7 @@ mod taskbar;
 mod tones;
 mod tray;
 mod trayui;
+mod updated;
 mod voicewave;
 mod wallpaper;
 mod wm;
@@ -166,6 +167,9 @@ enum BusMsg {
     Identify(Vec<(String, u32)>),
     /// The taskbar's quick settings (the Windows-style layout), opened or closed.
     ToggleQuick,
+    /// The restart, asked for as the start menu does (Agora's Updates page after an update). A countdown that runs already goes on, also
+    /// one of another kind.
+    Restart,
 }
 
 /// "DP-1=1,DP-3=2" from Settings: screen names and the numbers to show (a few, small numbers; anything else is left out).
@@ -221,6 +225,11 @@ impl PanelBus {
     /// Ctrl was tapped on its own (the compositor's release bind): two taps in a row put a spotlight on the pointer.
     fn cursor_tap(&self) {
         let _ = self.0.send(BusMsg::CursorTap);
+    }
+
+    /// Restart the computer after the countdown, which can be cancelled.
+    fn restart(&self) {
+        let _ = self.0.send(BusMsg::Restart);
     }
 
     /// Show the keyboard shortcuts card, or close it.
@@ -1164,7 +1173,8 @@ impl State {
 
     /// Whether `n` pops up now (yggdrasil_conf::notifyrules).
     fn pops_up(&self, rules: &NotifyRules, n: &notify::Notif) -> bool {
-        rules.pops_up(&n.group_key(), n.urgency, n.asks.is_some(), self.quiet(), yggdrasil_conf::notifyrules::minute_now())
+        let minute = yggdrasil_conf::notifyrules::minute_now();
+        rules.pops_up(&n.group_key(), n.urgency, updated::cannot_wait(n), self.quiet(), minute)
     }
 
     /// It got quiet, or an app was muted: the pop-ups go, and the questions that wait for a place, but those that would come now all
@@ -3069,7 +3079,9 @@ impl State {
                 self.take_in(*n);
             }
             notify::NMsg::Alert(n, kept) => {
-                let _ = kept.send(self.take_in(*n));
+                if let Some(written) = self.take_in(*n) {
+                    let _ = kept.send(written);
+                }
             }
             notify::NMsg::Close(id) => self.remove_notif(id, 3),
             notify::NMsg::Gone(sender) => {
@@ -3088,8 +3100,8 @@ impl State {
         }
     }
 
-    /// Keeps a notification in the list and pops it up; whether the list is written.
-    fn take_in(&mut self, n: notify::Notif) -> bool {
+    /// Keeps a notification in the list and pops it up; whether the list is written, or None when it has no place for this one.
+    fn take_in(&mut self, n: notify::Notif) -> Option<bool> {
         let (id, asker) = (n.id, n.asks.clone());
         // the app is noted so Settings can offer to mute it
         let key = n.group_key();
@@ -3115,7 +3127,7 @@ impl State {
             self.toasts.remove(id);
         }
         self.toasts_changed();
-        written
+        self.model.notifs.get(id).map(|_| written)
     }
 
     /// Takes a notification away for good (reason 2: the user did it, 3: the app asked) and tells its app.
@@ -3344,6 +3356,8 @@ impl State {
         }
         if let Some(dev) = n.link.strip_prefix("mount:") {
             run(&open_disk_command(dev));
+        } else if updated::is_one(&n) {
+            run(&updated::OPEN);
         } else if !n.link.is_empty() {
             run(&["yggdrasil-settings", &n.link]);
         } else if n.app != notify::security_app() {
@@ -5481,6 +5495,12 @@ impl State {
             Action::ToastOpen(id) => self.open_notification(id),
             // a question beside its buttons: a near miss answers nothing and puts nothing away
             Action::ToastCard(_) => {}
+            Action::ToastButton(id, i) if self.model.notifs.get(id).is_some_and(updated::is_restart) => {
+                if updated::restarts(i) {
+                    self.start_confirm(shell::PowerAct::Restart);
+                }
+                self.remove_notif(id, 2);
+            }
             // one of the panel's own: no app hears of its button, which opens what a click on it opens
             Action::ToastButton(id, _) if self.model.notifs.get(id).is_some_and(|n| !n.link.is_empty()) => self.open_notification(id),
             Action::ToastButton(id, i) => {
@@ -7175,6 +7195,8 @@ fn main() {
                     BusMsg::Identify(list) => st.show_identify(&list),
                     BusMsg::ToggleQuick => st.toggle_quick(),
                     BusMsg::ToggleShortcuts => st.toggle_shortcuts(),
+                    BusMsg::Restart if st.confirm.is_some() => {}
+                    BusMsg::Restart => st.start_confirm(shell::PowerAct::Restart),
                     BusMsg::ZonesPick => st.zones_open(zones::Mode::Pick),
                 }
             }
@@ -7241,6 +7263,7 @@ fn main() {
     notify::spawn_server(note_tx.clone());
     notify::spawn_security_alerts(note_tx.clone());
     lowspace::spawn(note_tx.clone());
+    updated::spawn(note_tx.clone(), state.model.notifs.iter());
     devices::spawn(note_tx);
     event_loop
         .handle()

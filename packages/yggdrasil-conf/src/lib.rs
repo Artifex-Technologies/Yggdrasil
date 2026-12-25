@@ -30,6 +30,7 @@ pub mod nightlight;
 pub mod notifyrules;
 pub mod osk;
 pub mod power_supply;
+pub mod restart;
 pub mod scaler;
 pub mod scheme;
 pub mod secure_boot;

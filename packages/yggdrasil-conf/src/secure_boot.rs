@@ -25,8 +25,8 @@ pub fn own_keys(root: &Path) -> bool {
 /// The certificate of the key sbctl signs with (PEM; only root can read it there).
 pub const SBCTL_CERTIFICATE: &str = "/var/lib/sbctl/keys/db/db.pem";
 
-/// That certificate as the install left it for every account, once every file the system starts with was found signed with it. Not
-/// there when the install did not set Secure Boot up or a file was not signed.
+/// That certificate as the install left it for every account. Not there when the install did not set Secure Boot up, or found a file
+/// that the system starts with not signed with it (it looks after it has left this, and takes it away again then).
 pub const SIGNED_WITH: &str = "/var/lib/yggdrasil-install/secure-boot.pem";
 
 /// The firmware's list of the certificates that may sign what it starts (UEFI's `db`, with EFI_IMAGE_SECURITY_DATABASE_GUID).
