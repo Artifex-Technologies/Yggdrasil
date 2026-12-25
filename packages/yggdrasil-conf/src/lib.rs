@@ -40,6 +40,7 @@ pub mod signs;
 pub mod tiling;
 pub mod timezone;
 pub mod tools;
+pub mod wallcolours;
 pub mod wallfacts;
 pub mod wallpapers;
 pub mod zones;

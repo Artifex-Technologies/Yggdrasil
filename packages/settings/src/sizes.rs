@@ -1000,6 +1000,14 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             press(r, &["Add VPN Configuration…", "IKEv2"]);
         }),
         ("system", Page::Appearance, "quiet hours", "From", |r| press(r, &["Notifications", "Quiet hours"])),
+        ("system", Page::Appearance, "Match wallpaper", "From the picture's colors", |r| {
+            // (with the longest line there is, and a scheme's own accent beside the picture's)
+            let picture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wallpapers/himeji.png");
+            let a = r.app.data.appearance.as_mut().unwrap();
+            a.wall_conf.set_light(&picture, yggdrasil_conf::wallpapers::Light::Day);
+            (a.wall_ours, a.wall_day, a.wall_current) = (true, true, Some(picture));
+            (a.style_follows, a.accent_follows, a.scheme) = (true, true, "aizome");
+        }),
         ("system", Page::Printers, "what waits, and a printer that was found", "Office_Printer_Second_Floor-1482", |r| {
             let printers = r.app.data.printers.as_mut().unwrap();
             printers.jobs = vec![crate::printers::Job {

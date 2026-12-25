@@ -1,5 +1,6 @@
 use crate::unix;
 use yggdrasil_daylight::sky::{self, Body, Place};
+use yggdrasil_daylight::Moment;
 
 fn place(lat: f64, lon: f64) -> Place {
     Place::new(lat, lon).unwrap()
@@ -235,4 +236,36 @@ fn a_day_of_a_few_minutes_is_a_day_and_the_first_of_two_counts() {
     let tokyo = place(35.69, 139.69);
     let night = unix(2026, 6, 20, 15, 0);
     assert_eq!(sky::daylight(night, night + 2 * 86_400, tokyo), sky::daylight(night, night + 86_400, tokyo));
+}
+
+/// Who goes from one `Moment::sun` to the next finds each sunrise and each sunset, at most two changes in a day.
+#[test]
+fn the_sun_is_up_from_sunrise_to_sunset() {
+    for (name, lat, lon, ..) in DAYS {
+        let (mut time, end) = (unix(2026, 1, 1, 0, 0), unix(2027, 1, 1, 0, 0));
+        let at = |time| Moment { time, place: place(lat, lon), hours: 0.0 }.sun();
+        let (mut up, mut again) = at(time);
+        let mut changes = vec![];
+        while again < end {
+            assert!(again > time && again <= time + 2 * 86_400, "{name}");
+            assert_eq!(at(again - 1).0, up, "{name}: nothing before its time");
+            time = again;
+            let was = up;
+            (up, again) = at(time);
+            if up != was {
+                changes.push(time);
+            } else {
+                // (two days on: there was none)
+                let sun = sky::daylight(time - 2 * 86_400, time, place(lat, lon));
+                assert_eq!((sun.rise, sun.set), (None, None), "{name}");
+            }
+        }
+        let a_day = changes.windows(3).map(|c| c[2] - c[0]).min().unwrap();
+        assert!(a_day > 23 * 3600, "{name}: three changes in {a_day} seconds");
+        let never = matches!(name, "Tromso" | "McMurdo");
+        assert!(if never { changes.len() < 660 } else { (728..=732).contains(&changes.len()) }, "{name}: {}", changes.len());
+    }
+    // midsummer and midwinter in the far north
+    let tromso = |month, day| Moment { time: unix(2026, month, day, 0, 0), place: place(69.65, 18.96), hours: 1.0 }.sun().0;
+    assert_eq!((tromso(6, 21), tromso(12, 21)), (true, false));
 }

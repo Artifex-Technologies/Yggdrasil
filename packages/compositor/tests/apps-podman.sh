@@ -13,7 +13,7 @@
 # Builds what it needs first (debug): the compositor and its tests, the panel, Settings, Minos, yggdrasil-snap, yggdrasil-close and
 # yggdrasil-logout (packages/wm), yggdrasil-idle, yggdrasil-polkit, and the lock screen with --features test-auth in a folder of its own
 # (target/test-auth), so the normal build of the lock is never the test one, and with it the screensaver and the login screen;
-# and draws Yggdrasil's cursor theme with ygg-cursors (packages/theme) into target/test-cursors, for the pointer test.
+# and ygg-theme and ygg-cursors (packages/theme), which draws Yggdrasil's cursor theme into target/test-cursors for the pointer test.
 # YGGDRASIL_TEST_SHOTS=FOLDER keeps the panel's screenshots there to look at.
 set -euo pipefail
 
@@ -35,7 +35,7 @@ command -v podman >/dev/null || { echo "apps-podman: podman is not installed" >&
 (cd "$repo/packages/idle" && cargo build --locked)
 (cd "$repo/packages/polkit" && cargo build --locked)
 (cd "$repo/packages/lock" && cargo build --locked --features test-auth --target-dir "$target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter)
-(cd "$repo/packages/theme" && cargo build --locked --bin ygg-cursors)
+(cd "$repo/packages/theme" && cargo build --locked --bin ygg-cursors --bin ygg-theme)
 [ -f "$target/test-cursors/Yggdrasil/cursors/default" ] || "$target/debug/ygg-cursors" "$target/test-cursors/Yggdrasil" >/dev/null
 cd "$repo/packages/compositor"
 cargo build --locked
@@ -88,6 +88,7 @@ for t in $tests; do
         -e YGGDRASIL_TEST_IDLE=/target/debug/yggdrasil-idle \
         -e YGGDRASIL_TEST_POLKIT=/target/debug/yggdrasil-polkit \
         -e YGGDRASIL_TEST_CURSORS=/target/test-cursors \
+        -e YGGDRASIL_TEST_THEME=/target/debug/ygg-theme \
         -e YGGDRASIL_TEST_APPS_REQUIRED=1 "${shots[@]}" \
         "$image" "/target/$rel" --test-threads=2 "${only[@]}" "$@" || status=1
 done
