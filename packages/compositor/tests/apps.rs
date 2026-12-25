@@ -7770,3 +7770,173 @@ fn every_surface_shows_what_is_there_now() {
     std::thread::sleep(Duration::from_secs(1));
     assert!(d.bus.has("org.yggdrasil.Panel"), "the panel is still running: {}", d.p.log());
 }
+
+/// The same for what is seldom open, or seldom changes while it is: the words in a new font and the icons of another pack, a name in a
+/// window list, another month, an app installed under the open start menu, the button under the pointer on the restart card, what is
+/// behind the arrow, a reply as it is written, and a folder of wallpapers that goes while the folders are listed.
+#[test]
+fn what_is_seldom_open_shows_what_is_there_now() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(400, "a round through what is seldom open");
+    let mut d = Drawn::start(LAPTOP, &panel, |dir| {
+        crowd(dir);
+        let icons = dir.join("home/.local/share/icons");
+        for (pack, colour) in [("First", "red"), ("Second", "blue")] {
+            let apps = icons.join(pack).join("scalable/apps");
+            std::fs::create_dir_all(&apps).unwrap();
+            let theme = format!("[Icon Theme]\nName={pack}\nDirectories=scalable/apps\n\n[scalable/apps]\nSize=48\nType=Scalable\n");
+            std::fs::write(icons.join(pack).join("index.theme"), theme).unwrap();
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="{colour}"/></svg>"#
+            );
+            std::fs::write(apps.join("ygg-test-one.svg"), svg).unwrap();
+        }
+        let one = "[Desktop Entry]\nType=Application\nName=Test one\nExec=ygg-test-one\nIcon=ygg-test-one\n";
+        std::fs::write(dir.join("home/.local/share/applications/ygg-test-one.desktop"), one).unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/appearance.conf"), "style = dark\nicons = First\n").unwrap();
+        std::fs::create_dir_all(dir.join("home/Walls")).unwrap();
+        let walls = format!("folder = {}\n", dir.join("home/Walls").display());
+        std::fs::write(dir.join("home/.config/yggdrasil/wallpapers.conf"), walls).unwrap();
+    });
+    let count = |d: &Drawn, name: &str| d.pictures().get(&format!("{name} HEADLESS-1")).copied().unwrap_or(0);
+    let draws = |d: &Drawn, surface: &str, does: &dyn Fn()| {
+        let before = count(d, surface);
+        does();
+        d.comp.wait(LONG, surface, |_| count(d, surface) > before);
+    };
+    let home = d.comp.dir.join("home");
+    let puts = |at: &str, text: &str| {
+        let file = home.join(at);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file.with_extension("new"), text).unwrap();
+        std::fs::rename(file.with_extension("new"), &file).unwrap();
+    };
+    let closed = |d: &Drawn, opens: &[&str]| {
+        d.call(opens);
+        d.comp.wait(LONG, "the card closed", |_| !d.popup());
+    };
+    let at = |d: &Drawn, x: i32, y: i32| _ = d.comp.must(&format!("pointer {x} {y}"));
+    const APPEARANCE: &str = ".config/yggdrasil/appearance.conf";
+
+    draws(&d, "dock", &|| puts(APPEARANCE, "style = dark\nicons = Second\n"));
+    let font = "<?xml version=\"1.0\"?><fontconfig><match target=\"pattern\"><test name=\"family\"><string>sans-serif</string></test>\
+        <edit name=\"family\" mode=\"assign\" binding=\"strong\"><string>monospace</string></edit></match></fontconfig>";
+    puts(".config/fontconfig/conf.d/56-yggdrasil-font.conf", font);
+    draws(&d, "bar", &|| puts(APPEARANCE, "style = dark\nicons = Second\nfont = other\n"));
+
+    draws(&d, "start-menu", &|| d.call(&["ToggleStart"]));
+    let two = "[Desktop Entry]\nType=Application\nName=A new one\nExec=ygg-test-new\n";
+    draws(&d, "start-menu", &|| puts(".local/share/applications/ygg-test-new.desktop", two));
+    closed(&d, &["ToggleStart"]);
+
+    // (a second may come between: the net looks at every month all the same)
+    draws(&d, "calendar", &|| d.call(&["ToggleCalendar"]));
+    let card = layer(&d.comp.layers(), "yggdrasil-popup").cloned().unwrap();
+    at(&d, card.at.0 + card.size.0 - 120, card.at.1 + 120);
+    (0..4).for_each(|_| draws(&d, "calendar", &|| _ = d.comp.must("wheel 1")));
+    closed(&d, &["ToggleCalendar"]);
+
+    draws(&d, "confirm", &|| d.call(&["Restart"]));
+    let card = layer(&d.comp.layers(), "yggdrasil-confirm").cloned().unwrap();
+    for x in (20..card.size.0).step_by(20) {
+        at(&d, card.at.0 + x, card.at.1 + card.size.1 - 35);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    draws(&d, "confirm", &|| {});
+    d.comp.must("key Escape");
+    at(&d, 640, 300);
+
+    // the list of an app's windows, while one gets another name
+    let mut c = d.comp.connect();
+    let w = c.window("ygg-test-one", "Its first name");
+    c.draw(&w, (300, 200), BLUE);
+    d.at_rest();
+    let dock = layer(&d.comp.layers(), "yggdrasil-dock").cloned().unwrap();
+    let icon = dock.size.1 - 24;
+    at(&d, dock.at.0 + 14 + icon / 2, dock.at.1 + 9 + icon / 2);
+    d.comp.wait(LONG, "its windows", |_| count(&d, "menu") > 0);
+    d.at_rest();
+    let before = count(&d, "menu");
+    w.toplevel.set_title("Another name".into());
+    c.roundtrip();
+    d.comp.wait(LONG, "the new name in the list", |_| count(&d, "menu") > before);
+    at(&d, 640, 300);
+    d.comp.wait(LONG, "the list gone", |_| !d.popup());
+
+    // a folder of wallpapers goes while the folders are listed (nothing tells the panel: it looks again each second)
+    draws(&d, "notch", &|| d.call(&["ShowFylgja", "u", "4"]));
+    d.at_rest();
+    at(&d, 780, layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13);
+    draws(&d, "notch", &|| _ = d.comp.must("click"));
+    d.at_rest();
+    draws(&d, "notch", &|| std::fs::remove_dir(home.join("Walls")).unwrap());
+    draws(&d, "notch", &|| std::fs::create_dir(home.join("Walls")).unwrap());
+    closed(&d, &["ShowFylgja", "u", "4"]);
+
+    // what there is no room for on the bar, listed behind its arrow
+    let away = |d: &Drawn| {
+        at(d, 100, 500);
+        d.comp.must("click");
+        d.comp.wait(LONG, "the card closed", |_| !d.popup());
+    };
+    let menus = count(&d, "menu");
+    let arrow = (700..1270).step_by(12).find(|x| {
+        at(&d, *x, 14);
+        d.comp.must("click");
+        d.at_rest();
+        let listed = count(&d, "menu") > menus;
+        if !listed && d.popup() {
+            away(&d);
+        }
+        listed
+    });
+    assert!(arrow.is_some(), "no arrow on the bar: {}", d.p.log());
+    draws(&d, "menu", &|| {
+        for id in ["weather", "updates", "trash", "timer", "health", "controllers", "agents"] {
+            puts(&format!(".local/state/yggdrasil/{id}.json"), r#"{"text": "another text of it", "state": "ok"}"#);
+        }
+    });
+    away(&d);
+
+    // a reply as it is written
+    let args = ["Notify", "susssasa{sv}i", "Chat", "0", "", "A message", "Lunch?", "2", "inline-reply", "Reply", "0", "0"];
+    let sends = || _ = d.bus.call(&[&["call", NOTIFICATIONS, "/org/freedesktop/Notifications", NOTIFICATIONS], &args[..]].concat());
+    draws(&d, "toast", &sends);
+    let toast = layer(&d.comp.layers(), "yggdrasil-toast").cloned().unwrap();
+    at(&d, toast.at.0 + 100, toast.at.1 + toast.size.1 - 29);
+    d.comp.wait(LONG, "the reply's field", |c| {
+        c.must("click");
+        std::thread::sleep(Duration::from_millis(300));
+        c.focus().starts_with("layer\tyggdrasil-toast\t")
+    });
+    draws(&d, "toast", &|| _ = d.comp.must("type on"));
+    draws(&d, "toast", &|| _ = d.comp.must("key BackSpace"));
+    assert!(d.p.running(), "the panel is still running: {}", d.p.log());
+}
+
+/// panel.conf written once with another text size and another edge for the taskbar (a layout that is restored, a file edited by
+/// hand): the taskbar is made anew at its edge. Asked for its new size at the old one, the compositor would end the panel.
+#[test]
+fn the_taskbar_moves_and_grows_with_the_text_at_once() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the taskbar's edge and the text size");
+    let base = "reduce_motion = yes\nlayout = windows\n";
+    let comp = Compositor::start_with(LAPTOP, |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/wallpaper"), NO_PICTURE).unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), format!("{base}taskbar_edge = bottom\n")).unwrap();
+    });
+    let bus = Bus::start(&comp.dir);
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    let taskbar = |c: &Compositor| layer(&c.layers(), "yggdrasil-taskbar").map(|l| l.size).unwrap_or_default();
+    let stands = |(w, h): (i32, i32)| h > w && w > 0;
+    wait_for(&comp, &mut p, 2 * LONG, "the taskbar at the bottom", |c| taskbar(c).0 > taskbar(c).1);
+    let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
+    let mut widths = vec![];
+    for (edge, text) in [("left", 150), ("bottom", 100), ("right", 100)] {
+        std::fs::write(&conf, format!("{base}taskbar_edge = {edge}\ntext_scale = {text}\n")).unwrap();
+        wait_for(&comp, &mut p, LONG, edge, |c| taskbar(c).0 > 0 && stands(taskbar(c)) == (edge != "bottom"));
+        widths.push(taskbar(&comp).0);
+    }
+    assert!(widths[0] > widths[2], "as much wider as the text is bigger: {widths:?}");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}

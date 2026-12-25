@@ -1034,22 +1034,25 @@ mod tests {
     /// The page drawn, with what the system says read again each time, until `label` is on it; then a click there, and what is drawn next.
     fn click(p: &mut Panel, ctx: &egui::Context, label: &str) -> Vec<String> {
         let pal = yggdrasil_ui::theme::palette(true);
-        let mut frame = |events| {
-            let ctx = ctx.clone();
-            p.refresh(&ctx, false);
-            headless::frame(&ctx, events, |ui| p.show(ui, &pal, &ctx))
-        };
-        let asked = Instant::now();
-        let at = loop {
-            let texts = frame(vec![]);
-            if let Some((_, at)) = texts.iter().find(|(t, _)| t == label) {
-                break at.center();
+        let texts = until(p, ctx, label);
+        let at = texts.iter().find(|(t, _)| t == label).unwrap().1.center();
+        let mut frame = |events| headless::frame(ctx, events, |ui| p.show(ui, &pal, ctx));
+        headless::click(at).into_iter().for_each(|e| _ = frame(e));
+        frame(vec![]).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Draws the page until these words are on it: everything it says then, and where.
+    fn until(p: &mut Panel, ctx: &egui::Context, label: &str) -> Vec<(String, egui::Rect)> {
+        let (pal, asked) = (yggdrasil_ui::theme::palette(true), Instant::now());
+        loop {
+            p.refresh(ctx, false);
+            let texts = headless::frame(ctx, vec![], |ui| p.show(ui, &pal, ctx));
+            if texts.iter().any(|(t, _)| t == label) {
+                return texts;
             }
             assert!(asked.elapsed() < Duration::from_secs(20), "{label:?} not drawn: {texts:?}");
             std::thread::sleep(Duration::from_millis(5));
-        };
-        headless::click(at).into_iter().for_each(|e| _ = frame(e));
-        frame(vec![]).into_iter().map(|(t, _)| t).collect()
+        }
     }
 
     /// The words in it.
@@ -1139,8 +1142,10 @@ mod tests {
                 let said = click(&mut p, &ctx, "Mount");
                 assert!(said.iter().any(|t| t == "Mounting GoogleDrive..."), "{said:?}");
                 click(&mut p, &ctx, "Stop");
-                let said = click(&mut p, &ctx, "GoogleDrive is unmounted");
-                assert!(said.iter().any(|t| t == "Mount") && !said.iter().any(|t| t.contains("canceled")), "{said:?}");
+                until(&mut p, &ctx, "GoogleDrive is unmounted");
+                // (its state is read again after that)
+                let said = until(&mut p, &ctx, "Mount");
+                assert!(!said.iter().any(|(t, _)| t.contains("canceled")), "{said:?}");
             },
         );
         // what a mount says that was stopped is no news, also when it says it late

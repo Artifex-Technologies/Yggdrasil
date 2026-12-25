@@ -465,6 +465,8 @@ struct State {
     model: Model,
     /// The panel for screen readers (AT-SPI); None when switched off with YGGDRASIL_A11Y=off.
     a11y: Option<a11y::A11y>,
+    /// A picture went up since the screen readers were last told what is there.
+    untold: bool,
     assets: Assets,
     surfs: Vec<Surf>,
     next_surf: usize,
@@ -1837,7 +1839,10 @@ impl State {
         let taken = self.reserved(output);
         let h = if full_h > 0 { full_h.saturating_sub(taken.top + taken.bottom) } else { 0 };
         self.model.hang = self.hang_for(&kind);
-        layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+        // (while the screen's size is not known the compositor gives the height too: it does so between two edges only, and ends a
+        // panel that asks for it at one)
+        let ends = if h == 0 { Anchor::Bottom } else { Anchor::empty() };
+        layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right | ends);
         layer.set_size(0, h);
         // 0, not -1: the surface keeps out of the bar's reserved strip. With -1 it is laid out over the bar (what the protocol
         // says), where the notch's card hid Fylgja's section titles.
@@ -2844,12 +2849,8 @@ impl State {
             "panel.conf" => {
                 let old = self.model.conf;
                 self.model.conf = PanelConf::load();
-                // Settings > Accessibility: high contrast and reduce motion from now on (the icons' cache keeps each colour apart),
-                // the text size by asking for new sizes
+                // Settings > Accessibility: high contrast and reduce motion from now on (the icons' cache keeps each colour apart)
                 paint::set_access(&self.model.conf);
-                if paint::zoom(&self.model.conf) != paint::zoom(&old) {
-                    self.rezoom();
-                }
                 let c = &self.model.conf;
                 if c.own_wallpaper != old.own_wallpaper
                     || c.dock_pos != old.dock_pos
@@ -2861,6 +2862,10 @@ impl State {
                     // the wallpaper surface comes or goes, the dock or the taskbar moves to another edge, or the bar and the dock
                     // make way for the taskbar (or the other way round)
                     self.built_for = None;
+                }
+                // (surfaces that are made anew have the new size: asked for by a taskbar still at its old edge, it would be a mistake)
+                if self.built_for.is_some() && paint::zoom(&self.model.conf) != paint::zoom(&old) {
+                    self.rezoom();
                 }
                 if self.model.conf.own_wallpaper != old.own_wallpaper {
                     self.slideshow_update(); // the slideshow runs only while the panel draws the wallpaper
@@ -5128,10 +5133,14 @@ impl State {
             }
         } else {
             // the buffer first: without one the old picture stays, and what can be clicked stays that picture's
-            let Some(idx) = self.free_buffer(i, pw, ph) else { return false };
+            let Some(idx) = self.free_buffer(i, pw, ph) else {
+                self.surfs[i].drawn.put_off(self.now.at);
+                return false;
+            };
             let Some(mut pix) = Pixmap::new(pw, ph) else { return false };
             let (hits, asked) = paint::asking(|| self.paint_surface(i, &mut pix, bs, s));
             self.surfs[i].hits = hits;
+            self.untold |= self.readers_see(kind);
             // (again: the painters keep what they worked out, where a list starts for one)
             let key = self.key(i, (pw, ph), (bs, s), &meanwhile);
             self.takes_input(i, bs);
@@ -5642,8 +5651,20 @@ impl State {
 
     // -------------------------------------------------------------- actions
 
+    /// Whether a picture of this surface can hold something new for a screen reader: the surfaces and cards `a11y_sync` reads.
+    fn readers_see(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Bar { .. } | Kind::Dock | Kind::Taskbar | Kind::Toast => true,
+            Kind::Popup => {
+                self.popup.as_ref().is_some_and(|p| matches!(p.kind, PopupKind::Centre(_) | PopupKind::Quick(_) | PopupKind::Tray(_)))
+            }
+            _ => false,
+        }
+    }
+
     /// Describe the bar, dock and pop-ups to screen readers (only sent when something a reader can see changed).
     fn a11y_sync(&mut self) {
+        self.untold = false;
         let rows = self.folded_rows();
         let behind = foldlist::entries(&rows, &self.model);
         let focus = self.key_row.as_ref().and_then(|at| match at {
@@ -7317,6 +7338,7 @@ fn main() {
             hang: None,
         },
         a11y: None,
+        untold: false,
         assets: Assets { fonts, font_sig: yggdrasil_conf::fonts::signature(), icons: paint::Icons::new() },
         surfs: vec![],
         folds: HashMap::new(),
@@ -7921,6 +7943,10 @@ fn main() {
         if st.dirty {
             st.redraw();
             st.arm_timers();
+        }
+        // what was drawn on its own, once the screen was ready for it or as its surface came
+        if st.untold {
+            st.a11y_sync();
         }
         if std::mem::take(&mut st.new_window) {
             st.light_windows(true);
