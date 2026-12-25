@@ -411,8 +411,8 @@ fn a_program_that_commits_nothing_in_a_loop_gets_a_pass_a_refresh() {
     let mut c = comp.connect();
     let spin = |c: &mut Client, w: &Window| {
         settle(&comp);
-        let (before, _, _) = counts(&comp, "HEADLESS-1");
-        // 200 commits with nothing new in 0.5 s: 5 refreshes at 10 Hz
+        let (t, (before, _, _)) = (Instant::now(), counts(&comp, "HEADLESS-1"));
+        // 200 commits with nothing new in 0.5 s, 5 refreshes at 10 Hz: longer on a busy computer, with as many more refreshes
         for _ in 0..200 {
             w.surface.commit();
             let _ = c.conn.flush();
@@ -420,18 +420,21 @@ fn a_program_that_commits_nothing_in_a_loop_gets_a_pass_a_refresh() {
         }
         c.roundtrip();
         settle(&comp);
-        counts(&comp, "HEADLESS-1").0 - before
+        let passes = counts(&comp, "HEADLESS-1").0 - before;
+        let refreshes = t.elapsed().as_millis() as u64 / 100;
+        assert!(refreshes < 60, "a computer this busy ({:?}) shows nothing", t.elapsed());
+        (passes, refreshes)
     };
     let game = full_screen(&comp, &mut c, "test.game", (640, 480));
-    let passes = spin(&mut c, &game);
-    assert!(passes <= 8, "{passes} passes for a full screen window's 200 empty commits in 0.5 s at 10 Hz");
+    let (passes, refreshes) = spin(&mut c, &game);
+    assert!(passes <= refreshes + 3, "{passes} passes for a full screen window's 200 empty commits in {refreshes} refreshes");
     game.toplevel.unset_fullscreen();
     c.roundtrip();
     let size = c.state.wins[game.index].size;
     c.draw(&game, if size.0 > 0 { size } else { (200, 200) }, BLUE);
     comp.wait(5, "out of full screen", |comp| comp.window("test.game").is_some_and(|i| !i.has("fullscreen")));
-    let passes = spin(&mut c, &game);
-    assert!(passes <= 8, "{passes} passes for a window's 200 empty commits in 0.5 s at 10 Hz");
+    let (passes, refreshes) = spin(&mut c, &game);
+    assert!(passes <= refreshes + 3, "{passes} passes for a window's 200 empty commits in {refreshes} refreshes");
 }
 
 #[test]

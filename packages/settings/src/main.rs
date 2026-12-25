@@ -52,7 +52,8 @@ mod report_ui;
 mod restore;
 mod security;
 mod single;
-#[cfg(test)]
+// (it lays out made-up systems, which only a debug build reads: a package is tested as a release build)
+#[cfg(all(test, debug_assertions))]
 mod sizes;
 mod spelling;
 mod starkey;
