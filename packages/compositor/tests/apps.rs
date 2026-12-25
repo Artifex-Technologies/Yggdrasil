@@ -781,13 +781,6 @@ fn the_dock_moves_to_the_main_display_chosen_in_settings() {
     assert!(p.running(), "the panel kept running: {}", p.log());
 }
 
-/// For egui windows drawn in software: Mesa's llvmpipe through EGL on shared memory, no GPU (and none is opened).
-const SOFT: [(&str, &str); 3] = [
-    ("LIBGL_ALWAYS_SOFTWARE", "1"),
-    ("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json"),
-    ("WGPU_BACKEND", "gl"),
-];
-
 /// The password box opens when a program asks, often while somebody types into another window. The rest of that word is no password
 /// and no yes, and a few wrong ones would lock the account.
 #[test]

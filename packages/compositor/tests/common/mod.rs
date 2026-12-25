@@ -1992,6 +1992,13 @@ pub fn background(pic: &Picture) -> (u8, u8, u8) {
 /// falls back to the system's default list (/usr/share/yggdrasil/dock), which a machine with Yggdrasil installed has.
 pub const NOTHING_PINNED: &str = "ygg-test-nothing-pinned\n";
 
+/// For egui windows drawn in software: Mesa's llvmpipe through EGL on shared memory, no GPU (and none is opened).
+pub const SOFT: [(&str, &str); 3] = [
+    ("LIBGL_ALWAYS_SOFTWARE", "1"),
+    ("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json"),
+    ("WGPU_BACKEND", "gl"),
+];
+
 /// A program named by a variable, or None (the test is skipped) unless every program is required.
 pub fn program(var: &str) -> Option<PathBuf> {
     match std::env::var_os(var).map(PathBuf::from) {

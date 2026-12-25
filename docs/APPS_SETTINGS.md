@@ -869,7 +869,10 @@ About only when switched on, have no picture.
   window is in front. Measured in the compositor's test machine (`packages/compositor/tests/drm-vm.sh`, OpenGL ES on virgl,
   60 s idle with the panel and Settings on General): the compositor 4.7 ms of CPU = 0.008 % of a core (the panel alone:
   0.012 %); Settings itself 0.6 ms in 30 s; on Displays 0.020 %. Headless (Mesa in software, 30 s on General): no new
-  pictures and 0.001 % of a core in Settings.
+  pictures and 0.001 % of a core in Settings. The thread that waits for dragged files (yggdrasil-ui's `dnd.rs`, in Minos too)
+  sleeps until the compositor says something: with nothing going on it is not woken once in 20 s. Until 2026-12-24 it looked
+  66 times a second, 0.18 % of a core in a debug build. It ends before the window does, also in the middle of a drag
+  (`tests/dnd.rs` in the compositor).
 - **SIGTERM, SIGINT and SIGHUP** (`src/quit.rs`) close the window as its close button does, and the
   single-instance socket goes with it (a forced end after 3 s if the window cannot draw any more); Settings unblocks them
   itself, so a shutdown never waits for it, and the compositor does not pass them on blocked either. Tests: `quit.rs` (each signal, with the
