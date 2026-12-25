@@ -100,7 +100,7 @@ beside it (through yggdrasil-wm; packages/compositor/README.md, "The magnifier")
 switch there gives the egui apps a black-and-white palette (`yggdrasil_ui::theme::palette_with`): text and dim text at least
 7:1 on every background, lines 3:1, status colours 4.5:1, the chosen accent moved toward white or black until it reads at 7:1,
 buttons and fields outlined; `the_high_contrast_palettes_meet_the_contrast_levels` checks every pair on both styles with six
-accents. It follows the switch without a restart. Text and signs on the accent, and on a red button, are white or near-black,
+accents. It goes before a colour scheme: with High contrast on every scheme looks the same. It follows the switch without a restart. Text and signs on the accent, and on a red button, are white or near-black,
 whichever stands out more (`yggdrasil_conf::contrast::text_on`: 4.2:1 at least on every colour there is), and so is the letter
 of a tile that is tinted with the accent (`Palette::tint` and `Palette::on`). Until YGG-603 only the lightest accents, white and
 yellow, had dark text: on orange, green and teal it was white, about 3:1. In the usual light style the amber of warnings and

@@ -162,8 +162,8 @@ pub fn watch_config(ctx: egui::Context, changed: Arc<AtomicBool>) {
     });
 }
 
-/// Text size, reduced motion and high contrast from Settings > Accessibility (panel.conf), and the window buttons for the layout
-/// (Settings > Appearance > Layout): set at the start and again when the settings folder changes (`watch_config`), instead of
+/// Text size, reduced motion and high contrast from Settings > Accessibility (panel.conf), the colour scheme and the window buttons
+/// for the layout (Settings > Appearance): set at the start and again when the settings folder changes (`watch_config`), instead of
 /// the shared look's once-a-second check, which kept the window waking.
 pub fn apply_accessibility(ctx: &egui::Context) {
     let c = yggdrasil_conf::PanelConf::load();
@@ -175,7 +175,8 @@ pub fn apply_accessibility(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| s.animation_time = anim);
     // Settings applies its look every frame, from palettes that follow this
     let contrast = yggdrasil_ui::theme::set_high_contrast(c.high_contrast);
-    if yggdrasil_ui::chrome::set_layout(c.layout) || contrast {
+    let scheme = yggdrasil_ui::theme::set_scheme(yggdrasil_conf::appearance::load().scheme);
+    if yggdrasil_ui::chrome::set_layout(c.layout) || contrast || scheme {
         ctx.request_repaint();
     }
 }

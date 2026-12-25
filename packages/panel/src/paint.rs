@@ -11,7 +11,8 @@ use crate::tones;
 
 pub type Rgba = (u8, u8, u8, u8);
 
-static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x007c_54d6);
+/// The accent, and the one for what is dark in both styles.
+static ACCENT_RGB: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0x007c_54d6) }; 2];
 
 thread_local! {
     /// Settings > Accessibility's High contrast and Reduce motion as last read from panel.conf (`set_access`). Kept per thread:
@@ -63,9 +64,18 @@ pub const HC_TILE: Rgba = (16, 16, 20, 255);
 /// The accent color (the system's, from Settings > Appearance) at opacity `a`; with high contrast, moved toward white until it
 /// reads at 7:1 on black (as the egui apps' high contrast does).
 pub fn accent(a: u8) -> Rgba {
-    let v = ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed);
+    accent_of(0, a)
+}
+
+/// `accent` on what is dark in both styles (`tones::night`): a colour scheme's own accent is another one there in the light style.
+pub fn night_accent(a: u8) -> Rgba {
+    accent_of(1, a)
+}
+
+fn accent_of(which: usize, a: u8) -> Rgba {
+    let v = ACCENT_RGB[which].load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
-    let v = crate::readable::accent().unwrap_or(v);
+    let v = crate::readable::accent(which).unwrap_or(v);
     let rgb = [((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8];
     let [r, g, b] = if high_contrast() { hc_accent(rgb) } else { rgb };
     (r, g, b, a)
@@ -107,7 +117,15 @@ pub fn hc_select_for([r, g, b]: [u8; 3]) -> Rgba {
 
 /// Text on the accent color: white or near-black, whichever stands out more; with high contrast, black or white.
 pub fn on_accent() -> Rgba {
-    let (r, g, b, _) = accent(255);
+    on(accent(255))
+}
+
+/// The same on `night_accent`.
+pub fn on_night_accent() -> Rgba {
+    on(night_accent(255))
+}
+
+fn on((r, g, b, _): Rgba) -> Rgba {
     if high_contrast() {
         return hc_on_accent([r, g, b]);
     }
@@ -115,12 +133,7 @@ pub fn on_accent() -> Rgba {
     (r, g, b, 255)
 }
 
-/// The accent `by` levels lighter in each channel: a button in the accent under the pointer, what goes with something in the accent.
-pub fn accent_light(by: u8) -> Rgba {
-    lighter(accent(255), by)
-}
-
-/// `c`, `by` levels lighter in each channel.
+/// `c`, `by` levels lighter in each channel: what goes with something in the accent.
 pub fn lighter((r, g, b, a): Rgba, by: u8) -> Rgba {
     (r.saturating_add(by), g.saturating_add(by), b.saturating_add(by), a)
 }
@@ -128,10 +141,19 @@ pub fn lighter((r, g, b, a): Rgba, by: u8) -> Rgba {
 /// The ground of a button in the accent, a step quieter until the pointer is on it. It gets lighter from the accent where its text is dark,
 /// and comes up to it where the text is white: so neither step takes from the text.
 pub fn button(hot: bool) -> Rgba {
-    match (on_accent() == tones::WHITE, hot) {
-        (true, false) => deeper(),
-        (true, true) | (false, false) => accent(255),
-        (false, true) => accent_light(16),
+    button_in(accent(255), hot)
+}
+
+/// `button` in `night_accent`.
+pub fn night_button(hot: bool) -> Rgba {
+    button_in(night_accent(255), hot)
+}
+
+fn button_in(accent: Rgba, hot: bool) -> Rgba {
+    match (on(accent) == tones::WHITE, hot) {
+        (true, false) => deeper(accent),
+        (true, true) | (false, false) => accent,
+        (false, true) => lighter(accent, 16),
     }
 }
 
@@ -139,24 +161,41 @@ pub fn button(hot: bool) -> Rgba {
 pub fn chosen(hot: bool) -> Rgba {
     match (on_accent() == tones::WHITE, hot) {
         (_, false) => accent(255),
-        (true, true) => deeper(),
-        (false, true) => accent_light(16),
+        (true, true) => deeper(accent(255)),
+        (false, true) => lighter(accent(255), 16),
     }
 }
 
-/// The accent a step nearer to black. (Let through instead, it would be paler on a light card, and white text on it hard to read.)
-fn deeper() -> Rgba {
-    mix(tones::BLACK, accent(255), 0.86)
+/// An accent a step nearer to black. (Let through instead, it would be paler on a light card, and white text on it hard to read.)
+fn deeper(accent: Rgba) -> Rgba {
+    mix(tones::BLACK, accent, 0.86)
 }
 
-/// The accent with `share` of white in it: paler, where `accent_light` is brighter.
+/// The night's accent with `share` of white in it: paler, where `lighter` is brighter.
 pub fn accent_pale(share: f32) -> Rgba {
-    mix(accent(255), tones::WHITE, share)
+    mix(night_accent(255), tones::WHITE, share)
 }
 
-/// `share` of the accent over `ground`.
+/// `share` of the night's accent over `ground`.
 pub fn accent_over(ground: Rgba, share: f32) -> Rgba {
-    mix(ground, accent(255), share)
+    mix(ground, night_accent(255), share)
+}
+
+/// Words in the accent on `grounds`: as much lighter or darker than it as they need to be read there. With high contrast they are
+/// `text`.
+pub fn accent_words(text: Rgba, grounds: &[Rgba]) -> Rgba {
+    if high_contrast() {
+        return text;
+    }
+    let (r, g, b, _) = accent(255);
+    let grounds: Vec<[u8; 3]> = grounds.iter().map(|g| [g.0, g.1, g.2]).collect();
+    let [r, g, b] = yggdrasil_conf::contrast::toward([r, g, b], &grounds, yggdrasil_conf::contrast::STATUS);
+    (r, g, b, 255)
+}
+
+/// What `over`, which may let its ground through, looks like on `ground`.
+pub fn seen(over: Rgba, ground: Rgba) -> Rgba {
+    mix(ground, over, f32::from(over.3) / 255.0)
 }
 
 fn mix(ground: Rgba, over: Rgba, share: f32) -> Rgba {
@@ -195,17 +234,8 @@ fn stands_off(c: Rgba, ground: Rgba) -> bool {
 
 /// The accent as a sign on `ground`: moved toward white or black until it is to be seen there (3:1).
 pub fn accent_sign(ground: Rgba) -> Rgba {
-    accent_toward(ground, yggdrasil_conf::contrast::LINES)
-}
-
-/// The accent as a text on `ground`: moved toward white or black until it can be read there (4.5:1).
-pub fn accent_text(ground: Rgba) -> Rgba {
-    accent_toward(ground, yggdrasil_conf::contrast::STATUS)
-}
-
-fn accent_toward(ground: Rgba, least: f32) -> Rgba {
     let (c, back) = (accent(255), [ground.0, ground.1, ground.2]);
-    let [r, g, b] = yggdrasil_conf::contrast::toward([c.0, c.1, c.2], &[back], least);
+    let [r, g, b] = yggdrasil_conf::contrast::toward([c.0, c.1, c.2], &[back], yggdrasil_conf::contrast::LINES);
     (r, g, b, 255)
 }
 
@@ -230,12 +260,17 @@ fn letter_tile_for(accent: Rgba) -> (Rgba, Rgba) {
     (0..10).find_map(|i| on(mix(tones::BLACK, accent, 0.68 * (10 - i) as f32 / 10.0))).unwrap_or((tones::BLACK, light))
 }
 
-/// Read the accent colour (Settings > Appearance, `~/.config/yggdrasil/appearance.conf`; the operating system's default when none
-/// was chosen); true when it changed.
-pub fn refresh_accent() -> bool {
-    let [r, g, b] = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
-    let packed = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
-    ACCENT_RGB.swap(packed, std::sync::atomic::Ordering::Relaxed) != packed
+/// Read the colour scheme and the accent (Settings > Appearance, `~/.config/yggdrasil/appearance.conf`; the scheme's own accent or the
+/// operating system's when none was chosen); true when one of them changed.
+pub fn refresh_colours() -> bool {
+    let look = yggdrasil_conf::appearance::load();
+    let scheme = tones::set_scheme(look.scheme);
+    let changed = |i: usize, [r, g, b]: [u8; 3]| {
+        let packed = u32::from_be_bytes([0, r, g, b]);
+        ACCENT_RGB[i].swap(packed, std::sync::atomic::Ordering::Relaxed) != packed
+    };
+    let accents = [look.accent(), look.accent_on(true)];
+    accents.into_iter().enumerate().fold(scheme, |any, (i, a)| changed(i, a) || any)
 }
 
 /// The icon pack chosen in Settings > Appearance > Icons (None: Liki).
@@ -915,7 +950,10 @@ mod accent_tests {
         set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
         let hc = accent(255);
         assert_ne!(hc, own);
-        assert_eq!((accent_light(0), accent_pale(0.0), accent_over(t.start, 1.0), accent_over(t.start, 0.0)), (hc, hc, hc, t.start));
+        assert_eq!(
+            (lighter(accent(255), 0), accent_pale(0.0), accent_over(t.start, 1.0), accent_over(t.start, 0.0)),
+            (hc, hc, hc, t.start)
+        );
         assert_eq!(select(t.start, t.start_text, 0.42), select_for(hc, t.start, t.start_text, 0.42));
         assert_eq!(letter_tile(), letter_tile_for(hc));
         assert_ne!(
@@ -924,12 +962,26 @@ mod accent_tests {
         );
     }
 
+    /// Links and the like: the accent itself where it reads, else as much lighter or darker as it needs; with high contrast the text.
+    #[test]
+    fn words_in_the_accent_can_be_read() {
+        let (text, dark, light) = (tones::of(true).text, tones::of(true).card, tones::of(false).card);
+        for ground in [dark, light] {
+            let ink = accent_words(text, &[ground]);
+            assert!(reads(ink, ground) && ink != text, "{ink:?} on {ground:?}");
+        }
+        assert_eq!(accent_words(text, &[light]), accent(255), "the purple reads on a light card as it is");
+        assert_eq!(seen((255, 255, 255, 51), (0, 0, 0, 255)), (51, 51, 51, 255));
+        set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        assert_eq!(accent_words(text, &[dark]), text);
+    }
+
     #[test]
     fn a_lighter_accent_never_turns_over() {
         assert_eq!(mix((10, 20, 30, 245), (110, 120, 130, 255), 0.5), (60, 70, 80, 255), "opaque, whatever lies under it");
         let (r, g, b, _) = accent(255);
-        assert_eq!(accent_light(0), (r, g, b, 255));
-        assert_eq!(accent_light(255), (255, 255, 255, 255));
+        assert_eq!(lighter(accent(255), 0), (r, g, b, 255));
+        assert_eq!(lighter(accent(255), 255), (255, 255, 255, 255));
         assert_eq!((accent_pale(0.0), accent_pale(1.0)), ((r, g, b, 255), tones::WHITE));
         // the sliders of the apps' volumes and the voice wave's palest curve, as they were as fixed colours
         assert!(near(mix(PURPLE, tones::WHITE, 0.40), (176, 150, 232, 255), 4));

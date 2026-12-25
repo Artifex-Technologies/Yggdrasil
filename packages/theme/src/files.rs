@@ -6,7 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::buttons;
-use crate::colors::{gtk_colors, rgb, scheme, Rgb};
+use crate::colors::{gtk_colors, ints, rgb, scheme};
+use yggdrasil_conf::appearance::{self, Appearance};
 
 pub const DEFAULT_CURSOR: &str = "Yggdrasil";
 /// The pointer's size unless another is chosen (Settings > Accessibility, `cursor_size` in appearance.conf).
@@ -365,23 +366,20 @@ fn get<'a>(vals: &'a [(String, String)], k: &str) -> &'a str {
     vals.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap_or("")
 }
 
-/// The desktop's own record of the choice (read by the panel, the apps and the portal). The icon pack (Settings writes it)
-/// is kept; the pointer is written only when it is not the default.
-pub fn write_appearance(dark: bool, accent: Rgb, cursor: Option<&str>) -> R<()> {
-    write_appearance_sized(dark, accent, cursor, None)
-}
-
-/// The same, with the pointer's size (None keeps the one written; the default size is not written down).
-pub fn write_appearance_sized(dark: bool, accent: Rgb, cursor: Option<&str>, size: Option<i32>) -> R<()> {
+/// The desktop's own record of the choice (read by the panel, the apps and the portal): the style, the scheme and the accent, the
+/// pointer's theme and size (None keeps the one written; the default ones are not written down). Every other line stays.
+pub fn write_appearance(look: &Appearance, cursor: Option<&str>, size: Option<i32>) -> R<()> {
     let p = appearance_path();
     makedirs(&dirname(&p))?;
     let old = read_appearance()?;
     let size = size.or_else(|| get(&old, "cursor_size").parse().ok()).filter(|n| CURSOR_SIZES.contains(n) && *n != CURSOR_SIZE);
     let cursor = cursor.filter(|c| !c.is_empty()).unwrap_or(get(&old, "cursor")).to_string();
-    let mut text = format!("style = {}\naccent = {}\n", if dark { "dark" } else { "light" }, rgb(accent));
-    if !get(&old, "icons").is_empty() {
-        text += &format!("icons = {}\n", get(&old, "icons"));
-    }
+    let pointers = |line: &&str| {
+        let key = line.split('#').next().and_then(|l| l.split_once('=')).map(|(k, _)| pycompat::strip(k));
+        !matches!(key, Some("cursor" | "cursor_size"))
+    };
+    let kept: Vec<String> = read_text(&p)?.unwrap_or_default().lines().filter(pointers).map(String::from).collect();
+    let mut text = appearance::render(look, &kept.join("\n"));
     if !cursor.is_empty() && cursor != DEFAULT_CURSOR {
         text += &format!("cursor = {cursor}\n");
     }
@@ -542,12 +540,14 @@ fn group<'a>(u: &'a mut Updates, name: &str) -> &'a mut Vec<(String, String)> {
 
 /// For programs built on KDE's libraries only: the colour scheme in the user's folder, and the same colours, accent and icon
 /// pack in kdeglobals.
-pub fn write_kde_scheme(dark: bool, accent: Rgb, icons: &str) -> R<()> {
-    let name = if dark { "YggdrasilDark" } else { "YggdrasilLight" };
+pub fn write_kde_scheme(look: &Appearance, icons: &str) -> R<()> {
+    let name = if look.dark { "YggdrasilDark" } else { "YggdrasilLight" };
+    let accent = ints(look.accent());
+    let text = scheme(look.scheme(), look.dark, accent);
     let sdir = join(&data(), "color-schemes");
     makedirs(&sdir)?;
-    write_text(&join(&sdir, &format!("{name}.colors")), &scheme(dark, accent))?;
-    let mut updates = scheme_sections(&scheme(dark, accent));
+    write_text(&join(&sdir, &format!("{name}.colors")), &text)?;
+    let mut updates = scheme_sections(&text);
     let g = group(&mut updates, "General");
     set_kv(g, "AccentColor", &rgb(accent));
     set_kv(g, "ColorScheme", name);
@@ -562,11 +562,12 @@ fn drop_colors_import(old: &str) -> String {
     regex::Regex::new(&format!(r#"(?m)^@import{s}+['"]colors\.css['"];{s}*$"#)).unwrap().replace_all(old, "").into_owned()
 }
 
-pub fn apply(dark: bool, accent: Rgb) -> R<()> {
-    write_appearance(dark, accent, None)?;
+pub fn apply(look: &Appearance) -> R<()> {
+    write_appearance(look, None, None)?;
+    let (dark, accent) = (look.dark, ints(look.accent()));
     let icons = icon_theme()?;
     if kde_programs() {
-        write_kde_scheme(dark, accent, &icons)?;
+        write_kde_scheme(look, &icons)?;
     }
     // GTK 3 and 4: the theme name, the dark flag, the pointer and the icons; the colours in each user stylesheet. Dark mode is
     // a theme of its own (Yggdrasil-dark), not only the dark flag: Chromium-based browsers load a theme by its name
@@ -591,7 +592,7 @@ pub fn apply(dark: bool, accent: Rgb) -> R<()> {
         // the window buttons in the desktop's layout, except where a link leads out of the settings folder (buttons.rs)
         let real = buttons::inside(Path::new(&config()), Path::new(&css_path));
         let part = if real.is_some() { buttons::chosen(ver) } else { String::new() };
-        let css = format!("{}{part}{marker}{tail}", gtk_colors(dark, accent));
+        let css = format!("{}{part}{marker}{tail}", gtk_colors(look.scheme(), dark, accent));
         match real {
             Some(p) => buttons::replace(&p, css.as_bytes()).map_err(|e| Crash(format!("{css_path}: {e}")))?,
             None => write_text(&css_path, &css)?,
@@ -610,9 +611,7 @@ pub fn apply(dark: bool, accent: Rgb) -> R<()> {
     Ok(())
 }
 
-/// (dark, accent) from the desktop's own file (dark and the default accent when there is none).
-pub fn current() -> R<(bool, Rgb)> {
-    let vals = read_appearance()?;
-    let style = vals.iter().find(|(k, _)| k == "style").map(|(_, v)| v.as_str()).unwrap_or("dark");
-    Ok((style != "light", crate::colors::parse_accent(get(&vals, "accent")).unwrap_or(crate::colors::DEFAULT_ACCENT)))
+/// The style, the scheme and the accent from the desktop's own file (the defaults when there is none).
+pub fn current() -> R<Appearance> {
+    Ok(appearance::parse(&read_text(&appearance_path())?.unwrap_or_default()))
 }

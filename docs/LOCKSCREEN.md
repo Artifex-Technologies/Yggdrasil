@@ -42,6 +42,10 @@ file names, and a picture of painter's points sharp ([PANEL.md](PANEL.md), "The 
 The lock screen draws in logical points, though: on a screen with a scale above 100 % the compositor enlarges what it drew,
 so painter's points are softer there than on the desktop. The login screen shows its wallpaper the same way.
 
+The colour scheme chosen in Settings > Appearance ([THEME.md](THEME.md#colour-schemes)) gives the designs its dark colours: the text,
+Split's panel, the ground where there is no wallpaper, the on-screen keyboard. The paper and wood of the doors, and the dark that the
+characters fall in, are the same in every scheme.
+
 ## What moves (YGG-603)
 
 - **In step with the screen** (`packages/lock/src/pace.rs`): the lock paints a screen when the compositor says that it is ready

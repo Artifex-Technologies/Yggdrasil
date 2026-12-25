@@ -72,8 +72,8 @@ pub fn inside((rx, ry, rw, rh): Rect, x: f32, y: f32) -> bool {
 const ARROW: f32 = 22.0;
 /// The room before the text in a box or a row.
 const PAD: f32 = 18.0;
-/// What an open list stands on.
-const LIST: Rgba = (22, 18, 36, 242);
+/// How much of what an open list stands on hides the design.
+const LIST: u8 = 242;
 
 /// Where the drop-downs go in a sign-in `w` wide whose design was drawn `h` high (above the on-screen keyboard while it shows),
 /// `k` times the power buttons' size: the boxes in a row from the top left corner (the next one under the first when the row
@@ -129,7 +129,7 @@ pub fn ground(pix: &mut Pixmap, hits: &Hits, d: Design, look: &Look) {
         return;
     }
     for &(_, (x, y, w, h)) in &hits.boxes {
-        fill_rounded(pix, x, y, w, h, h / 2.0, LIST);
+        fill_rounded(pix, x, y, w, h, h / 2.0, design::at(look.tones.list, LIST));
     }
 }
 
@@ -142,7 +142,7 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, pickers: &[Picker], hits: &Hits, op
     let (text, accent, on_accent) = if hc {
         ((255, 255, 255, 255), design::readable_on_black(accent), (0, 0, 0, 255))
     } else {
-        ((240, 236, 250, 255), accent, design::on(accent))
+        (look.tones.text, accent, design::on(accent))
     };
     let size = POWER_TEXT * k;
     for (p, &(kind, (x, y, w, h))) in pickers.iter().zip(&hits.boxes) {
@@ -166,7 +166,7 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, pickers: &[Picker], hits: &Hits, op
     let (x1, y1) = hits.rows.iter().fold((0.0f32, 0.0f32), |a, (_, r)| (a.0.max(r.0 + r.2), a.1.max(r.1 + r.3)));
     let pad = 4.0 * k;
     let panel = (x0 - pad, y0 - pad, x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad);
-    fill_rounded(pix, panel.0, panel.1, panel.2, panel.3, 14.0 * k, if hc { (0, 0, 0, 255) } else { LIST });
+    fill_rounded(pix, panel.0, panel.1, panel.2, panel.3, 14.0 * k, if hc { (0, 0, 0, 255) } else { design::at(look.tones.list, LIST) });
     if hc {
         stroke_rounded(pix, panel, 14.0 * k, 2.0, (255, 255, 255, 255));
     }
@@ -275,7 +275,11 @@ mod tests {
         let pickers =
             [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }, Picker { kind: Pick::Account, items: &accounts, chosen: 1 }];
         for (_, d) in ALL {
-            for look in [Look::default(), Look { text: 1.5, high_contrast: true }, Look { text: 2.5, high_contrast: false }] {
+            for look in [
+                Look::default(),
+                Look { text: 1.5, high_contrast: true, ..Look::default() },
+                Look { text: 2.5, high_contrast: false, ..Look::default() },
+            ] {
                 for (w, h) in [(1280u32, 720u32), (1920, 1080), (800, 1280), (1024, 600)] {
                     for kb in [osk::Keyboard::default(), osk::Keyboard { shown: true, ..Default::default() }] {
                         let mut pix = Pixmap::new(w, h).unwrap();
@@ -335,7 +339,7 @@ mod tests {
         let second = open.rows[1].1;
         assert!(second.1 > open.rows[0].1 .1 && open.rows[0].1 .1 >= b.1 + b.3, "the list under the box, in order");
         assert_eq!(open.row_at(second.0 + 10.0, second.1 + 10.0), Some(1));
-        let look = Look { text: 1.0, high_contrast: true };
+        let look = Look { text: 1.0, high_contrast: true, ..Look::default() };
         let mut pix = Pixmap::new(1280, 720).unwrap();
         draw(&mut pix, &fonts, &pickers, &open, Some(Pick::Session), &look, (40, 160, 120, 255));
         let a = design::readable_on_black((40, 160, 120, 255));

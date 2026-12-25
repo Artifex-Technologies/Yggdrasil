@@ -1,6 +1,11 @@
 //! The panel's fixed colours, each named by what it is for, in one table: no other file of this crate writes a colour as numbers
-//! (`no_other_file_writes_a_colour_as_numbers` reads them all). What follows the accent is in `paint` (`accent`, `accent_light`,
-//! `accent_pale`, `select`, `letter_tile`), and what high contrast draws instead are `paint::HC_*`.
+//! (`no_other_file_writes_a_colour_as_numbers` reads them all). What follows the accent is in `paint` (`accent`, `night_accent`,
+//! `lighter`, `accent_pale`, `accent_words`, `select`, `letter_tile`), and what high contrast draws instead are `paint::HC_*`.
+
+use std::cell::Cell;
+use std::sync::OnceLock;
+
+use yggdrasil_conf::scheme::{self, mix, Rgb, Scheme, SCHEMES};
 
 use crate::paint::Rgba;
 
@@ -32,8 +37,13 @@ pub struct Tones {
     pub dim_tray: Rgba,
     /// What is there but not meant: the days of the months beside this one.
     pub faint: Rgba,
-    /// A window that asks blinks in it, unless the operating system's branding names a colour (`shell::ask_colour`).
+    /// A window that asks blinks in it; in the usual scheme only when the operating system's branding names no colour
+    /// (`shell::ask_colour`).
     pub highlight: Rgba,
+    /// An add-on's words when they need attention, soon or now, and the battery's charge while it takes some.
+    pub warn: Rgba,
+    pub alert: Rgba,
+    pub charging: Rgba,
 }
 
 const DARK: Tones = Tones {
@@ -56,6 +66,9 @@ const DARK: Tones = Tones {
     dim_tray: (140, 140, 156, 255),
     faint: (96, 96, 110, 255),
     highlight: (255, 140, 50, 255),
+    warn: (232, 176, 72, 255),
+    alert: (240, 96, 96, 255),
+    charging: (52, 199, 89, 255),
 };
 
 const LIGHT: Tones = Tones {
@@ -78,14 +91,84 @@ const LIGHT: Tones = Tones {
     dim_tray: (130, 130, 146, 255),
     faint: (170, 170, 182, 255),
     highlight: (234, 108, 16, 255),
+    warn: (144, 86, 0, 255),
+    alert: (190, 50, 60, 255),
+    charging: (40, 128, 72, 255),
 };
+
+fn solid([r, g, b]: Rgb) -> Rgba {
+    (r, g, b, 255)
+}
+
+impl Tones {
+    /// The panel in the colours of the scheme S. Its bar is the same with and without a tint: the scheme is the tint.
+    fn from(s: &Scheme, dark: bool) -> Tones {
+        let (c, usual) = (s.colours(dark), if dark { DARK } else { LIGHT });
+        let card = if dark { c.field } else { c.page };
+        let (text, dim) = (solid(c.text), solid(c.dim));
+        Tones {
+            shelf_tinted: solid(c.strip),
+            shelf_plain: solid(c.strip),
+            shelf_text: text,
+            shelf_dim: dim,
+            start: solid(c.side),
+            start_line: solid(c.border),
+            start_field: solid(c.field),
+            start_text: text,
+            start_dim: dim,
+            card: solid(card),
+            foot: solid(c.side),
+            pane: solid(c.page),
+            text,
+            dim,
+            dim_note: dim,
+            dim_month: dim,
+            dim_tray: dim,
+            faint: solid(mix(card, c.dim, 0.5)),
+            highlight: c.highlight.map_or(usual.highlight, solid),
+            // the dark style's say it in every scheme; on a light ground they are the scheme's, which read there
+            warn: if dark { usual.warn } else { solid(c.amber) },
+            alert: if dark { usual.alert } else { solid(c.red) },
+            charging: if dark { usual.charging } else { solid(c.green) },
+        }
+    }
+}
+
+thread_local! {
+    /// The place in SCHEMES of the scheme in use, as last read from appearance.conf (`set_scheme`); per thread, as `paint::ACCESS`.
+    static SCHEME: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Draws in the colours of the scheme with this name from now on; true when that changes something.
+pub fn set_scheme(id: &str) -> bool {
+    let n = SCHEMES.iter().position(|s| std::ptr::eq(s, scheme::of(id))).unwrap_or(0);
+    SCHEME.replace(n) != n
+}
+
+/// The tables of the scheme in use; none for the usual one, and with high contrast, which goes before every scheme.
+fn schemed() -> Option<&'static ([Tones; 2], Night)> {
+    static ALL: OnceLock<Vec<([Tones; 2], Night)>> = OnceLock::new();
+    let n = if crate::paint::high_contrast() { 0 } else { SCHEME.get() };
+    let make = || SCHEMES[1..].iter().map(|s| ([true, false].map(|dark| Tones::from(s, dark)), Night::from(s))).collect();
+    n.checked_sub(1).map(|n| &ALL.get_or_init(make)[n])
+}
+
+/// Whether the usual colours are drawn.
+pub fn usual() -> bool {
+    schemed().is_none()
+}
+
+/// The colours of what says something in a pill, a row or a card of this style; with high contrast the ground is black in both.
+pub fn signals(dark: bool) -> &'static Tones {
+    of(dark || crate::paint::high_contrast())
+}
 
 /// The dark style's colours, or the light one's.
 pub fn of(dark: bool) -> &'static Tones {
-    if dark {
-        &DARK
-    } else {
-        &LIGHT
+    match schemed() {
+        Some((styles, _)) => &styles[usize::from(!dark)],
+        None if dark => &DARK,
+        None => &LIGHT,
     }
 }
 
@@ -131,20 +214,43 @@ const NIGHT: Night = Night {
     dim: (150, 150, 166, 255),
 };
 
-pub fn night() -> &'static Night {
-    &NIGHT
+impl Night {
+    /// The same in the colours of the scheme S: its dark ones, whatever the style.
+    fn from(s: &Scheme) -> Night {
+        let c = s.colours(true);
+        let raised = |by: f32| solid(mix(c.border, c.text, by));
+        let text = |less: f32| solid(mix(c.text, c.page, less));
+        Night {
+            raised: solid(c.page),
+            well: solid(mix(c.page, c.field, 0.5)),
+            tile: solid(c.field),
+            tile_lit: solid(c.hover),
+            menu: solid(c.field),
+            picked: solid(c.border),
+            line: raised(0.06),
+            groove: solid(c.border),
+            off: raised(0.12),
+            muted: raised(0.22),
+            soft: text(0.0),
+            body: text(0.1),
+            label: text(0.2),
+            dim: solid(c.dim),
+        }
+    }
 }
 
-/// Colours that say something, the same in both styles.
+pub fn night() -> &'static Night {
+    schemed().map_or(&NIGHT, |(_, night)| night)
+}
+
+/// Colours that say something, the same in both styles and in every scheme.
 pub struct Status {
-    /// Something is wrong: the ground of an urgent notification's dot and of a close button, a line of text, an add-on's alert.
+    /// Something is wrong: the ground of an urgent notification's dot and of a close button, a line of text.
     pub red: Rgba,
     pub red_text: Rgba,
-    pub alert: Rgba,
-    pub warn: Rgba,
-    /// The battery takes charge, and the bolt on it.
-    pub charging: Rgba,
+    /// The bolt on a battery that takes charge, on what of it is full in the dark style, and in the light one.
     pub bolt: Rgba,
+    pub bolt_light: Rgba,
     /// The second and the third gauge beside the one in the accent.
     pub gauge_2: Rgba,
     pub gauge_3: Rgba,
@@ -153,10 +259,8 @@ pub struct Status {
 const STATUS: Status = Status {
     red: (232, 84, 84, 255),
     red_text: (232, 120, 120, 255),
-    alert: (240, 96, 96, 255),
-    warn: (232, 176, 72, 255),
-    charging: (52, 199, 89, 255),
     bolt: (20, 20, 24, 255),
+    bolt_light: WHITE,
     gauge_2: (206, 150, 232, 255),
     gauge_3: (138, 204, 150, 255),
 };
@@ -194,6 +298,7 @@ pub const fn veil(dark: bool, on_dark: u8, on_light: u8) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yggdrasil_conf::contrast::{ratio, LINES, STATUS, TEXT};
 
     /// Every text of the table can be read on every ground it is written on: words at 4.5:1 or more, dim ones at 3.6:1.
     #[test]
@@ -225,9 +330,94 @@ mod tests {
             }
         }
         // what they say: a battery that takes charge is green, an alert red, a warning amber
-        let (s, green) = (status(), |c: Rgba| c.1 > c.0 && c.1 > c.2);
-        assert!(green(s.charging) && [s.red, s.red_text, s.alert].iter().all(|c| c.0 > 200 && c.1 < 130 && c.2 < 130));
-        assert!(s.warn.0 > s.warn.1 && s.warn.1 > 150 && s.warn.2 < 100);
+        assert!([status().red, status().red_text].iter().all(|c| c.0 > 200 && c.1 < 130 && c.2 < 130));
+        for t in [of(true), of(false)] {
+            assert!(t.charging.1 > t.charging.0 && t.charging.1 > t.charging.2);
+            assert!(t.alert.0 > t.alert.1 + 80 && t.alert.0 > t.alert.2 + 80);
+            assert!(t.warn.0 > t.warn.1 && t.warn.1 > t.warn.2 + 50);
+        }
+    }
+
+    /// What is written in the panel can be read on what it is written on, in every scheme but the usual one, whose colours are older
+    /// than these levels.
+    #[test]
+    fn every_scheme_reads_in_the_panel() {
+        for s in &SCHEMES[1..] {
+            assert!(set_scheme(s.id) && !set_scheme(s.id) && !usual());
+            let least = |what: &str, text: Rgba, grounds: &[Rgba], level: f32| {
+                for g in grounds {
+                    let r = ratio([text.0, text.1, text.2], [g.0, g.1, g.2]);
+                    assert!(r >= level, "{}: {what} {text:?} on {g:?} is {r:.2}:1", s.id);
+                }
+            };
+            for (dark, t) in [(true, of(true)), (false, of(false))] {
+                let shelf = [t.shelf_tinted, t.shelf_plain];
+                assert_eq!(signals(dark).card, t.card);
+                let all = [shelf[0], t.card, t.foot, t.pane];
+                least("amber words", t.warn, &all, STATUS);
+                least("red words", t.alert, &all, STATUS);
+                least("a battery that takes charge", t.charging, &all, LINES);
+                least("its bolt", if dark { super::STATUS.bolt } else { super::STATUS.bolt_light }, &[t.charging], STATUS);
+                least("the bar's text", t.shelf_text, &shelf, TEXT);
+                least("the bar's dim text", t.shelf_dim, &shelf, STATUS);
+                least("the start menu's text", t.start_text, &[t.start, t.start_field], TEXT);
+                least("its dim text", t.start_dim, &[t.start, t.start_field], STATUS);
+                let cards = [t.card, t.foot, t.pane];
+                least("text", t.text, &cards, TEXT);
+                for dim in [t.dim, t.dim_note, t.dim_month, t.dim_tray] {
+                    least("dim text", dim, &cards, STATUS);
+                }
+                least("the days of other months", t.faint, &[t.pane], 1.8);
+            }
+            let n = night();
+            let grounds = [BLACK, n.raised, n.well, n.tile, n.tile_lit, n.menu];
+            for text in [n.soft, n.body, n.label] {
+                least("the night's text", text, &grounds, TEXT);
+            }
+            least("the night's dim text", n.dim, &grounds, STATUS);
+            // the accent there is the scheme's dark one, whatever the style
+            for dark in [true, false] {
+                let look = yggdrasil_conf::appearance::Appearance { dark, accent: None, scheme: s.id };
+                least("the night's accent", solid(look.accent_on(true)), &[BLACK, n.raised, n.well, n.tile, n.groove, n.picked], LINES);
+            }
+            least("a chosen window's name", n.soft, &[n.picked], TEXT);
+            // what is set off from its ground can be told from it
+            for (what, a, b) in [("tile", n.tile, n.well), ("lit", n.tile_lit, n.tile), ("line", n.line, n.raised), ("off", n.off, n.tile)]
+            {
+                assert_ne!(a, b, "{}: {what}", s.id);
+            }
+        }
+    }
+
+    /// What says something in amber, red or green reads in the usual colours too, in both styles.
+    #[test]
+    fn the_usual_signals_read_in_both_styles() {
+        for (dark, t) in [(true, &DARK), (false, &LIGHT)] {
+            for g in [t.shelf_tinted, t.shelf_plain, t.card, t.foot, t.pane] {
+                for (c, level) in [(t.warn, STATUS), (t.alert, STATUS), (t.charging, LINES)] {
+                    let r = ratio([c.0, c.1, c.2], [g.0, g.1, g.2]);
+                    assert!(r >= level, "dark {dark}: {c:?} on {g:?} is {r:.2}:1");
+                }
+            }
+        }
+        // high contrast is black in both
+        crate::paint::set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        assert_eq!(signals(false).card, DARK.card);
+        crate::paint::set_access(&yggdrasil_conf::PanelConf::default());
+        assert_eq!(signals(false).card, LIGHT.card);
+    }
+
+    #[test]
+    fn high_contrast_goes_before_a_scheme() {
+        let night_ground = night().raised;
+        set_scheme("urushi");
+        assert_ne!(night().raised, night_ground);
+        let mut c = yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() };
+        crate::paint::set_access(&c);
+        assert!(usual() && night().raised == night_ground && of(true).card == DARK.card);
+        c.high_contrast = false;
+        crate::paint::set_access(&c);
+        assert!(!usual() && set_scheme("no-such-scheme") && usual());
     }
 
     /// The colour that `line` writes as numbers, if it does: `(1, 2, 3, 4)`, `(1, 2, 3, how much)`, or `(1, 2, 3)` where three make

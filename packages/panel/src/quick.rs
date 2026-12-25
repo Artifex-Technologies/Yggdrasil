@@ -379,6 +379,9 @@ pub struct Pal {
     pub hot: Rgba,
     pub foot: Rgba,
     pub track: Rgba,
+    /// The accent on it, and what is written on that.
+    pub accent: Rgba,
+    pub on_accent: Rgba,
 }
 
 pub fn pal(dark: bool) -> Pal {
@@ -392,6 +395,8 @@ pub fn pal(dark: bool) -> Pal {
             hot: paint::HC_HOVER,
             foot: tones::BLACK,
             track: paint::HC_DIM,
+            accent: paint::accent(255),
+            on_accent: paint::on_accent(),
         };
     }
     let (t, a) = (tones::of(dark), if dark { 246 } else { 248 });
@@ -404,6 +409,8 @@ pub fn pal(dark: bool) -> Pal {
         hot: tones::veil(dark, 30, 24),
         foot: tones::at(t.foot, a),
         track: tones::veil(dark, 50, 40),
+        accent: paint::accent(255),
+        on_accent: paint::on_accent(),
     }
 }
 
@@ -689,10 +696,12 @@ fn main_page(
         let fill = if t.on { paint::accent(255) } else { p.tile };
         paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 10.0 * s, fill);
         let ink = if t.on { paint::on_accent() } else { p.text };
+        // under the pointer, over the tile's own ground
+        let lit = tones::veil(m.dark || t.on, 26, 20);
         let split = if t.more.is_some() { 30.0 } else { 0.0 };
         let main = (b.0, b.1, b.2 - split, b.3);
         if over(pointer, main) {
-            paint::fill_rounded(pix, main.0 * s, main.1 * s, main.2 * s, main.3 * s, 10.0 * s, tones::white(26));
+            paint::fill_rounded(pix, main.0 * s, main.1 * s, main.2 * s, main.3 * s, 10.0 * s, lit);
         }
         if !icon(pix, s, icons, t.icon, (main.0 + main.2 / 2.0, main.1 + main.3 / 2.0), 18.0, ink) {
             let l: String = t.label.chars().take(1).collect();
@@ -703,7 +712,7 @@ fn main_page(
         if let Some(more) = &t.more {
             let c = (b.0 + b.2 - split, b.1, split, b.3);
             if over(pointer, c) {
-                paint::fill_rounded(pix, c.0 * s, c.1 * s, c.2 * s, c.3 * s, 10.0 * s, tones::white(26));
+                paint::fill_rounded(pix, c.0 * s, c.1 * s, c.2 * s, c.3 * s, 10.0 * s, lit);
             }
             let line = if t.on { tones::at(paint::on_accent(), 70) } else { p.border };
             paint::fill_rounded(pix, c.0 * s, (c.1 + 12.0) * s, s, (c.3 - 24.0) * s, 0.0, line);
@@ -764,7 +773,7 @@ fn main_page(
     let fy = y + h - FOOT_H;
     foot(pix, s, p, (x, fy, w, FOOT_H));
     if let Some((pct, charging, level)) = battery(m) {
-        crate::shell::draw_battery(pix, s, x + PAD, fy + FOOT_H / 2.0, pct, charging, level, p.text);
+        crate::shell::draw_battery(pix, s, x + PAD, fy + FOOT_H / 2.0, pct, charging, level, (p.text, m.dark));
         let label = format!("{}%", pct.round() as u32);
         paint::draw_text(pix, &fonts.regular, 12.5 * s, (x + PAD + 32.0) * s, (fy + FOOT_H / 2.0) * s, p.text, &label);
     }
@@ -987,8 +996,8 @@ fn sub_page(
     if over(pointer, link) {
         paint::fill_rounded(pix, link.0 * s, link.1 * s, link.2 * s, link.3 * s, 8.0 * s, p.hot);
     }
-    let ink = if paint::high_contrast() { p.text } else { paint::accent_text(p.foot) };
-    paint::draw_text(pix, &fonts.regular, 12.5 * s, (x + PAD) * s, (fy + FOOT_H / 2.0) * s, ink, more);
+    let accent = paint::accent_words(p.text, &[paint::seen(p.foot, p.bg), paint::seen(p.hot, paint::seen(p.foot, p.bg))]);
+    paint::draw_text(pix, &fonts.regular, 12.5 * s, (x + PAD) * s, (fy + FOOT_H / 2.0) * s, accent, more);
     hits.push(FHit { rect: link, act: FAct::Quick(act) });
     if page == Page::Wifi {
         let r = (x + w - PAD - 32.0, fy + 8.0, 32.0, 32.0);

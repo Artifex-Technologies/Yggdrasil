@@ -53,7 +53,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, st: &OsdState, fonts: &Fonts, icons: &mut
     paint::fill_rounded(pix, bx * s, (cy - 3.0) * s, bw * s, 6.0 * s, 3.0 * s, tones::white(36));
     let frac = if st.muted { 0.0 } else { (st.percent.min(100) as f32) / 100.0 };
     if frac > 0.0 {
-        paint::fill_rounded(pix, bx * s, (cy - 3.0) * s, (bw * frac).max(6.0) * s, 6.0 * s, 3.0 * s, paint::accent(255));
+        paint::fill_rounded(pix, bx * s, (cy - 3.0) * s, (bw * frac).max(6.0) * s, 6.0 * s, 3.0 * s, paint::night_accent(255));
     }
     let label = if st.muted { "Muted".to_string() } else { format!("{}%", st.percent) };
     let lw = paint::text_width(&fonts.bold, 13.0 * s, &label);

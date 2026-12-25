@@ -673,7 +673,7 @@ pub fn paint(
         (x0, y0, tw, th),
         st.cpu_percent as f32 / 100.0,
         &format!("{}%", st.cpu_percent),
-        paint::accent(255),
+        paint::night_accent(255),
         "CPU",
         &st.cpu_name,
         &chips[0],
@@ -755,7 +755,7 @@ pub fn paint(
     let seg = (rx + rw - 12.0 - 70.0, y0 + 4.0, 70.0, 18.0);
     paint::fill_rounded(pix, seg.0 * s, seg.1 * s, seg.2 * s, seg.3 * s, 9.0 * s, tones::night().tile_lit);
     let on_x = if d.top_ram { seg.0 + 35.0 } else { seg.0 };
-    paint::fill_rounded(pix, on_x * s, seg.1 * s, 35.0 * s, seg.3 * s, 9.0 * s, paint::accent(255));
+    paint::fill_rounded(pix, on_x * s, seg.1 * s, 35.0 * s, seg.3 * s, 9.0 * s, paint::night_accent(255));
     for (i, label) in ["CPU", "RAM"].iter().enumerate() {
         let lw = paint::text_width(&fonts.bold, 9.0 * s, label);
         let lit = (i == 1) == d.top_ram;
@@ -765,7 +765,7 @@ pub fn paint(
             9.0 * s,
             (seg.0 + 35.0 * i as f32 + 17.5) * s - lw / 2.0,
             (seg.1 + 9.0) * s,
-            if lit { paint::on_accent() } else { dim() },
+            if lit { paint::on_night_accent() } else { dim() },
             label,
         );
     }
@@ -807,7 +807,7 @@ pub fn paint(
             ((rx + rw - 12.0 - tx) * frac).max(2.0) * s,
             2.0 * s,
             1.0 * s,
-            if d.top_ram { tones::status().gauge_3 } else { paint::accent(255) },
+            if d.top_ram { tones::status().gauge_3 } else { paint::night_accent(255) },
         );
     }
 
@@ -860,9 +860,9 @@ pub fn paint(
         if running {
             paint::accent_over(tones::night().well, 0.35)
         } else if over(pointer, b) {
-            paint::accent_light(26)
+            paint::lighter(paint::night_accent(255), 26)
         } else {
-            paint::accent(255)
+            paint::night_accent(255)
         },
     );
     let label = if running { "Testing…" } else { "Run speed test" };
@@ -873,7 +873,7 @@ pub fn paint(
         11.0 * s,
         (b.0 + b.2 / 2.0) * s - lw / 2.0,
         (b.1 + b.3 / 2.0) * s,
-        if running { WHITE } else { paint::on_accent() },
+        if running { WHITE } else { paint::on_night_accent() },
         label,
     );
     if !running {

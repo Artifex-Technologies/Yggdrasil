@@ -191,7 +191,7 @@ fn far_end(m: &Model, s: f32, edge: TaskbarEdge, fonts: &Fonts, icons: &mut Icon
     v.extend(pills::tray_items(m, TRAY));
     v.push(Item::new(Which::Arrow, pills::ARROW));
     v.extend(pills::with_pill(m).map(|a| {
-        let icon = pills::icon_there(a, s, icons, STATUS_ICON, a.level.colour(ink));
+        let icon = pills::icon_there(a, s, icons, STATUS_ICON, a.level.colour(ink, m.dark));
         if vertical || a.text.is_empty() {
             // its icon alone, if it has one: no countdown is to be seen then
             return Item { counts: a.counts().filter(|_| !icon), ..pills::addon_item(a, TRAY, None) };
@@ -323,7 +323,7 @@ pub fn paint(
                 if let Some((i, v, pct, charging)) = battery {
                     let slot = if vertical { STATUS_SLOT } else { BATTERY_SLOT };
                     let (bx, by) = if vertical { (cx - 12.5, a + slot / 2.0) } else { (a + (slot - 25.0) / 2.0, cy) };
-                    shell::draw_battery(pix, s, bx, by, pct, charging, v.level, lk.text);
+                    shell::draw_battery(pix, s, bx, by, pct, charging, v.level, (lk.text, m.dark));
                     let br = if vertical { (r.0, a, r.2, slot) } else { (a, r.1, slot, r.3) };
                     hits.push(Hit { rect: px(br), action: Action::QuickBattery(i) });
                 }
@@ -358,7 +358,7 @@ pub fn paint(
             }
             Which::Addon(id) => {
                 let Some((i, a)) = pills::addon(m, id) else { continue };
-                let col = a.level.colour(lk.text);
+                let col = a.level.colour(lk.text, m.dark);
                 let text = a.display(m.now_secs);
                 let only_icon = vertical || text.is_empty() || slot.show == Show::Small;
                 let icon_x = if only_icon { cx - STATUS_ICON / 2.0 } else { r.0 + 10.0 };

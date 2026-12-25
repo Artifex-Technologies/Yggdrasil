@@ -749,7 +749,7 @@ fn paint_identify(pix: &mut Pixmap, s: f32, n: u32, fonts: &paint::Fonts) {
     pix.fill(paint::color((0, 0, 0, 0)));
     let side = pix.width().min(pix.height()) as f32;
     paint::fill_rounded(pix, 0.0, 0.0, side, side, 28.0 * s, tones::at(tones::night().raised, 235));
-    paint::stroke_rounded(pix, 2.0 * s, 2.0 * s, side - 4.0 * s, side - 4.0 * s, 26.0 * s, 4.0 * s, paint::accent(255));
+    paint::stroke_rounded(pix, 2.0 * s, 2.0 * s, side - 4.0 * s, side - 4.0 * s, 26.0 * s, 4.0 * s, paint::night_accent(255));
     let label = n.to_string();
     let size = 120.0 * s;
     let w = paint::text_width(&fonts.bold, size, &label);
@@ -2855,9 +2855,9 @@ impl State {
                     self.dirty = true;
                 }
             }
-            // light or dark, the accent colour, the icon pack
+            // light or dark, the colour scheme, the accent colour, the icon pack
             "appearance.conf" => {
-                if paint::refresh_accent() {
+                if paint::refresh_colours() {
                     self.dirty = true;
                 }
                 // the system font (Settings > Appearance > Font)
@@ -6899,7 +6899,7 @@ fn fix_the_allocators_threshold() {
 fn main() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     fix_the_allocators_threshold();
-    paint::refresh_accent();
+    paint::refresh_colours();
     paint::set_access(&PanelConf::load());
     let Some(fonts) = paint::Fonts::load() else {
         eprintln!("yggdrasil-panel: no sans-serif font found (fc-match)");

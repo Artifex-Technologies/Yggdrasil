@@ -42,7 +42,7 @@ pub fn prepare() -> Option<PathBuf> {
     if own_conf().exists() {
         return None;
     }
-    let accent = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
+    let accent = yggdrasil_conf::appearance::load().accent();
     let font = run::output(Command::new("fc-match").args(["-f", "%{file}", "sans-serif"]));
     let out = run::runtime_dir().join("yggdrasil-mangohud.conf");
     match std::fs::write(&out, conf_text(accent, &String::from_utf8_lossy(&font))) {

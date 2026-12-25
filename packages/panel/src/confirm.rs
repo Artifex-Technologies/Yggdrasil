@@ -76,7 +76,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, c: &Confirm, hover: Option<usize>, fonts:
     let frac = (c.until.saturating_duration_since(Instant::now()).as_secs_f32() / SECONDS as f32).clamp(0.0, 1.0);
     paint::fill_rounded(pix, 26.0 * s, 114.0 * s, (w - 52.0) * s, 4.0 * s, 2.0 * s, tones::white(26));
     if frac > 0.0 {
-        paint::fill_rounded(pix, 26.0 * s, 114.0 * s, ((w - 52.0) * frac).max(4.0) * s, 4.0 * s, 2.0 * s, paint::accent(255));
+        paint::fill_rounded(pix, 26.0 * s, 114.0 * s, ((w - 52.0) * frac).max(4.0) * s, 4.0 * s, 2.0 * s, paint::night_accent(255));
     }
     let (bh, by) = (36.0, h - 36.0 - 22.0);
     let now_w = paint::text_width(&fonts.bold, 13.0 * s, now) / s + 36.0;
@@ -112,8 +112,8 @@ pub fn paint(pix: &mut Pixmap, s: f32, c: &Confirm, hover: Option<usize>, fonts:
         );
     }
     paint::draw_text(pix, &fonts.regular, 13.0 * s, (cancel_r.0 + 18.0) * s, (by + bh / 2.0) * s, tones::night().soft, "Cancel");
-    paint::fill_rounded(pix, now_r.0 * s, by * s, now_w * s, bh * s, 10.0 * s, paint::button(hover == Some(1)));
-    paint::draw_text(pix, &fonts.bold, 13.0 * s, (now_r.0 + 18.0) * s, (by + bh / 2.0) * s, paint::on_accent(), now);
+    paint::fill_rounded(pix, now_r.0 * s, by * s, now_w * s, bh * s, 10.0 * s, paint::night_button(hover == Some(1)));
+    paint::draw_text(pix, &fonts.bold, 13.0 * s, (now_r.0 + 18.0) * s, (by + bh / 2.0) * s, paint::on_night_accent(), now);
     hits
 }
 

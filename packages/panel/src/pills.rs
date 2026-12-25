@@ -128,7 +128,7 @@ pub fn level(m: &Model, which: &Which) -> Level {
 pub fn draw_dot(pix: &mut Pixmap, s: f32, m: &Model, plan: &Plan, (x, y): (f32, f32)) {
     let worst = plan.folded().map(|w| level(m, w)).max().unwrap_or_default();
     if worst != Level::Ok {
-        paint::fill_circle(pix, x * s, y * s, 3.0 * s, worst.colour((0, 0, 0, 0)));
+        paint::fill_circle(pix, x * s, y * s, 3.0 * s, worst.colour((0, 0, 0, 0), m.dark));
     }
 }
 
@@ -173,7 +173,7 @@ impl Bar<'_> {
         with_pill(m)
             .filter(which)
             .map(|a| {
-                let small = !a.text.is_empty() && icon_there(a, self.s, self.icons, ICON, a.level.colour(self.lk.text));
+                let small = !a.text.is_empty() && icon_there(a, self.s, self.icons, ICON, a.level.colour(self.lk.text, m.dark));
                 addon_item(a, self.addon_len(a), small.then_some(ICON + 2.0 * PAD))
             })
             .collect()
@@ -255,7 +255,7 @@ impl Bar<'_> {
                 if !small {
                     from += paint::draw_text(self.pix, &self.fonts.regular, 12.5 * s, from, cy, lk.text, &percent(pct)) + 6.0 * s;
                 }
-                shell::draw_battery(self.pix, s, from / s, cy / s, pct, charging, a.level, lk.text);
+                shell::draw_battery(self.pix, s, from / s, cy / s, pct, charging, a.level, (lk.text, m.dark));
                 Action::Addon(i)
             }
             Which::Unread => {
@@ -312,7 +312,7 @@ impl Bar<'_> {
     /// that colour.
     fn addon(&mut self, x: f32, wd: f32, cy: f32, a: &View, small: bool) {
         let (s, ink) = (self.s, self.lk.text);
-        let col = a.level.colour(ink);
+        let col = a.level.colour(ink, self.m.dark);
         if small {
             draw_icon(self.pix, s, self.icons, a, ((x + (wd - ICON * s) / 2.0) as i32, cy), ICON, col);
             return;
@@ -675,7 +675,7 @@ pub mod tests {
             let s = paint::zoom(&m.conf);
             // in full its icon stands before the word, small it is in the middle
             let from = if r.2 > 40.0 * s { r.0 + PAD * s } else { r.0 + (r.2 - ICON * s) / 2.0 };
-            let red = count_of(&pix, (from, 0.0, ICON * s, r.3), Level::Alert.colour(m_ink(&m)));
+            let red = count_of(&pix, (from, 0.0, ICON * s, r.3), Level::Alert.colour(m_ink(&m), m.dark));
             assert!(red > 20, "{w} px at {text} %: {red} red pixels in its icon");
         }
     }
@@ -699,7 +699,7 @@ pub mod tests {
             assert!(["a", "b"].iter().all(|id| fold.end.folded().any(|w| *w == Which::Addon(id.to_string()))), "there is no room for them");
             let r = hits.iter().find(|h| h.action == Action::Fold).unwrap().rect;
             for level in [Level::Warn, Level::Alert] {
-                let n = count_of(&pix, r, level.colour(m_ink(&m)));
+                let n = count_of(&pix, r, level.colour(m_ink(&m), m.dark));
                 assert_eq!(n > 20, dot == Some(level), "{behind:?}: {n} pixels in the colour of {level:?}");
             }
         }
