@@ -31,7 +31,7 @@ fn path() -> std::path::PathBuf {
 
 /// The name in lock.conf of the design that is drawn.
 pub fn chosen() -> &'static str {
-    chosen_in(&std::fs::read_to_string(path()).unwrap_or_default())
+    chosen_in(&crate::dirs::text(&path()).unwrap_or_default())
 }
 
 fn chosen_in(text: &str) -> &'static str {

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use tiny_skia::{Color, FilterQuality, GradientStop, LinearGradient, Paint, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Transform};
 
 use crate::draw::{self, fill_circle, fill_rounded, Fonts, Rgba};
+use crate::readable::{self, Words, LARGE, SMALL};
 use crate::{osk, rain};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +207,8 @@ const HC_DIM: Rgba = (230, 230, 230, 255);
 /// The colours of one frame: the design's own, or high contrast's.
 pub struct Ink {
     hc: bool,
+    /// What is written stands on the picture itself: where that is too bright for it, a shade goes behind it (readable.rs).
+    over: bool,
     pub text: Rgba,
     pub dim: Rgba,
     hint: Rgba,
@@ -222,6 +225,7 @@ pub fn ink(s: &Scene) -> Ink {
         // the error colour: 10:1 on black
         Ink {
             hc: true,
+            over: false,
             text: WHITE,
             dim: HC_DIM,
             hint: HC_DIM,
@@ -233,6 +237,7 @@ pub fn ink(s: &Scene) -> Ink {
     } else {
         Ink {
             hc: false,
+            over: true,
             text: s.look.tones.text,
             dim: s.look.tones.dim,
             hint: s.look.tones.hint,
@@ -263,6 +268,7 @@ fn paper_ink(s: &Scene) -> Ink {
         let rgb = |c: Rgba| [c.0, c.1, c.2];
         let [r, g, b] = yggdrasil_conf::contrast::toward(rgb(usual.accent), &[rgb(LAMPLIT)], yggdrasil_conf::contrast::LINES);
         return Ink {
+            over: false,
             text: (250, 241, 226, 255),
             dim: (235, 225, 211, 255),
             hint: (240, 231, 218, 255),
@@ -273,6 +279,7 @@ fn paper_ink(s: &Scene) -> Ink {
         };
     }
     Ink {
+        over: false,
         text: (42, 33, 30, 255),
         dim: (92, 78, 70, 255),
         hint: (92, 78, 70, 255),
@@ -358,10 +365,17 @@ fn background(pix: &mut Pixmap, s: &Scene, dim: u8) {
         pix.fill(Color::BLACK);
         return;
     }
-    let (r, g, b, _) = s.look.tones.ground;
-    pix.fill(Color::from_rgba8(r, g, b, 255));
-    if let Some(w) = s.wall {
-        pix.draw_pixmap(0, 0, w.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    let same = |w: &&Pixmap| (w.width(), w.height()) == (pix.width(), pix.height());
+    let opaque = |w: &&Pixmap| w.pixels().iter().fold(255, |a, p| a & p.alpha()) == 255;
+    if let Some(w) = s.wall.filter(same).filter(opaque) {
+        // (copied, in a tenth of the time, which pays for the shades behind the words)
+        pix.data_mut().copy_from_slice(w.data());
+    } else {
+        let (r, g, b, _) = s.look.tones.ground;
+        pix.fill(Color::from_rgba8(r, g, b, 255));
+        if let Some(w) = s.wall {
+            pix.draw_pixmap(0, 0, w.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
     }
     if dim > 0 {
         pix.fill_rect(
@@ -461,15 +475,21 @@ pub fn full_name(account: &str) -> String {
 
 /// The password field: dots, or a hint. In high contrast: black, outlined in white.
 fn field(pix: &mut Pixmap, s: &Scene, ink: &Ink, (x, y, w, h): Area) {
+    let text = if s.waiting { "Please wait..." } else { "Password" };
+    let hint = Words { font: &s.fonts.regular, size: h * 0.36, x: x + h * 0.5, cy: y + h / 2.0, ink: ink.dim, text, least: SMALL };
     if ink.hc {
         fill_rounded(pix, x, y, w, h, h / 2.6, BLACK);
         draw::stroke_rounded(pix, (x + 1.0, y + 1.0, w - 2.0, h - 2.0), h / 2.6, 2.0, WHITE);
     } else {
+        if ink.over {
+            // (a bright spot can lie under the words alone)
+            let dark = [(x, y, w, h), hint.area()].map(|r| readable::shade_for(pix, r, ink.dim, ink.fill.3, SMALL));
+            fill_rounded(pix, x, y, w, h, h / 2.6, (0, 0, 0, dark[0].max(dark[1])));
+        }
         fill_rounded(pix, x, y, w, h, h / 2.6, ink.fill);
     }
     if s.dots == 0 {
-        let hint = if s.waiting { "Please wait..." } else { "Password" };
-        draw::draw_text(pix, &s.fonts.regular, h * 0.36, x + h * 0.5, y + h / 2.0, ink.dim, hint);
+        hint.draw(pix);
     } else {
         let shown = s.dots.min(20);
         let step = (h * 0.42).min((w - h) / shown.max(1) as f32);
@@ -490,7 +510,12 @@ fn field(pix: &mut Pixmap, s: &Scene, ink: &Ink, (x, y, w, h): Area) {
 
 fn message(pix: &mut Pixmap, s: &Scene, ink: &Ink, x: f32, y: f32, size: f32) {
     if !s.message.is_empty() {
-        draw::draw_text(pix, &s.fonts.regular, size, x, y, if s.hint { ink.hint } else { ink.error }, s.message);
+        let said =
+            Words { font: &s.fonts.regular, size, x, cy: y, ink: if s.hint { ink.hint } else { ink.error }, text: s.message, least: SMALL };
+        if ink.over {
+            readable::shade_behind(pix, &[&said]);
+        }
+        said.draw(pix);
     }
 }
 
@@ -637,16 +662,25 @@ fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     shade_top_bottom(pix, s, 64, 115);
     // the clock, bottom left
     let big = (h * 0.13).max(48.0);
-    draw::draw_text(pix, &s.fonts.bold, big, 72.0 * h / 1080.0 + 8.0, h - 64.0 * h / 1080.0 - big * 0.9, ink.text, &s.time);
-    draw::draw_text(
-        pix,
-        &s.fonts.regular,
-        (h * 0.028).max(16.0) * t.min(1.5),
-        76.0 * h / 1080.0 + 8.0,
-        h - 64.0 * h / 1080.0 - big * 0.25 + 4.0,
-        ink.or(s.look.tones.date, HC_DIM),
-        &s.date,
-    );
+    let clock = Words {
+        font: &s.fonts.bold,
+        size: big,
+        x: 72.0 * h / 1080.0 + 8.0,
+        cy: h - 64.0 * h / 1080.0 - big * 0.9,
+        ink: ink.text,
+        text: &s.time,
+        least: LARGE,
+    };
+    let date = Words {
+        font: &s.fonts.regular,
+        size: (h * 0.028).max(16.0) * t.min(1.5),
+        x: 76.0 * h / 1080.0 + 8.0,
+        cy: h - 64.0 * h / 1080.0 - big * 0.25 + 4.0,
+        ink: ink.or(s.look.tones.date, HC_DIM),
+        text: &s.date,
+        least: SMALL,
+    };
+    readable::say(pix, &[clock, date]);
     // the panel: the wallpaper blurred and darkened, a dark wash over it, a thin edge on its left (high contrast: black, the
     // edge white)
     let pw = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w);
@@ -665,7 +699,12 @@ fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
             );
         }
         let (r, g, b, _) = s.look.tones.panel;
-        pix.fill_rect(Rect::from_xywh(px, 0.0, pw, h).unwrap(), &flat(r, g, b, 150), Transform::identity(), None);
+        let panel = Rect::from_xywh(px, 0.0, pw, h).unwrap();
+        pix.fill_rect(panel, &flat(r, g, b, 150), Transform::identity(), None);
+        // (darker over a bright picture: all that stands on it has to read, also in the field, which stays lighter than the panel)
+        let said = (px, h / 2.0 - 62.0 * t, pw, 142.0 * t);
+        let dark = readable::shade_for(pix, said, ink.dim, ink.fill.3, SMALL);
+        pix.fill_rect(panel, &flat(0, 0, 0, dark), Transform::identity(), None);
     }
     let edge = ink.or((255, 255, 255, 36), WHITE);
     pix.fill_rect(Rect::from_xywh(px, 0.0, 1.0, h).unwrap(), &flat(edge.0, edge.1, edge.2, edge.3), Transform::identity(), None);
@@ -721,9 +760,12 @@ fn zen(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     background(pix, s, 90);
     shade_top_bottom(pix, s, 40, 90);
     let tw = draw::text_width(&s.fonts.regular, h * 0.1, &s.time);
-    draw::draw_text(pix, &s.fonts.regular, h * 0.1, (w - tw) / 2.0, h * 0.38, ink.text, &s.time);
-    let dw = draw::text_width(&s.fonts.regular, (h * 0.024).max(15.0), &s.date);
-    draw::draw_text(pix, &s.fonts.regular, (h * 0.024).max(15.0), (w - dw) / 2.0, h * 0.38 + h * 0.07, ink.dim, &s.date);
+    let font = &s.fonts.regular;
+    let clock = Words { font, size: h * 0.1, x: (w - tw) / 2.0, cy: h * 0.38, ink: ink.text, text: &s.time, least: LARGE };
+    let size = (h * 0.024).max(15.0);
+    let dw = draw::text_width(font, size, &s.date);
+    let date = Words { font, size, x: (w - dw) / 2.0, cy: h * 0.38 + h * 0.07, ink: ink.dim, text: &s.date, least: SMALL };
+    readable::say(pix, &[clock, date]);
     let fw = (300.0 * t).min(w - 40.0);
     let at = ((w - fw) / 2.0, h * 0.58, fw, 44.0 * t);
     field(pix, s, &ink, at);
@@ -742,9 +784,17 @@ fn poster(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let size = h * 0.34;
     let hw = draw::text_width(&s.fonts.bold, size, hh);
     let mwid = draw::text_width(&s.fonts.bold, size, mm);
-    draw::draw_text(pix, &s.fonts.bold, size, w - 90.0 - hw.max(mwid) + (hw.max(mwid) - hw), h * 0.30, ink.text, hh);
-    draw::draw_text(pix, &s.fonts.bold, size, w - 90.0 - hw.max(mwid) + (hw.max(mwid) - mwid), h * 0.30 + size * 0.95, ink.accent, mm);
-    draw::draw_text(pix, &s.fonts.regular, (h * 0.022).max(14.0) * t, 72.0, h - 150.0 * t, ink.dim, &s.date);
+    // (a shade for more than the hour needs: the accent under it stays one)
+    let figures = |x: f32, cy: f32, text| Words { font: &s.fonts.bold, size, x, cy, ink: ink.text, text, least: SMALL };
+    let hour = figures(w - 90.0 - hw, h * 0.30, hh);
+    let mut minutes = figures(w - 90.0 - mwid, h * 0.30 + size * 0.95, mm);
+    readable::shade_behind(pix, &[&hour, &minutes]);
+    minutes.ink = readable::lighter(pix, minutes.area(), ink.accent);
+    hour.draw(pix);
+    minutes.draw(pix);
+    let size = (h * 0.022).max(14.0) * t;
+    let date = Words { font: &s.fonts.regular, size, x: 72.0, cy: h - 150.0 * t, ink: ink.dim, text: &s.date, least: SMALL };
+    readable::say(pix, &[date]);
     let at = (72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t);
     field(pix, s, &ink, at);
     message(pix, s, &ink, 72.0, h - 40.0 * t, 16.0 * t);
@@ -1117,7 +1167,7 @@ pub fn load_picture(path: &std::path::Path) -> Option<Pixmap> {
 
 /// The wallpaper named in ~/.config/yggdrasil/wallpaper.
 pub fn wallpaper_path() -> Option<PathBuf> {
-    let p = PathBuf::from(std::fs::read_to_string(yggdrasil_conf::dirs::config().join("wallpaper")).ok()?.trim());
+    let p = PathBuf::from(yggdrasil_conf::dirs::text(&yggdrasil_conf::dirs::config().join("wallpaper")).ok()?.trim());
     p.is_file().then_some(p)
 }
 
@@ -1384,6 +1434,30 @@ mod tests {
         }
     }
 
+    /// Copied or drawn, the wallpaper is the same to the last point, also one that is see-through in places.
+    #[test]
+    fn a_wallpaper_is_copied_as_it_would_be_drawn() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let mut wall = Pixmap::new(64, 40).unwrap();
+        for (i, p) in wall.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p.copy_from_slice(&[(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, 255]);
+        }
+        let mut seen_through = wall.clone();
+        seen_through.pixels_mut()[70] = tiny_skia::PremultipliedColorU8::from_rgba(20, 10, 0, 100).unwrap();
+        let (r, g, b, _) = Tones::USUAL.ground;
+        for wall in [wall, seen_through] {
+            let mut drawn = Pixmap::new(64, 40).unwrap();
+            drawn.fill(Color::from_rgba8(r, g, b, 255));
+            drawn.draw_pixmap(0, 0, wall.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            let mut pix = Pixmap::new(64, 40).unwrap();
+            background(&mut pix, &Scene { wall: Some(&wall), ..usual(&fonts, Look::default()) }, 0);
+            assert!(pix == drawn);
+        }
+    }
+
     /// (the last two are what the on-screen keyboard leaves of 1280x720 and of 640x360)
     const SIZES: [(u32, u32); 8] = [(3440, 1440), (1920, 1080), (1366, 768), (1024, 600), (800, 1280), (640, 360), (1280, 440), (640, 198)];
 
@@ -1462,19 +1536,20 @@ mod tests {
         let drawn = ink(&usual(&fonts, look));
         assert_eq!((drawn.text, drawn.dim, drawn.hint), (ai.text, ai.dim, ai.hint));
         // Split's panel lies over a wallpaper
-        let mut white = Pixmap::new(1280, 720).unwrap();
-        white.fill(Color::WHITE);
-        let split = |look: Look| {
-            let mut pix = Pixmap::new(1280, 720).unwrap();
-            paint(Design::Split, &mut pix, &Scene { wall: Some(&white), blurred: Some(&white), ..usual(&fonts, look) });
+        let split = |look: Look, wallpaper: u8| {
+            let (mut wall, mut pix) = (Pixmap::new(1280, 720).unwrap(), Pixmap::new(1280, 720).unwrap());
+            wall.fill(Color::from_rgba8(wallpaper, wallpaper, wallpaper, 255));
+            paint(Design::Split, &mut pix, &Scene { wall: Some(&wall), blurred: Some(&wall), ..usual(&fonts, look) });
             // (between the field and the screen's edge)
             let c = pix.pixel(1270, 360).unwrap();
             [c.red(), c.green(), c.blue()]
         };
         for look in [look, Look::default()] {
-            let (p, seen) = (look.tones.panel, split(look));
-            let want = yggdrasil_conf::scheme::mix([255; 3], [p.0, p.1, p.2], 150.0 / 255.0);
-            assert!(seen.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2), "the panel over white: {seen:?}, not {want:?}");
+            let (p, seen) = (look.tones.panel, split(look, 70));
+            let want = |wallpaper| yggdrasil_conf::scheme::mix([wallpaper; 3], [p.0, p.1, p.2], 150.0 / 255.0);
+            assert!(seen.iter().zip(want(70)).all(|(a, b)| a.abs_diff(b) <= 2), "the panel over grey: {seen:?}, not {:?}", want(70));
+            // (over a bright one it is darker, or its words would not read: readable.rs)
+            assert!(split(look, 255).iter().zip(want(255)).all(|(a, b)| *a < b));
         }
         // beside and under the on-screen keyboard
         let mut pix = Pixmap::new(1280, 720).unwrap();

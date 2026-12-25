@@ -12,3 +12,4 @@ middle_down = 190
 tint = #111d3c
 accent = #ffb8a2
 strong = #ff8f74
+day = fushimi.day

@@ -24,6 +24,16 @@ fn ready() {
     MIGRATED.call_once(migrate);
 }
 
+/// The text of an ordinary file. (The lock screen reads some of them before it locks: opening a pipe would keep it waiting.)
+pub fn text(path: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    std::io::read_to_string(file)
+}
+
 pub fn config() -> PathBuf {
     ready();
     raw_config()
@@ -165,6 +175,21 @@ fn move_one(from: &Path, to: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_ordinary_file_is_read() {
+        let d = std::env::temp_dir().join(format!("ygg-dirs-text-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("file"), "design = zen\n").unwrap();
+        assert_eq!(text(&d.join("file")).unwrap(), "design = zen\n");
+        let pipe = std::ffi::CString::new(d.join("pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a path that ends in a zero, read only during the call
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        for other in [d.join("pipe"), d.clone(), d.join("nothing")] {
+            assert!(text(&other).is_err(), "{other:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_window_class_names_its_icon_only_when_it_is_a_plain_name() {

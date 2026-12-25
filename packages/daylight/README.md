@@ -5,7 +5,11 @@ of a color that has a value in each of twelve lights, the group of lamps that sh
 time and a place this library mixes the two nearest lights, lays the lamps over them that burn at that hour, and puts the sun and
 the moon behind the hills, the moon in its real phase and with its dark patches.
 
-It is a library: it opens no window, starts no thread, keeps no clock and asks no network. Whoever calls it says what time it is.
+It is a library: it opens no window, starts no thread and asks no network. Whoever calls it says what time it is, or takes
+`Moment::now()`, the computer's own time and place.
+
+Who uses it: the panel (`packages/panel/src/daywall.rs`, the desktop's wallpaper), the lock screen (`packages/lock/src/daywall.rs`) and
+Settings (`packages/settings/src/wallday.rs`, the small pictures of each light and the times of sunrise and sunset).
 
 ```rust
 let day = Day::open(path)?;
@@ -20,6 +24,19 @@ let again = day.next(now, place, hours);
 every point would be the same as in `shown` it says `false` and does not touch the buffer. A `View` can cut any part out of the
 enlarged picture, and its `stride` puts that into a part of a larger buffer. For a picture that stays at one hour,
 `day.paint(&day.still(Phase::Sunset), &view, &mut buffer)` draws it once.
+
+For a wallpaper there is a shorter way (the lock screen paints the whole picture instead of `cover`, for its other sizes and blurred copy):
+
+```rust
+let day = Day::beside(picture, "himeji.day")?;          // only an ordinary file beside a PNG of the same size
+let made = Moment::now();                               // time, place and the clock's distance to UTC
+let (look, again) = day.lit(light, &made);              // the light a person chose; again: None when it stays in one
+day.cover(&look, &facts.place(day.size(), (w, h)), &mut buffer, w, h, || stop);
+// later: made.is_past(again, &Moment::now()), also when the clock was set back, and in another place or time zone
+```
+
+A debug build reads the time from the file that `YGGDRASIL_TEST_TIME` names (seconds since 1970), for tests. An optimized build does not
+have that code.
 
 ## The day file
 

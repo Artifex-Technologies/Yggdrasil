@@ -50,6 +50,8 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 # tests/x11.rs: a game that reads the mouse's own movements (XInput 2's raw motion), and which windows take the pointer (SHAPE)
 x11rb = { version = "0.14", features = ["shape", "xinput"] }
+# tests/apps/day.rs: a day file of the test's own
+flate2 = "1.1"
 
 [profile.release]
 opt-level = 2

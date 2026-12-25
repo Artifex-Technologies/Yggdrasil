@@ -13,3 +13,4 @@ middle_down = 190
 tint = #0a3b57
 accent = #ffd3a3
 strong = #f8a992
+day = ine.day

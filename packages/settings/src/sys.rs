@@ -1068,6 +1068,8 @@ pub struct Appearance {
     pub wallpapers: Vec<std::path::PathBuf>,
     /// What each of them is called (yggdrasil_conf::wallfacts::name).
     pub wall_names: Vec<String>,
+    /// Which of them go through the day (wallday.rs).
+    pub wall_lives: Vec<bool>,
     pub wall_current: Option<std::path::PathBuf>,
     pub wall_conf: yggdrasil_conf::wallpapers::Settings,
     pub panel: yggdrasil_conf::PanelConf,
@@ -1087,6 +1089,7 @@ pub fn appearance() -> Appearance {
         scheme: look.scheme,
         accent,
         wall_names: wallpapers.iter().map(|p| yggdrasil_conf::wallfacts::name(p)).collect(),
+        wall_lives: wallpapers.iter().map(|p| crate::wallday::lives(p)).collect(),
         wallpapers,
         wall_current: yggdrasil_conf::wallpaper().map(std::path::PathBuf::from),
         wall_conf,

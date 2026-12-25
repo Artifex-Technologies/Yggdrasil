@@ -11,8 +11,8 @@ use yggdrasil_conf::timezone;
 /// How a place was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// Chosen by hand in the weather's settings.
-    Chosen,
+    /// Chosen by hand in the weather's settings, with the name it has there.
+    Chosen(String),
     /// The main city of this time zone ("America/Denver").
     Zone(String),
     /// Only the longitude, from the clock: 15 degrees an hour. In summer time that is 15 degrees too far east.
@@ -47,8 +47,8 @@ impl Files {
 
 /// The place, for a clock that is `hours` ahead of UTC (behind it: below 0).
 pub fn find(files: &Files, hours: f64) -> (Place, Source) {
-    if let Some(place) = chosen(&files.weather) {
-        return (place, Source::Chosen);
+    if let Some((place, name)) = chosen(&files.weather) {
+        return (place, Source::Chosen(name));
     }
     if let Some((place, zone)) = city(files) {
         return (place, Source::Zone(zone));
@@ -66,11 +66,13 @@ fn city(files: &Files) -> Option<(Place, String)> {
 
 /// The weather's place when it was chosen by hand. One that the weather found by the network address does not count, nor one that
 /// was chosen earlier and is only kept for coming back to it.
-fn chosen(weather: &Path) -> Option<Place> {
+fn chosen(weather: &Path) -> Option<(Place, String)> {
     #[derive(Deserialize)]
     struct Weather {
         lat: f64,
         lon: f64,
+        #[serde(default)]
+        name: String,
         /// Files from before there were modes have a chosen place.
         #[serde(default = "manual")]
         mode: String,
@@ -79,8 +81,9 @@ fn chosen(weather: &Path) -> Option<Place> {
         "manual".into()
     }
     let mut text = String::new();
-    // (it is a short file; one that is far longer is not read to its end)
-    std::fs::File::open(weather).ok()?.take(1 << 20).read_to_string(&mut text).ok()?;
+    // (it is a short file: one that is far longer is not read to its end, and one that is none, as a pipe, not at all: the lock screen
+    // would wait for it)
+    crate::file::plain(weather, 0).ok()??.take(1 << 20).read_to_string(&mut text).ok()?;
     let w: Weather = serde_json::from_str(&text).ok()?;
-    Place::new(w.lat, w.lon).filter(|_| w.mode == manual())
+    Some((Place::new(w.lat, w.lon).filter(|_| w.mode == manual())?, w.name))
 }

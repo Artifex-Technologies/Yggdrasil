@@ -12,3 +12,4 @@ middle_down = 190
 tint = #0c2a26
 accent = #d8ec8a
 strong = #e9f27a
+day = hilltown.day

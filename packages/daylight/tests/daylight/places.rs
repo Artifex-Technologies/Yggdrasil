@@ -70,10 +70,13 @@ fn a_place_chosen_by_hand_comes_first() {
     let m = Made::new("chosen");
     m.link("../usr/share/zoneinfo/America/Denver");
     m.weather(r#"{"name": "Kyoto", "lat": 35.01, "lon": 135.77, "units": "metric", "mode": "manual", "detected_at": 0}"#);
-    assert_eq!(m.found(9.0), (35.01, 135.77, Source::Chosen));
+    assert_eq!(m.found(9.0), (35.01, 135.77, Source::Chosen("Kyoto".into())));
+    // it counts without a name too
+    m.weather(r#"{"lat": 35.01, "lon": 135.77, "mode": "manual"}"#);
+    assert_eq!(m.found(9.0), (35.01, 135.77, Source::Chosen(String::new())));
     // a file from before there were modes was chosen by hand
     m.weather(r#"{"name": "Kyoto", "lat": 35.01, "lon": 135.77}"#);
-    assert_eq!(m.found(9.0), (35.01, 135.77, Source::Chosen));
+    assert_eq!(m.found(9.0), (35.01, 135.77, Source::Chosen("Kyoto".into())));
 }
 
 #[test]
@@ -163,4 +166,17 @@ fn without_a_city_the_clock_tells_the_longitude() {
     assert_eq!(m.found(12.0), (40.0, -180.0, Source::Clock));
     assert_eq!(m.found(14.0), (40.0, -150.0, Source::Clock));
     assert_eq!(m.found(f64::NAN), (40.0, 0.0, Source::Clock));
+}
+
+/// Whoever asks for the place may be the lock screen: it never waits for a file.
+#[test]
+fn a_pipe_in_the_place_of_the_weathers_file_keeps_nobody_waiting() {
+    let mut made = Made::new("pipe");
+    let pipe = std::ffi::CString::new(made.files.weather.to_str().unwrap()).unwrap();
+    // SAFETY: a path that ends in a zero
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(made.zone("Europe/Berlin")));
+    let (.., source) = told.recv_timeout(std::time::Duration::from_secs(20)).expect("an answer");
+    assert_eq!(source, Source::Zone("Europe/Berlin".into()));
 }

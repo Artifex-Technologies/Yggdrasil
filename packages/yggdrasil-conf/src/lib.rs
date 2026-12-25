@@ -577,7 +577,7 @@ impl PanelConf {
     }
 
     pub fn load() -> PanelConf {
-        Self::path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::path().and_then(|p| dirs::text(&p).ok()).map(|t| Self::parse(&t)).unwrap_or_default()
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -629,7 +629,7 @@ pub fn wallpaper() -> Option<String> {
 }
 
 fn chosen_wallpaper() -> Option<String> {
-    let t = std::fs::read_to_string(wallpaper_path_file()?).ok()?;
+    let t = dirs::text(&wallpaper_path_file()?).ok()?;
     let p = t.lines().next()?.trim().to_string();
     (!p.is_empty()).then_some(p)
 }

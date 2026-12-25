@@ -13,3 +13,4 @@ middle_down = 143
 tint = #101b42
 accent = #ffc6d6
 strong = #f78fb0
+day = himeji.day

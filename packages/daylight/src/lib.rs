@@ -9,13 +9,17 @@
 //!   let new = day.frame(now, place, hours, &view, &mut buffer, &mut shown)?;   // false: nothing has changed, nothing is drawn
 //!   let again = day.next(now, place, hours);                               // when to come back
 //!
-//! or, for a picture that stays at one hour, `day.paint(&day.still(Phase::Sunset), &view, &mut buffer)`. The library asks no network,
-//! starts no thread and keeps no clock; whoever calls it says what time it is. README.md has the file's format.
+//! or, for a picture that stays at one hour, `day.paint(&day.still(Phase::Sunset), &view, &mut buffer)`. For a wallpaper there are
+//! `Day::beside`, `Moment::now` and `Day::cover`: the day file beside its picture, this computer's time and place, and a screen of
+//! any size. The library asks no network and starts no thread, and but for `Moment::now` whoever calls it says what time it is.
+//! README.md has the file's format.
 
 mod file;
 mod picture;
 pub mod place;
+mod screen;
 pub mod sky;
 
 pub use file::Day;
 pub use picture::{Look, Phase, View};
+pub use screen::Moment;
