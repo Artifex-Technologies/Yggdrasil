@@ -14,3 +14,4 @@ middle_down = 215
 tint = #0d3336
 accent = #ffe29a
 strong = #f2b52e
+day = tono.day

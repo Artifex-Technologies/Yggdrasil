@@ -649,7 +649,7 @@ pub fn wallpaper() -> Option<String> {
 }
 
 fn chosen_wallpaper() -> Option<String> {
-    let t = std::fs::read_to_string(wallpaper_path_file()?).ok()?;
+    let t = conffile::text(&wallpaper_path_file()?);
     let p = t.lines().next()?.trim().to_string();
     (!p.is_empty()).then_some(p)
 }

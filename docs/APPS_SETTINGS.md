@@ -407,8 +407,14 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   only when one of those changes, and dropped when the page is left. The desktop there shows the part of the picture that a
   16:9 screen shows. Below the two, small and plain, stands what the picture in use says of itself in its text file: its title,
   the place, what one sees there and who made it ([CONTRACTS.md](CONTRACTS.md), "A wallpaper's text file"); without one there is
-  nothing. Under it the pictures to choose from, the one in use outlined in the accent with a tick (a screen reader hears it
-  as "NAME, current", the name being the title, or the file's name when it has none); **Folders**: the built-in pictures and
+  nothing. A picture that goes through the day has **Light** under it (`src/wallday.rs`): Follows the day, Sunrise, Day, Sunset and
+  Night, each with a small picture that yggdrasil-daylight draws on a thread of its own; Tab goes through them, Space and Enter choose,
+  and to screen readers they are radio buttons. A choice shows on the desktop at once and belongs to this picture alone (the line
+  `light` in wallpapers.conf). The line below says when the sun rises and sets today and which place that is for: the city
+  chosen in Weather, or the main city of the time zone. It is worked out on this computer, and the place stands nowhere else.
+  Then come the pictures to choose from, the one in use outlined in the accent with a tick (a screen reader hears it
+  as "NAME, current", the name being the title, or the file's name when it has none; one that goes through the day has a small sun and its title on
+  it, and is "NAME, goes through the day"); **Folders**: the built-in pictures and
   folders of my own (each with its path, "Not found" while it is not there, and a bin to remove it), and **Add a folder…**
   through the desktop's file chooser; and **Slideshow**: on or off, every 5, 15 or 30 minutes, every hour or once a day, and
   with it on a switch on each folder, whether the slideshow takes its pictures. These are the notch's Wallpaper section's

@@ -272,6 +272,7 @@ file: then the picture is a photo that is named after its file. The wallpaper it
     tint = #101b42
     accent = #ffc6d6
     strong = #f78fb0
+    day = himeji.day
 
 | Line | What it says |
 | --- | --- |
@@ -285,6 +286,7 @@ file: then the picture is a photo that is named after its file. The wallpaper it
 | `middle` | the column, counted from 0 in the picture's own points, that stays in the middle of a screen that is narrower than the picture |
 | `middle_down` | the row that stays in the middle of a screen that is wider than the picture |
 | `tint`, `accent`, `strong` | colors that go with the picture, `#rrggbb`: a ground, one that stands out on it, and a stronger one |
+| `day` | the picture's day file ([packages/daylight](../packages/daylight/README.md)): with it the picture goes through the day. A plain file name in the same folder: with a path, a link, or a day of another size than the picture (a PNG), the picture stays as it is |
 
 It is UTF-8 text, one `key = value` to a line. A line that starts with `#` is a remark, a line with a key that is not in the table
 is left out, of two lines with the same key the last one counts (but every `source`), and control characters are taken out. A
@@ -293,7 +295,26 @@ may be added to the table later, so a reader leaves out what it does not know. I
 also works out where the picture lies on a screen (`Facts::place`).
 
 Written by: whoever makes the picture; Yggdrasil's own come with the package yggdrasil-wallpapers.
-Used by: the panel (the wallpaper and the notch), the lock screen, the login screen and Settings.
+Used by: the panel (the wallpaper and the notch), the lock screen, the login screen and Settings. The panel, the lock screen and
+Settings use `day`.
+
+### The wallpapers on offer (`~/.config/yggdrasil/wallpapers.conf`)
+
+The folders, the slideshow and the light of each picture, one `key = value` to a line (`yggdrasil_conf::wallpapers`):
+
+| Line | What it says |
+| --- | --- |
+| `folder` | a folder of pictures besides the built-in ones, as many lines as there are folders |
+| `slideshow` | `on`: the picture changes by itself |
+| `every` | the minutes between two pictures: 5, 15, 30, 60 or 1440 |
+| `skip`, `skip_built_in` | a folder that the slideshow leaves out, and `yes` when it leaves out the built-in pictures |
+| `light` | `sunrise`, `day`, `sunset` or `night`, a space, and the whole path of a picture that has a day: it stays in that light. Without a line it follows the day. Of two lines for one picture the last one counts |
+
+A line that is not understood is left out. A line with a key that a program does not know stays in the file when it is written; a
+panel or Settings from before `light` drops it. The line of a picture that is gone stays: when the picture is back,
+it has its light again. Only another choice of its light changes the line.
+Written by: Settings and the panel (the notch).
+Used by: the panel, the lock screen (`light`) and Settings.
 
 ### The default system font (`/usr/share/fontconfig/conf.avail/58-yggdrasil-default-font.conf`)
 

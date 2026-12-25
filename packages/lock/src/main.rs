@@ -24,6 +24,7 @@ mod a11y;
 #[cfg_attr(feature = "test-auth", allow(dead_code))]
 mod auth;
 mod check;
+mod daywall;
 mod design;
 mod draw;
 mod events;
@@ -33,6 +34,7 @@ mod osk;
 mod pace;
 mod pair;
 mod rain;
+mod readable;
 mod real;
 mod state;
 mod wall;
@@ -116,6 +118,8 @@ impl LockSurf {
 /// with this many still out, the next one waits.
 const MAX_IN_FLIGHT: usize = 3;
 
+/// How long the lock screen waits for its wallpaper before it comes without.
+const WALLPAPER: Duration = Duration::from_secs(2);
 /// The falling characters of one screen, while they fall (rain.rs).
 struct Falling {
     frames: Pair,
@@ -182,7 +186,12 @@ struct App {
     over: Vec<rain::Layer>,
     /// The text size and high contrast this account chose in Settings > Accessibility (its own panel.conf, read as it locks).
     look: design::Look,
-    wallpaper: Option<wall::Wall>,
+    wallpaper: Option<daywall::Lit>,
+    /// The minute in which the light was last looked at, and where a thread sends the one of now (None: none is at it).
+    looked: i64,
+    /// It looks different by now, and nobody has made that yet.
+    past: bool,
+    light: Option<calloop::channel::Sender<daywall::Renewed>>,
     avatar: Option<Pixmap>,
     /// The wallpaper scaled to a screen's size, with its blurred copy, by size and by the screen's own points.
     walls: std::collections::HashMap<[u32; 4], (Pixmap, Pixmap)>,
@@ -289,8 +298,12 @@ impl Dispatch<WlBuffer, (u64, usize)> for App {
 impl Dispatch<WlCallback, (u64, u32)> for App {
     fn event(app: &mut Self, _: &WlCallback, e: wl_callback::Event, id: &(u64, u32), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_callback::Event::Done { .. } = e {
-            if let Some(s) = app.surfaces.iter_mut().find(|s| s.id == id.0) {
-                s.pace.answered(id.1, Instant::now());
+            let Some(s) = app.surfaces.iter_mut().find(|s| s.id == id.0) else { return };
+            if s.pace.answered(id.1, Instant::now()) {
+                if s.due == Due::Light {
+                    s.due = Due::Nothing;
+                }
+                app.renew_light();
             }
         }
     }
@@ -476,6 +489,27 @@ impl App {
     fn drop_old_walls(&mut self) {
         let surfaces = &self.surfaces;
         self.walls.retain(|size, _| surfaces.iter().any(|s| s.wall_key() == *size));
+    }
+
+    /// The clock's tick: the wallpaper may look different by now. Whether anybody sees it is asked first (pace.rs).
+    fn look_at_light(&mut self) {
+        // (while a thread is at it there is nothing to ask)
+        if self.light.is_none() {
+            return;
+        }
+        self.past |= self.wallpaper.as_ref().is_some_and(|w| w.is_past(&mut self.looked));
+        if self.past {
+            self.surfaces.iter_mut().for_each(|s| s.due = s.due.max(Due::Light));
+        }
+    }
+
+    /// Has the light of now made, when the one that is shown is past. For a screen that is lit, and never in the dark.
+    fn renew_light(&mut self) {
+        let Some(lit) = self.wallpaper.as_ref().filter(|_| self.past) else { return };
+        let Some(tell) = self.light.take() else { return };
+        self.past = false;
+        let (path, keys) = (lit.path.clone(), self.walls.keys().copied().collect());
+        std::thread::spawn(move || drop(tell.send(daywall::renew(&path, keys))));
     }
 
     fn key(&mut self, code: u32) {
@@ -815,10 +849,8 @@ impl App {
 
     fn with_scene<T>(&mut self, key: [u32; 4], words: Words, paint: impl FnOnce(design::Design, &design::Scene, &osk::Keyboard) -> T) -> T {
         if !self.walls.contains_key(&key) {
-            if let Some(w) = self.wallpaper.as_ref().and_then(|w| w.cover(key[0], key[1], (key[2], key[3]))) {
-                if let Some(b) = design::blur(&w) {
-                    self.walls.insert(key, (w, b));
-                }
+            if let Some(made) = self.wallpaper.as_ref().and_then(|w| daywall::make(&w.wall, key)) {
+                self.walls.insert(key, made);
             }
         }
         let scene = design::Scene {
@@ -927,6 +959,12 @@ fn main() {
         println!("{USAGE}");
         return;
     }
+    let (picture, wallpaper) = mpsc::channel();
+    std::thread::spawn(move || {
+        // (the falling characters have none)
+        let path = Some(design::chosen()).filter(|d| *d != design::Design::Characters).and_then(|_| design::wallpaper_path());
+        drop(picture.send(path.and_then(daywall::Lit::load)));
+    });
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
         Err(e) => {
@@ -966,11 +1004,21 @@ fn main() {
     // Lock first, then cover every screen with a lock surface. The compositor shows nothing of the session from here on, and says
     // "locked" once every screen that is on has shown that (a second at most); no key is taken before.
     let lock = manager.lock(&qh, ());
+    // (it hears that now, whatever happens to the files that are read next)
+    let _ = conn.flush();
     let (design, look) = (design::chosen(), design::Look::own());
     let characters = design.characters(design::accent(Some(design)));
     let falls = characters.as_ref().is_some_and(|c| c.atlas.is_some());
     let may_move = !look.high_contrast && !yggdrasil_conf::PanelConf::load().reduce_motion;
     let (click_tx, clicks) = channel::<a11y::Clicked>();
+    let (light_tx, lights) = channel();
+    // a wallpaper that is not there in time (a drive that does not answer) comes to the lock screen later, as another light does
+    let early = wallpaper.recv_timeout(WALLPAPER);
+    let light = (!matches!(early, Err(mpsc::RecvTimeoutError::Timeout))).then(|| light_tx.clone());
+    if light.is_none() {
+        let tell = light_tx.clone();
+        std::thread::spawn(move || tell.send(wallpaper.recv().ok().flatten().map(|lit| Box::new((lit, vec![])))));
+    }
     let mut app = App {
         qh: qh.clone(),
         handle: event_loop.handle(),
@@ -1002,8 +1050,10 @@ fn main() {
         characters,
         words: None,
         look,
-        // (the falling characters have none)
-        wallpaper: design::wallpaper_path().filter(|_| design != design::Design::Characters).and_then(|p| wall::Wall::load(&p)),
+        wallpaper: early.ok().flatten(),
+        looked: 0,
+        past: false,
+        light,
         avatar: design::avatar_path().and_then(|p| design::load_picture(&p)),
         walls: Default::default(),
         done: None,
@@ -1049,6 +1099,21 @@ fn main() {
             _ => {}
         })
         .unwrap_or_else(|_| die("no channel"));
+    // the wallpaper in the light of now
+    event_loop
+        .handle()
+        .insert_source(lights, move |e, _, app| {
+            if let ChanEvent::Msg(renewed) = e {
+                app.light = Some(light_tx.clone());
+                let Some((lit, made)) = renewed.map(|r| *r) else { return };
+                app.wallpaper = Some(lit);
+                // (a screen of a new size makes its own from the picture)
+                app.walls = made.into_iter().collect();
+                app.drop_old_walls();
+                app.surfaces.iter_mut().for_each(|s| s.due = s.due.max(Due::Words));
+            }
+        })
+        .unwrap_or_else(|_| die("no channel"));
     // in tablet mode with no keyboard plugged in, the keyboard shows at once: the tablet watcher knows (asked off this
     // thread, so the lock never waits for it)
     let (wants_tx, wants) = channel::<bool>();
@@ -1072,6 +1137,7 @@ fn main() {
         .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app| {
             if app.locked {
                 app.look_at_words();
+                app.look_at_light();
                 #[cfg(feature = "test-auth")]
                 if let Some((_, keys)) = app.test_keys.take() {
                     keys.chars().for_each(|c| app.apply_key(check::key_of(c)));

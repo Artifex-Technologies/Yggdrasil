@@ -219,9 +219,12 @@ faster one at its rate, instead of every screen's frames following whichever fli
 - **A surface no screen shows** (covered by an opaque window, on a screen switched off or unplugged a moment ago, behind the
   lock, in a window minimized or on another workspace) gets about one callback a second while it asks, from a timer that runs
   only then; once it stops asking nothing runs. A surface with no picture yet gets none until it shows.
+- **A wallpaper and a lock screen** (surfaces on the background layer, and those of ext-session-lock) are told only when a screen
+  shows them, and never otherwise. A wallpaper that goes through the day asks before it makes its next picture, so nothing is made
+  under a full screen window, on a dark screen or behind the lock, and it learns at once when it is seen again.
 - **Headless**, each output has its own rate (`--output 640x480@1@30`, 60 Hz unless given) and flips on its own simulated vblanks,
   so the tests above run in CI. `tests/pacing.rs` holds them: the rates per screen, a window moved and straddling, a commit
-  drawing only its screen, the first vblank after a key, the empty-commit loop, the covered and dark windows, the frame-times
+  drawing only its screen, the first vblank after a key, the empty-commit loop, the covered and dark windows, the waiting wallpaper, the frame-times
   stream and a colour filter's rate.
 - **Measuring**: `yggdrasil-compositor ctl frame-times NAME` prints a line for each page flip of a screen (when, the gap since
   the one before, whether it carried a new frame of the full screen window and how long after that window's commit). The format

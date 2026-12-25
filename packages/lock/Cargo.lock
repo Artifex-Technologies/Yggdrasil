@@ -1338,6 +1338,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yggdrasil-daylight"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "yggdrasil-conf",
+]
+
+[[package]]
 name = "yggdrasil-lock"
 version = "0.1.0"
 dependencies = [
@@ -1357,6 +1368,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "xkbcommon",
  "yggdrasil-conf",
+ "yggdrasil-daylight",
  "yggdrasil-wm",
  "zbus",
  "zeroize",

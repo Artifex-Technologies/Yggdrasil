@@ -52,6 +52,8 @@ yggdrasil-wm = { path = "../wm" }
 yggdrasil-netjoin = { path = "../netjoin" }
 # game time: the wallpaper slideshow waits while a game runs (the same look through /proc as the chores'; no dependencies)
 yggdrasil-gametime = { path = "../gametime" }
+# wallpapers that go through the day (daywall.rs)
+yggdrasil-daylight = { path = "../daylight" }
 
 [profile.release]
 opt-level = 2

@@ -14,3 +14,4 @@ middle_down = 185
 tint = #14283e
 accent = #ffd98a
 strong = #f0642f
+day = togakushi.day

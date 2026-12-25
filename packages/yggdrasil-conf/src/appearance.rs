@@ -87,7 +87,7 @@ pub fn parse(text: &str) -> Appearance {
 }
 
 fn load_from(own: &Path) -> Appearance {
-    std::fs::read_to_string(own).map(|t| parse(&t)).unwrap_or_default()
+    parse(&crate::conffile::text(own))
 }
 
 /// The current choice (cheap: one small file read).
@@ -111,7 +111,7 @@ pub fn parse_icons(text: &str) -> Option<String> {
 
 /// The icon pack in use (see `parse_icons`).
 pub fn icon_pack() -> Option<String> {
-    std::fs::read_to_string(path()).ok().and_then(|t| parse_icons(&t))
+    parse_icons(&crate::conffile::text(&path()))
 }
 
 /// The file's text with the icon pack set to `id`, every other line kept.

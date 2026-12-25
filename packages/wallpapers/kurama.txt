@@ -13,3 +13,4 @@ middle_down = 150
 tint = #0b212e
 accent = #fccb78
 strong = #ff8f52
+day = kurama.day

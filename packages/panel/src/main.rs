@@ -24,6 +24,7 @@ mod clock;
 mod confirm;
 mod convo;
 mod covers;
+mod daywall;
 mod devices;
 mod finder;
 mod folders;
@@ -2923,6 +2924,8 @@ impl State {
                 self.slideshow_update();
                 self.dirty = true;
             }
+            // the weather's place, by which the wallpaper's sun goes
+            "weather.json" => self.light_tick(),
             // Settings > Displays > Window zones: the mice are watched only while zones are on, and a sheet goes with them
             "zones.conf" => {
                 let on = zones::on();
@@ -7508,6 +7511,7 @@ fn main() {
                 .insert_source(calloop::generic::Generic::new(fd, calloop::Interest::READ, calloop::Mode::Level), |_, fd, st| {
                     if changed_files(&fd).iter().any(|n| n == "localtime") {
                         st.clock_tick();
+                        st.light_tick();
                     }
                     Ok(calloop::PostAction::Continue)
                 })
@@ -7617,6 +7621,7 @@ fn main() {
             st.covered_stale = false;
             st.toasts_stale = true;
             st.check_covered();
+            st.light_windows(false);
         }
         st.check_toasts();
         if st.built_for.is_none() {
@@ -7632,6 +7637,7 @@ fn main() {
             st.redraw();
         }
         if std::mem::take(&mut st.new_window) {
+            st.light_windows(true);
             assistant::rest_for_a_game(false);
         }
     });
@@ -7878,6 +7884,7 @@ impl State {
         let (bar, secs) = self.read_clock();
         if bar {
             self.dirty = true;
+            self.light_tick();
         }
         // the calendar shows seconds: redraw it each second while it is open
         if secs

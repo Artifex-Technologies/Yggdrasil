@@ -437,15 +437,16 @@ impl Disc {
             let sky = *sky as f64 / 255.0;
             if away < r && self.face.as_ref().is_none_or(|f| u * f.lit >= f.edge * half) {
                 let sea = self.face.as_ref().map_or(0.0, |f| sea(u / r * f.up, v / r * f.up, threshold));
-                let share = self.cover.powf(0.6) * (1.0 - 0.5 * sea * (1.0 - self.cover)) * sky;
+                let share = self.cover.powf(0.6) * sky;
                 for c in 0..3 {
-                    let by_day = 1.0 - (1.0 - point[c]) * (1.0 - 0.62 * self.colour[c]);
-                    let disc = (by_day + (self.colour[c] - by_day) * self.cover * self.cover) * (1.0 - sea * SEA[c]);
-                    point[c] += (disc - point[c]) * share;
+                    // the seas darken the moon's own light before it is laid on the sky: by day it only adds to it
+                    let own = self.colour[c] * (1.0 - sea * SEA[c]);
+                    let by_day = 1.0 - (1.0 - point[c]) * (1.0 - 0.62 * own);
+                    point[c] += (by_day + (own - by_day) * self.cover * self.cover - point[c]) * share;
                 }
             } else if away < self.halo {
                 let near = 1.0 - away / self.halo;
-                let share = (near * near * self.glow * 14.0 + threshold).floor() / 14.0 * sky;
+                let share = (near * near * self.glow * 28.0 + threshold).floor() / 28.0 * sky;
                 (0..3).for_each(|c| point[c] += (self.glow_colour[c] - point[c]) * share);
             }
         }

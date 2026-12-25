@@ -12,3 +12,4 @@ middle_down = 170
 tint = #eef2f8
 accent = #3a4570
 strong = #b5483c
+day = miho.day

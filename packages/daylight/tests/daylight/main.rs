@@ -1,7 +1,8 @@
 //! The sky against an almanac, day files that are and are not what they should be, the pictures against those of the engine this
-//! crate was ported from, and the place. Nothing here reads anything of the computer it runs on.
+//! crate was ported from, and the place. But for one look at its clock nothing here reads anything of the computer it runs on.
 
 mod almanac;
+mod beside;
 mod files;
 mod pictures;
 mod places;

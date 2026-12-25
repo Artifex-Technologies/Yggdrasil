@@ -122,7 +122,37 @@ pictures, the lock screen, the login screen and the preview in Settings all go b
 A picture without a text file looks as it always did, byte for byte. The text file is read with the picture, so a change in it
 shows when the panel starts, or when the picture comes back after another one; choosing the one in use again changes nothing.
 
-My own wallpapers are in `packages/wallpapers`, twelve places in Japan (one of them imagined) of 860x360 points each, and the package
+**A picture can go through the day** (YGG-612): its text file names a day file beside it (`day = himeji.day`), one drawing in twelve
+lights with its lamps, and the sun and the moon of the real sky ([packages/daylight](../packages/daylight/README.md)). The
+desktop then has the light of this moment at the place chosen in Weather, or in the main city of the time zone. Nothing is asked
+over the network for it. For each picture I can choose another light in Settings: sunrise, day, sunset or night, and then
+nothing runs after the one picture (`packages/panel/src/daywall.rs`).
+
+- **When it changes.** With each picture the library says from when on a person could see a difference. The bar's clock ticks on the
+  minute, by the wall clock, and asks whether that time has come: once a minute at most, and at once after a sleep, when the clock was
+  set, when the time zone changed and when the weather's place was written. There is no timer for it.
+- **Not while nobody sees it.** The panel does not make the next picture yet: it asks the compositor for a frame, and the answer comes
+  only when a screen shows the wallpaper ([COMPOSITOR.md](COMPOSITOR.md), "A wallpaper and a lock screen"). Under a full screen
+  window, on a screen that is off and behind the lock no new light is made, however long that lasts, and when the wallpaper is seen
+  again the right light is there a moment later. (Another picture, chosen or put up by the slideshow, is made at once, seen or not.)
+  While a game runs beside a wallpaper in sight, that wallpaper waits until the game is over; one that comes into sight during the
+  game has its light once.
+  A window without a full opaque area counts as see-through, and a maximized window leaves the wallpaper in sight around the bar
+  and the dock, so it goes on there.
+- **What it costs.** The same thread makes it, from one reading of the day file for all screens, and ends. No second picture is kept
+  beside the one of each screen, and no day file stays in memory.
+- **When something is wrong.** The day file is looked for beside the picture only: no path, no link, only an ordinary file of up to
+  32 MB, for a PNG of the same size. With any other the still picture shows, with one line in the panel's log, and the file is
+  looked at again an hour later.
+
+Measured on a 3440x1440 screen with an optimized panel: in the hour of the sunrise, a new picture each minute, it takes 23 ms of
+processor time a minute for Himeji and 33 ms for Yakushima, at noon 12 ms and 20 ms, and two such screens cost no more than
+one, for the picture is made once for each size. With a photo the panel holds 17.4 MB of memory, with Himeji 17.3 MB at first and
+19 MB after twenty changes of the light and after four hundred; while a picture is made it is at most 41 MB, where the photo takes 60 MB.
+
+The notch and Settings show the still picture in their lists, and so does the login screen.
+
+My own wallpapers are in `packages/wallpapers`, twelve places in Japan (one of them imagined) of 860x360 points each, each with its day, and the package
 yggdrasil-wallpapers puts them into `/usr/share/yggdrasil/wallpapers`, one of the folders of the built-in pictures. Which picture
 a new account starts with is the operating system's choice ([INTEGRATIONS.md](INTEGRATIONS.md), "branding").
 
@@ -150,7 +180,9 @@ and that each picture of the package has a complete one (`tests/wallpapers_packa
 files that are read when the test says so (`wallpaper.rs`). On the headless compositor
 (`packages/compositor/tests/apps.rs`): `the_bar_and_the_dock_do_not_wait_for_a_wallpaper` holds the thread in the middle of its
 work, and the dock answers the pointer all the same; `each_screen_has_the_wallpaper_in_its_own_points_from_one_reading`;
-`a_picture_of_points_is_cut_around_its_middle_on_every_screen`; and
+`a_picture_of_points_is_cut_around_its_middle_on_every_screen`; the wallpaper that goes through the day (`tests/apps/day.rs`), with a
+time and a place of the test's own and its pictures counted: at noon, at sunset and at night, under a full screen window, on dark
+screens, behind the lock, during a game and in a chosen light; and
 `a_newer_wallpaper_overtakes_an_older_one_and_a_broken_one_changes_nothing`, which also looks at what is left afterwards: no
 thread, no wake-up, one picture.
 

@@ -13,3 +13,4 @@ middle_down = 170
 tint = #0d2926
 accent = #ffe2a0
 strong = #a9d15c
+day = kodama.day

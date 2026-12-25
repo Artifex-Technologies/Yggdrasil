@@ -6,6 +6,7 @@ use flate2::bufread::GzDecoder;
 use serde::Deserialize;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// The most a file may be, unpacked (and, all the more, packed).
@@ -105,12 +106,29 @@ pub struct Day {
 impl Day {
     /// Reads the file at `path`, which has to be a plain file (or a link to one).
     pub fn open(path: &Path) -> Result<Day, String> {
-        // (opening a pipe would wait for whoever writes into it)
-        if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
-            return Err("it is not a file".into());
+        Day::from(path, 0)
+    }
+
+    /// The day that a picture's text file names (`day = himeji.day`, `yggdrasil_conf::wallfacts`): an ordinary file in the same
+    /// folder, no path and no link, with as many points as the picture, which is a PNG.
+    pub fn beside(picture: &Path, name: &str) -> Result<Day, String> {
+        if name.contains('/') || ["", ".", ".."].contains(&name) {
+            return Err("it is no plain file name".into());
         }
+        let day = Day::from(&picture.with_file_name(name), libc::O_NOFOLLOW)?;
+        let (w, h) = png_size(picture).ok_or("its picture is no PNG")?;
+        let (own_w, own_h) = day.size();
+        if (own_w, own_h) != (w, h) {
+            return Err(format!("it has {own_w} x {own_h} points, and the picture {w} x {h}"));
+        }
+        Ok(day)
+    }
+
+    fn from(path: &Path, flags: i32) -> Result<Day, String> {
+        let why = |e: std::io::Error| if e.raw_os_error() == Some(libc::ELOOP) { "it is a link".into() } else { e.to_string() };
+        let file = plain(path, flags).map_err(why)?.ok_or("it is not a file")?;
         let mut packed = vec![];
-        File::open(path).and_then(|f| f.take(MOST_BYTES as u64 + 1).read_to_end(&mut packed)).map_err(|e| e.to_string())?;
+        file.take(MOST_BYTES as u64 + 1).read_to_end(&mut packed).map_err(|e| e.to_string())?;
         Day::read(&packed)
     }
 
@@ -170,6 +188,20 @@ impl Day {
     pub fn size(&self) -> (usize, usize) {
         (self.head.w, self.head.h)
     }
+}
+
+/// An ordinary file, or None. (Opening a pipe the usual way would wait for whoever writes into it.)
+pub(crate) fn plain(path: &Path, flags: i32) -> std::io::Result<Option<File>> {
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | flags).open(path)?;
+    Ok(file.metadata()?.is_file().then_some(file))
+}
+
+/// The size that stands at the head of a PNG.
+fn png_size(picture: &Path) -> Option<(usize, usize)> {
+    let mut head = [0; 24];
+    plain(picture, 0).ok()??.read_exact(&mut head).ok()?;
+    let number = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as usize;
+    (head[..8] == *b"\x89PNG\r\n\x1a\n" && head[12..16] == *b"IHDR").then(|| (number(16), number(20)))
 }
 
 impl Head {

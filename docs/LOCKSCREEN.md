@@ -49,8 +49,8 @@ characters fall in, are the same in every scheme.
 ## What moves (YGG-603)
 
 - **In step with the screen** (`packages/lock/src/pace.rs`): the lock paints a screen when the compositor says that it is ready
-  for the surface's next frame. It says so late (once a second) for a screen that is dark, and then nothing is painted, however
-  long the lock stands: the lock asks again and goes on with the second picture after the screen is lit. This holds for every
+  for the surface's next frame. Our compositor does not say so for a screen that is dark, others say it late (once a second), and
+  either way nothing is painted then, however long the lock stands: the lock asks again and goes on once the screen is lit. This holds for every
   design. Those that stand still are painted only when something on them changes (once a minute for the clock), where the lock
   painted one picture each second before. A key or a click is painted at once also on a dark screen: the screen lights up with
   it, and a screen reader is told of what was painted.
@@ -69,6 +69,18 @@ characters fall in, are the same in every scheme.
   opening.rs's (the two programs' halves, one that is slow, what is left of the doors on the way), design.rs's (every text on
   both papers at 4.5:1 or more, the field on the paper at six screen sizes and text sizes up to 2.5 times, the opened doors put
   together are the same picture), rain.rs's.
+
+**A wallpaper that goes through the day** ([PANEL.md](PANEL.md), "The wallpaper") has the same light here as on the desktop, or the one
+chosen for it, and goes on with the day while a screen is lit: once a minute at most, and not at all in the dark (when the light is past
+the lock asks for the next frame, and has another picture made only when the answer says that the screen is lit). It is read
+on a thread that starts before anything else (`packages/lock/src/daywall.rs`), so the screen is locked as fast as with a photo. A
+day file that is missing or damaged is one line in the log and the still picture on the screen. The login screen keeps the still picture.
+
+**Words over a bright picture** (`packages/lock/src/readable.rs`): the clock needs a contrast of 3:1, everything small (the date, the
+name, the field, the messages) 4.5:1. Where the picture under them is too bright for that, and only there, a soft dark shade
+lies behind them, the field and Split's panel get darker, and Poster's minutes take a lighter tone of the accent. Over a dark
+picture nothing changes. The paper of the doors and the dark ground among the falling characters need no shade. The same goes for the login screen. Proof: the tests there and in daywall.rs measure every word that a design
+draws over white, over a bright sky, over black and white in turn, and over Himeji at noon and at half past ten in the evening.
 
 ## Text size and high contrast (YGG-29)
 

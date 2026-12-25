@@ -17,7 +17,9 @@ const LOST: Duration = Duration::from_secs(3);
 pub enum Due {
     #[default]
     Nothing,
-    /// The clock, a message.
+    /// The wallpaper's light is past: whether the screen is lit is asked, and only then another picture made.
+    Light,
+    /// The clock, a message, a wallpaper in another light.
     Words,
     /// Something was pressed, or a screen reader waits for it.
     Pressed,
@@ -58,11 +60,13 @@ impl Pace {
         self.number
     }
 
-    /// The compositor's answer.
-    pub fn answered(&mut self, number: u32, now: Instant) {
-        if number == self.number {
-            self.dark = self.asked.take().is_some_and(|t| now - t > LATE);
+    /// The compositor's answer. True: the screen is lit.
+    pub fn answered(&mut self, number: u32, now: Instant) -> bool {
+        if number != self.number {
+            return false;
         }
+        self.dark = self.asked.take().is_some_and(|t| now - t > LATE);
+        !self.dark
     }
 
     /// `moving`: the design has a new picture for every frame.
@@ -78,7 +82,7 @@ impl Pace {
         match waited {
             Some(t) if t > LOST => Turn::Ask,
             Some(_) => Turn::Wait,
-            None if self.dark => Turn::Ask,
+            None if self.dark || due == Due::Light => Turn::Ask,
             None if due == Due::Nothing && now - painted + SLACK < FRAME => Turn::Ask,
             None => Turn::Paint,
         }
@@ -186,6 +190,24 @@ mod tests {
         assert_eq!(pace.turn(at(3102), Due::Words, false), Turn::Wait, "the old one");
         pace.answered(second, at(3110));
         assert_eq!(pace.turn(at(3111), Due::Words, false), Turn::Paint);
+    }
+
+    /// Another light of the wallpaper is made for a screen that is lit: until one says so, it is only asked.
+    #[test]
+    fn a_light_that_is_past_paints_nothing_by_itself() {
+        let (mut pace, t) = (Pace::default(), Instant::now());
+        let at = |ms| t + Duration::from_millis(ms);
+        let n = pace.ask(t, true);
+        assert!(pace.answered(n, at(5)));
+        assert_eq!(pace.turn(at(6), Due::Light, false), Turn::Ask);
+        let n = pace.ask(at(6), false);
+        assert_eq!(pace.turn(at(7), Due::Light, false), Turn::Wait);
+        assert!(!pace.answered(n - 1, at(8)), "an older question's");
+        // the screen is dark: the answer comes late, or with the light
+        assert!(!pace.answered(n, at(1006)));
+        assert_eq!(pace.turn(at(1007), Due::Light, false), Turn::Ask);
+        let n = pace.ask(at(1007), false);
+        assert!(pace.answered(n, at(1012)));
     }
 
     #[test]

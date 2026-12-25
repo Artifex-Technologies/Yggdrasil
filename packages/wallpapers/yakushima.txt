@@ -13,3 +13,4 @@ middle_down = 155
 tint = #0a1c23
 accent = #f8d28d
 strong = #d29c5a
+day = yakushima.day
