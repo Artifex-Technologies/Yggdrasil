@@ -867,6 +867,7 @@ pub mod headless {
     }
 
     /// What was noted since the last time this was asked.
+    #[cfg(debug_assertions)] // (only sizes.rs asks)
     pub fn opened(ctx: &egui::Context) -> Vec<(egui::Id, String)> {
         ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default(egui::Id::unique("opens"))))
     }
