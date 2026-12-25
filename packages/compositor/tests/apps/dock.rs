@@ -1,0 +1,513 @@
+//! The dock (YGG-589), as a person sees it: that it fits its screen, its three parts, dragging between them, and the cards beside an
+//! icon on every edge. The test's apps have icons of one colour each, so what a screen shows says which app is where.
+
+use super::*;
+
+/// How many apps are installed.
+const APPS: usize = 40;
+
+fn id(app: usize) -> String {
+    format!("ygg-app-{app:02}")
+}
+
+fn colour(app: usize) -> (u8, u8, u8) {
+    (40 + 40 * (app % 6) as u8, 24 + 32 * (app / 6) as u8, 250)
+}
+
+/// An icon that is to be seen in the dock: its app, and where it is on its screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Icon {
+    app: usize,
+    at: (i32, i32),
+    size: (i32, i32),
+}
+
+impl Icon {
+    fn middle(&self) -> (i32, i32) {
+        (self.at.0 + self.size.0 / 2, self.at.1 + self.size.1 / 2)
+    }
+}
+
+type Place = (i32, i32, i32, i32);
+
+struct Dock {
+    d: Drawn,
+    c: Client,
+}
+
+impl Dock {
+    /// The first `pinned` of the apps are in the dock.
+    fn start(screens: &[&str], panel: &Path, pinned: usize, conf: &str) -> Dock {
+        let d = Drawn::start(screens, panel, |dir| {
+            let home = dir.join("home");
+            for app in 0..APPS {
+                let icon = home.join(format!("{}.png", id(app)));
+                solid_png(&icon, (128, 128), colour(app));
+                let file = format!("[Desktop Entry]\nType=Application\nName=App {app}\nExec=true\nIcon={}\n", icon.display());
+                std::fs::write(home.join(format!(".local/share/applications/{}.desktop", id(app))), file).unwrap();
+            }
+            let list: String = (0..pinned).map(|app| id(app) + "\n").collect();
+            let list = if pinned == 0 { NOTHING_PINNED.to_string() } else { list };
+            std::fs::write(home.join(".config/yggdrasil/dock"), list).unwrap();
+            std::fs::write(home.join(".config/yggdrasil/panel.conf"), format!("reduce_motion = yes\n{conf}")).unwrap();
+            // the second of two screens is the main one
+            let main = "main_make = Yggdrasil\nmain_model = headless\nmain_connector = HEADLESS-2\n";
+            std::fs::write(home.join(".config/yggdrasil/display.conf"), main).unwrap();
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            write_script(&dir.join("bin/minos"), "#!/bin/sh\necho \"$@\" > \"$HOME/minos-was-started\"\n");
+        });
+        let c = d.comp.connect();
+        Dock { d, c }
+    }
+
+    /// The dock's surface, its place counted from the corner of all screens as the pointer's is.
+    fn surface(&self) -> LayerInfo {
+        let mut s = layer(&self.d.comp.layers(), "yggdrasil-dock").cloned().expect("the dock");
+        s.at.0 += self.screen().0;
+        s
+    }
+
+    /// The dock's screen: the second one is to the right of the first.
+    fn screen(&self) -> Place {
+        let second = layer(&self.d.comp.layers(), "yggdrasil-dock").is_some_and(|l| l.output == "HEADLESS-2");
+        (if second { 1280 } else { 0 }, 0, 1280, 720)
+    }
+
+    fn picture(&self) -> Picture {
+        self.d.comp.screenshot(&self.surface().output)
+    }
+
+    /// The icons in the dock from its start to its end (without the Trash).
+    fn icons(&self) -> Vec<Icon> {
+        let (pic, s, screen) = (self.picture(), self.surface(), self.screen());
+        let mut found: BTreeMap<usize, Place> = BTreeMap::new();
+        for y in s.at.1..s.at.1 + s.size.1 {
+            for x in s.at.0..s.at.0 + s.size.0 {
+                let c = pic.at((x - screen.0) as usize, (y - screen.1) as usize);
+                let is = |app: &usize| {
+                    let of = colour(*app);
+                    c.0.abs_diff(of.0) <= 2 && c.1.abs_diff(of.1) <= 2 && c.2.abs_diff(of.2) <= 2
+                };
+                if let Some(app) = (0..APPS).find(is) {
+                    let r = found.entry(app).or_insert((x, y, x, y));
+                    *r = (r.0.min(x), r.1.min(y), r.2.max(x), r.3.max(y));
+                }
+            }
+        }
+        let icon = |(app, (x, y, to_x, to_y)): (usize, Place)| Icon { app, at: (x, y), size: (to_x - x + 1, to_y - y + 1) };
+        let mut icons: Vec<Icon> = found.into_iter().map(icon).collect();
+        icons.sort_by_key(|i| (i.at.0 + i.at.1, i.app));
+        icons
+    }
+
+    fn order(&self) -> Vec<usize> {
+        self.icons().iter().map(|i| i.app).collect()
+    }
+
+    /// Waits until these are the apps in the dock, in this order.
+    fn wait_order(&mut self, what: &str, want: &[usize]) {
+        let end = Instant::now() + Duration::from_secs(LONG);
+        loop {
+            self.c.roundtrip();
+            let now = self.order();
+            if now == want {
+                return;
+            }
+            assert!(self.d.p.running() && Instant::now() < end, "{what}: {now:?}, not {want:?}\n{}", self.d.p.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn icon(&self, app: usize) -> Icon {
+        self.icons().into_iter().find(|i| i.app == app).unwrap_or_else(|| panic!("app {app} is not in the dock"))
+    }
+
+    fn open(&mut self, app: usize) -> Window {
+        let w = self.c.window(&id(app), &format!("A window of {app}"));
+        self.c.draw(&w, (200, 120), 0xff202020);
+        w
+    }
+
+    fn close(&mut self, w: Window) {
+        w.toplevel.destroy();
+        w.xdg.destroy();
+        w.surface.destroy();
+        self.c.roundtrip();
+    }
+
+    fn ctl(&self, cmd: &str, at: (i32, i32)) {
+        self.d.comp.must(&format!("{cmd} {} {}", at.0, at.1));
+    }
+
+    /// From one place to the other in steps, as a hand moves.
+    fn goes(&self, cmd: &str, from: (i32, i32), to: (i32, i32)) {
+        for i in 1..=8 {
+            self.ctl(cmd, (from.0 + (to.0 - from.0) * i / 8, from.1 + (to.1 - from.1) * i / 8));
+        }
+    }
+
+    fn list(&self) -> String {
+        std::fs::read_to_string(self.d.comp.dir.join("home/.config/yggdrasil/dock")).unwrap()
+    }
+
+    fn wait_list(&mut self, want: &[usize]) {
+        let want: String = want.iter().map(|app| id(*app) + "\n").collect();
+        let file = self.d.comp.dir.join("home/.config/yggdrasil/dock");
+        self.d.comp.wait(LONG, "the pinned apps saved", |_| std::fs::read_to_string(&file).is_ok_and(|l| l == want));
+    }
+
+    /// The card that has opened since `before`: what is different on the screen outside the dock and the bar.
+    fn card(&mut self, before: &Picture) -> Place {
+        let (dock, screen) = (self.surface(), self.screen());
+        let bar = layer(&self.d.comp.layers(), "yggdrasil-panel").expect("the bar").size.1;
+        let (end, mut last) = (Instant::now() + Duration::from_secs(LONG), None);
+        loop {
+            let pic = self.picture();
+            let mut r: Option<Place> = None;
+            for y in bar..screen.3 {
+                for x in 0..screen.2 {
+                    let (gx, gy) = (x + screen.0, y + screen.1);
+                    let on_dock = gx >= dock.at.0 && gx < dock.at.0 + dock.size.0 && gy >= dock.at.1 && gy < dock.at.1 + dock.size.1;
+                    if !on_dock && pic.at(x as usize, y as usize) != before.at(x as usize, y as usize) {
+                        let (a, b, c, d) = r.unwrap_or((gx, gy, gx, gy));
+                        r = Some((a.min(gx), b.min(gy), c.max(gx), d.max(gy)));
+                    }
+                }
+            }
+            if let Some(r) = r.filter(|_| r == last) {
+                return (r.0, r.1, r.2 - r.0 + 1, r.3 - r.1 + 1);
+            }
+            last = r;
+            assert!(self.d.p.running() && Instant::now() < end, "no card, or it does not stand still: {last:?}\n{}", self.d.p.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn popup(&self) -> bool {
+        layer(&self.d.comp.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0)
+    }
+
+    fn wait_popup(&mut self, what: &str, open: bool) {
+        let end = Instant::now() + Duration::from_secs(LONG);
+        while self.popup() != open {
+            assert!(self.d.p.running() && Instant::now() < end, "{what}\n{}", self.d.p.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The size along the dock and across it.
+    fn turned(&self, vertical: bool, (a, b): (i32, i32)) -> (i32, i32) {
+        if vertical {
+            (b, a)
+        } else {
+            (a, b)
+        }
+    }
+}
+
+/// Thirty apps on a small screen (until YGG-589 the dock was cut off there, the Trash first): all are to be seen, as large as each
+/// other, and the Trash opens. The pointer on one of them draws the dock and nothing else.
+#[test]
+fn thirty_apps_fit_and_the_trash_is_there() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "a full dock");
+    let mut t = Dock::start(LAPTOP, &panel, 30, "");
+    let (icons, s) = (t.icons(), t.surface());
+    keep_shot(&t.picture(), "dock-30-apps");
+    assert_eq!(icons.iter().map(|i| i.app).collect::<Vec<_>>(), (0..30).collect::<Vec<_>>());
+    assert!(s.at.0 >= 8 && s.at.0 + s.size.0 <= 1280 - 8, "on the screen: {s:?}");
+    let size = icons[0].size;
+    assert!(size.0 >= 16 && size.0 == size.1 && icons.iter().all(|i| i.size == size), "{icons:?}");
+    let step = icons[1].at.0 - icons[0].at.0;
+    assert!(icons.windows(2).all(|two| two[1].at.0 - two[0].at.0 == step), "{icons:?}");
+    // the shelf is as thick as its icons need, and stays at the screen's edge: 15 under them
+    assert_eq!(icons[0].at.1 + size.1 + 15, s.at.1 + s.size.1, "{s:?}");
+
+    let y = icons[0].middle().1;
+    let at = |t: &Drawn, x: i32| _ = t.comp.must(&format!("pointer {x} {y}"));
+    t.d.once("the pointer comes to an app", &["dock HEADLESS-1"], |d| at(d, icons[4].middle().0));
+    t.d.once("it moves on it", &[], |d| at(d, icons[4].middle().0 + 3));
+    t.d.once("it goes to the next", &["dock HEADLESS-1"], |d| at(d, icons[5].middle().0));
+
+    t.ctl("pointer", (s.at.0 + s.size.0 - 14 - size.0 / 2, y));
+    t.d.comp.must("click");
+    let opened = t.d.comp.dir.join("home/minos-was-started");
+    t.d.comp.wait(LONG, "the Trash open", |_| std::fs::read_to_string(&opened).is_ok_and(|a| a.trim_end().ends_with("Trash/files")));
+    assert!(t.d.p.running(), "{}", t.d.p.log());
+}
+
+/// The menu and the window list of an app stand beside its icon on every edge, also on a second screen, and are kept on the screen; the
+/// pointer may take its time between the icon and the list.
+#[test]
+fn cards_stand_beside_their_icon_on_every_edge() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(600, "the dock's cards");
+    for edge in ["left", "right", "bottom"] {
+        // (the bar and the cards grow with the text size, the dock does not)
+        for (pinned, text) in [(5, 100), (30, 150)] {
+            let conf = format!("dock_pos = {edge}\ntext_scale = {text}\n");
+            let mut t = Dock::start(&["--outputs", "2", "--size", "1280x720"], &panel, pinned, &conf);
+            let grown = |px: i32| px * text / 100;
+            let vertical = edge != "bottom";
+            let (screen, dock) = (t.screen(), t.surface());
+            assert_eq!((dock.output.as_str(), screen.0), ("HEADLESS-2", 1280), "the dock is on the second screen");
+            let away = (screen.0 + 640, 100);
+            // the free room along the dock, and the side of the dock's surface that the cards are at
+            let (from, to) = if vertical { (grown(28), 720) } else { (screen.0, screen.0 + 1280) };
+            for app in [0, pinned / 2, pinned - 1] {
+                let _w = t.open(app);
+                t.ctl("pointer", away);
+                t.d.at_rest();
+                let (before, icon) = (t.picture(), t.icon(app));
+                for menu in [false, true] {
+                    let what = format!("{}, app {app} of {pinned}, {edge}", if menu { "the menu" } else { "the window list" });
+                    t.ctl("pointer", icon.middle());
+                    if menu {
+                        t.d.comp.must("click right");
+                    }
+                    t.wait_popup(&what, true);
+                    let card = t.card(&before);
+                    if app == pinned / 2 {
+                        keep_shot(&t.picture(), &format!("dock-{edge}-{pinned}-{}", if menu { "menu" } else { "list" }));
+                    }
+                    let (at, _) = t.turned(vertical, (card.0, card.1));
+                    let (long, _) = t.turned(vertical, (card.2, card.3));
+                    let (middle, _) = t.turned(vertical, icon.middle());
+                    let want = (middle - long / 2).clamp(from + grown(10), to - grown(10) - long);
+                    assert!((at - want).abs() <= 2, "{what}: {card:?} beside {icon:?}, from {at}, not {want}");
+                    let gap = match edge {
+                        "left" => card.0 - (dock.at.0 + dock.size.0),
+                        "right" => dock.at.0 - (card.0 + card.2),
+                        _ => dock.at.1 - (card.1 + card.3),
+                    };
+                    assert!((gap - grown(4)).abs() <= 1, "{what}: {gap} px from the dock: {card:?} {dock:?}");
+                    if !menu {
+                        // slowly from the icon over the shelf's side to the list: longer everywhere than it waits before it goes
+                        let out = |by: i32| match edge {
+                            "left" => (icon.at.0 + icon.size.0 + by, icon.middle().1),
+                            "right" => (icon.at.0 - 1 - by, icon.middle().1),
+                            _ => (icon.middle().0, icon.at.1 - 1 - by),
+                        };
+                        for by in [7, 11] {
+                            t.ctl("pointer", out(by));
+                            std::thread::sleep(Duration::from_millis(600));
+                            assert!(t.popup(), "{what}: it went with the pointer {by} px from the icon");
+                        }
+                        t.ctl("pointer", (card.0 + card.2 / 2, card.1 + card.3 / 2));
+                        std::thread::sleep(Duration::from_millis(600));
+                        assert!(t.popup(), "{what}: it went with the pointer on it");
+                    }
+                    t.ctl("pointer", away);
+                    if menu {
+                        t.d.comp.must("click");
+                    }
+                    t.wait_popup(&format!("{what}: it goes"), false);
+                }
+            }
+            assert!(t.d.p.running(), "{}", t.d.p.log());
+        }
+    }
+}
+
+/// A dock that hides itself has no room of its own: its cards do not lie over it either.
+#[test]
+fn the_cards_of_a_hidden_dock_leave_it_free() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(300, "a hidden dock's cards");
+    for (edge, at_edge) in [("left", (0, 400)), ("right", (1279, 400)), ("bottom", (640, 719))] {
+        let mut t = Dock::start(LAPTOP, &panel, 5, &format!("dock_pos = {edge}\n"));
+        let _w = t.open(2);
+        t.ctl("pointer", (640, 200));
+        t.d.at_rest();
+        let (dock, icon) = (t.surface(), t.icon(2));
+        let conf = t.d.comp.dir.join("home/.config/yggdrasil/panel.conf");
+        let text = std::fs::read_to_string(&conf).unwrap();
+        std::fs::write(&conf, format!("{text}dock_autohide = yes\n")).unwrap();
+        let out = |c: &Compositor| layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 > 0);
+        t.d.comp.wait(LONG, "the dock hidden", |c| !out(c) && layer(&c.layers(), "yggdrasil-dock-edge").is_some());
+        t.ctl("pointer", at_edge);
+        t.d.comp.wait(LONG, "the dock out", out);
+        t.ctl("pointer", icon.middle());
+        t.wait_popup("the window list", true);
+        t.d.at_rest();
+        assert_eq!((t.surface().at, t.surface().size), (dock.at, dock.size));
+        assert_eq!(t.icons().len(), 5, "{edge}: the list lies on the dock: {:?}", t.icons());
+        // nor does it take the clicks there
+        t.ctl("pointer", t.icon(4).middle());
+        t.d.comp.must("click right");
+        t.wait_popup("the menu of another app", true);
+        t.d.at_rest();
+        assert_eq!(t.icons().len(), 5, "{edge}: the menu lies on the dock: {:?}", t.icons());
+        assert!(t.d.p.running(), "{}", t.d.p.log());
+    }
+}
+
+/// An app of the middle part is pinned where it is let go beyond the line, and goes back when it is not let go there; a pinned one that
+/// is dragged out stays pinned, at the end. With the pointer and with a finger.
+#[test]
+fn an_open_app_is_pinned_by_dragging_it_over_the_line() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(300, "dragging in the dock");
+    let mut t = Dock::start(LAPTOP, &panel, 3, "");
+    let _open = [t.open(6), t.open(4)];
+    t.wait_order("two open apps after the pinned ones", &[0, 1, 2, 6, 4]);
+    keep_shot(&t.picture(), "dock-three-parts");
+    let list = t.list();
+    let at = |t: &Dock, app: usize| t.icon(app).middle();
+
+    // over the line it is shown where it would go; nothing is saved before it is let go
+    let (from, to) = (at(&t, 4), at(&t, 1));
+    t.ctl("pointer", from);
+    t.d.comp.must("press");
+    t.goes("pointer", from, to);
+    t.wait_order("the app over the line", &[0, 4, 1, 2, 6]);
+    keep_shot(&t.picture(), "dock-dragged-over-the-line");
+    assert_eq!(t.list(), list);
+    // back, and let go there: as it was
+    t.goes("pointer", to, from);
+    t.wait_order("the app back in its part", &[0, 1, 2, 6, 4]);
+    t.d.comp.must("release");
+    t.d.at_rest();
+    assert_eq!((t.order(), t.list()), (vec![0, 1, 2, 6, 4], list));
+
+    // let go beyond the line
+    t.ctl("pointer", from);
+    t.d.comp.must("press");
+    t.goes("pointer", from, to);
+    t.d.comp.must("release");
+    t.wait_list(&[0, 4, 1, 2]);
+    t.wait_order("the app pinned", &[0, 4, 1, 2, 6]);
+
+    // a pinned one dragged to the end of the dock
+    let (from, end) = (at(&t, 0), at(&t, 6));
+    t.ctl("pointer", from);
+    t.d.comp.must("press");
+    t.goes("pointer", from, (end.0 + 40, end.1));
+    t.d.comp.must("release");
+    t.wait_list(&[4, 1, 2, 0]);
+    t.wait_order("still pinned", &[4, 1, 2, 0, 6]);
+
+    // within the middle part the order is that of opening
+    let _more = t.open(5);
+    t.wait_order("a third open app", &[4, 1, 2, 0, 6, 5]);
+    let (from, to) = (at(&t, 5), at(&t, 6));
+    t.ctl("pointer", from);
+    t.d.comp.must("press");
+    t.goes("pointer", from, (to.0 - 8, to.1));
+    t.d.comp.must("release");
+    t.d.at_rest();
+    assert_eq!(t.order(), [4, 1, 2, 0, 6, 5]);
+
+    // a finger's tap is a click. (The panel hears of the touchscreen with the first finger on it, so that one may be lost)
+    let end = Instant::now() + Duration::from_secs(LONG);
+    while !t.d.comp.focus().contains(&id(6)) {
+        assert!(Instant::now() < end, "a finger's tap: {}", t.d.comp.focus());
+        t.ctl("touch-down 0", at(&t, 6));
+        t.d.comp.must("touch-up 0");
+        t.d.at_rest();
+    }
+    let (from, to) = (at(&t, 5), at(&t, 4));
+    t.ctl("touch-down 0", from);
+    t.goes("touch-move 0", from, to);
+    t.wait_order("over the line with a finger", &[5, 4, 1, 2, 0, 6]);
+    t.d.comp.must("touch-up 0");
+    t.wait_list(&[5, 4, 1, 2, 0]);
+    t.wait_order("pinned with a finger", &[5, 4, 1, 2, 0, 6]);
+
+    // pressed and not dragged it is a click: the window comes to the front
+    assert!(!t.d.comp.focus().contains(&id(4)), "{}", t.d.comp.focus());
+    t.ctl("pointer", at(&t, 4));
+    t.d.comp.must("click");
+    t.d.comp.wait(LONG, "the app's window in front", |c| c.focus().contains(&id(4)));
+    assert!(t.d.p.running(), "{}", t.d.p.log());
+}
+
+/// An app can be pinned where nothing is pinned: a line stands before the first icon while it is dragged.
+#[test]
+fn the_first_app_is_pinned_by_dragging_it() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the first pinned app");
+    let mut t = Dock::start(LAPTOP, &panel, 0, "");
+    let _open = [t.open(7), t.open(3)];
+    t.wait_order("two open apps", &[7, 3]);
+    let (from, to) = (t.icon(3).middle(), t.surface().at);
+    t.ctl("pointer", from);
+    t.d.comp.must("press");
+    t.goes("pointer", from, (to.0 + 2, from.1));
+    t.wait_order("before the line", &[3, 7]);
+    t.d.comp.must("release");
+    // (the list names an app that is not installed: "nothing pinned" to these tests)
+    let file = t.d.comp.dir.join("home/.config/yggdrasil/dock");
+    t.d.comp.wait(LONG, "it is pinned", |_| std::fs::read_to_string(&file).is_ok_and(|l| l.lines().any(|l| l == id(3))));
+    t.d.at_rest();
+    assert_eq!(t.order(), [3, 7]);
+}
+
+/// The open apps that are not pinned stand in the order in which they were opened, whichever window of theirs is the oldest and
+/// whichever has the focus; one leaves with its last window. A pinned app stays where it is when it is opened.
+#[test]
+fn open_apps_stand_in_the_order_they_were_opened_in() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "the order of the open apps");
+    let mut t = Dock::start(LAPTOP, &panel, 3, "");
+    let pinned_only = t.surface().size;
+    assert_eq!(pinned_only.0, 28 + 4 * 44 + 3 * 10 + 11, "a line before the Trash");
+    let first = t.open(7);
+    t.wait_order("an app that is not pinned", &[0, 1, 2, 7]);
+    assert_eq!(t.surface().size.0, pinned_only.0 + 44 + 10 + 11, "and a line before it");
+    let three = t.open(3);
+    t.wait_order("another one", &[0, 1, 2, 7, 3]);
+    let _pinned = t.open(1);
+    t.d.at_rest();
+    assert_eq!(t.order(), [0, 1, 2, 7, 3], "a pinned app that is opened");
+    // its first window goes, a newer one stays
+    let second = t.open(7);
+    t.d.at_rest();
+    t.close(first);
+    t.d.at_rest();
+    assert_eq!(t.order(), [0, 1, 2, 7, 3], "an app with a window left");
+    t.close(second);
+    t.wait_order("its last window closed", &[0, 1, 2, 3]);
+    let _again = t.open(7);
+    t.wait_order("opened again", &[0, 1, 2, 3, 7]);
+    t.close(three);
+    t.close(_again);
+    t.wait_order("both closed", &[0, 1, 2]);
+    assert_eq!(t.surface().size, pinned_only);
+}
+
+/// Opening the fortieth app makes the icons smaller, not the room of the windows.
+#[test]
+fn no_window_moves_when_the_fortieth_app_opens() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(300, "forty apps");
+    let mut t = Dock::start(LAPTOP, &panel, 9, "");
+    let (_k, _p) = t.c.input();
+    let mut open = vec![t.open(9)];
+    t.wait_order("ten apps", &(0..10).collect::<Vec<_>>());
+    let w = &open[0];
+    t.d.comp.must("key super+Up");
+    let info = settle(&t.d.comp, &mut t.c, w, &id(9), 0xff202020);
+    assert!(info.has("maximized"), "{info:?}");
+    let was = info.rect();
+    let (room, dock) = (free_of(&t.d.comp), t.surface());
+    assert_eq!(t.icon(0).size, (44, 44));
+    for app in 10..APPS {
+        open.push(t.open(app));
+    }
+    t.wait_order("forty apps", &(0..APPS).collect::<Vec<_>>());
+    let (icon, now) = (t.icon(39), t.surface());
+    assert!(icon.size.0 < 44 && icon.size.0 >= 16, "{icon:?}");
+    assert_eq!((free_of(&t.d.comp), now.size.1, now.at.1), (room, dock.size.1, dock.at.1), "the dock's room stays");
+    assert_eq!(t.d.comp.window(&id(9)).unwrap().rect(), was);
+    // beside the thinner shelf the pointer is on what is there, not on the dock
+    let all = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+    let ground = t.c.layer_with(0, Layer::Bottom, "test-ground", all, (0, 0), -1, KeyboardInteractivity::None);
+    t.c.draw_layer(&ground, 0xff102030);
+    for (y, beside) in [(now.at.1 + 2, true), (icon.middle().1, false), (now.at.1 + 2, true)] {
+        t.ctl("pointer", (icon.middle().0, y));
+        t.c.roundtrip();
+        assert_eq!(t.c.state.pointer_on == Some(ground.surface.id()), beside, "{y}, the dock from {}", now.at.1);
+    }
+    assert!(t.d.p.running(), "{}", t.d.p.log());
+}

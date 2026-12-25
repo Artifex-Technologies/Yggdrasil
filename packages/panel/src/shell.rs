@@ -1,5 +1,7 @@
 //! What the bar and the dock show and where things are: pure layout and drawing, no Wayland.
 
+use std::borrow::Cow;
+
 use resvg::tiny_skia::Pixmap;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -7,11 +9,12 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_h
 
 use crate::apps::{self, App};
 use crate::barplan::{self, Fold, Item, Show, Which};
+use crate::dock::{self, Held, Layout, Part};
 use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::pills;
 use crate::tones;
-use yggdrasil_conf::{ColorMode, DockPos, PanelConf, TaskbarEdge};
+use yggdrasil_conf::{ColorMode, PanelConf, TaskbarEdge};
 
 // Window state flags (as the panel keeps them; set from wlr-foreign-toplevel's states).
 pub const ST_ACTIVE: u32 = 0x1;
@@ -28,6 +31,8 @@ pub struct Look {
     pub text: Rgba,
     pub dim: Rgba,
     pub hover: Rgba,
+    /// Between two parts of the dock.
+    pub line: Rgba,
 }
 
 /// Dark or light, tinted with the accent ("theme") or plain ("neutral"), at an opacity
@@ -36,7 +41,14 @@ pub struct Look {
 /// text, the dim text and lines light enough to meet the levels of `yggdrasil_conf::contrast`.
 pub fn look(mode: ColorMode, opacity: u32, dark: bool) -> Look {
     if paint::high_contrast() {
-        return Look { bg: tones::BLACK, border: paint::HC_LINE, text: paint::HC_TEXT, dim: paint::HC_DIM, hover: paint::HC_HOVER };
+        return Look {
+            bg: tones::BLACK,
+            border: paint::HC_LINE,
+            text: paint::HC_TEXT,
+            dim: paint::HC_DIM,
+            hover: paint::HC_HOVER,
+            line: paint::HC_LINE,
+        };
     }
     let t = tones::of(dark);
     let ground = match mode {
@@ -52,6 +64,7 @@ pub fn look(mode: ColorMode, opacity: u32, dark: bool) -> Look {
         text: t.shelf_text,
         dim: t.shelf_dim,
         hover: tones::veil(dark, 34, 30),
+        line: t.shelf_line,
     }
 }
 
@@ -63,14 +76,6 @@ pub const NOTCH_W: f32 = 150.0;
 /// bigger, pills, text and icons alike).
 pub fn bar_h(c: &PanelConf) -> u32 {
     (BAR_H as f32 * paint::zoom(c)).round() as u32
-}
-const GAP: f32 = 10.0;
-const PAD_X: f32 = 14.0;
-const PAD_TOP: f32 = 9.0;
-
-/// The dock's height for an icon size: the icon, padding above and room for the running dot below.
-pub fn dock_h(icon: u32) -> u32 {
-    icon + 24
 }
 
 pub struct Win {
@@ -193,6 +198,7 @@ pub struct Model {
     pub apps: Counted<Vec<App>>,
     pub pinned: Vec<String>,
     pub wins: Vec<Win>,
+    pub dock: dock::Memory,
     /// The time (24 hours) and the date ("Sun 19 Dec").
     pub clock: String,
     /// The time for the calendar: seconds too in 24-hour mode ("16:41:23").
@@ -338,14 +344,38 @@ pub struct DockItem {
     pub icon: String,
     /// Indices into Model::wins.
     pub wins: Vec<usize>,
-    pub pinned: bool,
+    pub part: Part,
     pub active: bool,
 }
 
-/// Pinned apps first (in order), then every other running app, one icon per app.
+/// The id of a window's app in the dock.
+fn dock_id(m: &Model, w: &Win) -> String {
+    app_of(&m.apps, w).map(|a| a.id.clone()).unwrap_or_else(|| w.match_id())
+}
+
+/// The apps with a window go into the order of opening, or out of it.
+pub fn note_opened(m: &mut Model) {
+    let now: Vec<String> = m.wins.iter().filter(|w| w.listed()).map(|w| dock_id(m, w)).collect();
+    m.dock.open(&now);
+}
+
+/// The pinned list with the app that is being dragged where it would go. One that is not installed cannot be pinned: the dock would
+/// not show it there.
+pub fn dragged(m: &Model) -> Cow<'_, [String]> {
+    let app = |id: &String| m.apps.iter().any(|a| a.id == *id);
+    match &m.dock.held {
+        Some(Held { id, slot: Some(slot) }) if app(id) => {
+            let shown: Vec<String> = m.pinned.iter().filter(|id| app(id)).cloned().collect();
+            dock::with_at(&m.pinned, &shown, id, *slot).into()
+        }
+        _ => (&m.pinned[..]).into(),
+    }
+}
+
+/// The pinned apps in their order, then the other open apps in the order in which they were opened, one icon per app, then the Trash.
 pub fn dock_items(m: &Model) -> Vec<DockItem> {
     let mut items: Vec<DockItem> = vec![];
-    for id in &m.pinned {
+    for id in dragged(m).iter() {
         let app = m.apps.iter().find(|a| &a.id == id);
         let Some(app) = app else { continue };
         items.push(DockItem {
@@ -353,20 +383,21 @@ pub fn dock_items(m: &Model) -> Vec<DockItem> {
             name: app.name.clone(),
             icon: app.icon.clone(),
             wins: vec![],
-            pinned: true,
+            part: Part::Pinned,
             active: false,
         });
     }
+    let pinned = items.len();
     for (i, w) in m.wins.iter().enumerate().filter(|(_, w)| w.listed()) {
         let app = app_of(&m.apps, w);
-        let id = app.map(|a| a.id.clone()).unwrap_or_else(|| w.match_id());
+        let id = dock_id(m, w);
         let pos = items.iter().position(|it| it.app_id == id).unwrap_or_else(|| {
             items.push(DockItem {
                 app_id: id.clone(),
                 name: app.map(|a| a.name.clone()).unwrap_or_else(|| w.app_id.clone()),
                 icon: app.map(|a| a.icon.clone()).unwrap_or_else(|| apps::fallback_icon(&w.match_id())),
                 wins: vec![],
-                pinned: false,
+                part: Part::Open,
                 active: false,
             });
             items.len() - 1
@@ -376,16 +407,24 @@ pub fn dock_items(m: &Model) -> Vec<DockItem> {
             items[pos].active = true;
         }
     }
+    items[pinned..].sort_by_key(|it| m.dock.since(&it.app_id));
     // The trash sits at the right end, like on a Mac and in Windows' recycle bin.
     items.push(DockItem {
         app_id: TRASH_ID.into(),
         name: "Trash".into(),
         icon: if m.trash_full { "user-trash-full" } else { "user-trash" }.into(),
         wins: vec![],
-        pinned: true,
+        part: Part::Trash,
         active: false,
     });
     items
+}
+
+/// Where the items are in a dock with this much `room` along its edge.
+pub fn dock_layout(m: &Model, items: &[DockItem], room: u32) -> Layout {
+    let parts: Vec<Part> = items.iter().map(|it| it.part).collect();
+    let lifted = m.dock.held.as_ref().is_some_and(|h| !m.pinned.contains(&h.id));
+    Layout::new(&parts, lifted, m.conf.dock_icon, m.conf.dock_pos, room)
 }
 
 /// The battery's bar add-on (yggdrasil-battery.conf, installed with Settings): its pill goes beside the clock.
@@ -434,39 +473,6 @@ pub fn dock_peeks(edge: TaskbarEdge, out: (f32, f32, f32, f32), reach: f32, (px,
         from_edge <= reach
     } else {
         from_edge <= 2.0
-    }
-}
-
-/// Which dock slot (an index into `dock_items`) is under `along`, the pointer's place along the dock in logical pixels.
-pub fn dock_slot(along: f32, icon: u32) -> usize {
-    ((along - PAD_X + GAP / 2.0) / (icon as f32 + GAP)).floor().max(0.0) as usize
-}
-
-/// The pinned list with `id` moved to where the pinned app `shown[slot]` is now (`shown`: the pinned apps the dock shows, in
-/// order; a pinned app that is not installed is not shown but keeps its place in the list). A slot past the last shown app
-/// means the last one.
-pub fn reorder_pinned(pinned: &[String], shown: &[String], id: &str, slot: usize) -> Vec<String> {
-    let Some(target) = shown.get(slot.min(shown.len().saturating_sub(1))) else { return pinned.to_vec() };
-    let (Some(from), Some(to)) = (pinned.iter().position(|p| p == id), pinned.iter().position(|p| p == target)) else {
-        return pinned.to_vec();
-    };
-    if from == to {
-        return pinned.to_vec();
-    }
-    let mut out = pinned.to_vec();
-    let moved = out.remove(from);
-    out.insert(to, moved);
-    out
-}
-
-/// The dock's size in logical pixels for the current items: wide on the bottom, tall on a side.
-pub fn dock_size(items: &[DockItem], icon: u32, pos: DockPos) -> (u32, u32) {
-    let n = items.len().max(1) as f32;
-    let len = (PAD_X * 2.0 + n * icon as f32 + (n - 1.0) * GAP).ceil() as u32;
-    if pos.vertical() {
-        (dock_h(icon), len)
-    } else {
-        (len, dock_h(icon))
     }
 }
 
@@ -1980,49 +1986,64 @@ pub fn apps_key(k: &mut Key, m: &Model) {
 }
 
 /// What `paint_dock` draws from.
-pub fn dock_key(k: &mut Key, m: &Model, hover: Option<usize>) {
-    k.add(hover);
+pub fn dock_key(k: &mut Key, m: &Model, layout: &Layout, hover: Option<usize>) {
+    k.add((hover, &m.dock.held, layout));
     apps_key(k, m);
 }
 
-pub fn paint_dock(pix: &mut Pixmap, s: f32, m: &Model, fonts: &Fonts, icons: &mut Icons, hover: Option<usize>) -> Vec<Hit> {
-    let (w, h) = (pix.width() as f32, pix.height() as f32);
+/// Draws the dock's `items` where the `layout` has them.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
+pub fn paint_dock(
+    pix: &mut Pixmap,
+    s: f32,
+    m: &Model,
+    items: &[DockItem],
+    layout: &Layout,
+    fonts: &Fonts,
+    icons: &mut Icons,
+    hover: Option<usize>,
+) -> Vec<Hit> {
+    let px = |(x, y, w, h): dock::Rect| (x * s, y * s, w * s, h * s);
+    let vertical = m.conf.dock_pos.vertical();
     pix.fill(paint::color((0, 0, 0, 0)));
     let lk = look(m.conf.dock_color, m.conf.dock_opacity, m.dark);
-    let icon = m.conf.dock_icon as f32;
+    let icon = layout.in_use() as f32;
     if lk.bg.3 > 0 {
         let r = (icon * 0.4).max(14.0) * s;
-        paint::fill_rounded(pix, 0.5 * s, 0.5 * s, w - s, h - s, r, lk.bg);
-        paint::stroke_rounded(pix, 0.5 * s, 0.5 * s, w - s, h - s, r, s, lk.border);
+        let (x, y, w, h) = px(layout.shelf());
+        paint::fill_rounded(pix, x + 0.5 * s, y + 0.5 * s, w - s, h - s, r, lk.bg);
+        paint::stroke_rounded(pix, x + 0.5 * s, y + 0.5 * s, w - s, h - s, r, s, lk.border);
     }
-    let items = dock_items(m);
+    for line in layout.lines() {
+        // on whole pixels, or it is a pale one twice as thick
+        let (x, y, w, h) = px(line);
+        paint::fill_rounded(pix, x.round(), y.round(), w.round().max(1.0), h.round().max(1.0), 0.0, lk.line);
+    }
     let mut hits = vec![];
     let isz = (icon * s) as u32;
-    let pos = m.conf.dock_pos;
-    // Along the dock's length the icons run from `PAD_X`; across it they sit `PAD_TOP` from the
-    // side that faces the screen (the top of a bottom dock), leaving the running dot room on the edge side.
-    let mut along = PAD_X * s;
-    let across = match pos {
-        DockPos::Bottom | DockPos::Right => PAD_TOP * s,
-        DockPos::Left => (dock_h(m.conf.dock_icon) as f32 - icon - PAD_TOP) * s,
-    };
-    for it in items.iter() {
-        let (x, y) = if pos.vertical() { (across, along) } else { (along, across) };
-        let rect = (x - 4.0 * s, y - 4.0 * s, icon * s + 8.0 * s, icon * s + 8.0 * s);
+    // (as large as an icon of 44 px has them)
+    let (tile_round, letter_round) = ((icon * 0.3).min(12.0) * s, (icon * 0.25).min(11.0) * s);
+    for (place, it) in layout.places().map(|(place, item)| (place, &items[item])) {
+        let ((x, y, _, _), tile, cell) = (px(layout.icon(place)), px(layout.tile(place)), px(layout.cell(place)));
         let slots = if it.wins.is_empty() { vec![] } else { dot_slots(it.wins.len(), icon * s, 4.4 * s, 3.2 * s) };
         // this item's hits: its dots (when it has several windows), then the icon itself
         let span = hits.len()..hits.len() + if it.wins.len() > 1 { slots.len() } else { 0 } + 1;
-        if m.ask_lit && it.wins.iter().any(|&wi| asks(&m.wins[wi].app_id)) {
-            paint_ask(pix, rect, s, ask_colour(m.dark, yggdrasil_conf::integrations::default_highlight()));
-        } else if hover.is_some_and(|h| span.contains(&h)) {
-            paint::fill_rounded(pix, rect.0, rect.1, rect.2, rect.3, 12.0 * s, lk.hover);
+        // (the pointer is not looked at during a drag)
+        let lit = match &m.dock.held {
+            Some(held) => held.id == it.app_id,
+            None => hover.is_some_and(|h| span.contains(&h)),
+        };
+        let blinks = m.ask_lit && it.wins.iter().any(|&wi| asks(&m.wins[wi].app_id));
+        let ground = blinks.then(|| ask_colour(m.dark, yggdrasil_conf::integrations::default_highlight()));
+        if let Some(ground) = ground.or(lit.then_some(lk.hover)) {
+            paint::fill_rounded(pix, tile.0, tile.1, tile.2, tile.3, tile_round, ground);
         }
         match icons.get_app(&it.icon, isz) {
             Some(p) => paint::draw_pixmap(pix, p, x.round() as i32, y.round() as i32),
             None => {
                 // No icon in the theme: a tile in a deep shade of the accent with the app's first letter.
                 let (tile, ink) = paint::letter_tile();
-                paint::fill_rounded(pix, x, y, icon * s, icon * s, 11.0 * s, tile);
+                paint::fill_rounded(pix, x, y, icon * s, icon * s, letter_round, tile);
                 let letter: String = it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
                 let size = icon * 0.5 * s;
                 let lw = paint::text_width(&fonts.bold, size, &letter);
@@ -2033,19 +2054,14 @@ pub fn paint_dock(pix: &mut Pixmap, s: f32, m: &Model, fonts: &Fonts, icons: &mu
         // than the icon (past that the last two merge into an oval).
         if !it.wins.is_empty() {
             let active = it.wins.iter().position(|&wi| m.wins[wi].active());
-            let edge = match pos {
-                DockPos::Bottom => h - 8.0 * s,
-                DockPos::Left => 8.0 * s,
-                DockPos::Right => w - 8.0 * s,
-            };
-            let mid = if pos.vertical() { y } else { x } + icon * s / 2.0;
+            let (mid, edge) = layout.foot(place);
+            let (mid, edge) = (mid * s, edge * s);
             let total = slots.last().map(|d| d.end).unwrap_or(0.0);
             for d in &slots {
                 let lit = active.is_some_and(|a| a >= d.first && a <= d.last);
                 let c = if lit { lk.text } else { lk.dim };
                 let (a, b) = (mid - total / 2.0 + d.start, mid - total / 2.0 + d.end);
-                let (rx, ry, rw, rh) =
-                    if pos.vertical() { (edge - 4.0 * s, a, 8.0 * s, b - a) } else { (a, edge - 4.0 * s, b - a, 8.0 * s) };
+                let (rx, ry, rw, rh) = if vertical { (edge - 4.0 * s, a, 8.0 * s, b - a) } else { (a, edge - 4.0 * s, b - a, 8.0 * s) };
                 paint::fill_rounded(pix, rx, ry, rw, rh, rw.min(rh) / 2.0, c);
                 // a click on a merged oval goes to the next window it stands for
                 let target = match active {
@@ -2054,18 +2070,14 @@ pub fn paint_dock(pix: &mut Pixmap, s: f32, m: &Model, fonts: &Fonts, icons: &mu
                 };
                 let pad = (d.end - d.start).max(8.0 * s);
                 let cut = pad - (d.end - d.start);
-                let rect = if pos.vertical() {
-                    (edge - 6.0 * s, a - cut / 2.0, 12.0 * s, pad)
-                } else {
-                    (a - cut / 2.0, edge - 6.0 * s, pad, 12.0 * s)
-                };
+                let rect =
+                    if vertical { (edge - 6.0 * s, a - cut / 2.0, 12.0 * s, pad) } else { (a - cut / 2.0, edge - 6.0 * s, pad, 12.0 * s) };
                 if it.wins.len() > 1 {
                     hits.push(Hit { rect, action: Action::DockWin(it.app_id.clone(), it.wins[target]) });
                 }
             }
         }
-        hits.push(Hit { rect, action: Action::Dock(it.app_id.clone()) });
-        along += (icon + GAP) * s;
+        hits.push(Hit { rect: cell, action: Action::Dock(it.app_id.clone()) });
     }
     hits
 }
@@ -2094,23 +2106,6 @@ mod tests {
         assert!(!full_screen(ST_FULLSCREEN | ST_MINIMIZED) && !full_screen(ST_ACTIVE) && !full_screen(0));
     }
 
-    fn ids(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn a_dragged_dock_icon_takes_the_place_of_the_one_under_the_pointer() {
-        let pinned = ids(&["a", "b", "c", "d"]);
-        assert_eq!(super::reorder_pinned(&pinned, &pinned, "a", 2), ids(&["b", "c", "a", "d"]));
-        assert_eq!(super::reorder_pinned(&pinned, &pinned, "d", 0), ids(&["d", "a", "b", "c"]));
-        assert_eq!(super::reorder_pinned(&pinned, &pinned, "b", 1), pinned);
-        // past the last pinned app (a running app or the trash): the end of the pinned ones
-        assert_eq!(super::reorder_pinned(&pinned, &pinned, "a", 9), ids(&["b", "c", "d", "a"]));
-        // "x" is pinned but not installed, so not shown: it keeps its place
-        let with_missing = ids(&["a", "x", "b", "c"]);
-        assert_eq!(super::reorder_pinned(&with_missing, &ids(&["a", "b", "c"]), "c", 1), ids(&["a", "x", "c", "b"]));
-    }
-
     #[test]
     fn an_app_is_found_by_its_keywords_after_the_names() {
         let agora = crate::apps::parse_entry(
@@ -2135,15 +2130,6 @@ mod tests {
         for q in ["Finder", "File Explorer", "explorer", "files", "file manager"] {
             assert!(found(q), "{q} does not find Minos");
         }
-    }
-
-    #[test]
-    fn the_dock_slot_changes_halfway_through_the_gap() {
-        // icons of 48 from 14, 10 apart: the first spans 14..62, the second 72..120
-        assert_eq!(super::dock_slot(0.0, 48), 0);
-        assert_eq!(super::dock_slot(66.9, 48), 0);
-        assert_eq!(super::dock_slot(67.1, 48), 1);
-        assert_eq!(super::dock_slot(119.0, 48), 1);
     }
 
     #[test]
@@ -2200,6 +2186,7 @@ mod tests {
             apps: Default::default(),
             pinned: vec![],
             wins: vec![],
+            dock: Default::default(),
             clock: String::new(),
             clock_secs: "05:03:11".into(),
             date: String::new(),
@@ -2264,6 +2251,7 @@ mod tests {
             apps: vec![app("minos", "Minos"), app("vivaldi-stable", "Vivaldi")].into(),
             pinned: vec!["vivaldi-stable".into(), "ghost".into(), "minos".into()],
             wins: vec![],
+            dock: Default::default(),
             clock: String::new(),
             clock_secs: String::new(),
             date: String::new(),
@@ -2288,7 +2276,7 @@ mod tests {
         };
         let items = dock_items(&m);
         assert_eq!(items.iter().map(|i| i.app_id.as_str()).collect::<Vec<_>>(), vec!["vivaldi-stable", "minos", TRASH_ID]); // the trash is always last
-        assert!(items.iter().all(|i| i.pinned && i.wins.is_empty()));
+        assert_eq!(items.iter().map(|i| i.part).collect::<Vec<_>>(), [Part::Pinned, Part::Pinned, Part::Trash]);
     }
 
     #[test]
@@ -2375,24 +2363,6 @@ mod tests {
     }
 
     #[test]
-    fn dock_width_grows_with_items() {
-        let one = dock_size(
-            &[DockItem { app_id: "a".into(), name: "A".into(), icon: "a".into(), wins: vec![], pinned: true, active: false }],
-            44,
-            DockPos::Bottom,
-        );
-        let it = |n: &str| DockItem { app_id: n.into(), name: n.into(), icon: n.into(), wins: vec![], pinned: true, active: false };
-        let three = dock_size(&[it("a"), it("b"), it("c")], 44, DockPos::Bottom);
-        let side = dock_size(&[it("a"), it("b"), it("c")], 44, DockPos::Left);
-        assert_eq!((side.0, side.1), (three.1, three.0)); // a side dock is the bottom dock turned on its end
-        assert!(three.0 > one.0);
-        assert_eq!(one.1, dock_h(44));
-        assert_eq!(three.0 - one.0, 2 * (44 + GAP as u32));
-        assert!(dock_size(&[it("a")], 64, DockPos::Bottom).0 > one.0 && dock_size(&[it("a")], 64, DockPos::Bottom).1 > one.1);
-        // bigger icons, bigger dock
-    }
-
-    #[test]
     fn looks_follow_style_and_opacity() {
         let dark = look(ColorMode::Theme, 69, true);
         let light = look(ColorMode::Theme, 69, false);
@@ -2422,6 +2392,7 @@ mod tests {
             apps: Default::default(),
             pinned: vec![],
             wins: vec![],
+            dock: Default::default(),
             clock: "12:34".into(),
             clock_secs: "12:34:56".into(),
             date: "Wed 2 Dec".into(),
@@ -2499,6 +2470,100 @@ mod tests {
         assert_eq!(bar_h(&huge), (28.0 * paint::ZOOM_MAX).round() as u32);
     }
 
+    /// A model with these apps installed, the first `pinned` of them in the dock.
+    fn docked(apps: usize, pinned: usize) -> Model {
+        let mut m = crate::quick::tests_model();
+        let ids: Vec<String> = (0..apps).map(|i| format!("app{i}")).collect();
+        *m.apps = ids.iter().map(|id| app(id, id)).collect();
+        m.pinned = ids[..pinned].to_vec();
+        m
+    }
+
+    #[test]
+    fn a_dragged_app_is_shown_where_it_would_go() {
+        let mut m = docked(3, 2);
+        let shown = |m: &Model| dock_items(m).into_iter().map(|it| (it.app_id, it.part)).collect::<Vec<_>>();
+        let held = |id: &str, slot| Some(Held { id: id.into(), slot });
+        let pinned = |ids: &[&str]| {
+            let apps = ids.iter().map(|id| (id.to_string(), Part::Pinned));
+            apps.chain([(TRASH_ID.to_string(), Part::Trash)]).collect::<Vec<_>>()
+        };
+        for (id, slot, want) in [
+            ("app2", Some(1), &["app0", "app2", "app1"][..]),
+            ("app0", Some(1), &["app1", "app0"]),
+            ("app0", None, &["app0", "app1"]),
+            ("not installed", Some(0), &["app0", "app1"]),
+        ] {
+            m.dock.held = held(id, slot);
+            assert_eq!(shown(&m), pinned(want), "{id} at {slot:?}");
+        }
+        assert_eq!(m.pinned, ["app0", "app1"], "nothing is pinned before it is let go");
+    }
+
+    /// The shelf, the lines and what can be clicked are where the layout says, on every edge, also when the icons got smaller; beside
+    /// the shelf nothing is drawn.
+    #[test]
+    fn the_dock_is_drawn_where_its_layout_has_it() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::none();
+        use yggdrasil_conf::DockPos;
+        for dock_pos in [DockPos::Bottom, DockPos::Left, DockPos::Right] {
+            for (pinned, s) in [(3, 1.0), (30, 1.0), (30, 1.5)] {
+                let mut m = docked(pinned, pinned);
+                m.conf = PanelConf { dock_pos, dock_opacity: 100, ..m.conf };
+                let items = dock_items(&m);
+                let layout = dock_layout(&m, &items, 1000);
+                let (w, h) = layout.size();
+                let mut pix = Pixmap::new((w as f32 * s) as u32, (h as f32 * s) as u32).unwrap();
+                let hits = paint_dock(&mut pix, s, &m, &items, &layout, &fonts, &mut icons, None);
+                let what = format!("{pinned} apps on the {dock_pos:?} at {s}");
+                assert_eq!(hits.len(), pinned + 1, "{what}");
+                for (place, _) in layout.places() {
+                    let (x, y, w, h) = layout.icon(place);
+                    let over = hits.iter().position(|hit| hit.contains((x + w / 2.0) * s, (y + h / 2.0) * s));
+                    assert_eq!(over, Some(place), "{what}");
+                }
+                let at = |x: f32, y: f32| pix.pixel((x * s) as u32, (y * s) as u32).unwrap();
+                let (sx, sy, sw, sh) = layout.shelf();
+                let ground = if dock_pos.vertical() { at(sx + sw / 2.0, 6.0) } else { at(6.0, sy + sh / 2.0) };
+                assert_eq!(ground.alpha(), 255, "{what}: the shelf");
+                for (x, y, w, h) in layout.lines() {
+                    assert_ne!(at(x + w / 2.0, y + h / 2.0), ground, "{what}: the line");
+                }
+                for (x, y) in
+                    [(1.0, h as f32 / 2.0), (w as f32 - 1.0, h as f32 / 2.0), (w as f32 / 2.0, 1.0), (w as f32 / 2.0, h as f32 - 1.0)]
+                {
+                    let on = x >= sx && x < sx + sw && y >= sy && y < sy + sh;
+                    assert_eq!(at(x, y).alpha() > 0, on, "{what}: {x}, {y} and the shelf {:?}", layout.shelf());
+                }
+            }
+        }
+    }
+
+    /// The line between two parts of the dock is to be seen on the shelf at least as well as the shelf's own edge, whatever wallpaper
+    /// shows through it.
+    #[test]
+    fn the_line_in_the_dock_is_seen_on_every_wallpaper() {
+        let over = |c: Rgba, on: [u8; 3]| {
+            let a = f32::from(c.3) / 255.0;
+            [(c.0, on[0]), (c.1, on[1]), (c.2, on[2])].map(|(c, on)| (f32::from(c) * a + f32::from(on) * (1.0 - a)).round() as u8)
+        };
+        for s in &yggdrasil_conf::scheme::SCHEMES {
+            tones::set_scheme(s.id);
+            for (dark, mode) in
+                [(true, ColorMode::Theme), (true, ColorMode::Neutral), (false, ColorMode::Theme), (false, ColorMode::Neutral)]
+            {
+                let lk = look(mode, PanelConf::default().dock_opacity, dark);
+                for wall in [[0; 3], [255; 3], [128; 3], [200, 40, 40], [40, 90, 200]] {
+                    let ground = over(lk.bg, wall);
+                    let [line, edge] = [lk.line, lk.border].map(|c| yggdrasil_conf::contrast::ratio(over(c, ground), ground));
+                    assert!(line >= 1.4 && line >= edge, "{}, dark {dark}, on {wall:?}: {line:.2}:1, the edge {edge:.2}:1", s.id);
+                }
+            }
+        }
+        tones::set_scheme("");
+    }
+
     /// With high contrast every colour pair the bar, dock, start menu, calendar and pop-ups draw meets the levels the egui apps'
     /// high contrast is held to (`yggdrasil_conf::contrast`, the same check as yggdrasil-ui's test), and the bar's pills are
     /// opaque black even when the bar is set fully see-through.
@@ -2521,6 +2586,7 @@ mod tests {
                 at(lk.dim, bg, TEXT, &format!("dim text on the {name}"));
             }
             at(lk.border, lk.bg, LINES, "the dock's edge");
+            at(lk.line, lk.bg, LINES, "the line between two parts of the dock");
             // the add-ons' warnings on a pill
             at((240, 96, 96, 255), lk.bg, STATUS, "an add-on's alert");
             at((232, 176, 72, 255), lk.bg, STATUS, "an add-on's warning");

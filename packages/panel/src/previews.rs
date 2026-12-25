@@ -17,6 +17,7 @@ use resvg::tiny_skia::Pixmap;
 use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons};
 use crate::shell::Model;
+use crate::taskbar::Hang;
 use crate::tones;
 use crate::trayui::{Rect, RowAct};
 
@@ -214,9 +215,9 @@ pub fn thumb_box() -> (f32, f32) {
     (THUMB_W, THUMB_H)
 }
 
-/// Where the card and each tile go: the card centred over `anchor_x` (kept on screen), at the bottom of a `w` x `h` surface, or
-/// (the Windows-style layout) beside the taskbar where `hang` says; tiles in rows of up to `PER_ROW`. Pure, for tests.
-pub fn layout(w: f32, h: f32, anchor_x: f32, hang: Option<&crate::taskbar::Hang>, n: usize) -> (Rect, Vec<Rect>) {
+/// Where the card and each tile go on a `w` x `h` surface: the card beside the dock or the taskbar where `hang` says, the tiles in rows
+/// of up to `PER_ROW`. Pure, for tests.
+pub fn layout(w: f32, h: f32, hang: &Hang, n: usize) -> (Rect, Vec<Rect>) {
     if n == 0 {
         return ((0.0, 0.0, 0.0, 0.0), vec![]);
     }
@@ -225,10 +226,7 @@ pub fn layout(w: f32, h: f32, anchor_x: f32, hang: Option<&crate::taskbar::Hang>
     let rows = n.div_ceil(per_row);
     let cw = per_row as f32 * TILE_W + 2.0 * PAD;
     let ch = rows as f32 * (TILE_H + PAD) + PAD;
-    let (cx, cy) = match hang {
-        Some(hang) => hang.place((w, h), (cw, ch)),
-        None => ((anchor_x - cw / 2.0).clamp(8.0, (w - cw - 8.0).max(8.0)), (h - ch - 4.0).max(3.0)),
-    };
+    let (cx, cy) = hang.place((w, h), (cw, ch));
     let tiles = (0..n)
         .map(|k| (cx + PAD + (k % per_row) as f32 * TILE_W, cy + PAD + (k / per_row) as f32 * (TILE_H + PAD), TILE_W - 6.0, TILE_H))
         .collect();
@@ -241,8 +239,8 @@ pub fn cross_rect(tile: Rect) -> Rect {
 }
 
 /// What it is drawn from.
-pub fn key(k: &mut Key, anchor_x: f32, app_id: &str, m: &Model, thumbs: &Counted<HashMap<String, Pixmap>>) {
-    k.add((anchor_x, app_id, &m.hang, thumbs));
+pub fn key(k: &mut Key, app_id: &str, m: &Model, thumbs: &Counted<HashMap<String, Pixmap>>) {
+    k.add((app_id, &m.hang, thumbs));
     let Some(item) = crate::shell::dock_items(m).into_iter().find(|i| i.app_id == app_id) else { return };
     for w in item.wins.iter().filter_map(|w| m.wins.get(*w)) {
         k.add((&w.uuid, &w.app_id, &w.title, w.active(), w.minimized()));
@@ -255,7 +253,6 @@ pub fn key(k: &mut Key, anchor_x: f32, app_id: &str, m: &Model, thumbs: &Counted
 pub fn paint(
     pix: &mut Pixmap,
     s: f32,
-    anchor_x: f32,
     app_id: &str,
     model: &Model,
     thumbs: &HashMap<String, Pixmap>,
@@ -269,9 +266,10 @@ pub fn paint(
     let (bg, text, dim) = (tones::at(t.card, if dark { 246 } else { 248 }), t.text, t.dim);
     let (border, hover, well) = (tones::veil(dark, 34, 30), tones::veil(dark, 20, 14), tones::veil(dark, 12, 10));
     let items = crate::shell::dock_items(model);
-    let Some(item) = items.iter().find(|i| i.app_id == app_id) else { return ((0.0, 0.0, 0.0, 0.0), vec![]) };
+    let item = items.iter().find(|i| i.app_id == app_id);
+    let (Some(item), Some(hang)) = (item, &model.hang) else { return ((0.0, 0.0, 0.0, 0.0), vec![]) };
     let wins = item.wins.clone();
-    let (card, tiles) = layout(w, h, anchor_x, model.hang.as_ref(), wins.len());
+    let (card, tiles) = layout(w, h, hang, wins.len());
     if tiles.is_empty() {
         return (card, vec![]);
     }
@@ -406,17 +404,18 @@ mod tests {
 
     #[test]
     fn the_card_sits_over_the_icon_and_wraps_after_six() {
-        let (card, tiles) = layout(3440.0, 400.0, 1720.0, None, 2);
+        let over = |along| Hang { edge: yggdrasil_conf::TaskbarEdge::Bottom, along, inset: 0.0 };
+        let (card, tiles) = layout(3440.0, 400.0, &over(1720.0), 2);
         assert_eq!(tiles.len(), 2);
         assert!((card.0 + card.2 / 2.0 - 1720.0).abs() < 1.0, "centred over the icon");
         assert!(card.1 + card.3 <= 400.0 - 4.0);
-        let (_, t7) = layout(3440.0, 800.0, 1720.0, None, 7);
+        let (_, t7) = layout(3440.0, 800.0, &over(1720.0), 7);
         assert_eq!(t7[6].0, t7[0].0, "the seventh starts a new row");
         assert!(t7[6].1 > t7[0].1);
         // near the left edge, kept on screen; a narrow screen fits fewer per row
-        let (c, _) = layout(3440.0, 400.0, 20.0, None, 3);
-        assert_eq!(c.0, 8.0);
-        let (_, narrow) = layout(600.0, 900.0, 300.0, None, 4);
+        let (c, _) = layout(3440.0, 400.0, &over(20.0), 3);
+        assert_eq!(c.0, crate::taskbar::MARGIN);
+        let (_, narrow) = layout(600.0, 900.0, &over(300.0), 4);
         assert!(narrow[2].1 > narrow[0].1);
         assert!(cross_rect(tiles[0]).0 + cross_rect(tiles[0]).2 <= tiles[0].0 + tiles[0].2);
     }

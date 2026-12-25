@@ -35,10 +35,13 @@
 //! pop-up stays (7 s), and YGGDRASIL_PANEL_SEEN_MS, how long a question is there before it takes a press (half a second). The
 //! tests of a wallpaper that goes through the day (apps/day.rs) tell the panel and the lock screen what time it is in the same way:
 //! YGGDRASIL_TEST_TIME names a file with it.
+//! The dock's icons, its three parts and its cards on every edge: apps/dock.rs.
 
 mod common;
 #[path = "apps/day.rs"]
 mod day;
+#[path = "apps/dock.rs"]
+mod dock;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -64,6 +67,9 @@ const RED: u32 = 0xffff0000;
 const RGB_BLUE: (u8, u8, u8) = (0, 0, 255);
 /// The panel's file for a wallpaper that is not there: a debug build takes seconds to draw a picture.
 const NO_PICTURE: &str = "/no/picture.png\n";
+
+/// What a line between two parts of the dock adds to its length: itself, and the gap on its other side.
+const LINE: i32 = 11;
 
 /// The room the compositor leaves free for windows on an output (its `free` list), checked against the bar and the dock: below
 /// the bar, above the dock.
@@ -2264,9 +2270,9 @@ fn the_docks_window_list_shows_pictures_of_the_windows() {
     w.surface.damage_buffer(0, 0, 400, 300);
     w.surface.commit();
     c.roundtrip();
-    // two icons (the window's app and the trash): 14 on each side, 10 between
+    // two icons (the window's app and the trash): 14 on each side, 10 between, and the line
     wait_for(&comp, &mut p, 10, "the window's icon in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10 + LINE)
     });
     std::thread::sleep(Duration::from_millis(300));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
@@ -2390,7 +2396,7 @@ fn the_docks_window_list_shows_an_x11_windows_picture() {
     x.map_window(win).unwrap();
     x.flush().unwrap();
     wait_for(&comp, &mut p, 10, "the X11 window's icon in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10 + LINE)
     });
     std::thread::sleep(Duration::from_millis(300));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
@@ -2447,7 +2453,7 @@ fn the_docks_window_list_goes_when_an_x11_game_goes_full_screen() {
     x.map_window(win).unwrap();
     x.flush().unwrap();
     wait_for(&comp, &mut p, 10, "the game's icon in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10 + LINE)
     });
     std::thread::sleep(Duration::from_millis(300));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
@@ -2511,7 +2517,7 @@ fn the_dock_shows_an_x11_programs_own_icon() {
     x.map_window(win).unwrap();
     x.flush().unwrap();
     wait_for(&comp, &mut p, 10, "the program in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10 + LINE)
     });
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
     let slot = (dock.at.0 + 14, dock.at.1 + 9, dock.size.1 - 24, dock.size.1 - 24);
@@ -3726,7 +3732,7 @@ fn the_panel_ticks_only_while_something_goes_on() {
     let w = c.window("test.viewer", "Viewer");
     c.draw(&w, (400, 300), BLUE);
     wait_for(&comp, &mut p, 10, "the window's icon in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == before + (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == before + (d.size.1 - 24) + 10 + LINE)
     });
     std::thread::sleep(Duration::from_millis(300));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
@@ -4107,8 +4113,9 @@ fn a_dock_emptied_by_hand_stays_empty() {
     let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")];
     let mut p = App::start(&comp, &panel, Some(&bus), &env);
     // this many icons, the Trash among them
-    let holds =
-        |c: &Compositor, n: i32| layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + n * (d.size.1 - 24) + (n - 1) * 10);
+    let holds = |c: &Compositor, n: i32| {
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + n * (d.size.1 - 24) + (n - 1) * (10 + LINE))
+    };
     wait_for(&comp, &mut p, LONG, "the dock with the app", |c| holds(c, 2));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
     let half = (dock.size.1 - 24) / 2;

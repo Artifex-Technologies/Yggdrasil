@@ -90,8 +90,8 @@ pub fn origin(edge: TaskbarEdge, screen: (f32, f32), size: (f32, f32)) -> (f32, 
 /// How far a press on the taskbar must move before it is a drag to another edge (logical pixels).
 pub const DRAG_START: f32 = 12.0;
 
-/// Where a menu or card the taskbar opened goes: beside the taskbar's `edge`, centred on `along` (the place along the taskbar it
-/// was opened from, in the pop-up's units: the pop-up's surface starts at the taskbar's inner edge, so along it the two agree).
+/// Where a menu or card that the taskbar or the dock opened goes: beside its `edge`, centred on `along` (the place along it that it
+/// was opened from, in the pop-up's units and counted from the start of the pop-up's surface).
 /// `inset`: the taskbar's thickness when it reserves no room (auto-hide), as the pop-up's surface then reaches under it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hang {

@@ -263,7 +263,9 @@ fn cards(dark: bool, fonts: &Fonts, icons: &mut Icons) -> Vec<(String, Vec<Seen>
         }
     }
     let mut none = Icons::none();
-    card("the dock".into(), &mut |pix| _ = shell::paint_dock(pix, 1.0, &m, fonts, &mut none, None));
+    let items = shell::dock_items(&m);
+    let layout = shell::dock_layout(&m, &items, 1280);
+    card("the dock".into(), &mut |pix| _ = shell::paint_dock(pix, 1.0, &m, &items, &layout, fonts, &mut none, None));
     let edge = yggdrasil_conf::TaskbarEdge::Bottom;
     card("the taskbar".into(), &mut |pix| _ = taskbar::paint(pix, 1.0, &m, edge, fonts, &mut none, None, &mut Default::default()));
     let item = |id, label: &str, enabled, checked| tray::MenuItem {

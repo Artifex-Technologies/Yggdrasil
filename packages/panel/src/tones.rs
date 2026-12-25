@@ -16,6 +16,8 @@ pub struct Tones {
     pub shelf_plain: Rgba,
     pub shelf_text: Rgba,
     pub shelf_dim: Rgba,
+    /// The line between two parts of the dock, seen through a little so it goes with the shelf over any wallpaper.
+    pub shelf_line: Rgba,
     /// The start menu.
     pub start: Rgba,
     pub start_line: Rgba,
@@ -51,6 +53,7 @@ const DARK: Tones = Tones {
     shelf_plain: (22, 22, 26, 255),
     shelf_text: (236, 230, 248, 255),
     shelf_dim: (178, 168, 200, 255),
+    shelf_line: (178, 168, 200, 110),
     start: (14, 15, 20, 255),
     start_line: (38, 39, 53, 255),
     start_field: (27, 28, 37, 255),
@@ -76,6 +79,7 @@ const LIGHT: Tones = Tones {
     shelf_plain: (246, 246, 249, 255),
     shelf_text: (28, 22, 44, 255),
     shelf_dim: (96, 88, 120, 255),
+    shelf_line: (96, 88, 120, 110),
     start: (248, 248, 251, 255),
     start_line: (214, 214, 224, 255),
     start_field: (234, 234, 242, 255),
@@ -111,6 +115,7 @@ impl Tones {
             shelf_plain: solid(c.strip),
             shelf_text: text,
             shelf_dim: dim,
+            shelf_line: at(dim, 110),
             start: solid(c.side),
             start_line: solid(c.border),
             start_field: solid(c.field),

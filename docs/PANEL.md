@@ -307,9 +307,28 @@ wake about 200 times a minute (about 100 with the screen-reader support off).
   turn-off, each minute of a fade, the end of a hand switch, at most an hour ahead) on a wall-clock timer, or until the other
   program writes its files or the time zone changes (inotify); without a schedule it does not wake at all.
 
+## The dock's parts, its size and its cards
+
+The dock has three parts with a thin line between them: the pinned apps in their own order (open or not), then the open apps that are
+not pinned, in the order they were opened, then the Trash. Where a part is empty there is no line, and an app that is not pinned leaves
+with its last window. After a restart of the panel the open apps stand in the order in which the compositor lists their windows.
+
+- **Dragging** (mouse, finger or pen) moves an app, and the gap shows where it goes. A pinned app moves among the pinned ones and stops at
+  the line. An open app dragged over the line is pinned where it is let go; let go in its own part it goes back to its place.
+- **It always fits**: when the icons do not fit along the edge (the bar takes from a side), they and the gaps between them get
+  smaller together, down to 16 px. If that is not enough, the last of the open apps are left out, then the last pinned ones; the Trash
+  stays. The room that the dock keeps free of windows is always that of the size chosen in Settings, so no window moves when an app
+  opens; the shelf itself is drawn as thick as its icons need.
+- **Its cards** (an app's menu, the list of its windows) stand beside their icon, towards the middle of the screen on every edge, and
+  stay on the screen. The pointer can cross from the icon to the card without closing it.
+
+`packages/panel/src/dock.rs` works out where everything in the dock is, for the painter, the pointer and the cards; nothing else does.
+Its tests go through sizes, lengths, scales and edges, and `packages/compositor/tests/apps/dock.rs` checks the dock on the headless
+compositor.
+
 ## The trash in the dock
 
-The Trash sits at the right end of the dock. A click opens it in Minos; a right click (or a long press) shows its menu:
+The Trash sits at the end of the dock (the lower end on a side). A click opens it in Minos; a right click (or a long press) shows its menu:
 **Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash shows
 only a small pop-up with the question ("Delete N items for good? This cannot be undone") and two buttons, **OK** and
 **Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: OK empties the trash and the icon turns
@@ -321,8 +340,8 @@ Windows-style layout, which has no trash icon on its taskbar; Minos still words 
 
 A tap is a left click (the app opens, comes forward or is minimized) and a long press (half a second) is the right click: the
 app's menu (new window, close, App settings, keep in dock; the Trash's: Open, Empty Trash). A finger cannot rest on an icon the way the pointer does to list
-the app's windows, so while the app runs its menu starts with **Show windows**, which opens that list (with the mouse too). A
-pinned app slid along the dock within that half second still moves to another place. `packages/panel/tests/touch.sh` checks
+the app's windows, so while the app runs its menu starts with **Show windows**, which opens that list (with the mouse too). An
+app slid along the dock within that half second is dragged. `packages/panel/tests/touch.sh` checks
 it on the headless compositor.
 
 ## The dock's auto-hide
