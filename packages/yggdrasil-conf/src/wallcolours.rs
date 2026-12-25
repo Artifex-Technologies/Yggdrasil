@@ -13,7 +13,7 @@
 
 use crate::contrast::{ratio, text_on, LINES, STATUS};
 use crate::scaler::{self, Picture};
-use crate::scheme::{Rgb, SCHEMES};
+use crate::scheme::{Rgb, Scheme, SCHEMES};
 use crate::wallfacts::Facts;
 use std::io::Result;
 use std::os::unix::fs::MetadataExt;
@@ -98,9 +98,11 @@ fn strongest(points: &[Rgb]) -> Option<Rgb> {
     Some(rgb(mean))
 }
 
-/// Whether an accent can be used in both styles: 3:1 on the usual pages, dark and light, and 4.5:1 for the text on it.
+/// Whether an accent can be used whatever the style and the scheme are: 3:1 on each scheme's page, dark and light, and 4.5:1 for the
+/// text on it.
 fn holds(c: Rgb) -> bool {
-    [true, false].iter().all(|dark| ratio(c, SCHEMES[0].colours(*dark).page) >= LINES) && ratio(text_on(c), c) >= STATUS
+    let page = |s: &Scheme, dark| ratio(c, s.colours(dark).page) >= LINES;
+    SCHEMES.iter().all(|s| page(s, true) && page(s, false)) && ratio(text_on(c), c) >= STATUS
 }
 
 /// The colour itself when it can be an accent; else the nearest lightness at which it can, in the same hue.
@@ -251,8 +253,7 @@ mod tests {
     }
 
     fn usable(c: Rgb, what: &str) {
-        for dark in [true, false] {
-            let page = SCHEMES[0].colours(dark).page;
+        for page in SCHEMES.iter().flat_map(|s| [true, false].map(|dark| s.colours(dark).page)) {
             assert!(ratio(c, page) >= 3.0, "{what}: {c:?} on {page:?} has {:.2}", ratio(c, page));
         }
         assert!(ratio(text_on(c), c) >= 4.5, "{what}: the text on {c:?} has {:.2}", ratio(text_on(c), c));

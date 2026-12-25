@@ -148,7 +148,7 @@ nothing runs after the one picture (`packages/panel/src/daywall.rs`).
 **Light or dark, and the accent, can go with the picture** (YGG-614; Settings > Appearance > Match wallpaper). The accent is the one
 in the picture's text file, or the color that the picture has most of: a clear color on a small part of it counts more than a pale
 sky, and a few stray points do not count. Its lightness is moved, and its hue kept, until it stands out at 3:1 on the dark and on
-the light ground and the text on it has 4.5:1 (`packages/yggdrasil-conf/src/wallcolours.rs`). A picture without color gives the
+the light ground of every color scheme and the text on it has 4.5:1 (`packages/yggdrasil-conf/src/wallcolours.rs`). A picture without color gives the
 usual accent. The style is light while the sun is up and dark after sunset with a picture that goes through the day, and with the
 slideshow; with a light chosen for the picture it is light for Day and dark for the others; any other picture counts as light or
 dark by its own brightness.

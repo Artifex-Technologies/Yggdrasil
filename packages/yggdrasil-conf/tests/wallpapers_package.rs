@@ -61,14 +61,18 @@ fn every_picture_has_a_complete_text_file() {
     assert_eq!(names.len(), pictures.len(), "no two are called the same");
 }
 
-/// Match wallpaper: each picture's accent can be used in both styles, with text on it. (Seen with --nocapture: the colours.)
+/// Match wallpaper: each picture's accent can be used in both styles of every scheme, with text on it. (Seen with --nocapture: the colours.)
 #[test]
 fn every_picture_gives_an_accent_that_can_be_used() {
     use yggdrasil_conf::{contrast, scheme::SCHEMES, wallcolours};
     for picture in wallpapers::pictures_in(&folder()) {
         let facts = Facts::of(&picture);
         let accent = wallcolours::said(&facts).unwrap();
-        let on = |dark: bool| contrast::ratio(accent, SCHEMES[0].colours(dark).page);
+        // (on the scheme where it stands out least)
+        let on = |dark: bool| {
+            let each = SCHEMES.iter().map(|s| contrast::ratio(accent, s.colours(dark).page));
+            each.min_by(|a, b| a.total_cmp(b)).unwrap()
+        };
         let text = contrast::ratio(contrast::text_on(accent), accent);
         let line = format!(
             "{} {:02x?} from {:02x?}: {:.2} on dark, {:.2} on light, {text:.2} for its text",

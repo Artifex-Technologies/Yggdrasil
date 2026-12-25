@@ -729,8 +729,8 @@ pub(crate) mod tests {
             let whole = decoded(&path, &|| false).unwrap();
             let found = wallcolours::of(&whole);
             let accent = found.accent.unwrap();
-            for dark in [true, false] {
-                assert!(contrast::ratio(accent, SCHEMES[0].colours(dark).page) >= 3.0, "{}: {accent:?}", path.display());
+            for page in SCHEMES.iter().flat_map(|s| [true, false].map(|dark| s.colours(dark).page)) {
+                assert!(contrast::ratio(accent, page) >= 3.0, "{}: {accent:?} on {page:?}", path.display());
             }
             assert!(contrast::ratio(contrast::text_on(accent), accent) >= 4.5, "{}: {accent:?}", path.display());
             for (w, h) in [(430, 180), (1720, 720)] {
