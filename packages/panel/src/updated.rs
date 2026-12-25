@@ -1,6 +1,6 @@
 //! After an update: what is left for the person at the computer to do. It says three things, and takes each away once it is over:
 //!   * An update after which this computer may not start again (`hold::note`): a critical notice with the command that repairs it, at
-//!     each sign-in and as soon as it happens.
+//!     each sign-in and as soon as it happens. It stays on screen until somebody puts it away.
 //!   * One that could not finish a start-up file which this computer starts without: an ordinary notice, once.
 //!   * The kernel or the NVIDIA driver was replaced (`yggdrasil_conf::restart`): a question with Restart and Later, once for each
 //!     kernel that runs and is not installed any more and for each driver, and never while the first of the three is there. Restart does
@@ -17,18 +17,18 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use yggdrasil_conf::hold::{self, Answer, Left, What};
-use yggdrasil_conf::restart::{self, Wanted};
+use yggdrasil_conf::restart::{self, Not, Wanted};
 
 use crate::folders::{self, FolderWatch};
 use crate::notify::{self, NMsg, Notif};
 use crate::slideshow;
 
-/// How soon something that waits for the end of an update is tried again.
+/// How soon something that waits for the end of an update is tried again, unless that end is seen in the folders.
 const AGAIN: Duration = Duration::from_secs(15);
-/// And something that waits for the end of a game, or for a system that does not answer.
+/// And something that waits for the end of a game, for a system that does not answer or for a place in the list.
 const LATER: Duration = Duration::from_secs(slideshow::GAME_WAIT as u64);
-/// After a start the operating system judges the files that the computer starts with before it writes a note again. No note by then
-/// means that there is nothing to repair any more.
+/// How long after a start the ordinary note may take to come again: the operating system writes it anew once it has looked at the files
+/// that the computer starts with. None by then means that there is nothing to repair any more.
 const NOTE_COMES: Duration = Duration::from_secs(10 * 60);
 /// How often it is looked when the folders cannot be watched (the inotify limit is reached).
 const UNWATCHED: Duration = Duration::from_secs(60);
@@ -101,7 +101,7 @@ trait Computer {
     /// Whether an update holds the computer.
     fn updating(&self) -> Answer;
     /// Whether packages are being changed, or will be again in a moment.
-    fn changing(&self) -> bool;
+    fn changing(&self) -> Option<Not>;
     /// How long ago it was started.
     fn up(&self) -> Duration;
 }
@@ -121,7 +121,7 @@ impl Computer for Real {
         hold::ask_for(What::Shutdown, |h| h.update)
     }
 
-    fn changing(&self) -> bool {
+    fn changing(&self) -> Option<Not> {
         restart::changing()
     }
 
@@ -134,17 +134,16 @@ impl Computer for Real {
 type Words = Vec<String>;
 
 impl Now {
-    /// What is to be said, with the words each is known by.
-    fn says(&self) -> Vec<(Kind, Words)> {
+    /// What is to be said, with the words each is known by. NOT: why no restart is proposed.
+    fn says(&self, not: Option<Not>) -> Vec<(Kind, Words)> {
         let mut says = vec![];
-        let left = self.left.as_ref();
-        if let Some(Left { note, may_restart }) = left {
+        if let Some(Left { note, may_restart }) = &self.left {
             let kind = if *may_restart { Kind::Left } else { Kind::Broken };
             says.push((kind, vec![note.title.clone(), note.text.clone(), note.command.clone()]));
         }
-        // nobody proposes the restart that this computer may not come back from
-        if let Some(wanted) = self.restart.as_ref().filter(|_| left.is_none_or(|l| l.may_restart)) {
-            says.push((Kind::Restart, wanted.words()));
+        if let Some(wanted) = self.restart.as_ref().filter(|_| not != Some(Not::Broken)) {
+            let first = self.left.as_ref().map(|_| "repair first".to_string());
+            says.push((Kind::Restart, wanted.words().into_iter().chain(first).collect()));
         }
         says
     }
@@ -152,12 +151,13 @@ impl Now {
     fn notice(&self, kind: Kind) -> Option<Notif> {
         let (summary, body) = match kind {
             Kind::Restart => (restart::TITLE.into(), self.restart.as_ref()?.says(self.left.is_some())),
-            _ => self.left.as_ref().map(|l| (l.note.title.clone(), l.note.body()))?,
+            _ => self.left.as_ref().map(|l| (l.note.title.clone(), l.body()))?,
         };
         let button = |(key, label): (&str, &str)| (key.to_string(), label.to_string());
         let (id, asks) = match kind {
-            Kind::Restart => notify::own_question(),
-            _ => (notify::next_id(), None),
+            Kind::Left => (notify::next_id(), None),
+            // these stay on screen until somebody has seen them
+            Kind::Broken | Kind::Restart => notify::own_question(),
         };
         Some(Notif {
             id,
@@ -231,11 +231,12 @@ impl Watch {
     /// When to look again by itself: something waits to be said, or the operating system's note may still come.
     fn look(&mut self, pc: &dyn Computer, send: &mut dyn FnMut(NMsg)) -> Option<Duration> {
         let now = pc.now();
-        let says = now.says();
+        let not = now.restart.as_ref().and_then(|_| restart::not_now(now.left.as_ref(), || pc.changing()));
+        let says = now.says(not);
         self.noted |= now.left.is_some();
         let comes = self.note_comes(pc);
         self.forget(&says, comes.is_some(), send);
-        let waits = self.say(pc, &now, says, send);
+        let waits = self.say(pc, &now, not, says, send);
         self.save();
         waits.into_iter().chain(comes).min()
     }
@@ -251,10 +252,13 @@ impl Watch {
     /// What is over is taken away, also during a game, and would be said again if it came again. NOTE_COMES: the ordinary notice may not
     /// be over.
     fn forget(&mut self, says: &[(Kind, Words)], note_comes: bool, send: &mut dyn FnMut(NMsg)) {
+        let said = &mut self.said;
         self.up.retain(|up| {
             let there = says.iter().any(|(kind, words)| (kind, words) == (&up.kind, &up.words));
             let stays = there || note_comes && up.kind == Kind::Left;
             if !stays {
+                // (what is left of it is said in its place: nobody may have answered yet)
+                said.remove(&up.kind);
                 send(NMsg::Close(up.id));
             }
             stays
@@ -270,14 +274,20 @@ impl Watch {
     }
 
     /// What is new is said, unless a game runs or the update is not over. When to try again, if something waits for that.
-    fn say(&mut self, pc: &dyn Computer, now: &Now, says: Vec<(Kind, Words)>, send: &mut dyn FnMut(NMsg)) -> Option<Duration> {
+    fn say(
+        &mut self,
+        pc: &dyn Computer,
+        now: &Now,
+        not: Option<Not>,
+        says: Vec<(Kind, Words)>,
+        send: &mut dyn FnMut(NMsg),
+    ) -> Option<Duration> {
         let is_new = |(kind, words): &(Kind, Words)| words.iter().any(|w| !self.said.get(kind).is_some_and(|said| said.contains(w)));
         let mut new: Vec<(Kind, Words)> = says.into_iter().filter(is_new).collect();
         let mut waits = None;
-        // (Agora's jobs have more steps than the one that an update's hold is for, and a restart would cut off the others)
-        if new.iter().any(|(kind, _)| *kind == Kind::Restart) && pc.changing() {
+        if not.is_some() && new.iter().any(|(kind, _)| *kind == Kind::Restart) {
             new.retain(|(kind, _)| *kind != Kind::Restart);
-            waits = Some(AGAIN);
+            waits = (not == Some(Not::Agora)).then_some(AGAIN);
         }
         if new.is_empty() {
             return waits;
@@ -297,31 +307,45 @@ impl Watch {
                 continue;
             }
             let Some(notice) = now.notice(kind) else { continue };
-            self.up.push(Up { id: notice.id, kind, words: words.clone() });
+            let id = notice.id;
+            // only what the list has was said: a panel that ends before that leaves it to the next one
+            let (kept, listed) = std::sync::mpsc::channel();
+            send(NMsg::Alert(Box::new(notice), kept));
+            if listed.recv().is_err() {
+                waits = waits.or(Some(LATER));
+                continue;
+            }
+            self.up.push(Up { id, kind, words: words.clone() });
             self.said.insert(kind, words);
-            send(NMsg::New(Box::new(notice)));
         }
         waits
     }
+}
+
+/// These folders, watched for a file that comes, goes or is written. None where that cannot be (the inotify limit is reached).
+fn watched(folders: Vec<PathBuf>) -> Option<FolderWatch> {
+    use rustix::fs::inotify::WatchFlags as W;
+    FolderWatch::new(folders, W::CREATE | W::CLOSE_WRITE | W::MOVED_TO | W::MOVED_FROM | W::DELETE).ok()
+}
+
+/// When to look again though no file came or went.
+fn next(waits: Option<Duration>, watched: bool) -> Option<Duration> {
+    waits.into_iter().chain((!watched).then_some(UNWATCHED)).min()
 }
 
 /// `list`: the notifications as they were kept from before.
 pub fn spawn<'a>(tx: calloop::channel::Sender<NMsg>, list: impl Iterator<Item = &'a Notif>) {
     let kept = list.filter_map(|n| Some((n.id, Kind::of(n)?))).collect();
     std::thread::spawn(move || {
-        use rustix::fs::inotify::WatchFlags as W;
         let note = hold::note_place().0;
-        let places = restart::folders().into_iter().chain(note.parent().map(PathBuf::from)).collect();
-        let files = W::CREATE | W::CLOSE_WRITE | W::MOVED_TO | W::MOVED_FROM | W::DELETE;
         // (before the first look, so that nothing is missed between the two)
-        let mut folders = FolderWatch::new(places, files).ok();
+        let mut folders = watched(restart::folders().into_iter().chain(note.parent().map(PathBuf::from)).collect());
         let mut watch = Watch::load(yggdrasil_conf::dirs::state().join("update-notices.json"), kept);
         loop {
             let waits = watch.look(&Real, &mut |m| {
                 let _ = tx.send(m);
             });
-            let next = waits.into_iter().chain(folders.is_none().then_some(UNWATCHED)).min();
-            if folders::wait(folders.as_ref().map(FolderWatch::fd), None, next).0 {
+            if folders::wait(folders.as_ref().map(FolderWatch::fd), None, next(waits, folders.is_some())).0 {
                 std::thread::sleep(QUIET);
                 folders.as_mut().map(FolderWatch::changed);
             }
@@ -342,7 +366,7 @@ mod tests {
         then: RefCell<Option<Now>>,
         game: Cell<bool>,
         updating: RefCell<Answer>,
-        changing: Cell<bool>,
+        changing: Cell<Option<Not>>,
         up: Cell<Duration>,
         asked: Cell<u32>,
     }
@@ -394,7 +418,7 @@ mod tests {
             self.updating.borrow().clone()
         }
 
-        fn changing(&self) -> bool {
+        fn changing(&self) -> Option<Not> {
             self.changing.get()
         }
 
@@ -451,7 +475,11 @@ mod tests {
     fn looks(w: &mut Watch, pc: &Fake) -> (Vec<Notif>, Vec<u32>, Option<Duration>) {
         let (mut came, mut went) = (vec![], vec![]);
         let waits = w.look(pc, &mut |m| match m {
-            NMsg::New(n) => came.push(*n),
+            NMsg::Alert(n, kept) => {
+                came.push(*n);
+                // (a full drive keeps the list from being written: it has the notice all the same)
+                kept.send(false).unwrap();
+            }
             NMsg::Close(id) => went.push(id),
             _ => panic!("nothing else is sent"),
         });
@@ -509,10 +537,37 @@ mod tests {
         let (came, went) = look(&mut w, &pc);
         assert_eq!((came.len(), went), (1, vec![driver.id]));
         assert!(came[0].body.contains("kernel") && came[0].body.contains("graphics driver"), "{}", came[0].body);
-        // the kernel that runs was installed again: what was asked of both is over, and the driver was asked about
+        // the kernel that runs was installed again: the driver alone is asked about, in the place of both
         pc.restart(None, Some("620.90"));
-        assert_eq!(look(&mut w, &pc), (vec![], vec![came[0].id]));
+        let (driver, went) = look(&mut w, &pc);
+        assert_eq!((driver.len(), went), (1, vec![came[0].id]));
+        assert!(!driver[0].body.contains("kernel"), "{}", driver[0].body);
         assert_eq!(look(&mut w, &pc), (vec![], vec![]));
+        // the next panel, with what is left of a question that somebody put away: it was answered
+        pc.restart(Some("7.3.8-1"), Some("620.90"));
+        assert_eq!(look(&mut w, &pc).0.len(), 1);
+        pc.restart(None, Some("620.90"));
+        assert_eq!(look(&mut dir.watch(&[]), &pc), (vec![], vec![]));
+        pc.restart(Some("7.3.8-1"), Some("620.90"));
+        assert_eq!(look(&mut dir.watch(&[]), &pc).0.len(), 1, "a kernel beside it is new, also one that was gone");
+    }
+
+    /// The question says what has to be repaired first only for as long as that is so.
+    #[test]
+    fn the_question_follows_the_repair() {
+        let (dir, pc) = (Dir::new("follows"), Fake::new());
+        let mut w = dir.watch(&[]);
+        pc.restart(Some("7.3.8-1"), None);
+        let alone = one(&mut w, &pc);
+        pc.left(note("Some start-up files.", true));
+        let (came, went) = look(&mut w, &pc);
+        assert_eq!((came.len(), went), (2, vec![alone.id]));
+        assert!(is_restart(&came[1]) && came[1].body.contains("do that first"), "{}", came[1].body);
+        assert_eq!(look(&mut dir.watch(&[&came[0], &came[1]]), &pc), (vec![], vec![]), "nor again at the next sign-in");
+        pc.left(None);
+        let (again, went) = look(&mut w, &pc);
+        assert_eq!((again.len(), went), (1, vec![came[0].id, came[1].id]));
+        assert_eq!(again[0].body, alone.body);
     }
 
     #[test]
@@ -522,8 +577,8 @@ mod tests {
         let mut w = dir.watch(&[]);
         let n = one(&mut w, &pc);
         assert_eq!((n.summary.as_str(), n.urgency, labels(&n)), ("This computer may not start again", 2, vec!["Show in Agora"]));
-        assert_eq!(n.body, "To repair it, run this in a terminal: run0 made-up repair\nThe kernel is only half installed.");
-        assert!(n.asks.is_none() && is_one(&n) && !is_restart(&n));
+        assert!(n.body.starts_with("Do not restart or switch off yet. To repair it, run this in a terminal: run0 made-up"), "{}", n.body);
+        assert!(n.asks.is_some() && is_one(&n) && !is_restart(&n), "it stays until somebody has seen it");
         assert_eq!(look(&mut w, &pc), (vec![], vec![]), "once at each");
         let mut w = dir.watch(&[&n]);
         let (came, went) = look(&mut w, &pc);
@@ -564,7 +619,8 @@ mod tests {
         assert_eq!((came.len(), went), (2, vec![]), "the restart may be asked for beside it");
         let (n, question) = (&came[0], &came[1]);
         assert_eq!((n.summary.as_str(), n.urgency, labels(n)), ("Some start-up files are not finished", 1, vec!["Show in Agora"]));
-        assert!(n.body.contains("run0 made-up repair") && n.asks.is_none() && !is_restart(n));
+        assert!(n.body.starts_with("This computer starts all the same. To repair it"), "{}", n.body);
+        assert!(n.asks.is_none() && !is_restart(n), "it goes by itself");
         assert!(is_restart(question) && question.body.ends_with("do that first, then restart."), "{}", question.body);
         let mut w = dir.watch(&[n, question]);
         assert_eq!(look(&mut w, &pc), (vec![], vec![]), "not again at the next sign-in");
@@ -625,19 +681,21 @@ mod tests {
     fn no_restart_is_proposed_while_agora_still_works() {
         let (dir, pc) = (Dir::new("agora"), Fake::new());
         let mut w = dir.watch(&[]);
-        pc.changing.set(true);
+        pc.changing.set(Some(Not::Pacman));
         pc.restart(Some("7.3.8-1"), None);
+        assert_eq!(look(&mut w, &pc), (vec![], vec![]), "the end of pacman's lock is seen, also of one that was left behind");
+        pc.changing.set(Some(Not::Agora));
         assert_eq!((waits(&mut w, &pc), pc.asked.get()), (AGAIN, 0), "and nobody is asked anything");
         pc.left(note("Half installed.", false));
         assert_eq!(one(&mut w, &pc).urgency, 2, "that a repair is needed can be said");
         pc.left(None);
         assert_eq!(looks(&mut w, &pc).2, Some(AGAIN));
-        pc.changing.set(false);
+        pc.changing.set(None);
         assert!(is_restart(&one(&mut w, &pc)));
         // what the update could not finish is said beside it, and the restart waits on
         let mild = Dir::new("agora-mild");
         let mut w = mild.watch(&[]);
-        pc.changing.set(true);
+        pc.changing.set(Some(Not::Agora));
         pc.left(note("Some programs may be only half updated.", true));
         // (logind does not answer: the sooner of the two waits)
         pc.updating.replace(Answer::Silent);
@@ -692,6 +750,62 @@ mod tests {
         pc.then.replace(Some(after));
         waits(&mut w, &pc);
         assert_eq!(one(&mut w, &pc).urgency, 2);
+        // the same of the kernel's mark, which goes
+        let gone = Dir::new("between-gone");
+        let mut w = gone.watch(&[]);
+        *pc.now.borrow_mut() = Now { left: None, restart: None };
+        pc.updating.replace(Answer::Free);
+        pc.restart(Some("7.3.8-1"), None);
+        pc.then.replace(Some(Now { left: None, restart: None }));
+        waits(&mut w, &pc);
+        assert_eq!(look(&mut w, &pc), (vec![], vec![]));
+    }
+
+    /// The panel ends before its list has the notice, or the list has no place for it: nobody saw it, so it is said later.
+    #[test]
+    fn what_never_got_into_the_list_was_not_said() {
+        let (dir, pc) = (Dir::new("ends"), Fake::new());
+        pc.restart(Some("7.3.8-1"), None);
+        let mut w = dir.watch(&[]);
+        assert_eq!(w.look(&pc, &mut drop), Some(LATER));
+        assert!(!dir.file().exists());
+        assert!(is_restart(&one(&mut dir.watch(&[]), &pc)), "by the next panel");
+        assert!(is_restart(&one(&mut w, &pc)), "or by this one");
+    }
+
+    /// Everything that a mark, a note or pacman's lock does in its folder is heard, and reading them is not.
+    #[test]
+    fn a_file_that_comes_goes_or_is_written_wakes_the_watch() {
+        let dir = Dir::new("wakes");
+        let (run, elsewhere) = (dir.0.join("run"), dir.0.join("elsewhere"));
+        for d in [&run, &elsewhere] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (mark, away) = (run.join("mark"), elsewhere.join("mark"));
+        let mut folders = watched(vec![run]).unwrap();
+        let mut wakes = |what: &str, does: &dyn Fn()| {
+            does();
+            let woke = folders::wait(Some(folders.fd()), None, Some(Duration::ZERO)).0;
+            folders.changed();
+            (what.to_string(), woke)
+        };
+        let all = [
+            wakes("comes", &|| std::fs::write(&mark, "a").unwrap()),
+            wakes("is written anew in place", &|| std::fs::File::options().write(true).open(&mark).unwrap().set_len(0).unwrap()),
+            wakes("is moved away", &|| std::fs::rename(&mark, &away).unwrap()),
+            wakes("is moved in", &|| std::fs::rename(&away, &mark).unwrap()),
+            wakes("is read", &|| assert_eq!(std::fs::read_to_string(&mark).unwrap(), "")),
+            wakes("goes", &|| std::fs::remove_file(&mark).unwrap()),
+        ];
+        assert_eq!(all.iter().filter(|(_, woke)| !woke).map(|(what, _)| what.as_str()).collect::<Vec<_>>(), ["is read"]);
+    }
+
+    #[test]
+    fn a_clock_is_needed_only_for_what_waits_and_where_folders_cannot_be_watched() {
+        assert_eq!(next(None, true), None);
+        assert_eq!(next(Some(LATER), true), Some(LATER));
+        assert_eq!(next(None, false), Some(UNWATCHED));
+        assert_eq!((next(Some(LATER), false), next(Some(AGAIN), false)), (Some(UNWATCHED), Some(AGAIN)));
     }
 
     #[test]

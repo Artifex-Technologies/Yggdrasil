@@ -829,7 +829,7 @@ pub fn ago(then: u64, now: u64) -> String {
 #[derive(Debug)]
 pub enum NMsg {
     New(Box<Notif>),
-    /// The same, and the sender waits to hear whether the list has kept it.
+    /// The same, and the sender waits to hear whether the list is written. It hears nothing when the list has no place for it.
     Alert(Box<Notif>, std::sync::mpsc::Sender<bool>),
     /// An app asked to take this one away.
     Close(u32),

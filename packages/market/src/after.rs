@@ -5,13 +5,14 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense};
+use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText};
 
 use yggdrasil_conf::hold::{self, Left};
-use yggdrasil_conf::restart::{self, Wanted};
+use yggdrasil_conf::restart::{self, Not, Wanted};
 use yggdrasil_ui::theme::Palette;
 
-/// How old what is shown may be while the page is drawn, and how long an untouched page waits before it looks again.
+/// How old what is shown may be while the page is drawn, and how long an untouched page waits before it looks again when something is
+/// there that may go.
 const FRESH: Duration = Duration::from_secs(2);
 const AGAIN: Duration = Duration::from_secs(10);
 
@@ -19,32 +20,31 @@ const AGAIN: Duration = Duration::from_secs(10);
 pub struct After {
     left: Option<Left>,
     restart: Option<Wanted>,
+    /// A restart is wanted, and waits for the end of what changes packages.
+    waits: bool,
     looked: Option<Instant>,
 }
 
 impl After {
     pub fn look(&mut self) {
         if self.looked.is_none_or(|t| t.elapsed() >= FRESH) {
-            // while packages are being changed nobody knows yet how it ends
-            let restart = restart::wanted().filter(|_| !restart::changing());
-            *self = After { left: hold::left(), restart, looked: Some(Instant::now()) };
+            let (left, wanted) = (hold::left(), restart::wanted());
+            let not = wanted.as_ref().and_then(|_| restart::not_now(left.as_ref(), restart::changing));
+            let waits = matches!(not, Some(Not::Pacman | Not::Agora));
+            *self = After { left, restart: wanted.filter(|_| not.is_none()), waits, looked: Some(Instant::now()) };
         }
     }
 
-    /// For the tests: the next look looks.
-    #[cfg(test)]
-    pub fn looked_long_ago(&mut self) {
+    /// Something may have changed: the next look looks, however young the last one is.
+    pub fn look_anew(&mut self) {
         self.looked = None;
-    }
-
-    /// The restart, unless this computer may not come back from it.
-    fn restart(&self) -> Option<&Wanted> {
-        self.restart.as_ref().filter(|_| self.left.as_ref().is_none_or(|l| l.may_restart))
     }
 
     /// Draws what is left to do. Whether Restart was pressed (`ask_for_the_restart`).
     pub fn cards(&self, ui: &mut egui::Ui, pal: &Palette) -> bool {
-        ui.ctx().request_repaint_after(AGAIN);
+        if self.left.is_some() || self.restart.is_some() || self.waits {
+            ui.ctx().request_repaint_after(AGAIN);
+        }
         if let Some(Left { note, may_restart }) = &self.left {
             let tone = if *may_restart { pal.amber } else { pal.red };
             card(ui, tone.gamma_multiply(0.15), |ui| {
@@ -54,21 +54,21 @@ impl After {
                     ui.label("An ordinary update does not repair this.");
                 }
                 if note.command.is_empty() {
+                    ui.label("Do not restart yet, and ask for help.");
                     return;
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("To repair it, run this in a terminal:").size(12.5).color(pal.dim));
+                ui.label(RichText::new("To repair it, run this in a terminal:").size(12.5));
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&note.command).monospace());
-                    let copy = egui::Label::new(RichText::new("Copy").size(12.5).color(pal.accent)).sense(Sense::click());
-                    if ui.add(copy).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if ui.small_button("Copy").clicked() {
                         ui.ctx().copy_text(note.command.clone());
                     }
                 });
             });
         }
         let mut pressed = false;
-        if let Some(wanted) = self.restart() {
+        if let Some(wanted) = &self.restart {
             card(ui, pal.field, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -126,7 +126,7 @@ pub mod tests {
             may_restart,
         });
         let restart = restart.then_some(Wanted { kernel: Some("7.3.8-1-made-up".into()), driver: None });
-        After { left, restart, looked: Some(Instant::now() + Duration::from_secs(3600)) }
+        After { left, restart, waits: false, looked: Some(Instant::now() + Duration::from_secs(3600)) }
     }
 
     /// One frame of the cards, 700 wide: their texts with where each is, whether Restart was pressed, and what was copied.
@@ -179,20 +179,19 @@ pub mod tests {
         let after = after(None, true);
         let shown = words(&after);
         assert!(shown.contains(&restart::TITLE.to_string()) && shown.contains(&"Restart".to_string()), "{shown:?}");
-        assert!(shown.iter().any(|t| t.ends_with("A restart changes that.")), "{shown:?}");
+        assert!(shown.iter().any(|t| t.ends_with("so you can finish your work first.")), "{shown:?}");
         assert_eq!(press(&after, "Restart"), (true, vec![]));
         assert_eq!(press(&after, restart::TITLE), (false, vec![]), "only its button");
     }
 
     #[test]
-    fn a_computer_that_may_not_start_again_shows_the_repair_and_no_restart() {
-        let after = after(Some(("run0 made-up repair", false)), true);
+    fn a_computer_that_may_not_start_again_shows_the_repair() {
+        let after = after(Some(("run0 made-up repair", false)), false);
         let shown = words(&after);
         let repair = "To repair it, run this in a terminal:";
         for text in ["Made-up title", "What happened.", NO_UPDATE, repair, "run0 made-up repair", "Copy"] {
             assert!(shown.iter().any(|t| t == text), "{text}: {shown:?}");
         }
-        assert!(!shown.iter().any(|t| t.contains("Restart")), "{shown:?}");
         assert_eq!(press(&after, "Copy"), (false, vec!["run0 made-up repair".to_string()]));
     }
 
@@ -206,7 +205,7 @@ pub mod tests {
     #[test]
     fn a_note_without_a_command_offers_none() {
         let shown = words(&after(Some(("", false)), false));
-        assert_eq!(shown, ["Made-up title", "What happened.", NO_UPDATE]);
+        assert_eq!(shown, ["Made-up title", "What happened.", NO_UPDATE, "Do not restart yet, and ask for help."]);
     }
 
     /// What is on the page is read again once it is two seconds old, not with every frame.
@@ -222,18 +221,57 @@ pub mod tests {
         assert!(after.looked.is_some_and(|t| t >= start));
     }
 
-    /// Nobody touches the page, and what has come or gone meanwhile shows all the same.
+    /// An untouched page looks again only for what is there or waits: with nothing to show it is not drawn again.
     #[test]
-    fn an_open_page_looks_again_by_itself() {
-        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette_with(true, None, false));
-        let draws = || {
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| _ = after(None, false).cards(ui, &pal));
-            out.textures_delta.clear();
-            out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap()
+    fn an_open_page_looks_again_by_itself_for_what_may_go() {
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let next = |after: After| {
+            let ctx = egui::Context::default();
+            let draws = || {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| _ = after.cards(ui, &pal));
+                out.textures_delta.clear();
+                out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap()
+            };
+            // (the first frames of a window come at once)
+            (0..10).map(|_| draws()).max().unwrap()
         };
-        // (the first frames of a window come at once)
-        let waits = (0..10).map(|_| draws()).max().unwrap();
-        assert_eq!(waits, AGAIN);
+        assert_eq!(next(after(None, false)), Duration::MAX);
+        assert_eq!(next(After { waits: true, ..after(None, false) }), AGAIN);
+        for note in [None, Some(("run0 made-up repair", true)), Some(("", false))] {
+            assert_eq!(next(after(note, note.is_none())), AGAIN, "{note:?}");
+        }
+    }
+
+    /// Each card has its colour, and every text on it 4.5:1 on what is drawn behind it, in both styles.
+    #[test]
+    fn the_cards_read_in_both_styles() {
+        use egui::{Color32, Shape};
+        use yggdrasil_ui::theme;
+        for (dark, note) in [true, false].into_iter().flat_map(|dark| [None, Some(false), Some(true)].map(|note| (dark, note))) {
+            let (ctx, pal) = (egui::Context::default(), theme::palette_with(dark, None, false));
+            theme::apply(&ctx, dark, None);
+            let left = after(note.map(|may_restart| ("run0 made-up repair", may_restart)), note.is_none());
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| _ = left.cards(ui, &pal));
+            out.textures_delta.clear();
+            let (mut fills, mut texts) = (vec![], 0);
+            for s in &out.shapes {
+                match &s.shape {
+                    Shape::Rect(r) if r.fill != Color32::TRANSPARENT => fills.push(r),
+                    Shape::Text(t) => {
+                        let at = t.visual_bounding_rect().center();
+                        let back = fills.iter().filter(|r| r.rect.contains(at)).fold(pal.bg, |back, r| back.blend(r.fill));
+                        let own = t.galley.job.sections[0].format.color;
+                        let ratio = theme::contrast(if own == Color32::PLACEHOLDER { t.fallback_color } else { own }, back);
+                        assert!(ratio >= 4.5, "dark {dark}, {note:?}, {:?}: {ratio:.2}:1", t.galley.text());
+                        texts += 1;
+                    }
+                    _ => {}
+                }
+            }
+            let tint = |tone: Color32| tone.gamma_multiply(0.15);
+            let fill = note.map_or(pal.field, |may_restart| tint(if may_restart { pal.amber } else { pal.red }));
+            assert_eq!((fills[0].fill, texts), (fill, if note.is_some() { 5 + usize::from(note == Some(false)) } else { 3 }));
+        }
     }
 
     /// A long text and a large font size keep everything on the page.

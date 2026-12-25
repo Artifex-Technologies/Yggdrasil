@@ -189,18 +189,22 @@ unrelated packages with the same names (a different `heimdall-git`, a different 
   it did not answer)", or that it takes no more questions from this internet connection for now. It never says "Everything is up
   to date" then.
 
-**What the last update left to do** stands at the top of the page for as long as it is so (`packages/market/src/after.rs`); the panel
+**What the last update left to do** stands under the page's heading for as long as it is so (`packages/market/src/after.rs`); the panel
 says it once when it happens ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update"):
 
 - **Something to repair:** the operating system's note with its title and text, and the command that repairs it, with **Copy**. Agora
   shows that command and never runs it. The card is red while this computer may not start again, and says that an ordinary update does
-  not repair this; else it is amber.
+  not repair this; else it is amber. When the note cannot be read there is no command, and the card says: "Do not restart yet, and ask
+  for help."
 - **"Restart to finish the update"**, with **Restart**: the running kernel was replaced, or the loaded NVIDIA driver is not the
-  installed one any more. The button brings the panel's countdown, as Restart in the start menu does (`yggdrasil-panelctl restart`), and
-  where no panel answers it runs `yggdrasil-logout reboot`. The card is not there while this computer may not start again.
+  installed one any more. After a new kernel it says that this computer keeps running the old one, so I can finish my work first. The
+  button brings the panel's countdown, as Restart in the start menu does (`yggdrasil-panelctl restart`), and where no panel answers it
+  runs `yggdrasil-logout reboot`. The card is not there while this computer may not start again.
 
 Neither is there while Agora's own update runs, which may be the repair, and no restart is proposed while anything changes packages
-(pacman's lock, a job of Agora's). An open page looks again every ten seconds.
+(pacman's lock, a job of Agora's). The page looks for these things when it is drawn, at once when its window gets the focus and when a
+job of Agora's has ended. An untouched page looks again every ten seconds while one of the cards is there, or while a restart waits for
+the end of what changes packages; without that it draws nothing.
 
 **Update all** is one job of three steps. The bar has a share for the first, and for each of the others when the page knew of
 something for it:

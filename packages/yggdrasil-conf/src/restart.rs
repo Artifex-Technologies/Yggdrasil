@@ -1,6 +1,6 @@
 //! Whether a restart finishes the last update: the running kernel was replaced, or the NVIDIA driver is another one than the loaded
 //! one, whose programs find the graphics card again only after a restart. The panel asks once (its updated.rs), and Agora's Updates
-//! page says it until the restart; both ask here, so they know the same and say the same.
+//! page says it until the restart; both ask here, so they know the same, say the same and hold it back for the same reasons.
 //!
 //! The operating system says the first (docs/CONTRACTS.md, "the running kernel was replaced"); the second is looked up in the files
 //! of the driver. A look costs three or four reads of small files and starts nothing.
@@ -10,6 +10,8 @@
 use std::fs::{File, TryLockError};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+use crate::hold::{self, Left};
 
 /// There while the running kernel is not installed any more and another one is there to start: Labyrinth OS's labyrinth-kernel-modules.
 const KERNEL: &str = "run/labyrinth-kernel-replaced";
@@ -24,6 +26,9 @@ const PACMAN: &str = "var/lib/pacman/db.lck";
 /// How the restart is asked for, everywhere.
 pub const TITLE: &str = "Restart to finish the update";
 
+/// What a replaced kernel means for whoever does not restart.
+const GOES_ON: &str = "This computer keeps running the old one until it restarts, so you can finish your work first.";
+
 /// What only a restart brings. At least one of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
@@ -34,19 +39,19 @@ pub struct Wanted {
 }
 
 impl Wanted {
-    /// Why, in a few sentences. It says no more than is known: the kernel may have been removed, or rolled back, and which one starts next
-    /// is another matter. REPAIR: an update has left something to repair too, and this computer may go on with the old kernel until then.
+    /// Why, in a few sentences. REPAIR: an update has left something to repair too, and this computer may go on with the old kernel until
+    /// then.
     pub fn says(&self, repair: bool) -> String {
         let new = match (&self.kernel, &self.driver) {
-            (_, None) => "The kernel that is running is not the installed one any more.",
+            (_, None) => "The update replaced the kernel, the core of the system.",
             (None, _) => "A new graphics driver is installed.",
-            _ => "The kernel and the graphics driver that are running are not the installed ones any more.",
+            _ => "The update replaced the kernel, the core of the system, and the graphics driver.",
         };
         let until = "Until a restart, games and other programs that need the graphics card may not start.";
         let first = "The update also left something to repair: do that first, then restart.";
         let more = [self.driver.as_ref().map(|_| until), repair.then_some(first)];
         let more: Vec<&str> = more.into_iter().flatten().collect();
-        format!("{new} {}", if more.is_empty() { "A restart changes that.".into() } else { more.join(" ") })
+        format!("{new} {}", if more.is_empty() { GOES_ON.into() } else { more.join(" ") })
     }
 
     /// A word for each of them, by which it is known again.
@@ -71,21 +76,49 @@ pub fn folders() -> [PathBuf; 2] {
     ["run", "var/lib/pacman"].map(|d| root().join(d))
 }
 
-/// Whether packages are being changed, or will be again in a moment: nobody proposes a restart then. Pacman is at work, or an Agora,
-/// whose jobs have more steps than one: it keeps a note of each (its again.rs), locked for as long as the job runs.
-pub fn changing() -> bool {
-    changing_in(&root(), &crate::dirs::state().join("agora/running"))
+/// Why nobody proposes a restart now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Not {
+    /// This computer may not come back from it.
+    Broken,
+    /// Pacman changes packages. Its lock goes from one of the `folders` at the end.
+    Pacman,
+    /// A job of Agora's runs, which can have more steps than pacman's. Its end is nowhere to be watched.
+    Agora,
 }
 
-fn changing_in(root: &Path, notes: &Path) -> bool {
+/// Whether a restart that is wanted has to wait, and for what. LEFT: the last update's note. CHANGING: `changing`.
+pub fn not_now(left: Option<&Left>, changing: impl FnOnce() -> Option<Not>) -> Option<Not> {
+    left.filter(|l| !l.may_restart).map(|_| Not::Broken).or_else(changing)
+}
+
+/// Whether packages are being changed, or will be again in a moment: nobody knows yet how that ends.
+pub fn changing() -> Option<Not> {
+    changing_in(&root(), &job_notes(&agora()))
+}
+
+/// Agora's folder in the account's state.
+pub fn agora() -> PathBuf {
+    crate::dirs::state().join("agora")
+}
+
+/// Where Agora, with its state in this folder, keeps a note of each job, locked for as long as the job runs (its again.rs).
+pub fn job_notes(agora: &Path) -> PathBuf {
+    agora.join("running")
+}
+
+fn changing_in(root: &Path, notes: &Path) -> Option<Not> {
+    if root.join(PACMAN).exists() {
+        return Some(Not::Pacman);
+    }
     let held = |note: PathBuf| File::open(note).is_ok_and(|f| matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)));
-    root.join(PACMAN).exists() || std::fs::read_dir(notes).into_iter().flatten().flatten().any(|note| held(note.path()))
+    std::fs::read_dir(notes).into_iter().flatten().flatten().any(|note| held(note.path())).then_some(Not::Agora)
 }
 
 fn wanted_in(root: &Path) -> Option<Wanted> {
     let kernel = root.join(KERNEL);
-    // (that it is there counts)
-    let version = || std::fs::read_to_string(&kernel).unwrap_or_default().trim().to_string();
+    // (that it is there counts, whatever it is and whatever is in it)
+    let version = || hold::text_of(&kernel, 256).unwrap_or_default().trim().to_string();
     let kernel = std::fs::symlink_metadata(&kernel).ok().map(|_| version());
     let driver = new_driver(root);
     (kernel.is_some() || driver.is_some()).then_some(Wanted { kernel, driver })
@@ -177,25 +210,67 @@ mod tests {
         std::fs::remove_file(root.0.join(KERNEL)).unwrap();
         std::fs::create_dir(root.0.join(KERNEL)).unwrap();
         assert_eq!(wanted_in(&root.0).unwrap().words(), ["kernel:"]);
+        // a pipe, which a reader could wait for without end; here somebody writes, so that a mistake is seen and does not hang
+        std::fs::remove_dir(root.0.join(KERNEL)).unwrap();
+        let pipe = root.0.join(KERNEL);
+        let path = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a path that ends with a null byte, alive until it returns
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let writer = std::thread::spawn({
+            let pipe = pipe.clone();
+            move || std::fs::write(pipe, "7.3")
+        });
+        assert_eq!(wanted_in(&root.0).unwrap().words(), ["kernel:"]);
+        assert_eq!(std::fs::read_to_string(&pipe).unwrap(), "7.3", "nobody had read it");
+        writer.join().unwrap().unwrap();
+        std::fs::remove_file(pipe).unwrap();
+        std::os::unix::fs::symlink("nowhere", root.0.join(KERNEL)).unwrap();
+        assert_eq!(wanted_in(&root.0).unwrap().words(), ["kernel:"]);
+        std::fs::remove_file(root.0.join(KERNEL)).unwrap();
+        root.write(KERNEL, &"7".repeat(257));
+        assert_eq!(wanted_in(&root.0).unwrap().words(), ["kernel:"]);
     }
 
     #[test]
     fn packages_are_being_changed_while_pacman_or_a_job_of_agora_s_runs() {
         let root = Root::new("changing");
-        let notes = root.0.join("state/agora/running");
-        assert!(!changing_in(&root.0, &notes));
+        let notes = job_notes(&root.0.join("state/agora"));
+        assert_eq!(changing_in(&root.0, &notes), None);
         std::fs::create_dir_all(&notes).unwrap();
         // one of an Agora that is gone, which nobody holds
         std::fs::write(notes.join("1.json"), "{}").unwrap();
         let note = File::create(notes.join("2.json")).unwrap();
-        assert!(!changing_in(&root.0, &notes));
+        // (somebody else looks at the same moment)
+        let looks = File::open(notes.join("1.json")).unwrap();
+        looks.lock_shared().unwrap();
+        assert_eq!(changing_in(&root.0, &notes), None);
         note.lock().unwrap();
-        assert!(changing_in(&root.0, &notes));
-        note.unlock().unwrap();
-        assert!(!changing_in(&root.0, &notes));
+        assert_eq!(changing_in(&root.0, &notes), Some(Not::Agora));
         std::fs::create_dir_all(root.0.join("var/lib/pacman")).unwrap();
         root.write(PACMAN, "");
-        assert!(changing_in(&root.0, &notes));
+        assert_eq!(changing_in(&root.0, &notes), Some(Not::Pacman), "whose end wakes who waits for it");
+        note.unlock().unwrap();
+        assert_eq!(changing_in(&root.0, &notes), Some(Not::Pacman));
+        std::fs::remove_file(root.0.join(PACMAN)).unwrap();
+        assert_eq!(changing_in(&root.0, &notes), None);
+    }
+
+    #[test]
+    fn a_restart_waits_for_the_repair_and_for_whoever_changes_packages() {
+        let left = |may_restart| {
+            let note = hold::Note { title: "a".into(), text: "b".into(), command: "c".into() };
+            Some(Left { note, may_restart })
+        };
+        for (left, changing, why) in [
+            (None, None, None),
+            (None, Some(Not::Pacman), Some(Not::Pacman)),
+            (left(true), None, None),
+            (left(true), Some(Not::Agora), Some(Not::Agora)),
+            (left(false), None, Some(Not::Broken)),
+            (left(false), Some(Not::Pacman), Some(Not::Broken)),
+        ] {
+            assert_eq!(not_now(left.as_ref(), || changing), why, "{left:?} {changing:?}");
+        }
     }
 
     #[test]
@@ -252,18 +327,17 @@ mod tests {
             |kernel: Option<&str>, driver: Option<&str>| Wanted { kernel: kernel.map(String::from), driver: driver.map(String::from) };
         let (kernel, driver) = (wanted(Some("7.3"), None), wanted(None, Some("620.90")));
         let both = wanted(Some("7.3"), Some("620.90"));
-        assert_eq!(kernel.says(false), "The kernel that is running is not the installed one any more. A restart changes that.");
+        assert_eq!(kernel.says(false), format!("The update replaced the kernel, the core of the system. {GOES_ON}"));
         assert!(driver.says(false).starts_with("A new graphics driver is installed. Until a restart, games"));
-        assert!(!driver.says(false).contains("kernel") && !both.says(false).contains("A restart changes that"));
-        assert!(both
-            .says(false)
-            .starts_with("The kernel and the graphics driver that are running are not the installed ones any more. Until"));
+        assert!(!driver.says(false).contains("kernel") && !both.says(false).contains(GOES_ON));
+        let both_new = "The update replaced the kernel, the core of the system, and the graphics driver. Until a restart, games";
+        assert!(both.says(false).starts_with(both_new), "{}", both.says(false));
         assert_eq!(both.words(), ["kernel:7.3", "driver:620.90"]);
         // the repair decides which kernel starts next
         for wanted in [kernel, driver, both] {
             let says = wanted.says(true);
             assert!(says.ends_with(" The update also left something to repair: do that first, then restart."), "{says}");
-            assert!(!says.contains("A restart changes that"), "{says}");
+            assert!(!says.contains(GOES_ON), "{says}");
         }
     }
 }

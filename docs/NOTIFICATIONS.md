@@ -287,30 +287,38 @@ and Storage itself for another drive; a click on the notification does the same.
 ## After an update
 The panel says what an update left for me to do (`packages/panel/src/updated.rs`), as "Software update". Each of the three goes by
 itself once it is over. Agora's Updates page says the same for as long as it is so ([MARKETPLACE.md](MARKETPLACE.md), "What the last
-update left to do"), and a click on one of the first two opens it.
-- **This computer may not start again.** The operating system leaves a note when an update went wrong in that way
-  ([CONTRACTS.md](CONTRACTS.md), `/run/labyrinth-update-problem.json`). Its title, the command that repairs it and its text come as a
-  critical notification as soon as that update has ended, and again at each sign-in until it is repaired. The command stands
-  first, since a pop-up shows three lines.
+update left to do"), and **Show in Agora** on the first two opens it.
+- **An update that has to be repaired before the next restart.** The operating system leaves a note when an update went wrong in that
+  way ([CONTRACTS.md](CONTRACTS.md), `/run/labyrinth-update-problem.json`): "This computer may not start again", "An update was cut
+  short", or any other title. Every note is told so, except one that says itself that this computer starts all the same. It comes as a
+  critical notification as soon as that update has ended, and again at each sign-in until it is repaired. It begins with "Do not
+  restart or switch off yet." and the command that repairs it, since a pop-up shows three lines; the note's own text follows. It stays
+  on screen until I close it or it is repaired, also behind the lock screen. Closed with its x it stays in the list, with its button.
 - **Some start-up files are not finished**, and the note says that this computer starts without them: an ordinary notification, once,
-  with the command that makes them. The operating system writes that note anew some minutes after each start, for as long as it is so:
-  the panel waits up to 10 minutes after a start before it takes a missing note for the end of it.
+  with "This computer starts all the same." and the command that makes them. The operating system writes that note anew some seconds
+  after each start, for as long as it is so: the panel waits up to 10 minutes after a start before it takes a missing note for the end
+  of it.
 - **"Restart to finish the update"**, a question with **Restart** and **Later**. It comes once for each running kernel that is not
   the installed one any more, and for each new NVIDIA driver: programs that need the graphics card may not start while the loaded
-  driver is another version than the installed one. Restart does what it does in the start menu: the countdown, which can be cancelled, then every program
-  is asked to close. It does not come while the first of the three is there, which that restart might not come back from, and it
-  is taken back when that note comes.
+  driver is another version than the installed one. After a new kernel this computer simply keeps running the old one, and the question
+  says that I can finish my work first. When something of it changes, such as the repair of the unfinished files that had to come
+  first, what is left is asked in its place. Restart does what it does in the start menu: the countdown, which can be cancelled, then
+  every program is asked to close. It does not come while the first of the three is there, which that restart might not come back from,
+  and it is taken back when that note comes.
 - **This question can wait**, unlike an app's: Do not disturb, quiet hours and a full-screen window keep it from popping up. It is in
   the list then, with its buttons.
-- **Nothing new during a game or while an update runs.** It is tried again every 5 minutes in a game, every 15 seconds in an update,
-  and no restart is proposed before the last step of a job of Agora's, which can go on long after the packages are installed. When the
-  system does not say whether an update runs, only the critical one comes: an update may have broken what would answer.
+- **Nothing new during a game or while an update runs.** It is tried again every 5 minutes in a game and every 15 seconds in an
+  update, and no restart is proposed before the last step of a job of Agora's, which can go on long after the packages are
+  installed. When the system does not say whether an update runs, only the critical one comes: an update may have broken what would
+  answer.
 - **What was said is kept** in `~/.local/state/yggdrasil/update-notices.json`, so signing in or a panel restart does not say it again
-  (but for the critical one). After a panel restart the question is an ordinary row in the list, as every question is.
-- **Light:** nothing is looked at on a timer, but once a minute where the folders cannot be watched. The panel waits (inotify) for a file to come or go in `/run`, where the operating
-  system's two marks are, or in `/var/lib/pacman`, where pacman's lock goes at the end of each transaction, and then reads five small
-  files. It asks for a game and for a running update only when there is something new to say. The driver counts as new when its
-  library came after the computer was started; a driver and a kernel that did not fit at the start already are no update.
+  (but for the critical one). It counts as said once it is in the list. After a panel restart the question is an ordinary row in the
+  list, as every question is.
+- **Light:** nothing is looked at on a timer, but once a minute where the folders cannot be watched. The panel waits (inotify) for a
+  file to come or go in `/run`, where the operating system's two marks are, or in `/var/lib/pacman`, where pacman's lock goes at the
+  end of each transaction, and then reads five small files. So a lock that was left behind does not wake it again and again. It asks
+  for a game and for a running update only when there is something new to say. The driver counts as new when its library came after
+  the computer was started; a driver and a kernel that did not fit at the start already are no update.
 - Tested with a made-up computer in `updated.rs`, with made-up files in `packages/yggdrasil-conf/src/restart.rs` and `hold.rs`, and on
   the headless compositor (`what_an_update_left_to_do_is_said` in `packages/compositor/tests/apps.rs`).
 

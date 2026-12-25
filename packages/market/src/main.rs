@@ -348,6 +348,7 @@ impl App {
                     }
                     self.refresh_installed(ctx);
                     self.last_check = None; // look again soon: what was just installed may change the list
+                    self.after.look_anew();
                     self.installs = history::load();
                     // an update may have replaced the operating system's catalog: its new apps are shown without a restart
                     if catalog::os_catalog_mark() != self.catalog_mark {
@@ -1312,6 +1313,18 @@ impl App {
 
     fn page_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.heading(ui, "Updates");
+        // before the line below, which may be wider than the page: what comes after it is cut off with it
+        // (not while the full update runs, which may begin with what is left to repair)
+        if !self.is_running("*update*") {
+            // the person comes back from another window, a terminal with the repair perhaps
+            if ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+                self.after.look_anew();
+            }
+            self.after.look();
+            if self.after.cards(ui, &self.pal) {
+                after::ask_for_the_restart();
+            }
+        }
         let n = self.update_list.len();
         let held = self.held_list.len();
         ui.horizontal(|ui| {
@@ -1338,13 +1351,6 @@ impl App {
         if let Some(j) = self.job_snapshot("*update*") {
             ui.add_space(8.0);
             self.progress_card(ui, &j);
-        }
-        // (neither while the full update runs, which may begin with what is left to repair)
-        if !self.is_running("*update*") {
-            self.after.look();
-            if self.after.cards(ui, &self.pal) {
-                after::ask_for_the_restart();
-            }
         }
         ui.add_space(8.0);
         if !self.joined.is_empty() {
@@ -2613,6 +2619,18 @@ mod tests {
         assert!(shows(&mut app).1.is_some(), "and again when it is over");
     }
 
+    /// The line under the heading may be wider than the page: the button stays in sight all the same.
+    #[test]
+    fn the_restart_button_is_on_a_narrow_page() {
+        use super::*;
+        let mut app = found(&[]);
+        app.after = after::tests::after(Some(("run0 made-up repair", true)), true);
+        app.aur_silent = Some("it did not answer, and why that is so takes quite a few words more than fit there".into());
+        let texts = updates_page(&egui::Context::default(), &mut app, vec![]);
+        let at = texts.iter().find(|(t, ..)| t == "Restart").expect("the button").1;
+        assert!(at.right() <= 700.0, "{at:?}");
+    }
+
     /// YGG-540: the page looks for it itself, again and again while it is there. (In a program of its own, whose files are made up.)
     #[test]
     fn the_updates_page_looks_for_what_an_update_left_to_do() {
@@ -2625,7 +2643,7 @@ mod tests {
             let mut app = App::bare(theme::palette_with(true, None, false));
             let ctx = egui::Context::default();
             let shows = |app: &mut App, text: &str| {
-                app.after.looked_long_ago();
+                app.after.look_anew();
                 texts(app, &ctx).iter().any(|t| t == text)
             };
             write(mark, "7.3.8-1-made-up\n");
@@ -2633,12 +2651,24 @@ mod tests {
             write(lock, "");
             assert!(!shows(&mut app, "Restart to finish the update"), "pacman is at work");
             std::fs::remove_file(root.join(lock)).unwrap();
+            let job = again::Note::take(&again::Place { state: yggdrasil_conf::restart::agora(), ..again::Place::here() }, "1");
+            assert!(job.is_some() && !shows(&mut app, "Restart to finish the update"), "a job of Agora's runs");
+            drop(job);
+            // what is on the page is young, and it looks all the same when the window gets the focus and when a job has ended
+            let restart = |texts: Vec<(String, egui::Rect, bool)>| texts.iter().any(|(t, ..)| t == "Restart to finish the update");
+            app.after = after::tests::after(None, false);
+            assert!(!restart(updates_page(&ctx, &mut app, vec![])));
+            assert!(restart(updates_page(&ctx, &mut app, vec![egui::Event::WindowFocused(true)])));
+            app.after = after::tests::after(None, false);
+            app.tx.send(Msg::Finished("*update*".into())).unwrap();
+            app.receive(&ctx);
+            assert!(restart(updates_page(&ctx, &mut app, vec![])));
             write(note, r#"{"title": "Made-up title", "text": "What happened.", "command": "run0 made-up repair"}"#);
             assert!(shows(&mut app, "run0 made-up repair"));
             assert!(!shows(&mut app, "Restart to finish the update"));
             std::fs::remove_file(root.join(note)).unwrap();
             assert!(!shows(&mut app, "run0 made-up repair") && shows(&mut app, "Restart to finish the update"));
-            // Restart asks the panel, whose stand-in is the only program there is here
+            // Restart asks the panel, and no window waits for its answer. This one says no, so the programs are asked to close
             assert_eq!(std::env::var_os("PATH").unwrap(), root.join("bin"));
             let at = updates_page(&ctx, &mut app, vec![]).iter().find(|(t, ..)| t == "Restart").expect("the button").1.center();
             let button = |pressed| {
@@ -2649,11 +2679,13 @@ mod tests {
                 updates_page(&ctx, &mut app, events);
             }
             let asked = || std::fs::read_to_string(root.join("asked")).unwrap_or_default();
-            let end = Instant::now() + Duration::from_secs(20);
-            while asked().is_empty() && Instant::now() < end {
+            assert!(!asked().contains("no"), "the window waited for the panel");
+            write("go", "");
+            let end = Instant::now() + Duration::from_secs(60);
+            while !asked().contains("reboot") && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            assert_eq!(asked(), "restart\n");
+            assert_eq!(asked(), "restart\nno\nreboot\n");
             std::fs::remove_file(root.join(mark)).unwrap();
             assert!(!shows(&mut app, "Restart to finish the update"));
             return;
@@ -2662,9 +2694,17 @@ mod tests {
         for d in ["run", "var/lib/pacman", "bin"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
-        let panelctl = root.join("bin/yggdrasil-panelctl");
-        std::fs::write(&panelctl, format!("#!/bin/sh\necho \"$*\" > '{}'\n", root.join("asked").display())).unwrap();
-        std::fs::set_permissions(&panelctl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let stand_in = |name: &str, more: &str| {
+            let (file, asked) = (root.join("bin").join(name), root.join("asked"));
+            std::fs::write(&file, format!("#!/bin/sh\nexec >> '{}'\necho \"$*\"\n{more}", asked.display())).unwrap();
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        // (it waits until it may answer, for a minute at most)
+        let go = root.join("go");
+        let answer =
+            format!("n=0\nwhile [ ! -e '{}' ] && [ $((n += 1)) -lt 1200 ]; do /usr/bin/sleep 0.05; done\necho no\nexit 1\n", go.display());
+        stand_in("yggdrasil-panelctl", &answer);
+        stand_in("yggdrasil-logout", "");
         let mut agora = std::process::Command::new(std::env::current_exe().unwrap());
         agora.args(["--exact", "tests::the_updates_page_looks_for_what_an_update_left_to_do"]);
         agora.env("YGGDRASIL_RESTART_ROOT", &root).env("YGGDRASIL_HOLD_NOTE", root.join("note.json")).env("XDG_STATE_HOME", &root);

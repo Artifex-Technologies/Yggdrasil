@@ -113,11 +113,6 @@ impl Note {
         format!("{}. {}{}", self.title, self.text, self.repair("\n", "\n\n    ", "\n"))
     }
 
-    /// What stands under its title in a notice, which may show no more than the first lines: the command comes first.
-    pub fn body(&self) -> String {
-        format!("{}{}", self.repair("", " ", "\n"), self.text)
-    }
-
     /// What to do with the command, and the command, with these before, between and after them. Nothing when there is none.
     fn repair(&self, before: &str, between: &str, after: &str) -> String {
         if self.command.is_empty() {
@@ -141,6 +136,15 @@ pub struct Left {
     pub note: Note,
     /// The note says itself, readable from end to end, that this computer starts all the same: nothing to hold back for.
     pub may_restart: bool,
+}
+
+impl Left {
+    /// What stands under its title in a notice, which may show no more than the first lines: whether this computer may be switched off,
+    /// then the command, then the rest.
+    pub fn body(&self) -> String {
+        let first = if self.may_restart { "This computer starts all the same." } else { "Do not restart or switch off yet." };
+        format!("{first} {}{}", self.note.repair("", " ", "\n"), self.note.text)
+    }
 }
 
 /// The note of an update after which this computer may not start again. That it is there counts, so one that cannot be read does
@@ -399,7 +403,7 @@ fn progress() -> Option<(u32, u32)> {
 }
 
 /// A plain file's text, nothing of one that is longer than `max` bytes.
-fn text_of(file: &Path, max: u64) -> Option<String> {
+pub(crate) fn text_of(file: &Path, max: u64) -> Option<String> {
     let len = std::fs::metadata(file).ok().filter(|m| m.is_file())?.len();
     (len <= max).then(|| std::fs::read_to_string(file).ok())?
 }
@@ -590,9 +594,13 @@ mod tests {
         );
         assert_eq!(note.says(), "May \"not\" start ü😀. two lines \\ é To repair it, run this in a terminal: run0 x /y");
         assert!(note.lines().ends_with(" é\nTo repair it, run this in a terminal:\n\n    run0 x /y\n"), "{}", note.lines());
-        assert_eq!(note.body(), "To repair it, run this in a terminal: run0 x /y\ntwo lines \\ é");
+        let body = |note: &Note, may_restart| Left { note: note.clone(), may_restart }.body();
+        let repair = "To repair it, run this in a terminal: run0 x /y\ntwo lines \\ é";
+        assert_eq!(body(&note, false), format!("Do not restart or switch off yet. {repair}"));
+        assert_eq!(body(&note, true), format!("This computer starts all the same. {repair}"));
         let unread = Note { command: String::new(), ..note };
-        assert_eq!((unread.says().as_str(), unread.body().as_str()), ("May \"not\" start ü😀. two lines \\ é", "two lines \\ é"));
+        assert_eq!(unread.says(), "May \"not\" start ü😀. two lines \\ é");
+        assert_eq!(body(&unread, false), "Do not restart or switch off yet. two lines \\ é");
         for odd in [
             "",
             "{}",

@@ -164,7 +164,8 @@ enum BusMsg {
     Identify(Vec<(String, u32)>),
     /// The taskbar's quick settings (the Windows-style layout), opened or closed.
     ToggleQuick,
-    /// The restart, asked for as the start menu does (Agora's Updates page after an update).
+    /// The restart, asked for as the start menu does (Agora's Updates page after an update). A countdown that runs already goes on, also
+    /// one of another kind.
     Restart,
 }
 
@@ -3075,7 +3076,9 @@ impl State {
                 self.take_in(*n);
             }
             notify::NMsg::Alert(n, kept) => {
-                let _ = kept.send(self.take_in(*n));
+                if let Some(written) = self.take_in(*n) {
+                    let _ = kept.send(written);
+                }
             }
             notify::NMsg::Close(id) => self.remove_notif(id, 3),
             notify::NMsg::Gone(sender) => {
@@ -3094,8 +3097,8 @@ impl State {
         }
     }
 
-    /// Keeps a notification in the list and pops it up; whether the list is written.
-    fn take_in(&mut self, n: notify::Notif) -> bool {
+    /// Keeps a notification in the list and pops it up; whether the list is written, or None when it has no place for this one.
+    fn take_in(&mut self, n: notify::Notif) -> Option<bool> {
         let (id, asker) = (n.id, n.asks.clone());
         // the app is noted so Settings can offer to mute it
         let key = n.group_key();
@@ -3121,7 +3124,7 @@ impl State {
             self.toasts.remove(id);
         }
         self.toasts_changed();
-        written
+        self.model.notifs.get(id).map(|_| written)
     }
 
     /// Takes a notification away for good (reason 2: the user did it, 3: the app asked) and tells its app.
@@ -7189,6 +7192,7 @@ fn main() {
                     BusMsg::Identify(list) => st.show_identify(&list),
                     BusMsg::ToggleQuick => st.toggle_quick(),
                     BusMsg::ToggleShortcuts => st.toggle_shortcuts(),
+                    BusMsg::Restart if st.confirm.is_some() => {}
                     BusMsg::Restart => st.start_confirm(shell::PowerAct::Restart),
                     BusMsg::ZonesPick => st.zones_open(zones::Mode::Pick),
                 }
