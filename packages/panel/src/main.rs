@@ -41,6 +41,7 @@ mod previews;
 mod quick;
 #[cfg(test)]
 mod readable;
+mod saver;
 mod shell;
 mod sleep;
 mod slideshow;
@@ -105,7 +106,7 @@ use xkbcommon::xkb;
 
 use shell::{Action, Hit, Model, Win};
 use yggdrasil_conf::notifyrules::NotifyRules;
-use yggdrasil_conf::{nightlight, DesktopLayout, DockPos, PanelConf, StartTheme, TaskbarEdge};
+use yggdrasil_conf::{dock, nightlight, DesktopLayout, DockPos, PanelConf, StartTheme, TaskbarEdge};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -646,6 +647,8 @@ struct State {
     viz: Option<voicewave::Viz>,
     viz_alive: Arc<AtomicBool>,
     viz_tx: calloop::channel::Sender<()>,
+    /// Writes panel.conf and the dock's list, away from this thread.
+    saver: saver::Saver,
     /// The assistant has been asked to speak (when); its loudness comes from the envelope file the speaking script writes.
     speech_since: Option<std::time::Instant>,
     /// Her voice saying an answer sentence by sentence while the rest is still being written.
@@ -1713,12 +1716,10 @@ impl State {
                 self.close_popup();
             }
             CAct::Focus(minutes) => {
-                self.model.conf.start_focus(now, minutes);
-                self.dnd_changed();
+                self.change_dnd(|c| c.start_focus(now, minutes));
             }
             CAct::EndFocus => {
-                self.model.conf.set_dnd(false);
-                self.dnd_changed();
+                self.change_dnd(|c| c.set_dnd(false));
             }
             CAct::Calendar | CAct::Month(_) | CAct::Today | CAct::Minutes(_) => {
                 if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
@@ -1736,11 +1737,11 @@ impl State {
         self.dirty = true;
     }
 
-    /// Do not disturb was turned on or off here (or a Focus started or ended): written to panel.conf for Settings and the next
-    /// start, and the pop-ups on screen go (`hush_toasts`) while it is on.
-    fn dnd_changed(&mut self) {
+    /// Turns Do not disturb on or off (or starts or ends a Focus): written to panel.conf for Settings and the next start, and the
+    /// pop-ups on screen go (`hush_toasts`) while it is on.
+    fn change_dnd(&mut self, f: impl FnOnce(&mut PanelConf)) {
+        self.change_conf(f);
         self.model.notifs.dnd = self.model.conf.notify_dnd;
-        let _ = self.model.conf.save();
         if self.model.conf.notify_dnd {
             self.hush_toasts();
         }
@@ -1761,8 +1762,9 @@ impl State {
 
     /// Do not disturb whose end has come goes off (a Focus over, also one that ended while the panel was not running).
     fn expire_dnd(&mut self) {
-        if self.model.conf.dnd_expire(notify::now_secs()) {
-            self.dnd_changed();
+        let mut ended = self.model.conf;
+        if ended.dnd_expire(notify::now_secs()) {
+            self.change_dnd(|c| *c = ended);
         }
     }
 
@@ -2809,6 +2811,13 @@ impl State {
     /// Once a second while the countdown runs: draw the seconds left, or go ahead when they ran out.
     /// A file in the settings folder was written, replaced or removed: take up what it holds now.
     fn config_changed(&mut self, name: &str) {
+        if matches!(name, "panel.conf" | "dock") && self.saver.open() {
+            // what was changed here a moment ago is not in it yet: read now, it would be taken back until it is
+            if !self.saver.changed.iter().any(|n| n == name) {
+                self.saver.changed.push(name.to_string());
+            }
+            return;
+        }
         match name {
             // Settings > Appearance and the rest: how the bar and the dock look
             "panel.conf" => {
@@ -2850,7 +2859,7 @@ impl State {
             "notifications.conf" => self.hush_toasts(),
             // Agora pinned or unpinned an app
             "dock" => {
-                let pinned = apps::pinned();
+                let pinned = dock::pinned();
                 if pinned != self.model.pinned {
                     self.model.pinned = pinned;
                     self.dirty = true;
@@ -3623,8 +3632,7 @@ impl State {
             NAct::ToggleDnd => {
                 // by hand: on until turned off, and off ends a Focus
                 let on = !self.model.conf.notify_dnd;
-                self.model.conf.set_dnd(on);
-                self.dnd_changed();
+                self.change_dnd(|c| c.set_dnd(on));
             }
             NAct::Row(_) => return,
         }
@@ -3826,16 +3834,27 @@ impl State {
         }
     }
 
-    /// Change the taskbar's settings here and in panel.conf (read again first, so what Settings wrote meanwhile stays); a new
-    /// edge builds the surfaces again.
-    fn change_taskbar(&mut self, f: impl Fn(&mut PanelConf)) {
-        let before = self.model.conf.taskbar_edge;
+    /// Changes the settings here and in panel.conf (there only what `f` changes, so what Settings wrote meanwhile stays).
+    fn change_conf(&mut self, f: impl FnOnce(&mut PanelConf)) {
+        let was = self.model.conf;
         f(&mut self.model.conf);
-        let mut c = PanelConf::load();
-        f(&mut c);
-        if let Err(e) = c.save() {
-            eprintln!("yggdrasil-panel: the taskbar's settings were not saved: {e}");
+        let now = self.model.conf;
+        self.saver.save("the settings were", move || now.save(&was));
+    }
+
+    /// A save is done: with the last one, the files that changed meanwhile are read.
+    fn saved(&mut self) {
+        if !self.saver.open() {
+            for name in std::mem::take(&mut self.saver.changed) {
+                self.config_changed(&name);
+            }
         }
+    }
+
+    /// Changes the taskbar's settings; a new edge builds the surfaces again.
+    fn change_taskbar(&mut self, f: impl FnOnce(&mut PanelConf)) {
+        let before = self.model.conf.taskbar_edge;
+        self.change_conf(f);
         if self.model.conf.taskbar_edge != before {
             self.built_for = None;
         }
@@ -3900,12 +3919,10 @@ impl State {
                 run(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
             }
             3 => {
-                if let Some(pos) = self.model.pinned.iter().position(|p| p == app_id) {
-                    self.model.pinned.remove(pos);
-                } else {
-                    self.model.pinned.push(app_id.to_string());
-                }
-                apps::save_pinned(&self.model.pinned);
+                let on = !self.model.pinned.iter().any(|p| p == app_id);
+                self.model.pinned = dock::with(std::mem::take(&mut self.model.pinned), app_id, on);
+                let id = app_id.to_string();
+                self.saver.save("the dock's list was", move || dock::set_pinned(&id, on).map_err(|e| e.to_string()));
                 self.resize_dock();
             }
             _ => {}
@@ -5725,7 +5742,8 @@ impl State {
     fn dock_drag_released(&mut self) {
         let Some((id, _, dragging)) = self.dock_press.take() else { return };
         if dragging {
-            apps::save_pinned(&self.model.pinned);
+            let order = self.model.pinned.clone();
+            self.saver.save("the dock's order was", move || dock::reorder(&order).map_err(|e| e.to_string()));
             self.dirty = true;
         } else {
             self.click(Action::Dock(id));
@@ -6952,6 +6970,11 @@ fn main() {
     let (heard_tx, heard_rx) = calloop::channel::channel::<String>();
     let (say_tx, say_rx) = calloop::channel::channel::<String>();
     let (viz_tx, viz_rx) = calloop::channel::channel::<()>();
+    let (saved_tx, saved_rx) = calloop::channel::channel::<()>();
+    let saver = saver::Saver::start(move || {
+        let _ = saved_tx.send(());
+    });
+    saver.before_a_signal_ends_us();
     let (song_tx, song_rx) = calloop::channel::channel::<Option<media::Song>>();
     let (cover_tx, cover_rx) = calloop::channel::channel::<covers::Cover>();
     let song = quick::fixture_media().map(media::Song::still);
@@ -6977,7 +7000,7 @@ fn main() {
         shm,
         model: Model {
             apps: apps::load_all(),
-            pinned: apps::pinned(),
+            pinned: dock::pinned(),
             wins: vec![],
             clock: shown.clock,
             clock_secs: shown.secs,
@@ -7118,6 +7141,7 @@ fn main() {
         viz: None,
         viz_alive: Arc::new(AtomicBool::new(false)),
         viz_tx,
+        saver,
         speech_since: None,
         speaker: None,
         drop_answers: 0,
@@ -7428,6 +7452,14 @@ fn main() {
             }
         })
         .expect("voice island channel");
+    event_loop
+        .handle()
+        .insert_source(saved_rx, |event, _, st| {
+            if let calloop::channel::Event::Msg(()) = event {
+                st.saved();
+            }
+        })
+        .expect("saves channel");
 
     // Desktops, network and Bluetooth are read on a worker thread when they change; it sends what it read
     let (status_tx, status_rx) = calloop::channel::channel::<status::Status>();
@@ -7618,7 +7650,8 @@ fn main() {
             return;
         }
     }
-    // thrown out by a compositor that goes on (the loop is stopped for nothing else): a failure, so the panel's unit starts it again
+    drop(state.saver); // exit drops nothing: the saves that wait are done first
+                       // thrown out by a compositor that goes on (the loop is stopped for nothing else): a failure, so the panel's unit starts it again
     std::process::exit(1);
 }
 

@@ -31,7 +31,7 @@ fn path() -> std::path::PathBuf {
 
 /// The name in lock.conf of the design that is drawn.
 pub fn chosen() -> &'static str {
-    chosen_in(&crate::dirs::text(&path()).unwrap_or_default())
+    chosen_in(&crate::conffile::text(&path()))
 }
 
 fn chosen_in(text: &str) -> &'static str {
@@ -44,16 +44,14 @@ pub fn of(name: &str) -> Option<&'static Design> {
     DESIGNS.iter().find(|d| d.id.eq_ignore_ascii_case(name.trim()))
 }
 
+const HEAD: &str = "# Which lock screen design yggdrasil-lock draws (set in Settings > Appearance > Lock screen)";
+
 pub fn choose(id: &str) -> std::io::Result<()> {
-    let file = path();
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(file, text_for(id))
+    crate::conffile::change(&path(), |old| with(old, id))
 }
 
-fn text_for(id: &str) -> String {
-    format!("# Which lock screen design yggdrasil-lock draws (set in Settings > Appearance > Lock screen)\ndesign = {id}\n")
+fn with(old: &[u8], id: &str) -> Vec<u8> {
+    crate::conffile::set(old, HEAD, &[("design", id.into())], |k| k)
 }
 
 #[cfg(test)]
@@ -73,7 +71,10 @@ mod tests {
         }
         assert!(of(DEFAULT).is_some());
         for d in &DESIGNS {
-            assert_eq!(chosen_in(&text_for(d.id)), d.id, "chosen in Settings");
+            let old = "# mine\ndesign = no-such-design\nblur = 4\n";
+            let new = String::from_utf8(with(old.as_bytes(), d.id)).unwrap();
+            assert_eq!(chosen_in(&new), d.id, "chosen in Settings");
+            assert_eq!(new, old.replace("no-such-design", d.id), "all else in the file stays");
         }
     }
 }

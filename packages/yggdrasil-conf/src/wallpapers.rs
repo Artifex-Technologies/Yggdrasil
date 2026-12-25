@@ -172,7 +172,7 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        crate::dirs::text(&Self::path()).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::parse(&crate::conffile::text(&Self::path()))
     }
 
     /// Written beside and renamed, so the panel (which watches the folder) never reads half a file.

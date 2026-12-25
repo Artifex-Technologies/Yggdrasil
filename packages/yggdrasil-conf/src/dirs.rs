@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::conffile;
+
 const NAME: &str = "yggdrasil";
 
 fn home() -> PathBuf {
@@ -22,16 +24,6 @@ static MIGRATED: std::sync::Once = std::sync::Once::new();
 /// The first time any folder is asked for, the old files are moved (see `migrate`); no program has to remember to do it.
 fn ready() {
     MIGRATED.call_once(migrate);
-}
-
-/// The text of an ordinary file. (The lock screen reads some of them before it locks: opening a pipe would keep it waiting.)
-pub fn text(path: &Path) -> std::io::Result<String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
-    }
-    std::io::read_to_string(file)
 }
 
 pub fn config() -> PathBuf {
@@ -146,17 +138,21 @@ const RENAMED_APPS: [(&str, &str); 4] = [
 ];
 
 fn rename_apps_in(list: &Path) {
-    let Ok(text) = std::fs::read_to_string(list) else { return };
-    let new: Vec<String> = text
-        .lines()
-        .map(|l| {
-            let id = l.trim().trim_end_matches(".desktop");
-            RENAMED_APPS.iter().find(|(old, _)| *old == id).map(|(_, n)| n.to_string()).unwrap_or_else(|| l.to_string())
-        })
-        .collect();
-    let out = new.join("\n") + if text.ends_with('\n') { "\n" } else { "" };
-    if out != text {
-        let _ = std::fs::write(list, out);
+    let renamed = |old: &[u8]| {
+        let mut out = vec![];
+        for line in conffile::lines(old) {
+            let text = String::from_utf8_lossy(line);
+            let id = text.trim().trim_end_matches(".desktop");
+            match RENAMED_APPS.iter().find(|(old, _)| *old == id) {
+                Some((_, new)) => conffile::add(&mut out, new, conffile::end_of(old)),
+                None => out.extend(line),
+            }
+        }
+        out
+    };
+    // looked at without the lock first: nearly always there is nothing to do, and every program comes by here as it starts
+    if conffile::read(list).is_ok_and(|old| old.is_some_and(|old| renamed(&old) != old)) {
+        let _ = conffile::change(list, renamed);
     }
 }
 
@@ -175,21 +171,6 @@ fn move_one(from: &Path, to: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_an_ordinary_file_is_read() {
-        let d = std::env::temp_dir().join(format!("ygg-dirs-text-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("file"), "design = zen\n").unwrap();
-        assert_eq!(text(&d.join("file")).unwrap(), "design = zen\n");
-        let pipe = std::ffi::CString::new(d.join("pipe").to_str().unwrap()).unwrap();
-        // SAFETY: a path that ends in a zero, read only during the call
-        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
-        for other in [d.join("pipe"), d.clone(), d.join("nothing")] {
-            assert!(text(&other).is_err(), "{other:?}");
-        }
-        let _ = std::fs::remove_dir_all(&d);
-    }
 
     #[test]
     fn a_window_class_names_its_icon_only_when_it_is_a_plain_name() {

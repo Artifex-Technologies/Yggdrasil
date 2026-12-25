@@ -231,6 +231,26 @@ design, session and wallpaper, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)), and the powe
 `case-fans.json`, `gpu-fan.json` ([packages/power-helpers](../packages/power-helpers/README.md)).
 Used by: Labyrinth OS (its ISO profile ships defaults), LykanOS (`greeter.conf`, `idle.conf`).
 
+**How `panel.conf`, `display.conf` and `lock.conf` are changed** (since 2026-12-25; `packages/yggdrasil-conf/src/conffile.rs`).
+They are `key = value` lines that several programs write, of two versions while an update is under way. A save sets the keys that
+changed, each on the line it was on, and leaves every other line as it is, to the byte: keys and words that a newer version
+brought, remarks, line ends. A key that is there twice counts by its last line (`lock.conf`: its first), and is there once after
+it was changed. A key that is not there has its default; a file that Yggdrasil makes holds only what was chosen (the installer's
+holds every key). The new file replaces the old one by a rename, with the old one's permissions, so a reader never finds half a
+file; a link stays a link, and what it leads to is changed. What is no ordinary file (a pipe, a folder) is read as no file at
+all, and a save is refused. Programs take turns with an exclusive `flock` on the folder
+`~/.config/yggdrasil` itself. It is waited for half a second at most: then the save goes on without it, and looks once more
+whether the file is still the one it read before it replaces it. Another program that changes these files does the same, or
+replaces them by a rename.
+
+**The pinned apps** (`~/.config/yggdrasil/dock`, else `/etc/yggdrasil/dock`, else `/usr/share/yggdrasil/dock`;
+`packages/yggdrasil-conf/src/dock.rs`): one desktop id per line, with or without `.desktop`, `#` remarks. The panel and Agora
+change the user's list in the same way as the files above, and leave its remarks where they are. A list that names no app counts
+as missing, so the next one is shown: that goes for an empty file too, which older versions left when the last app was taken off.
+Since 2026-12-25 a list that is empty on purpose says so with the line `# empty on purpose: no app is pinned`; an older
+Yggdrasil shows the default list for it. The id `finder` alone means `minos`.
+Used by: Labyrinth OS (`/etc/yggdrasil/dock`, and the live session's own list).
+
 ### A wallpaper's text file (`NAME.txt` beside `NAME.png`)
 
 What a picture says of itself, for any picture that is offered as a wallpaper: a file in the same folder with the same name and

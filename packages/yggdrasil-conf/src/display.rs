@@ -80,47 +80,26 @@ impl MainDisplay {
         (!c.is_empty()).then_some(c)
     }
 
-    pub fn to_text(&self) -> String {
-        format!(
-            "# The main display (Settings > Displays): the dock, notifications and the start menu are there.\n\
-             main_make = {}\nmain_model = {}\nmain_connector = {}\n",
-            clean(&self.make),
-            clean(&self.model),
-            clean(&self.connector)
-        )
+    /// The choice as the file has it: its keys and their values.
+    fn keys(&self) -> [(&'static str, String); 3] {
+        [("main_make", clean(&self.make)), ("main_model", clean(&self.model)), ("main_connector", clean(&self.connector))]
     }
 }
 
 /// The saved choice; None when there is none (the top-left screen is the main one).
 pub fn load() -> Option<MainDisplay> {
-    std::fs::read_to_string(path()).ok().and_then(|t| MainDisplay::parse(&t))
+    MainDisplay::parse(&crate::conffile::text(&path()))
 }
 
-/// Keeps the choice (written beside and renamed, so the panel never reads half a file), with the file's other lines as they were.
+const HEAD: &str = "# The main display (Settings > Displays): the dock, notifications and the start menu are there.";
+
+/// Keeps the choice; the file's other lines stay as they were.
 pub fn save(c: &MainDisplay) -> std::io::Result<()> {
-    let p = path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let old = std::fs::read_to_string(&p).unwrap_or_default();
-    let tmp = p.with_extension("conf.tmp");
-    std::fs::write(&tmp, c.to_text() + &others(&old))?;
-    std::fs::rename(tmp, p)
+    crate::conffile::change(&path(), |old| with(old, c))
 }
 
-/// The keys the main display's choice owns (with the comment `to_text` writes over them).
-const MAIN_KEYS: [&str; 3] = ["main_make", "main_model", "main_connector"];
-
-/// The lines of the file that the main display's choice does not own, as they are.
-fn others(text: &str) -> String {
-    text.lines()
-        .filter(|l| {
-            let t = l.trim();
-            let key = t.split_once('=').map(|(k, _)| k.trim());
-            !t.starts_with("# The main display") && !key.is_some_and(|k| MAIN_KEYS.contains(&k)) && !t.is_empty()
-        })
-        .map(|l| format!("{l}\n"))
-        .collect()
+fn with(old: &[u8], c: &MainDisplay) -> Vec<u8> {
+    crate::conffile::set(old, HEAD, &c.keys(), |k| k)
 }
 
 /// Whether full screen games that ask may tear: true unless the file says `tearing = off` (or no, false, 0).
@@ -134,7 +113,7 @@ pub fn tearing_allowed(text: &str) -> bool {
 
 /// `tearing_allowed` of the file as it is now (no file: allowed).
 pub fn load_tearing() -> bool {
-    tearing_allowed(&std::fs::read_to_string(path()).unwrap_or_default())
+    tearing_allowed(&crate::conffile::text(&path()))
 }
 
 /// Which of the connected screens is the main one (its place in `screens`): the chosen monitor when it is connected (`chosen`),
@@ -302,12 +281,17 @@ mod tests {
         let old = "# The main display (Settings > Displays): old\nmain_make = A\nmain_model = B\nmain_connector = DP-1\n\
                    tearing = off\n# my note\n";
         let c = MainDisplay { make: "C".into(), model: "D".into(), connector: "HDMI-A-1".into() };
-        let new = c.to_text() + &others(old);
+        let new = String::from_utf8(with(old.as_bytes(), &c)).unwrap();
         assert_eq!(MainDisplay::parse(&new), Some(c));
         assert!(!tearing_allowed(&new));
         assert!(new.contains("# my note\n"));
         assert_eq!(new.matches("main_make").count(), 1);
         assert_eq!(new.matches("# The main display").count(), 1);
+    }
+
+    /// The file of a choice that is the first thing saved.
+    fn first(c: &MainDisplay) -> String {
+        String::from_utf8(with(b"", c)).unwrap()
     }
 
     // made-up monitors: a wide one and a tall one
@@ -338,7 +322,7 @@ mod tests {
         let screens = [wide("DP-1", 0), tall("DP-3", 3440)];
         let c = MainDisplay::of(&screens[1]);
         assert_eq!(pick(Some(&c), &screens), Some(1));
-        let back = MainDisplay::parse(&c.to_text()).unwrap();
+        let back = MainDisplay::parse(&first(&c)).unwrap();
         assert_eq!(back, c, "saved and read again");
         assert_eq!(pick(Some(&back), &screens), Some(1));
     }
@@ -376,7 +360,7 @@ mod tests {
         assert_eq!(MainDisplay::parse(""), None);
         assert_eq!(MainDisplay::parse("# nothing chosen\nmain_make =\n"), None);
         let c = MainDisplay { make: "Odd\nMaker".into(), model: " M=1 ".into(), connector: "DP-1".into() };
-        let t = c.to_text();
+        let t = first(&c);
         assert_eq!(t.lines().filter(|l| !l.starts_with('#')).count(), 3, "a line break in a name cannot add a line: {t}");
         let back = MainDisplay::parse(&t).unwrap();
         assert_eq!((back.make.as_str(), back.model.as_str(), back.connector.as_str()), ("Odd Maker", "M=1", "DP-1"));

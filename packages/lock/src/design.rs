@@ -1167,7 +1167,7 @@ pub fn load_picture(path: &std::path::Path) -> Option<Pixmap> {
 
 /// The wallpaper named in ~/.config/yggdrasil/wallpaper.
 pub fn wallpaper_path() -> Option<PathBuf> {
-    let p = PathBuf::from(yggdrasil_conf::dirs::text(&yggdrasil_conf::dirs::config().join("wallpaper")).ok()?.trim());
+    let p = PathBuf::from(yggdrasil_conf::conffile::text(&yggdrasil_conf::dirs::config().join("wallpaper")).trim());
     p.is_file().then_some(p)
 }
 
