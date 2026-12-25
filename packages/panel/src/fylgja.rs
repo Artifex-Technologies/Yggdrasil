@@ -510,9 +510,9 @@ pub struct Thumbs {
 const THUMBS_KEPT: usize = 48;
 
 impl Thumbs {
-    /// Which of these are there to be drawn.
-    pub fn there(&self, of: &[PathBuf]) -> Vec<bool> {
-        self.ready.lock().map(|g| of.iter().map(|p| g.contains_key(p)).collect()).unwrap_or_default()
+    /// Which of these are there to be drawn, and how big: one made for the scale before may come after all were let go.
+    pub fn there(&self, of: &[PathBuf]) -> Vec<Option<(u32, u32)>> {
+        self.ready.lock().map(|g| of.iter().map(|p| g.get(p).map(|t| (t.width(), t.height()))).collect()).unwrap_or_default()
     }
 
     /// Makes the small pictures of `want` that are not made or being made yet, at `size`, in a thread of their own that ends when
@@ -1742,8 +1742,10 @@ fn paint_controls(
 /// same both times: what comes in meanwhile is drawn the next time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meanwhile {
-    /// Which of the small pictures are there.
-    thumbs: Vec<bool>,
+    /// Which of the small pictures are there, and how big.
+    thumbs: Vec<Option<(u32, u32)>>,
+    /// Which of my own folders are there, while they are listed.
+    folders: Vec<bool>,
     speed: String,
 }
 
@@ -1751,7 +1753,14 @@ impl Meanwhile {
     pub fn at(m: &Model, st: &FyState, now: Instant) -> Meanwhile {
         let fy = &m.fylgja;
         match st.section {
-            WALLPAPER if st.open => Meanwhile { thumbs: fy.thumbs.there(&wall_pages_shown(&fy.walls, fy.wall_page)), ..Default::default() },
+            WALLPAPER if st.open => Meanwhile {
+                thumbs: fy.thumbs.there(&wall_pages_shown(&fy.walls, fy.wall_page)),
+                folders: match st.wall_menu {
+                    Some(WallMenu::Folders) => fy.wall_conf.folders.iter().take(FOLDERS_SHOWN).map(|f| f.is_dir()).collect(),
+                    _ => vec![],
+                },
+                ..Default::default()
+            },
             2 if st.open => Meanwhile { speed: crate::stats::speed_words(m, now), ..Default::default() },
             _ => Meanwhile::default(),
         }
@@ -1772,7 +1781,7 @@ pub fn key(k: &mut Key, m: &Model, st: &FyState, slide: f32, now: &Moment, meanw
         1 => _ = k.add((&m.clock_secs, m.today, m.wins.iter().filter(|w| w.listed()).count())),
         2 => crate::stats::key(k, m, &meanwhile.speed),
         NOTIFS => crate::notify::list_key(k, &m.notifs, now.secs),
-        WALLPAPER => _ = k.add((&d.walls, d.wall_page, &d.wall_current, &d.wall_conf, &meanwhile.thumbs)),
+        WALLPAPER => _ = k.add((&d.walls, d.wall_page, &d.wall_current, &d.wall_conf, (&meanwhile.thumbs, &meanwhile.folders))),
         POWER => _ = k.add(m.hibernate),
         _ => {}
     }

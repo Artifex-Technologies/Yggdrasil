@@ -199,6 +199,11 @@ impl Surface {
         !std::mem::replace(&mut self.asked, true)
     }
 
+    /// The picture for `now` could not be put up (every buffer is still with the compositor): it is tried again later, not at once.
+    pub fn put_off(&mut self, now: Instant) {
+        self.since = Some(now);
+    }
+
     /// The screen is ready. `steps`: the movement goes on by itself, whether or not anything waits.
     pub fn ready(&mut self, steps: bool) {
         self.asked = false;
@@ -318,6 +323,11 @@ mod tests {
         assert!(s.waits(true, at(149)));
         assert!(!s.waits(false, at(149)), "the last picture of a movement waits for nothing");
         assert_eq!(s.deadline(false), None);
+        // no buffer for it: tried again after the same time, not over and over
+        s.run_late(true, at(300));
+        assert!(s.is_due());
+        s.put_off(at(300));
+        assert_eq!(s.deadline(true), Some(at(300) + LATE));
     }
 
     #[test]
