@@ -84,6 +84,13 @@ impl Pen {
         self.leads = false;
     }
 
+    /// The pointer went to `pos`, and nobody is told yet (`App::motion`): when the pen moved it, that is where the pen is.
+    pub fn held_back(&mut self, pos: Point<f64, Logical>) {
+        if self.leads {
+            self.at = pos;
+        }
+    }
+
     /// The pointer is where the pen is, and the program under it hears the pen itself.
     pub fn is_pen(&self) -> bool {
         self.leads && self.tablet
@@ -289,10 +296,11 @@ impl App {
         self.pen.tablet
     }
 
-    /// What hears the pen at `pos`: what the first of its tip and side buttons went down on, else what is under it.
-    fn hears_pen(&self, pos: Point<f64, Logical>) -> Option<PtrFocus> {
+    /// What hears the pen at `pos`: what the first of its tip and side buttons went down on (wherever it is by now), else what is
+    /// under it, there.
+    fn hears_pen(&self, pos: Point<f64, Logical>) -> Option<(PtrFocus, Option<Point<f64, Logical>>)> {
         let pressed = self.pen.pressed.as_ref().filter(|_| self.pen.held());
-        pressed.map(|(f, _)| f.clone()).or_else(|| self.target_under(pos).map(|(f, _)| f))
+        pressed.map(|(f, _)| (f.clone(), None)).or_else(|| self.target_under(pos).map(|(f, _)| (f, Some(pos))))
     }
 
     /// Does the program of this surface take the tool as a pen now? Not while the window switcher is open, a mouse's button or a
@@ -333,7 +341,7 @@ impl App {
         if self.waits(on) {
             let made_on = self.waits_for();
             return self.later(move |app| match made_on {
-                Some(x) if !app.hears_pen(pos).is_some_and(|on| on.is_x11(&x)) => app.pen.unheard = true,
+                Some(x) if !app.hears_pen(pos).is_some_and(|(on, _)| on.is_x11(&x)) => app.pen.unheard = true,
                 _ => app.pen_tip(desc, pos, axes, down, time),
             });
         }
@@ -377,7 +385,7 @@ impl App {
         if self.waits(on) {
             let made_on = self.waits_for();
             return self.later(move |app| {
-                if made_on.is_none_or(|x| app.hears_pen(pos).is_some_and(|on| on.is_x11(&x))) {
+                if made_on.is_none_or(|x| app.hears_pen(pos).is_some_and(|(on, _)| on.is_x11(&x))) {
                     app.pen_side_button(desc, button, state, time);
                 }
             });
@@ -409,6 +417,10 @@ impl App {
         self.tap = None;
         if self.pen.held() {
             return;
+        }
+        if self.pointed.is_none() {
+            // (the press waited in vain, and its movement to here is still held back: `motion`)
+            self.renew_pointer(true);
         }
         self.pen.pressed.clone_from(&self.pointed);
         if self.pen.tablet {

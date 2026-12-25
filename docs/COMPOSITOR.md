@@ -381,25 +381,54 @@ small window stayed drawn while clicks passed through it into the game. It comes
   `pointer.rs` and `input.rs`). An X11 window that only moved or changed its size under the pointer is told nothing: the X server
   works out the place in it itself. One that comes under a mouse at rest from elsewhere gets the pointer once the X server has taken
   the window's new place (`x11_taken`: its ConfigureNotify is there), after 100 ms at the latest.
+- **The X server has the same order** (since 2026-12-24, YGG-609; `x11_stack` in `src/xwayland.rs`). XWayland gives the
+  pointer, the wheel and a finger to the topmost X11 window of its own order, whichever window the compositor sent them to,
+  and X11 programs read that order. One place tells it, by what is drawn and not by what was done: after every pass of the
+  event loop the X11 windows on show, from the back, then the X11 menus. What is out of sight (minimized, on another
+  workspace, not drawn yet) is below them all, and its frame takes no input, so XWayland passes over it. Its program is told
+  nothing of that beyond what it was told before (hidden, Iconic), stays where it is on the X screen and may go on drawing,
+  so its preview in the dock lives. Only what differs is sent, one change at a time, and it is never waited for: nothing
+  while nothing changes, one move for a window that is raised. X11 menus stack themselves: they are drawn in the order the X
+  server has them in. When a program restacks its menu the windows go below it again, once in 16 ms at most: a program that
+  answers that with its menu behind everything once more went round and round with the compositor, a thousand orders a
+  second. A shown window that its program makes a menu (override-redirect) stays a window of its frame until it is taken
+  away, wherever its program says it is in there; one taken away, made a menu and shown again at once is a menu at its place
+  (before, it was gone for good), but one moved to the very corner of the screen (0,0) in between is where it was before: I
+  cannot tell that from one that was not moved. Before, a raised window was put in front of everything there, menus too, and
+  a window out of sight stayed where it was: an X11 window that is not the active one gave every movement and turn of the
+  wheel to the minimized one over it (and some clicks), and a notification lost all of them to the window under it once that
+  was clicked. The other ways I weighed: unmapping such a window, as window managers of the X server do, ends its picture
+  (its preview stands still, it draws into nothing, and it needs a new surface to come back); moving it off the screen
+  changes the place its program is told; a window of ours between them, as KWin and mutter have one, does the same as the
+  empty input shape with one more thing to keep at its place and size. A movement of the mouse onto a window that another X11
+  window lay over a moment ago is told once XWayland has the new order, 100 ms later at the most, so the other one hears
+  nothing of it; the pointer on the screen does not wait. Tests: in `tests/x11.rs` from
+  `the_x_server_stacks_the_windows_as_they_are_drawn` on.
 - **The pen** (`src/pen.rs`) moves the pointer, so all of this goes for it too, at rest near the glass as well, with its tip as the
   button. Only who hears it differs: a program that took tablet-v2 hears the pen itself while it is over it, and the pointer is then
   in no program; every other one hears the pointer. Which of the two is settled while nothing of the pen is held, so a stroke stays
   in one piece. The mouse takes the pointer back as it moves, and leaves a stroke alone. A program moves, resizes and drags with
   the tip as with a button, by the serial of its press, and only with one on itself (tests `tablet.rs`).
 - **A press on an X11 window waits for the X server** (since 2026-12-23, YGG-481; `src/state/waiting.rs`). XWayland decides
-  itself which X11 window a press is for, by the places it knows; just after a window moved, or a game picked another
-  resolution, those are the old ones, and the press went to the window behind it. So a button, the wheel, a finger or the pen
-  put down on an X11 window waits until the X server has that window as it was last placed, 100 ms at the most, and what comes after it
-  waits behind it, the mouse's movements and keys included: every program hears all of it, once and in its order. That a game
-  picked another resolution is known even before the X server says so: XWayland stretches its window no longer. The wait is a
-  few milliseconds, and only right after a window got a new place, size, resolution or scale; every other click goes out at
-  once. A press is for what was seen as it was made: when its window has gone by then (closed, minimized), or something came over
-  it, nobody hears the press, nor its release. An X11 window takes presses in all of the place it was given, also while its
+  itself which X11 window a press is for, by the places and the order it knows; just after a window moved, was raised or went
+  away, or a game picked another resolution, those are the old ones, and the press went to another window. So a button, the
+  wheel, a finger or the pen put down on an X11 window waits until the X server has that window as it was last placed and in
+  front there, 100 ms at the most, and what comes after it waits behind it, the mouse's movements and keys included: every
+  program hears all of it, once and in its order. That a game picked another resolution is known even before the X server
+  says so: XWayland stretches its window no longer. The wait is a few milliseconds, and only right after a window got a new
+  place, size, resolution or scale, or while another X11 window that was over it at that very place may still be so for the X
+  server; every other click goes out at once. While XWayland stands still the wheel waits only once: its next turns go out at
+  once until XWayland answers, or each of them would hold up the keys behind it, and a wheel that scrolls the wrong window
+  does no harm. A click, a finger or the pen waits 100 ms each time: I would rather have it that much late than in a window
+  that I do not see. (Sent after its 100 ms it can still go there, when XWayland reads it before the new order.) A press is
+  for what was seen as it was made: when its window has gone by then (closed, minimized), or something came over it, nobody
+  hears the press, nor its release. An X11 window takes presses in all of the place it was given, also while its
   picture is still the smaller one from before (tests `x11.rs`). XWayland itself drops a click that it reads together with the
   pointer leaving for a Wayland window: one on a window just placed is lost when the mouse has left it within a few milliseconds
   and XWayland is held up just then. A hand is not that fast.
 - **A click or a tap** gives the keyboard to what `under` found: a window is raised, told it is active and given the keyboard
-  in one step; a panel only when it is in front there and asks for the keyboard.
+  in one step; a panel only when it is in front there and asks for the keyboard. A click in an X11 menu leaves the keyboard
+  where it is; one at a place where the menu lets clicks through is on the window behind, which is raised.
 - **Raising** happens only together with the keyboard: a click, Alt + Tab, the dock, `activate`, a new window opening, a
   minimized one restored. Everything that only moves or resizes a window (maximize, full screen and back, snapping, tiling,
   keeping windows clear of the bar and dock, screens changing size) keeps its place in the stack (`relocate`).
@@ -440,13 +469,14 @@ which Wine marks skip-taskbar and skip-pager; a 1x1 window; one whose input hint
 no keyboard when shown while a window has it, get no window controls and are in neither the dock's window list nor the
 switcher; a click on one still gives it the keyboard. `_NET_ACTIVE_WINDOW` (Wine 10 and later bring a window forward so) is
 granted to the program that has the keyboard (the request names its active window, or comes from the same `_NET_WM_PID`);
-from any other the window is marked as wanting attention instead. Proof: the last three tests of `tests/x11.rs`.
+from any other the window is marked as wanting attention instead. Proof, in
+`tests/x11.rs`: `a_dialog_stays_in_front_of_its_full_screen_window_and_takes_the_keyboard` and the two tests after it.
 
 Known limitations: a menu has no grab (a click outside it does not close it, and it does not take the keyboard); a dialog of a
 window that is not full screen takes the keyboard from it only when it says it is modal (Wine's own "disabled" mark on the
 parent, `_WINE_HWND_STYLE`, is not read); the window a workspace shows with the keyboard is the one used last there, which is also the one in front unless a tool raised
-another without it. Not tried headless: real games through Proton and XWayland (X11's own stacking is kept with
-`raise_window` when a window is raised, and a full screen X11 window is drawn opaque).
+another without it; an X11 window cannot ask to stay always on top (`_NET_WM_STATE_ABOVE` is ignored). Not tried headless: real
+games through Proton and XWayland (a full screen X11 window is drawn opaque).
 
 ## Nested in a window, X11 programs, drag and drop
 
@@ -759,7 +789,7 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
 packages/compositor/Cargo.toml): Smithay's main branch (followed; at 907cdaa7, merged in)
-with twenty-five commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
+with twenty-six commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
 after setting the primary screen: "Tried by hand", above); clamp a layer surface's size at i32::MAX and `_GTK_FRAME_EXTENTS`
@@ -781,7 +811,11 @@ error that disconnected it and closed every X11 program (`tests/x11.rs`); and gi
 resolution its program picked, which XWayland needs to stretch it, tell XWayland the pointer's place in it right as the pointer
 comes in, and tell the compositor when XWayland works with a new stretch; and tell it that this is still to come, for a press that
 has to wait, notice the end of a stretch in any case, and ask for the resolution without waiting for the answer, so that a program
-that changes it all the time does not hold up the desktop (all above; `tests/x11.rs`). The rest of
+that changes it all the time does not hold up the desktop (all above; `tests/x11.rs`); and keep the X server's stacking order as
+the compositor draws, with the windows out of sight passed over, and the window manager's two lists of the windows it manages
+(`_NET_CLIENT_LIST`, `_NET_CLIENT_LIST_STACKING`) without menus and in that order, and take the place of a menu that was made one
+only after its window, also one that was shown as a window before, and tell when a program restacked its menu ("The X server has
+the same order", above; `tests/x11.rs`). The rest of
 what our fork of Smithay 0.7 carried is Smithay main's own: a new X11 window's first place and size at fractional scales; the
 session lock's checks (a program refused as a second locker can neither unlock the session nor show its lock screen in place
 of the real one, which would get the password; the compositor keeps its own check of which lock's surfaces it shows:
