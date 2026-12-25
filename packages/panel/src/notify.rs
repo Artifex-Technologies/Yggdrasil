@@ -33,6 +33,7 @@ use resvg::tiny_skia::Pixmap;
 
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, Pal};
+use crate::tones::{self, WHITE};
 
 pub const MAX_KEPT: usize = 200;
 /// The most characters kept of a text. (An answer about a crash has up to 900, and a warning says at its end what to do.)
@@ -91,7 +92,8 @@ pub struct Notif {
     /// (key, label) pairs the app offered; the key "default" is what a click on the notification means.
     pub actions: Vec<(String, String)>,
     /// What to open for a notification that is not an app's (a security alert's, a nearly full drive's): a `yggdrasil-settings`
-    /// page. A click on it and its button both open it, as no app waits to hear of either.
+    /// page, or Agora's Updates page (`updated::is_one`). A click on it and its button both open it, as no app waits to hear of
+    /// either; only the question about a restart does what its buttons say (`updated::restarts`).
     pub link: String,
     /// The picture the app sent with it (a contact's face, an album cover): a PNG or SVG file, drawn in the pop-up in the
     /// icon's place. One sent inline (`image-data`) is saved in `images_dir()` and goes when the notification does.
@@ -240,6 +242,10 @@ impl Store {
         let text = serde_json::Value::Array(self.items.iter().map(Notif::to_json).collect()).to_string();
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_ok()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Notif> {
+        self.items.iter()
     }
 
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
@@ -824,7 +830,7 @@ pub fn ago(then: u64, now: u64) -> String {
 #[derive(Debug)]
 pub enum NMsg {
     New(Box<Notif>),
-    /// The same, and the sender waits to hear whether the list has kept it.
+    /// The same, and the sender waits to hear whether the list is written. It hears nothing when the list has no place for it.
     Alert(Box<Notif>, std::sync::mpsc::Sender<bool>),
     /// An app asked to take this one away.
     Close(u32),
@@ -898,6 +904,14 @@ pub fn keep_ids(ids: impl Iterator<Item = u32>) {
 
 pub fn next_id() -> u32 {
     numbers().next()
+}
+
+/// The number of a question that the panel asks itself, and who waits for it: nobody on the bus that a signal could go to. The number
+/// is its own until it is answered, as a program's question has it.
+pub fn own_question() -> (u32, Option<Asker>) {
+    let mut n = numbers();
+    let id = n.next();
+    (id, n.sent(id, "", true))
 }
 
 /// Who a signal about a notification goes to: the program that waits for its answer alone, else everyone (none), as scripts listen for
@@ -1700,21 +1714,19 @@ pub enum NAct {
 
 pub type Rect = (f32, f32, f32, f32);
 
-const WHITE: Rgba = (255, 255, 255, 255);
 /// Dim text (with high contrast `paint::HC_DIM`).
 fn dim() -> Rgba {
-    paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
+    paint::hc_or(tones::night().dim, paint::HC_DIM)
 }
-const RED: Rgba = (232, 84, 84, 255);
 
 /// The list's colours on the notch's card, which is black whatever the style (`quick::pal` has the pane's, which follow it).
 pub fn on_black() -> Pal {
-    let p = quick::pal(true);
+    let p = Pal { accent: paint::night_accent(255), on_accent: paint::on_night_accent(), ..quick::pal(true) };
     if paint::high_contrast() {
         return p;
     }
-    let white = |a| (255, 255, 255, a);
-    Pal { bg: (0, 0, 0, 255), text: WHITE, dim: dim(), tile: white(16), hot: white(30), track: white(28), ..p }
+    let white = tones::white;
+    Pal { bg: tones::BLACK, text: WHITE, dim: dim(), tile: white(16), hot: white(30), track: white(28), ..p }
 }
 
 const HEAD_H: f32 = 54.0;
@@ -1894,11 +1906,11 @@ pub fn draw_app_icon(
         paint::draw_pixmap(pix, ic, (x * s) as i32, (y * s) as i32);
         return;
     }
-    let col = if urgent { RED } else { paint::accent(255) };
+    let (col, ink) = if urgent { (tones::status().red, WHITE) } else { (paint::accent(255), paint::on_accent()) };
     paint::fill_circle(pix, (x + size / 2.0) * s, (y + size / 2.0) * s, size / 2.0 * s, col);
     let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
     let lw = paint::text_width(&fonts.bold, size * 0.5 * s, &letter);
-    paint::draw_text(pix, &fonts.bold, size * 0.5 * s, (x + size / 2.0) * s - lw / 2.0, (y + size / 2.0) * s, WHITE, &letter);
+    paint::draw_text(pix, &fonts.bold, size * 0.5 * s, (x + size / 2.0) * s - lw / 2.0, (y + size / 2.0) * s, ink, &letter);
 }
 
 fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
@@ -1932,7 +1944,7 @@ pub fn paint_caret(pix: &mut Pixmap, s: f32, at: (f32, f32), whole: bool, p: &Pa
     crate::centre::caret(pix, s, at, whole, if over(pointer, r) { p.text } else { p.dim });
     if focus {
         let (x, y, w) = ((r.0 + 1.75) * s, (r.1 + 1.75) * s, (CARET - 3.5) * s);
-        paint::stroke_rounded(pix, x, y, w, w, 6.0 * s, 1.5 * s, paint::accent(255));
+        paint::stroke_rounded(pix, x, y, w, w, 6.0 * s, 1.5 * s, p.accent);
     }
     r
 }
@@ -1981,7 +1993,7 @@ pub fn paint_list(
     let dw = paint::text_width(&fonts.regular, 11.0 * s, dl) / s + 18.0;
     let db = (ax + aw / 2.0 - dw / 2.0 + 20.0, fy, dw, 22.0);
     let (ground, ink) = match (store.dnd, over(pointer, db)) {
-        (true, _) => (paint::accent(255), paint::on_accent()),
+        (true, _) => (p.accent, p.on_accent),
         (false, hot) => (if hot { p.hot } else { p.tile }, p.text),
     };
     paint::fill_rounded(pix, db.0 * s, db.1 * s, db.2 * s, db.3 * s, 11.0 * s, ground);
@@ -2071,7 +2083,7 @@ fn paint_row(
             if own.is_none() {
                 let badge = g.items.len().to_string();
                 let bw = (paint::text_width(bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
-                let (ground, ink) = if urgent { (RED, WHITE) } else { (paint::accent(255), paint::on_accent()) };
+                let (ground, ink) = if urgent { (tones::status().red, WHITE) } else { (p.accent, p.on_accent) };
                 paint::fill_rounded(pix, (right - bw) * s, (y + 27.0) * s, bw * s, 17.0 * s, 8.5 * s, ground);
                 let lw = paint::text_width(bold, 10.5 * s, &badge);
                 paint::draw_text(pix, bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, ink, &badge);
@@ -2109,7 +2121,7 @@ fn paint_row(
             let tw = paint::text_width(regular, 10.0 * s, &t) / s;
             paint::draw_text(pix, regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, p.dim, &t);
             if n.urgency == 2 {
-                paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, RED);
+                paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, tones::status().red);
             }
             let tx = r.0 + 20.0;
             let text = store.text(n, row.look(aw), fonts);
@@ -2129,12 +2141,12 @@ fn paint_row(
     }
 }
 
-/// How an app's buttons look: their text and ground, their outline if they have one, and the text of the one pointed at (its
-/// ground is the accent).
+/// How an app's buttons look: their text and ground, their outline if they have one, and the ground and text of the one pointed at.
 pub struct ButtonLook {
     pub ink: Rgba,
     pub ground: Rgba,
     pub line: Option<Rgba>,
+    pub accent: Rgba,
     pub lit: Rgba,
 }
 
@@ -2142,7 +2154,13 @@ impl ButtonLook {
     /// On a card in these colours; outlined with high contrast.
     pub fn of(p: &Pal) -> ButtonLook {
         let hc = paint::high_contrast();
-        ButtonLook { ink: p.text, ground: if hc { p.tile } else { p.track }, line: hc.then_some(p.border), lit: paint::on_accent() }
+        ButtonLook {
+            ink: p.text,
+            ground: if hc { p.tile } else { p.track },
+            line: hc.then_some(p.border),
+            accent: p.accent,
+            lit: p.on_accent,
+        }
     }
 }
 
@@ -2168,7 +2186,7 @@ pub fn paint_buttons(
         let b = (x, at.1, widths[i], 26.0);
         let label = if b.2 < wanted[i] { &fit(&fonts.bold, 11.5 * s, label, (b.2 - 24.0) * s) } else { label };
         let on = lit(i, b);
-        let (ground, ink) = if on { (paint::accent(255), look.lit) } else { (look.ground, look.ink) };
+        let (ground, ink) = if on { (look.accent, look.lit) } else { (look.ground, look.ink) };
         paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 13.0 * s, ground);
         // an outline of `width` (in units) `out` units outside the button
         let mut line = |out: f32, width: f32, c: Rgba| {
@@ -2179,7 +2197,7 @@ pub fn paint_buttons(
             line(0.0, 1.0, c);
         }
         if focus == Some(i) {
-            line(3.0, 1.5, paint::accent(255));
+            line(3.0, 1.5, look.accent);
         }
         paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, ink, label);
         out.push(b);
@@ -2668,10 +2686,10 @@ pub fn paint_toasts(
         let card_idx = first_hit + 1 + acts.len() + if n.takes_reply() { 2 } else { 0 };
         let lit = hover.map(|i| i >= first_hit && i <= card_idx).unwrap_or(false);
         let card = match (lit, paint::high_contrast()) {
-            (true, false) => (14, 14, 18, 245),
-            (false, false) => (0, 0, 0, 238),
+            (true, false) => tones::at(tones::night().raised, 245),
+            (false, false) => tones::at(tones::BLACK, 238),
             (true, true) => paint::HC_HOVER,
-            (false, true) => (0, 0, 0, 255),
+            (false, true) => tones::BLACK,
         };
         paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 16.0 * s, card);
         paint::stroke_rounded(
@@ -2683,9 +2701,9 @@ pub fn paint_toasts(
             16.0 * s,
             s,
             match (n.urgency == 2, paint::high_contrast()) {
-                (true, false) => (232, 84, 84, 140),
-                (false, false) => (255, 255, 255, 34),
-                (true, true) => RED,
+                (true, false) => tones::at(tones::status().red, 140),
+                (false, false) => tones::white(34),
+                (true, true) => tones::status().red,
                 (false, true) => paint::HC_LINE,
             },
         );
@@ -2700,7 +2718,7 @@ pub fn paint_toasts(
             11.0 * s,
             tx * s,
             (y + 17.0) * s,
-            (190, 190, 205, 255),
+            tones::night().label,
             &fit(&fonts.bold, 11.0 * s, &n.app, (right - tw - 30.0 - tx) * s),
         );
         let (title, text) = toast_words(n, lines, fonts);
@@ -2738,7 +2756,7 @@ pub fn paint_toasts(
                 f.2 * s,
                 f.3 * s,
                 13.0 * s,
-                if hover == Some(fi) && !typing { (255, 255, 255, 34) } else { (255, 255, 255, 18) },
+                tones::white(if hover == Some(fi) && !typing { 34 } else { 18 }),
             );
             if typing {
                 paint::stroke_rounded(
@@ -2749,7 +2767,7 @@ pub fn paint_toasts(
                     (f.3 - 1.0) * s,
                     13.0 * s,
                     s,
-                    paint::accent(255),
+                    paint::night_accent(255),
                 );
             }
             let inner = (f.2 - 24.0) * s;
@@ -2771,7 +2789,7 @@ pub fn paint_toasts(
             }
             // a caret that stands still (a blinking one would wake the panel twice a second)
             if typing {
-                paint::fill_rounded(pix, caret_x * s, (f.1 + 6.0) * s, (1.5 * s).max(1.0), 14.0 * s, 0.0, paint::accent(255));
+                paint::fill_rounded(pix, caret_x * s, (f.1 + 6.0) * s, (1.5 * s).max(1.0), 14.0 * s, 0.0, paint::night_accent(255));
             }
             hits.push(Hit { rect: phys(f), action: Action::ToastReply(n.id) });
             let b = (right - sw, ry, sw, 26.0);
@@ -2784,12 +2802,20 @@ pub fn paint_toasts(
                 b.3 * s,
                 13.0 * s,
                 match (ready, hover == Some(fi + 1)) {
-                    (true, _) => paint::accent(255),
-                    (false, true) => (255, 255, 255, 40),
-                    (false, false) => (255, 255, 255, 28),
+                    (true, _) => paint::night_accent(255),
+                    (false, true) => tones::white(40),
+                    (false, false) => tones::white(28),
                 },
             );
-            paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, if ready { WHITE } else { dim() }, send);
+            paint::draw_text(
+                pix,
+                &fonts.bold,
+                11.5 * s,
+                (b.0 + 12.0) * s,
+                (b.1 + 13.0) * s,
+                if ready { paint::on_night_accent() } else { dim() },
+                send,
+            );
             hits.push(Hit { rect: phys(b), action: Action::ToastSend(n.id) });
         }
         hits.push(Hit { rect: phys(r), action: if n.opens() { Action::ToastOpen(n.id) } else { Action::ToastCard(n.id) } });
@@ -2811,7 +2837,7 @@ pub fn toast_part(a: &crate::shell::Action) -> Option<NAct> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A stand-in for the security monitor's API on loopback: answers each request with the next of `answers` (a status and
@@ -2832,6 +2858,38 @@ mod tests {
             }
         });
         (addr, asked)
+    }
+
+    #[test]
+    fn an_urgent_pop_up_has_a_red_edge() {
+        let Some(fonts) = Fonts::load() else { return };
+        let edge = |urgency| {
+            let mut one = n(1, "App", "A title", 100);
+            one.urgency = urgency;
+            let (mut store, mut toasts) = (Store::default(), Toasts::default());
+            store.add(one);
+            toasts.add(1);
+            toasts.fill(&store, None, 400.0, |n| toast_heights(n, &fonts));
+            let mut pix = Pixmap::new(TOAST_W, 400).unwrap();
+            let card = paint_toasts(&mut pix, 1.0, &store, &toasts, None, None, &fonts, &mut Icons::none()).last().unwrap().rect;
+            let c = pix.pixel((card.0 + card.2 / 2.0) as u32, card.1 as u32).unwrap().demultiply();
+            i32::from(c.red()) - i32::from(c.green())
+        };
+        assert!(edge(2) > 60 && edge(1) < 20, "{} {}", edge(2), edge(1));
+    }
+
+    #[test]
+    fn an_urgent_app_without_an_icon_has_a_red_dot() {
+        let Some(fonts) = Fonts::load() else { return };
+        let dot = |urgent| {
+            let mut pix = Pixmap::new(30, 30).unwrap();
+            draw_app_icon(&mut pix, 1.0, &mut Icons::none(), &fonts, "App", "", "", 0.0, 0.0, 30.0, urgent, WHITE);
+            // (above its letter)
+            let p = pix.pixel(15, 3).unwrap();
+            (p.red(), p.green(), p.blue(), p.alpha())
+        };
+        assert_eq!(dot(true), tones::status().red);
+        assert_ne!(dot(false), tones::status().red);
     }
 
     #[test]
@@ -3074,6 +3132,10 @@ mod tests {
         drop(asked);
         assert_eq!(sends(&other, 70_001, -1).id, 70_001, "answered: anybody's");
         assert!(closes(&firewall, 70_001) && closes(&other, 70_001));
+        let (own, asks) = own_question();
+        assert!(sends(&other, own, -1).id != own && !closes(&other, own), "the panel's own is nobody else's either");
+        drop(asks);
+        assert_eq!(sends(&other, own, -1).id, own);
         let _ended = sends(&from(":7.3"), 70_002, 0);
         assert_eq!(sends(&other, 70_002, -1).id, 70_002, "its program has ended, which the panel has not heard yet");
     }

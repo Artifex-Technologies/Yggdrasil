@@ -48,8 +48,8 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # tests/vkbd.rs: an on-screen keyboard's zwp_virtual_keyboard_v1
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
-# tests/x11.rs: a game that reads the mouse's own movements (XInput 2's raw motion)
-x11rb = { version = "0.14", features = ["xinput"] }
+# tests/x11.rs: a game that reads the mouse's own movements (XInput 2's raw motion), and which windows take the pointer (SHAPE)
+x11rb = { version = "0.14", features = ["shape", "xinput"] }
 # tests/apps/day.rs: a day file of the test's own
 flate2 = "1.1"
 
@@ -58,8 +58,8 @@ opt-level = 2
 lto = "thin"
 
 # Smithay's main branch (907cdaa7, merged in by 43889d30; its version is still 0.7.0, so it stands in for the 0.7 above) with
-# twenty-eight commits of ours and six taken from Smithay's open pull requests:
-# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (6dd56159).
+# twenty-nine commits of ours and six taken from Smithay's open pull requests:
+# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (8268a104).
 #   514b9ae1  the X11 sockets bound apart from starting XWayland (X11Sockets, XWayland::spawn_with_sockets), so XWayland
 #             starts on the first X11 program (xwayland.rs)
 #   3c8ca3a4  close left an X11 client that cannot be asked running without its window, and now ends it with XKillClient (its
@@ -111,6 +111,13 @@ lto = "thin"
 #             drag goes where the tool goes and drops as the tip lifts, on X11 windows and from them too (before, a program that
 #             hears the pen itself, as GTK's do, could not drag with it); TabletToolHandle::current_focus, as a pointer has it
 #   2f490859  a program whose window goes under the tool still hears it leave (before, an X11 program's next press was lost)
+#   e80c58a1  the X server's stacking order as the compositor draws (X11Wm::set_stacking_order), windows out of sight below the
+#             rest with an empty input shape, only what differs asked for and never waited for (before, XWayland gave the mouse to
+#             a minimized window over the one that was seen, and to a window raised under a notification); may_be_above and
+#             may_be_passed_over, for a press that has to wait until XWayland has the order (state/waiting.rs), and
+#             is_restacked_by_client, for a menu that answers each order (xwayland.rs); and a window made override-redirect after
+#             it was made keeps the place it was then given (before, it was drawn where it was made), one made so while it was
+#             shown is shown again when its program does so at once (before, it was gone for good)
 # For tearing (YGG-157), from Smithay's open pull requests with their authors kept (merged in by eee1f0c1):
 #   35a8a6e7  #1948 (Christian Meissl, PolyMeilex): asynchronous page flips in DrmCompositor, and the pending and queued
 #   9874628f  frames readable (with_pending_frame); frame_submitted returns an error when no frame is pending
@@ -125,4 +132,4 @@ lto = "thin"
 #             does nothing; before, it could panic the compositor)
 #   fbc8f512  a surface's render element reports the program's tearing hint (presentation_mode Async)
 [patch.crates-io]
-smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "6dd5615978c66c2ac0d919447d978500b5f2cdcb" }
+smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "8268a1043d1af2a3b0875b1333f662fa8c2fa33d" }

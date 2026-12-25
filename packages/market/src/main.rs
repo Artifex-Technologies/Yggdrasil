@@ -2,6 +2,7 @@
 //! Updates). Sources: the operating system's own reviewed catalog (its `packages` integration), plus repositories you add (marked as
 //! not reviewed).
 
+mod after;
 mod again;
 mod brand;
 mod catalog;
@@ -89,6 +90,8 @@ struct App {
     kept_back: Vec<String>,
     /// What is part of the operating system and this computer does not have: a full update installs it too (YGG-353).
     joined: Vec<catalog::Joined>,
+    /// What the last update left to do: a repair, a restart (YGG-540).
+    after: after::After,
     checking: bool,
     last_check: Option<Instant>,
     /// The operating system's catalog as it was when the list of apps was last built (`catalog::os_catalog_mark`).
@@ -205,6 +208,7 @@ impl App {
             joined: vec![],
             checking: false,
             last_check: None,
+            after: Default::default(),
             catalog_mark: 0,
             show_log: HashSet::new(),
             last_cmd: HashMap::new(),
@@ -344,6 +348,7 @@ impl App {
                     }
                     self.refresh_installed(ctx);
                     self.last_check = None; // look again soon: what was just installed may change the list
+                    self.after.look_anew();
                     self.installs = history::load();
                     // an update may have replaced the operating system's catalog: its new apps are shown without a restart
                     if catalog::os_catalog_mark() != self.catalog_mark {
@@ -1308,6 +1313,18 @@ impl App {
 
     fn page_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.heading(ui, "Updates");
+        // before the line below, which may be wider than the page: what comes after it is cut off with it
+        // (not while the full update runs, which may begin with what is left to repair)
+        if !self.is_running("*update*") {
+            // the person comes back from another window, a terminal with the repair perhaps
+            if ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+                self.after.look_anew();
+            }
+            self.after.look();
+            if self.after.cards(ui, &self.pal) {
+                after::ask_for_the_restart();
+            }
+        }
         let n = self.update_list.len();
         let held = self.held_list.len();
         ui.horizontal(|ui| {
@@ -2533,12 +2550,17 @@ mod tests {
     /// What `notify` was given.
     pub static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 
+    /// An Agora before anything was read, on a system whose last update left nothing to do.
+    fn bare() -> super::App {
+        super::App { after: super::after::tests::after(None, false), ..super::App::bare(super::theme::palette_with(true, None, false)) }
+    }
+
     /// An Agora that looked for updates and found that these packages joined the operating system.
     fn found(joined: &[(&str, &str, &str)]) -> super::App {
         use super::*;
         let joined =
             joined.iter().map(|(p, name, line)| catalog::Joined { package: (*p).into(), name: (*name).into(), line: (*line).into() });
-        let mut app = App::bare(theme::palette_with(true, None, false));
+        let mut app = bare();
         app.tx.send(Msg::Updates(catalog::Found { joined: joined.collect(), ..Default::default() })).unwrap();
         app.receive(&egui::Context::default());
         app
@@ -2573,6 +2595,124 @@ mod tests {
         let group = texts.iter().position(|(t, ..)| *t == head).expect("the group's head");
         let lines: Vec<_> = texts[group + 2..].iter().map(|(t, _, cut)| (t.as_str(), *cut)).collect();
         assert_eq!(lines, [("Notes", false), ("Text in tabs", false), ("libexample", false), (long.as_str(), true)]);
+    }
+
+    /// YGG-540: what the last update left to do stands above the updates, and not while an update runs, which may be the repair.
+    #[test]
+    fn what_an_update_left_to_do_stands_at_the_top() {
+        use super::*;
+        let mut app = found(&[("notes-git", "Notes", "Text in tabs")]);
+        app.after = after::tests::after(Some(("run0 made-up repair", true)), true);
+        let shows = |app: &mut App| {
+            let texts = updates_page(&egui::Context::default(), app, vec![]);
+            let at = |text: &str| texts.iter().find(|(t, ..)| t == text).map(|(_, at, _)| at.top());
+            (at("run0 made-up repair"), at("Restart to finish the update"), at("Notes").expect("the list below"))
+        };
+        let (repair, restart, list) = shows(&mut app);
+        assert!(repair.unwrap() < restart.unwrap() && restart.unwrap() < list);
+        let update = install::queued("*update*", "All updates", install::Op::UpdateAll);
+        update.lock().unwrap().status = install::Status::Running;
+        app.jobs.push(update.clone());
+        let (repair, restart, _) = shows(&mut app);
+        assert_eq!((repair, restart), (None, None));
+        update.lock().unwrap().status = install::Status::Done;
+        assert!(shows(&mut app).1.is_some(), "and again when it is over");
+    }
+
+    /// The line under the heading may be wider than the page: the button stays in sight all the same.
+    #[test]
+    fn the_restart_button_is_on_a_narrow_page() {
+        use super::*;
+        let mut app = found(&[]);
+        app.after = after::tests::after(Some(("run0 made-up repair", true)), true);
+        app.aur_silent = Some("it did not answer, and why that is so takes quite a few words more than fit there".into());
+        let texts = updates_page(&egui::Context::default(), &mut app, vec![]);
+        let at = texts.iter().find(|(t, ..)| t == "Restart").expect("the button").1;
+        assert!(at.right() <= 700.0, "{at:?}");
+    }
+
+    /// YGG-540: the page looks for it itself, again and again while it is there. (In a program of its own, whose files are made up.)
+    #[test]
+    fn the_updates_page_looks_for_what_an_update_left_to_do() {
+        use super::*;
+        let texts =
+            |app: &mut App, ctx: &egui::Context| -> Vec<String> { updates_page(ctx, app, vec![]).into_iter().map(|(t, ..)| t).collect() };
+        if let Some(root) = std::env::var_os("YGGDRASIL_RESTART_ROOT").map(std::path::PathBuf::from) {
+            let (mark, note, lock) = ("run/labyrinth-kernel-replaced", "note.json", "var/lib/pacman/db.lck");
+            let write = |f: &str, text: &str| std::fs::write(root.join(f), text).unwrap();
+            let mut app = App::bare(theme::palette_with(true, None, false));
+            let ctx = egui::Context::default();
+            let shows = |app: &mut App, text: &str| {
+                app.after.look_anew();
+                texts(app, &ctx).iter().any(|t| t == text)
+            };
+            write(mark, "7.3.8-1-made-up\n");
+            assert!(shows(&mut app, "Restart to finish the update"));
+            write(lock, "");
+            assert!(!shows(&mut app, "Restart to finish the update"), "pacman is at work");
+            std::fs::remove_file(root.join(lock)).unwrap();
+            let job = again::Note::take(&again::Place { state: yggdrasil_conf::restart::agora(), ..again::Place::here() }, "1");
+            assert!(job.is_some() && !shows(&mut app, "Restart to finish the update"), "a job of Agora's runs");
+            drop(job);
+            // what is on the page is young, and it looks all the same when the window gets the focus and when a job has ended
+            let restart = |texts: Vec<(String, egui::Rect, bool)>| texts.iter().any(|(t, ..)| t == "Restart to finish the update");
+            app.after = after::tests::after(None, false);
+            assert!(!restart(updates_page(&ctx, &mut app, vec![])));
+            assert!(restart(updates_page(&ctx, &mut app, vec![egui::Event::WindowFocused(true)])));
+            app.after = after::tests::after(None, false);
+            app.tx.send(Msg::Finished("*update*".into())).unwrap();
+            app.receive(&ctx);
+            assert!(restart(updates_page(&ctx, &mut app, vec![])));
+            write(note, r#"{"title": "Made-up title", "text": "What happened.", "command": "run0 made-up repair"}"#);
+            assert!(shows(&mut app, "run0 made-up repair"));
+            assert!(!shows(&mut app, "Restart to finish the update"));
+            std::fs::remove_file(root.join(note)).unwrap();
+            assert!(!shows(&mut app, "run0 made-up repair") && shows(&mut app, "Restart to finish the update"));
+            // Restart asks the panel, and no window waits for its answer. This one says no, so the programs are asked to close
+            assert_eq!(std::env::var_os("PATH").unwrap(), root.join("bin"));
+            let at = updates_page(&ctx, &mut app, vec![]).iter().find(|(t, ..)| t == "Restart").expect("the button").1.center();
+            let button = |pressed| {
+                let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers }]
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], button(true), button(false)] {
+                updates_page(&ctx, &mut app, events);
+            }
+            let asked = || std::fs::read_to_string(root.join("asked")).unwrap_or_default();
+            assert!(!asked().contains("no"), "the window waited for the panel");
+            write("go", "");
+            let end = Instant::now() + Duration::from_secs(60);
+            while !asked().contains("reboot") && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(asked(), "restart\nno\nreboot\n");
+            std::fs::remove_file(root.join(mark)).unwrap();
+            assert!(!shows(&mut app, "Restart to finish the update"));
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("agora-left-to-do-{}", std::process::id()));
+        for d in ["run", "var/lib/pacman", "bin"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let stand_in = |name: &str, more: &str| {
+            let (file, asked) = (root.join("bin").join(name), root.join("asked"));
+            std::fs::write(&file, format!("#!/bin/sh\nexec >> '{}'\necho \"$*\"\n{more}", asked.display())).unwrap();
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        // (it waits until it may answer, for a minute at most)
+        let go = root.join("go");
+        let answer =
+            format!("n=0\nwhile [ ! -e '{}' ] && [ $((n += 1)) -lt 1200 ]; do /usr/bin/sleep 0.05; done\necho no\nexit 1\n", go.display());
+        stand_in("yggdrasil-panelctl", &answer);
+        stand_in("yggdrasil-logout", "");
+        let mut agora = std::process::Command::new(std::env::current_exe().unwrap());
+        agora.args(["--exact", "tests::the_updates_page_looks_for_what_an_update_left_to_do"]);
+        agora.env("YGGDRASIL_RESTART_ROOT", &root).env("YGGDRASIL_HOLD_NOTE", root.join("note.json")).env("XDG_STATE_HOME", &root);
+        agora.env("PATH", root.join("bin"));
+        let out = agora.output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// YGG-353: the page's button runs one job: the full update, then what joined the operating system.
@@ -2632,7 +2772,7 @@ mod tests {
     #[test]
     fn a_package_that_replaces_another_is_one_line() {
         use super::*;
-        let mut app = App::bare(theme::palette_with(true, None, false));
+        let mut app = bare();
         let (old, new) = ("1.0-1".to_string(), "1.1-1".to_string());
         let saga = catalog::Update { name: "saga-git".into(), old, new, replaces: vec!["notes".into()], ..Default::default() };
         let silent = Some("it did not answer".to_string());
@@ -2649,7 +2789,7 @@ mod tests {
     #[test]
     fn the_names_of_the_packages_begin_at_the_left() {
         use super::*;
-        let mut app = App::bare(theme::palette_with(true, None, false));
+        let mut app = bare();
         let names = ["cef", "adwaita-icon-theme-legacy", &"a-name-that-is-far-too-long-for-its-column-".repeat(3)];
         let of = |name: &str| catalog::Update { name: name.into(), old: "1-1".into(), new: "2-1".into(), ..Default::default() };
         app.tx.send(Msg::Updates(catalog::Found { updates: names.map(of).into(), ..Default::default() })).unwrap();
@@ -2684,7 +2824,7 @@ mod tests {
     #[test]
     fn the_sidebars_number_is_the_pages() {
         use super::*;
-        let mut app = App::bare(theme::palette_with(true, None, false));
+        let mut app = bare();
         let of = |name: &str, replaces: &[&str]| catalog::Update {
             name: name.into(),
             old: "1-1".into(),
@@ -2712,7 +2852,7 @@ mod tests {
             let job = install::queued("app", "App", op);
             let mut j = job.lock().unwrap();
             (j.status, j.shares, j.step) = (install::Status::Running, vec![true; steps], step);
-            let mut app = App::bare(theme::palette_with(true, None, false));
+            let mut app = bare();
             let texts = frame(&egui::Context::default(), vec![], |ui| app.progress_card(ui, &j));
             let head = "Updating the system first, then installing App";
             assert_eq!(texts.iter().any(|(t, ..)| t == head), op == Install && (steps, step) == (2, 0), "{texts:?}");
@@ -2732,7 +2872,7 @@ mod tests {
     fn what_could_not_be_installed_is_said_on_the_card_and_to_the_desktop() {
         use super::*;
         let note = "not all that is new in OS could be installed: Limbo (conflicting files)";
-        let mut app = App::bare(theme::palette_with(true, None, false));
+        let mut app = bare();
         let ctx = egui::Context::default();
         let job = install::queued("*update*", "The tests' updates", install::Op::UpdateAll);
         job.lock().unwrap().note = note.into();
@@ -2753,7 +2893,7 @@ mod tests {
         use install::{Op, Status};
         let ctx = egui::Context::default();
         let app = |op: Op, status: Status, cut: bool| {
-            let mut app = App::bare(theme::palette_with(true, None, false));
+            let mut app = bare();
             let job = install::queued("x", "Krita", op);
             {
                 let mut j = job.lock().unwrap();
@@ -2802,7 +2942,7 @@ mod tests {
     #[test]
     fn a_cards_title_leaves_room_for_its_buttons() {
         use super::*;
-        let mut app = App::bare(theme::palette_with(true, None, false));
+        let mut app = bare();
         let names = ["openrazer-daemon", "openrazer-driver-dkms", "python-openrazer", "dkms", "linux-headers", "linux-lts-headers"];
         let job = install::queued("1-1", "", install::Op::Install);
         job.lock().unwrap().status = install::Status::Running;
@@ -2840,7 +2980,7 @@ mod tests {
         // the newest of what the other tests keep there too
         let (dir, at) = (install::jobs_dir(), 1 << 40);
         install::keep_output(&job.lock().unwrap(), &dir, at);
-        let mut app = App::bare(theme::palette_with(true, None, false));
+        let mut app = bare();
         let texts = frame(&egui::Context::default(), vec![], |ui| app.page_activity(ui));
         std::fs::remove_file(dir.join(format!("{at}-long.log"))).unwrap();
         assert!(texts.iter().any(|(t, ..)| t.starts_with("All updates (updating), finished, but Agora was closed")), "{texts:?}");
@@ -2860,7 +3000,7 @@ mod tests {
         w.transaction("1-1", &cancel("krita-7"), &INSTALL, None);
         let service = w.runs("1-1");
         w.transaction("1-2", &cancel("spell-9"), &["pacman", "-S", "--noconfirm", "the-tests-hunspell"], Some(0));
-        let mut app = App::bare(theme::palette_with(true, None, false));
+        let mut app = bare();
         let until = Instant::now() + Duration::from_secs(10);
         // a program that another test starts has a copy of the note's lock until its exec
         while app.jobs.len() < 2 {

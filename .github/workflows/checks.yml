@@ -140,7 +140,8 @@ jobs:
           su ci -c "cd '$GITHUB_WORKSPACE/packages/compositor' && YGGDRASIL_CHURN_LAYOUT=windows YGGDRASIL_TEST_PANEL='$GITHUB_WORKSPACE/target/debug/yggdrasil-panel' YGGDRASIL_TEST_APPS_REQUIRED=1 '$(cat "$RUNNER_TEMP/churn-bin")' --ignored --nocapture"
   # Yggdrasil's own programs on its own compositor, headless (packages/compositor/tests/apps.rs): the panel (bar, dock, wallpaper,
   # a notification, the start menu taking the keyboard), Settings drawn in software, the lock screen (its test-auth build only,
-  # never PAM) covering two outputs; the protocol tests (tests/behaviour.rs) with grim required; and yggdrasil-idle with the lock
+  # never PAM) covering two outputs; the protocol tests (tests/behaviour.rs) with grim required; files dragged into and out of Minos
+  # and Settings (tests/dnd.rs); and yggdrasil-idle with the lock
   # screen it starts (packages/idle/tests/lock_again.rs, with a stand-in logind). No GPU, no input device: the compositor draws in
   # memory and makes keys and clicks itself. Each test has its own time limit; the step has one too.
   compositor-headless:
@@ -159,7 +160,7 @@ jobs:
         run: |
           (cd packages/panel && cargo build --locked)
           (cd packages/settings && cargo build --locked)
-          # Minos for the screen-reader test (tests/a11y/settings_a11y.sh)
+          # Minos for the drag and drop test and the screen-reader test (tests/a11y/settings_a11y.sh)
           (cd packages/minos && cargo build --locked)
           # the installer for its screen-reader test (tests/a11y/installer_a11y.sh: its --demo pages, nothing installed)
           (cd packages/installer && cargo build --locked)
@@ -173,7 +174,7 @@ jobs:
           # Yggdrasil's cursor theme as yggdrasil-theme draws it, for the pointer test
           (cd packages/theme && cargo build --locked --bin ygg-cursors)
           target/debug/ygg-cursors target/test-cursors/Yggdrasil
-          (cd packages/compositor && cargo test --locked --no-run --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold)
+          (cd packages/compositor && cargo test --locked --no-run --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold --test dnd)
           (cd packages/idle && cargo test --locked --no-run --test lock_again)
       - name: Headless tests with Yggdrasil's programs
         timeout-minutes: 25
@@ -192,6 +193,14 @@ jobs:
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
             cargo test --locked --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold -- --test-threads=2
+      - name: Files dragged into and out of Minos and Settings
+        timeout-minutes: 10
+        run: |
+          cd packages/compositor
+          YGGDRASIL_TEST_MINOS="$GITHUB_WORKSPACE/target/debug/minos" \
+          YGGDRASIL_TEST_SETTINGS="$GITHUB_WORKSPACE/target/debug/yggdrasil-settings" \
+          YGGDRASIL_TEST_APPS_REQUIRED=1 \
+            cargo test --locked --test dnd programs:: -- --test-threads=2
       - name: yggdrasil-idle and its lock screen, ended and started again (a stand-in logind on a bus of the test's own)
         timeout-minutes: 10
         run: |

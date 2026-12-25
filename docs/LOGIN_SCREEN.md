@@ -84,7 +84,7 @@ initramfs), which neither this screen nor the session sets: its Num Lock is what
   keyboard is on, and a reader's click does what a pointer's click does; the window is "Sign in", and the question, a
   refusal and "Wrong password" are read out, each time they come (`packages/lock/src/a11y.rs`, shared with the lock screen).
 - **An account without a picture** gets the first letters of the first and last word of its full name (the comment in
-  /etc/passwd; "Example User": EU), else the first letter of the account's name, in white on a circle in the accent
+  /etc/passwd; "Example User": EU), else the first letter of the account's name, on a circle in the accent
   colour; when neither name has a letter or digit, a plain person, head and shoulders. The lock screen draws the same.
   Pictures themselves did not show before this (the circle was cut with a mask of another size than the screen, which
   tiny-skia refuses, so nothing was drawn); they do now, cut from the middle of the picture.
@@ -135,7 +135,7 @@ through `busctl`, for what holds the computer on, and then the operating system'
   as a whole, the question last.
 - Known limitation: letters that are written from right to left are drawn from left to right, as everywhere on this screen.
 - Tests: `power.rs` (the question without a clock or a logind: it is told the time and the answers, in every order of five steps
-  out of thirteen), `notice.rs` (the lines and the place of the box in all four designs at 1280x720, 1920x1080, 3440x1440,
+  out of thirteen), `notice.rs` (the lines and the place of the box in all six designs at 1280x720, 1920x1080, 3440x1440,
   800x1280 and 1024x600, the usual look, 1.5 times in high contrast and 2.5 times, the keyboard shown or not: with Labyrinth
   OS's own notes, the longest a note can be, one word of 1000 letters, and wide and right-to-left letters), `a11y.rs` (the box in
   the tree), and `a_restart_is_asked_after_what_stands_in_its_way` in `tests/greeter_screens.rs`: the test build in cage, with a
@@ -201,7 +201,7 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
   was typed for the one before), as Down and Up wait until nothing is typed.
 - **Where it never goes:** the boxes and the lists stay in the room above the on-screen keyboard while it shows, never reach
   the power buttons' row (a list too long for the room goes on in a second column, or starts over the boxes) and never cover
-  the keyboard's button beside the field, in all four designs (`packages/lock/src/picker.rs`).
+  the keyboard's button beside the field, in all six designs (`packages/lock/src/picker.rs`).
 - **Screen readers** get the session and the account as combo boxes ("Session", "Account"; the value is the chosen one's
   name, expanded while its list is open) with the names as options, the chosen one selected. They are in the tree whenever
   there is more than one to choose from, drawn or not; a reader's click on the box opens or closes the list, a click on an
@@ -209,7 +209,7 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
 - Nothing new is read: the sessions are the same list as F2's, from `/usr/share/wayland-sessions` as before, and the accounts
   the same as Down and Up's.
 - Tests: `picker.rs` (the boxes and every list, open or closed, never on a power button, the keyboard's button or a key in
-  any of the four designs, at 1280x720, 1920x1080, 800x1280 and 1024x600, the usual look, 1.5 times in high contrast and
+  any of the six designs, at 1280x720, 1920x1080, 800x1280 and 1024x600, the usual look, 1.5 times in high contrast and
   2.5 times, the keyboard shown or not; a tap finds the box and the row; the chosen row in the accent made readable),
   `a11y.rs` (the combo boxes, their options and a reader's clicks), and the end of
   `the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_picks_the_session_and_the_account` in

@@ -5,6 +5,7 @@ use resvg::tiny_skia::Pixmap;
 
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::Model;
+use crate::tones;
 use crate::tray::MenuItem;
 
 pub type Rect = (f32, f32, f32, f32);
@@ -69,11 +70,10 @@ pub const CARD_W: f32 = 290.0;
 /// A card's ground, its line, its text and its dimmer text.
 pub fn colours(dark: bool) -> (Rgba, Rgba, Rgba, Rgba) {
     if paint::high_contrast() {
-        ((0, 0, 0, 255), paint::HC_LINE, paint::HC_TEXT, paint::HC_DIM)
-    } else if dark {
-        ((18, 18, 24, 244), (255, 255, 255, 36), (240, 240, 246, 255), (140, 140, 156, 255))
+        (tones::BLACK, paint::HC_LINE, paint::HC_TEXT, paint::HC_DIM)
     } else {
-        ((250, 250, 252, 246), (0, 0, 0, 30), (24, 24, 32, 255), (130, 130, 146, 255))
+        let t = tones::of(dark);
+        (tones::at(t.pane, if dark { 244 } else { 246 }), tones::veil(dark, 36, 30), t.text, t.dim_tray)
     }
 }
 
@@ -114,7 +114,7 @@ pub fn step(key: u32, shift: bool, at: Option<usize>, n: usize) -> Option<usize>
 
 /// The ground of the row that is lit.
 pub fn hot(dark: bool) -> Rgba {
-    paint::hc_or(if dark { (255, 255, 255, 26) } else { (0, 0, 0, 22) }, paint::HC_HOVER)
+    paint::hc_or(tones::veil(dark, 26, 22), paint::HC_HOVER)
 }
 
 /// Whether this row is the one that is lit: the one that the keys have reached (`row`), else the one under the pointer.
@@ -216,7 +216,15 @@ pub fn paint(
     let mut hits = vec![];
     for r in &rows {
         if r.sep {
-            paint::fill_rounded(pix, (cx + 12.0) * s, (y + SEP_H / 2.0) * s, (CARD_W - 24.0) * s, s.max(1.0), 0.5, (255, 255, 255, 30));
+            paint::fill_rounded(
+                pix,
+                (cx + 12.0) * s,
+                (y + SEP_H / 2.0) * s,
+                (CARD_W - 24.0) * s,
+                s.max(1.0),
+                0.5,
+                tones::veil(model.dark, 30, 30),
+            );
             y += SEP_H;
             continue;
         }

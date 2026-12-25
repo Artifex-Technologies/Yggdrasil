@@ -54,6 +54,8 @@ use std::time::{Duration, Instant};
 
 use yggdrasil_conf::signs;
 
+use crate::tones;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Feed {
     Command { cmd: Vec<String>, interval: u64 },
@@ -89,11 +91,11 @@ pub enum Level {
 
 impl Level {
     /// The colour an add-on's text has: `ink` like the rest of the bar, amber or red when it says something needs attention.
-    pub fn colour(self, ink: crate::paint::Rgba) -> crate::paint::Rgba {
+    pub fn colour(self, ink: crate::paint::Rgba, dark: bool) -> crate::paint::Rgba {
         match self {
             Level::Ok => ink,
-            Level::Warn => (232, 176, 72, 255),
-            Level::Alert => (240, 96, 96, 255),
+            Level::Warn => tones::signals(dark).warn,
+            Level::Alert => tones::signals(dark).alert,
         }
     }
 }
@@ -819,6 +821,19 @@ pub fn spawn(shared: Arc<Mutex<Vec<View>>>, now: Arc<Now>, changed: calloop::cha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warning_is_amber_and_an_alert_is_red() {
+        let ink = (1, 2, 3, 255);
+        for dark in [true, false] {
+            let [ok, warn, alert] = [Level::Ok, Level::Warn, Level::Alert].map(|l| l.colour(ink, dark));
+            assert_eq!(ok, ink, "like the text beside it");
+            assert!(warn.0 > warn.1 && warn.1 > warn.2 + 50, "{warn:?}");
+            assert!(alert.0 > alert.1 + 80 && alert.0 > alert.2 + 80, "{alert:?}");
+            assert_eq!((warn, alert), (tones::signals(dark).warn, tones::signals(dark).alert), "this style's");
+        }
+        assert_ne!(tones::signals(true).warn, tones::signals(false).warn);
+    }
 
     #[test]
     fn an_add_on_whose_program_is_not_installed_does_not_show() {

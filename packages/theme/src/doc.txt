@@ -1,6 +1,7 @@
 ygg-theme: Yggdrasil's look for the programs Yggdrasil does not write (Qt, KDE and GTK programs) and for the mouse pointer.
 
-  ygg-theme apply [--dark|--light] [--accent R,G,B]   write the colour scheme and the GTK settings for this user and switch to them
+  ygg-theme apply [--dark|--light] [--scheme NAME] [--accent R,G,B]
+                                                       write the colours and the GTK settings for this user and switch to them
   ygg-theme scheme dark|light [R,G,B]                  print the colour scheme for programs built on KDE's libraries
   ygg-theme gtk dark|light [R,G,B]                     print the GTK colour definitions
   ygg-theme gtk3-theme|gtk4-theme dark|light           print the system GTK 3 or GTK 4 theme file (what the package installs)
@@ -15,7 +16,10 @@ panel, Settings and Minos use) and the accent colour. GTK programs use GTK's own
 light or dark style through the desktop portal; the mouse pointer is the Yggdrasil cursor theme (ygg-cursors) unless another installed
 cursor theme was chosen (Settings > Appearance > Icons, Pointer). No other theme package is needed.
 
-The choice itself is kept in ~/.config/yggdrasil/appearance.conf (style, accent, icons, cursor, cursor_size); the files written for the other programs
+NAME is one of Yggdrasil's colour schemes: yggdrasil (the usual colours), aizome, urushi or momiji. A scheme has an accent of its own, which it
+takes when no other is given with it.
+
+The choice itself is kept in ~/.config/yggdrasil/appearance.conf (style, scheme, accent, icons, cursor, cursor_size); the files written for the other programs
 are ~/.config/gtk-3.0 and gtk-4.0 (GTK). Only when a program built on KDE's libraries is installed (ghostwriter, Krita: they read KDE's
 settings files and nothing else) are KDE's files written for it too: the colour scheme (~/.config/kdeglobals,
 ~/.local/share/color-schemes) and the pointer (~/.config/kcminputrc). Nothing of KDE's is read.

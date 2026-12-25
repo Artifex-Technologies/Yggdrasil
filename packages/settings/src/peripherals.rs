@@ -1006,7 +1006,7 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
 
 /// The desktop's accent colour: the one chosen in Appearance, else the operating system's.
 fn accent() -> [u8; 3] {
-    yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent)
+    yggdrasil_conf::appearance::load().accent()
 }
 
 /// What one light's rows need besides the light itself.

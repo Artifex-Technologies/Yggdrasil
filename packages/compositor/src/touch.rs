@@ -75,7 +75,7 @@ impl App {
             self.touch_swallowed.push(slot);
             return self.tap_on_dark_screen(std::time::Instant::now());
         }
-        if self.waits(self.target_under(pos).map(|(f, _)| f)) {
+        if self.waits(self.target_under(pos).map(|(f, _)| (f, Some(pos)))) {
             let made_on = self.waits_for();
             return self.later(move |app| match made_on {
                 Some(x) if !app.target_under(pos).is_some_and(|(on, _)| on.is_x11(&x)) => app.touch_swallowed.push(slot),

@@ -65,3 +65,13 @@ zbus = "5"
 opt-level = 2
 lto = "thin"
 strip = true
+
+# (the tests draw every design in many sizes, and the drawing crates take most of that time without this)
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+[profile.dev.package.ab_glyph]
+opt-level = 3
+[profile.dev.package.ab_glyph_rasterizer]
+opt-level = 3

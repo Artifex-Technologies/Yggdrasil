@@ -281,11 +281,12 @@ fn the_lock_screen_has_the_light_of_the_desktop() {
     let mut l = start(&comp, &lock, None);
     wait_for(&comp, &mut l, LONG, "locked, at sunset", |c| locked(c) && both() == [Some(AT_SUNSET); 2]);
     assert_eq!(opened.times(), 1);
-    // (it draws itself each second, and the light is the same)
+    // (it looks each second, and the light is the same)
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(opened.times(), 0, "nothing is read while the light is right");
     let screens = |on: &str| ["HEADLESS-1", "HEADLESS-2"].map(|s| comp.must(&format!("power {s} {on}")));
     screens("off");
+    now(&comp, NOON, ATHENS);
     // (a picture that was on its way may still be painted)
     let painted = || std::fs::metadata(comp.dir.join("keys")).and_then(|m| m.modified()).ok();
     comp.wait(LONG, "the lock screen paints no more", |_| {
@@ -294,14 +295,11 @@ fn the_lock_screen_has_the_light_of_the_desktop() {
         painted() == was
     });
     let last = painted();
-    for time in [NOON, NIGHT] {
-        now(&comp, time, ATHENS);
-        std::thread::sleep(Duration::from_millis(2500));
-    }
+    now(&comp, NIGHT, ATHENS);
+    std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(opened.times(), 0, "nothing is made in the dark");
-    assert_eq!(painted(), last, "nor is its clock painted");
+    assert_eq!(painted(), last, "nor painted");
     screens("on");
-    wait_for(&comp, &mut l, LONG, "the clock, once the screens are lit", |_| painted() != last);
     wait_for(&comp, &mut l, LONG, "night, once the screens are lit", |_| both() == [Some(AT_NIGHT); 2]);
     assert_eq!(opened.times(), 1);
     unlock(&comp, &mut l);

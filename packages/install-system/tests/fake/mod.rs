@@ -344,8 +344,9 @@ pub struct Fake {
     pub at_ready: Option<(usize, Vec<String>)>,
 }
 
-/// systemd-boot's program in the new system.
+/// systemd-boot's program in the new system, and what is in it: the words that every systemd-boot has.
 pub const SYSTEMD_BOOT: &str = "usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+pub const SYSTEMD_BOOT_TEXT: &str = "MZ #### LoaderInfo: systemd-boot 262.3-1 ####\n";
 
 /// What the made-up `sbctl sign` adds to a file it signs, then that signing's own mark (how many programs had run by then) and a
 /// newline: sbctl writes the signing time into each signature, so two signings of the same file differ. Once: a signed file is
@@ -492,7 +493,7 @@ impl Fake {
             ));
         }
         self.medium.push((format!("var/lib/{id}/boot/initramfs-linux.img"), "an older image\n".into()));
-        self.medium.push((SYSTEMD_BOOT.into(), "MZ systemd-boot\n".into()));
+        self.medium.push((SYSTEMD_BOOT.into(), SYSTEMD_BOOT_TEXT.into()));
     }
 
     /// The same with presets that name no UKI: the OS's own hook makes it from the start-up image (`uki_hook`), and the kernel's
@@ -809,7 +810,7 @@ impl Fake {
             };
             let path = format!("{}/{file}", self.target);
             std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
-            std::fs::write(path, "MZ GRUB").unwrap();
+            std::fs::write(path, "MZ GRUB\n").unwrap();
         }
         match a.as_slice() {
             ["pacman", "-Q", names @ ..] if !names.is_empty() => {
@@ -899,6 +900,27 @@ impl Fake {
                     }
                     Err(_) => out(1, "", &format!("failed to read {file}\n")),
                 }
+            }
+            // sbctl verify --json of the files named: whether each is signed, -1 for one that is not there; one that is no program
+            // ends it with nothing printed. With its sandbox on
+            // (no --disable-landlock) sbctl 0.18 leaves out what is on neither the EFI partition nor its list (YGG-483), here
+            // everything outside the EFI partition
+            [esp, "sbctl", rest @ ..] if esp.starts_with("ESP_PATH=") && rest.contains(&"verify") => {
+                let esp = format!("{}/", &esp["ESP_PATH=".len()..]);
+                let all = rest.contains(&"--disable-landlock");
+                let rows: Option<Vec<String>> = rest
+                    .iter()
+                    .filter(|file| file.starts_with('/') && (all || file.starts_with(&esp)))
+                    .map(|file| {
+                        let signed = match std::fs::read(format!("{}{file}", self.target)) {
+                            Err(_) => -1,
+                            Ok(text) if !text.starts_with(b"MZ") => return None,
+                            Ok(text) => is_signed(&String::from_utf8_lossy(&text)) as i8,
+                        };
+                        Some(format!(r#"{{"file_name": "{file}", "is_signed": {signed}}}"#))
+                    })
+                    .collect();
+                out(0, &rows.map_or(String::new(), |rows| format!("[{}]\n", rows.join(", "))), "")
             }
             // GRUB registers itself unless told not to (--no-nvram) or installing the fallback copy (--removable)
             ["grub-install", rest @ ..] if !rest.iter().any(|x| *x == "--no-nvram" || *x == "--removable") => {

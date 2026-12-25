@@ -19,8 +19,9 @@ Installed as `/usr/bin/yggdrasil-install-system` (package `yggdrasil-installer`)
   `/etc/kernel/cmdline` and `/boot` on the EFI partition or on a boot partition (XBOOTLDR) beside it (docs/INSTALLER.md,
   "On systemd-boot");
 - Secure Boot set up for an OS that asks (`secure_boot = yes`): its own keys, everything the firmware starts signed (on GRUB a
-  GRUB built for it, the kernels and memtest; on systemd-boot its program and the signed copy bootctl copies from then on, the
-  unified kernel images and memtest, never a bare kernel), the keys enrolled once at the new system's first start by
+  GRUB built for it, the kernels and memtest; on systemd-boot its program, signed from / to / and then copied, while the OS
+  signs the unified kernel images and memtest; never a bare kernel), all of it looked at after the OS's last checks, and the
+  keys enrolled once at the new system's first start by
   `--secure-boot-enroll` (docs/INSTALLER.md, "Secure Boot");
 - an optional part not chosen never removes a package of the OS's base system (the list the OS names in `base_packages`);
 - an encrypted disk's key slots: the key file's made first with luksFormat and the password's (Argon2id) added before the
@@ -50,7 +51,7 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/medium.rs` | `--check-medium`: the medium's image read and checked while the pages are answered, and the install's refusal of a damaged one (tests: `tests/medium.rs`) |
 | `src/unattended.rs`, `units/yggdrasil-install-unattended.service` | `--unattended`, for virtual-machine tests only: the plan from a drive of its own (tests: `tests/unattended.rs`) |
 | `units/yggdrasil-secure-boot-enroll.service` | the installed system's one-time enrollment of the Secure Boot keys (`--secure-boot-enroll`), enabled by the install only when everything is signed |
-| `src/secure_boot.rs` | for an OS with `secure_boot = yes`: the decision (from Secure Boot's state, which is yggdrasil-conf's `secure_boot`, also said at the end of step 1), GRUB's options, the files to sign on each boot loader, the marker, sbctl's check and the first start's enrollment (`--secure-boot-enroll`; tests: the module's own and `tests/secure_boot.rs`) |
+| `src/secure_boot.rs` | for an OS with `secure_boot = yes`: the decision (from Secure Boot's state, which is yggdrasil-conf's `secure_boot`, also said at the end of step 1), GRUB's options, GRUB's files to sign and systemd-boot's one, everything a start on systemd-boot may start, the marker, sbctl's check and the first start's enrollment (`--secure-boot-enroll`; tests: the module's own and `tests/secure_boot.rs`) |
 | `src/esp.rs` | the EFI partition's room: the free space on a kept one's FAT (counted in its FAT, as root), checked against what the install writes there, and the size of a partition that holds `/boot` on systemd-boot; the window checks the same |
 | `src/ntfs.rs` | Windows' NTFS partition: what it can give (ntfsresize --info, with 20 GB or a tenth kept free), whether Windows left it in use (its hibernation file and journal read as libntfs-3g reads them), `--probe`, and the shrink (tests: the module's own, `tests/install.rs`, and `tests/ntfs_images.rs` with the real ntfsprogs on image files) |
 | `src/lock.rs` | one install at a time: the lock it holds for its whole run, and the window's look at it (tests: the module's own and `tests/install.rs`) |

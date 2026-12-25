@@ -26,23 +26,9 @@ pub struct Key {
     pub wallpaper: Option<String>,
     pub dark: bool,
     pub accent: Option<[u8; 3]>,
+    pub scheme: &'static str,
     pub icon_theme: String,
     pub design: String,
-}
-
-/// The lock screen design in use (lock.conf, Split when unset).
-pub fn lock_design() -> String {
-    design_in(&std::fs::read_to_string(yggdrasil_conf::dirs::config().join("lock.conf")).unwrap_or_default())
-}
-
-/// lock.conf's `design = NAME`.
-pub fn design_in(text: &str) -> String {
-    text.lines()
-        .filter_map(|l| l.split_once('='))
-        .find(|(k, _)| k.trim() == "design")
-        .map(|(_, v)| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "split".into())
 }
 
 /// The dock's apps (desktop id, icon file), found in the background.
@@ -325,8 +311,9 @@ impl App {
             wallpaper: yggdrasil_conf::wallpaper(),
             dark: a.dark,
             accent: a.accent,
+            scheme: a.scheme,
             icon_theme: a.icon_theme.clone(),
-            design: lock_design(),
+            design: yggdrasil_conf::lock::chosen().into(),
         };
         if self.wall_preview.as_ref().is_none_or(|p| p.key != key) {
             self.wall_preview = Some(Preview::start(key.clone(), ctx));
@@ -421,9 +408,10 @@ impl App {
                                 egui::Image::new(format!("file://{}", path.display())).fit_to_exact_size(ir.size()).paint_at(ui, ir)
                             }
                             None => {
-                                p.rect_filled(ir, CornerRadius::same(4), accent.gamma_multiply(0.6));
+                                let fill = pal.bg.blend(accent.gamma_multiply(0.6));
+                                p.rect_filled(ir, CornerRadius::same(4), fill);
                                 let l: String = id.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                                p.text(c, Align2::CENTER_CENTER, l, FontId::proportional(cell * 0.55), Color32::WHITE);
+                                p.text(c, Align2::CENTER_CENTER, l, FontId::proportional(cell * 0.55), pal.on(fill));
                             }
                         }
                     }
@@ -476,8 +464,9 @@ mod tests {
                 wallpaper: yggdrasil_conf::wallpaper(),
                 dark: a.dark,
                 accent: a.accent,
+                scheme: a.scheme,
                 icon_theme: a.icon_theme.clone(),
-                design: lock_design(),
+                design: yggdrasil_conf::lock::chosen().into(),
             },
             facts: Facts::parse("title = Himeji\nabout = A white castle."),
             lock_png: "/nothing/lock.png".into(),
@@ -599,12 +588,9 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_design_is_read_from_lock_conf() {
-        assert_eq!(design_in(""), "split", "unset: Split");
-        assert_eq!(design_in("# chosen in Settings\ndesign = zen\n"), "zen");
-        assert_eq!(design_in("design =\n"), "split");
-        // a change to any part makes it again
+    fn a_change_to_any_part_makes_the_preview_again() {
         let a = Key { design: "zen".into(), ..Default::default() };
         assert_ne!(a, Key { accent: Some([1, 2, 3]), ..a.clone() });
+        assert_ne!(a, Key { scheme: "aizome", ..a.clone() });
     }
 }

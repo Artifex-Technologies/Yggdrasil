@@ -287,7 +287,7 @@ const BRIGHT_AMBER: Rgba = (255, 196, 70, 255);
 pub fn draw(pix: &mut Pixmap, s: &Scene, n: &Notice, p: &Placed) {
     let ink = design::ink(s);
     let ((x, y, w, h), r) = (p.rect, 0.9 * p.size);
-    fill_rounded(pix, x, y, w, h, r, ink.or((22, 18, 36, 255), (0, 0, 0, 255)));
+    fill_rounded(pix, x, y, w, h, r, ink.or(s.look.tones.list, (0, 0, 0, 255)));
     stroke_rounded(pix, (x + 1.0, y + 1.0, w - 2.0, h - 2.0), r - 1.0, 2.0, ink.or((255, 255, 255, 40), (255, 255, 255, 255)));
     let edge = if n.broken { ink.or(AMBER, BRIGHT_AMBER) } else { ink.accent };
     let (left, wide) = ((0.65 * p.size).round(), (0.25 * p.size).round());
@@ -374,7 +374,11 @@ mod tests {
     const SCREENS: [(u32, u32); 5] = [(1280, 720), (1920, 1080), (3440, 1440), (800, 1280), (1024, 600)];
 
     fn looks() -> [Look; 3] {
-        [Look::default(), Look { text: 1.5, high_contrast: true }, Look { text: 2.5, high_contrast: false }]
+        [
+            Look::default(),
+            Look { text: 1.5, high_contrast: true, ..Look::default() },
+            Look { text: 2.5, high_contrast: false, ..Look::default() },
+        ]
     }
 
     /// The login screen while Restart asks, or while it only has the keyboard.
@@ -408,6 +412,9 @@ mod tests {
             power,
             field_focus: false,
             look,
+            characters: None,
+            falling: false,
+            evening: true,
         }
     }
 
@@ -537,6 +544,23 @@ mod tests {
         assert!(short.starts_with("mmmmm") && short.ends_with("m\u{2026}"), "{short}");
     }
 
+    /// The box is in the colour of the lists in every colour scheme, and nothing of the screen shines through.
+    #[test]
+    fn the_box_has_the_colour_scheme_s_ground() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for scheme in &yggdrasil_conf::scheme::SCHEMES {
+            let look = Look { tones: design::Tones::of(scheme), ..Look::default() };
+            let (s, mut pix) = (scene(&fonts, &[], "", None, look), Pixmap::new(1280, 720).unwrap());
+            let p = layout(&fonts, &hold(), 1280.0, 720.0, 720.0, &look);
+            draw(&mut pix, &s, &hold(), &p);
+            let at = pix.pixel((p.rect.0 + p.rect.2 - 5.0) as u32, (p.rect.1 + p.rect.3 / 2.0) as u32).unwrap();
+            assert_eq!((at.red(), at.green(), at.blue(), at.alpha()), look.tones.list, "{}", scheme.id);
+        }
+    }
+
     /// The real notes on a big screen: as big as the rest of the login screen, and on a small one with the keyboard as big as fits.
     #[test]
     fn the_box_grows_with_the_text_and_gets_smaller_only_where_it_does_not_fit() {
@@ -545,8 +569,9 @@ mod tests {
             return;
         };
         for n in real().iter().chain([&hold()]) {
-            let size =
-                |w: f32, h: f32, design_h: f32, text: f32| layout(&fonts, n, w, h, design_h, &Look { text, high_contrast: false }).size;
+            let size = |w: f32, h: f32, design_h: f32, text: f32| {
+                layout(&fonts, n, w, h, design_h, &Look { text, high_contrast: false, ..Look::default() }).size
+            };
             for (text, big) in [(1.0, 24.0), (1.5, 36.0), (2.5, 60.0)] {
                 assert_eq!(size(1920.0, 1080.0, 1080.0, text), big, "{} times the text: {n:?}", text);
             }
@@ -565,7 +590,7 @@ mod tests {
         let (fonts, all) = (&fonts, &all());
         let cut = &std::sync::Mutex::new(std::collections::BTreeSet::new());
         std::thread::scope(|scope| {
-            for (i, (d, ..)) in ALL.into_iter().enumerate() {
+            for (i, (_, d)) in ALL.into_iter().enumerate() {
                 scope.spawn(move || {
                     let mut drawn = all.iter().cycle().skip(i * 3);
                     for look in looks() {
@@ -663,19 +688,26 @@ mod tests {
             pix.save_png(dir.join(format!("{name}.png"))).unwrap();
         };
         let (big, small, note, hold) = ((1920, 1080), (1024, 600), &real()[0], &hold());
-        let (usual, large) = (Look::default(), Look { text: 2.5, high_contrast: false });
-        for (d, name, ..) in ALL {
+        let (usual, large) = (Look::default(), Look { text: 2.5, high_contrast: false, ..Look::default() });
+        for (name, d) in ALL {
             for (what, n) in [("note", note), ("hold", hold)] {
                 shot(format!("{name}-{what}-1920x1080"), d, big, usual, false, n);
                 shot(format!("{name}-{what}-1024x600-large-text"), d, small, large, false, n);
             }
         }
-        shot("split-note-1920x1080-high-contrast".into(), design::Design::Split, big, Look { text: 1.0, high_contrast: true }, false, note);
+        shot(
+            "split-note-1920x1080-high-contrast".into(),
+            design::Design::Split,
+            big,
+            Look { text: 1.0, high_contrast: true, ..Look::default() },
+            false,
+            note,
+        );
         shot(
             "split-hold-1280x720-high-contrast".into(),
             design::Design::Split,
             (1280, 720),
-            Look { text: 1.5, high_contrast: true },
+            Look { text: 1.5, high_contrast: true, ..Look::default() },
             false,
             hold,
         );

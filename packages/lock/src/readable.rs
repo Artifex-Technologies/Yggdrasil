@@ -154,7 +154,7 @@ pub mod tests {
     pub fn on(fonts: &Fonts, wall: &Pixmap, look: Look) -> Vec<(&'static str, String, f32)> {
         let blurred = design::blur(wall).unwrap();
         let mut all = Vec::new();
-        for (d, name, ..) in design::ALL {
+        for (name, d) in design::ALL {
             let scene = Scene {
                 fonts,
                 user: "example",
@@ -173,6 +173,9 @@ pub mod tests {
                 power: &[],
                 field_focus: true,
                 look,
+                characters: None,
+                falling: false,
+                evening: false,
             };
             UNDER.take();
             design::paint_all(d, &mut Pixmap::new(wall.width(), wall.height()).unwrap(), &scene, &osk::Keyboard::default());
@@ -183,7 +186,11 @@ pub mod tests {
 
     /// Small text at 4.5 : 1 and the clock at 3 : 1, in every design.
     pub fn everything_reads(fonts: &Fonts, wall: &Pixmap, what: &str) {
-        for look in [Look::default(), Look { text: 1.5, ..Look::default() }] {
+        reads_in(fonts, wall, what, &[Look::default(), Look { text: 1.5, ..Look::default() }]);
+    }
+
+    fn reads_in(fonts: &Fonts, wall: &Pixmap, what: &str, looks: &[Look]) {
+        for &look in looks {
             let all = on(fonts, wall, look);
             for word in ["12", "46", "12:46", "Saturday, 24 October 2026", "example", "Password", "Wrong password"] {
                 assert!(all.iter().any(|(_, text, _)| text == word), "{word} is drawn");
@@ -208,6 +215,8 @@ pub mod tests {
             return;
         };
         everything_reads(&fonts, &plain(Color::WHITE), "white");
+        let schemes = yggdrasil_conf::scheme::SCHEMES[1..].iter().map(|s| Look { tones: design::Tones::of(s), ..Look::default() });
+        reads_in(&fonts, &plain(Color::WHITE), "white, in a colour scheme", &schemes.collect::<Vec<_>>());
         everything_reads(&fonts, &plain(Color::from_rgba8(150, 190, 230, 255)), "a blue sky");
         // white and black in turn, as a tree before a bright sky has them
         let mut mixed = plain(Color::BLACK);

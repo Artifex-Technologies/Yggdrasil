@@ -140,7 +140,7 @@ integration file and
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 | `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |
-| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, everything the firmware starts signed (on GRUB a GRUB built for it, GRUB, the kernels and memtest; on systemd-boot its program, the unified kernel images and memtest), the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`) | nothing of it, and the same with any other value, such as `no`: no sbctl program runs, the boot loader is installed as above and neither the window nor the log says anything of a set-up |
+| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, everything the firmware starts signed (on GRUB a GRUB built for it, GRUB, the kernels and memtest; on systemd-boot its program, while the OS's `finish` program signs the unified kernel images and memtest), all of it looked at after that program, the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`) | nothing of it, and the same with any other value, such as `no`: no sbctl program runs, the boot loader is installed as above and neither the window nor the log says anything of a set-up |
 | `boot_files_from_medium` | packages (names, space between) whose files in /boot the system image lacks and the install medium carries at the same path: copied from the medium and checked against the package's record (below) | such a package stays without its /boot files until its next update |
 
 Paths are absolute, without `..`.
@@ -945,9 +945,10 @@ above:
   firmware already lists that file on this EFI partition (its PARTUUID, read with blkid): another disk's systemd-boot does
   not count. There is no GRUB menu and no Windows script: systemd-boot lists Windows' boot manager by itself, and with it on
   the EFI partition one `INFO` line says Windows is in the boot menu (hold the space bar while the computer starts).
-- Step 9, for an OS with `secure_boot = yes` on a computer that allows it: systemd-boot's program, its signed copy, the
-  unified kernel images and memtest are signed after the boot entry ("Secure Boot", below). Until then the program on the EFI
-  partition is unsigned, and nothing checks it: the firmware stays in setup mode until the new system's first start.
+- Step 9, for an OS with `secure_boot = yes` on a computer that allows it: after the boot entry the keys are made, and the new
+  system's systemd-boot is signed and put on the EFI partition ("Secure Boot", below); the OS's `finish` program (step 10)
+  signs the unified kernel images and memtest. Until then the program on the EFI partition is unsigned, and nothing checks it:
+  the firmware stays in setup mode until the new system's first start.
 - The end of step 9, for an encrypted disk, after the boot entry and Secure Boot's signatures and before the OS's `finish`
   program: `cryptsetup luksRemoveKey --batch-mode --key-file <install key> <LUKS partition>` removes the install key's slot,
   and the key is forgotten (`INFO the install's own key removed from the encrypted disk: only the password opens it`). The
@@ -988,6 +989,8 @@ a firmware that has keys of its own to enroll (OVMF has none: the enrollment's f
 failed there, and only the second, without it, enrolled). A real systemd update (sbctl's hook signing the new
 `.efi.signed` copy, `systemd-boot-update.service` putting it on the EFI partition at the next start) has not run, only the
 update unit with a newer copy signed by hand; nor has a firmware (capsule) update through fwupd: OVMF has no capsule device.
+Secure Boot as it is set up now (systemd-boot signed from `/`, the images and memtest by the OS's `finish` program) has not
+run in a virtual machine yet: the installs above signed the files where they lay.
 
 **Windows' partition shrunk** (YGG-309). With `shrink` in the plan, step 1 reads Windows' partition again as root before
 anything on the disk changes (`INFO checking Windows' partition /dev/nvme0n1p3 before shrinking it (ntfsresize --info)`: the
@@ -1107,7 +1110,7 @@ them.
 **Secure Boot.** An OS that says `secure_boot = yes` has it set up by the install, on the computers that allow it, on GRUB and
 on systemd-boot; for any other OS nothing here runs and the log says nothing of it. The decision is made once, at the start of
 step 7, before the boot loader is installed (GRUB's options depend on it, and on systemd-boot an `EFI/systemd` found then is
-another system's), and said in one line: `INFO Secure Boot is set up: ...`, or `INFO Secure Boot is not set up: REASON`. It is
+another system's), and said in one line: `INFO Secure Boot will be set up: ...`, or `INFO Secure Boot is not set up: REASON`. It is
 set up only when all of this holds:
 
 - the firmware is in setup mode (no platform key enrolled: a firmware's "clear the Secure Boot keys" or "reset to setup mode"). The install
@@ -1140,57 +1143,71 @@ Boot until it is switched on or Secure Boot is off. `GRUB_OPTIONS` in src/secure
 
 *systemd-boot.* Nothing of the boot loader's install changes: bootctl (or the installer's copy on a kept EFI partition) puts the
 program there as in the steps above, unsigned until the end of step 9; nothing checks it before the keys are enrolled at the first
-start. Signed then (`systemd_boot_files` in src/secure_boot.rs, in this order):
+start. Nothing that lies on `/boot` or on the EFI partition is ever read to be signed. Both can be written without the disk's
+password, so a file there may be anybody's. One file is signed by the installer, from `/` to `/`:
 
-- systemd-boot's program on the EFI partition (`EFI/systemd/systemd-bootx64.efi`), and the firmware's fallback copy
-  (`EFI/BOOT/BOOTX64.EFI`) on an EFI partition made or formatted now, each with `sbctl sign -s` (kept in sbctl's list of signed
-  files, which `sbctl sign-all`, run by sbctl's package hook after a package changed a boot file, signs again);
 - the new system's own program, `sbctl sign -s -o /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
-  /usr/lib/systemd/boot/efi/systemd-bootx64.efi`: bootctl install and update copy the `.efi.signed` file whenever it is there
-  (bootctl(1), "SIGNED .EFI FILES"), so after systemd is updated sbctl's hook signs the new program to it and
-  `systemd-boot-update.service` puts that signed copy on the EFI partition at the next start. The program signed on the EFI
-  partition and this copy are both signed with the system's keys, but they need not be the same file: sbctl writes the signing
-  time (to the second) into each signature, so two signings of the same program differ in their signatures;
-- every unified kernel image in `/boot/EFI/Linux`, with `sbctl sign` and no `-s`: mkinitcpio's sbctl hook
-  (`/usr/lib/initcpio/post/sbctl`) signs every image it builds once the keys exist, and an image in sbctl's list that its
-  kernel's removal deletes would make every later `sbctl sign-all` fail;
-- `/boot/memtest86+/memtest86x64.efi` when it is there, with `sbctl sign -s`.
+  /usr/lib/systemd/boot/efi/systemd-bootx64.efi` (`sign_systemd_boot` in src/secure_boot.rs), kept in sbctl's list of signed
+  files. This signed copy then goes on the EFI partition (`signed_program` in src/systemd_boot.rs; each file written beside its
+  place, flushed, then renamed): over the program (`EFI/systemd/systemd-bootx64.efi`), and over the firmware's fallback copy
+  (`EFI/BOOT/BOOTX64.EFI`) on an EFI partition made or formatted now. bootctl install and update copy the `.efi.signed` file
+  whenever it is there (bootctl(1), "SIGNED .EFI FILES"), so after systemd is updated sbctl's package hook signs the new
+  program to it (`sbctl sign-all`) and `systemd-boot-update.service` puts that copy on the EFI partition at the next start.
+
+The OS signs what it builds, once the keys are there: its `finish` program builds the unified kernel images again
+(`/boot/EFI/Linux`), and signs them, its snapshot entries' images (`/boot/snapshots`) and `/boot/memtest86+/memtest86x64.efi`
+(CONTRACTS.md, "systemd-boot installs"). An OS whose program does not is not set up: everything is looked at after it (below).
 
 A `/boot/vmlinuz-*` is never signed: a signed kernel would start with any start-up image and command line, while a unified
-kernel image holds all three under one signature. The images of an OS's snapshot entries under `/boot/snapshots` are the OS's
-to sign, with `sbctl sign -o` and never `-s` (CONTRACTS.md, "systemd-boot installs").
+kernel image holds all three under one signature.
 
 bootctl's backup of the program it replaced, `EFI/systemd/systemd-boot-fallbackx64.efi` (step 7), is neither signed by the
-install nor in sbctl's list, and need not be. It is a copy of the program that was on the EFI partition, which is in the list,
-so it carries the signature that program had; it is not there at the install (the first systemd-boot update writes it), so
-`sbctl sign -s` could not list it then; and nothing starts it: the firmware's boot entry names `EFI/systemd/systemd-bootx64.efi`,
-bootctl adds its own entry for the backup ("Fallback" and the label) only when it may write the firmware's variables, which it
-may not at the install or in `systemd-boot-update.service` (`--variables=no`), and systemd-boot's menu lists nothing of
-`EFI/systemd`. After a key change (new keys enrolled, the old ones taken out of db, sbctl's list signed again) the backup keeps
-the old signature, so the firmware refuses it and the older program in it no longer starts; the next systemd-boot update copies
-the program then on the EFI partition, signed with the new keys, over it (unless, as in step 7, the backup already holds the
-version the computer started with: then the first update after a restart does). Until then a plain `sbctl verify` lists it as not
-signed.
+install nor in sbctl's list, and need not be. It is a copy of the program that was on the EFI partition, so it carries the
+signature that program had; it is not there at the install (the first systemd-boot update writes it); and nothing starts it:
+the firmware's boot entry names `EFI/systemd/systemd-bootx64.efi`, bootctl adds its own entry for the backup ("Fallback" and
+the label) only when it may write the firmware's variables, which it may not at the install or in
+`systemd-boot-update.service` (`--variables=no`), and systemd-boot's menu lists nothing of `EFI/systemd`. A plain `sbctl
+verify` lists it as not signed when its signature is an older key's.
 
-*Keys and signatures,* at the end of step 9 after the Install click and the firmware's boot entry, and before the OS's `finish` program, so
-the "fresh install" snapshot it takes holds them: `sbctl create-keys`, then on GRUB one `sbctl sign -s FILE` for GRUB's own file in its folder on the
-EFI partition (`EFI/<name>/grubx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when it is there (it is not written on an EFI partition kept as it
-was, and its writing may fail without stopping the install), every
-`/boot/vmlinuz-*` and `/boot/memtest86+/memtest86x64.efi` when it is there (never a file of Windows' or of another system), and on
-systemd-boot the signatures above, then `ESP_PATH=ESP sbctl --disable-landlock verify --json` of every signed file (ESP is where the EFI
-partition is mounted: `/boot/efi` on GRUB, `/boot` or `/efi` on systemd-boot; on systemd-boot the program's `.efi.signed` copy is checked, not
-the program it came from). `--disable-landlock` turns sbctl's sandbox off for this check, which only reads: with it on, sbctl 0.18's verify
-reads only the EFI partition and the files in its own list and leaves every other file it is given out of its JSON, so the unified kernel
-images on a boot partition beside an EFI partition at `/efi` (signed without `-s`) would never be found signed. Only the JSON counts: sbctl
-exits 0 for an unsigned file and prints nothing for a file
-that is not a program, so every wanted file must be reported with `is_signed` 1, and empty or unreadable JSON is a failure. Every failure is
-one `WARN Secure Boot is not set up: WHY; the system starts as before` (WHY ends with what sbctl said when one of its runs failed; the not-signed form names the files), and the install goes on to `DONE`: Secure Boot stays off in the
-firmware and nothing is checked, as before. The signing keys are plain files in `/var/lib/sbctl/keys`, protected by the disk's encryption
-(an install onto an unencrypted disk is set up the same way, and the keys are readable by anyone holding the disk).
+A change of keys by hand (new ones made, sbctl's list signed again) reaches only the `.efi.signed` copy in the system: the program
+on the EFI partition and the fallback copy keep the old signature, since `systemd-boot-update.service` copies nothing while the
+version is the same. So before the old key leaves db, `bootctl install --variables=no` puts the newly signed copy in both places
+(on an EFI partition kept beside another system, copy the `.efi.signed` file over `EFI/systemd/systemd-bootx64.efi` instead, since
+bootctl would replace that system's fallback copy too), and the OS signs its images and memtest anew. Otherwise the computer starts
+only with Secure Boot off.
 
-*The certificate for every account.* Once every file is found signed, the install copies the public certificate they are
-signed with (sbctl's `/var/lib/sbctl/keys/db/db.pem`, for root only) to `/var/lib/yggdrasil-install/secure-boot.pem` (0644,
-its folder 0755), before the OS's `finish` program, so the "fresh install" snapshot holds it too. With it a program without
+*Keys and signatures,* at the end of step 9 after the Install click and the firmware's boot entry, and before the OS's
+`finish` program, which signs with them: `sbctl create-keys`, then on GRUB one `sbctl sign -s FILE` for GRUB's own file in its
+folder on the EFI partition (`EFI/<name>/grubx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when it is there (it is not
+written on an EFI partition kept as it was, and its writing may fail without stopping the install), every `/boot/vmlinuz-*`
+and `/boot/memtest86+/memtest86x64.efi` when it is there (never a file of Windows' or of another system), and on systemd-boot
+the one signature above and its copies.
+
+*Is everything signed?* In step 10, after the `finish` program, which builds the start-up images again: `ESP_PATH=ESP sbctl
+--disable-landlock verify --json` (ESP is where the EFI partition is mounted: `/boot/efi` on GRUB, `/boot` or `/efi` on
+systemd-boot) of the same files on GRUB, and on systemd-boot of everything a start may start (`systemd_boot_files` in
+src/secure_boot.rs): the program on the EFI partition; the fallback copy when it is a systemd-boot, by the words bootctl knows
+one by (`#### LoaderInfo: systemd-boot`), so Windows' own is not asked about; the `.efi.signed` copy; every `.efi` file under
+`/boot/EFI/Linux` and `/boot/snapshots`, at any depth; and memtest when it is there. When the program is not there, or no
+image is in `/boot/EFI/Linux`, the install stops with an error, as in step 7: that system would not start, whatever Secure
+Boot is. The look tells whether a file is signed, not how. `--disable-landlock` turns sbctl's sandbox off for this check,
+which only reads: with it on, sbctl 0.18's verify reads only the EFI partition and the files in its own list and leaves every
+other file it is given out of its JSON, so the unified kernel images on a boot partition beside an EFI partition at `/efi`
+would never be found signed. Only the JSON counts: sbctl exits 0 for an unsigned file and prints nothing for a file that is
+not a program (nor for any other file then), so every wanted file must be reported with `is_signed` 1, and empty or unreadable
+JSON is a failure; an empty answer is said as "one of these is not an EFI program", with the files.
+
+Every failure of the two is
+one `WARN Secure Boot is not set up: WHY; the system starts as before, with Secure Boot left off in the firmware` (WHY ends
+with what sbctl said when one of its runs failed; the not-signed form names the files), and the install goes on to `DONE`:
+Secure Boot stays off in the firmware and nothing is checked, as before. The signing keys are plain files in
+`/var/lib/sbctl/keys`, protected by the disk's encryption (an install onto an unencrypted disk is set up the same way, and the
+keys are readable by anyone holding the disk).
+
+*The certificate for every account.* Once the signatures are made, the install copies the public certificate they are
+made with (sbctl's `/var/lib/sbctl/keys/db/db.pem`, for root only) to `/var/lib/yggdrasil-install/secure-boot.pem` (0644,
+its folder 0755), before the OS's `finish` program, so the "fresh install" snapshot holds it too, and takes it away again
+when a file is found not signed after that program. With it a program without
 root can tell whether Secure Boot can be switched on for this system (`yggdrasil_conf::secure_boot::keys_enrolled`): the
 file is there, so the boot files were signed, and the firmware's `db` holds that very certificate and is not in setup mode,
 so the enrollment below worked and nobody has changed the firmware's keys since. Where the firmware cannot be asked, the
@@ -1210,35 +1227,40 @@ its last checks arms nothing, and the "fresh install" snapshot holds neither the
 it reads the marker, takes it away and writes the removal out to the disk (one try only; when either cannot be done, or the marker says
 anything else, nothing else runs; an empty marker on a system with `/etc/kernel/cmdline`, one on systemd-boot, is not the install's
 either), checks again
-that the firmware is still in setup mode and, on GRUB, has its TPM, and that every file in sbctl's own list of signed files (`/var/lib/sbctl/files.json`: the
-`output_file` of each entry, the file `sbctl verify` checks) is signed by the same `sbctl --disable-landlock verify --json`, told the EFI partition the marker names;
-on systemd-boot also every `.efi` file under `/boot/EFI/Linux` and `/boot/snapshots`, at any depth: the images the menu may start, none
-of them in sbctl's list, so one left unsigned stops the enrollment, and so does a `/boot/EFI/Linux` with none (the system started from
-one of them, so none there means the folder cannot be read: a boot partition not mounted, say). Then it runs
-`sbctl enroll-keys --microsoft --ignore-immutable --firmware-builtin=db,KEK` and, when enrolling with the firmware's own keys fails (for whatever cause), says so and runs it once
-more without the last option. `--microsoft` keeps Microsoft's keys (Windows' boot manager and graphics cards' firmware are signed by them); with it, as with `-t`, `-a` or `--yolo`, sbctl skips its
-check of the firmware's event log for option ROMs, since Microsoft's Option ROM CA is then in db. `--ignore-immutable` skips only sbctl's
-check of efivarfs' immutable flag on the keys (sbctl clears the flag where it writes). It never uses `--yolo` or
-`--yes-this-might-brick-my-machine`, `-t`/`--tpm-eventlog` or `-a`/`--append`. The journal says either `INFO Secure Boot keys enrolled ...` or
-`WARN Secure Boot keys not enrolled: WHY` (exit code 1; the system keeps starting as before). Secure Boot's checks begin at the next start, when the
-firmware's Secure Boot option is on; `sbctl status` shows the real state after that start.
+that the firmware is still in setup mode and, on GRUB, has its TPM, and that everything is signed, by the same `sbctl
+--disable-landlock verify --json`, told the EFI partition the marker names: on GRUB every file in sbctl's own list of signed
+files (`/var/lib/sbctl/files.json`: the `output_file` of each entry, the file `sbctl verify` checks), and a list that is
+missing or empty stops it; on systemd-boot everything a start may start, as at the end of the install, and beside it what that
+list has (fwupd's program, say), which may be empty or not there. A list that is not as sbctl writes it stops it on both, and
+so does an EFI partition without systemd-boot or a `/boot/EFI/Linux` without an image (the system started from them, so none
+there means that they cannot be read: a boot partition not mounted, say). Then it runs `sbctl enroll-keys --microsoft
+--ignore-immutable --firmware-builtin=db,KEK` and, when enrolling with the firmware's own keys fails (for whatever cause),
+says so and runs it once more without the last option. `--microsoft` keeps Microsoft's keys (Windows' boot manager and
+graphics cards' firmware are signed by them); with it, as with `-t`, `-a` or `--yolo`, sbctl skips its check of the firmware's
+event log for option ROMs, since Microsoft's Option ROM CA is then in db. `--ignore-immutable` skips only sbctl's check of
+efivarfs' immutable flag on the keys (sbctl clears the flag where it writes). It never uses `--yolo` or
+`--yes-this-might-brick-my-machine`, `-t`/`--tpm-eventlog` or `-a`/`--append`. The journal says either `INFO Secure Boot keys
+enrolled ...` or `WARN Secure Boot keys not enrolled: WHY` (exit code 1; the system keeps starting as before). Secure Boot's
+checks begin at the next start, when the firmware's Secure Boot option is on; `sbctl status` shows the real state after that
+start.
 
 What a person should know: the install medium (its boot loader is not signed with these keys) starts only with Secure Boot off; reinstalling
 over a computer whose keys these are means clearing the firmware's Secure Boot keys first, since the medium only starts with Secure Boot off, and the install then finds the old keys still
 enrolled (the firmware not in setup mode, Secure Boot off) and sets nothing up; other systems on other disks that Microsoft did not sign stop starting; clearing the
 firmware's keys can also empty its revocation list (dbx) on some computers, which this does not manage. Tests: `tests/secure_boot.rs` (the decision and each reason, the
 files, the order against the Install click and the finish program, every failure, the certificate left for every account and before the
-snapshot, the first start's enrollment; on systemd-boot what is
-signed and how, with no TPM, beside Windows (whose fallback copy is never signed), an EFI partition kept with a systemd-boot or the OS's
-GRUB of before, the Install click, a failed signing, and the enrollment's check of every image, of an empty image folder and of its
-marker) and the module's own (`decide` with and without a TPM on each boot loader,
-`systemd_boot_files` for an EFI partition made now or kept, with and without memtest, never a kernel; the marker's round trip;
-`efi_programs`). What these rely on of sbctl 0.18 I checked with throwaway keys and a configuration file of their own (`sbctl --config`),
-on copies of systemd-boot's program, never with the computer's keys: `sign -s -o OUT IN` lists IN with OUT as its `output_file`, `sign`
-without `-s` lists nothing, `verify --json` names each file asked about with `is_signed` 1 or 0 (the unsigned input 0), a file signed
-again is left as it is, and so is a signed `-o` output while its input is unchanged (`sign-all` signed it anew once the input had
-changed), and two signings of the same program a second or more apart differ, in the signature only (about 500 bytes after the
-program's own end), each carrying its own signing time: both verify.
+snapshot, the first start's enrollment; on systemd-boot the one signature and its copies, with no TPM, beside Windows (whose
+fallback copy is neither replaced nor asked about), an EFI partition kept with a systemd-boot or the OS's GRUB of before, the
+Install click, every file left unsigned after the finish program, and the enrollment's check of everything a start may start
+whatever sbctl's list has, of an empty image folder and of its marker) and the module's own (`decide` with and without a TPM
+on each boot loader, `systemd_boot_files` on either layout, with and without a fallback copy of ours and memtest, never a
+kernel; the marker's round trip; `efi_programs`). What these rely on of sbctl 0.18 I checked with throwaway keys and a
+configuration file of their own (`sbctl --config`), on copies of systemd-boot's program, never with the computer's keys: `sign
+-s -o OUT IN` lists IN with OUT as its `output_file`, `sign` without `-s` lists nothing, `verify --json` names each file asked
+about with `is_signed` 1 or 0 (the unsigned input 0), a file signed again is left as it is, and so is a signed `-o` output
+while its input is unchanged (`sign-all` signed it anew once the input had changed), and two signings of the same program a
+second or more apart differ, in the signature only (about 500 bytes after the program's own end), each carrying its own
+signing time: both verify.
 
 **Timing.** The program's clock starts when it does. Each `STEP` line carries the milliseconds since then and `DONE` the
 total. Right before the new system is unmounted, the program writes `/var/log/yggdrasil-install-timing.json` into it (0644)
@@ -1253,12 +1275,12 @@ and prints the same record as a `TIMING` line:
 Step names and milliseconds only: no disk, size, account, computer name or anything else of the person or the computer. The
 parts are timed inside their steps: the OS's clean-up, the language, the start-up images, the account, the browsers, the
 optional parts, the boot files from the install medium, the boot loader, the boot menu and its theme, the firmware boot entry, Secure Boot's keys
-and signatures (an OS that asks for it), and the OS's last checks. With a two-part plan the program starts
-at the Disk page's confirmation and the person then answers the later pages: it reads the rest of the plan on a thread of its
-own as soon as the window sends it, so `waiting_ms` is the time from `READY` until the rest came (counted in no step) and
-`install_to_done_ms` runs from the Install click to the record (when Install was clicked before `READY`, the rest of steps 1
-to 7 is in it). With a whole plan the program starts at the Install click and both totals are the same. The unmount after
-the record (about a second) is only in `DONE`'s milliseconds.
+and signatures and the look at them after the last checks (an OS that asks for it), and the OS's last checks. With a two-part
+plan the program starts at the Disk page's confirmation and the person then answers the later pages: it reads the rest of the
+plan on a thread of its own as soon as the window sends it, so `waiting_ms` is the time from `READY` until the rest came
+(counted in no step) and `install_to_done_ms` runs from the Install click to the record (when Install was clicked before
+`READY`, the rest of steps 1 to 7 is in it). With a whole plan the program starts at the Install click and both totals are the
+same. The unmount after the record (about a second) is only in `DONE`'s milliseconds.
 
 **Step 8's progress.** Step 8 downloads what the medium lacks (`pacman -S`, the `pacman -Syu` fallback, Flathub), which can
 take many minutes. The program follows every program it runs in that step, line by line, and says `PROGRESS 8 P text`: P percent

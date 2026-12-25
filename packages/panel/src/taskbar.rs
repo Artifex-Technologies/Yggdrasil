@@ -191,7 +191,7 @@ fn far_end(m: &Model, s: f32, edge: TaskbarEdge, fonts: &Fonts, icons: &mut Icon
     v.extend(pills::tray_items(m, TRAY));
     v.push(Item::new(Which::Arrow, pills::ARROW));
     v.extend(pills::with_pill(m).map(|a| {
-        let icon = pills::icon_there(a, s, icons, STATUS_ICON, a.level.colour(ink));
+        let icon = pills::icon_there(a, s, icons, STATUS_ICON, a.level.colour(ink, m.dark));
         if vertical || a.text.is_empty() {
             // its icon alone, if it has one: no countdown is to be seen then
             return Item { counts: a.counts().filter(|_| !icon), ..pills::addon_item(a, TRAY, None) };
@@ -323,7 +323,7 @@ pub fn paint(
                 if let Some((i, v, pct, charging)) = battery {
                     let slot = if vertical { STATUS_SLOT } else { BATTERY_SLOT };
                     let (bx, by) = if vertical { (cx - 12.5, a + slot / 2.0) } else { (a + (slot - 25.0) / 2.0, cy) };
-                    shell::draw_battery(pix, s, bx, by, pct, charging, v.level, lk.text);
+                    shell::draw_battery(pix, s, bx, by, pct, charging, v.level, (lk.text, m.dark));
                     let br = if vertical { (r.0, a, r.2, slot) } else { (a, r.1, slot, r.3) };
                     hits.push(Hit { rect: px(br), action: Action::QuickBattery(i) });
                 }
@@ -358,7 +358,7 @@ pub fn paint(
             }
             Which::Addon(id) => {
                 let Some((i, a)) = pills::addon(m, id) else { continue };
-                let col = a.level.colour(lk.text);
+                let col = a.level.colour(lk.text, m.dark);
                 let text = a.display(m.now_secs);
                 let only_icon = vertical || text.is_empty() || slot.show == Show::Small;
                 let icon_x = if only_icon { cx - STATUS_ICON / 2.0 } else { r.0 + 10.0 };
@@ -408,11 +408,12 @@ pub fn paint(
         match icons.get_app(&it.icon, isz) {
             Some(p) => paint::draw_pixmap(pix, p, ix, iy),
             None => {
-                // no icon in the theme: a tile in the accent's purple with the app's first letter, as the dock draws it
-                paint::fill_rounded(pix, ix as f32, iy as f32, ICON * s, ICON * s, 6.0 * s, (84, 58, 140, 255));
+                // no icon in the theme: a tile in a deep shade of the accent with the app's first letter, as the dock draws it
+                let (tile, ink) = paint::letter_tile();
+                paint::fill_rounded(pix, ix as f32, iy as f32, ICON * s, ICON * s, 6.0 * s, tile);
                 let letter: String = it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
                 let lw = paint::text_width(&fonts.bold, 13.0 * s, &letter);
-                paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - lw / 2.0, cy * s, (236, 230, 248, 255), &letter);
+                paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - lw / 2.0, cy * s, ink, &letter);
             }
         }
         // running: a short line on the side toward the screen's edge; the focused app's is longer and in the accent

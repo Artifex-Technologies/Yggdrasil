@@ -25,6 +25,7 @@ use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, over, Pal};
 use crate::shell::Model;
 use crate::taskbar::MARGIN;
+use crate::tones;
 
 pub type Rect = (f32, f32, f32, f32);
 
@@ -322,7 +323,7 @@ pub fn badge(pix: &mut Pixmap, s: f32, fonts: &Fonts, (cx, cy): (f32, f32), unre
     let tw = paint::text_width(&fonts.bold, 9.0 * s, &label) / s;
     let (bw, bh) = ((tw + 7.0).max(14.0), 14.0);
     paint::fill_rounded(pix, (cx - bw / 2.0) * s, (cy - bh / 2.0) * s, bw * s, bh * s, bh / 2.0 * s, paint::accent(255));
-    let ink = paint::hc_or((255, 255, 255, 255), paint::on_accent());
+    let ink = paint::on_accent();
     paint::draw_text(pix, &fonts.bold, 9.0 * s, (cx - tw / 2.0) * s, cy * s, ink, &label);
 }
 
@@ -343,8 +344,7 @@ fn ground(pix: &mut Pixmap, s: f32, r: Rect, hot: bool, p: &Pal) {
 /// A pill-shaped button with its text (and room for a picture before it, `lead` units): in the accent while `on`.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale and fonts, then where, what, its state and the colours
 fn pill(pix: &mut Pixmap, s: f32, fonts: &Fonts, r: Rect, label: &str, lead: f32, on: bool, hot: bool, p: &Pal) -> Rgba {
-    let (ground, ink) =
-        if on { (paint::accent(if hot { 220 } else { 255 }), paint::on_accent()) } else { (if hot { p.hot } else { p.tile }, p.text) };
+    let (ground, ink) = if on { (paint::chosen(hot), paint::on_accent()) } else { (if hot { p.hot } else { p.tile }, p.text) };
     paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, r.3 / 2.0 * s, ground);
     if paint::high_contrast() && !on {
         paint::stroke_rounded(pix, (r.0 + 0.5) * s, (r.1 + 0.5) * s, (r.2 - 1.0) * s, (r.3 - 1.0) * s, r.3 / 2.0 * s, s, p.border);
@@ -494,7 +494,7 @@ fn head(
     let lw = paint::text_width(&fonts.regular, 12.0 * s, link) / s;
     let lr = (tx - 4.0, r.1 + 46.0, lw + 8.0, 22.0);
     let hot = over(pointer, lr);
-    let ink = if paint::high_contrast() { p.text } else { paint::accent(255) };
+    let ink = paint::accent_words(p.text, &[paint::seen(p.tile, p.bg), paint::seen(p.hot, p.bg)]);
     paint::draw_text(pix, &fonts.regular, 12.0 * s, tx * s, (lr.1 + 11.0) * s, ink, link);
     if hot {
         paint::fill_rounded(pix, tx * s, (lr.1 + 18.0) * s, lw * s, s, 0.0, ink);
@@ -558,7 +558,7 @@ fn paint_row(
     p: &Pal,
     hits: &mut Vec<(Rect, NAct)>,
 ) {
-    let red: Rgba = (232, 84, 84, 255);
+    let red = tones::status().red;
     match row {
         Row::Head(g) => {
             let grp = &groups[*g];
@@ -624,7 +624,7 @@ fn paint_row(
             let lw = paint::text_width(&fonts.regular, 12.0 * s, &label) / s;
             let r = (x + 14.0, y + 2.0, lw + 16.0, MORE_H - 6.0);
             ground(pix, s, r, over(pointer, r), p);
-            let ink = if paint::high_contrast() { p.text } else { paint::accent(255) };
+            let ink = paint::accent_words(p.text, &[paint::seen(p.tile, p.bg), paint::seen(p.hot, p.bg)]);
             paint::draw_text(pix, &fonts.regular, 12.0 * s, (r.0 + 8.0) * s, (r.1 + r.3 / 2.0) * s, ink, &label);
             hits.push((r, NAct::Toggle(groups[*g].key.clone())));
         }
@@ -676,13 +676,7 @@ fn calendar(
             caret(pix, s, (b.0 + 15.0, b.1 + 15.0), by < 0, p.text);
             hits.push(CHit { rect: b, act: CAct::Month(by) });
         }
-        let faint = if paint::high_contrast() {
-            paint::HC_DIM
-        } else if m.dark {
-            (96, 96, 110, 255)
-        } else {
-            (170, 170, 182, 255)
-        };
+        let faint = if paint::high_contrast() { paint::HC_DIM } else { tones::of(m.dark).faint };
         let grid = (x + PAD, y + CAL_HEAD + MONTH_ROW + 8.0, w - 2.0 * PAD);
         crate::shell::paint_month(pix, s, fonts, grid, (yy, mo), m.today, (p.text, faint), m.dark);
     }

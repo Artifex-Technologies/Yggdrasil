@@ -472,11 +472,43 @@ impl App {
         self.all_windows().into_iter().map(|(w, _)| w).find(|w| w.x11_surface().is_some_and(|s| same(s, x)))
     }
 
-    /// Put an X11 window on top in the X server's stacking order too (X11 programs read it, e.g. to place their menus).
-    pub fn x11_raise(&mut self, window: &Window) {
-        if let (Some(x), Some(wm)) = (window.x11_surface(), self.xwm.as_mut()) {
-            let _ = wm.raise_window(x);
+    /// The X server's stacking order is the one drawn, from the back: the windows on show, then the menus and tooltips. XWayland
+    /// gives the pointer, the wheel and a finger to the topmost window of its own order, whatever surface they were sent to, and
+    /// X11 programs read that order too. A window out of sight (minimized, on another workspace, not drawn yet) is at the bottom,
+    /// and XWayland passes over it: its frame takes no input. Its program is told nothing of that and may go on drawing.
+    ///
+    /// This is the one place that says the order, and it looks at what is drawn, not at what was done: after every turn of the
+    /// loop, and before a press is judged (state/waiting.rs). The X server is sent only what differs, one change at a time, and
+    /// never waited for. Returns whether it has the order.
+    ///
+    /// Menus and tooltips stack themselves: they are drawn as the X server has them, and the windows go below them again. A program
+    /// that answers that by stacking its menu once more would go round and round with the compositor, so it is done once in a frame of
+    /// a screen at most.
+    pub fn x11_stack(&mut self) -> bool {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+        let Some(wm) = &mut self.xwm else { return true };
+        let restacked = wm.is_restacked_by_client();
+        if restacked && self.overlays_rest {
+            return false;
         }
+        if std::mem::take(&mut self.overlays_came) || restacked {
+            wm.sort_by_stacking_order(&mut self.overlays);
+        }
+        let windows = self.space.elements().filter_map(|w| w.x11_surface()).chain(&self.overlays);
+        let stacked = wm.set_stacking_order(windows.filter(|x| x.is_mapped())).unwrap_or(true);
+        if restacked && !wm.is_restacked_by_client() {
+            // (what was held back goes out in the pass of the loop that ends it, and is drawn then)
+            let rest = self.loop_handle.insert_source(Timer::from_duration(FRAME), |_, _, app| {
+                app.overlays_rest = false;
+                if app.xwm.as_ref().is_some_and(|wm| wm.is_restacked_by_client()) {
+                    app.wake();
+                }
+                TimeoutAction::Drop
+            });
+            self.overlays_rest = rest.is_ok();
+        }
+        stacked
     }
 
     /// The scale X11 programs draw at now (XWayland's client scale; 1 before XWayland runs).
@@ -542,12 +574,6 @@ impl App {
         // where the pointer is was counted at the old scale
         self.pointed_early = matches!(self.has_pointer(), Some(state::PtrFocus::X11(..)));
         self.x11_resources(true);
-    }
-
-    /// Is the point over an X11 menu or tooltip (anywhere on its X window, a shadow it draws included)? A click there is the
-    /// menu's, not the window's behind it.
-    pub fn over_overlay(&self, pos: Point<f64, Logical>) -> bool {
-        self.overlays.iter().any(|x| x.last_configure().to_f64().contains(pos))
     }
 
     /// The X11 menu or tooltip under the point: its window, its surface and where that surface's origin is on screen.
@@ -740,6 +766,7 @@ impl XwmHandler for App {
         self.wake();
         if !self.overlays.iter().any(|x| same(x, &window)) {
             self.overlays.push(window);
+            self.overlays_came = true;
         }
     }
 

@@ -28,6 +28,7 @@ it within 5 minutes of the game ending. Nothing stays running.
 | the wallpaper slideshow | the panel | the next picture (every 5 minutes to once a day; [FYLGJA.md](FYLGJA.md), "Wallpaper") | it loads and scales a whole picture for a wallpaper the game covers. The panel looks through /proc itself (the same check, `yggdrasil-gametime`'s library) and tries again every 5 minutes |
 | counting in Settings > Storage > Free up space | Settings | how much room caches, the trash and old downloads take ([APPS_SETTINGS.md](APPS_SETTINGS.md)) | it reads the names and sizes of many files. Settings looks through /proc itself, with the same check, and goes on by itself within 5 seconds of the game's end |
 | the look at how full the drives are | the panel | the free space of each drive, every 10 minutes ([NOTIFICATIONS.md](NOTIFICATIONS.md), "When a drive is nearly full") | no pop-up over a game and nothing read for it; the panel looks through /proc itself, as above, and 10 minutes later again |
+| what an update left to do | the panel | the question about the restart, and the operating system's note ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update") | no pop-up over a game; the restart itself can wait, and so can a repair. Only when there is something to say does the panel look through /proc, as above, and every 5 minutes again while it waits |
 
 ## What leaves the graphics card
 

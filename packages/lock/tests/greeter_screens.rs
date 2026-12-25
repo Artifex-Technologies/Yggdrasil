@@ -265,7 +265,8 @@ fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_d
     let sw = shown.0 / SCREENS;
     let (cx, cy) = picture(sw, shown.1);
     assert_eq!(at(&shown, sw + cx - 34, cy), (40, 160, 120), "the accent circle of an account without a picture");
-    assert!((cx - 12..cx + 12).any(|x| at(&shown, sw + x, cy) == (255, 255, 255)), "its initial");
+    let [r, g, b] = yggdrasil_conf::contrast::text_on([40, 160, 120]);
+    assert!((cx - 12..cx + 12).any(|x| at(&shown, sw + x, cy) == (r, g, b)), "its initial");
 
     // Tab, Tab, Tab reaches Shut down; Enter asks (the button turns to the accent with its question) and does nothing yet
     let g = Greeter::start(&tmp, "ask", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s), ("YGGDRASIL_GREETER_TEST_KEYS", "\t\t\t\n")]);

@@ -8,6 +8,7 @@ use yggdrasil_conf::zones::{self, Layout, Monitor, Rect};
 
 use crate::apps::{self, App};
 use crate::paint::{self, Fonts, Icons};
+use crate::tones;
 use crate::zones::{Rect4, Session};
 
 /// A window that can fill a zone.
@@ -115,21 +116,21 @@ pub fn paint(
 ) -> Vec<(Rect4, usize)> {
     pix.fill(paint::color((0, 0, 0, 0)));
     let (w, h) = (pix.width() as f32, pix.height() as f32);
-    paint::fill_rounded(pix, 0.0, 0.0, w, h, 0.0, (0, 0, 0, 110));
+    paint::fill_rounded(pix, 0.0, 0.0, w, h, 0.0, tones::at(tones::BLACK, 110));
     let surf = |r: Rect| -> Rect4 { (r.0 as f32 - origin.0, r.1 as f32 - origin.1, r.2 as f32, r.3 as f32) };
     let mut hits = vec![];
     for (i, z) in a.empty.iter().enumerate() {
         let Some(r) = a.zone_rect(*z).map(surf) else { continue };
         if i > 0 {
             // a later turn: just where it is
-            paint::fill_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, (255, 255, 255, 14));
-            paint::stroke_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, 1.0 * scale, (255, 255, 255, 50));
+            paint::fill_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, tones::white(14));
+            paint::stroke_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, 1.0 * scale, tones::white(50));
             continue;
         }
-        paint::fill_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, (24, 24, 30, 200));
-        paint::stroke_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, 2.0 * scale, paint::accent(220));
+        paint::fill_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, tones::at(tones::night().well, 200));
+        paint::stroke_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, 2.0 * scale, paint::night_accent(220));
         let head = "Choose a window for this space";
-        paint::draw_text(pix, &fonts.bold, 14.0 * scale, (r.0 + 24.0) * scale, (r.1 + 26.0) * scale, (240, 240, 245, 255), head);
+        paint::draw_text(pix, &fonts.bold, 14.0 * scale, (r.0 + 24.0) * scale, (r.1 + 26.0) * scale, tones::of(true).text, head);
         let hint = "Click elsewhere or Esc to stop";
         let hw = paint::text_width(&fonts.regular, 11.5 * scale, hint) / scale;
         paint::draw_text(
@@ -138,7 +139,7 @@ pub fn paint(
             11.5 * scale,
             (r.0 + r.2 - 24.0 - hw) * scale,
             (r.1 + 26.0) * scale,
-            (160, 160, 175, 255),
+            tones::of(true).dim_month,
             hint,
         );
         let (cols, rows_fit, gx, gy) = grid(r, a.wins.len());
@@ -147,7 +148,7 @@ pub fn paint(
             let slot = k - first;
             let t = (gx + (slot % cols) as f32 * (TILE_W + GAP), gy + (slot / cols) as f32 * (TILE_H + GAP), TILE_W, TILE_H);
             let over = pointer.is_some_and(|(px, py)| px >= t.0 && px < t.0 + t.2 && py >= t.1 && py < t.1 + t.3);
-            let fill = if over || k == a.sel { (60, 56, 76, 245) } else { (36, 36, 44, 240) };
+            let fill = if over || k == a.sel { tones::at(tones::night().picked, 245) } else { tones::at(tones::night().menu, 240) };
             paint::fill_rounded(pix, t.0 * scale, t.1 * scale, t.2 * scale, t.3 * scale, 10.0 * scale, fill);
             if k == a.sel {
                 paint::stroke_rounded(
@@ -158,7 +159,7 @@ pub fn paint(
                     t.3 * scale,
                     10.0 * scale,
                     2.0 * scale,
-                    paint::accent(255),
+                    paint::night_accent(255),
                 );
             }
             let app = apps::for_app_id(apps_list, &win.class);
@@ -176,7 +177,7 @@ pub fn paint(
                 t.1 + 18.0,
                 52.0,
                 false,
-                (255, 255, 255, 255),
+                tones::WHITE,
             );
             let label = if win.title.is_empty() { name.clone() } else { win.title.clone() };
             let line = crate::fylgja::fit(&fonts.regular, 12.0 * scale, &label, (TILE_W - 20.0) * scale);
@@ -187,7 +188,7 @@ pub fn paint(
                 12.0 * scale,
                 (t.0 + (TILE_W - lw) / 2.0) * scale,
                 (t.1 + 96.0) * scale,
-                (235, 235, 242, 255),
+                tones::night().soft,
                 &line,
             );
             hits.push((t, k));
@@ -201,7 +202,7 @@ pub fn paint(
                 11.0 * scale,
                 (r.0 + 24.0) * scale,
                 (r.1 + r.3 - 16.0) * scale,
-                (160, 160, 175, 255),
+                tones::of(true).dim_month,
                 &more,
             );
         }

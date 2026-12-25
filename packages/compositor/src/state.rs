@@ -480,6 +480,10 @@ pub struct App {
     pub x11_active: Option<u32>,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     pub overlays: Vec<X11Surface>,
+    /// one of them came: they are drawn in the X server's order (`x11_stack`)
+    pub overlays_came: bool,
+    /// one stacked itself anew a moment ago: if it does so again, that waits
+    pub overlays_rest: bool,
     /// the control socket's `frame-times NAME` streams: who watches which screen's flips (frametimes.rs)
     pub frame_times: crate::frametimes::Watchers,
     /// XWayland as a Wayland client: its client scale is the scale X11 programs draw at (xwayland.rs, follow_scale).
@@ -1419,6 +1423,8 @@ impl App {
             x11_active: None,
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(dh),
             overlays: vec![],
+            overlays_came: false,
+            overlays_rest: false,
             frame_times: Default::default(),
             xwayland_client: None,
             xwayland_conf_stamp: None,
@@ -2192,7 +2198,6 @@ impl App {
                 t.send_pending_configure();
             }
         }
-        self.x11_raise(window);
     }
 
     /// Bring a window forward (from minimized too) and give it the keyboard.
@@ -2828,7 +2833,7 @@ impl App {
                 // one card is shown too (as Windows does), chosen; letting go of Alt then brings its window forward
                 let i = if dir > 0 { 1.min(entries.len() - 1) } else { entries.len() - 1 };
                 self.end_hint();
-                self.switcher = Some(switcher::Switcher::new(entries, i, self.switcher_output(), accent()));
+                self.switcher = Some(switcher::Switcher::new(entries, i, self.switcher_output(), switcher::Tones::load()));
                 // the keyboard is the switcher's while it is open, as on Windows, KWin and Mutter: the window leaves it now
                 // (wl_keyboard.leave; an X11 window loses the X input focus), so the keys meant for the switcher, Alt's release
                 // among them, reach no program. The window kept it before, saw Alt go down and up with nothing between, took
@@ -3272,10 +3277,6 @@ impl App {
     /// A click on the window controls or a resize grip. Returns true when the compositor took it (the program under it never sees it).
     fn press_on_decoration(&mut self, serial: Serial, button: u32) -> bool {
         let pos = self.pointer_location;
-        // an X11 menu over the controls takes the click
-        if self.over_overlay(pos) {
-            return false;
-        }
         let pointer = self.pointer.clone();
         let start = smithay::input::pointer::GrabStartData { focus: None, button, location: pos };
         if let Some((window, edges)) = self.edge_at(pos) {
@@ -3385,7 +3386,7 @@ impl App {
             if let Some((ws, sel)) = self.chooser {
                 if self.chooser_art.as_ref().map(|(k, _)| *k != (ws, sel)).unwrap_or(true) {
                     if let Some(f) = &self.fonts {
-                        self.chooser_art = Some(((ws, sel), switcher::make_chooser(f, ws, sel, accent())));
+                        self.chooser_art = Some(((ws, sel), switcher::make_chooser(f, ws, sel, &switcher::Tones::load())));
                     }
                 }
                 if let Some((_, buf)) = &self.chooser_art {
@@ -3829,11 +3830,8 @@ impl App {
         if self.locked {
             return;
         }
-        // a click in an X11 menu leaves the keyboard where it is (the menu's own window keeps it)
-        if self.over_overlay(pos) {
-            return;
-        }
-        // what is in front there, as it is drawn (stacking.rs): a panel hidden behind a full screen window takes nothing
+        // what is in front there, as it is drawn (stacking.rs): a panel hidden behind a full screen window takes nothing, and a
+        // click in an X11 menu leaves the keyboard where it is (the menu's own window keeps it)
         let window = match self.under(pos) {
             Some(Under::Layer(l, layer, ..)) => {
                 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, LayerSurfaceCachedState};
@@ -4091,8 +4089,9 @@ impl App {
     /// An X11 window that moves under it is not told: the X server keeps the pointer's place on the screen and works the rest out.
     /// A menu that moves is: it moves itself, and the X server may have read the pointer's place in it for where it was before.
     /// One that comes under it is told once the X server has the window's new place, or it would count from the old one; after
-    /// `X11_WAIT`, or with a press (`now`: it waited as long, state/waiting.rs), it is told anyway, and once more then. A program
-    /// that locked the pointer hears nothing.
+    /// `X11_WAIT`, or with a press (`now`: it waited as long, state/waiting.rs), it is told anyway, and once more then. One that the
+    /// mouse moves on while the X server may still have another in front there (`motion`) is told as late, but not once more: the X
+    /// server finds the one in front itself as the order changes. A program that locked the pointer hears nothing.
     ///
     /// A game that picked a resolution (YGG-481) is told as well when XWayland stretches its window from now on, no longer or from
     /// another size: the place the X server keeps is another one of the game's picture then, or outside of its window, and a press
@@ -4117,7 +4116,7 @@ impl App {
         let left_behind = !self.pointer.is_grabbed() && has.as_ref() != on;
         let stays = !left_behind && on == self.pointed.as_ref().map(|u| &u.0);
         let taken = match on {
-            Some(PtrFocus::X11(x, _)) if !x.is_override_redirect() => Some(self.x11_taken(x)),
+            Some(PtrFocus::X11(x, _)) if !x.is_override_redirect() => Some(self.x11_ready(x, Some(self.pointer_location))),
             _ => None,
         };
         let again = self.pointed_early && (now || taken == Some(true));
@@ -4166,6 +4165,13 @@ impl App {
         }
         let under = self.pointer_target();
         let on_program = under.is_some();
+        let held = pointer.is_grabbed() || self.pen.holds();
+        if moved && !held && matches!(&under, Some((PtrFocus::X11(x, _), _)) if self.x11_covered(x, pos)) {
+            // XWayland could still give it to a window that is out of sight by now: told in a moment (`renew_pointer`)
+            self.pointed = None;
+            self.pen.held_back(pos);
+            return pointer.frame(self);
+        }
         self.pointed.clone_from(&under);
         self.pointed_early = matches!(&under, Some((PtrFocus::X11(x, _), _)) if !self.x11_taken(x));
         let had = pointer.current_focus();
@@ -4201,7 +4207,7 @@ impl App {
 
     /// A wheel turned, or fingers scrolled on a touchpad.
     pub fn wheel(&mut self, frame: AxisFrame) {
-        if self.waits(self.hears_pointer()) {
+        if self.waits(self.hears_pointer().filter(|_| !self.x11_stands_still())) {
             return self.later(move |app| app.wheel(frame));
         }
         self.input_seen();
@@ -4217,7 +4223,7 @@ impl App {
         if self.waits(self.hears_pointer()) {
             let made_on = self.waits_for().filter(|_| state == ButtonState::Pressed);
             return self.later(move |app| {
-                if made_on.is_none_or(|x| app.hears_pointer().is_some_and(|on| on.is_x11(&x))) {
+                if made_on.is_none_or(|x| app.hears_pointer().is_some_and(|(on, _)| on.is_x11(&x))) {
                     app.button(button, state, time);
                 }
             });
@@ -5163,13 +5169,6 @@ impl App {
         }
         t.send_pending_configure();
     }
-}
-
-/// The accent for the switcher and chooser: the one chosen in Settings > Appearance, else the operating system's default (its
-/// branding), else Yggdrasil's. Read when one of them is drawn anew.
-fn accent() -> (u8, u8, u8) {
-    let a = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
-    (a[0], a[1], a[2])
 }
 
 #[cfg(test)]

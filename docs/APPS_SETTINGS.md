@@ -370,12 +370,16 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     made-up system reads both files from its fixture and changes nothing. The tests run the switch against a stand-in
     pkexec that writes down its command line; pkexec and sudo are never run.
 
-- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and **A color of
+- **Appearance > Color scheme** (`src/main.rs`, `scheme_choice`; [THEME.md](THEME.md#colour-schemes)): a card for each scheme with a
+  small window in its colours for the style in use, its name and what it is; the one in use is outlined in the accent. A click runs
+  `ygg-theme apply --scheme` and makes the icons again, since a scheme has an accent of its own. That one then stands first in
+  the row of accents ("Aizome's own"), and brings the scheme's accent back after another was chosen.
+- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the colours to click, and **A color of
   your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
   slider, and a field that takes `#7c54d6`, `7c54d6`, `124,84,214`, `rgb(124 84 214)` or `hsl(258 62% 59%)`). Applying an
   accent makes every program's colours again (`ygg-theme apply --accent`, the icons), so a colour picked is applied only once
   it has stayed put for 0.6 s with no button held, and a code once the field is left or Enter is pressed (`#7c5` is a colour
-  too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of the ten.
+  too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of the others.
 - **Appearance > Layout** (YGG-20): macOS-style (the top bar and the dock) or Windows-style (one taskbar),
   each a card with a small picture of it (`yggdrasil_ui::widgets::layout_choice`, drawn, no image files; the installer's
   Appearance page has the same cards). A click writes `layout` to panel.conf and the panel changes over at once, and runs
@@ -832,7 +836,7 @@ About only when switched on, have no picture.
 | **Battery** (`laptop.json`): the charge, the last ten days, the apps' share, health and the charge limit. | ![Settings > Battery](../assets/screenshots/settings-battery.png) |
 | **Power > Cooling**: a fan controller's pump and fans, each with its speed now. | ![Settings > Power > Cooling](../assets/screenshots/settings-cooling.png) |
 | **Power > Cooling, a fan's curves**: the processor's curve, dragged point by point. | ![Settings > Power > Cooling, a fan's curves](../assets/screenshots/settings-cooling-curves.png) |
-| **Appearance**: light or dark, the accent (one of ten, or a colour of my own with the picker), the layout (macOS-style chosen), the pages inside it, a row to Accessibility. | ![Settings > Appearance](../assets/screenshots/settings-appearance.png) |
+| **Appearance**: light or dark, the accent (one of those offered, or a colour of my own with the picker), the layout (macOS-style chosen), the pages inside it, a row to Accessibility. | ![Settings > Appearance](../assets/screenshots/settings-appearance.png) |
 | **Appearance › Top bar and dock** (the macOS-style layout): the Dock, the Top bar, their add-ons. | ![Settings > Appearance > Top bar and dock](../assets/screenshots/settings-appearance-dock.png) |
 | **Appearance › Taskbar** (the Windows-style layout, the taskbar at the bottom of the picture): its edge, alignment, lock, auto-hide and background, then its add-ons. | ![Settings > Appearance > Taskbar](../assets/screenshots/settings-appearance-taskbar-windows.png) |
 | **Appearance > Fonts**: adding fonts first (here waiting for a newer Heimdall), then the system font's two rows, each in its own letters, then the installed fonts. | ![Settings > Appearance > Fonts](../assets/screenshots/settings-font.png) |
@@ -875,7 +879,10 @@ About only when switched on, have no picture.
   window is in front. Measured in the compositor's test machine (`packages/compositor/tests/drm-vm.sh`, OpenGL ES on virgl,
   60 s idle with the panel and Settings on General): the compositor 4.7 ms of CPU = 0.008 % of a core (the panel alone:
   0.012 %); Settings itself 0.6 ms in 30 s; on Displays 0.020 %. Headless (Mesa in software, 30 s on General): no new
-  pictures and 0.001 % of a core in Settings.
+  pictures and 0.001 % of a core in Settings. The thread that waits for dragged files (yggdrasil-ui's `dnd.rs`, in Minos too)
+  sleeps until the compositor says something: with nothing going on it is not woken once in 20 s. Until 2026-12-24 it looked
+  66 times a second, 0.18 % of a core in a debug build. It ends before the window does, also in the middle of a drag
+  (`tests/dnd.rs` in the compositor).
 - **SIGTERM, SIGINT and SIGHUP** (`src/quit.rs`) close the window as its close button does, and the
   single-instance socket goes with it (a forced end after 3 s if the window cannot draw any more); Settings unblocks them
   itself, so a shutdown never waits for it, and the compositor does not pass them on blocked either. Tests: `quit.rs` (each signal, with the

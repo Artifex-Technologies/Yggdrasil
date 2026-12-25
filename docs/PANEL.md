@@ -2,7 +2,7 @@
 
 `yggdrasil-panel` (`packages/panel`) draws the desktop's top bar, dock, tray, start menu, calendar, notifications, wallpaper
 and Fylgja ([FYLGJA.md](FYLGJA.md), [NOTIFICATIONS.md](NOTIFICATIONS.md)), or, in the Windows-style layout, one taskbar
-(below). `yggdrasil-panelctl` sends it commands (for example `yggdrasil-panelctl quick-settings`).
+(below). `yggdrasil-panelctl` sends it commands (for example `yggdrasil-panelctl quick-settings`); without one it lists them.
 
 ## The main display
 
@@ -279,6 +279,9 @@ wake about 200 times a minute (about 100 with the screen-reader support off).
   ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Critical alerts from before the sign-in").
 - **How full the drives are**: one thread looks every ten minutes, at nothing while a game runs ([NOTIFICATIONS.md](NOTIFICATIONS.md),
   "When a drive is nearly full"): about 3 ms on my PC, nearly all of it the look for a game.
+- **What an update left to do**: one thread waits for a file to come or go in `/run` and in `/var/lib/pacman`, and looks again by
+  itself only while something waits: every 15 seconds for the end of an update, every 5 minutes for that of a game (once a minute where
+  the folders cannot be watched) ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update").
 - **Night Light** (yggdrasil-conf, shared with Settings) sleeps until the clock next changes the light (a turn-on or
   turn-off, each minute of a fade, the end of a hand switch, at most an hour ahead) on a wall-clock timer, or until the other
   program writes its files or the time zone changes (inotify); without a schedule it does not wake at all.

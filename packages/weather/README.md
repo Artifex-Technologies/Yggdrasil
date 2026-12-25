@@ -10,7 +10,7 @@ top bar add-on; no window) offers three ways to know where you are:
 
 | Choice | How | What leaves this computer |
 |---|---|---|
-| From time zone (the default) | the main city of the system's time zone (zone1970.tab), worked out each time | nothing (rough: a time zone can span hundreds of kilometres) |
+| From time zone (the default) | the main city of the system's time zone, worked out each time from the zone tables in `/usr/share/zoneinfo` (or in the folder `TZDIR` names, when they are there); an old zone name such as `US/Pacific` leads to its new one. `UTC`, `Etc/GMT+5`, `EST` and the like name no place: the card asks for one, and a press on this choice says why | nothing (rough: a time zone can span hundreds of kilometres) |
 | Automatic | your IP address, looked up at [beaconDB](https://beacondb.net/), an open, non-profit location service (city level at best, often only the region); checked again every few hours by `watch`, so a laptop follows you. No Wi-Fi networks and no hardware IDs are read or sent. While a VPN is on (a NetworkManager VPN or WireGuard connection, or internet traffic going through a tun or WireGuard interface) nothing is asked, as the address would be the VPN server's: the card says "Location is off while a VPN is on" and the last place found stays | your IP address only, to beaconDB, only when it checks (the request is `{"considerIp":true}` and nothing else); the result is rounded to two decimals (about 1 km) |
 | Chosen place | type a city in the card's search box and press Enter (Open-Meteo's place search), then pick it; the last pick is remembered, so you can switch back to it | the name you type, when you press Enter (nothing while typing) |
 

@@ -2,11 +2,13 @@
 //! the system GTK 3 and GTK 4 themes (GTK 4's own theme with its colours replaced). Every number is worked out as the Python
 //! script worked it out (the same float operations in the same order, round() with halves to even).
 
+use yggdrasil_conf::scheme::{Scheme, SCHEMES};
+
 pub type Rgb = (i64, i64, i64);
 
 pub const DEFAULT_ACCENT: Rgb = (124, 84, 214);
 
-/// One of the two palettes of labyrinth-ui (theme.rs): window, view, field (buttons), strip (headers), borders, text.
+/// One of the two palettes of yggdrasil-ui (theme.rs): window, view, field (buttons), strip (headers), borders, text.
 pub struct Palette {
     pub bg: Rgb,
     pub alt: Rgb,
@@ -55,12 +57,36 @@ pub const LIGHT: Palette = Palette {
     green: (46, 140, 80),
 };
 
-fn pal(dark: bool) -> &'static Palette {
-    if dark {
-        &DARK
-    } else {
-        &LIGHT
+/// The palette of a colour scheme. Its red, amber and green are the usual ones, as much darker or lighter as they need on its ground:
+/// other programs write text in them.
+pub fn palette(of: &Scheme, dark: bool) -> Palette {
+    let usual = if dark { DARK } else { LIGHT };
+    if of.is_usual() {
+        return usual;
     }
+    let (c, n) = (of.colours(dark), ints);
+    let (view, field) = if dark { (c.side, c.field) } else { (c.field, c.side) };
+    let sign =
+        |(r, g, b): Rgb| n(yggdrasil_conf::contrast::toward([r, g, b].map(|v| v as u8), &[c.page], yggdrasil_conf::contrast::STATUS));
+    Palette {
+        bg: n(c.page),
+        alt: n(c.row_alt),
+        view: n(view),
+        field: n(field),
+        field_alt: n(c.hover),
+        strip: n(c.strip),
+        strip_alt: n(c.side),
+        border: n(c.border),
+        text: n(c.text),
+        dim: n(c.dim),
+        red: sign(usual.red),
+        amber: sign(usual.amber),
+        green: sign(usual.green),
+    }
+}
+
+pub fn ints([r, g, b]: [u8; 3]) -> Rgb {
+    (r.into(), g.into(), b.into())
 }
 
 const WHITE: Rgb = (255, 255, 255);
@@ -87,13 +113,9 @@ pub fn lum(c: Rgb) -> f64 {
     0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
 }
 
-/// Text on the accent: white, or near-black when the accent itself is light (the same rule as the apps').
-pub fn on_accent(accent: Rgb) -> Rgb {
-    if lum(accent) > 0.45 {
-        (24, 20, 36)
-    } else {
-        WHITE
-    }
+/// Text on the accent, by the apps' own rule.
+pub fn on_accent((r, g, b): Rgb) -> Rgb {
+    ints(yggdrasil_conf::contrast::text_on([r, g, b].map(|v| v as u8)))
 }
 
 pub fn rgb(c: Rgb) -> String {
@@ -114,15 +136,20 @@ pub fn parse_accent(s: &str) -> Option<Rgb> {
     }
 }
 
-/// The colour scheme for programs built on KDE's libraries.
-pub fn scheme(dark: bool, accent: Rgb) -> String {
-    let p = pal(dark);
+/// The colour scheme file for programs built on KDE's libraries, in the colours of the scheme OF.
+pub fn scheme(of: &Scheme, dark: bool, accent: Rgb) -> String {
+    let p = palette(of, dark);
     let name = if dark { "YggdrasilDark" } else { "YggdrasilLight" };
     // readable accent text on the background: lifted on dark, darkened on light
     let acc_text = if dark { mix(accent, WHITE, 0.25) } else { mix(accent, BLACK, 0.15) };
     let link = if dark { mix(accent, WHITE, 0.35) } else { mix(accent, BLACK, 0.25) };
     let visited = mix(accent, (215, 130, 200), 0.5);
-    let sel_alt = mix(accent, p.bg, 0.25);
+    // (its second colour goes away from what is written on it)
+    let sel_alt = match (on_accent(accent) == WHITE, dark) {
+        (true, true) => mix(accent, p.bg, 0.25),
+        (true, false) => mix(accent, BLACK, 0.15),
+        (false, _) => mix(accent, WHITE, 0.25),
+    };
     let block = |bg: Rgb, alt: Rgb, fg: Option<Rgb>, deco: Option<Rgb>, active: Option<Rgb>| -> Vec<(&'static str, Rgb)> {
         let fg = fg.unwrap_or(p.text);
         vec![
@@ -208,8 +235,8 @@ pub fn scheme(dark: bool, accent: Rgb) -> String {
 }
 
 /// GTK colour definitions: libadwaita's names (GTK 4) and Adwaita's theme_* names (GTK 3).
-pub fn gtk_colors(dark: bool, accent: Rgb) -> String {
-    let p = pal(dark);
+pub fn gtk_colors(of: &Scheme, dark: bool, accent: Rgb) -> String {
+    let p = palette(of, dark);
     let fg_on = on_accent(accent);
     let acc = if dark { mix(accent, WHITE, 0.25) } else { mix(accent, BLACK, 0.15) };
     let pick = |light: Rgb, dark_value: Rgb| if dark { dark_value } else { light };
@@ -295,7 +322,7 @@ pub fn gtk3_theme_css(dark: bool) -> String {
     format!(
         "/* Yggdrasil for GTK 3: GTK's own Adwaita with Yggdrasil's colours (the accent is written to ~/.config/gtk-3.0/gtk.css by ygg-theme). */\n@import url(\"resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained{}.css\");\n{}",
         if dark { "-dark" } else { "" },
-        gtk_colors(dark, DEFAULT_ACCENT)
+        gtk_colors(&SCHEMES[0], dark, DEFAULT_ACCENT)
     )
 }
 
@@ -473,5 +500,5 @@ pub fn gtk4_theme_css(dark: bool) -> String {
             scope_gtk4(GTK4_RULES)
         ),
     };
-    format!("{head}{}{body}", gtk_colors(dark, DEFAULT_ACCENT))
+    format!("{head}{}{body}", gtk_colors(&SCHEMES[0], dark, DEFAULT_ACCENT))
 }

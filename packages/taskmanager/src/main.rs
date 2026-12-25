@@ -1186,7 +1186,7 @@ impl eframe::App for App {
                 ui.label(&text);
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Go ahead").color(Color32::WHITE)).fill(pal.red)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Go ahead").color(pal.on(pal.red))).fill(pal.red)).clicked() {
                         decided = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
