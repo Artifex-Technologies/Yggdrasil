@@ -28,6 +28,19 @@ pub fn ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+/// White, or this near-black: text and signs on a colour that somebody chose (`text_on`).
+pub const INK: [u8; 3] = [24, 20, 36];
+
+/// What text and signs on the colour `c` are drawn in: white or `INK`, whichever stands out more. On every colour there is that is
+/// 4.2:1 at least.
+pub fn text_on(c: [u8; 3]) -> [u8; 3] {
+    if ratio(INK, c) > ratio([255; 3], c) {
+        INK
+    } else {
+        [255; 3]
+    }
+}
+
 /// `c` mixed toward white (on a dark `back`) or black (on a light one) in twentieths until it has `min` contrast with each of
 /// `backs`; the hue is kept as far as it can be.
 pub fn toward(c: [u8; 3], backs: &[[u8; 3]], min: f32) -> [u8; 3] {
@@ -53,6 +66,15 @@ mod tests {
         assert!((ratio([255, 255, 255], [255, 255, 255]) - 1.0).abs() < 0.001);
         // #767676 on white is the well-known 4.54:1
         assert!((ratio([0x76, 0x76, 0x76], [255, 255, 255]) - 4.54).abs() < 0.01);
+    }
+
+    #[test]
+    fn text_on_any_colour_takes_the_better_of_the_two() {
+        for (c, text) in [([124, 84, 214], [255; 3]), ([0xb7, 0x28, 0x2e], [255; 3]), ([0xeb, 0x61, 0x01], INK), ([255; 3], INK)] {
+            assert_eq!(text_on(c), text, "{c:?}");
+        }
+        let worst = (0..=255).map(|v| ratio(text_on([v; 3]), [v; 3])).fold(f32::MAX, f32::min);
+        assert!(worst >= 4.2, "{worst}");
     }
 
     #[test]

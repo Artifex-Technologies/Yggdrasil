@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use resvg::tiny_skia::{BlendMode, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
-use crate::paint::{self, Rgba};
+use crate::paint;
+use crate::tones;
 
 /// Two taps within this long are a double tap.
 pub const DOUBLE_TAP: Duration = Duration::from_millis(400);
@@ -92,7 +93,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, spot: &Spot, now: Instant) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let start_r = (w * w + h * h).sqrt() / s;
     let r = start_r + (RADIUS - start_r) * ease_out(t.as_secs_f32() / SHRINK.as_secs_f32());
-    let dim: Rgba = (0, 0, 0, (150.0 * fade) as u8);
+    let dim = tones::at(tones::BLACK, (150.0 * fade) as u8);
     pix.fill(paint::color(dim));
     let (cx, cy) = (spot.x * s, spot.y * s);
     if let Some(circle) = PathBuilder::from_circle(cx, cy, r * s) {

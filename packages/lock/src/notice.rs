@@ -408,6 +408,9 @@ mod tests {
             power,
             field_focus: false,
             look,
+            characters: None,
+            falling: false,
+            evening: true,
         }
     }
 
@@ -565,7 +568,7 @@ mod tests {
         let (fonts, all) = (&fonts, &all());
         let cut = &std::sync::Mutex::new(std::collections::BTreeSet::new());
         std::thread::scope(|scope| {
-            for (i, (d, ..)) in ALL.into_iter().enumerate() {
+            for (i, (_, d)) in ALL.into_iter().enumerate() {
                 scope.spawn(move || {
                     let mut drawn = all.iter().cycle().skip(i * 3);
                     for look in looks() {
@@ -664,7 +667,7 @@ mod tests {
         };
         let (big, small, note, hold) = ((1920, 1080), (1024, 600), &real()[0], &hold());
         let (usual, large) = (Look::default(), Look { text: 2.5, high_contrast: false });
-        for (d, name, ..) in ALL {
+        for (name, d) in ALL {
             for (what, n) in [("note", note), ("hold", hold)] {
                 shot(format!("{name}-{what}-1920x1080"), d, big, usual, false, n);
                 shot(format!("{name}-{what}-1024x600-large-text"), d, small, large, false, n);

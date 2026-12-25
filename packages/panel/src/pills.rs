@@ -231,7 +231,8 @@ impl Bar<'_> {
         let (h, ph) = (self.pix.height() as f32, 22.0 * s);
         let (cy, py, r) = (h / 2.0, (h - ph) / 2.0, 7.0 * s);
         let ground = match which {
-            Which::Unread => paint::accent(if paint::high_contrast() { 255 } else { 235 }),
+            // (a dark text needs all of the accent under it)
+            Which::Unread => paint::accent(if paint::high_contrast() || paint::on_accent() != crate::tones::WHITE { 255 } else { 235 }),
             _ => lk.bg,
         };
         if ground.3 > 0 {
@@ -260,7 +261,7 @@ impl Bar<'_> {
             Which::Unread => {
                 let label = count(m.notifs.unread_count());
                 let from = x + (wd - paint::text_width(&self.fonts.bold, 11.5 * s, &label)) / 2.0;
-                let ink = paint::hc_or((255, 255, 255, 255), paint::on_accent());
+                let ink = paint::on_accent();
                 paint::draw_text(self.pix, &self.fonts.bold, 11.5 * s, from, cy, ink, &label);
                 Action::Notifications
             }

@@ -15,7 +15,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{Anch
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, Rectangle, WindowClass,
+    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, Rectangle, StackMode, WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -2849,6 +2849,12 @@ fn presses<'a>(comp: &Compositor, what: &str, programs: &[&'a Game]) -> (&'a str
     }
 }
 
+/// Whether a program that heard a press there heard a finger at `want`: XWayland cuts its fractions off, twice.
+fn by_a_finger(heard: (i32, i32), want: (i32, i32)) -> bool {
+    let near = |is: i32, want: i32| (want - 2..=want).contains(&is);
+    near(heard.0, want.0) && near(heard.1, want.1)
+}
+
 /// The compositor has heard from the X server that a window is here, since its log had `from` lines (`YGGDRASIL_COMPOSITOR_DEBUG` set): no
 /// older word of it is on its way any more, that could pass for the answer to what is asked next.
 fn heard_of(comp: &Compositor, from: usize, (x, y, w, h): Rect) {
@@ -2919,6 +2925,19 @@ impl Game {
 
     fn map(&self) {
         self.conn.map_window(self.win).unwrap();
+        self.conn.flush().unwrap();
+    }
+
+    /// Its window asks to start minimized (WM_HINTS: flags StateHint, initial_state IconicState).
+    fn starts_minimized(&self) {
+        let hints = [2, 0, 3, 0, 0, 0, 0, 0, 0];
+        self.conn.change_property32(PropMode::REPLACE, self.win, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &hints).unwrap();
+    }
+
+    /// Its window is one that the program places itself, as a menu is (override-redirect), or no longer.
+    fn places_itself(&self, itself: bool) {
+        let aux = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().override_redirect(itself as u32);
+        self.conn.change_window_attributes(self.win, &aux).unwrap();
         self.conn.flush().unwrap();
     }
 
@@ -3569,7 +3588,12 @@ fn a_press_as_a_game_changes_its_resolution_is_the_games() {
     let (sizes, mut before) = ([(640, 400), (1280, 800), (800, 600), (640, 400), (800, 600), (1280, 800)], (1280, 800));
     // how many came at a time that says something: with XWayland held up as a stretch begins, as one changes or ends, and without
     let mut judged = [0, 0, 0];
-    for n in 0..72 {
+    let enough = |judged: &[usize; 3]| judged[0] >= 8 && judged[1] >= 12 && judged[2] >= 18;
+    // (on a busy computer more of them come too late to say something: there are more then)
+    for n in 0..216 {
+        if n >= 72 && enough(&judged) {
+            break;
+        }
         // half of the time XWayland does not get on just then, as on a busy computer; else the press is 0 to 8 ms after the
         // resolution. A third of them are a finger's.
         let (size, held, ms, finger) = (sizes[n % 6], n / 6 % 2 == 1, n as u64 * 5 % 9, n / 12 % 3 == 2);
@@ -3608,11 +3632,7 @@ fn a_press_as_a_game_changes_its_resolution_is_the_games() {
         }
         before = size;
     }
-    assert!(
-        judged[0] >= 8 && judged[1] >= 12 && judged[2] >= 18,
-        "of 12, 24 and 36 presses {judged:?} at a time that says something\n{}",
-        comp.log_tail(20)
-    );
+    assert!(enough(&judged), "of 36, 72 and 108 presses {judged:?} at a time that says something\n{}", comp.log_tail(20));
 }
 
 /// A press that the compositor finds together with a stretched game's picked resolution, made just before or just after it, as on a
@@ -4386,4 +4406,1044 @@ fn the_first_x11_program_is_given_the_keyboard_without_losing_it_first() {
         }
     }
     assert_eq!(told, ["in"]);
+}
+
+// ------------------------------------------------------------------ the X server's order of the windows (YGG-609)
+
+/// The X server's side of the windows, asked on a connection of its own.
+struct Stacked {
+    conn: x11rb::rust_connection::RustConnection,
+    root: u32,
+}
+
+impl Stacked {
+    fn new(display: &str) -> Stacked {
+        let (conn, screen) = x11rb::connect(Some(display)).expect("connect to XWayland");
+        let root = conn.setup().roots[screen].root;
+        Stacked { conn, root }
+    }
+
+    fn class(&self, win: u32) -> Option<String> {
+        let class = self.conn.get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64).unwrap().reply().ok()?.value;
+        class.split(|c| *c == 0).nth(1).filter(|c| !c.is_empty()).map(|c| String::from_utf8_lossy(c).into_owned())
+    }
+
+    /// The program's window that this child of the root is, or has in it (its frame), and its class.
+    fn program(&self, top: u32) -> Option<(u32, String)> {
+        let children = self.conn.query_tree(top).unwrap().reply().ok()?.children;
+        std::iter::once(top).chain(children).find_map(|w| Some((w, self.class(w)?)))
+    }
+
+    /// The windows on the X screen as the X server stacks them, from the back; those the pointer passes over in brackets. And
+    /// whether the program places that one itself (override-redirect).
+    fn windows(&self) -> Vec<(String, bool)> {
+        use x11rb::protocol::{shape::ConnectionExt as _, shape::SK, xproto::MapState};
+        let tops = self.conn.query_tree(self.root).unwrap().reply().unwrap().children;
+        let there = tops.into_iter().filter_map(|top| {
+            let (win, class) = self.program(top)?;
+            let is = |w: u32| self.conn.get_window_attributes(w).unwrap().reply().ok();
+            let (shown, itself) = (is(top)?.map_state == MapState::VIEWABLE, is(win)?.override_redirect);
+            let input = self.conn.shape_get_rectangles(top, SK::INPUT).unwrap().reply().ok()?.rectangles;
+            shown.then(|| (if input.is_empty() { format!("({class})") } else { class }, itself))
+        });
+        there.collect()
+    }
+
+    /// The windows a list on the root names (_NET_CLIENT_LIST).
+    fn listed(&self, list: &str) -> Vec<String> {
+        let list = self.conn.intern_atom(false, list.as_bytes()).unwrap().reply().unwrap().atom;
+        let list = self.conn.get_property(false, self.root, list, AtomEnum::WINDOW, 0, 1024).unwrap().reply().unwrap();
+        list.value32().unwrap().map(|w| self.class(w).unwrap_or_else(|| format!("window {w}"))).collect()
+    }
+
+    /// The program the X server finds at a place on its screen, as one looks for the window to drop something on.
+    fn at(&self, x: i16, y: i16) -> Option<String> {
+        let top = self.conn.translate_coordinates(self.root, self.root, x, y).unwrap().reply().unwrap().child;
+        (top != x11rb::NONE).then(|| self.program(top)).flatten().map(|(_, class)| class)
+    }
+
+    /// Soon the X server has the windows stacked so: those on show as the compositor lists them too, which is as they are drawn,
+    /// and `pop_ups`, which it does not list, in front. The lists of the window manager say the same of the windows it manages.
+    fn is(&self, comp: &Compositor, what: &str, want: &[&str], pop_ups: &[&str]) {
+        let start = Instant::now();
+        loop {
+            let (now, itself): (Vec<String>, Vec<bool>) = self.windows().into_iter().unzip();
+            let managed: Vec<String> =
+                now.iter().zip(itself).filter(|(_, itself)| !itself).map(|(w, _)| w.trim_matches(['(', ')']).to_string()).collect();
+            let here: u32 = comp.must("workspace")[0].parse().unwrap();
+            let shown = |w: &WinInfo| w.workspace == here && !w.has("minimized");
+            let drawn: Vec<String> =
+                comp.windows().into_iter().filter(shown).map(|w| w.app_id).chain(pop_ups.iter().map(|p| p.to_string())).collect();
+            let on_show: Vec<&String> = now.iter().filter(|w| !w.starts_with('(')).collect();
+            let (stacking, mut opened, mut all) =
+                (self.listed("_NET_CLIENT_LIST_STACKING"), self.listed("_NET_CLIENT_LIST"), managed.clone());
+            opened.sort();
+            all.sort();
+            if now == want && on_show == drawn.iter().collect::<Vec<_>>() && stacking == managed && opened == all {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{what}: the X server has {now:?}, wanted {want:?}; drawn {drawn:?}; _NET_CLIENT_LIST_STACKING {stacking:?}, _NET_CLIENT_LIST \
+                 {opened:?}\n{}",
+                comp.log_tail(20)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A window of its own class that is at a place (an X11 one that a program draws grey).
+fn placed(comp: &Compositor, display: &str, class: &str, (x, y, w, h): Rect) -> Game {
+    let g = Game::open(comp, display, class, (w as u16, h as u16));
+    comp.must(&format!("place {} {x} {y} {w} {h}", client_of(comp, class)));
+    g.settles(comp, "as it is placed", false, (x, y, w, h), (x, y, w, h));
+    g
+}
+
+/// An X11 menu, tooltip or the like (`kind`: _NET_WM_WINDOW_TYPE) at a place: one that places itself (override-redirect), or one
+/// that goes through the window manager.
+fn pop_up(comp: &Compositor, display: &str, class: &str, kind: &str, itself: bool, (x, y, w, h): Rect) -> Game {
+    let g = Game::new(display, class, (w as u16, h as u16));
+    let (list, kind) = (g.atom("_NET_WM_WINDOW_TYPE"), g.atom(&format!("_NET_WM_WINDOW_TYPE_{kind}")));
+    g.conn.change_property32(PropMode::REPLACE, g.win, list, AtomEnum::ATOM, &[kind]).unwrap();
+    g.places_itself(itself);
+    g.conn.configure_window(g.win, &ConfigureWindowAux::new().x(x).y(y)).unwrap();
+    g.map();
+    let grey = |c: &Compositor| c.screenshot("HEADLESS-1").count((x, y, w, h), (0x80, 0x80, 0x80)) == (w * h) as usize;
+    comp.wait(10, "the pop-up drawn", grey);
+    g
+}
+
+/// XWayland gives the pointer to the topmost X11 window of its own stacking order, whatever surface it was sent to, and programs
+/// read that order and the window manager's lists. After every change that order is the one drawn, with what is out of sight below
+/// the rest and passed over; a menu that places itself is in neither list.
+#[test]
+fn the_x_server_stacks_the_windows_as_they_are_drawn() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "the X server's order of the windows");
+    let (comp, display) = with_xwayland_on(&["--output", "1000x700", "--output", "800x600"], |_| {});
+    let x = Stacked::new(&display);
+    let [a, _b, c] = ["Aa", "Bb", "Cc"].map(|class| Game::open(&comp, &display, class, (300, 200)));
+    let [ida, idb, idc] = ["Aa", "Bb", "Cc"].map(|class| client_of(&comp, class));
+    let after = |what: &str, cmd: String, want: &[&str]| {
+        comp.must(&cmd);
+        let pop_ups: Vec<&str> = want.iter().copied().filter(|w| ["Menu", "Note"].contains(w)).collect();
+        x.is(&comp, what, want, &pop_ups);
+    };
+    x.is(&comp, "opened", &["Aa", "Bb", "Cc"], &[]);
+    after("raised", format!("activate {ida}"), &["Bb", "Cc", "Aa"]);
+    after("minimized", format!("minimize {idc}"), &["(Cc)", "Bb", "Aa"]);
+    after("back from minimized", format!("activate {idc}"), &["Bb", "Aa", "Cc"]);
+    after("sent to another workspace", format!("send {idb} 2"), &["(Bb)", "Aa", "Cc"]);
+    after("on another workspace", "workspace 2".into(), &["(Aa)", "(Cc)", "Bb"]);
+    after("minimized on another workspace", format!("minimize {idb}"), &["(Aa)", "(Cc)", "(Bb)"]);
+    after("on the first workspace again", "workspace 1".into(), &["(Bb)", "Aa", "Cc"]);
+    after("maximized", format!("maximize {ida} on"), &["(Bb)", "Aa", "Cc"]);
+    after("no longer maximized", format!("maximize {ida} off"), &["(Bb)", "Aa", "Cc"]);
+    after("on the other screen", format!("place {idc} 1200 100 300 200"), &["(Bb)", "Aa", "Cc"]);
+    after("at another scale", "scale HEADLESS-1 1.5".into(), &["(Bb)", "Aa", "Cc"]);
+
+    a.full_screen(true);
+    comp.wait(10, "the window full screen", |c| c.window("Aa").is_some_and(|w| w.has("fullscreen")));
+    x.is(&comp, "full screen behind another", &["(Bb)", "Aa", "Cc"], &[]);
+    after("full screen in front", format!("activate {ida}"), &["(Bb)", "Cc", "Aa"]);
+    a.full_screen(false);
+    comp.wait(10, "the window no longer full screen", |c| c.window("Aa").is_some_and(|w| !w.has("fullscreen")));
+
+    // a program asks for another place in the order: it is the compositor's to say (it is told its place again)
+    c.told();
+    for mode in [StackMode::ABOVE, StackMode::BELOW] {
+        c.conn.configure_window(c.win, &ConfigureWindowAux::new().stack_mode(mode)).unwrap();
+        c.conn.flush().unwrap();
+        comp.wait(10, "the program answered", |_| !c.told().is_empty());
+    }
+    let above = [1, c.atom("_NET_WM_STATE_ABOVE"), 0, 1, 0];
+    c.ask(x11rb::protocol::xproto::ClientMessageEvent::new(32, c.win, c.atom("_NET_WM_STATE"), above));
+    x.is(&comp, "a program asked to be in front", &["(Bb)", "Cc", "Aa"], &[]);
+
+    // a dialog comes with its window
+    let _dialog = open_x11(
+        &display,
+        Ask {
+            class: b"dlg\0Dd\0",
+            rgb: 0xff,
+            size: (100, 80),
+            states: &[],
+            kind: Some(b"_NET_WM_WINDOW_TYPE_DIALOG"),
+            parent: Some(c.win),
+            pid: None,
+        },
+    );
+    x.is(&comp, "a dialog", &["(Bb)", "Cc", "Aa", "Dd"], &[]);
+    after("a window over the dialog of another", format!("activate {ida}"), &["(Bb)", "Cc", "Dd", "Aa"]);
+    after("a window raised with its dialog", format!("activate {idc}"), &["(Bb)", "Aa", "Cc", "Dd"]);
+
+    // menus lie over all of them, whatever opens or is raised after they came
+    comp.must("scale HEADLESS-1 1");
+    let menu = pop_up(&comp, &display, "Menu", "MENU", true, (20, 500, 100, 80));
+    let note = pop_up(&comp, &display, "Note", "NOTIFICATION", false, (200, 500, 100, 80));
+    x.is(&comp, "two pop-ups", &["(Bb)", "Aa", "Cc", "Dd", "Menu", "Note"], &["Menu", "Note"]);
+    after("raised under them", format!("activate {ida}"), &["(Bb)", "Cc", "Dd", "Aa", "Menu", "Note"]);
+    let e = Game::open(&comp, &display, "Ee", (300, 200));
+    x.is(&comp, "opened under them", &["(Bb)", "Cc", "Dd", "Aa", "Ee", "Menu", "Note"], &["Menu", "Note"]);
+    drop(menu);
+    x.is(&comp, "one of them gone", &["(Bb)", "Cc", "Dd", "Aa", "Ee", "Note"], &["Note"]);
+    drop(note);
+
+    // the lock shows none of them, and they are as they were
+    let mut lock = Locker::ask(&comp);
+    (0..2).for_each(|i| lock.draw(i, 0xffff0000));
+    lock.until_told();
+    x.is(&comp, "locked", &["(Bb)", "Cc", "Dd", "Aa", "Ee"], &[]);
+    lock.unlock(&comp);
+    drop(e);
+    x.is(&comp, "unlocked, and one of them closed", &["(Bb)", "Cc", "Dd", "Aa"], &[]);
+}
+
+/// The same on a workspace that tiles: a window that opens among the others, one that is floated and one that is left.
+#[test]
+fn the_x_server_stacks_tiled_windows_as_they_are_drawn() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "the X server's order of tiled windows");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x700"], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/workspaces.conf"), "default = tiling\n").unwrap();
+    });
+    let x = Stacked::new(&display);
+    let _windows = ["Aa", "Bb", "Cc"].map(|class| Game::open(&comp, &display, class, (300, 200)));
+    comp.wait(10, "the windows tiled", |c| c.windows().iter().all(|w| w.has("tiled")));
+    x.is(&comp, "tiled", &["Aa", "Bb", "Cc"], &[]);
+    let [ida, idb] = ["Aa", "Bb"].map(|class| client_of(&comp, class));
+    for (what, cmd, want) in [
+        ("raised", format!("activate {ida}"), ["Bb", "Cc", "Aa"]),
+        ("floated", format!("place {idb} 200 150 400 300"), ["Bb", "Cc", "Aa"]),
+        ("the floating one raised", format!("activate {idb}"), ["Cc", "Aa", "Bb"]),
+        ("a tiled one minimized", format!("minimize {ida}"), ["(Aa)", "Cc", "Bb"]),
+    ] {
+        comp.must(&cmd);
+        x.is(&comp, what, &want, &[]);
+    }
+}
+
+/// An X11 window that is out of sight (minimized, from the start too, on another workspace, or sent there) hears nothing of the
+/// mouse or of a finger over the window under it, which is not the active one: before, it got every movement and every turn of the
+/// wheel, and now and then a click. Nor does a program find it that looks for the window at a place, to drop something on it.
+#[test]
+fn a_window_out_of_sight_gets_nothing_meant_for_the_one_under_it() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "an X11 window out of sight");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = Stacked::new(&display);
+    let under = placed(&comp, &display, "Under", (100, 100, 400, 300));
+    let active = placed(&comp, &display, "Active", (600, 100, 300, 300));
+    let over = placed(&comp, &display, "Over", (120, 120, 400, 300));
+    let [id_active, id_over] = ["Active", "Over"].map(|class| client_of(&comp, class));
+    let heard = |g: &Game| std::iter::from_fn(|| g.heard()).collect::<Vec<_>>();
+    // what the window under it hears of one thing: this, once, and the one out of sight nothing
+    let hears = |what: &str, out_of_sight: &Game, cmds: &[&str], want: Heard| {
+        cmds.iter().for_each(|cmd| drop(comp.must(cmd)));
+        under.will_hear(&comp, what, want);
+        assert_eq!(heard(out_of_sight), [], "{what}: heard by the window out of sight");
+    };
+    let watch = |how: &str, over: &Game| {
+        comp.must(&format!("activate {id_active}"));
+        // (the first turn of the wheel right after the change)
+        comp.must("pointer 300 200");
+        comp.must("wheel 1");
+        under.will_hear(&comp, &format!("{how}, the wheel"), Heard::Pressed(200, 100));
+        // (the end of what it heard while it was in sight may still come, a movement; no more of them now)
+        assert!(!heard(over).iter().any(|h| matches!(h, Heard::Pressed(..))), "{how}, the wheel heard by the window out of sight");
+        for i in 1..10 {
+            hears(&format!("{how}, moved"), over, &[&format!("pointer {} 210", 300 + i)], Heard::Moved(200 + i, 110));
+            hears(&format!("{how}, the wheel"), over, &["wheel 1"], Heard::Pressed(200 + i, 110));
+        }
+        assert_eq!(x.at(300, 200).as_deref(), Some("Under"), "{how}: the program at that place");
+        // dragged from the active window to there: that one hears the mouse as long as its button is down, and then
+        comp.must("pointer 700 200");
+        comp.must("press");
+        comp.must("pointer 320 220");
+        active.will_hear(&comp, &format!("{how}, dragged"), Heard::Moved(-280, 120));
+        assert_eq!((heard(&under), heard(over)), (vec![], vec![]), "{how}, dragged: heard by another");
+        hears(&format!("{how}, let go"), over, &["release"], Heard::Moved(220, 120));
+        comp.must("touch-down 0 340 240");
+        let (who, at) = presses(&comp, &format!("{how}, a finger"), &[&under, &active, over]);
+        assert!(who == "Under" && by_a_finger(at, (240, 140)), "{how}, a finger heard by {who} at {at:?}");
+        comp.must("touch-up 0");
+        comp.must(&format!("activate {id_active}"));
+        hears(&format!("{how}, clicked"), over, &["pointer 350 250", "click"], Heard::Pressed(250, 150));
+    };
+    comp.must(&format!("minimize {id_over}"));
+    watch("minimized", &over);
+    comp.must(&format!("activate {id_over}"));
+    comp.must("pointer 300 200");
+    over.will_hear(&comp, "back in sight", Heard::Moved(180, 80));
+    comp.must(&format!("send {id_over} 2"));
+    watch("sent to another workspace", &over);
+    comp.must("workspace 2");
+    comp.must("pointer 300 200");
+    over.will_hear(&comp, "on its workspace", Heard::Moved(180, 80));
+    comp.must("workspace 1");
+    watch("on another workspace", &over);
+
+    // one that starts minimized has never been in sight
+    let iconic = Game::new(&display, "Iconic", (1000, 600));
+    iconic.starts_minimized();
+    iconic.map();
+    comp.wait(10, "the window listed minimized", |c| c.window("Iconic").is_some_and(|w| w.has("minimized")));
+    x.is(&comp, "minimized from the start", &["(Over)", "(Iconic)", "Active", "Under"], &[]);
+    watch("minimized from the start", &iconic);
+    x.is(&comp, "both out of sight", &["(Over)", "(Iconic)", "Active", "Under"], &[]);
+}
+
+/// Two windows that come into sight at once, on a workspace that is shown with the one raised that was behind: the other one, which is
+/// behind it now, hears nothing of the mouse that rests where both are.
+#[test]
+fn a_window_that_comes_into_sight_behind_another_hears_nothing_of_the_mouse() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "two windows that come into sight");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = Stacked::new(&display);
+    let [here, one, two] = ["Here", "One", "Two"].map(|class| placed(&comp, &display, class, (100, 100, 400, 300)));
+    let [id_one, id_two] = ["One", "Two"].map(|class| client_of(&comp, class));
+    [&id_one, &id_two].iter().for_each(|id| drop(comp.must(&format!("send {id} 2"))));
+    comp.must("pointer 300 300");
+    for (id, front, behind) in [(&id_one, &one, &two), (&id_two, &two, &one), (&id_one, &one, &two)] {
+        comp.must("workspace 1");
+        here.will_hear(&comp, "the window on the first workspace", Heard::Moved(200, 200));
+        while front.heard().or(behind.heard()).is_some() {}
+        comp.must(&format!("activate {id}"));
+        x.is(&comp, "the second workspace", &["(Here)", &behind.class, &front.class], &[]);
+        front.will_hear(&comp, "the window raised", Heard::Moved(200, 200));
+        behind.conn.get_input_focus().unwrap().reply().unwrap();
+        assert_eq!(behind.heard(), None, "heard by the window behind it");
+    }
+}
+
+/// A window that opens takes the mouse from no other one than those it is drawn over. The X server has a new window at 0,0 first, or
+/// wherever its program made it, and before it was in front there until it was drawn at its place: the window under the mouse heard
+/// it leave and come back. Nor does one that starts minimized, which is never drawn.
+#[test]
+fn a_window_that_opens_elsewhere_leaves_the_mouse_where_it_is() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a window that opens beside the mouse");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let under = placed(&comp, &display, "Under", (0, 0, 300, 300));
+    comp.must("pointer 50 50");
+    comp.must("click");
+    // (nothing of the mouse's coming in is still to be heard then)
+    under.will_hear(&comp, "the click there", Heard::Pressed(50, 50));
+    for i in 0..10 {
+        let class = format!("Other{i}");
+        let _other = Game::open(&comp, &display, &class, (200, 200));
+        let at = comp.window(&class).unwrap().at;
+        assert!(at.0 > 50 && at.1 > 50, "opened under the mouse: {at:?}");
+        under.conn.get_input_focus().unwrap().reply().unwrap();
+        assert_eq!(under.heard(), None, "as {class} opened");
+    }
+    // one over all of the screen that starts minimized
+    let iconic = Game::new(&display, "Iconic", (1000, 600));
+    iconic.starts_minimized();
+    iconic.map();
+    comp.wait(10, "the window listed minimized", |c| c.window("Iconic").is_some_and(|w| w.has("minimized")));
+    Stacked::new(&display).is(&comp, "one opened minimized", &["(Iconic)", "Under"], &[]);
+    under.conn.get_input_focus().unwrap().reply().unwrap();
+    assert_eq!(under.heard(), None, "as one opened minimized");
+}
+
+/// An X11 pop-up lies over every window, one that is clicked after it came too, and one that opens after it: it hears the mouse and
+/// a finger there. Before, the X server had such a window in front of it and gave it all of that.
+#[test]
+fn a_pop_up_over_a_window_raised_after_it_came_is_the_one_that_hears_the_mouse() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(180, "an X11 pop-up over a window raised after it");
+    for (kind, itself) in ["NOTIFICATION", "MENU", "TOOLTIP", "SPLASH"].into_iter().flat_map(|kind| [(kind, false), (kind, true)]) {
+        let what = format!("{kind}, {}", if itself { "which places itself" } else { "through the window manager" });
+        let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+        let a = placed(&comp, &display, "Aa", (100, 100, 400, 300));
+        let b = placed(&comp, &display, "Bb", (600, 100, 300, 300));
+        let pop = pop_up(&comp, &display, "Pop", kind, itself, (300, 200, 150, 120));
+        for (x, y) in [(700, 300), (150, 150)] {
+            comp.must(&format!("pointer {x} {y}"));
+            comp.must("click");
+        }
+        a.will_hear(&comp, "the window clicked", Heard::Pressed(50, 50));
+        // (over nothing: the next one opens somewhere else than it is placed)
+        comp.must("pointer 50 550");
+        let c = placed(&comp, &display, "Cc", (320, 220, 300, 300));
+        for (cmds, want) in [
+            (&["pointer 350 250"][..], Heard::Moved(50, 50)),
+            (&["wheel 1"], Heard::Pressed(50, 50)),
+            (&["pointer 360 260", "click"], Heard::Pressed(60, 60)),
+            (&["pointer 370 270", "click right"], Heard::Pressed(70, 70)),
+        ] {
+            [&a, &b, &c].into_iter().for_each(|g| while g.heard().is_some() {});
+            cmds.iter().for_each(|cmd| drop(comp.must(cmd)));
+            pop.will_hear(&comp, &format!("{what}: {cmds:?}"), want);
+            for g in [&a, &b, &c] {
+                assert_eq!(g.heard(), None, "{what}: {cmds:?} heard by {}", g.class);
+            }
+        }
+        comp.must("touch-down 0 380 280");
+        let (who, at) = presses(&comp, &format!("{what}: a finger"), &[&a, &b, &c, &pop]);
+        assert!(who == "Pop" && by_a_finger(at, (80, 80)), "{what}: a finger heard by {who} at {at:?}");
+    }
+}
+
+/// A window that its program makes a menu (override-redirect) only after the compositor has heard of it, then moves and shows, is
+/// drawn where it was moved to: before, the move was taken for one of a window that the compositor places, and it was drawn at 0,0.
+#[test]
+fn a_window_made_a_menu_later_is_drawn_at_its_place() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a window made a menu later");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let menu = Game::new(&display, "Menu", (150, 120));
+    // (the window manager listens to each window it hears of)
+    comp.wait(10, "the compositor to hear of the window", |_| {
+        let known = menu.conn.get_window_attributes(menu.win).unwrap().reply().unwrap().all_event_masks;
+        known.contains(EventMask::PROPERTY_CHANGE)
+    });
+    menu.places_itself(true);
+    menu.conn.configure_window(menu.win, &ConfigureWindowAux::new().x(300).y(200)).unwrap();
+    menu.map();
+    comp.wait(10, "the menu at its place", |c| c.screenshot("HEADLESS-1").count((300, 200, 150, 120), (0x80, 0x80, 0x80)) == 150 * 120);
+}
+
+/// A program makes a window that is already shown one that places itself (override-redirect, as Tk does) and gives it another size: it
+/// stays where it is, managed, also when the program takes that back. Before, the place the X server names then, the one in our frame,
+/// was taken for one on the screen, and the window heard the clicks at 0,0. Shown again, it is a menu, where it was moved to meanwhile.
+#[test]
+fn a_shown_window_made_a_menu_and_resized_stays_where_it_is() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a shown window made a menu");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let behind = placed(&comp, &display, "Behind", (20, 40, 260, 260));
+    let window = placed(&comp, &display, "Window", (500, 200, 300, 200));
+    let resize = |w: u32, h: u32, title: &str| {
+        window.conn.configure_window(window.win, &ConfigureWindowAux::new().width(w).height(h)).unwrap();
+        // (the compositor reads the new title after the size)
+        window.conn.change_property8(PropMode::REPLACE, window.win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes()).unwrap();
+        window.conn.flush().unwrap();
+        comp.wait(10, "the new title", |c| c.window("Window").is_some_and(|w| w.title == title));
+    };
+    let each_its_own = |what: &str| {
+        for (g, at, want) in [(&window, "600 300", Heard::Pressed(100, 100)), (&behind, "120 160", Heard::Pressed(100, 120))] {
+            while behind.heard().or(window.heard()).is_some() {}
+            comp.must(&format!("pointer {at}"));
+            comp.must("click");
+            g.will_hear(&comp, what, want);
+            let other = if g.class == "Window" { &behind } else { &window };
+            assert!(!std::iter::from_fn(|| other.heard()).any(|h| matches!(h, Heard::Pressed(..))), "{what}: heard by {} too", other.class);
+            comp.wait(10, "the keyboard with the window clicked", |c| c.focus().contains(&g.class));
+        }
+    };
+    window.places_itself(true);
+    resize(320, 220, "Resized");
+    each_its_own("made one that places itself");
+    window.places_itself(false);
+    resize(340, 240, "Taken back");
+    window.settles(&comp, "taken back", false, (500, 200, 340, 240), (500, 200, 340, 240));
+    each_its_own("taken back");
+    window.places_itself(true);
+    window.conn.unmap_window(window.win).unwrap();
+    window.conn.flush().unwrap();
+    comp.wait(10, "the window gone", |c| c.window("Window").is_none());
+    window.conn.configure_window(window.win, &ConfigureWindowAux::new().x(400).y(300).width(150).height(120)).unwrap();
+    window.map();
+    comp.wait(10, "the menu at its place", |c| c.screenshot("HEADLESS-1").count((400, 300, 150, 120), (0x80, 0x80, 0x80)) == 150 * 120);
+    while window.heard().is_some() {}
+    comp.must("pointer 450 350");
+    comp.must("click");
+    window.will_hear(&comp, "the menu", Heard::Pressed(50, 50));
+    assert!(comp.focus().contains("Behind") && comp.window("Window").is_none(), "the menu taken for a window");
+}
+
+/// The same as the window is only being shown and the compositor has not looked yet: it is a window like any other. Before, it was one
+/// and a menu as well, and a click on it left the keyboard where it was.
+#[test]
+fn a_window_made_a_menu_as_it_is_shown_is_drawn_once() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a window made a menu as it is shown");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let behind = placed(&comp, &display, "Behind", (20, 40, 260, 260));
+    let window = Game::new(&display, "Window", (300, 200));
+    comp.wait(10, "the compositor to hear of the window", |_| {
+        let known = window.conn.get_window_attributes(window.win).unwrap().reply().unwrap().all_event_masks;
+        known.contains(EventMask::PROPERTY_CHANGE)
+    });
+    while_stopped(comp.child.id(), || {
+        window.map();
+        window.places_itself(true);
+        window.conn.configure_window(window.win, &ConfigureWindowAux::new().x(30).y(300).width(320).height(220)).unwrap();
+        window.conn.get_input_focus().unwrap().reply().unwrap();
+    });
+    comp.wait(10, "the window", |c| in_front(c, "Window", (0x80, 0x80, 0x80)));
+    comp.must(&format!("place {} 500 200 300 200", client_of(&comp, "Window")));
+    window.settles(&comp, "placed", false, (500, 200, 300, 200), (500, 200, 300, 200));
+    comp.must(&format!("activate {}", client_of(&comp, "Behind")));
+    comp.must("pointer 600 300");
+    comp.must("click");
+    window.will_hear(&comp, "a click", Heard::Pressed(100, 100));
+    comp.wait(10, "the keyboard with the window clicked", |c| c.focus().contains("Window"));
+    while behind.heard().is_some() {}
+    comp.must("pointer 120 160");
+    comp.must("click");
+    behind.will_hear(&comp, "a click beside it", Heard::Pressed(100, 120));
+}
+
+/// A program hides its window, makes it a menu and shows it again before the compositor has looked, as Tk's own way to do it does:
+/// the menu is there, where it was or where the program has moved it, and hears the clicks. Before, the window manager hid it again
+/// as it gave it back to its program, for good.
+#[test]
+fn a_window_shown_again_as_a_menu_at_once_is_there() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a window shown again as a menu at once");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = Stacked::new(&display);
+    let _behind = placed(&comp, &display, "Behind", (100, 50, 300, 200));
+    // (X11 programs count in the screen's pixels, the desktop in points: the window is at 200,100 of its 1000x600, 150x100 big)
+    for (scale, moved) in [(1, None), (1, Some((40, 300))), (2, None), (2, Some((40, 300)))] {
+        comp.must(&format!("scale HEADLESS-1 {scale}"));
+        let class = format!("Window{scale}{}", moved.is_some());
+        let window = Game::new(&display, &class, (150, 100));
+        window.map();
+        comp.wait(10, "the window", |c| c.window(&class).is_some());
+        let place = format!("place {} {} {} {} {}", client_of(&comp, &class), 200 / scale, 100 / scale, 150 / scale, 100 / scale);
+        // (it is listed a moment before XWayland has made its surface)
+        comp.wait(10, "the window placed", |c| c.ctl(&place).is_ok());
+        comp.wait(10, "the window at its place", |_| window.x_window() == (200, 100, 150, 100));
+        while_stopped(comp.child.id(), || {
+            window.conn.unmap_window(window.win).unwrap();
+            window.places_itself(true);
+            if let Some((x, y)) = moved {
+                window.conn.configure_window(window.win, &ConfigureWindowAux::new().x(x).y(y)).unwrap();
+            }
+            window.map();
+            window.conn.get_input_focus().unwrap().reply().unwrap();
+        });
+        let (left, top) = moved.unwrap_or((200, 100));
+        x.is(&comp, "a menu now", &["Behind", &class], &[&class]);
+        let drawn = |c: &Compositor| c.screenshot("HEADLESS-1").count((left, top, 150, 100), (0x80, 0x80, 0x80)) == 150 * 100;
+        comp.wait(10, "the menu at its place", drawn);
+        assert_eq!(window.x_window(), (left, top, 150, 100), "for the X server, at scale {scale}");
+        while window.heard().is_some() {}
+        comp.must(&format!("pointer {} {}", (left + 100) / scale, (top + 80) / scale));
+        comp.must("click");
+        window.will_hear(&comp, "the menu", Heard::Pressed(100, 80));
+    }
+}
+
+/// Menus stack themselves: one that a program brings forward is drawn in front of the others, as the X server has it, which gives
+/// it the mouse there; and one that was made before another is behind it, also when it is shown after it.
+#[test]
+fn an_x11_menu_that_brings_itself_forward_is_drawn_in_front() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "an X11 menu in front of another");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = Stacked::new(&display);
+    let _window = placed(&comp, &display, "Window", (100, 100, 400, 300));
+    let red = |m: &Game| {
+        m.conn
+            .change_window_attributes(m.win, &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().background_pixel(0xff0000))
+            .unwrap();
+        m.conn.clear_area(false, m.win, 0, 0, 0, 0).unwrap();
+        m.conn.flush().unwrap();
+    };
+    let one = pop_up(&comp, &display, "One", "MENU", true, (200, 200, 150, 120));
+    red(&one);
+    let two = pop_up(&comp, &display, "Two", "MENU", true, (250, 250, 150, 120));
+    let both = |c: &Compositor| {
+        let pic = c.screenshot("HEADLESS-1");
+        [(0xff, 0, 0), (0x80, 0x80, 0x80)].map(|rgb| pic.count((250, 250, 100, 70), rgb) == 100 * 70)
+    };
+    comp.wait(10, "the second menu in front", |c| both(c) == [false, true]);
+    for (menu, mode, drawn, stacked) in [
+        (&one, StackMode::ABOVE, [true, false], ["Window", "Two", "One"]),
+        (&one, StackMode::BELOW, [false, true], ["Window", "One", "Two"]),
+        (&two, StackMode::BELOW, [true, false], ["Window", "Two", "One"]),
+    ] {
+        menu.conn.configure_window(menu.win, &ConfigureWindowAux::new().stack_mode(mode)).unwrap();
+        menu.conn.flush().unwrap();
+        comp.wait(10, "the menu that is in front now", |c| both(c) == drawn);
+        x.is(&comp, "the menus", &stacked, &stacked[1..]);
+        let (front, behind) = if drawn[0] { (&one, &two) } else { (&two, &one) };
+        while behind.heard().is_some() {}
+        comp.must("pointer 300 290");
+        comp.must("click");
+        front.will_hear(&comp, "the menu in front", if drawn[0] { Heard::Pressed(100, 90) } else { Heard::Pressed(50, 40) });
+        assert_eq!(behind.heard(), None, "the menu behind it");
+    }
+    // the last one goes behind everything: it is drawn in front of the windows all the same
+    drop(two);
+    let _other = placed(&comp, &display, "Other", (600, 40, 200, 150));
+    x.is(&comp, "one menu", &["Window", "Other", "One"], &["One"]);
+    while one.heard().is_some() {}
+    one.conn.configure_window(one.win, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW)).unwrap();
+    one.conn.get_input_focus().unwrap().reply().unwrap();
+    x.is(&comp, "the menu behind everything", &["Window", "Other", "One"], &["One"]);
+    // both windows are moved, though the menu alone would be less: its program hears of its own doing only
+    let moved = std::iter::from_fn(|| one.conn.poll_for_event().unwrap());
+    let moved = moved.filter(|e| matches!(e, x11rb::protocol::Event::ConfigureNotify(_))).count();
+    assert_eq!(moved, 1, "how often the menu was moved in the order");
+    // one that was made before another one and is shown after it stays behind it
+    let early = Game::new(&display, "Early", (150, 120));
+    early.places_itself(true);
+    early.conn.configure_window(early.win, &ConfigureWindowAux::new().x(600).y(300)).unwrap();
+    early.conn.get_input_focus().unwrap().reply().unwrap();
+    let _late = pop_up(&comp, &display, "Late", "MENU", true, (550, 250, 150, 120));
+    early.map();
+    comp.wait(10, "the early menu drawn", |c| c.screenshot("HEADLESS-1").count((700, 370, 50, 50), (0x80, 0x80, 0x80)) == 50 * 50);
+    x.is(&comp, "a menu shown late", &["Window", "Other", "One", "Early", "Late"], &["One", "Early", "Late"]);
+    red(&early);
+    comp.wait(10, "the early menu red", |c| c.screenshot("HEADLESS-1").count((700, 370, 50, 50), (0xff, 0, 0)) == 50 * 50);
+    let grey = comp.screenshot("HEADLESS-1").count((600, 300, 100, 70), (0x80, 0x80, 0x80));
+    assert_eq!(grey, 100 * 70, "the later menu's pixels where both are");
+}
+
+/// A click through an X11 pop-up that lets clicks through there (a notification over a game, the shadow of a menu) is one on the
+/// window behind it, which comes to the front with the keyboard, and at once.
+#[test]
+fn a_click_through_an_x11_pop_up_raises_the_window_behind_it() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::{shape::ConnectionExt as _, shape::SK, shape::SO, xproto::ClipOrdering};
+    let _l = limit(60, "a click through an X11 pop-up");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let a = placed(&comp, &display, "Aa", (100, 100, 400, 300));
+    let _b = placed(&comp, &display, "Bb", (450, 150, 400, 300));
+    let pop = pop_up(&comp, &display, "Pop", "NOTIFICATION", true, (200, 200, 200, 100));
+    // its right half takes clicks
+    let half = Rectangle { x: 100, y: 0, width: 100, height: 100 };
+    pop.conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, pop.win, 0, 0, &[half]).unwrap();
+    pop.conn.get_input_focus().unwrap().reply().unwrap();
+    comp.must("pointer 350 250");
+    comp.must("click");
+    pop.will_hear(&comp, "on the pop-up", Heard::Pressed(150, 50));
+    assert!(comp.focus().contains("Bb"), "the keyboard left where it was: {}", comp.focus());
+    let from = comp.log_len();
+    comp.must("pointer 250 250");
+    comp.must("click");
+    a.will_hear(&comp, "through the pop-up", Heard::Pressed(150, 150));
+    assert_eq!(pop.heard(), None, "the pop-up hears it as well");
+    // (the pop-up is there for good: to wait for it to go would be in vain each time)
+    assert!(!waited_out(&comp, from), "the click waited\n{}", comp.log_tail(20));
+    comp.wait(10, "the window behind in front, with the keyboard", |c| {
+        c.focus().contains("Aa") && c.windows().last().is_some_and(|w| w.app_id == "Aa")
+    });
+}
+
+/// The X server is told of the order only what changed: one move for a window that is raised, nothing for one that is in front, and
+/// nothing while the mouse moves, clicks and turns its wheel. A window that goes out of sight is not told that anything happened to
+/// it but that it is hidden: it stays where it is on the X screen, and what its program goes on drawing is in its preview.
+#[test]
+fn the_x_server_is_told_of_the_order_only_what_changed() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::{shape::ConnectionExt as _, xproto::ChangeWindowAttributesAux, Event};
+    let _l = limit(60, "what the X server is told of the order");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let programs = ["Aa", "Bb", "Cc", "Dd", "Ee"].map(|class| Game::open(&comp, &display, class, (300, 200)));
+    let x = Stacked::new(&display);
+    x.is(&comp, "opened", &["Aa", "Bb", "Cc", "Dd", "Ee"], &[]);
+    let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE);
+    x.conn.change_window_attributes(x.root, &hears).unwrap();
+    for top in x.conn.query_tree(x.root).unwrap().reply().unwrap().children {
+        x.conn.shape_select_input(top, true).unwrap();
+    }
+    x.conn.get_input_focus().unwrap().reply().unwrap();
+    let stacking = x.conn.intern_atom(false, b"_NET_CLIENT_LIST_STACKING").unwrap().reply().unwrap().atom;
+    // what it was told since the last call: windows moved, windows given another input shape, the list written
+    let told = || {
+        let (mut moved, mut shaped, mut listed) = (0, 0, 0);
+        while let Some(e) = x.conn.poll_for_event().unwrap() {
+            match e {
+                Event::ConfigureNotify(_) => moved += 1,
+                Event::ShapeNotify(_) => shaped += 1,
+                Event::PropertyNotify(p) if p.atom == stacking => listed += 1,
+                _ => {}
+            }
+        }
+        (moved, shaped, listed)
+    };
+    let id = |class: &str| client_of(&comp, class);
+    let use_it = || {
+        for i in 0..20 {
+            comp.must(&format!("pointer {} 300", 300 + i));
+            comp.must("wheel 1");
+            comp.must("click");
+        }
+        // (a request of our own to the X server comes after the compositor's of before it)
+        std::thread::sleep(Duration::from_millis(200));
+        x.conn.get_input_focus().unwrap().reply().unwrap();
+    };
+    comp.must(&format!("place {} 200 200 300 200", id("Ee")));
+    use_it();
+    told();
+    use_it();
+    assert_eq!(told(), (0, 0, 0), "in use, nothing changed");
+    comp.must(&format!("activate {}", id("Ee")));
+    use_it();
+    assert_eq!(told(), (0, 0, 0), "the window in front raised");
+    comp.must(&format!("activate {}", id("Bb")));
+    x.is(&comp, "raised", &["Aa", "Cc", "Dd", "Ee", "Bb"], &[]);
+    assert_eq!(told(), (1, 0, 1), "a window raised");
+
+    // one that opens is there in front from its start, not by way of the bottom
+    let another = Game::open(&comp, &display, "Ff", (300, 200));
+    x.is(&comp, "one more opened", &["Aa", "Cc", "Dd", "Ee", "Bb", "Ff"], &[]);
+    assert_eq!(told(), (1, 0, 1), "a window opened");
+    drop(another);
+    x.is(&comp, "closed again", &["Aa", "Cc", "Dd", "Ee", "Bb"], &[]);
+    told();
+
+    let bb = &programs[1];
+    let every = EventMask::STRUCTURE_NOTIFY | EventMask::VISIBILITY_CHANGE | EventMask::EXPOSURE;
+    bb.conn.change_window_attributes(bb.win, &ChangeWindowAttributesAux::new().event_mask(every)).unwrap();
+    let at = bb.x_window();
+    while bb.conn.poll_for_event().unwrap().is_some() {}
+    comp.must(&format!("minimize {}", id("Bb")));
+    x.is(&comp, "minimized", &["(Bb)", "Aa", "Cc", "Dd", "Ee"], &[]);
+    assert_eq!(told(), (1, 1, 1), "a window minimized");
+    assert_eq!(bb.x_window(), at, "where the X server has it");
+    let heard = bb.conn.poll_for_event().unwrap();
+    assert!(heard.is_none(), "the program of the window that was minimized hears {heard:?}");
+    // it goes on drawing, for its preview in the dock
+    bb.conn.change_window_attributes(bb.win, &ChangeWindowAttributesAux::new().background_pixel(0xff0000)).unwrap();
+    bb.conn.clear_area(false, bb.win, 0, 0, 0, 0).unwrap();
+    bb.conn.flush().unwrap();
+    let mut p = comp.connect();
+    let _list = p.toplevel_list();
+    let listed = p.listed("Bb").expect("the minimized window is listed");
+    let (i, session) = p.capture_window(&listed.handle);
+    let start = Instant::now();
+    loop {
+        let f = p.begin_copy(i, &session, (300, 200), 0);
+        let (pic, _) = p.end_copy(f, 5.0).expect("the minimized window's copy");
+        if pic.count((0, 0, 300, 200), (0xff, 0, 0)) == 300 * 200 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "what the minimized window's program draws is not in its copy");
+    }
+    comp.must(&format!("activate {}", id("Bb")));
+    x.is(&comp, "back", &["Aa", "Cc", "Dd", "Ee", "Bb"], &[]);
+    assert_eq!(told(), (1, 1, 1), "a window brought back");
+}
+
+/// A pop-up that goes behind everything each time its program sees another window moved in the X server's order, while the compositor
+/// has the windows go behind it each time: they do not go round and round. It is answered once in a frame of the screen at most, a window
+/// that is raised meanwhile comes forward, and in the end the pop-up is in front, as it is drawn.
+#[test]
+fn a_pop_up_that_answers_the_order_is_answered_once_a_frame() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::{xproto::ChangeWindowAttributesAux, Event};
+    let _l = limit(60, "a pop-up that answers the X server's order");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = Stacked::new(&display);
+    let _windows = ["Aa", "Bb", "Cc"].map(|class| Game::open(&comp, &display, class, (300, 200)));
+    let pop = pop_up(&comp, &display, "Pop", "MENU", true, (700, 450, 100, 100));
+    x.is(&comp, "before", &["Aa", "Bb", "Cc", "Pop"], &["Pop"]);
+    pop.conn.change_window_attributes(pop.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY)).unwrap();
+    let goes_behind = || {
+        pop.conn.configure_window(pop.win, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW)).unwrap();
+        pop.conn.flush().unwrap();
+    };
+    goes_behind();
+    // how often each window was moved: once for an order at most
+    let (start, mut moved, mut raised) = (Instant::now(), std::collections::HashMap::new(), false);
+    let orders = |moved: &std::collections::HashMap<u32, u128>| moved.values().copied().max().unwrap_or(0);
+    while start.elapsed() < Duration::from_secs(1) || !raised {
+        let before = orders(&moved);
+        while let Some(e) = pop.conn.poll_for_event().unwrap() {
+            if let Event::ConfigureNotify(c) = e {
+                *moved.entry(c.window).or_default() += u128::from(c.window != pop.win);
+            }
+        }
+        if orders(&moved) > before {
+            goes_behind();
+        }
+        if orders(&moved) > 3 && !raised {
+            comp.must(&format!("activate {}", client_of(&comp, "Aa")));
+            raised = true;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    // (and one for the window that was raised)
+    let (orders, frames) = (orders(&moved), start.elapsed().as_millis() / 16 + 1);
+    assert!(orders <= frames + 1, "{orders} orders in {frames} frames");
+    x.is(&comp, "in the end", &["Bb", "Cc", "Aa", "Pop"], &["Pop"]);
+}
+
+/// Two menus brought forward one after the other within a frame: the screen shows the last one in front. Its order was held back for the
+/// rest of that frame, and nothing drew it then: the screen kept the old one, and a click went to the menu that was not seen.
+#[test]
+fn an_x11_menu_brought_forward_right_after_another_is_drawn_so() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a menu brought forward right after another");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = Stacked::new(&display);
+    let one = pop_up(&comp, &display, "One", "MENU", true, (200, 200, 150, 120));
+    let two = pop_up(&comp, &display, "Two", "MENU", true, (250, 250, 150, 120));
+    let forward = |menu: &Game| {
+        menu.conn.configure_window(menu.win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE)).unwrap();
+        menu.conn.get_input_focus().unwrap().reply().unwrap();
+    };
+    for round in 0..20 {
+        // (a screenshot draws what waits to be drawn: a frame more, when the screen does not show it yet)
+        comp.screenshot("HEADLESS-1");
+        forward(&one);
+        std::thread::sleep(Duration::from_millis(5));
+        forward(&two);
+        x.is(&comp, "the menus", &["One", "Two"], &["One", "Two"]);
+        // (long after the frame)
+        std::thread::sleep(Duration::from_millis(100));
+        let drawn = || comp.must("frames")[0].clone();
+        let before = drawn();
+        comp.screenshot("HEADLESS-1");
+        assert_eq!(drawn(), before, "round {round}: the screen did not show the last order");
+    }
+}
+
+/// While XWayland stands still the desktop goes on: windows are raised, minimized and shown again, and a press that has to wait for
+/// the new order goes out after a tenth of a second. One that needs none of it does not wait: the window was in front there before.
+/// Then XWayland has the last order, without having been sent each of them.
+#[test]
+fn the_desktop_goes_on_while_the_x_server_does_not_take_the_order() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "the desktop while XWayland stands still");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let x = Stacked::new(&display);
+    let a = placed(&comp, &display, "Aa", (100, 100, 400, 300));
+    let b = placed(&comp, &display, "Bb", (200, 150, 400, 300));
+    let [ida, idb] = ["Aa", "Bb"].map(|class| client_of(&comp, class));
+    x.is(&comp, "as opened", &["Aa", "Bb"], &[]);
+    let hears = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+    x.conn.change_window_attributes(x.root, &hears).unwrap().check().unwrap();
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    let has = |class: &str| comp.focus().contains(class);
+    while_stopped(xwayland, || {
+        // beside the other window: in front of nothing there, so nothing to wait for, though it is raised with that click
+        comp.must("pointer 150 300");
+        comp.must("click");
+        assert!(has("Aa"), "a click that raises its window waits");
+        // (what gets a button let go is the window that got the press, wherever the mouse is by then)
+        let from = comp.log_len();
+        ["press", "pointer 300 300", "release", "pointer 150 300"].iter().for_each(|cmd| drop(comp.must(cmd)));
+        comp.wait(5, "the button let go", |c| c.logged(from, "x: 300.0, y: 300.0 }, over"));
+        assert!(!comp.logged(from, "input waited"), "the second click waited\n{}", comp.log_tail(5));
+        // (a few changes: all that is told of a window as it is raised goes to the X server still, and its socket holds some dozen)
+        for cmd in [format!("minimize {ida}"), format!("activate {ida}"), format!("activate {idb}"), format!("activate {ida}")] {
+            comp.must(&cmd);
+        }
+        // where both are: the X server last had the other one in front there
+        let from = comp.log_len();
+        comp.must("pointer 300 300");
+        let sent = Instant::now();
+        comp.must("click");
+        let out = |c: &Compositor| c.logged(from, "input waited 100ms ");
+        comp.wait(5, "the click to go out", out);
+        assert!(sent.elapsed() >= Duration::from_millis(100), "after {:?}", sent.elapsed());
+    });
+    x.is(&comp, "XWayland goes on", &["Bb", "Aa"], &[]);
+    let moved = std::iter::from_fn(|| x.conn.poll_for_event().unwrap());
+    let moved = moved.filter(|e| matches!(e, x11rb::protocol::Event::ConfigureNotify(_))).count();
+    assert_eq!(moved, 1, "moves in the order for five changes");
+    comp.must("pointer 310 310");
+    a.will_hear(&comp, "the window in front", Heard::Moved(210, 210));
+    while b.heard().is_some() {}
+    comp.must("click");
+    a.will_hear(&comp, "the window in front", Heard::Pressed(210, 210));
+    assert_eq!(b.heard(), None, "the window behind");
+    // the mouse moves on in the same window, to where the other one just was: it hears that a moment later, with no more movement
+    comp.must(&format!("activate {idb}"));
+    x.is(&comp, "the other in front", &["Aa", "Bb"], &[]);
+    comp.must("pointer 150 300");
+    a.will_hear(&comp, "beside the other window", Heard::Moved(50, 200));
+    while_stopped(xwayland, || {
+        comp.must(&format!("minimize {idb}"));
+        comp.must("pointer 320 320");
+    });
+    a.will_hear(&comp, "where the other window was", Heard::Moved(220, 220));
+}
+
+/// XWayland stands still and the windows changed: a turn of the wheel over an X11 window waits for it, a tenth of a second, and what is
+/// typed after it too, but only once. The turns that follow do not wait until XWayland has answered: each of them held up the keys, also
+/// those for a Wayland program. A click does wait each time: one that goes to a window nobody sees is worse than a late one.
+#[test]
+fn the_wheel_waits_only_once_for_an_x_server_that_stands_still() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "the wheel while XWayland stands still");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let x = Stacked::new(&display);
+    let a = placed(&comp, &display, "Aa", (100, 100, 400, 300));
+    let _b = placed(&comp, &display, "Bb", (150, 150, 400, 300));
+    let mut c = comp.connect();
+    c.input();
+    let typed = c.window("typed", "Typed");
+    c.draw(&typed, (200, 150), 0xff0000ff);
+    comp.wait(10, "the Wayland window", |c| c.window("typed").is_some());
+    let [ida, idb, idt] = ["Aa", "Bb", "typed"].map(|class| client_of(&comp, class));
+    comp.must(&format!("place {idt} 700 400 200 150"));
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    // the order changes, or the window under the mouse has moved
+    for change in [format!("minimize {idb}"), format!("place {ida} 110 110 400 300")].iter().cycle().take(4) {
+        let moved = change.starts_with("place");
+        comp.must(&format!("place {ida} 100 100 400 300"));
+        a.settles(&comp, "before the change", false, (100, 100, 400, 300), (100, 100, 400, 300));
+        comp.must(&if moved { format!("minimize {idb}") } else { format!("activate {idb}") });
+        comp.must(&format!("activate {idt}"));
+        let order = if moved { ["(Bb)", "Aa"] } else { ["Aa", "Bb"] };
+        comp.wait(10, "the order before the change", |_| x.windows().iter().map(|w| w.0.as_str()).eq(order));
+        comp.must("pointer 300 300");
+        c.until("the keyboard", |s| s.kb_focus.is_some());
+        while_stopped(xwayland, || {
+            comp.must(change);
+            for turn in 0..4 {
+                c.state.keys.clear();
+                let from = comp.log_len();
+                comp.must("wheel 1");
+                comp.must("key a");
+                c.until("the key", |s| !s.keys.is_empty());
+                let waited = waited_out(&comp, from);
+                assert_eq!(waited, turn == 0, "{change}, turn {turn} of the wheel waited\n{}", comp.log_tail(20));
+            }
+            let from = comp.log_len();
+            comp.must("click");
+            comp.wait(5, "the click to go out", |c| c.logged(from, "input waited 100ms "));
+        });
+    }
+}
+
+/// A click right after the windows changed goes to the window that is seen there, on a computer that is too busy for XWayland too: one
+/// that was raised, that came back from minimized, or that was behind another which is minimized, moved away, sent to another
+/// workspace, or both moved and no longer in front. The click waits until XWayland has that (at most a tenth of a second: then the
+/// round says nothing). So does a movement of the mouse to there just before: the other window hears nothing of it.
+#[test]
+fn a_click_right_after_the_order_changed_goes_to_the_window_that_is_seen() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(180, "a click right after the order changed");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let x = Stacked::new(&display);
+    let a = placed(&comp, &display, "Aa", (100, 100, 400, 300));
+    let b = placed(&comp, &display, "Bb", (150, 150, 400, 300));
+    let [ida, idb] = ["Aa", "Bb"].map(|class| client_of(&comp, class));
+    let (back, raise, away) = (format!("activate {idb}"), format!("activate {ida}"), format!("place {idb} 600 250 400 300"));
+    // what is done right before the click, and where that is: where both were, or where only the window that is back is
+    let (both, alone) = ((300, 300), (120, 120));
+    let changes = [
+        (vec![raise.clone()], both),
+        (vec![format!("minimize {idb}")], both),
+        (vec![raise.clone()], alone),
+        (vec![away.clone()], both),
+        (vec![away, raise.clone()], both),
+        (vec![format!("send {idb} 2")], both),
+    ];
+    let mut told = [0; 6];
+    while_xwayland_is_slow(xwayland_of(&comp).expect("an Xwayland"), &display, || {
+        for round in 0..48 {
+            let (finger, (change, at)) = (round % 12 > 5, &changes[round % 6]);
+            if comp.window("Bb").is_some_and(|w| w.workspace == 2) {
+                for cmd in ["workspace 2", &format!("send {idb} 1"), "workspace 1"] {
+                    comp.must(cmd);
+                }
+            }
+            for cmd in [&back, &format!("place {idb} 150 150 400 300"), &raise, &back] {
+                comp.must(cmd);
+            }
+            if *at == alone {
+                comp.must(&format!("minimize {ida}"));
+            }
+            x.is(&comp, "before the change", if *at == alone { &["(Aa)", "Bb"] } else { &["Aa", "Bb"] }, &[]);
+            comp.wait(10, "the window at its place", |_| b.x_window() == (150, 150, 400, 300));
+            comp.must(&format!("pointer {} {}", at.0, at.1));
+            for g in [&a, &b] {
+                while g.heard().is_some() {}
+            }
+            let from = comp.log_len();
+            change.iter().for_each(|cmd| drop(comp.must(cmd)));
+            let (x, y, start) = (at.0 + 1, at.1 + 1, Instant::now());
+            if finger {
+                comp.must(&format!("touch-down 0 {x} {y}"));
+            } else {
+                comp.must(&format!("pointer {x} {y}"));
+                comp.must("click");
+            }
+            let (mut who, mut place) = ("", (0, 0));
+            while who.is_empty() {
+                assert!(start.elapsed() < Duration::from_secs(5), "round {round}, {change:?}: no press\n{}", comp.log_tail(20));
+                std::thread::sleep(Duration::from_millis(1));
+                // (the other one may still hear of the mouse's coming there, before the change)
+                match b.heard() {
+                    Some(Heard::Moved(x, y)) if (x, y) != (at.0 - 150, at.1 - 150) => (who, place) = ("Bb", (x, y)),
+                    Some(Heard::Pressed(x, y)) => (who, place) = ("Bb", (x, y)),
+                    _ => {}
+                }
+                if let Some(Heard::Pressed(x, y)) = a.heard().filter(|_| who.is_empty()) {
+                    (who, place) = ("Aa", (x, y));
+                }
+            }
+            let waited = start.elapsed();
+            if finger {
+                comp.must("touch-up 0");
+            }
+            if waited > Duration::from_millis(90) || waited_out(&comp, from) {
+                continue;
+            }
+            told[round % 6] += 1;
+            let want = (x - 100, y - 100);
+            let right = who == "Aa" && if finger { by_a_finger(place, want) } else { place == want };
+            assert!(right, "round {round}, {change:?}, a finger: {finger}, heard by {who} at {place:?}\n{}", comp.log_tail(20));
+        }
+    });
+    assert!(told.iter().all(|n| *n > 0), "every click of a kind waited as long as it may: {told:?}");
 }

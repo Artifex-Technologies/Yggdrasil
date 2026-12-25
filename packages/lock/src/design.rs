@@ -10,37 +10,54 @@ use std::path::PathBuf;
 use tiny_skia::{Color, FilterQuality, GradientStop, LinearGradient, Paint, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Transform};
 
 use crate::draw::{self, fill_circle, fill_rounded, Fonts, Rgba};
-use crate::osk;
+use crate::{osk, rain};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Design {
+    Characters,
+    Doors,
     Classic,
     Split,
     Zen,
     Poster,
 }
 
-pub const ALL: [(Design, &str, &str, &str); 4] = [
-    (Design::Split, "split", "Split", "Wallpaper on the left, a frosted sign-in panel on the right"),
-    (Design::Classic, "classic", "Classic", "Clock and password field, centred on a dark background"),
-    (Design::Zen, "zen", "Zen", "The wallpaper, a small clock and a quiet password field"),
-    (Design::Poster, "poster", "Poster", "A huge stacked clock, the field tucked in the corner"),
+/// Each under its name in lock.conf (yggdrasil_conf::lock).
+pub const ALL: [(&str, Design); 6] = [
+    ("characters", Design::Characters),
+    ("doors", Design::Doors),
+    ("split", Design::Split),
+    ("classic", Design::Classic),
+    ("zen", Design::Zen),
+    ("poster", Design::Poster),
 ];
 
 impl Design {
-    pub fn parse(s: &str) -> Option<Design> {
-        ALL.iter().find(|d| d.1 == s.trim().to_lowercase()).map(|d| d.0)
+    pub fn parse(name: &str) -> Option<Design> {
+        let id = yggdrasil_conf::lock::of(name)?.id;
+        ALL.iter().find(|d| d.0 == id).map(|d| d.1)
     }
+
+    /// It opens to the desktop, in place of being gone at once (opening.rs).
+    pub fn opens(self) -> bool {
+        matches!(self, Design::Characters | Design::Doors)
+    }
+
+    /// What it draws besides the scene's own: the falling characters have to be drawn once first, in the accent, and the logo read.
+    pub fn characters(self, accent: Rgba) -> Option<Characters> {
+        (self == Design::Characters).then(|| Characters { atlas: rain::Atlas::new(accent), logo: rain::logo() })
+    }
+}
+
+/// What the falling characters' design needs: the characters (None without a font for them), and the operating system's logo.
+pub struct Characters {
+    pub atlas: Option<rain::Atlas>,
+    logo: Option<Pixmap>,
 }
 
 /// The chosen design (Split unless lock.conf says otherwise).
 pub fn chosen() -> Design {
-    let text = std::fs::read_to_string(yggdrasil_conf::dirs::config().join("lock.conf")).unwrap_or_default();
-    text.lines()
-        .filter_map(|l| l.split_once('='))
-        .find(|(k, _)| k.trim() == "design")
-        .and_then(|(_, v)| Design::parse(v))
-        .unwrap_or(Design::Split)
+    Design::parse(yggdrasil_conf::lock::chosen()).unwrap_or(Design::Split)
 }
 
 /// Everything a design needs to draw one frame.
@@ -68,6 +85,13 @@ pub struct Scene<'a> {
     pub field_focus: bool,
     /// Bigger text, high contrast (Settings > Accessibility: the login screen's copy, the lock screen the account's own).
     pub look: Look,
+    /// For the design that has them (`Design::characters`).
+    pub characters: Option<&'a Characters>,
+    /// The characters fall by themselves under this picture (the lock draws them into each frame): where they show it stays clear.
+    /// Else they stand still in it.
+    pub falling: bool,
+    /// The paper of the paper doors is an evening's: dark, with light ink.
+    pub evening: bool,
 }
 
 /// How the sign-in is drawn for someone who needs it (YGG-34; the login screen reads it from its copy of Settings >
@@ -124,6 +148,8 @@ pub struct Ink {
     pub accent: Rgba,
     /// Text and signs on the accent.
     on_accent: Rgba,
+    /// What the field and the keyboard's button are filled with.
+    fill: Rgba,
 }
 
 pub fn ink(s: &Scene) -> Ink {
@@ -137,10 +163,60 @@ pub fn ink(s: &Scene) -> Ink {
             error: (255, 150, 150, 255),
             accent: readable_on_black(s.accent),
             on_accent: BLACK,
+            fill: BLACK,
         }
     } else {
-        Ink { hc: false, text: TEXT, dim: DIM, hint: (190, 184, 205, 200), error: (240, 110, 110, 255), accent: s.accent, on_accent: WHITE }
+        Ink {
+            hc: false,
+            text: TEXT,
+            dim: DIM,
+            hint: (190, 184, 205, 200),
+            error: (240, 110, 110, 255),
+            accent: s.accent,
+            on_accent: on(s.accent),
+            fill: FILL,
+        }
     }
+}
+
+const FILL: Rgba = (255, 255, 255, 30);
+
+/// The paper of the doors by day.
+const PAPER: Rgba = (243, 237, 222, 255);
+/// In the evening a lamp stands behind it: this at half its height, and at its upper and lower end.
+const LAMPLIT: Rgba = (104, 72, 42, 255);
+const UNLIT: Rgba = (62, 41, 28, 255);
+
+/// What is written on the paper.
+fn paper_ink(s: &Scene) -> Ink {
+    let usual = ink(s);
+    if usual.hc {
+        return usual;
+    }
+    if s.evening {
+        // (the lamplit paper is lighter than the grounds of the other designs, and warm)
+        return Ink {
+            text: (250, 241, 226, 255),
+            dim: (218, 206, 190, 255),
+            hint: (240, 231, 218, 255),
+            error: (255, 178, 168, 255),
+            ..usual
+        };
+    }
+    Ink {
+        text: (42, 33, 30, 255),
+        dim: (92, 78, 70, 255),
+        hint: (92, 78, 70, 255),
+        error: (165, 30, 36, 255),
+        fill: (60, 40, 25, 30),
+        ..usual
+    }
+}
+
+/// Text and signs on the accent, outside high contrast.
+pub fn on((r, g, b, _): Rgba) -> Rgba {
+    let [r, g, b] = yggdrasil_conf::contrast::text_on([r, g, b]);
+    (r, g, b, 255)
 }
 
 impl Ink {
@@ -154,30 +230,11 @@ impl Ink {
     }
 }
 
-/// The relative luminance of a colour (WCAG 2).
-fn luminance(c: Rgba) -> f32 {
-    let lin = |v: u8| {
-        let s = f32::from(v) / 255.0;
-        if s <= 0.03928 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
-}
-
 /// The accent moved toward white until it reads at 7:1 on black (and black text on it at 7:1 too), as Settings' high
 /// contrast does for the egui apps.
-pub fn readable_on_black(c: Rgba) -> Rgba {
-    (0..=20)
-        .map(|i| {
-            let k = i as f32 / 20.0;
-            let mix = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * k).round() as u8;
-            (mix(c.0), mix(c.1), mix(c.2), 255)
-        })
-        .find(|&m| (luminance(m) + 0.05) / 0.05 >= 7.0)
-        .unwrap_or(WHITE)
+pub fn readable_on_black((r, g, b, _): Rgba) -> Rgba {
+    let [r, g, b] = yggdrasil_conf::contrast::toward([r, g, b], &[[0; 3]], 7.0);
+    (r, g, b, 255)
 }
 
 /// The text size factor for a picture `h` high: the look's, as far as the sign-in still fits (Split's column is about 320
@@ -252,8 +309,7 @@ fn flat(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
     p
 }
 
-fn avatar(pix: &mut Pixmap, s: &Scene, cx: f32, cy: f32, r: f32) {
-    let ink = ink(s);
+fn avatar(pix: &mut Pixmap, s: &Scene, ink: &Ink, cx: f32, cy: f32, r: f32) {
     fill_circle(pix, cx, cy, r + 3.0, ink.or((255, 255, 255, 60), WHITE));
     match (s.avatar, s.initials) {
         (None, Some(letters)) => {
@@ -334,13 +390,12 @@ pub fn full_name(account: &str) -> String {
 }
 
 /// The password field: dots, or a hint. In high contrast: black, outlined in white.
-fn field(pix: &mut Pixmap, s: &Scene, x: f32, y: f32, w: f32, h: f32) {
-    let ink = ink(s);
+fn field(pix: &mut Pixmap, s: &Scene, ink: &Ink, (x, y, w, h): Area) {
     if ink.hc {
         fill_rounded(pix, x, y, w, h, h / 2.6, BLACK);
         draw::stroke_rounded(pix, (x + 1.0, y + 1.0, w - 2.0, h - 2.0), h / 2.6, 2.0, WHITE);
     } else {
-        fill_rounded(pix, x, y, w, h, h / 2.6, (255, 255, 255, 30));
+        fill_rounded(pix, x, y, w, h, h / 2.6, ink.fill);
     }
     if s.dots == 0 {
         let hint = if s.waiting { "Please wait..." } else { "Password" };
@@ -363,16 +418,20 @@ fn field(pix: &mut Pixmap, s: &Scene, x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
-fn message(pix: &mut Pixmap, s: &Scene, x: f32, y: f32, size: f32) {
+fn message(pix: &mut Pixmap, s: &Scene, ink: &Ink, x: f32, y: f32, size: f32) {
     if !s.message.is_empty() {
-        let ink = ink(s);
         draw::draw_text(pix, &s.fonts.regular, size, x, y, if s.hint { ink.hint } else { ink.error }, s.message);
     }
 }
 
-/// Draws a design; where its password field is (x, y, w, h), for the on-screen keyboard's button beside it (osk.rs).
-pub fn paint(d: Design, pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
+/// A place in the picture: x, y, w, h.
+pub type Area = (f32, f32, f32, f32);
+
+/// Draws a design; where its password field is, for the on-screen keyboard's button beside it (osk.rs).
+pub fn paint(d: Design, pix: &mut Pixmap, s: &Scene) -> Area {
     let field = match d {
+        Design::Characters => characters(pix, s),
+        Design::Doors => doors(pix, s),
         Design::Split => split(pix, s),
         Design::Classic => classic(pix, s),
         Design::Zen => zen(pix, s),
@@ -398,8 +457,8 @@ pub struct Hits {
 pub fn paint_all(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> Hits {
     let (w, h) = (pix.width(), pix.height());
     let k = s.look.text;
-    let ink = ink(s);
-    let colours = osk::Colours { high_contrast: ink.hc, accent: ink.accent, on_accent: ink.on_accent };
+    let ink = if d == Design::Doors { paper_ink(s) } else { ink(s) };
+    let colours = keyboard_colours(&ink);
     let mut hits = Hits { design_h: h as f32, ..Default::default() };
     let field = match kb.shown.then(|| kb.area(w as f32, h as f32, k)) {
         Some((_, top, _, _)) => {
@@ -407,7 +466,11 @@ pub fn paint_all(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> 
             let Some(mut upper) = Pixmap::new(w, top_h) else { return hits };
             let field = paint(d, &mut upper, s);
             let bg = ink.or((12, 9, 22, 255), BLACK);
-            pix.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
+            // (clear above it where the characters fall)
+            pix.fill(Color::TRANSPARENT);
+            if let Some(strip) = Rect::from_xywh(0.0, top_h as f32, w as f32, (h - top_h) as f32) {
+                pix.fill_rect(strip, &flat(bg.0, bg.1, bg.2, 255), Transform::identity(), None);
+            }
             pix.draw_pixmap(0, 0, upper.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
             hits.keys = kb.layout(w as f32, h as f32, k);
             hits.design_h = top_h as f32;
@@ -419,6 +482,10 @@ pub fn paint_all(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> 
     hits.osk_button = osk::button_rect(field, w as f32, k);
     osk::draw_button(pix, hits.osk_button, kb.shown, &colours);
     hits
+}
+
+fn keyboard_colours(ink: &Ink) -> osk::Colours {
+    osk::Colours { high_contrast: ink.hc, accent: ink.accent, on_accent: ink.on_accent, button: (ink.fill, ink.text) }
 }
 
 /// The power buttons' height, the room around them and between them, and their text size (the login screen's drop-downs,
@@ -465,6 +532,10 @@ fn power_buttons(pix: &mut Pixmap, s: &Scene) {
             (false, false) => (255, 255, 255, 26),
             (false, true) => BLACK,
         };
+        if s.characters.is_some() {
+            // (or the characters behind it run into its word)
+            fill_rounded(pix, x, y, w, h, h / 2.0, QUIET);
+        }
         fill_rounded(pix, x, y, w, h, h / 2.0, fill);
         if ink.hc && !b.asking {
             draw::stroke_rounded(pix, (x + 1.0, y + 1.0, w - 2.0, h - 2.0), (h - 2.0) / 2.0, 2.0, WHITE);
@@ -522,12 +593,12 @@ fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     // who, and the field
     let margin = 56.0 * t;
     let left = px + margin;
-    avatar(pix, s, left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t);
+    avatar(pix, s, &ink, left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t);
     draw::draw_text(pix, &s.fonts.regular, 17.0 * t, left, h / 2.0 - 52.0 * t, ink.dim, &s.greeting);
     draw::draw_text(pix, &s.fonts.bold, 30.0 * t, left, h / 2.0 - 18.0 * t, ink.text, s.user);
     let at = (left, h / 2.0 + 26.0 * t, pw - margin * 2.0, 54.0 * t);
-    field(pix, s, at.0, at.1, at.2, at.3);
-    message(pix, s, left, h / 2.0 + 110.0 * t, 16.0 * t);
+    field(pix, s, &ink, at);
+    message(pix, s, &ink, left, h / 2.0 + 110.0 * t, 16.0 * t);
     at
 }
 
@@ -557,9 +628,9 @@ fn classic(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let (fx, fy) = ((w - fw) / 2.0, h * 0.58);
     let uw = draw::text_width(&f.bold, 18.0 * k * t, s.user);
     draw::draw_text(pix, &f.bold, 18.0 * k * t, (w - uw) / 2.0, fy - 26.0 * k * t, ink.or((200, 200, 214, 255), WHITE), s.user);
-    field(pix, s, fx, fy, fw, fh);
+    field(pix, s, &ink, (fx, fy, fw, fh));
     let mw = draw::text_width(&f.regular, 16.0 * t, s.message);
-    message(pix, s, (w - mw) / 2.0, fy + fh + 34.0 * k * t, 16.0 * t);
+    message(pix, s, &ink, (w - mw) / 2.0, fy + fh + 34.0 * k * t, 16.0 * t);
     (fx, fy, fw, fh)
 }
 
@@ -575,9 +646,9 @@ fn zen(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     draw::draw_text(pix, &s.fonts.regular, (h * 0.024).max(15.0), (w - dw) / 2.0, h * 0.38 + h * 0.07, ink.dim, &s.date);
     let fw = (300.0 * t).min(w - 40.0);
     let at = ((w - fw) / 2.0, h * 0.58, fw, 44.0 * t);
-    field(pix, s, at.0, at.1, at.2, at.3);
+    field(pix, s, &ink, at);
     let mw = draw::text_width(&s.fonts.regular, 16.0 * t, s.message);
-    message(pix, s, (w - mw) / 2.0, h * 0.58 + 76.0 * t, 16.0 * t);
+    message(pix, s, &ink, (w - mw) / 2.0, h * 0.58 + 76.0 * t, 16.0 * t);
     at
 }
 
@@ -595,8 +666,306 @@ fn poster(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     draw::draw_text(pix, &s.fonts.bold, size, w - 90.0 - hw.max(mwid) + (hw.max(mwid) - mwid), h * 0.30 + size * 0.95, ink.accent, mm);
     draw::draw_text(pix, &s.fonts.regular, (h * 0.022).max(14.0) * t, 72.0, h - 150.0 * t, ink.dim, &s.date);
     let at = (72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t);
-    field(pix, s, at.0, at.1, at.2, at.3);
-    message(pix, s, 72.0, h - 40.0 * t, 16.0 * t);
+    field(pix, s, &ink, at);
+    message(pix, s, &ink, 72.0, h - 40.0 * t, 16.0 * t);
+    at
+}
+
+/// The size at which `text` takes no more than `room`, `size` at most.
+fn fitting(font: &ab_glyph::FontVec, size: f32, text: &str, room: f32) -> f32 {
+    size.min(size * room / draw::text_width(font, size, text).max(1.0))
+}
+
+fn centred(pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, (cx, cy): (f32, f32), room: f32, c: Rgba, text: &str) {
+    let size = fitting(font, size, text, room);
+    draw::draw_text(pix, font, size, cx - draw::text_width(font, size, text) / 2.0, cy, c, text);
+}
+
+/// A ground of colour `c`, whole within its corners of radius `r`, and fainter and fainter over the `wide` pixels around it. Pixel by
+/// pixel: many layers over each other took most of the picture's time, which every typed letter needs again.
+fn soft_ground(pix: &mut Pixmap, (x, y, w, h): Area, r: f32, wide: f32, c: Rgba) {
+    let shade = |alpha: f32| [c.0, c.1, c.2, 255].map(|v| (f32::from(v) * alpha).round() as u8);
+    let shades: Vec<[u8; 4]> = (0..=256).map(|i| shade(1.0 - 0.026f32.powf(1.0 - i as f32 / 256.0))).collect();
+    let across = |at: u32, from: f32, long: f32| (at as f32 + 0.5 - from - long / 2.0).abs() - long / 2.0 + r;
+    // (on a very narrow screen there may be nothing of it)
+    let part = |from: f32, long: f32, all: u32| {
+        let end = ((from + long + wide).ceil() as usize).min(all as usize);
+        ((from - wide).max(0.0) as usize).min(end)..end
+    };
+    let (width, columns, rows) = (pix.width() as usize, part(x, w, pix.width()), part(y, h, pix.height()));
+    for row in rows {
+        let down = across(row as u32, y, h);
+        let line = &mut pix.data_mut()[row * width * 4..][..width * 4];
+        for (i, d) in line.as_chunks_mut::<4>().0[columns.clone()].iter_mut().enumerate() {
+            let side = across((columns.start + i) as u32, x, w);
+            let out = if side > 0.0 && down > 0.0 { side.hypot(down) } else { side.max(down) } - r;
+            if out <= 0.0 {
+                *d = shade(1.0);
+            } else if out < wide {
+                rain::over(d, &shades[(out / wide * 256.0) as usize]);
+            }
+        }
+    }
+}
+
+/// The ground of what is written among the falling characters.
+const QUIET: Rgba = (5, 3, 10, 255);
+
+/// The falling characters, and in the middle a quiet dark ground with the logo, the clock and the field: they fade out toward it.
+fn characters(pix: &mut Pixmap, s: &Scene) -> Area {
+    // (what the on-screen keyboard's button takes beside the field, osk.rs)
+    let button = 48.0 * s.look.text.clamp(1.0, 2.5);
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let (ink, t) = (ink(s), text_scale(s, h));
+    let extra = s.characters;
+    let ground = ink.or(QUIET, BLACK);
+    let colour = |(r, g, b, a): Rgba| Color::from_rgba8(r, g, b, a);
+    if ink.hc {
+        pix.fill(colour(ground));
+    } else if s.falling {
+        pix.fill(Color::TRANSPARENT);
+    } else {
+        pix.fill(colour((ground.2, ground.1, ground.0, 255))); // (they are in the buffer's order of bytes)
+        if let Some(atlas) = extra.and_then(|e| e.atlas.as_ref()) {
+            let size = (pix.width(), pix.height());
+            rain::Rain::new(atlas, size, 1).draw(atlas, pix.data_mut(), size, None);
+        }
+        for p in pix.pixels_mut() {
+            *p = tiny_skia::PremultipliedColorU8::from_rgba(p.blue(), p.green(), p.red(), p.alpha()).unwrap_or(*p);
+        }
+    }
+    // from top to bottom, each part with the room above it
+    // (no smaller than reads well, as long as there is room for all but the logo)
+    let k = (h / 900.0).clamp(0.5, 1.6).max(0.8f32.min(h / (164.0 + 184.0 * t)));
+    let pad = 30.0 * k;
+    let (time, date, name, at_field, said) = (104.0 * k, 34.0 * k * t, 58.0 * k * t, 50.0 * k * t, 42.0 * k * t);
+    let texts = time + date + name + at_field + said;
+    // (the logo gives way first, and the clock next: the field is always there)
+    let logo = extra.and_then(|e| e.logo.as_ref()).filter(|_| texts + 2.0 * pad + 120.0 * k <= h);
+    let logo_h = if logo.is_some() { 120.0 * k } else { 0.0 };
+    let fw = (330.0 * k * t).min(w - 40.0 - 2.0 * button);
+    let cw = (fw + 2.0 * pad + 96.0 * k * t).min(w);
+    let ch = (logo_h + texts + 2.0 * pad).min(h);
+    let top = (h - ch) / 2.0;
+    // (as far as the power buttons, when it is so high that it comes beside them)
+    let labels: Vec<&str> = s.power.iter().map(|b| b.label).collect();
+    let end = match power_layout(s.fonts, w, h, &labels, power_scale(&s.look)).first() {
+        Some(first) if top + ch > first.1 - POWER_GAP => first.0 - POWER_GAP,
+        _ => w,
+    };
+    let cx = (w / 2.0).min(end - button - fw / 2.0).max(20.0 + fw / 2.0);
+    if !ink.hc {
+        soft_ground(pix, (cx - cw / 2.0, top, cw, ch), 24.0 * k, 90.0 * k, ground);
+    }
+    let mut y = top + pad;
+    if let Some(l) = logo {
+        // (as high as its light part: around the logo is a faint glow, which may reach under the clock)
+        let light = l.pixels().chunks(l.width() as usize).map(|row| row.iter().any(|p| p.red().max(p.green()).max(p.blue()) > 120));
+        let rows: Vec<usize> = light.enumerate().filter(|(_, light)| *light).map(|(i, _)| i).collect();
+        let (from, to) = (rows.first().map_or(0, |r| *r), rows.last().map_or(l.height() as usize, |r| r + 1));
+        let sc = ((logo_h - 16.0 * k) / (to - from) as f32).min((cw - 2.0 * pad) / l.width() as f32);
+        let paint = PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() };
+        let place = Transform::from_scale(sc, sc).post_translate(cx - l.width() as f32 * sc / 2.0, y - from as f32 * sc);
+        pix.draw_pixmap(0, 0, l.as_ref(), &paint, place, None);
+        y += logo_h;
+    }
+    let room = cw - 2.0 * pad;
+    // (with little height the clock is what is left out)
+    if y + texts <= h {
+        centred(pix, &s.fonts.bold, 88.0 * k, (cx, y + time / 2.0), room, ink.text, &s.time);
+        centred(pix, &s.fonts.regular, 19.0 * k * t, (cx, y + time + date / 2.0), room, ink.dim, &s.date);
+        y += time + date;
+    }
+    centred(pix, &s.fonts.bold, 18.0 * k * t, (cx, y + name - 20.0 * k * t), room, ink.text, s.user);
+    let at = (cx - fw / 2.0, y + name, fw, at_field);
+    field(pix, s, &ink, at);
+    let size = fitting(&s.fonts.regular, 16.0 * k.max(0.9) * t, s.message, cw.min(2.0 * (end - cx)).min(2.0 * cx - 20.0));
+    message(pix, s, &ink, cx - draw::text_width(&s.fonts.regular, size, s.message) / 2.0, at.1 + at.3 + said / 2.0 + 2.0, size);
+    at
+}
+
+/// The parts of the paper doors in a picture this size: they slide away when the right password was typed (opening.rs).
+pub struct Doors {
+    /// The leaf that carries the clock and the field, at the right (the login screen has its drop-downs at the top left), and the
+    /// narrow one at the left edge (none on a narrow screen).
+    pub wide: Area,
+    pub narrow: Option<Area>,
+}
+
+/// The beam above, and the floor boards below.
+fn beam_and_floor(h: f32) -> (f32, f32) {
+    ((h * 0.045).max(16.0).round(), (h * 0.10).max(40.0).round())
+}
+
+impl Doors {
+    pub fn of(w: f32, h: f32, t: f32) -> Doors {
+        let (beam, floor) = beam_and_floor(h);
+        let (y, dh) = (beam, h - beam - floor);
+        let wide = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w).round();
+        let narrow = (w * 0.075).round();
+        // (some of the wallpaper is always to be seen between the two)
+        let other = (w - wide > 5.0 * narrow).then_some((0.0, y, narrow, dh));
+        Doors { wide: (w - wide, y, wide, dh), narrow: other }
+    }
+}
+
+fn block(pix: &mut Pixmap, (x, y, w, h): Area, c: Rgba) {
+    if let Some(r) = Rect::from_xywh(x.round(), y.round(), w.round(), h.round()) {
+        pix.fill_rect(r, &flat(c.0, c.1, c.2, c.3), Transform::identity(), None);
+    }
+}
+
+const WOOD: Rgba = (74, 51, 38, 255);
+const DARK_WOOD: Rgba = (44, 30, 23, 255);
+
+/// One leaf: paper in a wooden frame, with a lattice of fine strips above and below `quiet` (the part, from its top, that is written on).
+fn leaf(pix: &mut Pixmap, s: &Scene, (x, y, w, h): Area, quiet: Option<(f32, f32)>) {
+    let frame = (h * 0.014).clamp(8.0, 18.0).round();
+    if s.look.high_contrast {
+        block(pix, (x, y, w, h), BLACK);
+        draw::stroke_rounded(pix, (x + 1.0, y + 1.0, w - 2.0, h - 2.0), 0.0, 2.0, WHITE);
+        return;
+    }
+    block(pix, (x, y, w, h), if s.evening { DARK_WOOD } else { WOOD });
+    let (px, py, pw, ph) = (x + frame, y + frame, w - 2.0 * frame, h - 2.0 * frame);
+    if s.evening {
+        let (at, c) = (|y: f32| Point::from_xy(0.0, y), |c: Rgba| Color::from_rgba8(c.0, c.1, c.2, c.3));
+        let half = (ph / 2.0).round();
+        gradient(pix, px, py, pw, half, (at(py), c(UNLIT)), (at(py + half), c(LAMPLIT)));
+        gradient(pix, px, py + half, pw, ph - half, (at(py + half), c(LAMPLIT)), (at(py + ph), c(UNLIT)));
+    } else {
+        block(pix, (px, py, pw, ph), PAPER);
+    }
+    // a shoji's strips: cells a little higher than wide, four beside each other in the wide leaf
+    let strip = if s.evening { (38, 27, 20, 255) } else { (150, 118, 92, 255) };
+    let columns = (pw / 130.0).round().max(1.0);
+    let rows = (ph / (pw / columns * 1.05)).round().max(1.0);
+    let cell = ph / rows;
+    let (from, to) = quiet.map_or((ph, ph), |(a, b)| ((a / cell).floor().max(0.0) * cell, ph - ((ph - b) / cell).floor().max(0.0) * cell));
+    for (top, bottom) in [(0.0, from), (to, ph)] {
+        if bottom - top < 1.0 {
+            continue;
+        }
+        for c in 1..columns as u32 {
+            block(pix, (px + pw * c as f32 / columns - 1.0, py + top, 2.0, bottom - top), strip);
+        }
+        let mut row = top;
+        while row <= bottom + 0.5 {
+            // (the frame is there at the leaf's own ends)
+            if row > 0.5 && row < ph - 0.5 {
+                block(pix, (px, py + row - 1.0, pw, 2.0), strip);
+            }
+            row += cell;
+        }
+    }
+}
+
+/// Paper doors that stand open to the wallpaper, as to a garden: a beam above, floor boards below. What is written stands on the paper
+/// of the right one, which is plain there. Rectangles only, so that it costs little.
+fn doors(pix: &mut Pixmap, s: &Scene) -> Area {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let (ink, t) = (paper_ink(s), text_scale(s, h));
+    outside(pix, s);
+    let parts = Doors::of(w, h, t);
+    if !ink.hc {
+        shades(pix, &parts);
+    }
+    leaves(pix, s, &parts, &ink, t)
+}
+
+/// What the doors stand open to: the wallpaper, the beam above it and the floor boards.
+fn outside(pix: &mut Pixmap, s: &Scene) {
+    background(pix, s, 0);
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let (beam, floor) = beam_and_floor(h);
+    if !s.look.high_contrast {
+        block(pix, (0.0, 0.0, w, beam), DARK_WOOD);
+        block(pix, (0.0, h - floor, w, floor), WOOD);
+        // three boards, and the groove that the doors run in
+        for i in 0..3 {
+            block(pix, (0.0, h - floor + floor * i as f32 / 3.0, w, 2.0), DARK_WOOD);
+        }
+    }
+}
+
+/// How far the doors' shadow falls on what lies outside.
+fn shade(h: f32) -> f32 {
+    (h * 0.02).max(10.0).round()
+}
+
+fn shades(pix: &mut Pixmap, parts: &Doors) {
+    let wide = shade(pix.height() as f32);
+    let (to, y, _, h) = parts.wide;
+    let from = parts.narrow.map(|n| (n.2, 110, 0));
+    for (x, a, b) in [Some((to - wide, 0, 110)), from].into_iter().flatten() {
+        let at = |x: f32| Point::from_xy(x, 0.0);
+        let ends = ((at(x), Color::from_rgba8(0, 0, 0, a)), (at(x + wide), Color::from_rgba8(0, 0, 0, b)));
+        gradient(pix, x, y, wide, h, ends.0, ends.1);
+    }
+}
+
+/// One of the paper doors with its shadow, and where it stands.
+pub type DoorPicture = ((u32, u32), Pixmap);
+
+/// The paper doors for opening them, as `paint_all` draws them without the on-screen keyboard: what they stand open to, and each.
+pub fn doors_apart(s: &Scene, w: u32, h: u32) -> Option<(Pixmap, Vec<DoorPicture>)> {
+    let (mut rest, mut all) = (Pixmap::new(w, h)?, Pixmap::new(w, h)?);
+    outside(&mut rest, s);
+    let t = text_scale(s, h as f32);
+    let parts = Doors::of(w as f32, h as f32, t);
+    shades(&mut all, &parts);
+    let ink = paper_ink(s);
+    let field = leaves(&mut all, s, &parts, &ink, t);
+    osk::draw_button(&mut all, osk::button_rect(field, w as f32, s.look.text), false, &keyboard_colours(&ink));
+    let wide = shade(h as f32) as u32;
+    let (top, high) = (parts.wide.1 as u32, parts.wide.3 as u32);
+    let cut = |x: u32, to: u32| Some(((x, top), all.clone_rect(tiny_skia::IntRect::from_xywh(x as i32, top as i32, to - x, high)?)?));
+    let mut leaves = vec![cut((parts.wide.0 as u32).saturating_sub(wide), w)?];
+    if let Some(n) = parts.narrow {
+        leaves.push(cut(0, n.2 as u32 + wide)?);
+    }
+    Some((rest, leaves))
+}
+
+/// The doors themselves, and what is written on the wide one, around its middle.
+fn leaves(pix: &mut Pixmap, s: &Scene, parts: &Doors, ink: &Ink, t: f32) -> Area {
+    let h = pix.height() as f32;
+    let (x, top, lw, lh) = parts.wide;
+    let clock = (h * 0.11).clamp(44.0, 150.0);
+    let margin = 56.0 * t.min(lw / 420.0);
+    let (left, room) = (x + margin, lw - 2.0 * margin);
+    // (what is written has this much above its middle and below it: with little height it goes down, then the time takes the greeting's
+    // place, and at last only the name is left above the field)
+    let (above, below) = (200.0 * t + clock * 1.35, 135.0 * t);
+    let small = lh < above + below;
+    let mid = top + if small { lh / 2.0 } else { above.max(lh / 2.0) };
+    let clock_y = mid - 190.0 * t - clock * 0.75;
+    let quiet = (clock_y - clock * 0.6 - top, mid + below - top);
+    leaf(pix, s, parts.wide, Some(if small { (0.0, lh) } else { quiet }));
+    if let Some(n) = parts.narrow {
+        leaf(pix, s, n, None);
+    }
+    if !small {
+        let size = fitting(&s.fonts.bold, clock, &s.time, room);
+        draw::draw_text(pix, &s.fonts.bold, size, left, clock_y, ink.text, &s.time);
+        let size = fitting(&s.fonts.regular, 19.0 * t, &s.date, room);
+        draw::draw_text(pix, &s.fonts.regular, size, left, clock_y + clock * 0.72, ink.dim, &s.date);
+    }
+    let low = lh / 2.0 < 140.0 * t;
+    let (beside, name_y, said_y) =
+        if low { (left, mid - 42.0 * t, mid + 50.0 * t) } else { (left + 88.0 * t, mid - 78.0 * t, mid + 62.0 * t) };
+    let fit = |font, size: f32, text: &str| fitting(font, size, text, left + room - beside);
+    if !low {
+        avatar(pix, s, ink, left + 36.0 * t, mid - 92.0 * t, 36.0 * t);
+        let line = if small { format!("{}  {}", s.time, s.date) } else { s.greeting.clone() };
+        draw::draw_text(pix, &s.fonts.regular, fit(&s.fonts.regular, 16.0 * t, &line), beside, mid - 108.0 * t, ink.dim, &line);
+    }
+    draw::draw_text(pix, &s.fonts.bold, fit(&s.fonts.bold, 26.0 * t, s.user), beside, name_y, ink.text, s.user);
+    // (the on-screen keyboard's button stands beside it, on the paper too)
+    let at = (left, mid - 22.0 * t, room - 48.0 * t, 54.0 * t);
+    field(pix, s, ink, at);
+    let size = fitting(&s.fonts.regular, 16.0 * t, s.message, room);
+    message(pix, s, ink, left, said_y, size);
     at
 }
 
@@ -731,6 +1100,14 @@ pub fn accent() -> (u8, u8, u8, u8) {
 mod tests {
     use super::*;
 
+    /// (what the falling characters ask for on a screen 64 points wide at 250 % text)
+    #[test]
+    fn a_ground_that_lies_beside_the_picture_is_left_out() {
+        let mut pix = Pixmap::new(64, 48).unwrap();
+        soft_ground(&mut pix, (128.0, 0.0, -192.0, 48.0), 19.0, 72.0, QUIET);
+        assert!(pix.data().iter().all(|b| *b == 0));
+    }
+
     #[test]
     fn initials_come_from_the_full_name_else_the_account() {
         assert_eq!(initials("Example User", "example").as_deref(), Some("EU"));
@@ -764,6 +1141,9 @@ mod tests {
             power: &[],
             field_focus: true,
             look,
+            characters: None,
+            falling: false,
+            evening: true,
         };
         paint(Design::Split, &mut pix, &scene);
         pix
@@ -782,15 +1162,17 @@ mod tests {
             (c.red(), c.green(), c.blue())
         };
         let accent = (40, 160, 120);
-        // the initials on the accent: the accent left of the letters and above them, white in them somewhere
+        let [r, g, b] = yggdrasil_conf::contrast::INK;
+        // the initials on the accent: the accent left of the letters and above them, near-black (it reads better on this one than
+        // white does) in them somewhere
         let p = split_with(&fonts, None, Some("EU"), Look::default());
         assert_eq!(at(&p, cx - 34, cy), accent);
         assert_eq!(at(&p, cx, cy - 32), accent);
-        assert!((cx - 20..cx + 20).any(|x| at(&p, x, cy) == (255, 255, 255)), "the letters are drawn");
+        assert!((cx - 20..cx + 20).any(|x| at(&p, x, cy) == (r, g, b)), "the letters are drawn");
         // no letters: a person, head and shoulders, on the accent
         let p = split_with(&fonts, None, None, Look::default());
-        assert_eq!(at(&p, cx, cy - 9), (255, 255, 255), "the head");
-        assert_eq!(at(&p, cx, cy + 32), (255, 255, 255), "the shoulders");
+        assert_eq!(at(&p, cx, cy - 9), (r, g, b), "the head");
+        assert_eq!(at(&p, cx, cy + 32), (r, g, b), "the shoulders");
         assert_eq!(at(&p, cx - 34, cy - 20), accent);
         // a picture is drawn, cut to the circle (it was not before: a mask of another size draws nothing)
         let mut red = Pixmap::new(80, 60).unwrap();
@@ -807,7 +1189,7 @@ mod tests {
             eprintln!("skipped: no fonts (fc-match)");
             return;
         };
-        for (d, ..) in ALL {
+        for (_, d) in ALL {
             for look in [Look::default(), Look { text: 1.5, high_contrast: true }] {
                 for (w, h) in [(1280, 720), (1920, 1080), (800, 1280)] {
                     let mut pix = Pixmap::new(w, h).unwrap();
@@ -829,6 +1211,9 @@ mod tests {
                         power: &[],
                         field_focus: true,
                         look,
+                        characters: None,
+                        falling: false,
+                        evening: true,
                     };
                     let hidden = paint_all(d, &mut pix, &scene, &osk::Keyboard::default());
                     assert!(hidden.keys.is_empty() && hidden.design_h == h as f32);
@@ -852,7 +1237,7 @@ mod tests {
     fn the_accent_in_high_contrast_reads_at_seven_to_one_on_black() {
         for a in [(40, 160, 120, 255), (124, 84, 214, 255), (0, 0, 0, 255), (200, 30, 30, 255), (20, 40, 200, 255)] {
             let r = readable_on_black(a);
-            assert!((luminance(r) + 0.05) / 0.05 >= 7.0, "{a:?} became {r:?}");
+            assert!(yggdrasil_conf::contrast::ratio([r.0, r.1, r.2], [0; 3]) >= 7.0, "{a:?} became {r:?}");
         }
         assert_eq!(readable_on_black((250, 250, 250, 255)), (250, 250, 250, 255), "bright enough already");
         assert_eq!(
@@ -886,5 +1271,397 @@ mod tests {
         // the usual look at the same place: no circle there (it is smaller and lower)
         let usual = split_with(&fonts, None, Some("EU"), Look::default());
         assert_ne!(at(&usual, cx, cy - 50), (40, 160, 120));
+    }
+
+    fn usual(fonts: &Fonts, look: Look) -> Scene<'_> {
+        Scene {
+            fonts,
+            user: "example",
+            dots: 4,
+            waiting: false,
+            message: "Wrong password",
+            hint: false,
+            time: "23:58".into(),
+            date: "Wednesday, 30 September 2026".into(),
+            greeting: "Good afternoon,".into(),
+            wall: None,
+            blurred: None,
+            avatar: None,
+            initials: Some("E"),
+            accent: (40, 160, 120, 255),
+            power: &[],
+            field_focus: true,
+            look,
+            characters: None,
+            falling: false,
+            evening: false,
+        }
+    }
+
+    /// (the last two are what the on-screen keyboard leaves of 1280x720 and of 640x360)
+    const SIZES: [(u32, u32); 8] = [(3440, 1440), (1920, 1080), (1366, 768), (1024, 600), (800, 1280), (640, 360), (1280, 440), (640, 198)];
+
+    fn looks() -> impl Iterator<Item = Look> {
+        [1.0, 1.5, 2.5].into_iter().flat_map(|text| [false, true].map(|high_contrast| Look { text, high_contrast }))
+    }
+
+    #[test]
+    fn what_stands_on_the_paper_reads_by_day_and_in_the_evening() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for (evening, paper) in [(false, PAPER), (true, LAMPLIT), (true, UNLIT)] {
+            let ink = paper_ink(&Scene { evening, ..usual(&fonts, Look::default()) });
+            // (some of what lies under a colour shows through it: the field's ground lies over the paper)
+            let over =
+                |under: u8, c: u8, alpha: u8| ((u32::from(c) * u32::from(alpha) + u32::from(under) * (255 - u32::from(alpha))) / 255) as u8;
+            let f = ink.fill;
+            let field = (over(paper.0, f.0, f.3), over(paper.1, f.1, f.3), over(paper.2, f.2, f.3), 255);
+            for (what, c, ground) in [
+                ("the time", ink.text, paper),
+                ("the date", ink.dim, paper),
+                ("a message", ink.error, paper),
+                ("the field's words", ink.hint, field),
+                ("the dots", ink.text, field),
+            ] {
+                let c = [over(ground.0, c.0, c.3), over(ground.1, c.1, c.3), over(ground.2, c.2, c.3)];
+                let ratio = yggdrasil_conf::contrast::ratio(c, [ground.0, ground.1, ground.2]);
+                assert!(ratio >= 4.5, "{what} on {paper:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_doors_keep_their_words_and_opened_they_are_the_same_picture() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for look in looks() {
+            for (w, h) in SIZES {
+                for evening in [false, true] {
+                    let s = Scene { evening, ..usual(&fonts, look) };
+                    let (mut pix, mut blank) = (Pixmap::new(w, h).unwrap(), Pixmap::new(w, h).unwrap());
+                    let nothing = Scene {
+                        user: "",
+                        dots: 0,
+                        message: "",
+                        time: String::new(),
+                        date: String::new(),
+                        greeting: String::new(),
+                        initials: None,
+                        field_focus: false,
+                        evening,
+                        ..usual(&fonts, look)
+                    };
+                    paint_all(Design::Doors, &mut pix, &s, &osk::Keyboard::default());
+                    let field = doors(&mut blank, &nothing);
+                    osk::draw_button(&mut blank, osk::button_rect(field, w as f32, look.text), false, &keyboard_colours(&paper_ink(&s)));
+                    let Doors { wide: paper, narrow } = Doors::of(w as f32, h as f32, text_scale(&s, h as f32));
+                    let what = format!("{look:?} {w}x{h}");
+                    // what is to be seen between the two is at least four times the narrow one
+                    assert!(narrow.is_none_or(|n| paper.0 - n.2 >= 4.0 * n.2), "{what}: {narrow:?} beside {paper:?}");
+                    assert!(narrow.is_some() || w < 1920 || look.text > 1.0, "{what}");
+                    assert!(field.0 > paper.0 && field.0 + field.2 < w as f32 && field.1 > paper.1, "{what}: {field:?} in {paper:?}");
+                    assert!(field.1 + field.3 < paper.1 + paper.3, "{what}: {field:?} in {paper:?}");
+                    // (18: the widest frame)
+                    let b = osk::button_rect(field, w as f32, look.text);
+                    assert!(b.0 > paper.0 && b.0 + b.2 <= w as f32 - 18.0 && b.1 + b.3 < paper.1 + paper.3, "{what}: {b:?} in {paper:?}");
+                    // all that is said stands on the paper, within the frame
+                    let (x, y, right, bottom) = differs(&pix, &blank).unwrap();
+                    let inside = x as f32 >= paper.0 + 8.0 && y as f32 >= paper.1 + 8.0 && right as f32 <= w as f32 - 8.0;
+                    assert!(inside && bottom as f32 <= paper.1 + paper.3 - 8.0, "{what}: {:?} in {paper:?}", (x, y, right, bottom));
+                    // and the time is there as long as there is room for more than the name
+                    let mut later = Pixmap::new(w, h).unwrap();
+                    paint_all(
+                        Design::Doors,
+                        &mut later,
+                        &Scene { time: "11:11".into(), evening, ..usual(&fonts, look) },
+                        &osk::Keyboard::default(),
+                    );
+                    let room = paper.3 / 2.0 >= 140.0 * text_scale(&s, h as f32);
+                    assert_eq!(differs(&pix, &later).is_some(), room, "{what}");
+                    assert!(room || h == 198 || look.text > 1.0, "{what}");
+                    if look.high_contrast {
+                        continue; // (it is not opened there)
+                    }
+                    let (mut rest, leaves) = doors_apart(&s, w, h).unwrap();
+                    for ((x, y), p) in &leaves {
+                        rest.draw_pixmap(*x as i32, *y as i32, p.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                    }
+                    // (their shadow is drawn over what lies outside in one step or in two: a shade of rounding)
+                    let far = rest.data().iter().zip(pix.data()).map(|(a, b)| a.abs_diff(*b)).enumerate().max_by_key(|d| d.1).unwrap();
+                    let at = (far.0 / 4 % w as usize, far.0 / 4 / w as usize);
+                    assert!(far.1 <= 2, "{what}, evening {evening}: {} at {at:?}", far.1);
+                }
+            }
+        }
+    }
+
+    /// The part of two pictures of one size in which they are not the same: from where to where.
+    fn differs(a: &Pixmap, b: &Pixmap) -> Option<(u32, u32, u32, u32)> {
+        let places = a.pixels().iter().zip(b.pixels()).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i as u32);
+        places.map(|i| (i % a.width(), i / a.width())).fold(None, |r, (x, y)| {
+            let (x0, y0, x1, y1) = r.unwrap_or((x, y, x, y));
+            Some((x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)))
+        })
+    }
+
+    /// The falling characters' login screen: the field, its button and the message beside the power buttons, and no character runs
+    /// into a button's word.
+    #[test]
+    fn the_quiet_middle_makes_room_for_the_power_buttons() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let power = ["Suspend", "Restart", "Shut down"].map(|label| PowerButton { label, focused: false, asking: false });
+        let labels = power.each_ref().map(|b| b.label);
+        let ch = Design::Characters.characters((40, 160, 120, 255)).unwrap();
+        // (with the on-screen keyboard too: what is left of 1366x768, 1280x720 and 1024x768)
+        for (w, h) in [(1366u32, 768u32), (1280, 720), (1024, 600), (800, 1280), (1080, 1920), (1366, 422), (1280, 440), (1024, 428)] {
+            for text in [1.0, 1.5, 1.75, 2.0, 2.5] {
+                let look = Look { text, high_contrast: false };
+                let hint = "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user";
+                let of = |message, characters| Scene { message, characters, power: &power, ..usual(&fonts, look) };
+                let (mut said, mut silent, mut plain) =
+                    (Pixmap::new(w, h).unwrap(), Pixmap::new(w, h).unwrap(), Pixmap::new(w, h).unwrap());
+                let field = characters(&mut said, &of(hint, Some(&ch)));
+                characters(&mut silent, &of("", Some(&ch)));
+                let message = differs(&said, &silent).map(|(x, y, r, b)| (x as f32, y as f32, (r - x) as f32, (b - y) as f32)).unwrap();
+                let button = osk::button_rect(field, w as f32, text);
+                let apart = |a: Area, b: Area| a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1;
+                let what = format!("{w}x{h}, text {text}");
+                assert!(apart(message, button), "{what}: {message:?} and the keyboard's button {button:?}");
+                paint(Design::Characters, &mut said, &of("", Some(&ch)));
+                paint(Design::Characters, &mut plain, &of("", None));
+                for b in power_layout(&fonts, w as f32, h as f32, &labels, power_scale(&look)) {
+                    for part in [field, button, message] {
+                        assert!(apart(part, b), "{what}: {part:?} and the power button {b:?}");
+                    }
+                    for y in b.1 as u32 + 1..(b.1 + b.3) as u32 - 1 {
+                        for x in (b.0 + b.3 / 2.0) as u32..(b.0 + b.2 - b.3 / 2.0) as u32 {
+                            // (the quiet ground fades out in steps, each rounded)
+                            let c = |p: &Pixmap| p.pixel(x, y).map(|c| [c.red(), c.green(), c.blue()]).unwrap();
+                            let near = c(&said).iter().zip(c(&plain)).all(|(a, b)| a.abs_diff(b) <= 4);
+                            assert!(near, "{what}: a character shows in {b:?}: {:?} for {:?}", c(&said), c(&plain));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whole in its middle, nothing beyond its edge, and fainter all the way between, also where it leaves the picture.
+    #[test]
+    fn the_soft_ground_fades_outward() {
+        for at in [(100.0, 80.0, 120.0, 60.0), (-30.0, -20.0, 200.0, 90.0)] {
+            let mut pix = Pixmap::new(300, 200).unwrap();
+            pix.fill(Color::WHITE);
+            soft_ground(&mut pix, at, 16.0, 40.0, QUIET);
+            let (x, y, w, h) = at;
+            let red = |x: f32, y: f32| pix.pixel(x as u32, y as u32).unwrap().red();
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            assert_eq!((red(cx, cy), red(x + w - 1.0, cy), red(cx, y + h - 1.0)), (QUIET.0, QUIET.0, QUIET.0), "{at:?}");
+            assert_eq!((red(x + w + 41.0, cy), red(cx, y + h + 41.0), red(x + w + 30.0, y + h + 30.0)), (255, 255, 255), "{at:?}");
+            for way in [|d: f32| (d, 0.0), |d: f32| (0.0, d)] {
+                let shades: Vec<u8> = (0..40)
+                    .map(|d| way(d as f32))
+                    .map(|(a, b)| red(if a > 0.0 || b == 0.0 { x + w + a } else { cx }, if b > 0.0 { y + h + b } else { cy }))
+                    .collect();
+                assert!(shades.windows(2).all(|s| s[0] <= s[1] && s[1] - s[0] < 40), "{at:?}: {shades:?}");
+            }
+        }
+    }
+
+    /// Nothing that a design says is cut off or runs into something else: the same picture with other words differs only there.
+    #[test]
+    fn the_quiet_middle_holds_all_that_is_said() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for look in looks() {
+            for (w, h) in SIZES {
+                let picture = |s: &Scene| {
+                    let mut pix = Pixmap::new(w, h).unwrap();
+                    let field = characters(&mut pix, s);
+                    (pix, field)
+                };
+                let s = usual(&fonts, look);
+                let (all, field) = picture(&s);
+                assert!(field.0 >= 0.0 && field.0 + field.2 <= w as f32 && field.1 + field.3 <= h as f32, "{look:?} {w}x{h}: {field:?}");
+                let (none, _) = picture(&Scene {
+                    user: "",
+                    dots: 0,
+                    message: "",
+                    time: String::new(),
+                    date: String::new(),
+                    field_focus: false,
+                    ..usual(&fonts, look)
+                });
+                let row = |p: &Pixmap, y: usize| p.data().chunks(w as usize * 4).nth(y).unwrap().to_vec();
+                let ends =
+                    |p: &Pixmap| p.data().chunks(w as usize * 4).flat_map(|r| [r[0], r[1], r[2], r[r.len() - 4]]).collect::<Vec<_>>();
+                let last = h as usize - 1;
+                let edges = row(&all, 0) != row(&none, 0) || row(&all, last) != row(&none, last) || ends(&all) != ends(&none);
+                assert!(!edges, "{look:?} {w}x{h}: something stands at the edge");
+            }
+        }
+    }
+
+    #[test]
+    fn the_characters_fall_under_what_is_said_or_stand_still_in_it() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let accent = (40, 160, 120, 255);
+        let its = Design::Characters.characters(accent).unwrap();
+        assert!(its.atlas.is_some() && Design::Split.characters(accent).is_none());
+        let picture = |falling: bool, high_contrast: bool| {
+            let look = Look { high_contrast, ..Look::default() };
+            let mut pix = Pixmap::new(1280, 720).unwrap();
+            pix.fill(Color::WHITE); // (what was drawn there before)
+            characters(&mut pix, &Scene { characters: Some(&its), falling, ..usual(&fonts, look) });
+            pix
+        };
+        let at = |p: &Pixmap, x: u32, y: u32| p.pixel(x, y).unwrap();
+        // under them there is nothing at the edges, and nothing shows through in the middle
+        let p = picture(true, false);
+        assert_eq!((at(&p, 0, 0).alpha(), at(&p, 1279, 719).alpha(), at(&p, 100, 360).alpha()), (0, 0, 0));
+        assert_eq!((at(&p, 640, 360).alpha(), at(&p, 640, 200).alpha()), (255, 255));
+        // nor when the on-screen keyboard has the lower part
+        let mut p = Pixmap::new(1280, 720).unwrap();
+        p.fill(Color::WHITE);
+        let kb = osk::Keyboard { shown: true, ..Default::default() };
+        let scene = Scene { characters: Some(&its), falling: true, ..usual(&fonts, Look::default()) };
+        paint_all(Design::Characters, &mut p, &scene, &kb);
+        assert_eq!((at(&p, 0, 0).alpha(), at(&p, 1279, 0).alpha(), at(&p, 1, 718).alpha()), (0, 0, 255));
+        // still: the same ones each time, in the accent's green, over the dark ground
+        let p = picture(false, false);
+        assert!(p == picture(false, false));
+        let edge: Vec<_> = (0..720).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| at(&p, x, y)).collect();
+        assert!(edge.iter().all(|c| c.alpha() == 255));
+        assert!(edge.iter().filter(|c| c.green() > 100 && c.green() > c.red().saturating_add(40)).count() > 500, "green characters");
+        assert!(edge.iter().filter(|c| (c.red(), c.green(), c.blue()) == (5, 3, 10)).count() > 50_000, "on the dark ground");
+        // high contrast has none
+        let p = picture(false, true);
+        assert!((0..200).all(|x| (0..720).all(|y| (at(&p, x, y).red(), at(&p, x, y).green()) == (0, 0))));
+    }
+
+    /// The account's name, the time, the date and what the lock says: each of them is seen in both designs, the logo among the
+    /// characters, and behind the clock the paper is plain.
+    #[test]
+    fn all_that_is_said_is_seen() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let of = |c: Color| {
+            let mut logo = Pixmap::new(40, 40).unwrap();
+            logo.fill(c);
+            Characters { atlas: None, logo: Some(logo) }
+        };
+        // (one that is clear takes the same room)
+        let (with, without) = (of(Color::WHITE), of(Color::TRANSPARENT));
+        for d in [Design::Characters, Design::Doors] {
+            let usual = || Scene { characters: Some(&without), ..usual(&fonts, Look::default()) };
+            let drawn = |s: Scene| {
+                let mut pix = Pixmap::new(1280, 720).unwrap();
+                paint(d, &mut pix, &s);
+                pix
+            };
+            let all = drawn(usual());
+            assert!(all != drawn(Scene { user: "another", ..usual() }), "{d:?}: the name");
+            assert!(all != drawn(Scene { message: "", ..usual() }), "{d:?}: what is said");
+            assert!(all != drawn(Scene { time: "11:11".into(), ..usual() }), "{d:?}: the time");
+            assert!(all != drawn(Scene { date: "today".into(), ..usual() }), "{d:?}: the date");
+            let logo = all != drawn(Scene { characters: Some(&with), ..usual() });
+            assert_eq!(logo, d == Design::Characters, "{d:?}: the logo");
+        }
+        let mut pix = Pixmap::new(1280, 720).unwrap();
+        paint(Design::Doors, &mut pix, &Scene { time: String::new(), date: String::new(), ..usual(&fonts, Look::default()) });
+        let (x, y, w, h) = Doors::of(1280.0, 720.0, 1.0).wide;
+        let row = |y: f32| {
+            (x as u32 + 20..(x + w) as u32 - 20).map(move |x| (x, y as u32)).filter(|&(x, y)| {
+                let c = pix.pixel(x, y).unwrap();
+                (c.red(), c.green(), c.blue()) != (PAPER.0, PAPER.1, PAPER.2)
+            })
+        };
+        assert_eq!((100..150).map(|down| row(y + down as f32).count()).sum::<usize>(), 0, "plain paper behind the clock");
+        assert!(row(y + h - 60.0).count() > 0, "and its lattice below");
+    }
+
+    #[test]
+    fn the_quiet_ground_fades_out_alike_on_every_side() {
+        let mut pix = Pixmap::new(200, 200).unwrap();
+        soft_ground(&mut pix, (70.0, 70.0, 60.0, 60.0), 10.0, 40.0, QUIET);
+        let at = |x: u32, y: u32| pix.pixel(x, y).unwrap().alpha();
+        for away in [35, 45, 55, 65] {
+            let sides = [at(away, 100), at(199 - away, 100), at(100, away), at(100, 199 - away)];
+            assert!(sides[0] > 0 && sides[0] < 255 && sides.iter().all(|a| *a == sides[0]), "{away}: {sides:?}");
+        }
+        assert_eq!((at(100, 100), at(20, 100), at(100, 20)), (255, 0, 0));
+    }
+
+    #[test]
+    fn the_doors_wood_is_darker_in_the_evening() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let (x, y, _, h) = Doors::of(1280.0, 720.0, 1.0).wide;
+        let frame = |evening| {
+            let mut pix = Pixmap::new(1280, 720).unwrap();
+            paint(Design::Doors, &mut pix, &Scene { evening, ..usual(&fonts, Look::default()) });
+            let c = pix.pixel(x as u32 + 4, (y + h / 2.0) as u32).unwrap();
+            (c.red(), c.green(), c.blue(), c.alpha())
+        };
+        assert_eq!((frame(false), frame(true)), (WOOD, DARK_WOOD));
+    }
+
+    /// On a low screen the logo among the characters is left out first, then the clock; the field never is.
+    #[test]
+    fn what_a_low_screen_has_no_room_for_is_left_out() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let with = |c: Color| {
+            let mut logo = Pixmap::new(40, 40).unwrap();
+            logo.fill(c);
+            Characters { atlas: None, logo: Some(logo) }
+        };
+        let (seen, clear) = (with(Color::WHITE), with(Color::TRANSPARENT));
+        for (h, logo, clock) in [(400, true, true), (360, false, true), (150, false, false)] {
+            let drawn = |characters, time: &str| {
+                let mut pix = Pixmap::new(800, h).unwrap();
+                let scene = Scene { characters: Some(characters), time: time.into(), ..usual(&fonts, Look::default()) };
+                let field = paint(Design::Characters, &mut pix, &scene);
+                assert!(field.1 >= 0.0 && field.1 + field.3 <= h as f32, "the field at {h}: {field:?}");
+                assert!(field.3 > 39.9 || !clock, "the field at {h} is too small to read: {field:?}");
+                pix
+            };
+            let all = drawn(&clear, "11:11");
+            assert_eq!(all != drawn(&seen, "11:11"), logo, "the logo at {h}");
+            assert_eq!(all != drawn(&clear, "22:22"), clock, "the clock at {h}");
+        }
+    }
+
+    #[test]
+    fn the_characters_and_the_doors_open_and_no_other_does() {
+        assert_eq!(ALL.map(|(_, d)| d).into_iter().filter(|d| d.opens()).collect::<Vec<_>>(), [Design::Characters, Design::Doors]);
+    }
+
+    #[test]
+    fn every_design_there_is_can_be_drawn() {
+        assert_eq!(ALL.map(|d| d.0), yggdrasil_conf::lock::DESIGNS.map(|d| d.id));
+        for (id, d) in ALL {
+            assert_eq!(Design::parse(id), Some(d));
+        }
+        assert_eq!(Design::parse(" Doors "), Some(Design::Doors));
+        assert_eq!(Design::parse("no-such-design"), None);
     }
 }

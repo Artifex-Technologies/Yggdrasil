@@ -2523,31 +2523,24 @@ impl App {
     }
 
     fn lock_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
-        const DESIGNS: [(&str, &str, &str); 4] = [
-            ("split", "Split", "Wallpaper on the left, a frosted sign-in panel on the right"),
-            ("classic", "Classic", "Clock and password field, centred on a dark background"),
-            ("zen", "Zen", "The wallpaper, a small clock and a quiet password field"),
-            ("poster", "Poster", "A huge stacked clock, the field tucked in the corner"),
-        ];
+        use yggdrasil_conf::lock::{self, Design, DESIGNS};
         let cache = yggdrasil_conf::dirs::cache().join("lock-previews");
-        let conf = yggdrasil_conf::dirs::config().join("lock.conf");
-        let current = std::fs::read_to_string(&conf)
-            .ok()
-            .and_then(|t| {
-                t.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "design").map(|(_, v)| v.trim().to_string())
-            })
-            .unwrap_or_else(|| "split".into());
+        let current = lock::chosen();
         if !self.lock_previews_started {
             self.lock_previews_started = true;
             let (dir, ctx2) = (cache.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let _ = std::fs::create_dir_all(&dir);
-                for (id, _, _) in DESIGNS {
+                for Design { id, .. } in DESIGNS {
                     let out = dir.join(format!("{id}.png"));
                     let _ = std::process::Command::new("yggdrasil-lock")
                         .args(["--preview", id, "--size", "1920x1080", "--typed", "6", "--out"])
                         .arg(&out)
                         .status();
+                    // twice the size it is shown at: drawn from the whole picture, the logo and the thin lines break up
+                    if let Ok(whole) = image::open(&out) {
+                        let _ = whole.resize(448, 252, image::imageops::FilterType::Triangle).save(&out);
+                    }
                     ctx2.forget_image(&format!("file://{}", out.display()));
                 }
                 ctx2.request_repaint();
@@ -2558,7 +2551,7 @@ impl App {
             ui.label(RichText::new("Pick how the lock screen looks (Super+L locks the screen).").color(pal.dim));
             ui.add_space(6.0);
         });
-        for (id, name, about) in DESIGNS {
+        for Design { id, name, about } in DESIGNS {
             ui::group(ui, pal, None, |ui| {
                 let design = |ui: &mut egui::Ui| {
                     let img = cache.join(format!("{id}.png"));
@@ -2577,10 +2570,7 @@ impl App {
                         if current == id {
                             ui.label(RichText::new("In use").color(pal.accent));
                         } else if ui::action(ui, pal, "Use").clicked() {
-                            if let Some(d) = conf.parent() {
-                                let _ = std::fs::create_dir_all(d);
-                            }
-                            let _ = std::fs::write(&conf, format!("# Which lock screen design yggdrasil-lock draws (set in Settings > Appearance > Lock screen)\ndesign = {id}\n"));
+                            let _ = lock::choose(id);
                         }
                     });
                 };
@@ -2619,13 +2609,7 @@ impl App {
                 let (rect, r) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::click());
                 ui.painter().circle_filled(rect.center(), 46.0, pal.accent);
                 let initial = a.os.chars().next().unwrap_or('L').to_uppercase().to_string();
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    initial,
-                    egui::FontId::proportional(44.0),
-                    egui::Color32::WHITE,
-                );
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(44.0), pal.on_accent());
                 r
             } else {
                 ui.add(egui::Image::new(format!("file://{}", a.logo)).fit_to_exact_size(vec2(96.0, 96.0)).sense(Sense::click()))
@@ -3385,6 +3369,14 @@ impl App {
                         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, current, *name));
                         if current {
                             ui.painter().circle_stroke(rect.center(), 12.5, egui::Stroke::new(2.0, pal.text));
+                        }
+                        if resp.has_focus() {
+                            ui.painter().rect_stroke(
+                                rect,
+                                CornerRadius::same(6),
+                                yggdrasil_ui::focus::stroke(pal),
+                                egui::StrokeKind::Outside,
+                            );
                         }
                         if resp.on_hover_text(*name).clicked() {
                             accent = Some(*rgb);
@@ -5868,9 +5860,10 @@ fn account_row(ui: &mut egui::Ui, pal: &Palette, first: bool, a: &users::Account
         p.rect_filled(rect.shrink2(vec2(0.0, 3.0)), 8.0, pal.hover);
     }
     let c = egui::pos2(rect.left() + 26.0, rect.center().y);
-    p.circle_filled(c, 17.0, if a.protected { pal.dim } else { pal.accent });
+    let disc = if a.protected { pal.dim } else { pal.accent };
+    p.circle_filled(c, 17.0, disc);
     let initial = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-    p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(15.0), egui::Color32::WHITE);
+    p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(15.0), pal.on(disc));
     let middle = rect.center().y + 0.5;
     p.galley(egui::pos2(rect.left() + LEFT, middle - (apart + title.size().y) / 2.0), title, pal.text);
     p.galley(egui::pos2(rect.left() + LEFT, middle + (apart - about.size().y) / 2.0), about, pal.dim);

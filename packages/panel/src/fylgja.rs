@@ -19,6 +19,7 @@ use crate::media::Media;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{Model, PowerAct, StartAct};
 use crate::started;
+use crate::tones::{self, WHITE};
 use yggdrasil_conf::nightlight;
 use yggdrasil_conf::wallpapers;
 
@@ -923,14 +924,13 @@ pub fn set_volume(target: &Slider, percent: u32) {
 
 // ---------------------------------------------------------------- drawing
 
-const WHITE: Rgba = (255, 255, 255, 255);
 /// Dim text (with high contrast `paint::HC_DIM`).
 fn dim() -> Rgba {
-    paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
+    paint::hc_or(tones::night().dim, paint::HC_DIM)
 }
 /// Faint lines and tracks (with high contrast `paint::HC_LINE`, lines at 3:1).
 fn faint() -> Rgba {
-    paint::hc_or((60, 60, 72, 255), paint::HC_LINE)
+    paint::hc_or(tones::night().line, paint::HC_LINE)
 }
 
 /// Whether there is anything to show: the small card only appears when something is playing.
@@ -1022,7 +1022,7 @@ fn icon_button(
     act: FAct,
 ) {
     if over(pointer, rect) {
-        paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 10.0 * s, (255, 255, 255, 28));
+        paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 10.0 * s, tones::white(28));
     }
     let px = (20.0 * s) as u32;
     if let Some(ic) = icons.get_tinted(icon, px, WHITE) {
@@ -1066,10 +1066,10 @@ fn tile(
     let hc = paint::high_contrast();
     let fill = match (on, hot) {
         (true, true) if hc => paint::accent(255),
-        (true, true) => (140, 100, 226, 255),
+        (true, true) => paint::accent_light(16),
         (true, false) => paint::accent(255),
-        (false, true) => paint::hc_or((44, 44, 54, 255), paint::HC_HOVER),
-        (false, false) => paint::hc_or((30, 30, 38, 255), paint::HC_TILE),
+        (false, true) => paint::hc_or(tones::night().tile_lit, paint::HC_HOVER),
+        (false, false) => paint::hc_or(tones::night().tile, paint::HC_TILE),
     };
     paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 14.0 * s, fill);
     let (x, y, w, h) = rect;
@@ -1077,9 +1077,9 @@ fn tile(
         let line = if on && hot { paint::HC_TEXT } else { paint::HC_LINE };
         paint::stroke_rounded(pix, (x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (h - 1.0) * s, 14.0 * s, s, line);
     }
-    let ink = if on && hc { paint::on_accent() } else { WHITE };
+    let ink = if on { paint::on_accent() } else { WHITE };
     let chev = if more.is_some() { 26.0 } else { 0.0 };
-    paint::fill_circle(pix, (x + 24.0) * s, (y + h / 2.0) * s, 14.0 * s, (255, 255, 255, if on { 40 } else { 20 }));
+    paint::fill_circle(pix, (x + 24.0) * s, (y + h / 2.0) * s, 14.0 * s, tones::at(ink, if on { 40 } else { 20 }));
     if let Some(ic) = icons.get_tinted(icon, (16.0 * s) as u32, ink) {
         paint::draw_pixmap(pix, ic, ((x + 24.0 - 8.0) * s) as i32, ((y + h / 2.0 - 8.0) * s) as i32);
     }
@@ -1093,7 +1093,7 @@ fn tile(
         (y + h / 2.0 + 8.0) * s,
         match (on, hc) {
             (true, true) => ink,
-            (true, false) => (232, 224, 255, 255),
+            (true, false) => tones::at(ink, 215),
             (false, _) => dim(),
         },
         &fit(&fonts.regular, 10.0 * s, sub, room),
@@ -1109,7 +1109,7 @@ fn tile(
                 1.0 * s,
                 (h - 20.0) * s,
                 0.5 * s,
-                paint::hc_or((255, 255, 255, 40), paint::HC_LINE),
+                paint::hc_or(tones::at(ink, 40), paint::HC_LINE),
             );
             if let Some(ic) = icons.get_tinted("pan-down-symbolic", (14.0 * s) as u32, ink) {
                 paint::draw_pixmap(pix, ic, ((c.0 + 6.0) * s) as i32, ((y + h / 2.0 - 7.0) * s) as i32);
@@ -1209,7 +1209,7 @@ fn chevron(pix: &mut Pixmap, s: f32, (x, y): (f32, f32), c: Rgba) {
 
 /// A button with a label and a chevron (its drop-down), lit while the pointer is on it or its list is open.
 fn menu_button(pix: &mut Pixmap, s: f32, fonts: &Fonts, rect: (f32, f32, f32, f32), label: &str, lit: bool) {
-    paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 9.0 * s, (255, 255, 255, if lit { 34 } else { 16 }));
+    paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 9.0 * s, tones::white(if lit { 34 } else { 16 }));
     paint::draw_text(pix, &fonts.regular, 11.5 * s, (rect.0 + 11.0) * s, (rect.1 + rect.3 / 2.0) * s, WHITE, label);
     chevron(pix, s, (rect.0 + rect.2 - 13.0, rect.1 + rect.3 / 2.0), dim());
 }
@@ -1243,7 +1243,7 @@ fn paint_wallpaper(
         let rect = thumb_rect(card, i);
         match thumbs.as_ref().and_then(|t| t.get(p)) {
             Some(pm) => paint::draw_pixmap(pix, pm, (rect.0 * s) as i32, (rect.1 * s) as i32),
-            None => paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, (30, 30, 38, 255)),
+            None => paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, tones::night().tile),
         }
         if d.wall_current.as_deref() == Some(p.as_path()) {
             // the wallpaper now: an outline in the accent just outside the picture, and a tick in its corner
@@ -1262,7 +1262,7 @@ fn paint_wallpaper(
             paint::fill_circle(pix, c.0 * s, c.1 * s, 7.5 * s, paint::accent(255));
             tick(pix, s, c, 3.6, paint::on_accent());
         } else if over(pointer, rect) && st.wall_menu.is_none() {
-            paint::stroke_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, 2.0 * s, (255, 255, 255, 150));
+            paint::stroke_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, 2.0 * s, tones::white(150));
         }
         hits.push(FHit { rect, act: FAct::Wall(p.clone()) });
     }
@@ -1279,9 +1279,10 @@ fn paint_wallpaper(
         track.2 * s,
         track.3 * s,
         8.0 * s,
-        if on { paint::accent(255) } else { (70, 70, 84, 255) },
+        if on { paint::accent(255) } else { tones::night().off },
     );
-    paint::fill_circle(pix, (track.0 + if on { 22.0 } else { 8.0 }) * s, (track.1 + 8.0) * s, 6.0 * s, WHITE);
+    let knob = if on { paint::on_accent() } else { WHITE };
+    paint::fill_circle(pix, (track.0 + if on { 22.0 } else { 8.0 }) * s, (track.1 + 8.0) * s, 6.0 * s, knob);
     let label = "Slideshow";
     let lw = paint::text_width(&fonts.regular, 12.0 * s, label) / s;
     paint::draw_text(pix, &fonts.regular, 12.0 * s, (x0 + 38.0) * s, (ry + 13.0) * s, WHITE, label);
@@ -1321,15 +1322,15 @@ fn paint_wallpaper(
     let lw = if menu == WallMenu::Folders { 290.0 } else { 190.0 };
     let lx = if menu == WallMenu::Folders { (folders.0 + folders.2 - lw).max(x0) } else { every_x };
     let (ly, lh) = (cy + WALL_MENU, rows as f32 * MENU_ROW + 10.0);
-    paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, (38, 38, 48, 255));
-    paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, (255, 255, 255, 36));
+    paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, tones::night().menu);
+    paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, tones::white(36));
     let row = |i: usize| (lx + 5.0, ly + 5.0 + MENU_ROW * i as f32, lw - 10.0, MENU_ROW - 2.0);
     let text_at = |pix: &mut Pixmap, x: f32, r: (f32, f32, f32, f32), c: Rgba, text: &str| {
         let shown = fit(&fonts.regular, 11.5 * s, text, (r.0 + r.2 - x - 30.0) * s);
         paint::draw_text(pix, &fonts.regular, 11.5 * s, x * s, (r.1 + r.3 / 2.0) * s, c, &shown);
     };
     let hover = |pix: &mut Pixmap, r: (f32, f32, f32, f32), fill: Option<Rgba>| {
-        if let Some(c) = fill.or_else(|| over(pointer, r).then_some((255, 255, 255, 24))) {
+        if let Some(c) = fill.or_else(|| over(pointer, r).then_some(tones::white(24))) {
             paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 8.0 * s, c);
         }
     };
@@ -1390,8 +1391,8 @@ fn paint_wallpaper(
 fn paint_night(pix: &mut Pixmap, s: f32, m: &Model, (x, y, w): (f32, f32, f32), pointer: (f32, f32), fonts: &Fonts, hits: &mut Vec<FHit>) {
     use nightlight::{MAX_TEMP, MIN_TEMP};
     let n = &m.fylgja.night;
-    paint::fill_rounded(pix, x * s, y * s, w * s, NIGHT_H * s, 14.0 * s, (38, 38, 48, 255));
-    paint::stroke_rounded(pix, (x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (NIGHT_H - 1.0) * s, 14.0 * s, s, (255, 255, 255, 36));
+    paint::fill_rounded(pix, x * s, y * s, w * s, NIGHT_H * s, 14.0 * s, tones::night().menu);
+    paint::stroke_rounded(pix, (x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (NIGHT_H - 1.0) * s, 14.0 * s, s, tones::white(36));
     let (lx, iw) = (x + 14.0, w - 28.0);
 
     let cy = y + 22.0;
@@ -1413,15 +1414,7 @@ fn paint_night(pix: &mut Pixmap, s: f32, m: &Model, (x, y, w): (f32, f32, f32), 
     hits.push(FHit { rect: (lx, sy - 12.0, iw, 24.0), act: FAct::Slide(Slider::Night) });
 
     let b = (lx, y + 70.0, iw, 26.0);
-    paint::fill_rounded(
-        pix,
-        b.0 * s,
-        b.1 * s,
-        b.2 * s,
-        b.3 * s,
-        9.0 * s,
-        if over(pointer, b) { (255, 255, 255, 34) } else { (255, 255, 255, 16) },
-    );
+    paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 9.0 * s, tones::white(if over(pointer, b) { 34 } else { 16 }));
     let label = "Night Light settings…";
     let lw = paint::text_width(&fonts.regular, 11.5 * s, label);
     paint::draw_text(pix, &fonts.regular, 11.5 * s, (b.0 + b.2 / 2.0) * s - lw / 2.0, (b.1 + b.3 / 2.0) * s, WHITE, label);
@@ -1565,10 +1558,9 @@ fn paint_controls(
     );
 
     // the master volume, with a caret that drops down the mixer (only when an app is playing sound)
-    let has_apps_early = !snap.apps.is_empty();
     let vy = y0 + 108.0;
     let vr = (x0, vy, inner, 30.0);
-    paint::fill_rounded(pix, vr.0 * s, vr.1 * s, vr.2 * s, vr.3 * s, 15.0 * s, (30, 30, 38, 255));
+    paint::fill_rounded(pix, vr.0 * s, vr.1 * s, vr.2 * s, vr.3 * s, 15.0 * s, tones::night().tile);
     let pct = snap.master.map(|(p, _)| p).unwrap_or(0);
     let fillw = (inner * pct.min(100) as f32 / 100.0).max(30.0);
     if snap.master.is_some() {
@@ -1579,15 +1571,10 @@ fn paint_controls(
             fillw * s,
             vr.3 * s,
             15.0 * s,
-            if muted { (90, 90, 104, 255) } else { paint::accent(255) },
+            if muted { tones::night().muted } else { paint::accent(255) },
         );
     }
-    if let Some(ic) =
-        icons.get_tinted(if muted { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" }, (16.0 * s) as u32, WHITE)
-    {
-        paint::draw_pixmap(pix, ic, ((x0 + 10.0) * s) as i32, ((vy + 7.0) * s) as i32);
-    }
-    paint::draw_text(pix, &fonts.bold, 11.0 * s, (x0 + 34.0) * s, (vy + 15.0) * s, WHITE, "Master");
+    let speaker = if muted { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" };
     let label = if snap.master.is_some() {
         format!("{pct}%")
     } else if snap.ready {
@@ -1596,17 +1583,30 @@ fn paint_controls(
         String::new()
     };
     let lw = paint::text_width(&fonts.bold, 12.0 * s, &label);
-    let label_right = if has_apps_early { x0 + inner - 38.0 } else { x0 + inner - 14.0 };
-    paint::draw_text(pix, &fonts.bold, 12.0 * s, label_right * s - lw, (vy + 15.0) * s, WHITE, &label);
     let has_apps = !snap.apps.is_empty();
+    let label_right = x0 + inner - if has_apps { 38.0 } else { 14.0 };
     let caret = (x0 + inner - 34.0, vy, 34.0, 30.0);
     if has_apps && over(pointer, caret) {
-        paint::fill_rounded(pix, (caret.0 + 4.0) * s, (vy + 3.0) * s, 26.0 * s, 24.0 * s, 12.0 * s, (255, 255, 255, 30));
+        paint::fill_rounded(pix, (caret.0 + 4.0) * s, (vy + 3.0) * s, 26.0 * s, 24.0 * s, 12.0 * s, tones::white(30));
     }
-    if has_apps {
-        if let Some(ic) = icons.get_tinted(if st.mixer { "pan-up-symbolic" } else { "pan-down-symbolic" }, (14.0 * s) as u32, WHITE) {
+    let mut words = |pix: &mut Pixmap, ink: Rgba| {
+        if let Some(ic) = icons.get_tinted(speaker, (16.0 * s) as u32, ink) {
+            paint::draw_pixmap(pix, ic, ((x0 + 10.0) * s) as i32, ((vy + 7.0) * s) as i32);
+        }
+        paint::draw_text(pix, &fonts.bold, 11.0 * s, (x0 + 34.0) * s, (vy + 15.0) * s, ink, "Master");
+        paint::draw_text(pix, &fonts.bold, 12.0 * s, label_right * s - lw, (vy + 15.0) * s, ink, &label);
+        let arrow = if st.mixer { "pan-up-symbolic" } else { "pan-down-symbolic" };
+        if let Some(ic) = icons.get_tinted(arrow, (14.0 * s) as u32, ink).filter(|_| has_apps) {
             paint::draw_pixmap(pix, ic, ((caret.0 + 10.0) * s) as i32, ((vy + 8.0) * s) as i32);
         }
+    };
+    // on the volume's fill they are in the ink of the accent, beside it white: a word that the fill ends in has both
+    let (bar, end) = ((vr.0 * s, vr.1 * s, vr.2 * s, vr.3 * s), (x0 + fillw) * s);
+    if snap.master.is_some() && !muted && paint::on_accent() != WHITE {
+        paint::beside(pix, bar, (bar.0, end), |pix| words(pix, paint::on_accent()));
+        paint::beside(pix, bar, (end, bar.0 + bar.2), |pix| words(pix, WHITE));
+    } else {
+        words(pix, WHITE);
     }
     if snap.master.is_some() {
         // the whole bar is the slider: a click sets the level, and so does dragging along it
@@ -1626,7 +1626,7 @@ fn paint_controls(
             inner * s,
             (snap.apps.len().min(4) as f32 * 26.0 + 4.0) * s,
             12.0 * s,
-            (24, 24, 30, 255),
+            tones::night().well,
         );
         for (i, a) in snap.apps.iter().take(4).enumerate() {
             let y = vy + 52.0 + 26.0 * i as f32;
@@ -1640,7 +1640,7 @@ fn paint_controls(
                 &fit(&fonts.regular, 11.5 * s, &a.name, 96.0 * s),
             );
             let (sx, sw) = (x0 + 120.0, inner - 120.0 - 56.0);
-            slider(pix, s, sx, y, sw, a.percent, (176, 150, 232, 255));
+            slider(pix, s, sx, y, sw, a.percent, paint::accent_pale(0.40));
             let p = format!("{}%", a.percent);
             let pw = paint::text_width(&fonts.regular, 11.0 * s, &p);
             paint::draw_text(pix, &fonts.regular, 11.0 * s, (x0 + inner - 14.0) * s - pw, y * s, dim(), &p);
@@ -1652,7 +1652,7 @@ fn paint_controls(
     // what is playing (left out when nothing is)
     let (my, mh) = (next + 0.0, 106.0);
     if let Some(md) = &m.fylgja.media {
-        paint::fill_rounded(pix, x0 * s, my * s, inner * s, mh * s, 14.0 * s, (24, 24, 30, 255));
+        paint::fill_rounded(pix, x0 * s, my * s, inner * s, mh * s, 14.0 * s, tones::night().well);
         paint::draw_text(
             pix,
             &fonts.regular,
@@ -1665,7 +1665,7 @@ fn paint_controls(
         let art = (x0 + 14.0, my + 26.0, 58.0, 58.0);
         match &m.fylgja.art {
             Some(a) => paint::draw_pixmap(pix, a, (art.0 * s) as i32, (art.1 * s) as i32),
-            None => paint::fill_rounded(pix, art.0 * s, art.1 * s, art.2 * s, art.3 * s, 8.0 * s, (44, 44, 54, 255)),
+            None => paint::fill_rounded(pix, art.0 * s, art.1 * s, art.2 * s, art.3 * s, 8.0 * s, tones::night().tile_lit),
         }
         let tx = x0 + 84.0;
         let room = (inner - 84.0 - 124.0) * s;
@@ -1690,8 +1690,8 @@ fn paint_controls(
         let (lw, lh) = (220.0, rows * 30.0 + 10.0);
         let lx = x0 + inner - lw;
         let ly = y0 + 50.0;
-        paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, (38, 38, 48, 255));
-        paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, (255, 255, 255, 36));
+        paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, tones::night().menu);
+        paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, tones::white(36));
         if snap.sinks.is_empty() {
             paint::draw_text(pix, &fonts.regular, 11.5 * s, (lx + 14.0) * s, (ly + 22.0) * s, dim(), "No sound outputs found");
         }
@@ -1706,7 +1706,7 @@ fn paint_controls(
                     rect.2 * s,
                     rect.3 * s,
                     8.0 * s,
-                    if current { paint::accent(90) } else { (255, 255, 255, 24) },
+                    if current { paint::accent(90) } else { tones::white(24) },
                 );
             }
             paint::draw_text(
@@ -1754,7 +1754,7 @@ pub fn paint(
     let card = card_rect(w, size, slide);
     let (cx, cy, cw, ch) = card;
     // pure black, square at the top where it joins the bar, round at the bottom
-    paint::fill_rounded(pix, cx * s, (cy - 20.0) * s, cw * s, (ch + 20.0) * s, 20.0 * s, (0, 0, 0, 255));
+    paint::fill_rounded(pix, cx * s, (cy - 20.0) * s, cw * s, (ch + 20.0) * s, 20.0 * s, tones::BLACK);
     let mut hits: Vec<FHit> = vec![];
     let pad = 20.0;
     let (x0, inner) = (cx + pad, cw - 2.0 * pad);
@@ -1772,7 +1772,7 @@ pub fn paint(
                 paint::draw_pixmap(pix, art, (x0 * s) as i32, ((cy + 14.0) * s) as i32);
                 tx = x0 + art.width() as f32 / s + 12.0;
             } else {
-                paint::fill_rounded(pix, x0 * s, (cy + 14.0) * s, 58.0 * s, 58.0 * s, 8.0 * s, (30, 30, 38, 255));
+                paint::fill_rounded(pix, x0 * s, (cy + 14.0) * s, 58.0 * s, 58.0 * s, 8.0 * s, tones::night().tile);
                 tx = tx.max(x0 + 70.0);
             }
             let room = (cx + cw - pad - 112.0) - tx;
@@ -1837,7 +1837,7 @@ pub fn paint(
                     rect.2 * s,
                     rect.3 * s,
                     14.0 * s,
-                    if over(pointer, rect) { (255, 255, 255, 34) } else { (255, 255, 255, 14) },
+                    tones::white(if over(pointer, rect) { 34 } else { 14 }),
                 );
                 if let Some(ic) = icons.get_tinted(icon, (26.0 * s) as u32, WHITE) {
                     paint::draw_pixmap(pix, ic, ((rect.0 + (rect.2 - 26.0) / 2.0) * s) as i32, ((rect.1 + 16.0) * s) as i32);
@@ -2267,6 +2267,77 @@ mod tests {
                 let next = rest.char_indices().skip(1).find(|(_, c)| !accents.contains(c)).map_or(rest.len(), |(i, _)| i);
                 assert!(next == rest.len() || wide(&format!("{kept}{}…", &rest[..next])) > room, "{got:?} in {room}: no more fits");
             }
+        }
+    }
+
+    /// Words and signs on the accent are in the ink that reads on it, those beside it in white. (With high contrast the accent is a light
+    /// one, and what stands on it black.)
+    #[test]
+    fn what_stands_on_the_accent_is_in_its_ink() {
+        let Some(fonts) = Fonts::load() else { return };
+        paint::set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        assert_eq!(paint::on_accent(), tones::BLACK);
+        let mut icons = Icons::new();
+        const S: f32 = 2.0;
+        let mut draw = |m: &Model, section: usize| {
+            let mut pix = Pixmap::new(1600, 1000).unwrap();
+            let st = FyState { section, open: true, ..Default::default() };
+            let (_, hits) = paint(&mut pix, S, m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+            (pix, hits)
+        };
+        // how many pixels of a part are black, and how many white
+        let inks = |pix: &Pixmap, (x, y, w, h): (f32, f32, f32, f32)| {
+            let (mut black, mut white) = (0, 0);
+            for (px, py) in
+                ((y * S) as u32..((y + h) * S) as u32).flat_map(|py| ((x * S) as u32..((x + w) * S) as u32).map(move |px| (px, py)))
+            {
+                let c = pix.pixel(px, py).unwrap();
+                black += u32::from(c.red().max(c.green()).max(c.blue()) < 12);
+                white += u32::from(c.red().min(c.green()).min(c.blue()) > 230);
+            }
+            (black, white)
+        };
+        let place = |hits: &[FHit], act: &FAct| hits.iter().find(|h| h.act == *act).unwrap_or_else(|| panic!("no {act:?}")).rect;
+        let mut m = model();
+        (m.notch_tab, m.fylgja.snap.ready, m.fylgja.snap.slow_ready) = (None, true, true);
+
+        // a switch, on and off: its word and its sign
+        for on in [true, false] {
+            m.dark = on;
+            let (pix, hits) = draw(&m, CONTROLS);
+            let (x, y, w, h) = place(&hits, &FAct::Dark);
+            let (black, white) = inks(&pix, (x + 12.0, y + 6.0, w - 24.0, h - 12.0));
+            assert!(if on { black > 20 && white == 0 } else { black == 0 && white > 20 }, "on {on}: {black} black, {white} white");
+        }
+        // the volume: "Master" at its left, the level at its right
+        for (level, muted, left_on, right_on) in
+            [(70, false, true, false), (100, false, true, true), (70, true, false, false), (0, false, false, false)]
+        {
+            m.fylgja.snap.master = Some((level, muted));
+            let (pix, hits) = draw(&m, CONTROLS);
+            let (x, y, w, h) = place(&hits, &FAct::Slide(Slider::Master));
+            for (part, on, what) in
+                [((x + 34.0, y, 44.0, h), left_on, "its name"), ((x + w - 50.0, y + 4.0, 38.0, h - 8.0), right_on, "the level")]
+            {
+                let (black, white) = inks(&pix, part);
+                assert!(
+                    if on { black > 20 && white == 0 } else { black == 0 && white > 20 },
+                    "{level} %, muted {muted}, {what}: {black} black, {white} white"
+                );
+            }
+        }
+        // the figures: which list of programs is shown, and the button of the speed test
+        m.fylgja.stats.ready = true;
+        for ram in [false, true] {
+            m.fylgja.top_ram = ram;
+            let (pix, hits) = draw(&m, 2);
+            let (x, y, _, h) = place(&hits, &FAct::TopToggle);
+            let lit = x + if ram { 35.0 } else { 0.0 };
+            let (black, white) = inks(&pix, (lit + 7.0, y + 3.0, 21.0, h - 6.0));
+            assert!(black > 5 && white == 0, "ram {ram}: {black} black, {white} white");
+            let (x, y, w, h) = place(&hits, &FAct::SpeedTest);
+            let (black, white) = inks(&pix, (x + 10.0, y + 4.0, w - 20.0, h - 8.0));
+            assert!(black > 20 && white == 0, "the speed test: {black} black, {white} white");
         }
     }
 }

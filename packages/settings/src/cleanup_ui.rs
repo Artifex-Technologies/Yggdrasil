@@ -636,8 +636,7 @@ impl Panel {
                 }
                 cancel = c.clicked();
                 let fill = if trash { pal.red } else { pal.accent };
-                let ink = if trash { egui::Color32::WHITE } else { pal.on_accent() };
-                let button = egui::Button::new(RichText::new("Clean up").color(ink)).fill(fill);
+                let button = egui::Button::new(RichText::new("Clean up").color(pal.on(fill))).fill(fill);
                 go = ui.add(button.corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0))).clicked();
             });
         });

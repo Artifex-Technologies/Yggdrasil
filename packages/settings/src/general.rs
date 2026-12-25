@@ -405,7 +405,7 @@ impl App {
                 let r = if mark.is_some() { 12.0 } else { 7.0 };
                 ui.painter().circle_filled(badge.center(), r, fill);
                 if let Some(m) = mark {
-                    crate::icons::paint(ui.painter(), badge.shrink(7.0), m, egui::Color32::WHITE);
+                    crate::icons::paint(ui.painter(), badge.shrink(7.0), m, pal.on(fill));
                 }
             }
             ui.add_space(12.0);

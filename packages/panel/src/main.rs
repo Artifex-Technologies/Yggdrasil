@@ -38,6 +38,8 @@ mod pills;
 mod players;
 mod previews;
 mod quick;
+#[cfg(test)]
+mod readable;
 mod shell;
 mod sleep;
 mod slideshow;
@@ -46,6 +48,7 @@ mod started;
 mod stats;
 mod status;
 mod taskbar;
+mod tones;
 mod tray;
 mod trayui;
 mod updated;
@@ -745,12 +748,12 @@ const IDENTIFY_SIZE: u32 = 180;
 fn paint_identify(pix: &mut Pixmap, s: f32, n: u32, fonts: &paint::Fonts) {
     pix.fill(paint::color((0, 0, 0, 0)));
     let side = pix.width().min(pix.height()) as f32;
-    paint::fill_rounded(pix, 0.0, 0.0, side, side, 28.0 * s, (16, 16, 20, 235));
+    paint::fill_rounded(pix, 0.0, 0.0, side, side, 28.0 * s, tones::at(tones::night().raised, 235));
     paint::stroke_rounded(pix, 2.0 * s, 2.0 * s, side - 4.0 * s, side - 4.0 * s, 26.0 * s, 4.0 * s, paint::accent(255));
     let label = n.to_string();
     let size = 120.0 * s;
     let w = paint::text_width(&fonts.bold, size, &label);
-    paint::draw_text(pix, &fonts.bold, size, (side - w) / 2.0, side / 2.0, (255, 255, 255, 255), &label);
+    paint::draw_text(pix, &fonts.bold, size, (side - w) / 2.0, side / 2.0, tones::WHITE, &label);
 }
 
 /// An inotify watch on the settings folder (~/.config/yggdrasil, made when missing): files written, replaced (written beside and

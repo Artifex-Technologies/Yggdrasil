@@ -60,30 +60,24 @@ pub fn palette(dark: bool) -> Palette {
 }
 
 impl Palette {
-    /// Text and marks that sit on the accent color: white, or near-black when the accent itself is light (a white accent); with
-    /// high contrast, whichever of black and white stands out more.
+    /// Text and marks that sit on the accent color.
     pub fn on_accent(&self) -> Color32 {
+        self.on(self.accent)
+    }
+
+    /// `share` of the accent over the page: a tile with a letter or a number on it, in the ink that `on` gives.
+    pub fn tint(&self, share: f32) -> Color32 {
+        self.bg.blend(self.accent.gamma_multiply(share))
+    }
+
+    /// Text and marks that sit on `fill` (the accent, the red of a button that deletes): white or near-black, whichever stands out
+    /// more; with high contrast, black or white.
+    pub fn on(&self, fill: Color32) -> Color32 {
         if self.high_contrast {
-            return if contrast(Color32::BLACK, self.accent) >= contrast(Color32::WHITE, self.accent) {
-                Color32::BLACK
-            } else {
-                Color32::WHITE
-            };
+            return if contrast(Color32::BLACK, fill) >= contrast(Color32::WHITE, fill) { Color32::BLACK } else { Color32::WHITE };
         }
-        let l = |c: u8| {
-            let v = c as f32 / 255.0;
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let lum = 0.2126 * l(self.accent.r()) + 0.7152 * l(self.accent.g()) + 0.0722 * l(self.accent.b());
-        if lum > 0.45 {
-            Color32::from_rgb(24, 20, 36)
-        } else {
-            Color32::WHITE
-        }
+        let [r, g, b] = yggdrasil_conf::contrast::text_on([fill.r(), fill.g(), fill.b()]);
+        Color32::from_rgb(r, g, b)
     }
 
     /// Amber text on a selected row (`select`): amber where it reads there, else the text colour. The selection is mixed from
@@ -128,10 +122,11 @@ pub fn palette_with(dark: bool, accent: Option<[u8; 3]>, high: bool) -> Palette 
     p
 }
 
-/// A colour whose brightest channel is under 150 is scaled up until it is 176 (hue kept), so it reads on the dark style.
+/// A colour whose brightest channel is under 150 is scaled up until it is 176 (hue kept), so it reads on the dark style; one that
+/// stands out there already (Evergreen) stays as it is.
 pub fn readable_on_dark(c: Color32) -> Color32 {
     let m = c.r().max(c.g()).max(c.b());
-    if m >= 150 || m == 0 {
+    if m >= 150 || m == 0 || contrast(c, base_palette(true).field) >= yggdrasil_conf::contrast::LINES {
         return c;
     }
     let k = 176.0 / m as f32;
@@ -585,6 +580,25 @@ mod tests {
         }
     }
 
+    /// YGG-603: what stands on a fill goes by that fill: a light accent has dark text, and the red of a button that deletes keeps its
+    /// white whatever the accent is.
+    #[test]
+    fn text_on_a_fill_goes_by_the_fill() {
+        use super::*;
+        let ink = Color32::from_rgb(24, 20, 36);
+        for dark in [true, false] {
+            for (accent, text) in [([124, 84, 214], Color32::WHITE), ([38, 162, 158], ink), ([255; 3], ink), ([0; 3], Color32::WHITE)] {
+                let p = palette_with(dark, Some(accent), false);
+                assert_eq!((p.on_accent(), p.on(p.red)), (text, Color32::WHITE), "{accent:?}");
+                assert!(contrast(p.on(p.red), p.red) >= yggdrasil_conf::contrast::STATUS);
+                let tile = p.tint(0.55);
+                assert!(tile.is_opaque() && tile != p.bg && contrast(p.on(tile), tile) >= 4.2, "{accent:?}, dark {dark}: {tile:?}");
+            }
+            let p = palette_with(dark, Some([124, 84, 214]), true);
+            assert!(contrast(p.on(p.red), p.red) >= yggdrasil_conf::contrast::TEXT);
+        }
+    }
+
     /// YGG-503: amber as text in the light style, on every surface the apps write it on: the page, the side panels, the cards, a
     /// row under the pointer or of the other shade, the header strip, and Agora's look-alike panel (amber at 12 % over the page).
     #[test]
@@ -714,6 +728,8 @@ mod tests {
         assert_eq!(palette_for(false, Some([101, 0, 11])).accent, rosewood, "the light style keeps it");
         assert_eq!(readable_on_dark(Color32::from_rgb(124, 84, 214)), Color32::from_rgb(124, 84, 214), "bright enough already");
         assert_eq!(readable_on_dark(Color32::BLACK), Color32::BLACK);
+        let evergreen = Color32::from_rgb(0, 0x7b, 0x43);
+        assert_eq!(readable_on_dark(evergreen), evergreen, "it stands out as it is, and is the panel's and GTK's green too");
     }
 
     use super::*;

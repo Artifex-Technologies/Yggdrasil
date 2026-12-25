@@ -87,13 +87,10 @@ pub fn lum(c: Rgb) -> f64 {
     0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
 }
 
-/// Text on the accent: white, or near-black when the accent itself is light (the same rule as the apps').
-pub fn on_accent(accent: Rgb) -> Rgb {
-    if lum(accent) > 0.45 {
-        (24, 20, 36)
-    } else {
-        WHITE
-    }
+/// Text on the accent, by the apps' own rule.
+pub fn on_accent((r, g, b): Rgb) -> Rgb {
+    let [r, g, b] = yggdrasil_conf::contrast::text_on([r, g, b].map(|v| v as u8));
+    (r.into(), g.into(), b.into())
 }
 
 pub fn rgb(c: Rgb) -> String {

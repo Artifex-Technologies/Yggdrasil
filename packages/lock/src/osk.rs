@@ -174,6 +174,8 @@ pub struct Colours {
     pub high_contrast: bool,
     pub accent: Rgba,
     pub on_accent: Rgba,
+    /// The button beside the field while no keyboard shows: its ground and its sign.
+    pub button: (Rgba, Rgba),
 }
 
 /// Draws the keyboard at the bottom of `pix`: a dark block, the keys on it. Nothing marks a pressed key.
@@ -228,8 +230,7 @@ pub fn draw_button(pix: &mut Pixmap, r: (f32, f32, f32, f32), on: bool, c: &Colo
     let hc = c.high_contrast;
     let (fill, ink) = match (on, hc) {
         (true, _) => (c.accent, c.on_accent),
-        (false, true) => ((0, 0, 0, 255), (255, 255, 255, 255)),
-        (false, false) => ((255, 255, 255, 30), (240, 236, 250, 255)),
+        (false, _) => c.button,
     };
     fill_rounded(pix, x, y, s, s, s / 2.0, fill);
     if hc && !on {

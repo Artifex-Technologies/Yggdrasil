@@ -12,7 +12,7 @@
 
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
-use crate::design::{self, Look, POWER_GAP, POWER_H, POWER_MARGIN, POWER_TEXT};
+use crate::design::{self, Design, Look, POWER_GAP, POWER_H, POWER_MARGIN, POWER_TEXT};
 use crate::draw::{self, fill_rounded, stroke_rounded, Fonts, Rgba};
 
 /// (x, y, w, h) in the sign-in's pixels.
@@ -72,6 +72,8 @@ pub fn inside((rx, ry, rw, rh): Rect, x: f32, y: f32) -> bool {
 const ARROW: f32 = 22.0;
 /// The room before the text in a box or a row.
 const PAD: f32 = 18.0;
+/// What an open list stands on.
+const LIST: Rgba = (22, 18, 36, 242);
 
 /// Where the drop-downs go in a sign-in `w` wide whose design was drawn `h` high (above the on-screen keyboard while it shows),
 /// `k` times the power buttons' size: the boxes in a row from the top left corner (the next one under the first when the row
@@ -120,6 +122,17 @@ pub fn layout(fonts: &Fonts, w: f32, h: f32, pickers: &[Picker], open: Option<Pi
     hits
 }
 
+/// A dark ground of their own for the drop-downs, in the look of their lists, in the designs that have characters or the bare
+/// wallpaper there: drawn before them.
+pub fn ground(pix: &mut Pixmap, hits: &Hits, d: Design, look: &Look) {
+    if look.high_contrast || !matches!(d, Design::Characters | Design::Doors) {
+        return;
+    }
+    for &(_, (x, y, w, h)) in &hits.boxes {
+        fill_rounded(pix, x, y, w, h, h / 2.0, LIST);
+    }
+}
+
 /// Draws the drop-downs where `hits` puts them, in the look of the power buttons: `look`'s high contrast (black, outlined in
 /// white, the accent made readable on black) or the usual translucent white; an open box outlined in the accent, the chosen
 /// row of its list filled with it.
@@ -129,7 +142,7 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, pickers: &[Picker], hits: &Hits, op
     let (text, accent, on_accent) = if hc {
         ((255, 255, 255, 255), design::readable_on_black(accent), (0, 0, 0, 255))
     } else {
-        ((240, 236, 250, 255), accent, (255, 255, 255, 255))
+        ((240, 236, 250, 255), accent, design::on(accent))
     };
     let size = POWER_TEXT * k;
     for (p, &(kind, (x, y, w, h))) in pickers.iter().zip(&hits.boxes) {
@@ -153,7 +166,7 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, pickers: &[Picker], hits: &Hits, op
     let (x1, y1) = hits.rows.iter().fold((0.0f32, 0.0f32), |a, (_, r)| (a.0.max(r.0 + r.2), a.1.max(r.1 + r.3)));
     let pad = 4.0 * k;
     let panel = (x0 - pad, y0 - pad, x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad);
-    fill_rounded(pix, panel.0, panel.1, panel.2, panel.3, 14.0 * k, if hc { (0, 0, 0, 255) } else { (22, 18, 36, 242) });
+    fill_rounded(pix, panel.0, panel.1, panel.2, panel.3, 14.0 * k, if hc { (0, 0, 0, 255) } else { LIST });
     if hc {
         stroke_rounded(pix, panel, 14.0 * k, 2.0, (255, 255, 255, 255));
     }
@@ -220,6 +233,31 @@ mod tests {
             power,
             field_focus: true,
             look,
+            characters: None,
+            falling: false,
+            evening: true,
+        }
+    }
+
+    /// On a white wallpaper, the worst there is for their light text.
+    #[test]
+    fn the_drop_downs_read_where_the_design_has_no_dark_ground_for_them() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let items = ["example".to_string()];
+        let pickers = [Picker { kind: Pick::Account, items: &items, chosen: 0 }];
+        let hits = layout(&fonts, 1280.0, 720.0, &pickers, None, 1.0);
+        for d in [Design::Characters, Design::Doors] {
+            let mut pix = Pixmap::new(1280, 720).unwrap();
+            pix.fill(Color::WHITE);
+            ground(&mut pix, &hits, d, &Look::default());
+            draw(&mut pix, &fonts, &pickers, &hits, None, &Look::default(), (40, 160, 120, 255));
+            let (x, y, _, h) = hits.boxes[0].1;
+            let c = pix.pixel((x + h / 2.0) as u32, y as u32 + 2).unwrap();
+            let contrast = yggdrasil_conf::contrast::ratio([240, 236, 250], [c.red(), c.green(), c.blue()]);
+            assert!(contrast >= yggdrasil_conf::contrast::TEXT, "{d:?}: {contrast:.2}:1 on {c:?}");
         }
     }
 
@@ -236,7 +274,7 @@ mod tests {
         let accounts: Vec<String> = ["example", "demo"].map(String::from).to_vec();
         let pickers =
             [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }, Picker { kind: Pick::Account, items: &accounts, chosen: 1 }];
-        for (d, ..) in ALL {
+        for (_, d) in ALL {
             for look in [Look::default(), Look { text: 1.5, high_contrast: true }, Look { text: 2.5, high_contrast: false }] {
                 for (w, h) in [(1280u32, 720u32), (1920, 1080), (800, 1280), (1024, 600)] {
                     for kb in [osk::Keyboard::default(), osk::Keyboard { shown: true, ..Default::default() }] {

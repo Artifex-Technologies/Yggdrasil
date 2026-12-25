@@ -33,6 +33,7 @@ use resvg::tiny_skia::Pixmap;
 
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, Pal};
+use crate::tones::{self, WHITE};
 
 pub const MAX_KEPT: usize = 200;
 /// The most characters kept of a text. (An answer about a crash has up to 900, and a warning says at its end what to do.)
@@ -1713,12 +1714,10 @@ pub enum NAct {
 
 pub type Rect = (f32, f32, f32, f32);
 
-const WHITE: Rgba = (255, 255, 255, 255);
 /// Dim text (with high contrast `paint::HC_DIM`).
 fn dim() -> Rgba {
-    paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
+    paint::hc_or(tones::night().dim, paint::HC_DIM)
 }
-const RED: Rgba = (232, 84, 84, 255);
 
 /// The list's colours on the notch's card, which is black whatever the style (`quick::pal` has the pane's, which follow it).
 pub fn on_black() -> Pal {
@@ -1726,8 +1725,8 @@ pub fn on_black() -> Pal {
     if paint::high_contrast() {
         return p;
     }
-    let white = |a| (255, 255, 255, a);
-    Pal { bg: (0, 0, 0, 255), text: WHITE, dim: dim(), tile: white(16), hot: white(30), track: white(28), ..p }
+    let white = tones::white;
+    Pal { bg: tones::BLACK, text: WHITE, dim: dim(), tile: white(16), hot: white(30), track: white(28), ..p }
 }
 
 const HEAD_H: f32 = 54.0;
@@ -1907,11 +1906,11 @@ pub fn draw_app_icon(
         paint::draw_pixmap(pix, ic, (x * s) as i32, (y * s) as i32);
         return;
     }
-    let col = if urgent { RED } else { paint::accent(255) };
+    let (col, ink) = if urgent { (tones::status().red, WHITE) } else { (paint::accent(255), paint::on_accent()) };
     paint::fill_circle(pix, (x + size / 2.0) * s, (y + size / 2.0) * s, size / 2.0 * s, col);
     let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
     let lw = paint::text_width(&fonts.bold, size * 0.5 * s, &letter);
-    paint::draw_text(pix, &fonts.bold, size * 0.5 * s, (x + size / 2.0) * s - lw / 2.0, (y + size / 2.0) * s, WHITE, &letter);
+    paint::draw_text(pix, &fonts.bold, size * 0.5 * s, (x + size / 2.0) * s - lw / 2.0, (y + size / 2.0) * s, ink, &letter);
 }
 
 fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
@@ -2084,7 +2083,7 @@ fn paint_row(
             if own.is_none() {
                 let badge = g.items.len().to_string();
                 let bw = (paint::text_width(bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
-                let (ground, ink) = if urgent { (RED, WHITE) } else { (paint::accent(255), paint::on_accent()) };
+                let (ground, ink) = if urgent { (tones::status().red, WHITE) } else { (paint::accent(255), paint::on_accent()) };
                 paint::fill_rounded(pix, (right - bw) * s, (y + 27.0) * s, bw * s, 17.0 * s, 8.5 * s, ground);
                 let lw = paint::text_width(bold, 10.5 * s, &badge);
                 paint::draw_text(pix, bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, ink, &badge);
@@ -2122,7 +2121,7 @@ fn paint_row(
             let tw = paint::text_width(regular, 10.0 * s, &t) / s;
             paint::draw_text(pix, regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, p.dim, &t);
             if n.urgency == 2 {
-                paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, RED);
+                paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, tones::status().red);
             }
             let tx = r.0 + 20.0;
             let text = store.text(n, row.look(aw), fonts);
@@ -2681,10 +2680,10 @@ pub fn paint_toasts(
         let card_idx = first_hit + 1 + acts.len() + if n.takes_reply() { 2 } else { 0 };
         let lit = hover.map(|i| i >= first_hit && i <= card_idx).unwrap_or(false);
         let card = match (lit, paint::high_contrast()) {
-            (true, false) => (14, 14, 18, 245),
-            (false, false) => (0, 0, 0, 238),
+            (true, false) => tones::at(tones::night().raised, 245),
+            (false, false) => tones::at(tones::BLACK, 238),
             (true, true) => paint::HC_HOVER,
-            (false, true) => (0, 0, 0, 255),
+            (false, true) => tones::BLACK,
         };
         paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 16.0 * s, card);
         paint::stroke_rounded(
@@ -2696,9 +2695,9 @@ pub fn paint_toasts(
             16.0 * s,
             s,
             match (n.urgency == 2, paint::high_contrast()) {
-                (true, false) => (232, 84, 84, 140),
-                (false, false) => (255, 255, 255, 34),
-                (true, true) => RED,
+                (true, false) => tones::at(tones::status().red, 140),
+                (false, false) => tones::white(34),
+                (true, true) => tones::status().red,
                 (false, true) => paint::HC_LINE,
             },
         );
@@ -2713,7 +2712,7 @@ pub fn paint_toasts(
             11.0 * s,
             tx * s,
             (y + 17.0) * s,
-            (190, 190, 205, 255),
+            tones::night().label,
             &fit(&fonts.bold, 11.0 * s, &n.app, (right - tw - 30.0 - tx) * s),
         );
         let (title, text) = toast_words(n, lines, fonts);
@@ -2751,7 +2750,7 @@ pub fn paint_toasts(
                 f.2 * s,
                 f.3 * s,
                 13.0 * s,
-                if hover == Some(fi) && !typing { (255, 255, 255, 34) } else { (255, 255, 255, 18) },
+                tones::white(if hover == Some(fi) && !typing { 34 } else { 18 }),
             );
             if typing {
                 paint::stroke_rounded(
@@ -2798,11 +2797,19 @@ pub fn paint_toasts(
                 13.0 * s,
                 match (ready, hover == Some(fi + 1)) {
                     (true, _) => paint::accent(255),
-                    (false, true) => (255, 255, 255, 40),
-                    (false, false) => (255, 255, 255, 28),
+                    (false, true) => tones::white(40),
+                    (false, false) => tones::white(28),
                 },
             );
-            paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, if ready { WHITE } else { dim() }, send);
+            paint::draw_text(
+                pix,
+                &fonts.bold,
+                11.5 * s,
+                (b.0 + 12.0) * s,
+                (b.1 + 13.0) * s,
+                if ready { paint::on_accent() } else { dim() },
+                send,
+            );
             hits.push(Hit { rect: phys(b), action: Action::ToastSend(n.id) });
         }
         hits.push(Hit { rect: phys(r), action: if n.opens() { Action::ToastOpen(n.id) } else { Action::ToastCard(n.id) } });
@@ -2824,7 +2831,7 @@ pub fn toast_part(a: &crate::shell::Action) -> Option<NAct> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A stand-in for the security monitor's API on loopback: answers each request with the next of `answers` (a status and
@@ -2845,6 +2852,38 @@ mod tests {
             }
         });
         (addr, asked)
+    }
+
+    #[test]
+    fn an_urgent_pop_up_has_a_red_edge() {
+        let Some(fonts) = Fonts::load() else { return };
+        let edge = |urgency| {
+            let mut one = n(1, "App", "A title", 100);
+            one.urgency = urgency;
+            let (mut store, mut toasts) = (Store::default(), Toasts::default());
+            store.add(one);
+            toasts.add(1);
+            toasts.fill(&store, None, 400.0, |n| toast_heights(n, &fonts));
+            let mut pix = Pixmap::new(TOAST_W, 400).unwrap();
+            let card = paint_toasts(&mut pix, 1.0, &store, &toasts, None, None, &fonts, &mut Icons::none()).last().unwrap().rect;
+            let c = pix.pixel((card.0 + card.2 / 2.0) as u32, card.1 as u32).unwrap().demultiply();
+            i32::from(c.red()) - i32::from(c.green())
+        };
+        assert!(edge(2) > 60 && edge(1) < 20, "{} {}", edge(2), edge(1));
+    }
+
+    #[test]
+    fn an_urgent_app_without_an_icon_has_a_red_dot() {
+        let Some(fonts) = Fonts::load() else { return };
+        let dot = |urgent| {
+            let mut pix = Pixmap::new(30, 30).unwrap();
+            draw_app_icon(&mut pix, 1.0, &mut Icons::none(), &fonts, "App", "", "", 0.0, 0.0, 30.0, urgent, WHITE);
+            // (above its letter)
+            let p = pix.pixel(15, 3).unwrap();
+            (p.red(), p.green(), p.blue(), p.alpha())
+        };
+        assert_eq!(dot(true), tones::status().red);
+        assert_ne!(dot(false), tones::status().red);
     }
 
     #[test]

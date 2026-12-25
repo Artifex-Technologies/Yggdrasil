@@ -54,6 +54,8 @@ use std::time::{Duration, Instant};
 
 use yggdrasil_conf::signs;
 
+use crate::tones;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Feed {
     Command { cmd: Vec<String>, interval: u64 },
@@ -92,8 +94,8 @@ impl Level {
     pub fn colour(self, ink: crate::paint::Rgba) -> crate::paint::Rgba {
         match self {
             Level::Ok => ink,
-            Level::Warn => (232, 176, 72, 255),
-            Level::Alert => (240, 96, 96, 255),
+            Level::Warn => tones::status().warn,
+            Level::Alert => tones::status().alert,
         }
     }
 }
@@ -819,6 +821,15 @@ pub fn spawn(shared: Arc<Mutex<Vec<View>>>, now: Arc<Now>, changed: calloop::cha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warning_is_amber_and_an_alert_is_red() {
+        let ink = (1, 2, 3, 255);
+        let [ok, warn, alert] = [Level::Ok, Level::Warn, Level::Alert].map(|l| l.colour(ink));
+        assert_eq!(ok, ink, "like the text beside it");
+        assert!(warn.0 > 200 && warn.1 > 150 && warn.2 < 130, "{warn:?}");
+        assert!(alert.0 > 200 && alert.1 < 130 && alert.2 < 130, "{alert:?}");
+    }
 
     #[test]
     fn an_add_on_whose_program_is_not_installed_does_not_show() {

@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use resvg::tiny_skia::Pixmap;
 
 use crate::paint::{self, Fonts, Icons};
+use crate::tones;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OsdKind {
@@ -40,32 +41,23 @@ pub fn icon_for(st: &OsdState) -> &'static str {
 pub fn paint(pix: &mut Pixmap, s: f32, st: &OsdState, fonts: &Fonts, icons: &mut Icons) {
     pix.fill(paint::color((0, 0, 0, 0)));
     let (w, h) = (pix.width() as f32 / s, pix.height() as f32 / s);
-    paint::fill_rounded(pix, 0.0, 0.0, w * s, h * s, 14.0 * s, (0, 0, 0, 255));
-    paint::stroke_rounded(
-        pix,
-        0.5 * s,
-        0.5 * s,
-        (w - 1.0) * s,
-        (h - 1.0) * s,
-        14.0 * s,
-        s,
-        paint::hc_or((255, 255, 255, 30), paint::HC_LINE),
-    );
+    paint::fill_rounded(pix, 0.0, 0.0, w * s, h * s, 14.0 * s, tones::BLACK);
+    paint::stroke_rounded(pix, 0.5 * s, 0.5 * s, (w - 1.0) * s, (h - 1.0) * s, 14.0 * s, s, paint::hc_or(tones::white(30), paint::HC_LINE));
     let px = (22.0 * s) as u32;
-    if let Some(ic) = icons.get_tinted(icon_for(st), px, (255, 255, 255, 255)) {
+    if let Some(ic) = icons.get_tinted(icon_for(st), px, tones::WHITE) {
         paint::draw_pixmap(pix, ic, (18.0 * s) as i32, ((h - 22.0) / 2.0 * s) as i32);
     }
     // the level
     let (bx, bw) = (54.0, w - 54.0 - 62.0);
     let cy = h / 2.0;
-    paint::fill_rounded(pix, bx * s, (cy - 3.0) * s, bw * s, 6.0 * s, 3.0 * s, (255, 255, 255, 36));
+    paint::fill_rounded(pix, bx * s, (cy - 3.0) * s, bw * s, 6.0 * s, 3.0 * s, tones::white(36));
     let frac = if st.muted { 0.0 } else { (st.percent.min(100) as f32) / 100.0 };
     if frac > 0.0 {
         paint::fill_rounded(pix, bx * s, (cy - 3.0) * s, (bw * frac).max(6.0) * s, 6.0 * s, 3.0 * s, paint::accent(255));
     }
     let label = if st.muted { "Muted".to_string() } else { format!("{}%", st.percent) };
     let lw = paint::text_width(&fonts.bold, 13.0 * s, &label);
-    paint::draw_text(pix, &fonts.bold, 13.0 * s, (w - 18.0) * s - lw, cy * s, (255, 255, 255, 255), &label);
+    paint::draw_text(pix, &fonts.bold, 13.0 * s, (w - 18.0) * s - lw, cy * s, tones::WHITE, &label);
 }
 
 fn read_volume() -> Option<(u32, bool)> {

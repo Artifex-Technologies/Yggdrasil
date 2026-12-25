@@ -309,7 +309,10 @@ fn arrangement(ui: &mut egui::Ui, pal: &Palette, outs: &[Output], st: &mut State
     let tile = |ui: &mut egui::Ui, o: &Output, r: egui::Rect, dark: bool| -> egui::Response {
         let sel = selected.as_deref() == Some(o.name.as_str());
         let (fill, text) = match (sel, dark) {
-            (true, _) => (if dark { pal.accent.gamma_multiply(0.55) } else { pal.accent }, pal.on_accent()),
+            (true, _) => {
+                let fill = if dark { pal.tint(0.55) } else { pal.accent };
+                (fill, pal.on(fill))
+            }
             (false, true) => (Color32::from_gray(48), pal.dim),
             (false, false) => (pal.hover, pal.text),
         };
