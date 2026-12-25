@@ -47,6 +47,8 @@ enum Page {
 
 enum Msg {
     Installed(Installed),
+    /// The repository of each package that an app here is made of.
+    Repositories(HashMap<String, String>),
     /// A repository's download finished: its index and the result.
     Fetched(usize, Result<String, String>),
     /// An install or remove finished (its entry id).
@@ -76,6 +78,8 @@ struct App {
     /// Look-alike names (names.rs), by index into `apps`; all None while the privacy pack's warnings are off.
     name_flags: Vec<Option<names::Flag>>,
     installed: Installed,
+    /// the repository each package of the catalogs comes from
+    repositories: HashMap<String, String>,
     busy: HashSet<String>,
     /// Installs, removals and updates run inside the Marketplace (newest last), and which of them show their log.
     jobs: Vec<install::Shared>,
@@ -197,6 +201,7 @@ impl App {
             apps: vec![],
             name_flags: vec![],
             installed: Installed::default(),
+            repositories: HashMap::new(),
             busy: HashSet::new(),
             jobs: vec![],
             installs: vec![],
@@ -298,9 +303,13 @@ impl App {
     }
 
     fn refresh_installed(&self, ctx: &egui::Context) {
+        let packages = self.apps.iter().filter_map(|a| if let Source::Pacman(p) = &a.source { Some(p) } else { None });
+        let packages = packages.flatten().cloned().collect();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Installed(catalog::read_installed()));
+            ctx.request_repaint();
+            let _ = tx.send(Msg::Repositories(catalog::repositories(&packages)));
             ctx.request_repaint();
         });
     }
@@ -308,6 +317,7 @@ impl App {
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
+                Msg::Repositories(from) => self.repositories = from,
                 Msg::Installed(i) => {
                     // the list of updates is looked for separately; keep it
                     let u = std::mem::take(&mut self.installed.updates);
@@ -327,7 +337,10 @@ impl App {
                 Msg::Fetched(i, res) => {
                     if i < self.repos.len() {
                         match res.and_then(|t| catalog::load_repo(&self.repos[i], &t)) {
-                            Ok(_) => self.rebuild(ctx, false),
+                            Ok(_) => {
+                                self.rebuild(ctx, false);
+                                self.refresh_installed(ctx);
+                            }
                             Err(e) => {
                                 if i < self.repo_status.len() {
                                     self.repo_status[i] = e;
@@ -1731,7 +1744,7 @@ impl App {
             }
         }
         let src = match &e.source {
-            Source::Pacman(p) => format!("Arch repositories: {}", p.join(", ")),
+            Source::Pacman(p) => catalog::whence(p, &self.repositories, catalog::system_id(), catalog::system_name()),
             Source::Aur(p) => format!("AUR (built with yay): {}", p.join(", ")),
             Source::Flatpak(a) => format!("Flathub: {a}"),
             Source::Component(c) => format!("{} component: {c}", catalog::os_name()),
