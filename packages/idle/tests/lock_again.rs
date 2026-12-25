@@ -464,7 +464,8 @@ fn a_lock_screen_that_works_outlives_yggdrasil_idle() {
     drop(w.idle.take());
     w.start_idle();
     crash(w.lockers()[1]);
-    wait("another lock screen", 20, || w.lock_screen());
+    // (the compositor may not have noticed yet that the last one is gone)
+    wait("another lock screen", 20, || w.lockers().len() == 3 && w.lock_screen());
     assert_eq!((w.asked(), w.lockers().len()), (3, 3), "asked for once, started once");
     w.unlock();
 }
