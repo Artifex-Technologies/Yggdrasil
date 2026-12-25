@@ -3,7 +3,7 @@
 An app store laid out like the macOS one: **Discover** (featured cards, then picks for Create, Work, Play and Develop), the four tabs, **Categories** (every sub-category with its count), **Updates**, search, and an app page with a Get / Open button, the source, review notes and what installing will run.
 
 ## How installing works
-No hidden installs: an app's page says what Get runs, `sudo pacman -S --needed ...` (Arch repositories), `yay -S --needed ...` (the AUR: `yay` is the AUR helper installed on this system), `flatpak install -y flathub ...`, or the operating system's component command (its own components). Where it runs depends on whose app it is:
+No hidden installs: an app's page says what Get runs, `sudo pacman -S --needed ...` (the package repositories; Source on the page names the one, "Labyrinth OS repository" or "Arch repositories", by the package lists on this computer), `yay -S --needed ...` (the AUR: `yay` is the AUR helper installed on this system), `flatpak install -y flathub ...`, or the operating system's component command (its own components). Where it runs depends on whose app it is:
 
 - **Reviewed apps** (the operating system's own catalog) are installed, reinstalled and removed inside Agora, and so is everything **Update all** does: with a progress card, the output under "Show details" and the desktop's own password box ("Install progress, reinstall" below).
 - **Apps from repositories you added** open a terminal (Ghostty) that runs the command, for Get and for Remove, so the prompts and all output can be read there before saying yes; when the window closes the app's button changes to Open.

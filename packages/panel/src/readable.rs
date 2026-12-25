@@ -69,11 +69,8 @@ fn app(id: &str) -> App {
         name: format!("App {id}"),
         icon: "no such icon".into(),
         exec: "true".into(),
-        wm_class: String::new(),
-        no_display: false,
         categories: vec!["Utility".into()],
-        terminal: false,
-        keywords: vec![],
+        ..Default::default()
     }
 }
 
