@@ -1027,11 +1027,12 @@ fn test_lock() -> Option<PathBuf> {
     Some(lock)
 }
 
-/// Each of these screens has a lock surface that was drawn, and no other has one.
+/// Each of these screens has a lock surface that was drawn, no other has one, and the lock screen was told that the session is locked:
+/// it takes no key before.
 fn lock_on(comp: &Compositor, screens: &[&str]) -> bool {
     let s = comp.must("lock");
     let on: Vec<&str> = s[1..].iter().filter(|l| !l.ends_with("\t0x0")).map(|l| l.split('\t').next().unwrap()).collect();
-    s[0] == "locked" && s.len() == 1 + screens.len() && screens.iter().all(|x| on.contains(x))
+    s[0] == "locked" && s.len() == 1 + screens.len() && screens.iter().all(|x| on.contains(x)) && comp.must("locker") == ["locked"]
 }
 
 /// The lock screen's picture is on a screen.
@@ -1621,10 +1622,7 @@ fn the_lock_screen_follows_the_accounts_high_contrast() {
     let conf = comp.dir.join("home/.config/yggdrasil");
     std::fs::write(conf.join("panel.conf"), "text_scale = 150\nhigh_contrast = yes\n").unwrap();
     let mut l = App::start(&comp, &lock, None, &[("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse")]);
-    wait_for(&comp, &mut l, 60, "locked and drawn", |c| {
-        let s = c.must("lock");
-        s.len() == 2 && s[0] == "locked" && !s[1].ends_with("\t0x0")
-    });
+    wait_for(&comp, &mut l, 60, "locked and drawn", |c| lock_on(c, &["HEADLESS-1"]));
     std::thread::sleep(Duration::from_millis(500));
     let pic = comp.screenshot("HEADLESS-1");
     let all = (0, 0, 1280, 720);
@@ -1651,10 +1649,7 @@ fn the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps() {
         None,
         &[("YGGDRASIL_LOCK_TEST_PASSWORD", "Ex4 m!"), ("YGGDRASIL_LOCK_TEST_KEYMAP", map.to_str().unwrap())],
     );
-    wait_for(&comp, &mut l, 60, "locked and drawn", |c| {
-        let s = c.must("lock");
-        s.len() == 2 && s[0] == "locked" && !s[1].ends_with("\t0x0")
-    });
+    wait_for(&comp, &mut l, 60, "locked and drawn", |c| lock_on(c, &["HEADLESS-1"]));
     // where the button and the keys are now, by name
     let place = |name: &str, l: &mut App| -> (i32, i32) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -6901,7 +6896,7 @@ fn a_lock_screen_opens_at_once_when_its_screens_changed_during_the_check() {
             let mut l = App::start(&comp, &lock, None, &env);
             let on = screens(&comp);
             let on: Vec<&str> = on.iter().map(String::as_str).collect();
-            wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &on) && c.must("locker") == ["locked"]);
+            wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &on));
             comp.must(if change.is_empty() { "type wrong" } else { "type correct horse" });
             comp.must("key Return");
             comp.wait(20, &format!("{what}: ready to open"), ready);
@@ -6922,7 +6917,7 @@ fn a_lock_screen_opens_at_once_when_its_screens_changed_during_the_check() {
         // (the lock screen dies during the check: what was to open goes with it)
         let _ = std::fs::remove_file(&gate);
         let mut l = App::start(&comp, &lock, None, &env);
-        wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1", "HEADLESS-2"]) && c.must("locker") == ["locked"]);
+        wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1", "HEADLESS-2"]));
         comp.must("type correct horse");
         comp.must("key Return");
         comp.wait(20, "ready to open", ready);
@@ -6931,7 +6926,7 @@ fn a_lock_screen_opens_at_once_when_its_screens_changed_during_the_check() {
         assert_eq!(comp.must("locker"), ["missing"], "{design}: the session stays locked");
         std::fs::write(&gate, "").unwrap();
         let mut l = App::start(&comp, &lock, None, &env);
-        wait_for(&comp, &mut l, 30, "locked again", |c| lock_on(c, &["HEADLESS-1", "HEADLESS-2"]) && c.must("locker") == ["locked"]);
+        wait_for(&comp, &mut l, 30, "locked again", |c| lock_on(c, &["HEADLESS-1", "HEADLESS-2"]));
         comp.must("type correct horse");
         comp.must("key Return");
         assert_eq!(l.wait_exit(20), Some(0), "{}", l.log());
@@ -6987,7 +6982,7 @@ fn the_falling_characters_in_the_dark_and_in_high_contrast() {
     // (black: `lock_of` would wait for a picture)
     std::fs::write(comp.dir.join("home/.config/yggdrasil/panel.conf"), "high_contrast = yes\n").unwrap();
     let mut l = App::start(&comp, &lock, None, &[("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse"), ("WAYLAND_DEBUG", "client")]);
-    wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1"]) && c.must("locker") == ["locked"]);
+    wait_for(&comp, &mut l, 30, "locked", |c| lock_on(c, &["HEADLESS-1"]));
     std::thread::sleep(Duration::from_millis(1500));
     let from = l.log().len();
     std::thread::sleep(Duration::from_secs(2));
@@ -7059,14 +7054,14 @@ fn the_picture_that_opens_holds_no_dots() {
         .map(|n| n.parse().unwrap())
         .collect();
     let (whole, wide) = (1280 * 720 * 4, door[2]);
-    let memory = of(&splash, "fd/0");
-    let picture = Picture::from_xrgb(wide, door[3], wide * 4, &memory[whole..whole + wide * door[3] * 4]);
-    let there = |x: usize, y: usize| picture.at(x - door[0], y - door[1]);
-    let other = (field.1..field.1 + field.3)
-        .flat_map(|y| (field.0..field.0 + field.2).map(move |x| (x, y)))
-        .filter(|&(x, y)| there(x, y) != empty.at(x, y))
-        .count();
-    assert_eq!(other, 0, "the field in it is the empty one");
+    // (the lock fills the pictures in once the program is started, so more than one look)
+    comp.wait(10, "the empty field in it", |_| {
+        let memory = of(&splash, "fd/0");
+        let picture = Picture::from_xrgb(wide, door[3], wide * 4, &memory[whole..whole + wide * door[3] * 4]);
+        let there = |x: usize, y: usize| picture.at(x - door[0], y - door[1]);
+        let mut points = (field.1..field.1 + field.3).flat_map(|y| (field.0..field.0 + field.2).map(move |x| (x, y)));
+        points.all(|(x, y)| there(x, y) == empty.at(x, y))
+    });
     std::fs::write(&gate, "").unwrap();
     assert_eq!(l.wait_exit(20), Some(0), "{}", l.log());
 }
