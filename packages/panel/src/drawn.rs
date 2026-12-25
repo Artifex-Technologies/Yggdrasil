@@ -16,6 +16,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(any(test, debug_assertions))]
 use resvg::tiny_skia::Pixmap;
 
 use crate::paint::Asked;
