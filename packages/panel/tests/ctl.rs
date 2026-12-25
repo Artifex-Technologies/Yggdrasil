@@ -67,6 +67,7 @@ fn panelctl_commands_are_panel_methods() {
         ("shortcuts", "ToggleShortcuts"),
         ("cursor-tap", "CursorTap"),
         ("zones", "ZonesPick"),
+        ("restart", "Restart"),
     ] {
         let w = World::new("method");
         w.stub("busctl", "");
