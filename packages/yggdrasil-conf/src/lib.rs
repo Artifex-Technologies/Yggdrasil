@@ -25,6 +25,7 @@ pub mod integrations;
 pub mod keep_running;
 pub mod keyboard;
 pub mod lighting;
+pub mod lock;
 pub mod nightlight;
 pub mod notifyrules;
 pub mod osk;

@@ -2187,7 +2187,7 @@ impl App {
                 };
                 let c = ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 34.0)));
                 self.keyboard.take(Stop::Answer, &c);
-                let g = ui.add(egui::Button::new(RichText::new(label).color(pal.on_accent())).fill(pal.red).min_size(vec2(180.0, 34.0)));
+                let g = ui.add(egui::Button::new(RichText::new(label).color(pal.on(pal.red))).fill(pal.red).min_size(vec2(180.0, 34.0)));
                 (cancel, go) = (c.clicked(), g.clicked());
                 ui.ctx().data_mut(|d| d.insert_temp(width_id, g.rect.right() - c.rect.left()));
             });
@@ -2566,7 +2566,7 @@ impl App {
                         let k = ui.add(egui::Button::new("Keep installing").min_size(vec2(140.0, 34.0)));
                         self.keyboard.take(Stop::Answer, &k);
                         let s = ui.add(
-                            egui::Button::new(RichText::new("Stop and close").color(pal.on_accent()))
+                            egui::Button::new(RichText::new("Stop and close").color(pal.on(pal.red)))
                                 .fill(pal.red)
                                 .min_size(vec2(140.0, 34.0)),
                         );
@@ -3333,7 +3333,7 @@ impl App {
                         };
                         let no_installer = self.command.is_none() && !self.demo;
                         // Next on the right, Back beside it and before it for Tab and screen readers: Next's room is kept for it
-                        let text = egui::WidgetText::from(RichText::new(label).color(pal.on_accent())).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+                        let text = egui::WidgetText::from(RichText::new(label).color(if last { pal.on(pal.red) } else { pal.on_accent() })).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
                         let (_, room) = ui.allocate_space(vec2((text.size().x + 2.0 * ui.spacing().button_padding.x).max(110.0), 34.0));
                         if let Some(back) = self.prev_page(page) {
                             // not while the disk check runs: its answer belongs to the Disk page

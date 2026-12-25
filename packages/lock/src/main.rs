@@ -1,6 +1,7 @@
 //! yggdrasil-lock: the screen locker.
 //!
 //!   yggdrasil-lock          lock the screen now; returns (exit 0) when the right password was typed
+//!   yggdrasil-lock --help   what else it can do; nothing is locked
 //!
 //! It speaks the standard Wayland session-lock protocol (`ext-session-lock-v1`): the compositor shows nothing of the session
 //! except what this program draws, and keeps the session locked even if this program crashes or is killed. A password is checked
@@ -26,7 +27,12 @@ mod check;
 mod design;
 mod draw;
 mod events;
+#[allow(dead_code)]
+mod opening;
 mod osk;
+mod pace;
+mod pair;
+mod rain;
 mod real;
 mod state;
 mod wall;
@@ -67,6 +73,10 @@ use zeroize::Zeroizing;
 
 use auth::Authenticator;
 use check::Check;
+use opening::{Leaf, Opening, Screen};
+use pace::{Due, Pace, Turn};
+use pair::Pair;
+use rain::Rain;
 use state::{Action, Key, Lock};
 
 /// A screen and its lock surface.
@@ -76,13 +86,17 @@ struct LockSurf {
     /// The screen's global in the registry, which says when it goes.
     name: u32,
     output: WlOutput,
+    /// The compositor's name for it ("DP-1").
+    called: Option<String>,
     wl: WlSurface,
     role: ExtSessionLockSurfaceV1,
     w: u32,
     h: u32,
     real: real::Real,
-    /// Something changed: it is painted at the end of the loop's turn, once for all that the turn brought.
-    due: bool,
+    /// Something changed: it is painted at the end of a turn of the loop, once for all that the turn brought, when `pace` says so.
+    due: Due,
+    pace: Pace,
+    falling: Option<Falling>,
     /// Pictures handed to the compositor that it has not given back yet.
     in_flight: Vec<WlBuffer>,
     /// Where its keyboard button and keys were last drawn, for clicks and taps.
@@ -97,10 +111,34 @@ impl LockSurf {
     }
 }
 
-/// A new picture every second, each in a buffer of its own that is destroyed when the compositor gives it back. One that does not
-/// give them back (a screen switched off may draw nothing until it is on again) would gather a screenful a second all night;
-/// with this many still out, a frame is left out (the next second draws again).
+/// A picture for each change, each in a buffer of its own that is destroyed when the compositor gives it back. One that does not
+/// give them back (a screen switched off may draw nothing until it is on again) would gather a screenful with each;
+/// with this many still out, the next one waits.
 const MAX_IN_FLIGHT: usize = 3;
+
+/// The falling characters of one screen, while they fall (rain.rs).
+struct Falling {
+    frames: Pair,
+    rain: Rain,
+    /// The clock and the field, painted when they change.
+    over: rain::Layer,
+    /// When they last fell on.
+    last: Instant,
+}
+
+/// What a design says, apart from what stays as it is: it is painted anew when this changes.
+#[derive(Clone, PartialEq)]
+struct Words {
+    time: String,
+    date: String,
+    greeting: String,
+    dots: usize,
+    message: String,
+    hint: bool,
+    waiting: bool,
+    accent: draw::Rgba,
+    evening: bool,
+}
 
 struct App {
     qh: QueueHandle<App>,
@@ -132,6 +170,16 @@ struct App {
     initials: Option<String>,
     fonts: draw::Fonts,
     design: design::Design,
+    characters: Option<design::Characters>,
+    /// The characters fall (not with Reduce motion).
+    moving: bool,
+    /// What the screens said at the clock's last tick.
+    words: Option<Words>,
+    /// The design opens to the desktop (not with Reduce motion), and with what: there once a password is checked.
+    opens: bool,
+    opening: Option<Opening>,
+    /// The falling characters' clock and field in it, for each screen.
+    over: Vec<rain::Layer>,
     /// The text size and high contrast this account chose in Settings > Accessibility (its own panel.conf, read as it locks).
     look: design::Look,
     wallpaper: Option<wall::Wall>,
@@ -178,8 +226,14 @@ delegate_noop!(App: ExtSessionLockManagerV1);
 
 impl Dispatch<WlOutput, ()> for App {
     fn event(app: &mut Self, o: &WlOutput, e: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let Some(s) = app.surfaces.iter_mut().find(|s| s.output == *o) {
-            s.real.hear(&e);
+        let Some(s) = app.surfaces.iter_mut().find(|s| s.output == *o) else { return };
+        let was = s.wall_key();
+        s.real.hear(&e);
+        if s.wall_key() != was {
+            s.due = s.due.max(Due::Words);
+        }
+        if let wl_output::Event::Name { name } = e {
+            s.called = Some(name);
         }
     }
 }
@@ -220,6 +274,28 @@ impl Dispatch<ExtSessionLockV1, ()> for App {
     }
 }
 
+/// One of the two pictures that the characters fall in.
+impl Dispatch<WlBuffer, (u64, usize)> for App {
+    fn event(app: &mut Self, _: &WlBuffer, e: wl_buffer::Event, id: &(u64, usize), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_buffer::Event::Release = e {
+            if let Some(f) = app.surfaces.iter_mut().find(|s| s.id == id.0).and_then(|s| s.falling.as_mut()) {
+                f.frames.released(id.1);
+            }
+        }
+    }
+}
+
+/// The compositor is ready for a surface's next frame (pace.rs).
+impl Dispatch<WlCallback, (u64, u32)> for App {
+    fn event(app: &mut Self, _: &WlCallback, e: wl_callback::Event, id: &(u64, u32), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_callback::Event::Done { .. } = e {
+            if let Some(s) = app.surfaces.iter_mut().find(|s| s.id == id.0) {
+                s.pace.answered(id.1, Instant::now());
+            }
+        }
+    }
+}
+
 /// The compositor's word that it has seen the unlock (`App::checked`): only now may this program end.
 impl Dispatch<WlCallback, ()> for App {
     fn event(app: &mut Self, _: &WlCallback, e: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -242,8 +318,11 @@ impl Dispatch<ExtSessionLockSurfaceV1, u64> for App {
             let Some(i) = app.surfaces.iter().position(|s| s.id == *id) else { return };
             ls.ack_configure(serial);
             (app.surfaces[i].w, app.surfaces[i].h) = (width, height);
+            // (what was handed over is for another size)
+            app.surfaces[i].falling = None;
+            app.surfaces[i].pace.resized();
+            app.opening = None;
             app.drop_old_walls();
-            app.surfaces[i].due = true;
         }
     }
 }
@@ -350,6 +429,7 @@ impl App {
         if self.surfaces.iter().any(|s| s.name == name) {
             return;
         }
+        self.opening = None;
         let output = registry.bind::<WlOutput, _, _>(name, version.min(4), &self.qh, ());
         let wl = self.compositor.create_surface(&self.qh, ());
         let id = self.next_id;
@@ -359,13 +439,16 @@ impl App {
             id,
             name,
             output,
+            called: None,
             wl,
             role,
             w: 0,
             h: 0,
             real: Default::default(),
-            due: false,
+            due: Due::Nothing,
+            pace: Pace::default(),
             in_flight: vec![],
+            falling: None,
             hits: Default::default(),
         });
     }
@@ -383,6 +466,7 @@ impl App {
         if gone.output.version() >= 3 {
             gone.output.release();
         }
+        self.opening = None;
         self.pointer_at = self.pointer_at.filter(|p| p.0 != gone.id);
         self.drop_old_walls();
         self.redraw_all();
@@ -434,6 +518,7 @@ impl App {
         self.checking = Some(Check::new(since));
         // (it fails only with the thread gone, which ends this program as it is told so)
         let _ = self.passwords.send(password);
+        self.get_opening_ready();
         let _ = self.handle.insert_source(Timer::from_duration(check::SAID_AFTER), move |_, _, app| {
             if let Some(c) = app.checking.as_mut().filter(|c| c.since == since) {
                 c.said = true;
@@ -452,15 +537,74 @@ impl App {
         if ok {
             // the compositor must see the unlock before this program ends, and says so (`Dispatch<WlCallback>`). Until then
             // nothing is drawn, no key and no click counts
+            self.open();
             self.lock.unlock_and_destroy();
             self.conn.display().sync(&self.qh, ());
             self.locked = false;
             self.surfaces.clear();
             return;
         }
+        self.opening = None;
         self.a11y.say(a11y::WRONG, "dialog-warning");
         c.keys().for_each(|k| self.apply_key(k));
         self.redraw_all();
+    }
+
+    /// While a password is checked: what is shown as the lock screen opens, without the dots, since other programs can see it then.
+    fn get_opening_ready(&mut self) {
+        if !self.opens {
+            return;
+        }
+        // (the keyboard is not a part of the doors: with it the whole picture fades)
+        let apart = self.design == design::Design::Doors && !self.kb.shown;
+        let words = Words { dots: 0, message: String::new(), waiting: false, ..self.words() };
+        let (mut screens, mut pictures) = (vec![], vec![]);
+        self.over.clear();
+        for i in 0..self.surfaces.len() {
+            let s = &self.surfaces[i];
+            let (Some(name), size, key) = (s.called.clone(), (s.w, s.h), s.wall_key()) else { return };
+            let parts = self.with_scene(key, words.clone(), |d, scene, kb| {
+                if apart {
+                    return design::doors_apart(scene, size.0, size.1);
+                }
+                let mut pix = Pixmap::new(size.0, size.1)?;
+                design::paint_all(d, &mut pix, scene, kb);
+                Some((pix, vec![]))
+            });
+            let Some((whole, leaves)) = parts else { return };
+            let of = |((x, y), p): &((u32, u32), Pixmap)| Leaf { x: *x, y: *y, w: p.width(), h: p.height() };
+            screens.push(Screen { name, size, leaves: leaves.iter().map(of).collect() });
+            if self.moving {
+                self.over.push(rain::Layer::new(whole));
+            } else {
+                pictures.push(std::iter::once(whole).chain(leaves.into_iter().map(|l| l.1)).collect::<Vec<_>>());
+            }
+        }
+        let program = std::env::current_exe().map(|p| p.with_file_name("yggdrasil-splash"));
+        let Some(o) = program.ok().and_then(|p| Opening::start(&p, screens)) else { return };
+        let o = self.opening.insert(o);
+        for (i, parts) in pictures.into_iter().enumerate() {
+            for (k, p) in parts.into_iter().enumerate() {
+                o.picture(i, k).copy_from_slice(rain::bgra(p).data());
+            }
+        }
+    }
+
+    /// The right password: the lock screen opens, over the desktop that is there with the unlock.
+    fn open(&mut self) {
+        let Some(mut o) = self.opening.take() else { return };
+        if self.moving {
+            // the characters where they are now
+            let Some(atlas) = self.characters.as_ref().and_then(|c| c.atlas.as_ref()) else { return };
+            for (i, (s, over)) in self.surfaces.iter().zip(&self.over).enumerate() {
+                let Some(f) = &s.falling else { return };
+                let to = o.picture(i, 0);
+                rain::clear(to, rain::GROUND);
+                f.rain.draw(atlas, to, (s.w, s.h), Some(over));
+                over.draw(to);
+            }
+        }
+        o.go();
     }
 
     /// A click or a tap at (x, y) on lock surface `id`: the keyboard's button shows or hides it, a key is pressed.
@@ -504,28 +648,50 @@ impl App {
         a11y::Shown { osk: self.kb.shown, keys, ..a11y::Shown::locked(&self.user) }
     }
 
+    /// Something was pressed, or a message is there.
     fn redraw_all(&mut self) {
-        self.surfaces.iter_mut().for_each(|s| s.due = true);
+        self.surfaces.iter_mut().for_each(|s| s.due = Due::Pressed);
     }
 
-    /// Paints the screens on which something changed, each handed over as it is ready. The newest first: it may show nothing of
-    /// the lock yet.
+    /// The clock's tick: what the screens say may be another.
+    fn look_at_words(&mut self) {
+        let words = Some(self.words());
+        if self.words != words {
+            self.words = words;
+            self.surfaces.iter_mut().for_each(|s| s.due = s.due.max(Due::Words));
+        }
+    }
+
+    /// Paints the screens on which something changed or moves and that are ready for it (pace.rs), each handed over as it is ready.
+    /// The newest first: it may show nothing of the lock yet.
     fn draw_due(&mut self) {
         for i in (0..self.surfaces.len()).rev() {
-            if std::mem::take(&mut self.surfaces[i].due) {
-                self.draw(i);
-                // (an error stays with the connection: the loop's next flush has it too)
-                let _ = self.conn.flush();
+            let s = &self.surfaces[i];
+            let painted = match s.pace.turn(Instant::now(), s.due, self.moving) {
+                Turn::Wait => continue,
+                Turn::Ask => false,
+                // (a picture that cannot be had now is tried again at the loop's next turn)
+                Turn::Paint if !(if self.moving { self.draw_falling(i) } else { self.draw(i) }) => continue,
+                Turn::Paint => true,
+            };
+            let s = &mut self.surfaces[i];
+            if painted {
+                s.due = Due::Nothing;
+            } else {
+                // one pixel marked as changed: a refresh with nothing new may not be drawn at all, and then the answer is late
+                s.wl.damage_buffer(0, 0, 1, 1);
             }
+            let number = s.pace.ask(Instant::now(), painted);
+            s.wl.frame(&self.qh, (s.id, number));
+            s.wl.commit();
+            // (an error stays with the connection: the loop's next flush has it too)
+            let _ = self.conn.flush();
         }
     }
 
-    fn draw(&mut self, idx: usize) {
-        let (w, h) = (self.surfaces[idx].w, self.surfaces[idx].h);
-        if w == 0 || h == 0 || self.surfaces[idx].in_flight.len() >= MAX_IN_FLIGHT {
-            return;
-        }
-        let Some(mut pix) = Pixmap::new(w, h) else { return };
+    /// The design in the size of this screen, with where its keyboard button and keys are, and what a screen reader is told of it.
+    fn picture(&mut self, idx: usize) -> Option<Pixmap> {
+        let mut pix = Pixmap::new(self.surfaces[idx].w, self.surfaces[idx].h)?;
         let key = self.surfaces[idx].wall_key();
         self.surfaces[idx].hits = self.paint(&mut pix, key);
         if idx == 0 {
@@ -535,15 +701,54 @@ impl App {
             #[cfg(feature = "test-auth")]
             self.write_test_keymap();
         }
+        Some(pix)
+    }
+
+    /// The next picture of the falling characters: false while the compositor still has both.
+    fn draw_falling(&mut self, idx: usize) -> bool {
+        let (now, size) = (Instant::now(), (self.surfaces[idx].w, self.surfaces[idx].h));
+        if self.surfaces[idx].due != Due::Nothing || self.surfaces[idx].falling.is_none() {
+            let Some(over) = self.picture(idx).map(rain::Layer::new) else { return false };
+            let s = &mut self.surfaces[idx];
+            s.due = Due::Nothing;
+            if let Some(f) = &mut s.falling {
+                f.over = over;
+            } else {
+                let Some(atlas) = self.characters.as_ref().and_then(|c| c.atlas.as_ref()) else { return false };
+                let Some(frames) = Pair::new(&self.shm, &self.qh, size, |k| (s.id, k)) else { return false };
+                s.falling = Some(Falling { frames, rain: Rain::new(atlas, size, rain::seed() ^ s.id), over, last: now });
+            }
+        }
+        let s = &mut self.surfaces[idx];
+        let (Some(f), Some(atlas)) = (&mut s.falling, self.characters.as_ref().and_then(|c| c.atlas.as_ref())) else { return false };
+        let Some((buffer, bytes)) = f.frames.take() else { return false };
+        // (after a dark screen they go on where they were)
+        f.rain.fall(((now - f.last).as_secs_f32() / rain::FRAME.as_secs_f32()).round().clamp(1.0, 6.0));
+        f.last = now;
+        rain::clear(bytes, rain::GROUND);
+        f.rain.draw(atlas, bytes, size, Some(&f.over));
+        f.over.draw(bytes);
+        s.wl.attach(Some(buffer), 0, 0);
+        s.wl.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        true
+    }
+
+    /// A design that stands still, in a buffer of its own.
+    fn draw(&mut self, idx: usize) -> bool {
+        let (w, h) = (self.surfaces[idx].w, self.surfaces[idx].h);
+        if w == 0 || h == 0 || self.surfaces[idx].in_flight.len() >= MAX_IN_FLIGHT {
+            return false;
+        }
+        let Some(pix) = self.picture(idx) else { return false };
         // a shared-memory buffer holding the picture, handed to the compositor
         let stride = w * 4;
         let size = (stride * h) as usize;
-        let Ok(fd) = rustix::fs::memfd_create(c"yggdrasil-lock", rustix::fs::MemfdFlags::CLOEXEC) else { return };
+        let Ok(fd) = rustix::fs::memfd_create(c"yggdrasil-lock", rustix::fs::MemfdFlags::CLOEXEC) else { return false };
         if rustix::fs::ftruncate(&fd, size as u64).is_err() {
-            return;
+            return false;
         }
         let file = std::fs::File::from(fd);
-        let Ok(mut map) = (unsafe { MmapMut::map_mut(&file) }) else { return };
+        let Ok(mut map) = (unsafe { MmapMut::map_mut(&file) }) else { return false };
         // tiny-skia is premultiplied RGBA; the Argb8888 buffer wants BGRA bytes
         for (dst, src) in map.as_chunks_mut::<4>().0.iter_mut().zip(pix.data().as_chunks::<4>().0) {
             dst[0] = src[2];
@@ -558,7 +763,7 @@ impl App {
         s.wl.attach(Some(&buf), 0, 0);
         s.in_flight.push(buf);
         s.wl.damage_buffer(0, 0, w as i32, h as i32);
-        s.wl.commit();
+        true
     }
 
     /// Tests only: `test_keymap`'s file, for what was just drawn.
@@ -588,7 +793,27 @@ impl App {
         }
     }
 
+    fn words(&self) -> Words {
+        let (time, date) = design::clock_text();
+        let (dots, message, hint) = self.field();
+        Words {
+            time,
+            date,
+            greeting: design::greeting(design::current_hour()),
+            dots,
+            message: message.to_string(),
+            hint,
+            waiting: self.lock_state.waiting(Instant::now()),
+            accent: design::accent(),
+            evening: yggdrasil_conf::appearance::load().dark,
+        }
+    }
+
     fn paint(&mut self, pix: &mut Pixmap, key: [u32; 4]) -> design::Hits {
+        self.with_scene(key, self.words(), |d, scene, kb| design::paint_all(d, pix, scene, kb))
+    }
+
+    fn with_scene<T>(&mut self, key: [u32; 4], words: Words, paint: impl FnOnce(design::Design, &design::Scene, &osk::Keyboard) -> T) -> T {
         if !self.walls.contains_key(&key) {
             if let Some(w) = self.wallpaper.as_ref().and_then(|w| w.cover(key[0], key[1], (key[2], key[3]))) {
                 if let Some(b) = design::blur(&w) {
@@ -596,28 +821,29 @@ impl App {
                 }
             }
         }
-        let (time, date) = design::clock_text();
-        let (dots, message, hint) = self.field();
         let scene = design::Scene {
             fonts: &self.fonts,
             user: &self.user,
-            dots,
-            waiting: self.lock_state.waiting(Instant::now()),
-            message,
-            hint,
-            time,
-            date,
-            greeting: design::greeting(design::current_hour()),
+            dots: words.dots,
+            waiting: words.waiting,
+            message: &words.message,
+            hint: words.hint,
+            time: words.time,
+            date: words.date,
+            greeting: words.greeting,
             wall: self.walls.get(&key).map(|w| &w.0),
             blurred: self.walls.get(&key).map(|w| &w.1),
             avatar: self.avatar.as_ref(),
             initials: self.initials.as_deref(),
-            accent: design::accent(),
+            accent: words.accent,
             power: &[],
             field_focus: true,
             look: self.look,
+            characters: self.characters.as_ref(),
+            falling: self.moving,
+            evening: words.evening,
         };
-        design::paint_all(self.design, pix, &scene, &self.kb)
+        paint(self.design, &scene, &self.kb)
     }
 }
 
@@ -635,11 +861,16 @@ fn user_name() -> String {
     })
 }
 
-/// `yggdrasil-lock --preview DESIGN --out FILE [--size 1280x720] [--typed N] [--message TEXT] [--keyboard]`: draw a design into a
-/// picture (with the on-screen keyboard shown: `--keyboard`); nothing is locked.
+const USAGE: &str = "yggdrasil-lock: lock the screen now, until the right password is typed\n\
+    yggdrasil-lock --preview DESIGN --out FILE [--size 1280x720] [--typed N] [--message TEXT] [--user NAME] [--wallpaper FILE] \
+    [--keyboard]: draw a design into a picture; nothing is locked";
+
+/// `--preview`: a design as a picture (with the on-screen keyboard shown: `--keyboard`). Falling characters stand still in it.
 fn preview(args: &[String]) -> ! {
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    let Some(d) = get("--preview").and_then(|n| design::Design::parse(&n)) else { die("unknown design (split, classic, zen, poster)") };
+    let Some(d) = get("--preview").and_then(|n| design::Design::parse(&n)) else {
+        die(&format!("unknown design ({})", yggdrasil_conf::lock::DESIGNS.map(|d| d.id).join(", ")))
+    };
     let out = get("--out").unwrap_or_else(|| die("--out FILE is needed"));
     let (w, h) = get("--size")
         .and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().unwrap_or(1280), b.parse().unwrap_or(720))))
@@ -656,6 +887,7 @@ fn preview(args: &[String]) -> ! {
     let user = get("--user").unwrap_or_else(user_name);
     let message = get("--message").unwrap_or_default();
     let initials = design::initials(&design::full_name(&user), &user);
+    let characters = d.characters(design::accent());
     let scene = design::Scene {
         fonts: &fonts,
         user: &user,
@@ -674,6 +906,9 @@ fn preview(args: &[String]) -> ! {
         power: &[],
         field_focus: true,
         look: design::Look::default(),
+        characters: characters.as_ref(),
+        falling: false,
+        evening: yggdrasil_conf::appearance::load().dark,
     };
     let mut pix = Pixmap::new(w, h).unwrap_or_else(|| die("bad size"));
     let kb = osk::Keyboard { shown: args.iter().any(|a| a == "--keyboard"), ..Default::default() };
@@ -686,6 +921,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--preview") {
         preview(&args);
+    }
+    // (any other word is not looked at: a lock screen that does not come up would be worse)
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return;
     }
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
@@ -726,6 +966,10 @@ fn main() {
     // Lock first, then cover every screen with a lock surface. The compositor shows nothing of the session from here on, and says
     // "locked" once every screen that is on has shown that (a second at most); no key is taken before.
     let lock = manager.lock(&qh, ());
+    let (design, look) = (design::chosen(), design::Look::own());
+    let characters = design.characters(design::accent());
+    let falls = characters.as_ref().is_some_and(|c| c.atlas.is_some());
+    let may_move = !look.high_contrast && !yggdrasil_conf::PanelConf::load().reduce_motion;
     let (click_tx, clicks) = channel::<a11y::Clicked>();
     let mut app = App {
         qh: qh.clone(),
@@ -750,9 +994,16 @@ fn main() {
         initials: design::initials(&design::full_name(&user_name()), &user_name()),
         user: user_name(),
         fonts,
-        design: design::chosen(),
-        look: design::Look::own(),
-        wallpaper: design::wallpaper_path().and_then(|p| wall::Wall::load(&p)),
+        design,
+        moving: falls && may_move,
+        opens: design.opens() && may_move,
+        opening: None,
+        over: vec![],
+        characters,
+        words: None,
+        look,
+        // (the falling characters have none)
+        wallpaper: design::wallpaper_path().filter(|_| design != design::Design::Characters).and_then(|p| wall::Wall::load(&p)),
         avatar: design::avatar_path().and_then(|p| design::load_picture(&p)),
         walls: Default::default(),
         done: None,
@@ -820,7 +1071,7 @@ fn main() {
         .handle()
         .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app| {
             if app.locked {
-                app.redraw_all();
+                app.look_at_words();
                 #[cfg(feature = "test-auth")]
                 if let Some((_, keys)) = app.test_keys.take() {
                     keys.chars().for_each(|c| app.apply_key(check::key_of(c)));

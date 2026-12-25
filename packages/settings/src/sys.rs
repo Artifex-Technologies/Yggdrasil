@@ -1010,14 +1010,20 @@ pub fn set_tiling(name: &str, on: bool) -> Result<(), String> {
 
 // ---------------------------------------------------------------- Appearance
 
-pub const ACCENTS: [(&str, [u8; 3]); 10] = [
+/// The accents that Settings offers, by hue. Four are colours of old Japan (YGG-603): Edo purple (edo-murasaki), evergreen (tokiwa),
+/// vermilion (shu) and madder red (akane); each has 3:1 at least on the pages of both styles.
+pub const ACCENTS: [(&str, [u8; 3]); 14] = [
     ("Purple", [124, 84, 214]),
+    ("Edo purple", [0x74, 0x53, 0x99]),
     ("Blue", [61, 132, 245]),
     ("Teal", [38, 162, 158]),
     ("Green", [52, 168, 83]),
+    ("Evergreen", [0x00, 0x7b, 0x43]),
     ("Yellow", [230, 176, 30]),
     ("Orange", [240, 120, 40]),
+    ("Vermilion", [0xeb, 0x61, 0x01]),
     ("Red", [224, 60, 70]),
+    ("Madder red", [0xb7, 0x28, 0x2e]),
     // Rosewood #65000b (2026-11-07), BlackArch's kind of deep red, beside LykanOS's teal; on a dark style its text is lifted
     ("Rosewood", [101, 0, 11]),
     ("Pink", [220, 90, 160]),
@@ -1754,6 +1760,42 @@ pub fn apps() -> Vec<Component> {
 
 #[cfg(test)]
 mod tests {
+    /// Whoever chose one of these has its numbers in appearance.conf: changed, it is no longer shown as chosen.
+    #[test]
+    fn the_accents_that_people_have_chosen_stay_as_they_are() {
+        for (name, rgb) in [
+            ("Purple", [124, 84, 214]),
+            ("Blue", [61, 132, 245]),
+            ("Teal", [38, 162, 158]),
+            ("Green", [52, 168, 83]),
+            ("Yellow", [230, 176, 30]),
+            ("Orange", [240, 120, 40]),
+            ("Red", [224, 60, 70]),
+            ("Rosewood", [101, 0, 11]),
+            ("Pink", [220, 90, 160]),
+            ("White", [255, 255, 255]),
+        ] {
+            assert!(ACCENTS.contains(&(name, rgb)), "{name}");
+        }
+    }
+
+    /// YGG-603: the four from old Japan read as a colour on the pages of both styles; every accent has a name of its own.
+    #[test]
+    fn the_new_accents_stand_out_in_both_styles() {
+        use yggdrasil_conf::contrast::{ratio, LINES};
+        let named = |name: &str| ACCENTS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1;
+        for name in ["Edo purple", "Evergreen", "Vermilion", "Madder red"] {
+            for dark in [true, false] {
+                let bg = yggdrasil_ui::theme::palette_with(dark, None, false).bg;
+                let r = ratio(named(name), [bg.r(), bg.g(), bg.b()]);
+                assert!(r >= LINES, "{name}, dark {dark}: {r:.2}:1");
+            }
+        }
+        for (i, (name, rgb)) in ACCENTS.iter().enumerate() {
+            assert!(ACCENTS[..i].iter().all(|(n, c)| n != name && c != rgb), "{name} is there twice");
+        }
+    }
+
     #[test]
     fn a_gtk_program_is_known_by_the_library_it_has_loaded() {
         let line = |file: &str| format!("7f0000000000-7f0000001000 r-xp 00000000 00:1b 42    {file}\n").into_bytes();

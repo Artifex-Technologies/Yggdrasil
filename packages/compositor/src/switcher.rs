@@ -341,7 +341,7 @@ fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, accent: 
                     .unwrap_or_else(|| "?".into());
                 let size = 12.0 * f;
                 let lx = ix + side / 2.0 - text_width(&fonts.bold, size, &letter) / 2.0;
-                draw_text(&mut pix, &fonts.bold, size, lx, iy + side / 2.0, (255, 255, 255, 255), &letter);
+                draw_text(&mut pix, &fonts.bold, size, lx, iy + side / 2.0, on(accent, 255), &letter);
             }
         }
     }
@@ -570,6 +570,12 @@ pub fn chooser_size() -> (i32, i32) {
     (CHOOSER_PAD * 2 + 2 * CHOOSER_W + CHOOSER_GAP, CHOOSER_PAD * 2 + CHOOSER_H + 34)
 }
 
+/// Text and signs on the accent: white or near-black (yggdrasil_conf::contrast::text_on), at opacity `a`.
+fn on((r, g, b): (u8, u8, u8), a: u8) -> (u8, u8, u8, u8) {
+    let [r, g, b] = yggdrasil_conf::contrast::text_on([r, g, b]);
+    (r, g, b, a)
+}
+
 /// The question shown when an empty workspace is opened and the default profile is "ask": two cards, one chosen.
 pub fn make_chooser(fonts: &Fonts, workspace: usize, selected: usize, accent: (u8, u8, u8)) -> MemoryRenderBuffer {
     let (w, h) = chooser_size();
@@ -599,25 +605,26 @@ pub fn make_chooser(fonts: &Fonts, workspace: usize, selected: usize, accent: (u
             12.0,
             if chosen { (accent.0, accent.1, accent.2, 255) } else { (40, 40, 54, 255) },
         );
-        draw_text(&mut pix, &fonts.bold, 17.0, x + 16.0, y + 30.0, (255, 255, 255, 255), name);
+        let ink = |a: u8| if chosen { on(accent, a) } else { (255, 255, 255, a) };
+        draw_text(&mut pix, &fonts.bold, 17.0, x + 16.0, y + 30.0, ink(255), name);
         draw_text(
             &mut pix,
             &fonts.regular,
             12.0,
             x + 16.0,
             y + 58.0,
-            (255, 255, 255, if chosen { 230 } else { 150 }),
+            ink(if chosen { 230 } else { 150 }),
             &clip(fonts, 12.0, about, CHOOSER_W as f32 - 32.0),
         );
         // a little picture of the layout
         let (px, py) = (x + 16.0, y + 76.0);
         if i == 0 {
-            fill_rounded(&mut pix, px, py + 4.0, 60.0, 36.0, 4.0, (255, 255, 255, 120));
-            fill_rounded(&mut pix, px + 34.0, py, 60.0, 36.0, 4.0, (255, 255, 255, 190));
+            fill_rounded(&mut pix, px, py + 4.0, 60.0, 36.0, 4.0, ink(120));
+            fill_rounded(&mut pix, px + 34.0, py, 60.0, 36.0, 4.0, ink(190));
         } else {
-            fill_rounded(&mut pix, px, py, 44.0, 40.0, 4.0, (255, 255, 255, 190));
-            fill_rounded(&mut pix, px + 48.0, py, 44.0, 18.0, 4.0, (255, 255, 255, 190));
-            fill_rounded(&mut pix, px + 48.0, py + 22.0, 44.0, 18.0, 4.0, (255, 255, 255, 190));
+            fill_rounded(&mut pix, px, py, 44.0, 40.0, 4.0, ink(190));
+            fill_rounded(&mut pix, px + 48.0, py, 44.0, 18.0, 4.0, ink(190));
+            fill_rounded(&mut pix, px + 48.0, py + 22.0, 44.0, 18.0, 4.0, ink(190));
         }
     }
     draw_text(

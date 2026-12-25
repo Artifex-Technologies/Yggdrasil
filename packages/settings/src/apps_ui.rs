@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
+use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
 use yggdrasil_ui::theme::Palette;
 
 use crate::appmgr::{self, AppInfo, AppPolicy, Kind, NetMode};
@@ -64,9 +64,10 @@ fn app_icon(ui: &mut egui::Ui, pal: &Palette, a: &AppInfo, size: f32) {
             egui::Image::new(format!("file://{}", p.display())).fit_to_exact_size(vec2(size, size)).paint_at(ui, rect);
         }
         None => {
-            ui.painter().rect_filled(rect, CornerRadius::same((size * 0.24) as u8), pal.accent.gamma_multiply(0.55));
+            let fill = pal.tint(0.55);
+            ui.painter().rect_filled(rect, CornerRadius::same((size * 0.24) as u8), fill);
             let l: String = a.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, l, FontId::proportional(size * 0.5), Color32::WHITE);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, l, FontId::proportional(size * 0.5), pal.on(fill));
         }
     }
 }

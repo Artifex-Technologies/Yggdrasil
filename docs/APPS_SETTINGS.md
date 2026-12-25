@@ -370,12 +370,12 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     made-up system reads both files from its fixture and changes nothing. The tests run the switch against a stand-in
     pkexec that writes down its command line; pkexec and sudo are never run.
 
-- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and **A color of
+- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the fourteen colours to click, and **A color of
   your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
   slider, and a field that takes `#7c54d6`, `7c54d6`, `124,84,214`, `rgb(124 84 214)` or `hsl(258 62% 59%)`). Applying an
   accent makes every program's colours again (`ygg-theme apply --accent`, the icons), so a colour picked is applied only once
   it has stayed put for 0.6 s with no button held, and a code once the field is left or Enter is pressed (`#7c5` is a colour
-  too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of the ten.
+  too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of them.
 - **Appearance > Layout** (YGG-20): macOS-style (the top bar and the dock) or Windows-style (one taskbar),
   each a card with a small picture of it (`yggdrasil_ui::widgets::layout_choice`, drawn, no image files; the installer's
   Appearance page has the same cards). A click writes `layout` to panel.conf and the panel changes over at once, and runs
@@ -826,7 +826,7 @@ About only when switched on, have no picture.
 | **Battery** (`laptop.json`): the charge, the last ten days, the apps' share, health and the charge limit. | ![Settings > Battery](../assets/screenshots/settings-battery.png) |
 | **Power > Cooling**: a fan controller's pump and fans, each with its speed now. | ![Settings > Power > Cooling](../assets/screenshots/settings-cooling.png) |
 | **Power > Cooling, a fan's curves**: the processor's curve, dragged point by point. | ![Settings > Power > Cooling, a fan's curves](../assets/screenshots/settings-cooling-curves.png) |
-| **Appearance**: light or dark, the accent (one of ten, or a colour of my own with the picker), the layout (macOS-style chosen), the pages inside it, a row to Accessibility. | ![Settings > Appearance](../assets/screenshots/settings-appearance.png) |
+| **Appearance**: light or dark, the accent (one of fourteen, or a colour of my own with the picker), the layout (macOS-style chosen), the pages inside it, a row to Accessibility. | ![Settings > Appearance](../assets/screenshots/settings-appearance.png) |
 | **Appearance › Top bar and dock** (the macOS-style layout): the Dock, the Top bar, their add-ons. | ![Settings > Appearance > Top bar and dock](../assets/screenshots/settings-appearance-dock.png) |
 | **Appearance › Taskbar** (the Windows-style layout, the taskbar at the bottom of the picture): its edge, alignment, lock, auto-hide and background, then its add-ons. | ![Settings > Appearance > Taskbar](../assets/screenshots/settings-appearance-taskbar-windows.png) |
 | **Appearance > Fonts**: adding fonts first (here waiting for a newer Heimdall), then the system font's two rows, each in its own letters, then the installed fonts. | ![Settings > Appearance > Fonts](../assets/screenshots/settings-font.png) |

@@ -101,26 +101,14 @@ pub fn hc_select_for([r, g, b]: [u8; 3]) -> Rgba {
         .unwrap_or((0, 0, 0, 255))
 }
 
-/// Text on the accent color: white, or near-black when the accent is light (a white accent); with high contrast, black or
-/// white, whichever stands out more.
+/// Text on the accent color: white or near-black, whichever stands out more; with high contrast, black or white.
 pub fn on_accent() -> Rgba {
     let (r, g, b, _) = accent(255);
     if high_contrast() {
         return hc_on_accent([r, g, b]);
     }
-    let l = |c: u8| {
-        let v = c as f32 / 255.0;
-        if v <= 0.03928 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    if 0.2126 * l(r) + 0.7152 * l(g) + 0.0722 * l(b) > 0.45 {
-        (24, 20, 36, 255)
-    } else {
-        (255, 255, 255, 255)
-    }
+    let [r, g, b] = yggdrasil_conf::contrast::text_on([r, g, b]);
+    (r, g, b, 255)
 }
 
 /// Read the accent colour (Settings > Appearance, `~/.config/yggdrasil/appearance.conf`; the operating system's default when none

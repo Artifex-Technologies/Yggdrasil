@@ -291,7 +291,7 @@ fn key_button(ui: &mut egui::Ui, pal: &Palette, rect: Rect, key: Key, angle: Ang
         Style::Digit => (pal.field, pal.text),
         Style::Op => (pal.select, pal.text),
         Style::Func => (pal.hover, pal.text),
-        Style::Equals => (pal.accent, Color32::WHITE),
+        Style::Equals => (pal.accent, pal.on_accent()),
     };
     let fill = if resp.is_pointer_button_down_on() {
         fill.gamma_multiply(0.8)
