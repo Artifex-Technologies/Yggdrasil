@@ -1225,6 +1225,78 @@ fn a_tap_on_an_x11_window_that_just_moved_lands_where_it_was_made() {
     }
 }
 
+/// Right after another X11 window came to the front, the pen's tap and its side button are for that one, where they are made, as a
+/// mouse's click is (tests/x11.rs). When XWayland does not take the new order in time they still come where the pen is, and a stroke
+/// goes on in its window whatever comes over it.
+#[test]
+fn the_pen_right_after_the_order_changed_is_for_the_window_that_is_seen() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "the pen after the order changed");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let x = X11::connect(&display);
+    let open = |class: &str, at: (i32, i32)| {
+        let win = x.window(format!("{class}\0{class}\0").as_bytes(), pointer_events());
+        place_x11(&comp, class, at);
+        x11_drawn(&comp, at);
+        (win, id_of(&comp, class))
+    };
+    let ((a, ida), (b, idb)) = (open("Aa", (100, 100)), open("Bb", (200, 150)));
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    // (the window, and the place on the X screen, of the next press or release)
+    let next = |what: &str| {
+        x.until(&mut [], what, |e| match e {
+            Event::ButtonPress(e) => Some(("press", e.event, (e.root_x, e.root_y))),
+            Event::ButtonRelease(e) => Some(("release", e.event, (e.root_x, e.root_y))),
+            _ => None,
+        })
+    };
+    // Bb in front, with the pen over both
+    let before = || {
+        comp.must(&format!("activate {idb}"));
+        comp.must("pen-in 300 200");
+        x.motion(&mut [], (300, 200));
+        for ends in ["pen-down", "pen-up"] {
+            comp.must(ends);
+            assert_eq!(next(ends).1, b, "Bb is in front");
+        }
+    };
+    for (does, ends) in [("pen-down", "pen-up"), ("pen-button 1 press", "pen-button 1 release")].into_iter().cycle().take(6) {
+        for in_vain in [false, true] {
+            before();
+            let from = comp.log_len();
+            while_stopped(xwayland, || {
+                for cmd in [&format!("activate {ida}"), "pen-move 320 230", does] {
+                    comp.must(cmd);
+                }
+                if in_vain {
+                    comp.wait(5, "the press to go out", |_| waited_out(&comp, from));
+                }
+            });
+            let press = next(does);
+            comp.must(ends);
+            let release = next(ends);
+            assert_eq!((press.0, press.2), ("press", (320, 230)), "{does}, in vain: {in_vain}\n{}", comp.log_tail(20));
+            assert_eq!((release.0, release.2), ("release", (320, 230)), "{ends}");
+            assert!(press.1 == a || waited_out(&comp, from), "{does} went to the window behind\n{}", comp.log_tail(20));
+            comp.must("pen-out");
+        }
+    }
+
+    // a stroke in Bb, and Aa comes over it
+    before();
+    comp.must("pen-down");
+    assert_eq!(next("the stroke"), ("press", b, (300, 200)));
+    while_stopped(xwayland, || {
+        for cmd in [&format!("activate {ida}"), "pen-move 310 210", "pen-move 330 240", "pen-up"] {
+            comp.must(cmd);
+        }
+    });
+    assert_eq!(next("the stroke's end"), ("release", b, (330, 240)));
+}
+
 /// An X11 window that moved under a pen at rest near the glass: the taps after it land where they are made in the window as it is
 /// now, the first as well.
 #[test]

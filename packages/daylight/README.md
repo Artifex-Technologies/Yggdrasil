@@ -131,6 +131,7 @@ the time of asking, so a change to summer time reaches the lamps at the next loo
    network address does not count.
 2. The main city of the time zone: the zone from `TZ` or from the link `/etc/localtime`, its place from `zone1970.tab` or `zone.tab`
    in `/usr/share/zoneinfo`; an old name such as `US/Pacific` leads to its new one through `tzdata.zi` or `backward`.
+   The weather looks in the same tables (`timezone` in `packages/yggdrasil-conf`).
 3. The clock: 15 degrees of longitude for each hour ahead of UTC (west: behind it) (in summer time an hour too far east), 40 degrees north.
 
 ## Measured

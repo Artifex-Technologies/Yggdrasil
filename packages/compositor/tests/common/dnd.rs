@@ -42,6 +42,8 @@ pub struct Log {
     pub sent: usize,
     pub finished: bool,
     pub cancelled: bool,
+    /// the dragging program: the file it drags, when not the one of `URI`
+    pub file: Option<String>,
     /// the dragging (or copying) program is a slow one (`hold`): asked for its data, it keeps the pipe for later (`held`)
     pub hold: bool,
     pub held: Option<OwnedFd>,
@@ -96,9 +98,10 @@ impl Dispatch<WlDataSource, Dragged> for State {
                 if log(|l| l.hold) {
                     log(|l| l.held = Some(fd));
                 } else {
+                    let file = log(|l| l.file.clone()).map(|f| format!("file://{f}\r\n"));
                     let what = match mime_type.as_str() {
                         MIME => WORDS,
-                        URI_MIME => URI,
+                        URI_MIME => file.as_deref().map_or(URI, str::as_bytes),
                         _ => &[],
                     };
                     let _ = std::fs::File::from(fd).write_all(what);

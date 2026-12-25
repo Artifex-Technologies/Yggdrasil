@@ -22,6 +22,7 @@ use common::dnd::*;
 use common::*;
 use wayland_client::protocol::wl_data_device::WlDataDevice;
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
@@ -2786,4 +2787,218 @@ fn a_drop_on_an_x11_program_ends_when_xwayland_goes_away() {
     written_after_xwayland_went_away(&mut comp, gone, URI);
     until(&mut [&mut s], "the dragging program told the drop was cancelled", |l| l.cancelled);
     assert!(!log(|l| l.finished), "the drop finished");
+}
+
+/// Minos and Settings, files dragged in and out of them (yggdrasil-ui's dnd.rs: it speaks the protocol for them, on a thread of
+/// its own). YGGDRASIL_TEST_MINOS and YGGDRASIL_TEST_SETTINGS name the programs; without them these tests are skipped, unless
+/// YGGDRASIL_TEST_APPS_REQUIRED is set (CI's compositor-headless job).
+mod programs {
+    use super::*;
+    use std::path::PathBuf;
+
+    const LONG: u64 = 60;
+
+    /// The program under test on the left, showing a folder of files if it is Minos, and another program beside it.
+    struct Stage {
+        app: App,
+        name: &'static str,
+        bin: PathBuf,
+        arg: String,
+        other: Client,
+        window: Window,
+        bus: Bus,
+        comp: Compositor,
+    }
+
+    impl Stage {
+        fn new(bin: PathBuf, name: &'static str) -> Stage {
+            let comp = Compositor::start(&["--size", "1920x1080"]);
+            let bus = Bus::start(&comp.dir);
+            let files = comp.dir.join("files");
+            std::fs::create_dir(&files).unwrap();
+            // (enough of them that one is under the pointer in the middle of the window)
+            for n in 0..60 {
+                std::fs::write(files.join(format!("file {n}.txt")), "a file").unwrap();
+            }
+            let arg = if name == "minos" { files.display().to_string() } else { "appearance:fonts".into() };
+            let mut other = comp.connect();
+            let _ = other.input();
+            let window = other.window("test.other", "Other");
+            other.draw(&window, (300, 200), 0xff00ff00);
+            comp.must(&format!("place {} 1500 100 300 200", id_of(&comp, "test.other")));
+            let app = Stage::open(&comp, &bus, &bin, name, &arg);
+            Stage { app, name, bin, arg, other, window, bus, comp }
+        }
+
+        fn open(comp: &Compositor, bus: &Bus, bin: &std::path::Path, name: &str, arg: &str) -> App {
+            let env = [&SOFT[..], &[("MINOS_DEBUG", "1")]].concat();
+            let mut app = App::start_with(comp, bin, Some(bus), &env, &[arg]);
+            wait_for(comp, &mut app, 120, name, |c| c.window(name).is_some_and(|w| w.size.0 > 0));
+            comp.must(&format!("place {} 50 100 1200 760", id_of(comp, name)));
+            app
+        }
+
+        fn again(&mut self) {
+            self.app = Stage::open(&self.comp, &self.bus, &self.bin, self.name, &self.arg);
+        }
+
+        /// Its close button. It ends as it should, also in the middle of a drag.
+        fn close(&mut self) {
+            self.comp.must(&format!("close {}", id_of(&self.comp, self.name)));
+            assert_eq!(self.app.wait_exit(LONG), Some(0), "{}: {}", self.name, self.app.log());
+        }
+
+        /// How often its drag and drop thread woke so far.
+        fn wakes(&self) -> u64 {
+            let tasks = std::fs::read_dir(format!("/proc/{}/task", self.app.child.id())).unwrap().flatten().map(|t| t.path());
+            let read = |t: &PathBuf, what: &str| std::fs::read_to_string(t.join(what)).unwrap_or_default();
+            let thread = tasks.into_iter().find(|t| read(t, "comm").trim() == "yggdrasil-dnd").expect("its drag and drop thread");
+            let status = read(&thread, "status");
+            status.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:")).unwrap().trim().parse().unwrap()
+        }
+
+        /// With nothing going on, the thread is not woken at all.
+        fn rests(&self) {
+            self.comp.must("pointer 1700 900");
+            self.comp.wait(LONG, "its drag and drop thread at rest", |_| {
+                let before = self.wakes();
+                std::thread::sleep(Duration::from_secs(1));
+                println!("{}: woke {} times in a second", self.name, self.wakes() - before);
+                self.wakes() == before
+            });
+        }
+
+        /// The other program drags a file over the window, which takes it.
+        fn drag_in(&mut self) {
+            self.other.state.button_serial = 0;
+            drag_from(&self.comp, &mut self.other, &self.window, (1500, 100), URI_MIME);
+            self.comp.must("pointer 650 480");
+            until_in(LONG, &mut [&mut self.other], "the window takes the file", |l| l.action == Some(DndAction::Copy));
+        }
+
+        /// A file of Minos's list, dragged by hand to the other program, which is offered it.
+        fn drag_out(&mut self) -> (u32, WlDataOffer) {
+            let gone = |a: &App| a.log().matches("dragging 1 item(s) out of the window").count();
+            let before = gone(&self.app);
+            let start = Instant::now();
+            // to the window's edge, and there to and fro until Minos hands it to the compositor; once more from the start when it
+            // does not (pressed before it had drawn its files, there was none under the pointer)
+            'dragged: loop {
+                self.comp.must("pointer 650 480");
+                self.comp.must("press");
+                for x in (55..650).rev().step_by(20).chain([55, 56].into_iter().cycle().take(100)) {
+                    if gone(&self.app) > before {
+                        break 'dragged;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(LONG), "no file left the window: {}", self.app.log());
+                    self.comp.must(&format!("pointer {x} 480"));
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                self.comp.must("release");
+            }
+            // (it says so just before it asks, and the compositor offers the file to who is under the pointer when that moves)
+            let start = Instant::now();
+            for x in [1650, 1651].into_iter().cycle() {
+                self.comp.must(&format!("pointer {x} 200"));
+                self.other.roundtrip();
+                if log(|l| l.entered.is_some() && l.mimes.iter().any(|m| m == URI_MIME)) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(LONG), "offered the file");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            log(|l| l.entered.take()).unwrap()
+        }
+    }
+
+    /// Files dropped on the window arrive, its thread sleeps before and after, and it closes as it should while a drop is still
+    /// being read and while files are dragged over it.
+    fn files_dragged_in(bin: PathBuf, name: &'static str) {
+        let mut on = Stage::new(bin, name);
+        on.rests();
+        let file = on.comp.dir.join("dropped.txt");
+        std::fs::write(&file, "dropped").unwrap();
+        log(|l| l.file = Some(file.display().to_string()));
+        on.drag_in();
+        on.comp.must("release");
+        until_in(LONG, &mut [&mut on.other], "told that it arrived", |l| l.finished);
+        if name == "minos" {
+            // (Settings takes fonts, and none before Heimdall's file guard has looked at it, which is not here)
+            let copy = std::path::Path::new(&on.arg).join("dropped.txt");
+            on.comp.wait(LONG, "the file in the folder", |_| std::fs::read(&copy).is_ok_and(|read| read == b"dropped"));
+        }
+        on.rests();
+
+        // the other program is slow to write its list, and the window closes
+        log(|l| *l = Log { hold: true, ..Default::default() });
+        on.drag_in();
+        on.comp.must("release");
+        until_in(LONG, &mut [&mut on.other], "asked for its file", |l| l.held.is_some());
+        on.close();
+        until_in(LONG, &mut [&mut on.other], "told that its file was not taken", |l| l.cancelled);
+        assert!(!log(|l| l.finished));
+
+        // files over the window, and it closes; the drag goes on without it (the compositor looks for the window under the pointer
+        // when that moves)
+        log(|l| *l = Log::default());
+        on.again();
+        on.drag_in();
+        on.close();
+        assert!(!log(|l| l.cancelled), "still dragged");
+        on.comp.must("pointer 650 900");
+        on.comp.must("release");
+        until_in(LONG, &mut [&mut on.other], "told that nobody took it", |l| l.cancelled);
+    }
+
+    #[test]
+    fn files_dragged_into_minos_arrive() {
+        let Some(minos) = program("YGGDRASIL_TEST_MINOS") else { return };
+        let _l = limit(600, "files into Minos");
+        files_dragged_in(minos, "minos");
+    }
+
+    #[test]
+    fn files_dragged_into_settings_arrive() {
+        let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+        let _l = limit(600, "files into Settings");
+        files_dragged_in(settings, "yggdrasil-settings");
+    }
+
+    #[test]
+    fn a_file_dragged_out_of_minos_arrives() {
+        let Some(minos) = program("YGGDRASIL_TEST_MINOS") else { return };
+        let _l = limit(600, "a file out of Minos");
+        let mut on = Stage::new(minos, "minos");
+        let _device = data_device(&mut on.other);
+        let (serial, offer) = on.drag_out();
+        offer.accept(serial, Some(URI_MIME.into()));
+        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        on.other.roundtrip();
+        on.comp.must("release");
+        until_in(LONG, &mut [&mut on.other], "the drop", |l| l.dropped);
+        let (mut read, write) = std::io::pipe().unwrap();
+        offer.receive(URI_MIME.into(), write.as_fd());
+        drop(write);
+        on.other.roundtrip();
+        let mut got = String::new();
+        read.read_to_string(&mut got).unwrap();
+        assert!(got.starts_with(&format!("file://{}/file%20", on.arg)) && got.ends_with(".txt\r\n"), "{got:?}");
+        offer.finish();
+        offer.destroy();
+        on.other.roundtrip();
+        on.rests();
+        on.close();
+
+        // Minos closes with its file over the other window: the drag ends as the pointer moves on, and the mouse is free again
+        log(|l| *l = Log::default());
+        on.again();
+        on.drag_out();
+        on.close();
+        on.comp.must("pointer 1660 210");
+        until_in(LONG, &mut [&mut on.other], "the drag gone", |l| l.left);
+        on.comp.must("release");
+        on.other.state.button_serial = 0;
+        on.comp.must("click");
+        on.other.until("a click on the other window", |st| st.button_serial != 0);
+    }
 }

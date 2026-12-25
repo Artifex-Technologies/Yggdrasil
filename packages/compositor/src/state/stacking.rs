@@ -1,6 +1,7 @@
 //! One stacking order for everything: what is drawn in front (`App::scene`), what a click, a touch or the pointer lands on
 //! (`under`: the surface under the pointer, the window controls, the resize grips) and which window a click gives the keyboard
-//! to all walk Smithay's `Space` from its last element (the front) to its first. Nothing else orders windows.
+//! to all walk Smithay's `Space` from its last element (the front) to its first. Nothing else orders windows, and the X server
+//! is kept in the same order (`App::x11_stack`).
 //!
 //! The order changes only when a window is raised on purpose (it gets the keyboard at the same time: a click, Alt+Tab, the dock,
 //! `activate`) or a window is shown (opened, brought back from minimized, a workspace shown). Moving or resizing a window keeps
@@ -243,14 +244,12 @@ impl App {
     }
 
     /// Bring `window` to the front with its dialogs (each window whose parent chain reaches it), these in front of it in the
-    /// order they had. The X server is told the same order (X11 programs read it).
+    /// order they had.
     pub fn raise_with_dialogs(&mut self, window: &Window) {
         self.space.raise_element(window, true);
-        self.x11_raise(window);
         let dialogs: Vec<Window> = self.space.elements().filter(|w| *w != window && self.is_dialog_of(w, window)).cloned().collect();
         for d in dialogs {
             self.space.raise_element(&d, false);
-            self.x11_raise(&d);
         }
     }
 
