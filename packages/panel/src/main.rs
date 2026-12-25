@@ -38,6 +38,8 @@ mod pills;
 mod players;
 mod previews;
 mod quick;
+#[cfg(test)]
+mod readable;
 mod shell;
 mod sleep;
 mod slideshow;

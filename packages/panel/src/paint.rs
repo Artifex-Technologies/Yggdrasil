@@ -64,6 +64,8 @@ pub const HC_TILE: Rgba = (16, 16, 20, 255);
 /// reads at 7:1 on black (as the egui apps' high contrast does).
 pub fn accent(a: u8) -> Rgba {
     let v = ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let v = crate::readable::accent().unwrap_or(v);
     let rgb = [((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8];
     let [r, g, b] = if high_contrast() { hc_accent(rgb) } else { rgb };
     (r, g, b, a)
@@ -127,7 +129,7 @@ pub fn lighter((r, g, b, a): Rgba, by: u8) -> Rgba {
 /// and comes up to it where the text is white: so neither step takes from the text.
 pub fn button(hot: bool) -> Rgba {
     match (on_accent() == tones::WHITE, hot) {
-        (true, false) => accent(220),
+        (true, false) => deeper(),
         (true, true) | (false, false) => accent(255),
         (false, true) => accent_light(16),
     }
@@ -137,9 +139,14 @@ pub fn button(hot: bool) -> Rgba {
 pub fn chosen(hot: bool) -> Rgba {
     match (on_accent() == tones::WHITE, hot) {
         (_, false) => accent(255),
-        (true, true) => accent(220),
+        (true, true) => deeper(),
         (false, true) => accent_light(16),
     }
+}
+
+/// The accent a step nearer to black. (Let through instead, it would be paler on a light card, and white text on it hard to read.)
+fn deeper() -> Rgba {
+    mix(tones::BLACK, accent(255), 0.86)
 }
 
 /// The accent with `share` of white in it: paler, where `accent_light` is brighter.
@@ -188,8 +195,17 @@ fn stands_off(c: Rgba, ground: Rgba) -> bool {
 
 /// The accent as a sign on `ground`: moved toward white or black until it is to be seen there (3:1).
 pub fn accent_sign(ground: Rgba) -> Rgba {
+    accent_toward(ground, yggdrasil_conf::contrast::LINES)
+}
+
+/// The accent as a text on `ground`: moved toward white or black until it can be read there (4.5:1).
+pub fn accent_text(ground: Rgba) -> Rgba {
+    accent_toward(ground, yggdrasil_conf::contrast::STATUS)
+}
+
+fn accent_toward(ground: Rgba, least: f32) -> Rgba {
     let (c, back) = (accent(255), [ground.0, ground.1, ground.2]);
-    let [r, g, b] = yggdrasil_conf::contrast::toward([c.0, c.1, c.2], &[back], yggdrasil_conf::contrast::LINES);
+    let [r, g, b] = yggdrasil_conf::contrast::toward([c.0, c.1, c.2], &[back], least);
     (r, g, b, 255)
 }
 
@@ -403,6 +419,8 @@ pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
 
 /// Draw `s` with its left edge at `x` and the text vertically centred on `cy`. Returns the width.
 pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c: Rgba, s: &str) -> f32 {
+    #[cfg(test)]
+    crate::readable::look(pix, (x, cy, text_width(font, size, s), size), c, s);
     let f = font.as_scaled(PxScale::from(size));
     let baseline = cy + (f.ascent() + f.descent()) / 2.0;
     let mut cursor = x;
@@ -484,6 +502,12 @@ impl Icons {
         let mut i = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: Self::chain(selected_icon_theme().as_deref()), fp: 0 };
         i.fp = i.fingerprint();
         i
+    }
+
+    /// Without any pack: what the panel draws where an icon is missing.
+    #[cfg(test)]
+    pub fn none() -> Icons {
+        Icons { themes: vec![], ..Icons::new() }
     }
 
     /// A number that changes when files appear in, or leave, the icon folders of the packs in use (looked at every 4 s only when
@@ -867,6 +891,37 @@ mod accent_tests {
         // the accent as it is: no less of it than the text needs
         let yellow = select_for(ACCENTS[1], dark.start, dark.start_text, 0.42);
         assert!(yellow.0 > 90 && yellow.2 < 30, "a yellow row stays yellow: {yellow:?}");
+        let white = select_for(tones::WHITE, dark.start, dark.start_text, 0.42);
+        assert!(white != mix(dark.start, tones::WHITE, 0.42) && white.0 > dark.start.0 + 60, "less of a white one, not none: {white:?}");
+        let grey = (128, 128, 128, 255);
+        assert_eq!(select_for(tones::WHITE, grey, grey, 0.42), grey, "a text that cannot be read there is no worse for it");
+        // the tile too, with the letter that can be read on it as it is
+        for (a, dark_letter) in [(ACCENTS[1], true), (ACCENTS[4], false)] {
+            let (tile, letter) = letter_tile_for(a);
+            assert_eq!((tile, letter != dark.shelf_text), (mix(tones::BLACK, a, 0.68), dark_letter), "{a:?}: {letter:?}");
+        }
+    }
+
+    /// WCAG's level AA is 4.5:1: these two greys on white are the last above it and the first below it.
+    #[test]
+    fn a_text_reads_from_four_and_a_half_to_one_on() {
+        assert!(reads((118, 118, 118, 255), tones::WHITE) && !reads((119, 119, 119, 255), tones::WHITE));
+    }
+
+    /// With high contrast the accent is another colour than the one that is chosen: all that is drawn from it goes by that one.
+    #[test]
+    fn what_is_made_of_the_accent_follows_high_contrast() {
+        let (own, t) = (accent(255), tones::of(true));
+        set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        let hc = accent(255);
+        assert_ne!(hc, own);
+        assert_eq!((accent_light(0), accent_pale(0.0), accent_over(t.start, 1.0), accent_over(t.start, 0.0)), (hc, hc, hc, t.start));
+        assert_eq!(select(t.start, t.start_text, 0.42), select_for(hc, t.start, t.start_text, 0.42));
+        assert_eq!(letter_tile(), letter_tile_for(hc));
+        assert_ne!(
+            (select_for(hc, t.start, t.start_text, 0.42), letter_tile_for(hc)),
+            (select_for(own, t.start, t.start_text, 0.42), letter_tile_for(own))
+        );
     }
 
     #[test]

@@ -381,6 +381,27 @@ mod tests {
             b
         });
         assert!(all == fewer, "a character that shows was left out");
+        // wherever its edges are among the columns and the rows, and with a gap at its right: a character shows through that
+        for step in 0..12 {
+            let mut ground = Pixmap::new(size.0, size.1).unwrap();
+            draw::fill_rounded(&mut ground, 160.0 + 1.5 * step as f32, 60.0 + 2.0 * step as f32, 300.0, 350.0, 0.0, (5, 3, 10, 255));
+            if step % 2 == 0 {
+                (0..30)
+                    .flat_map(|y| (0..20).map(move |x| (130 + y) * 640 + 420 + x))
+                    .for_each(|at| ground.pixels_mut()[at] = tiny_skia::PremultipliedColorU8::TRANSPARENT);
+            }
+            let over = Layer::new(ground);
+            assert!(over.hides[3] > over.hides[1], "{:?}", over.hides);
+            let rain = Rain::new(&atlas, size, step);
+            let [all, fewer] = [None, Some(&over)].map(|how| {
+                let mut to = vec![0u8; (size.0 * size.1 * 4) as usize];
+                clear(&mut to, GROUND);
+                rain.draw(&atlas, &mut to, size, how);
+                over.draw(&mut to);
+                to
+            });
+            assert!(all == fewer, "{step}: a character that shows was left out");
+        }
         assert_eq!(Layer::new(Pixmap::new(64, 48).unwrap()).hides, [0; 4], "nothing hides");
     }
 

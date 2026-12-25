@@ -987,8 +987,8 @@ fn sub_page(
     if over(pointer, link) {
         paint::fill_rounded(pix, link.0 * s, link.1 * s, link.2 * s, link.3 * s, 8.0 * s, p.hot);
     }
-    let accent = if paint::high_contrast() { p.text } else { paint::accent(255) };
-    paint::draw_text(pix, &fonts.regular, 12.5 * s, (x + PAD) * s, (fy + FOOT_H / 2.0) * s, accent, more);
+    let ink = if paint::high_contrast() { p.text } else { paint::accent_text(p.foot) };
+    paint::draw_text(pix, &fonts.regular, 12.5 * s, (x + PAD) * s, (fy + FOOT_H / 2.0) * s, ink, more);
     hits.push(FHit { rect: link, act: FAct::Quick(act) });
     if page == Page::Wifi {
         let r = (x + w - PAD - 32.0, fy + 8.0, 32.0, 32.0);
@@ -1121,6 +1121,14 @@ pub fn tests_model() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_under_the_pointer_gets_lighter_on_a_dark_card_and_darker_on_a_light_one() {
+        assert_eq!([true, false].map(|dark| pal(dark).hot).map(|c| (c.0, c.1, c.2)), [(255, 255, 255), (0, 0, 0)]);
+        for dark in [true, false] {
+            assert!(pal(dark).hot.3 > pal(dark).tile.3, "more than a tile at rest");
+        }
+    }
 
     /// Every symbolic icon the panel's code names is in Liki or drawn by the panel (glyph), so no pack leaves an empty slot in
     /// the bar (YGG-474: a phone's shared connection showed nothing). The battery's own levels (`battery-level-...`) are

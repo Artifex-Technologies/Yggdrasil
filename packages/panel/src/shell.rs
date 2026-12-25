@@ -2269,6 +2269,20 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_s_sign_can_be_seen_in_every_accent() {
+        for (accent, dark) in [("White", false), ("Yellow", false), ("Rosewood", true)] {
+            crate::readable::set_accent(accent);
+            let ground = tones::at(tones::of(dark).start, 255);
+            let mut pix = Pixmap::new(20, 20).unwrap();
+            pix.fill(paint::color(ground));
+            folder_glyph(&mut pix, 1.0, 0.0, 0.0, ground);
+            let c = pix.pixel(9, 9).unwrap();
+            let ratio = yggdrasil_conf::contrast::ratio([c.red(), c.green(), c.blue()], [ground.0, ground.1, ground.2]);
+            assert!(ratio >= 2.9, "{ratio:.1}:1 for {accent}, dark {dark}");
+        }
+    }
+
+    #[test]
     fn no_folder_opens_while_the_power_choices_are_up() {
         let folder = StartAct::Folder(3);
         let app = StartAct::Launch("minos".into());
@@ -2335,6 +2349,17 @@ mod tests {
         assert_eq!((clear.bg.3, clear.border.3), (0, 0)); // invisible shelf, no edge line
         assert!(look(ColorMode::Theme, 69, true).bg.2 > look(ColorMode::Neutral, 69, true).bg.2);
         // purple tint vs plain
+        assert!(dark.border.0 > 200 && light.border.0 < 60, "a light edge on dark, a dark one on light");
+    }
+
+    #[test]
+    fn a_chosen_row_of_the_start_menu_stands_out_and_can_be_read() {
+        for dark in [true, false] {
+            let p = start_pal(dark);
+            let ratio = |a: Rgba, b: Rgba| yggdrasil_conf::contrast::ratio([a.0, a.1, a.2], [b.0, b.1, b.2]);
+            assert!(ratio(p.text, p.select) >= yggdrasil_conf::contrast::STATUS, "dark {dark}");
+            assert!(ratio(p.select, p.bg) >= 1.2, "dark {dark}: {:?} on {:?}", p.select, p.bg);
+        }
     }
 
     /// A model with nothing in it but a clock, for drawing the bar.

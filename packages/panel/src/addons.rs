@@ -823,6 +823,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_warning_is_amber_and_an_alert_is_red() {
+        let ink = (1, 2, 3, 255);
+        let [ok, warn, alert] = [Level::Ok, Level::Warn, Level::Alert].map(|l| l.colour(ink));
+        assert_eq!(ok, ink, "like the text beside it");
+        assert!(warn.0 > 200 && warn.1 > 150 && warn.2 < 130, "{warn:?}");
+        assert!(alert.0 > 200 && alert.1 < 130 && alert.2 < 130, "{alert:?}");
+    }
+
+    #[test]
     fn an_add_on_whose_program_is_not_installed_does_not_show() {
         let i = |name: &str, text: &str| {
             yggdrasil_conf::integrations::Integration::parse(std::path::Path::new(&format!("/x/{name}.conf")), text).unwrap()

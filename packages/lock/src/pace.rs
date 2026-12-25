@@ -159,6 +159,19 @@ mod tests {
         let (mut pace, t) = (Pace::default(), Instant::now());
         pace.ask(t, true);
         assert_eq!(pace.turn(t + Duration::from_millis(4), Due::Pressed, false), Turn::Wait);
+        // (it has just gone dark: the answer is late, and nobody knows yet that it will be)
+        assert_eq!(pace.turn(t + Duration::from_millis(600), Due::Pressed, false), Turn::Paint);
+        assert_eq!(pace.turn(t + Duration::from_millis(600), Due::Words, true), Turn::Wait);
+    }
+
+    /// The slack is for a design that moves: a word that changed right after a picture does not wait for the next frame.
+    #[test]
+    fn words_are_painted_with_the_answer() {
+        let (mut pace, t) = (Pace::default(), Instant::now());
+        let at = |ms| t + Duration::from_millis(ms);
+        let n = pace.ask(t, true);
+        pace.answered(n, at(5));
+        assert_eq!([Due::Words, Due::Nothing].map(|due| pace.turn(at(6), due, true)), [Turn::Paint, Turn::Ask]);
     }
 
     #[test]

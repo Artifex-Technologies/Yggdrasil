@@ -2269,4 +2269,75 @@ mod tests {
             }
         }
     }
+
+    /// Words and signs on the accent are in the ink that reads on it, those beside it in white. (With high contrast the accent is a light
+    /// one, and what stands on it black.)
+    #[test]
+    fn what_stands_on_the_accent_is_in_its_ink() {
+        let Some(fonts) = Fonts::load() else { return };
+        paint::set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        assert_eq!(paint::on_accent(), tones::BLACK);
+        let mut icons = Icons::new();
+        const S: f32 = 2.0;
+        let mut draw = |m: &Model, section: usize| {
+            let mut pix = Pixmap::new(1600, 1000).unwrap();
+            let st = FyState { section, open: true, ..Default::default() };
+            let (_, hits) = paint(&mut pix, S, m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+            (pix, hits)
+        };
+        // how many pixels of a part are black, and how many white
+        let inks = |pix: &Pixmap, (x, y, w, h): (f32, f32, f32, f32)| {
+            let (mut black, mut white) = (0, 0);
+            for (px, py) in
+                ((y * S) as u32..((y + h) * S) as u32).flat_map(|py| ((x * S) as u32..((x + w) * S) as u32).map(move |px| (px, py)))
+            {
+                let c = pix.pixel(px, py).unwrap();
+                black += u32::from(c.red().max(c.green()).max(c.blue()) < 12);
+                white += u32::from(c.red().min(c.green()).min(c.blue()) > 230);
+            }
+            (black, white)
+        };
+        let place = |hits: &[FHit], act: &FAct| hits.iter().find(|h| h.act == *act).unwrap_or_else(|| panic!("no {act:?}")).rect;
+        let mut m = model();
+        (m.notch_tab, m.fylgja.snap.ready, m.fylgja.snap.slow_ready) = (None, true, true);
+
+        // a switch, on and off: its word and its sign
+        for on in [true, false] {
+            m.dark = on;
+            let (pix, hits) = draw(&m, CONTROLS);
+            let (x, y, w, h) = place(&hits, &FAct::Dark);
+            let (black, white) = inks(&pix, (x + 12.0, y + 6.0, w - 24.0, h - 12.0));
+            assert!(if on { black > 20 && white == 0 } else { black == 0 && white > 20 }, "on {on}: {black} black, {white} white");
+        }
+        // the volume: "Master" at its left, the level at its right
+        for (level, muted, left_on, right_on) in
+            [(70, false, true, false), (100, false, true, true), (70, true, false, false), (0, false, false, false)]
+        {
+            m.fylgja.snap.master = Some((level, muted));
+            let (pix, hits) = draw(&m, CONTROLS);
+            let (x, y, w, h) = place(&hits, &FAct::Slide(Slider::Master));
+            for (part, on, what) in
+                [((x + 34.0, y, 44.0, h), left_on, "its name"), ((x + w - 50.0, y + 4.0, 38.0, h - 8.0), right_on, "the level")]
+            {
+                let (black, white) = inks(&pix, part);
+                assert!(
+                    if on { black > 20 && white == 0 } else { black == 0 && white > 20 },
+                    "{level} %, muted {muted}, {what}: {black} black, {white} white"
+                );
+            }
+        }
+        // the figures: which list of programs is shown, and the button of the speed test
+        m.fylgja.stats.ready = true;
+        for ram in [false, true] {
+            m.fylgja.top_ram = ram;
+            let (pix, hits) = draw(&m, 2);
+            let (x, y, _, h) = place(&hits, &FAct::TopToggle);
+            let lit = x + if ram { 35.0 } else { 0.0 };
+            let (black, white) = inks(&pix, (lit + 7.0, y + 3.0, 21.0, h - 6.0));
+            assert!(black > 5 && white == 0, "ram {ram}: {black} black, {white} white");
+            let (x, y, w, h) = place(&hits, &FAct::SpeedTest);
+            let (black, white) = inks(&pix, (x + 10.0, y + 4.0, w - 20.0, h - 8.0));
+            assert!(black > 20 && white == 0, "the speed test: {black} black, {white} white");
+        }
+    }
 }

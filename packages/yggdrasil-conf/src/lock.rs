@@ -67,6 +67,7 @@ mod tests {
             ("# a word\ndesign = zen\n", "zen"),
             ("design=Characters", "characters"),
             ("other = zen\ndesign = no-such-design\n", DEFAULT),
+            ("designer = zen\ndark = poster\ndesign = doors\n", "doors"),
         ] {
             assert_eq!(chosen_in(text), id, "{text}");
         }

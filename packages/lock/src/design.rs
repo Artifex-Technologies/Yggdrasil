@@ -1358,8 +1358,11 @@ mod tests {
                     paint_all(Design::Doors, &mut pix, &s, &osk::Keyboard::default());
                     let field = doors(&mut blank, &nothing);
                     osk::draw_button(&mut blank, osk::button_rect(field, w as f32, look.text), false, &keyboard_colours(&paper_ink(&s)));
-                    let paper = Doors::of(w as f32, h as f32, text_scale(&s, h as f32)).wide;
+                    let Doors { wide: paper, narrow } = Doors::of(w as f32, h as f32, text_scale(&s, h as f32));
                     let what = format!("{look:?} {w}x{h}");
+                    // what is to be seen between the two is at least four times the narrow one
+                    assert!(narrow.is_none_or(|n| paper.0 - n.2 >= 4.0 * n.2), "{what}: {narrow:?} beside {paper:?}");
+                    assert!(narrow.is_some() || w < 1920 || look.text > 1.0, "{what}");
                     assert!(field.0 > paper.0 && field.0 + field.2 < w as f32 && field.1 > paper.1, "{what}: {field:?} in {paper:?}");
                     assert!(field.1 + field.3 < paper.1 + paper.3, "{what}: {field:?} in {paper:?}");
                     // (18: the widest frame)
@@ -1520,6 +1523,7 @@ mod tests {
         let picture = |falling: bool, high_contrast: bool| {
             let look = Look { high_contrast, ..Look::default() };
             let mut pix = Pixmap::new(1280, 720).unwrap();
+            pix.fill(Color::WHITE); // (what was drawn there before)
             characters(&mut pix, &Scene { characters: Some(&its), falling, ..usual(&fonts, look) });
             pix
         };
@@ -1528,6 +1532,13 @@ mod tests {
         let p = picture(true, false);
         assert_eq!((at(&p, 0, 0).alpha(), at(&p, 1279, 719).alpha(), at(&p, 100, 360).alpha()), (0, 0, 0));
         assert_eq!((at(&p, 640, 360).alpha(), at(&p, 640, 200).alpha()), (255, 255));
+        // nor when the on-screen keyboard has the lower part
+        let mut p = Pixmap::new(1280, 720).unwrap();
+        p.fill(Color::WHITE);
+        let kb = osk::Keyboard { shown: true, ..Default::default() };
+        let scene = Scene { characters: Some(&its), falling: true, ..usual(&fonts, Look::default()) };
+        paint_all(Design::Characters, &mut p, &scene, &kb);
+        assert_eq!((at(&p, 0, 0).alpha(), at(&p, 1279, 0).alpha(), at(&p, 1, 718).alpha()), (0, 0, 255));
         // still: the same ones each time, in the accent's green, over the dark ground
         let p = picture(false, false);
         assert!(p == picture(false, false));
@@ -1581,6 +1592,67 @@ mod tests {
         };
         assert_eq!((100..150).map(|down| row(y + down as f32).count()).sum::<usize>(), 0, "plain paper behind the clock");
         assert!(row(y + h - 60.0).count() > 0, "and its lattice below");
+    }
+
+    #[test]
+    fn the_quiet_ground_fades_out_alike_on_every_side() {
+        let mut pix = Pixmap::new(200, 200).unwrap();
+        soft_ground(&mut pix, (70.0, 70.0, 60.0, 60.0), 10.0, 40.0, QUIET);
+        let at = |x: u32, y: u32| pix.pixel(x, y).unwrap().alpha();
+        for away in [35, 45, 55, 65] {
+            let sides = [at(away, 100), at(199 - away, 100), at(100, away), at(100, 199 - away)];
+            assert!(sides[0] > 0 && sides[0] < 255 && sides.iter().all(|a| *a == sides[0]), "{away}: {sides:?}");
+        }
+        assert_eq!((at(100, 100), at(20, 100), at(100, 20)), (255, 0, 0));
+    }
+
+    #[test]
+    fn the_doors_wood_is_darker_in_the_evening() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let (x, y, _, h) = Doors::of(1280.0, 720.0, 1.0).wide;
+        let frame = |evening| {
+            let mut pix = Pixmap::new(1280, 720).unwrap();
+            paint(Design::Doors, &mut pix, &Scene { evening, ..usual(&fonts, Look::default()) });
+            let c = pix.pixel(x as u32 + 4, (y + h / 2.0) as u32).unwrap();
+            (c.red(), c.green(), c.blue(), c.alpha())
+        };
+        assert_eq!((frame(false), frame(true)), (WOOD, DARK_WOOD));
+    }
+
+    /// On a low screen the logo among the characters is left out first, then the clock; the field never is.
+    #[test]
+    fn what_a_low_screen_has_no_room_for_is_left_out() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let with = |c: Color| {
+            let mut logo = Pixmap::new(40, 40).unwrap();
+            logo.fill(c);
+            Characters { atlas: None, logo: Some(logo) }
+        };
+        let (seen, clear) = (with(Color::WHITE), with(Color::TRANSPARENT));
+        for (h, logo, clock) in [(400, true, true), (360, false, true), (150, false, false)] {
+            let drawn = |characters, time: &str| {
+                let mut pix = Pixmap::new(800, h).unwrap();
+                let scene = Scene { characters: Some(characters), time: time.into(), ..usual(&fonts, Look::default()) };
+                let field = paint(Design::Characters, &mut pix, &scene);
+                assert!(field.1 >= 0.0 && field.1 + field.3 <= h as f32, "the field at {h}: {field:?}");
+                assert!(field.3 > 39.9 || !clock, "the field at {h} is too small to read: {field:?}");
+                pix
+            };
+            let all = drawn(&clear, "11:11");
+            assert_eq!(all != drawn(&seen, "11:11"), logo, "the logo at {h}");
+            assert_eq!(all != drawn(&clear, "22:22"), clock, "the clock at {h}");
+        }
+    }
+
+    #[test]
+    fn the_characters_and_the_doors_open_and_no_other_does() {
+        assert_eq!(ALL.map(|(_, d)| d).into_iter().filter(|d| d.opens()).collect::<Vec<_>>(), [Design::Characters, Design::Doors]);
     }
 
     #[test]

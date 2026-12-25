@@ -179,6 +179,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_accent_s_curves_get_lighter_and_lighter() {
+        for accent in ["White", "Rosewood", "Yellow"] {
+            crate::readable::set_accent(accent);
+            let light = palette(2).map(|c| yggdrasil_conf::contrast::ratio([c.0, c.1, c.2], [0; 3]));
+            assert!(light[0] > 1.5 && light.is_sorted(), "{accent}: {light:?}");
+        }
+    }
+
+    #[test]
     fn the_ends_of_the_curve_are_calm_and_the_middle_is_free() {
         assert!((attenuation(0.0) - 1.0).abs() < 1e-6);
         assert!(attenuation(2.0) < 0.02);

@@ -2818,7 +2818,7 @@ pub fn toast_part(a: &crate::shell::Action) -> Option<NAct> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A stand-in for the security monitor's API on loopback: answers each request with the next of `answers` (a status and
@@ -2839,6 +2839,38 @@ mod tests {
             }
         });
         (addr, asked)
+    }
+
+    #[test]
+    fn an_urgent_pop_up_has_a_red_edge() {
+        let Some(fonts) = Fonts::load() else { return };
+        let edge = |urgency| {
+            let mut one = n(1, "App", "A title", 100);
+            one.urgency = urgency;
+            let (mut store, mut toasts) = (Store::default(), Toasts::default());
+            store.add(one);
+            toasts.add(1);
+            toasts.fill(&store, None, 400.0, |n| toast_heights(n, &fonts));
+            let mut pix = Pixmap::new(TOAST_W, 400).unwrap();
+            let card = paint_toasts(&mut pix, 1.0, &store, &toasts, None, None, &fonts, &mut Icons::none()).last().unwrap().rect;
+            let c = pix.pixel((card.0 + card.2 / 2.0) as u32, card.1 as u32).unwrap().demultiply();
+            i32::from(c.red()) - i32::from(c.green())
+        };
+        assert!(edge(2) > 60 && edge(1) < 20, "{} {}", edge(2), edge(1));
+    }
+
+    #[test]
+    fn an_urgent_app_without_an_icon_has_a_red_dot() {
+        let Some(fonts) = Fonts::load() else { return };
+        let dot = |urgent| {
+            let mut pix = Pixmap::new(30, 30).unwrap();
+            draw_app_icon(&mut pix, 1.0, &mut Icons::none(), &fonts, "App", "", "", 0.0, 0.0, 30.0, urgent, WHITE);
+            // (above its letter)
+            let p = pix.pixel(15, 3).unwrap();
+            (p.red(), p.green(), p.blue(), p.alpha())
+        };
+        assert_eq!(dot(true), tones::status().red);
+        assert_ne!(dot(false), tones::status().red);
     }
 
     #[test]

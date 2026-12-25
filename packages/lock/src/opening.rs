@@ -284,13 +284,22 @@ mod tests {
         let slow = stand_in("slow", "exec sleep 20");
         let (pid, t) = took(&slow, PATIENCE);
         assert!(t >= PATIENCE && t < Duration::from_secs(10) && !runs(pid), "{t:?}");
+        assert_eq!(start(&slow, screens.clone()).line.read_timeout().unwrap(), Some(PATIENCE), "as it is started, too");
+        // one that ends without a word has shown nothing, and nothing of it is left
+        let gone = stand_in("gone", "exit 0");
+        let (pid, t) = took(&gone, Duration::from_secs(30));
+        assert!(t < Duration::from_secs(25) && !runs(pid), "{t:?}");
+        // and one that takes the word, closes its end without another and goes on is ended: that is no answer
+        let mute = stand_in("mute", "exec 3<&1; head -c 1 <&3 > /dev/null; exec 3>&- >&-; exec sleep 20");
+        let (pid, t) = took(&mute, Duration::from_secs(30));
+        assert!(t < Duration::from_secs(19) && !runs(pid), "{t:?}");
         // one that is not wanted any more (a wrong password, another screen) at once
         let o = start(&slow, screens.clone());
         let pid = o.child.id();
         drop(o);
         assert!(!runs(pid));
         assert!(Opening::start(std::path::Path::new("/no/such/program"), screens.clone()).is_none());
-        for p in [good, slow, out] {
+        for p in [good, slow, gone, mute, out] {
             let _ = std::fs::remove_file(p);
         }
     }
