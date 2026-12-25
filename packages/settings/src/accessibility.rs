@@ -96,7 +96,8 @@ pub fn load() -> State {
 impl App {
     pub(crate) fn page_accessibility(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(st) = self.data.access.clone() else { return loading(ui) };
-        let mut conf = yggdrasil_conf::PanelConf::load();
+        let was = yggdrasil_conf::PanelConf::load();
+        let mut conf = was;
         let mut conf_changed = false;
         // the compositor is to read the file again at once (reduce motion: its window animations; a colour filter)
         let mut reload = false;
@@ -256,7 +257,7 @@ impl App {
         let reshare = look_changed && st.greeter.is_some() && login_screen.is_none();
         if conf_changed {
             self.change(ctx, move || {
-                conf.save()?;
+                conf.save(&was)?;
                 // the compositor reads the file again now (it would within a tenth of a second by itself)
                 if reload {
                     if let Some(d) = sys::desk() {

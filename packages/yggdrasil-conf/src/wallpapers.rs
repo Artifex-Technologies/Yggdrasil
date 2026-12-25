@@ -7,11 +7,14 @@
 //!   every = 15                           minutes between pictures: 5, 15, 30, 60, or 1440 (once a day)
 //!   skip = /home/me/Pictures/Walls       a folder of my own the slideshow leaves out
 //!   skip_built_in = yes                  the slideshow leaves out the built-in pictures
+//!   light = sunset /home/me/.../a.png    this picture stays at sunrise, day, sunset or night; without a line it follows the day,
+//!                                        when it has one (the line "day" of its text file, `crate::wallfacts`)
 //!
 //! The built-in pictures are the folders `integrations::wallpaper_dirs` names. A folder of my own that is not there (a drive that
 //! is not plugged in, a folder moved away) is passed over when the pictures are listed and stays in the file, so its pictures
 //! come back with it; it goes only when it is removed. A hand-edited file cannot break anything: lines that are not understood
-//! are left out, and so are folders that are not absolute paths.
+//! are left out, and so are folders that are not absolute paths. Lines with a key that is not known here come from a newer
+//! version: they stay in the file.
 //!
 //! The panel runs the slideshow (packages/panel/src/slideshow.rs) and keeps where it is in it in the state folder.
 
@@ -26,6 +29,33 @@ const DEFAULT_EVERY: u32 = 30;
 /// The picture files offered (Plasma wallpaper packages: their largest picture).
 const KINDS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
+/// The light of a picture that has a day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Light {
+    /// It goes through the day by itself.
+    #[default]
+    Follows,
+    Sunrise,
+    Day,
+    Sunset,
+    Night,
+}
+
+impl Light {
+    pub const ALL: [Light; 5] = [Light::Follows, Light::Sunrise, Light::Day, Light::Sunset, Light::Night];
+
+    /// As the file has it.
+    fn word(self) -> &'static str {
+        match self {
+            Light::Follows => "follows",
+            Light::Sunrise => "sunrise",
+            Light::Day => "day",
+            Light::Sunset => "sunset",
+            Light::Night => "night",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// Folders of my own, in the order they were added.
@@ -38,11 +68,23 @@ pub struct Settings {
     pub skip: Vec<PathBuf>,
     /// The slideshow leaves out the built-in pictures.
     pub skip_built_in: bool,
+    /// The pictures that stay at one hour. One that is gone keeps its line for when it is back.
+    pub lights: Vec<(PathBuf, Light)>,
+    /// Lines of a newer version.
+    pub others: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { folders: vec![], slideshow: false, every: DEFAULT_EVERY, skip: vec![], skip_built_in: false }
+        Settings {
+            folders: vec![],
+            slideshow: false,
+            every: DEFAULT_EVERY,
+            skip: vec![],
+            skip_built_in: false,
+            lights: vec![],
+            others: vec![],
+        }
     }
 }
 
@@ -89,7 +131,14 @@ impl Settings {
                     }
                 }
                 "skip_built_in" => s.skip_built_in = matches!(v, "on" | "yes"),
-                _ => {}
+                "light" => {
+                    let (word, picture) = v.split_once(char::is_whitespace).unwrap_or((v, ""));
+                    if let Some(light) = Light::ALL.into_iter().find(|l| l.word() == word) {
+                        s.set_light(Path::new(picture.trim_start()), light);
+                    }
+                }
+                "" => {}
+                k => s.others.push(format!("{k} = {v}")),
             }
         }
         // a folder left out of the slideshow is one of mine
@@ -111,6 +160,10 @@ impl Settings {
         if self.skip_built_in {
             t.push_str("skip_built_in = yes\n");
         }
+        for (picture, light) in &self.lights {
+            t.push_str(&format!("light = {} {}\n", light.word(), picture.display()));
+        }
+        self.others.iter().for_each(|line| t.push_str(&format!("{line}\n")));
         t
     }
 
@@ -119,7 +172,7 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        std::fs::read_to_string(Self::path()).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::parse(&crate::conffile::text(&Self::path()))
     }
 
     /// Written beside and renamed, so the panel (which watches the folder) never reads half a file.
@@ -149,6 +202,20 @@ impl Settings {
     pub fn remove_folder(&mut self, p: &Path) {
         self.folders.retain(|f| f != p);
         self.skip.retain(|f| f != p);
+    }
+
+    /// The light this picture is to have, if it has a day.
+    pub fn light(&self, picture: &Path) -> Light {
+        self.lights.iter().find(|(p, _)| p == picture).map(|(_, light)| *light).unwrap_or_default()
+    }
+
+    pub fn set_light(&mut self, picture: &Path, light: Light) {
+        self.lights.retain(|(p, _)| p != picture);
+        // (a path that a line of the file cannot hold would come back as another one)
+        let fits = picture.is_absolute() && picture.to_str().is_some_and(|p| p.trim() == p && !p.contains(['\n', '\r']));
+        if light != Light::Follows && fits {
+            self.lights.push((picture.to_path_buf(), light));
+        }
     }
 
     /// Whether the slideshow takes its pictures from this folder of mine (None: the built-in pictures).
@@ -259,6 +326,8 @@ mod tests {
             every: 1440,
             skip: vec!["/mnt/art".into()],
             skip_built_in: true,
+            lights: vec![("/mnt/art/A = b.png".into(), Light::Night), ("/mnt/art/two words.png".into(), Light::Day)],
+            others: vec!["glow = 3".into()],
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         assert_eq!(Settings::parse(""), Settings::default());
@@ -270,6 +339,46 @@ mod tests {
         assert!(!odd.slideshow);
         assert!(odd.skip.is_empty(), "only folders of mine are left out");
         assert_eq!(Settings::parse("every = 100000").every, 1440);
+    }
+
+    #[test]
+    fn every_picture_has_its_own_light() {
+        let mut s = Settings::parse(
+            "light = sunset /walls/himeji.png\nlight = night  /gone/old walls/ine.png \nlight = purple /walls/miho.png\nlight = day\n\
+             light = day walls/tono.png\nlight =\nlight = night /walls/himeji.png\nlight=sunrise /walls/yuki.png\nlight = follows /walls/kodama.png\n",
+        );
+        let light = |s: &Settings, name: &str| s.light(Path::new(name));
+        assert_eq!(light(&s, "/walls/himeji.png"), Light::Night, "the last one counts");
+        assert_eq!(light(&s, "/gone/old walls/ine.png"), Light::Night, "a picture that is gone keeps its light for when it is back");
+        assert_eq!(light(&s, "/walls/yuki.png"), Light::Sunrise);
+        for name in ["/walls/miho.png", "/walls/tono.png", "/walls/kodama.png", "/walls/never seen.png"] {
+            assert_eq!(light(&s, name), Light::Follows, "{name}");
+        }
+        assert_eq!(s.lights.len(), 3, "following the day needs no line, nor do odd ones: {:?}", s.lights);
+        s.set_light(Path::new("/walls/himeji.png"), Light::Day);
+        s.set_light(Path::new("/walls/yuki.png"), Light::Follows);
+        // (one that no line can hold is not written as another one)
+        for name in ["walls/x.png", "/walls/a\nslideshow = on", "/walls/end.png "] {
+            s.set_light(Path::new(name), Light::Day);
+        }
+        let text = s.to_text();
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("light")).collect();
+        assert_eq!(lines, ["light = night /gone/old walls/ine.png", "light = day /walls/himeji.png"]);
+        assert_eq!(Settings::parse(&text), s);
+        for one in Light::ALL {
+            assert_eq!(Light::ALL.iter().filter(|l| l.word() == one.word()).count(), 1);
+        }
+    }
+
+    #[test]
+    fn lines_of_a_newer_version_stay_in_the_file() {
+        let text = "glow = 3\nfolder = /a\n = 4\nnonsense\n# a remark = 1\nlight = purple /a/b.png\n  glow=4 \n";
+        let s = Settings::parse(text);
+        assert_eq!(s.others, ["glow = 3", "glow = 4"]);
+        let written = s.to_text();
+        assert!(written.ends_with("glow = 3\nglow = 4\n") && !written.contains("remark") && !written.contains("purple"), "{written}");
+        // what the panel of before wrote, and reads
+        assert_eq!(Settings { lights: vec![], ..Settings::parse("folder = /a\nslideshow = on\nevery = 5\n") }.to_text().lines().count(), 4);
     }
 
     #[test]

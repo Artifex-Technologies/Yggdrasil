@@ -576,6 +576,11 @@ fn a_host_faster_than_the_window_waits() {
     for seq in 1..=64 {
         assert_eq!(next(&client), seq.to_string());
     }
+    // (the last line is here a moment before the host counts itself as done)
+    let end = Instant::now() + Duration::from_secs(10);
+    while host.ended.load(Ordering::Relaxed) == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(host.ended.load(Ordering::Relaxed), 1, "all of it was sent");
 }
 

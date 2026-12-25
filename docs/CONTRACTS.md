@@ -231,6 +231,26 @@ design, session and wallpaper, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)), and the powe
 `case-fans.json`, `gpu-fan.json` ([packages/power-helpers](../packages/power-helpers/README.md)).
 Used by: Labyrinth OS (its ISO profile ships defaults), LykanOS (`greeter.conf`, `idle.conf`).
 
+**How `panel.conf`, `display.conf` and `lock.conf` are changed** (since 2026-12-25; `packages/yggdrasil-conf/src/conffile.rs`).
+They are `key = value` lines that several programs write, of two versions while an update is under way. A save sets the keys that
+changed, each on the line it was on, and leaves every other line as it is, to the byte: keys and words that a newer version
+brought, remarks, line ends. A key that is there twice counts by its last line (`lock.conf`: its first), and is there once after
+it was changed. A key that is not there has its default; a file that Yggdrasil makes holds only what was chosen (the installer's
+holds every key). The new file replaces the old one by a rename, with the old one's permissions, so a reader never finds half a
+file; a link stays a link, and what it leads to is changed. What is no ordinary file (a pipe, a folder) is read as no file at
+all, and a save is refused. Programs take turns with an exclusive `flock` on the folder
+`~/.config/yggdrasil` itself. It is waited for half a second at most: then the save goes on without it, and looks once more
+whether the file is still the one it read before it replaces it. Another program that changes these files does the same, or
+replaces them by a rename.
+
+**The pinned apps** (`~/.config/yggdrasil/dock`, else `/etc/yggdrasil/dock`, else `/usr/share/yggdrasil/dock`;
+`packages/yggdrasil-conf/src/dock.rs`): one desktop id per line, with or without `.desktop`, `#` remarks. The panel and Agora
+change the user's list in the same way as the files above, and leave its remarks where they are. A list that names no app counts
+as missing, so the next one is shown: that goes for an empty file too, which older versions left when the last app was taken off.
+Since 2026-12-25 a list that is empty on purpose says so with the line `# empty on purpose: no app is pinned`; an older
+Yggdrasil shows the default list for it. The id `finder` alone means `minos`.
+Used by: Labyrinth OS (`/etc/yggdrasil/dock`, and the live session's own list).
+
 ### A wallpaper's text file (`NAME.txt` beside `NAME.png`)
 
 What a picture says of itself, for any picture that is offered as a wallpaper: a file in the same folder with the same name and
@@ -252,6 +272,7 @@ file: then the picture is a photo that is named after its file. The wallpaper it
     tint = #101b42
     accent = #ffc6d6
     strong = #f78fb0
+    day = himeji.day
 
 | Line | What it says |
 | --- | --- |
@@ -265,6 +286,7 @@ file: then the picture is a photo that is named after its file. The wallpaper it
 | `middle` | the column, counted from 0 in the picture's own points, that stays in the middle of a screen that is narrower than the picture |
 | `middle_down` | the row that stays in the middle of a screen that is wider than the picture |
 | `tint`, `accent`, `strong` | colors that go with the picture, `#rrggbb`: a ground, one that stands out on it, and a stronger one |
+| `day` | the picture's day file ([packages/daylight](../packages/daylight/README.md)): with it the picture goes through the day. A plain file name in the same folder: with a path, a link, or a day of another size than the picture (a PNG), the picture stays as it is |
 
 It is UTF-8 text, one `key = value` to a line. A line that starts with `#` is a remark, a line with a key that is not in the table
 is left out, of two lines with the same key the last one counts (but every `source`), and control characters are taken out. A
@@ -273,7 +295,26 @@ may be added to the table later, so a reader leaves out what it does not know. I
 also works out where the picture lies on a screen (`Facts::place`).
 
 Written by: whoever makes the picture; Yggdrasil's own come with the package yggdrasil-wallpapers.
-Used by: the panel (the wallpaper and the notch), the lock screen, the login screen and Settings.
+Used by: the panel (the wallpaper and the notch), the lock screen, the login screen and Settings. The panel, the lock screen and
+Settings use `day`.
+
+### The wallpapers on offer (`~/.config/yggdrasil/wallpapers.conf`)
+
+The folders, the slideshow and the light of each picture, one `key = value` to a line (`yggdrasil_conf::wallpapers`):
+
+| Line | What it says |
+| --- | --- |
+| `folder` | a folder of pictures besides the built-in ones, as many lines as there are folders |
+| `slideshow` | `on`: the picture changes by itself |
+| `every` | the minutes between two pictures: 5, 15, 30, 60 or 1440 |
+| `skip`, `skip_built_in` | a folder that the slideshow leaves out, and `yes` when it leaves out the built-in pictures |
+| `light` | `sunrise`, `day`, `sunset` or `night`, a space, and the whole path of a picture that has a day: it stays in that light. Without a line it follows the day. Of two lines for one picture the last one counts |
+
+A line that is not understood is left out. A line with a key that a program does not know stays in the file when it is written; a
+panel or Settings from before `light` drops it. The line of a picture that is gone stays: when the picture is back,
+it has its light again. Only another choice of its light changes the line.
+Written by: Settings and the panel (the notch).
+Used by: the panel, the lock screen (`light`) and Settings.
 
 ### The default system font (`/usr/share/fontconfig/conf.avail/58-yggdrasil-default-font.conf`)
 

@@ -376,3 +376,44 @@ fn a_color_that_moves_by_two_steps_is_the_measure() {
         assert_eq!(day.next(start, tokyo(), 9.0), first_change(&day, start, 2), "{start}");
     }
 }
+
+#[test]
+fn by_day_the_moon_only_adds_light_to_the_sky() {
+    // a large moon, and one of half a point, which nobody sees: what is under the large one has the sky of the other
+    let day = |radius: f64| {
+        let mut draft = Draft::new();
+        draft.head["groups"] = json!([]);
+        draft.tables[4].fill(0);
+        (draft.head["w"], draft.head["h"]) = (json!(32), json!(20));
+        (draft.head["rise"], draft.head["set"], draft.head["degree"]) = (json!([4, 19]), json!([28, 19]), json!(0.4));
+        // the sun stands far beside the picture's middle when the moon is up; its own glow is the same in both
+        (draft.head["disc"], draft.head["moon"]) = (json!(0.5), json!(radius));
+        // (the glow around it is a colour laid over the sky, not light added to it: here it is white)
+        draft.head["moonhalo"] = json!("#ffffff");
+        let all = |v: u8| vec![v; 640];
+        // a blue sky as bright as a real one, in each of the lights a little other
+        draft.tables[0] = [(0..12u8).flat_map(|l| [140 + l, 190 + l, 235]).collect::<Vec<u8>>(), vec![30; 36]].concat();
+        for table in [2, 3, 4, 5] {
+            draft.tables[table] = all(0);
+        }
+        draft.tables[6] = all(255);
+        draft.day().unwrap()
+    };
+    let (with, without) = (day(6.0), day(0.5));
+    let (mut seen, mut brightest) = (0, 0);
+    // a waxing half moon, a nearly full one and a waning one, over a day each
+    for start in [unix(2026, 10, 18, 0, 0), unix(2026, 10, 25, 0, 0), unix(2026, 11, 2, 0, 0)] {
+        for time in (start..start + 86_400).step_by(300) {
+            if yggdrasil_daylight::sky::sun(time, tokyo()).height < 0.0 {
+                continue;
+            }
+            let (a, b) = (whole(&with, &with.look(time, tokyo(), 9.0)), whole(&without, &without.look(time, tokyo(), 9.0)));
+            for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+                assert!(a >= b, "{time}: byte {i} is {a} under the moon, and the sky {b}");
+                seen += (a > b) as usize;
+                brightest = brightest.max(a.saturating_sub(*b));
+            }
+        }
+    }
+    assert!(seen > 1000 && brightest > 10, "the moon is there: {seen} brighter, by up to {brightest}");
+}

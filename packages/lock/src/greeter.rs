@@ -30,6 +30,7 @@ mod picker;
 mod power;
 #[allow(dead_code)] // there they stand still
 mod rain;
+mod readable;
 mod screens;
 mod state;
 mod wall;

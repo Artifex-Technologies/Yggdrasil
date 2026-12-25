@@ -2,7 +2,8 @@
 //! callbacks of what it shows at its own (simulated) flips; a window takes the rate of the screen that shows the most of it,
 //! steadily when it straddles two; a commit draws only its own screen, a menu's and a resize's too; a commit right after a key press is shown at the next
 //! vblank, not a refresh later; a program that commits nothing in a loop gets at most a pass a refresh; a covered window and
-//! one on a dark screen get about one frame a second while they ask, and nothing runs once they stop; the frame-times
+//! one on a dark screen get about one frame a second while they ask, and nothing runs once they stop; a wallpaper gets its next
+//! frame only when somebody sees it; the frame-times
 //! stream; a colour filter keeps each screen's rate. The ctl client runs only with --socket (the harness's own socket).
 
 mod common;
@@ -411,8 +412,8 @@ fn a_program_that_commits_nothing_in_a_loop_gets_a_pass_a_refresh() {
     let mut c = comp.connect();
     let spin = |c: &mut Client, w: &Window| {
         settle(&comp);
-        let (before, _, _) = counts(&comp, "HEADLESS-1");
-        // 200 commits with nothing new in 0.5 s: 5 refreshes at 10 Hz
+        let (t, (before, _, _)) = (Instant::now(), counts(&comp, "HEADLESS-1"));
+        // 200 commits with nothing new in 0.5 s, 5 refreshes at 10 Hz: longer on a busy computer, with as many more refreshes
         for _ in 0..200 {
             w.surface.commit();
             let _ = c.conn.flush();
@@ -420,18 +421,21 @@ fn a_program_that_commits_nothing_in_a_loop_gets_a_pass_a_refresh() {
         }
         c.roundtrip();
         settle(&comp);
-        counts(&comp, "HEADLESS-1").0 - before
+        let passes = counts(&comp, "HEADLESS-1").0 - before;
+        let refreshes = t.elapsed().as_millis() as u64 / 100;
+        assert!(refreshes < 60, "a computer this busy ({:?}) shows nothing", t.elapsed());
+        (passes, refreshes)
     };
     let game = full_screen(&comp, &mut c, "test.game", (640, 480));
-    let passes = spin(&mut c, &game);
-    assert!(passes <= 8, "{passes} passes for a full screen window's 200 empty commits in 0.5 s at 10 Hz");
+    let (passes, refreshes) = spin(&mut c, &game);
+    assert!(passes <= refreshes + 3, "{passes} passes for a full screen window's 200 empty commits in {refreshes} refreshes");
     game.toplevel.unset_fullscreen();
     c.roundtrip();
     let size = c.state.wins[game.index].size;
     c.draw(&game, if size.0 > 0 { size } else { (200, 200) }, BLUE);
     comp.wait(5, "out of full screen", |comp| comp.window("test.game").is_some_and(|i| !i.has("fullscreen")));
-    let passes = spin(&mut c, &game);
-    assert!(passes <= 8, "{passes} passes for a window's 200 empty commits in 0.5 s at 10 Hz");
+    let (passes, refreshes) = spin(&mut c, &game);
+    assert!(passes <= refreshes + 3, "{passes} passes for a window's 200 empty commits in {refreshes} refreshes");
 }
 
 #[test]
@@ -629,4 +633,74 @@ fn a_pointer_near_an_edge_is_drawn_and_taken_away_on_both_screens() {
     comp.must("pointer 300 100");
     settle(&comp);
     assert!(passes(&comp) > near, "its piece on HEADLESS-2 is taken away when it leaves the edge");
+}
+
+/// A picture's empty commit with a frame callback asked for: how a wallpaper or a lock screen finds out whether anybody sees it.
+fn asks(c: &mut Client, surface: &WlSurface, key: usize) {
+    surface.frame(&c.qh, key);
+    surface.commit();
+    c.roundtrip();
+}
+
+/// The callbacks that came for `key`, once `d` has gone by or the first of them is there.
+fn came(c: &mut Client, key: usize, d: Duration) -> u32 {
+    let end = Instant::now() + d;
+    while Instant::now() < end && c.state.frames.get(&key).is_none_or(|n| *n == 0) {
+        pump(c, Duration::from_millis(10));
+    }
+    c.state.frames.remove(&key).unwrap_or(0)
+}
+
+/// YGG-612: a wallpaper is told of its next frame when a screen shows it, and never otherwise: not under windows, not on a dark
+/// screen, not behind the lock. So it can wait for that and draws nothing that nobody sees.
+#[test]
+fn a_wallpaper_nobody_sees_waits_for_its_frame_until_somebody_does() {
+    let _l = limit(120, "a wallpaper's frames");
+    let comp = Compositor::start(&["--output", "640x480"]);
+    let mut c = comp.connect();
+    let all = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+    let wall = c.layer_with(0, Layer::Background, "wallpaper", all, (0, 0), -1, KeyboardInteractivity::None);
+    c.draw_layer(&wall, GREEN);
+    let (key, soon, never) = (9100, Duration::from_secs(20), Duration::from_millis(2500));
+    asks(&mut c, &wall.surface, key);
+    assert_eq!(came(&mut c, key, soon), 1, "it is seen: a commit that changes nothing is answered too");
+    // it lies wholly under a window
+    let game = full_screen(&comp, &mut c, "test.game", (640, 480));
+    let region = c.compositor.create_region(&c.qh, ());
+    region.add(0, 0, 640, 480);
+    game.surface.set_opaque_region(Some(&region));
+    c.draw(&game, (640, 480), BLUE);
+    settle(&comp);
+    asks(&mut c, &wall.surface, key);
+    assert_eq!(came(&mut c, key, never), 0, "nothing under a full screen window");
+    assert_eq!(idle_for(&comp, 1500), (0, 0), "and nothing runs for one that waits");
+    game.toplevel.unset_fullscreen();
+    assert_eq!(came(&mut c, key, soon), 1, "the window left full screen");
+    game.toplevel.destroy();
+    game.xdg.destroy();
+    game.surface.destroy();
+    c.roundtrip();
+    comp.must("power HEADLESS-1 off");
+    settle(&comp);
+    asks(&mut c, &wall.surface, key);
+    assert_eq!(came(&mut c, key, never), 0, "nothing on a dark screen");
+    comp.must("power HEADLESS-1 on");
+    assert_eq!(came(&mut c, key, soon), 1, "the screen is lit again");
+    // a lock screen on it: the wallpaper waits, and so does the lock screen once the screen is dark
+    let mut locker = Locker::ask(&comp);
+    locker.draw(0, BLUE);
+    locker.until_told();
+    settle(&comp);
+    asks(&mut c, &wall.surface, key);
+    assert_eq!(came(&mut c, key, never), 0, "nothing behind the lock");
+    asks(&mut locker.c, &locker.surfaces[0].0, key);
+    assert_eq!(came(&mut locker.c, key, soon), 1, "a lock screen that is lit");
+    comp.must("power HEADLESS-1 off");
+    settle(&comp);
+    asks(&mut locker.c, &locker.surfaces[0].0, key);
+    assert_eq!(came(&mut locker.c, key, never), 0, "nothing for a lock screen in the dark");
+    comp.must("power HEADLESS-1 on");
+    assert_eq!(came(&mut locker.c, key, soon), 1, "it is lit again");
+    locker.unlock(&comp);
+    assert_eq!(came(&mut c, key, soon), 1, "the wallpaper after the lock");
 }

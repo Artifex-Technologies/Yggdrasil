@@ -13,3 +13,4 @@ middle_down = 185
 tint = #1f1630
 accent = #ffd68c
 strong = #f0944c
+day = tatebayashi.day

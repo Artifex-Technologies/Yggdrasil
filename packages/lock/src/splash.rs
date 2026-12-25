@@ -26,6 +26,8 @@ mod pair;
 #[allow(dead_code)]
 mod rain;
 #[allow(dead_code)]
+mod readable;
+#[allow(dead_code)]
 mod state;
 
 use std::io::{Read, Write};

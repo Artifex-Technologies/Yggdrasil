@@ -3,7 +3,9 @@
 //! the surfaces it times when its frame is shown, or, after a pass that drew nothing, at the vblank it would have been shown
 //! at. A surface no screen times (covered by an opaque window, on a dark screen, behind the lock, on no screen, in a window
 //! that is minimized or on another workspace) gets one only when it is overdue, about once a second; a fallback timer, the
-//! slow pass, keeps that going while such a surface asks and no screen flips. The same tick releases the fifo updates and
+//! slow pass, keeps that going while such a surface asks and no screen flips. A wallpaper (a surface on the background layer)
+//! and a lock screen's surface are not among them: they get a callback only when a screen shows them, so that they can wait for
+//! it and draw nothing that nobody sees (YGG-612). The same tick releases the fifo updates and
 //! discards the feedback of surfaces out of sight (present.rs, YGG-154).
 //!
 //! Every callback is timed on `App::frame_clock` (CLOCK_MONOTONIC), so the overdue rule compares like with like.
@@ -44,13 +46,14 @@ use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::desktop::utils::{
     send_frames_surface_tree, surface_primary_scanout_output, update_surface_primary_scanout_output, with_surfaces_surface_tree,
 };
-use smithay::desktop::{layer_map_for_output, PopupManager, Window};
+use smithay::desktop::{layer_map_for_output, LayerSurface, PopupManager, Window};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::output::Output;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{SurfaceAttributes, SurfaceData};
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::wlr_layer::Layer;
 
 use super::App;
 
@@ -113,6 +116,11 @@ fn take<'a>(
 /// No screen times this surface: only the overdue rule sends it a callback.
 fn no_screen(_: &WlSurface, _: &SurfaceData) -> Option<smithay::output::Output> {
     None
+}
+
+/// The overdue rule for a panel's surface, and none for a wallpaper: its frame comes when it is seen, and never otherwise.
+fn overdue_after(l: &LayerSurface) -> Option<Duration> {
+    (l.layer() != Layer::Background).then_some(FRAME_THROTTLE)
 }
 
 /// A surface with no picture: Smithay's `send_frames_surface_tree` sends it nothing, nor anything under it.
@@ -182,7 +190,7 @@ impl App {
 
     /// The frame callbacks of `output`, timed `t` on `frame_clock`: when its frame was shown, or after a pass that drew
     /// nothing, at the vblank it would have been shown at. Each surface the screen times gets its callbacks, and so does a
-    /// surface no screen times once it is overdue. Every space element is offered, not only those on this screen, so a
+    /// surface no screen times once it is overdue (a wallpaper and a lock screen excepted). Every space element is offered, not only those on this screen, so a
     /// window on no screen still reaches the overdue rule.
     pub fn send_frames_on(&self, output: &Output, t: Duration) {
         let throttle = Some(FRAME_THROTTLE);
@@ -190,10 +198,10 @@ impl App {
             w.send_frame(output, t, throttle, surface_primary_scanout_output);
         }
         for l in layer_map_for_output(output).layers() {
-            l.send_frame(output, t, throttle, surface_primary_scanout_output);
+            l.send_frame(output, t, overdue_after(l), surface_primary_scanout_output);
         }
         if let Some(s) = self.lock_surface_on(output) {
-            send_frames_surface_tree(s, output, t, throttle, surface_primary_scanout_output);
+            send_frames_surface_tree(s, output, t, None, surface_primary_scanout_output);
         }
         for (icon, _, _) in self.drag_icons() {
             send_frames_surface_tree(icon, output, t, throttle, surface_primary_scanout_output);
@@ -235,14 +243,13 @@ impl App {
         });
     }
 
-    /// Whether a window (shown, minimized or on another workspace), panel, lock picture or X11 menu has asked for a frame
-    /// callback it has not had.
+    /// Whether a window (shown, minimized or on another workspace), panel or X11 menu has asked for a frame callback it has not
+    /// had.
     fn callbacks_asked(&self) -> bool {
         self.space.elements().any(window_asks)
             || self.minimized.iter().any(window_asks)
             || self.parked.iter().any(|(w, _, _)| window_asks(w))
-            || self.space.outputs().any(|o| layer_map_for_output(o).layers().any(|l| asks(l.wl_surface())))
-            || self.lock_surfaces().any(|(_, s)| asks(s))
+            || self.space.outputs().any(|o| layer_map_for_output(o).layers().any(|l| overdue_after(l).is_some() && asks(l.wl_surface())))
             || self.overlays.iter().any(|x| x.wl_surface().is_some_and(|s| asks(&s)))
     }
 
@@ -274,11 +281,8 @@ impl App {
         }
         for o in self.space.outputs() {
             for l in layer_map_for_output(o).layers() {
-                l.send_frame(o, t, throttle, no_screen);
+                l.send_frame(o, t, overdue_after(l), no_screen);
             }
-        }
-        for (o, s) in self.lock_surfaces() {
-            send_frames_surface_tree(s, o, t, throttle, no_screen);
         }
         for x in &self.overlays {
             if let Some(s) = x.wl_surface() {

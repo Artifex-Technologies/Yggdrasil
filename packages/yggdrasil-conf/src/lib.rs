@@ -1,13 +1,14 @@
-//! ~/.config/yggdrasil/panel.conf: how the top bar and the dock look. Settings writes
-//! it and the panel, which watches the folder, reads it again as it is written. Plain
-//! `key = value` lines; unknown keys are ignored and values are clamped to what makes sense, so a
-//! hand-edited file can never break the panel.
+//! ~/.config/yggdrasil/panel.conf: how the top bar and the dock look. Settings, Minos and the panel
+//! write it (each the settings it changed, `PanelConf::save`), and the panel, which watches the
+//! folder, reads it again as it is written. Plain `key = value` lines; unknown keys are ignored (and
+//! kept) and values are clamped to what makes sense, so a hand-edited file can never break the panel.
 
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;
 pub mod base64;
 pub mod bootscreen;
+pub mod conffile;
 pub mod contrast;
 
 /// Yggdrasil's own session (XDG_CURRENT_DESKTOP names Yggdrasil), rather than another desktop's with Yggdrasil's panel in it:
@@ -440,6 +441,18 @@ fn mode_name(m: ColorMode) -> &'static str {
     }
 }
 
+const HEAD: &str = "# How the top bar and dock look. Edited by Settings (Appearance).";
+
+/// A key's present name: three had another one at first, and a file may still have them.
+fn key_now(k: &str) -> &str {
+    match k {
+        "sarina_wave" => "voice_wave",
+        "sarina_speaks" => "assistant_speaks",
+        "heimdall_alerts" => "security_alerts",
+        _ => k,
+    }
+}
+
 impl PanelConf {
     pub fn parse(text: &str) -> PanelConf {
         let mut c = PanelConf::default();
@@ -449,7 +462,7 @@ impl PanelConf {
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else { continue };
-            let (k, v) = (k.trim(), v.trim());
+            let (k, v) = (key_now(k.trim()), v.trim());
             let num = v.trim_end_matches('%').trim().parse::<u32>().ok();
             match k {
                 "layout" => c.layout = DesktopLayout::parse(v).unwrap_or(c.layout),
@@ -496,8 +509,8 @@ impl PanelConf {
                     c.text_scale =
                         v.trim_end_matches('%').parse::<u16>().map(|n| n.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX)).unwrap_or(c.text_scale)
                 }
-                "voice_wave" | "sarina_wave" => c.voice_wave = v.parse::<u8>().map(|n| n.min(2)).unwrap_or(c.voice_wave),
-                "assistant_speaks" | "sarina_speaks" => c.assistant_speaks = !matches!(v, "no" | "false" | "off" | "0"),
+                "voice_wave" => c.voice_wave = v.parse::<u8>().map(|n| n.min(2)).unwrap_or(c.voice_wave),
+                "assistant_speaks" => c.assistant_speaks = !matches!(v, "no" | "false" | "off" | "0"),
                 "reduce_motion" => c.reduce_motion = matches!(v, "yes" | "true" | "on" | "1"),
                 "high_contrast" => c.high_contrast = matches!(v, "yes" | "true" | "on" | "1"),
                 "color_filter" => c.color_filter = ColorFilter::parse(v).unwrap_or(c.color_filter),
@@ -516,60 +529,61 @@ impl PanelConf {
                 "minos_new_tab" => {
                     c.minos_new_tab = StartIn::parse(v).filter(|x| *x == StartIn::Home || *x == StartIn::Here).unwrap_or(c.minos_new_tab)
                 }
-                "security_alerts" | "heimdall_alerts" => c.security_alerts = AlertLevel::parse(v).unwrap_or(c.security_alerts),
+                "security_alerts" => c.security_alerts = AlertLevel::parse(v).unwrap_or(c.security_alerts),
                 _ => {}
             }
         }
         c
     }
 
+    /// Every setting as the file has it: its key and its value.
+    fn keys(&self) -> [(&'static str, String); 38] {
+        let yes_no = |on: bool| if on { "yes".to_string() } else { "no".to_string() };
+        [
+            ("layout", self.layout.as_str().into()),
+            ("taskbar_edge", self.taskbar_edge.as_str().into()),
+            ("taskbar_align", self.taskbar_align.as_str().into()),
+            ("taskbar_locked", yes_no(self.taskbar_locked)),
+            ("taskbar_autohide", yes_no(self.taskbar_autohide)),
+            ("dock_pos", self.dock_pos.edge().as_str().into()),
+            ("dock_icon", self.dock_icon.to_string()),
+            ("dock_gap", self.dock_gap.to_string()),
+            ("dock_autohide", yes_no(self.dock_autohide)),
+            ("clock_24h", yes_no(self.clock_24h)),
+            ("start_theme", if self.start_theme == StartTheme::Folders { "folders".into() } else { "windows".into() }),
+            ("dock_opacity", self.dock_opacity.to_string()),
+            ("dock_color", mode_name(self.dock_color).into()),
+            ("bar_opacity", self.bar_opacity.to_string()),
+            ("bar_color", mode_name(self.bar_color).into()),
+            ("clipboard_history", yes_no(self.clipboard_history)),
+            ("search_subfolders", yes_no(self.search_subfolders)),
+            ("show_hidden", yes_no(self.show_hidden)),
+            ("drive_status", yes_no(self.drive_status)),
+            ("developer", yes_no(self.developer)),
+            ("notify_toasts", yes_no(self.notify_toasts)),
+            ("notify_pane", yes_no(self.notify_pane)),
+            ("notify_dnd", yes_no(self.notify_dnd)),
+            ("notify_dnd_until", self.notify_dnd_until.to_string()),
+            ("notify_sound", yes_no(self.notify_sound)),
+            ("own_wallpaper", yes_no(self.own_wallpaper)),
+            ("text_scale", self.text_scale.to_string()),
+            ("reduce_motion", yes_no(self.reduce_motion)),
+            ("high_contrast", yes_no(self.high_contrast)),
+            ("color_filter", self.color_filter.as_str().into()),
+            ("assistant_speaks", yes_no(self.assistant_speaks)),
+            ("voice_wave", self.voice_wave.to_string()),
+            ("security_alerts", self.security_alerts.as_str().into()),
+            ("minos_first_window", self.minos_first_window.as_str().into()),
+            ("minos_more_windows", self.minos_more_windows.as_str().into()),
+            ("minos_new_tab", self.minos_new_tab.as_str().into()),
+            ("minos_transparent", yes_no(self.minos_transparent)),
+            ("minos_opacity", self.minos_opacity.to_string()),
+        ]
+    }
+
+    /// A whole file with every setting in it, for a place that has none (a new account's). To change a file, `save`.
     pub fn to_text(&self) -> String {
-        format!(
-            "# How the top bar and dock look. Edited by Settings (Appearance).\n\
-             layout = {}\ntaskbar_edge = {}\ntaskbar_align = {}\ntaskbar_locked = {}\ntaskbar_autohide = {}\ndock_pos = {}\ndock_icon = {}\ndock_gap = {}\ndock_autohide = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_dnd_until = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\ncolor_filter = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
-            self.layout.as_str(),
-            self.taskbar_edge.as_str(),
-            self.taskbar_align.as_str(),
-            if self.taskbar_locked { "yes" } else { "no" },
-            if self.taskbar_autohide { "yes" } else { "no" },
-            match self.dock_pos {
-                DockPos::Bottom => "bottom",
-                DockPos::Left => "left",
-                DockPos::Right => "right",
-            },
-            self.dock_icon,
-            self.dock_gap,
-            if self.dock_autohide { "yes" } else { "no" },
-            if self.clock_24h { "yes" } else { "no" },
-            if self.start_theme == StartTheme::Folders { "folders" } else { "windows" },
-            self.dock_opacity,
-            mode_name(self.dock_color),
-            self.bar_opacity,
-            mode_name(self.bar_color),
-            if self.clipboard_history { "yes" } else { "no" },
-            if self.search_subfolders { "yes" } else { "no" },
-            if self.show_hidden { "yes" } else { "no" },
-            if self.drive_status { "yes" } else { "no" },
-            if self.developer { "yes" } else { "no" },
-            if self.notify_toasts { "yes" } else { "no" },
-            if self.notify_pane { "yes" } else { "no" },
-            if self.notify_dnd { "yes" } else { "no" },
-            self.notify_dnd_until,
-            if self.notify_sound { "yes" } else { "no" },
-            if self.own_wallpaper { "yes" } else { "no" },
-            self.text_scale,
-            if self.reduce_motion { "yes" } else { "no" },
-            if self.high_contrast { "yes" } else { "no" },
-            self.color_filter.as_str(),
-            if self.assistant_speaks { "yes" } else { "no" },
-            self.voice_wave,
-            self.security_alerts.as_str(),
-            self.minos_first_window.as_str(),
-            self.minos_more_windows.as_str(),
-            self.minos_new_tab.as_str(),
-            if self.minos_transparent { "yes" } else { "no" },
-            self.minos_opacity
-        )
+        String::from_utf8_lossy(&conffile::set(b"", HEAD, &self.keys(), key_now)).into_owned()
     }
 
     pub fn path() -> Option<PathBuf> {
@@ -577,16 +591,22 @@ impl PanelConf {
     }
 
     pub fn load() -> PanelConf {
-        Self::path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::path().map(|p| Self::parse(&conffile::text(&p))).unwrap_or_default()
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        let p = Self::path().ok_or("no config folder")?;
-        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
-        // Write beside it and rename, so the panel never reads a half-written file.
-        let tmp = p.with_extension("conf.tmp");
-        std::fs::write(&tmp, self.to_text()).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    /// Writes what changed since `was`, the settings as this program read them, into the file as it is now. All else in it stays:
+    /// what other programs changed meanwhile, and keys and words that only a newer version knows. A word this version does not
+    /// know goes only when its key is given another value than the one that was read in its place.
+    pub fn save(&self, was: &PanelConf) -> Result<(), String> {
+        self.save_to(&Self::path().ok_or("no config folder")?, was).map_err(|e| e.to_string())
+    }
+
+    fn save_to(&self, p: &std::path::Path, was: &PanelConf) -> std::io::Result<()> {
+        let changed: Vec<_> = self.keys().into_iter().zip(was.keys()).filter(|(new, old)| new != old).map(|(new, _)| new).collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        conffile::change(p, |old| conffile::set(old, HEAD, &changed, key_now))
     }
 
     /// Do not disturb turned on until turned off, or off (ending a Focus with it).
@@ -629,7 +649,7 @@ pub fn wallpaper() -> Option<String> {
 }
 
 fn chosen_wallpaper() -> Option<String> {
-    let t = std::fs::read_to_string(wallpaper_path_file()?).ok()?;
+    let t = conffile::text(&wallpaper_path_file()?);
     let p = t.lines().next()?.trim().to_string();
     (!p.is_empty()).then_some(p)
 }
@@ -696,6 +716,55 @@ mod tests {
             minos_opacity: 60,
         };
         assert_eq!(PanelConf::parse(&c.to_text()), c);
+    }
+
+    /// A file with a key, a word and a remark that this version does not know, two programs that read it, and each saves something
+    /// else: both changes are in it, and all that they do not know is as it was, to the byte.
+    #[test]
+    fn a_save_leaves_what_the_program_does_not_know_or_did_not_change() {
+        let d = conffile::tests::Folder::new("panel");
+        let old = b"# my bar, caf\xe9\r\nstart_theme = tiles-2\r\n\r\ndock_shape = round\r\ndock_icon = 50\r\nsarina_wave = 1\r\nlayout = macos\r\nodd line";
+        let p = d.file("panel.conf", old);
+        let settings = PanelConf::parse(&conffile::text(&p));
+        let panel = settings;
+        assert_eq!((settings.dock_icon, settings.voice_wave, settings.start_theme), (50, 1, StartTheme::Windows));
+
+        PanelConf { dock_icon: 60, ..settings }.save_to(&p, &settings).unwrap();
+        let mut dnd = panel;
+        dnd.start_focus(1_796_000_000, 1);
+        dnd.save_to(&p, &panel).unwrap(); // the panel has not seen the new size yet
+        let new = [
+            &String::from_utf8_lossy(old).replace("dock_icon = 50", "dock_icon = 60"),
+            "\r\nnotify_dnd = yes\r\nnotify_dnd_until = 1796000060\r\n",
+        ]
+        .concat();
+        assert_eq!(conffile::text(&p), new);
+        assert_eq!(std::fs::read(&p).unwrap()[..old.len()].iter().filter(|b| **b == 0xe9).count(), 1, "nor is it made UTF-8");
+
+        // changed on purpose: the new choice counts, also for a key that is there twice or by its old name
+        let now = PanelConf::parse(&(new.clone() + "voice_wave = 0\nsarina_wave = 9\n"));
+        std::fs::write(&p, new + "voice_wave = 0\nsarina_wave = 9\n").unwrap();
+        PanelConf { start_theme: StartTheme::Folders, voice_wave: 1, ..now }.save_to(&p, &now).unwrap();
+        let text = conffile::text(&p);
+        assert!(!text.contains("tiles-2") && !text.contains("sarina_wave"), "{text}");
+        assert_eq!(text.matches("voice_wave").count(), 1);
+        assert_eq!(PanelConf::parse(&text), PanelConf { start_theme: StartTheme::Folders, voice_wave: 1, ..now });
+    }
+
+    #[test]
+    fn a_first_save_writes_only_what_was_chosen() {
+        let d = conffile::tests::Folder::new("first");
+        let p = d.0.join("panel.conf");
+        let was = PanelConf::default();
+        was.save_to(&p, &was).unwrap();
+        assert!(!p.exists(), "nothing changed, nothing written");
+        for there in [false, true] {
+            if there {
+                std::fs::write(&p, "").unwrap(); // an empty file is as none
+            }
+            PanelConf { clock_24h: false, ..was }.save_to(&p, &was).unwrap();
+            assert_eq!(conffile::text(&p), format!("{HEAD}\nclock_24h = no\n"));
+        }
     }
 
     #[test]

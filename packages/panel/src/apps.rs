@@ -350,17 +350,6 @@ pub fn in_terminal(cmd: &[String], terminal_env: Option<&str>, installed: &dyn F
     Some(out)
 }
 
-/// The dock's pinned apps, in order: ~/.config/yggdrasil/dock (one desktop id per line), else the
-/// system default.
-pub fn pinned() -> Vec<String> {
-    yggdrasil_conf::dock::pinned()
-}
-
-/// Write the dock's pinned apps (one id per line) to ~/.config/yggdrasil/dock.
-pub fn save_pinned(ids: &[String]) {
-    yggdrasil_conf::dock::save_pinned(ids)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
