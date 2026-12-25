@@ -39,6 +39,7 @@ mod osd;
 mod paint;
 mod pills;
 mod players;
+mod plugged;
 mod previews;
 mod quick;
 #[cfg(test)]
