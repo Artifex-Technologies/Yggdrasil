@@ -648,3 +648,170 @@ fn a_colour_filter_draws_every_screen_through_its_matrix_at_once() {
     assert_eq!(pixel("HEADLESS-1"), (255, 0, 0));
     assert_eq!(pixel("HEADLESS-2"), (0, 0, 255));
 }
+
+/// Every screen's line, on or off.
+fn outputs(comp: &Compositor) -> Vec<String> {
+    comp.must("outputs")
+}
+
+#[test]
+fn a_virtual_screen_comes_and_goes_beside_the_others() {
+    let _l = limit(60, "a virtual screen");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    comp.must("virtual-output add IPAD 1210x834@1@30");
+    assert_eq!(outputs(&comp)[1], "IPAD 1210x834 scale=1 at=1280,0 logical=1210x834");
+    let c = comp.connect();
+    let names: Vec<&str> = c.state.outputs.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["HEADLESS-1", "IPAD"], "programs see it by its name");
+    // the same name again: its new size and scale, and still one screen
+    comp.must("virtual-output add IPAD 2420x1668@2@60");
+    assert_eq!(outputs(&comp)[1], "IPAD 2420x1668 scale=2 at=1280,0 logical=1210x834");
+    assert_eq!(outputs(&comp).len(), 2);
+    comp.must("virtual-output remove IPAD");
+    assert_eq!(outputs(&comp), ["HEADLESS-1 1280x720 scale=1 at=0,0 logical=1280x720"]);
+    // refused: gone already, a real screen's name, names and sizes that are none, more than four
+    for bad in [
+        "virtual-output remove IPAD",
+        "virtual-output remove HEADLESS-1",
+        "virtual-output add HEADLESS-1 800x600",
+        "virtual-output add I/PAD 800x600",
+        "virtual-output add IPAD 0x600",
+        "virtual-output add IPAD 800x600@99",
+        "virtual-output add IPAD 99999x600",
+        "virtual-output add IPAD 800x600 alon",
+    ] {
+        assert!(comp.ctl(bad).is_err(), "{bad}");
+    }
+    assert_eq!(outputs(&comp).len(), 1, "a refused one leaves nothing behind");
+    for i in 1..=4 {
+        comp.must(&format!("virtual-output add V-{i} 640x480"));
+    }
+    assert!(comp.ctl("virtual-output add V-5 640x480").is_err());
+}
+
+#[test]
+fn a_virtual_screen_alone_has_the_whole_session_until_it_goes() {
+    let _l = limit(90, "a virtual screen alone");
+    let comp = Compositor::start(&["--output", "1720x720", "--output", "1024x768"]);
+    let before = outputs(&comp);
+    let mut c = comp.connect();
+    comp.must("pointer 300 300");
+    let a = c.window("test.a", "A");
+    c.draw(&a, (400, 300), BLUE);
+    comp.must("pointer 2000 300");
+    let b = c.window("test.b", "B");
+    c.draw(&b, (300, 200), YELLOW);
+    comp.must("workspace 2");
+    let d = c.window("test.d", "D");
+    c.draw(&d, (300, 200), RED);
+    comp.must("workspace 1");
+    let (at_a, at_b) = (comp.window("test.a").unwrap().rect(), comp.window("test.b").unwrap().rect());
+
+    // the screens had gone dark meanwhile: whoever asks for the virtual one finds it lit
+    comp.must("power HEADLESS-1 off");
+    comp.must("virtual-output add IPAD 2420x1668@2@60 alone");
+    let now = outputs(&comp);
+    assert!(now.iter().any(|l| l == "IPAD 2420x1668 scale=2 at=0,0 logical=1210x834"), "{now:?}");
+    assert_eq!(now.iter().filter(|l| l.ends_with(" disabled")).count(), 2, "both others are off: {now:?}");
+    assert_eq!(comp.must("main"), ["IPAD"]);
+    c.roundtrip();
+    let names: Vec<String> = comp.connect().state.outputs.iter().map(|o| o.name.clone()).collect();
+    assert_eq!(names, ["IPAD"], "the only screen programs see");
+    let inside = |r: (i32, i32, i32, i32)| r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= 1210 && r.1 + r.3 <= 834;
+    for w in ["test.a", "test.b"] {
+        let r = settle(&comp, &mut c, if w == "test.a" { &a } else { &b }, w, BLUE).rect();
+        assert!(inside(r), "{w} is on it: {r:?}");
+    }
+    comp.must("pointer 600 400");
+    let shot = comp.screenshot("IPAD");
+    assert!(shot.count((0, 0, 2420, 1668), (0, 0, 255)) > 10_000, "the windows are drawn on it");
+
+    // Settings' file written meanwhile, and a monitor plugged in again: they stay off
+    write_monitors(
+        &comp.dir,
+        &monitors_lua(&[r#"hl.monitor({ output = "HEADLESS-1", mode = "1720x720@60", position = "0x0", scale = 1 })"#]),
+    );
+    comp.must("reload");
+    assert!(outputs(&comp).iter().any(|l| l.starts_with("HEADLESS-1 ") && l.ends_with(" disabled")), "{:?}", outputs(&comp));
+    assert!(outputs(&comp).iter().any(|l| l.starts_with("IPAD ") && l.contains("at=0,0")));
+    // asked for again (a second launch): the same, and it still knows what to bring back
+    comp.must("virtual-output add IPAD 1920x1080@1.5@60 alone");
+    assert_eq!(outputs(&comp).iter().filter(|l| l.ends_with(" disabled")).count(), 2);
+
+    comp.must("virtual-output remove IPAD");
+    assert_eq!(outputs(&comp), before, "every screen as it was, lit");
+    let back = |app: &str| comp.window(app).unwrap().rect();
+    assert!(back("test.a").0 >= 0 && back("test.a").0 < 1720 && back("test.b").0 < 1720 + 1024, "{at_a:?} {at_b:?}");
+    comp.must("workspace 2");
+    assert!(comp.window("test.d").is_some(), "the window of the other desktop is still there");
+    c.roundtrip();
+}
+
+#[test]
+fn a_virtual_screen_stays_while_no_other_is_there_to_take_the_windows() {
+    let _l = limit(60, "the last screen");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    comp.must("virtual-output add IPAD 1210x834 alone");
+    // the monitor's cable is pulled while it is off
+    comp.must("remove-output HEADLESS-1");
+    assert!(comp.ctl("virtual-output remove IPAD").is_err(), "programs always have a screen");
+    assert_eq!(outputs(&comp).len(), 1);
+    // it is plugged in again: kept off for the stream, and back with its end
+    comp.must("add-output 1280x720 HEADLESS-1");
+    assert!(outputs(&comp).iter().any(|l| l.starts_with("HEADLESS-1 ") && l.ends_with(" disabled")), "{:?}", outputs(&comp));
+    comp.must("virtual-output remove IPAD");
+    assert_eq!(outputs(&comp), ["HEADLESS-1 1280x720 scale=1 at=0,0 logical=1280x720"]);
+}
+
+#[test]
+fn windows_on_a_virtual_screen_are_told_its_scale() {
+    let _l = limit(60, "the scale on a virtual screen");
+    let comp = Compositor::start(&["--size", "1720x720"]);
+    let (mut seen, mut hidden) = (comp.connect(), comp.connect());
+    let window = |c: &mut common::Client, app: &str| {
+        let w = c.window(app, app);
+        let _fs = c.fractional.get_fractional_scale(&w.surface, &c.qh, ());
+        c.draw(&w, (400, 300), BLUE);
+        c.until("its scale", |s| s.preferred_scale == Some(120));
+        w
+    };
+    comp.must("workspace 2");
+    let _h = window(&mut hidden, "test.hidden");
+    comp.must("workspace 1");
+    let _s = window(&mut seen, "test.seen");
+    comp.must("virtual-output add IPAD 2420x1668@2@60 alone");
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut told = |when: &str| {
+        pause();
+        seen.roundtrip();
+        hidden.roundtrip();
+        eprintln!("{when}: seen {:?}, hidden {:?}", seen.state.preferred_scale, hidden.state.preferred_scale);
+        (seen.state.preferred_scale, hidden.state.preferred_scale)
+    };
+    let first = told("added");
+    if std::env::var_os("YGGDRASIL_TEST_AGAIN").is_some() {
+        comp.must("virtual-output add IPAD 2420x1668@2@60 alone");
+        told("added again");
+    }
+    comp.must("workspace 2");
+    let shown = told("the other desktop shown");
+    assert_eq!(first.0, Some(240), "the window on screen draws at the new scale");
+    assert_eq!(shown.1, Some(240), "the one of another desktop, once it is shown");
+}
+
+#[test]
+fn a_lock_is_confirmed_without_a_frame_on_a_virtual_screen() {
+    let _l = limit(60, "a lock beside a virtual screen");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    comp.must("virtual-output add IPAD 800x600 alone");
+    comp.must("refuse-frames IPAD on");
+    let mut l = comp.connect();
+    let mgr: ExtSessionLockManagerV1 = l.globals.bind(&l.qh, 1..=1, ()).unwrap();
+    let lock = mgr.lock(&l.qh, ());
+    let at = Instant::now();
+    l.until("locked", |s| s.locked);
+    assert!(at.elapsed() < Duration::from_millis(700), "not only when the wait for a missing screen is over: {:?}", at.elapsed());
+    assert_eq!(comp.screenshot("IPAD").count((0, 0, 800, 600), (0, 0, 0)), 800 * 600, "its copies are the locked picture");
+    lock.unlock_and_destroy();
+    l.roundtrip();
+}
