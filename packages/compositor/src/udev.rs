@@ -439,6 +439,9 @@ pub struct Udev {
     stuck_noted: bool,
     /// the timer for screens whose frame waits for their full screen game's next one (`vrr_flip`): when it fires, and its source
     vrr_timer: Option<(Instant, RegistrationToken)>,
+    /// the virtual screens (virtuals.rs), and the timer for their next vblank: when it fires, and its source
+    virtuals: Vec<crate::virtuals::Screen>,
+    virtual_timer: Option<(Instant, RegistrationToken)>,
     /// the pointer's last picture and its buffer (uploaded again only when the picture changes)
     pointer: Option<(Arc<crate::pointer::Picture>, MemoryRenderBuffer)>,
     start: Instant,
@@ -495,6 +498,8 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
         flip_watch: false,
         stuck_noted: false,
         vrr_timer: None,
+        virtuals: vec![],
+        virtual_timer: None,
         pointer: None,
         start: Instant::now(),
     }));
@@ -578,6 +583,11 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     handle.insert_source(ping_source, move |_, _, app| {
         let changed = app.take_dirty();
         let mut matched = 0;
+        for s in &mut u.borrow_mut().virtuals {
+            let here = changed.outputs.iter().any(|(o, _)| *o == s.output);
+            s.dirty |= changed.all || here;
+            matched += usize::from(here);
+        }
         for d in u.borrow_mut().devices.values_mut() {
             for s in d.screens.values_mut() {
                 if changed.all {
@@ -726,6 +736,14 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
                     _ => {}
                 }
                 return;
+            }
+            // a key on a keyboard of this computer while a virtual screen keeps its monitors off: someone is here (a streaming
+            // program makes its own keyboards; a stream that broke off never asks for the monitors back)
+            InputEvent::Keyboard { event } => {
+                use smithay::backend::input::{Device, Event, KeyState, KeyboardKeyEvent};
+                if event.state() == KeyState::Pressed && !streamed(&Device::name(&event.device())) {
+                    app.end_alone();
+                }
             }
             _ => {}
         }
@@ -965,7 +983,8 @@ fn ctm_allowed() -> bool {
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs). `the_usage_names_every_command` holds it complete.
-const USAGE: &str = "outputs, scale NAME S, power NAME on|off, shown NAME, switches, lid open|closed, tablet-mode on|off, resumed, input, \
+const USAGE: &str = "outputs, scale NAME S, power NAME on|off, shown NAME, virtual-output add NAME WxH[@S[@HZ]] [alone], \
+                     virtual-output remove NAME, switches, lid open|closed, tablet-mode on|off, resumed, input, \
                      main, pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, frame-times NAME, quit; for the \
                      tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
@@ -2092,8 +2111,10 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
     for o in &latched {
         app.latched(o);
     }
+    let vblank = draw_virtuals(udev, app, &mut drew);
     serve_copies(udev, app);
     look_at_corners(udev, app);
+    draw_timer(udev, app, |b| &mut b.virtual_timer, vblank);
     if drew {
         after_frame(app);
     }
@@ -2234,7 +2255,7 @@ fn after_frame(app: &mut App) {
     if app.animating() {
         app.wake();
     }
-    app.space.refresh();
+    app.refresh_space();
     app.foreign_refresh();
     app.workspaces_refresh();
     app.popups.cleanup();
@@ -2243,7 +2264,7 @@ fn after_frame(app: &mut App) {
 
 /// The pointer picture's source rectangle (all of it, in its pixels) and the logical size that the screen's scale turns back
 /// into those pixels (rounded: at most a pixel off at a fractional scale).
-fn pointer_rect(pic: &crate::pointer::Picture, scale: f64) -> (Rectangle<f64, Logical>, Size<i32, Logical>) {
+pub fn pointer_rect(pic: &crate::pointer::Picture, scale: f64) -> (Rectangle<f64, Logical>, Size<i32, Logical>) {
     let logical = |px: u32| ((px as f64 / scale).round() as i32).max(1);
     (Rectangle::from_size((pic.w as f64, pic.h as f64).into()), (logical(pic.w), logical(pic.h)).into())
 }
@@ -2453,6 +2474,55 @@ macro_rules! follow_mode {
             }
         }
     }};
+}
+
+/// A keyboard a streaming program made for the far end's keys (Sunshine's libvirtualhid, and inputtino before it), by its name.
+fn streamed(device: &str) -> bool {
+    let name = device.to_ascii_lowercase();
+    ["libvirtualhid", "sunshine", "passthrough"].iter().any(|s| name.contains(s))
+}
+
+/// The virtual screens' part of a pass (virtuals.rs): the vblanks that have come, then the screens that changed. The answer is
+/// the next vblank one of them waits for.
+fn draw_virtuals(udev: &Rc<RefCell<Udev>>, app: &mut App, drew: &mut bool) -> Option<Instant> {
+    crate::virtuals::sync(&mut udev.borrow_mut().virtuals, app);
+    if udev.borrow().virtuals.is_empty() {
+        return None;
+    }
+    let due = crate::virtuals::due(&mut udev.borrow_mut().virtuals, Instant::now());
+    for d in due {
+        crate::virtuals::tell(app, d);
+    }
+    let ready = |s: &crate::virtuals::Screen| s.dirty && s.next.is_none();
+    let todo: Vec<Output> = udev.borrow().virtuals.iter().filter(|s| ready(s)).map(|s| s.output.clone()).collect();
+    for o in todo {
+        // the timed commits due by its next vblank first (with the backend let go: each runs its commit)
+        let target = crate::timing::frame_target(crate::timing::vblanks(&o), crate::timing::period(&o), app.mono_now());
+        app.release_timers(&o, target);
+        let mut guard = udev.borrow_mut();
+        let b = &mut *guard;
+        let primary = b.primary;
+        let Some(key) = b.devices.keys().find(|n| same_gpu(**n, primary)).or_else(|| b.devices.keys().next()).copied() else { break };
+        let (Some(dev), Some(i)) = (b.devices.get_mut(&key), b.virtuals.iter().position(|s| s.output == o)) else { continue };
+        let is_dark = dark(app, &o, false);
+        let changed = match &mut dev.gpu {
+            Gpu::Gles { renderer, .. } => b.virtuals[i].look_at(&mut **renderer, app, is_dark),
+            Gpu::Pixman { renderer, .. } => b.virtuals[i].look_at(&mut **renderer, app, is_dark),
+        };
+        if changed {
+            b.copy_changed.insert(o.name());
+            if !app.capture.sessions.is_empty() {
+                app.capture_output_changed(&o, false);
+            }
+        }
+        // (taken out while it is settled: that may let a program commit, which wakes the backend)
+        let mut s = b.virtuals.swap_remove(i);
+        drop(guard);
+        crate::virtuals::settle(&mut s, app);
+        udev.borrow_mut().virtuals.push(s);
+        *drew = true;
+    }
+    udev.borrow().virtuals.iter().filter_map(|s| s.next).min()
 }
 
 /// Whether a screen is not lit: switched off (wlr-output-power: yggdrasil-idle), switched off in Settings (out of the space), or
@@ -3452,6 +3522,12 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_key_from_the_far_end_of_a_stream_is_told_from_one_here() {
+        assert!(streamed("libvirtualhid Keyboard") && streamed("Keyboard passthrough") && streamed("Sunshine keyboard"));
+        assert!(!streamed("Razer DSV2 Pro") && !streamed("AT Translated Set 2 keyboard") && !streamed(""));
+    }
 
     /// An unknown command is answered with every command: each word the control socket takes on hardware is named in USAGE.
     /// This backend's own, the tools' (wmctl.rs) and the common ones (control.rs) are the first words of the arms of their

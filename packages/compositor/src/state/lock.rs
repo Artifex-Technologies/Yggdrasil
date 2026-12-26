@@ -308,11 +308,11 @@ impl App {
 
     /// The screens the lock still waits for: those that have not shown a frame made after it (nor gone dark). One whose link went
     /// (kept a moment, the last one longer: outputs.rs) and all of them while another terminal has them show nothing of the
-    /// session.
+    /// session. Nor is a virtual one waited for: nothing is on it but the copies asked for, and each is drawn then, locked.
     fn unanswered(&self) -> Vec<String> {
         let Some(w) = self.lock.waiting.as_ref().filter(|_| !self.session_paused) else { return vec![] };
         let leaving = self.leaving_outputs();
-        let missing = self.space.outputs().filter(|o| !leaving.contains(o) && !w.shown.contains(o));
+        let missing = self.space.outputs().filter(|o| !leaving.contains(o) && !w.shown.contains(o) && !self.is_virtual(&o.name()));
         missing.map(|o| o.name()).collect()
     }
 

@@ -7,7 +7,7 @@
 //!   whose red and blue are swapped here; the rows come top first, as Smithay's renderers draw: see `draw_and_read`), the
 //!   pointer painted in when asked, as headless; or
 //! - straight into the program's GPU buffer (dmabuf: wlr-screencopy's linux_dmabuf, ext-image-copy-capture's dmabuf formats,
-//!   offered with OpenGL ES only, whole screens and windows; the pointer is not painted into a GPU buffer).
+//!   offered with OpenGL ES only, whole screens and windows), the pointer drawn on top when asked (Sunshine streams this way).
 //!
 //! Nothing is drawn for copies while none is asked for. A copy that waits for a change (copy_with_damage, or a session's next
 //! frame) waits until the screen's own frame had damage. Copies are made while another terminal shows too (the GPU draws without
@@ -19,8 +19,9 @@ use std::time::Duration;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer, Fourcc};
 use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
-use smithay::backend::renderer::element::{AsRenderElements, RenderElement};
+use smithay::backend::renderer::element::{AsRenderElements, Kind, RenderElement};
 use smithay::backend::renderer::{Bind, ExportMem, Offscreen, Renderer, Texture};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_frame_v1::FailureReason;
@@ -147,7 +148,7 @@ where
 
 /// What a screen's copy shows: its frame's elements and background; nothing on black while it is `dark` (off, switched off
 /// in Settings, or the lid closed on it).
-fn screen_elements<R: Draw>(app: &mut App, renderer: &mut R, o: &Output, dark: bool) -> (Vec<R::Elem>, [f32; 4])
+pub fn screen_elements<R: Draw>(app: &mut App, renderer: &mut R, o: &Output, dark: bool) -> (Vec<R::Elem>, [f32; 4])
 where
     R::TextureId: Send + Clone + 'static,
 {
@@ -158,6 +159,32 @@ where
     } else {
         (app.scene(renderer, o), crate::udev::BACKGROUND)
     }
+}
+
+/// The pointer as an element in front of the screen's own, for a copy that goes into a GPU buffer; None while it is hidden or
+/// on another screen.
+fn pointer_element<R: Draw>(app: &mut App, renderer: &mut R, o: &Output) -> Option<R::Elem>
+where
+    R::TextureId: Send + Clone + 'static,
+{
+    let (pic, at) = app.pointer_picture(o)?;
+    picture_element(renderer, &pic, at, o.current_scale().fractional_scale()).map(Into::into)
+}
+
+/// The pointer's picture, already in the screen's pixels, with its top-left corner at `at` there.
+fn picture_element<R: Draw>(
+    renderer: &mut R,
+    pic: &crate::pointer::Picture,
+    at: (i32, i32),
+    scale: f64,
+) -> Option<MemoryRenderBufferRenderElement<R>>
+where
+    R::TextureId: Send + Clone + 'static,
+{
+    let buf = MemoryRenderBuffer::from_slice(&pic.data, Fourcc::Argb8888, (pic.w as i32, pic.h as i32), 1, Transform::Normal, None);
+    let (src, size) = crate::udev::pointer_rect(pic, scale);
+    let at = (at.0 as f64, at.1 as f64);
+    MemoryRenderBufferRenderElement::from_buffer(renderer, at, &buf, None, Some(src), Some(size), Kind::Cursor).ok()
 }
 
 /// A screen's size in pixels, scale and turn, for drawing a copy of it.
@@ -225,7 +252,10 @@ where
                 continue;
             };
             let d = dark(app, &c.output);
-            let (els, clear) = screen_elements(app, renderer, &c.output, d);
+            let (mut els, clear) = screen_elements(app, renderer, &c.output, d);
+            if let Some(p) = (c.cursor && !d).then(|| pointer_element(app, renderer, &c.output)).flatten() {
+                els.insert(0, p);
+            }
             match draw_into(renderer, &dmabuf, size, scale, transform, &els, clear) {
                 Ok(()) => crate::screencopy::ready(&c, when),
                 Err(e) => {
@@ -285,7 +315,10 @@ where
                         continue;
                     };
                     let dk = dark(app, &o);
-                    let (els, clear) = screen_elements(app, renderer, &o, dk);
+                    let (mut els, clear) = screen_elements(app, renderer, &o, dk);
+                    if let Some(p) = (cursors && !dk).then(|| pointer_element(app, renderer, &o)).flatten() {
+                        els.insert(0, p);
+                    }
                     match draw_into(renderer, &d, psize, scale, transform, &els, clear) {
                         Ok(()) => crate::capture::ready(&p, size, when),
                         Err(e) => {
@@ -388,5 +421,27 @@ mod tests {
         assert_eq!(px(5, 7), [0, 0, 255]);
         assert_eq!(px(5, 8), [255, 0, 0], "below it the clear colour");
         assert_eq!(px(5, h as usize - 1), [255, 0, 0], "the bottom row too: not upside down");
+    }
+
+    /// The pointer in a copy that goes into a GPU buffer (Sunshine's stream to a tablet had none): at its place, at its own
+    /// size on a screen at scale 2, what is under it seen through its clear parts.
+    #[test]
+    fn the_pointer_is_drawn_into_a_copy_at_its_own_size() {
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::gles::{GlesRenderbuffer, GlesRenderer};
+        use smithay::utils::Transform;
+
+        let Some(mut renderer) = crate::look::storage::software_gles() else { return };
+        // 8 x 8: the left half green, the right half clear
+        let data: Vec<u8> = (0..64).flat_map(|i| if i % 8 < 4 { [0, 255, 0, 255] } else { [0; 4] }).collect();
+        let pic = crate::pointer::Picture { w: 8, h: 8, hot: (0, 0), data };
+        let e = super::picture_element(&mut renderer, &pic, (20, 10), 2.0).expect("an element");
+        let (size, clear) = ((64, 48).into(), [0.0, 0.0, 1.0, 1.0]);
+        let (fmt, turn) = (Fourcc::Abgr8888, Transform::Normal);
+        let shot = super::draw_and_read::<GlesRenderer, GlesRenderbuffer, _>(&mut renderer, fmt, size, 2.0, turn, &[e], clear);
+        let shot = shot.expect("drawn and read back");
+        let green = |x: usize, y: usize| shot.data[y * shot.stride + x * 4..y * shot.stride + x * 4 + 3] == [0, 255, 0];
+        let all: Vec<(usize, usize)> = (0..48).flat_map(|y| (0..64).map(move |x| (x, y))).filter(|(x, y)| green(*x, *y)).collect();
+        assert_eq!((all.len(), all[0], all[all.len() - 1]), (32, (20, 10), (23, 17)));
     }
 }
