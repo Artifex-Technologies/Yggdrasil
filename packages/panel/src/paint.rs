@@ -4,17 +4,22 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont, VariableFont};
-use resvg::tiny_skia::{self, Color, FillRule, Paint, Path as SkPath, PathBuilder, Pixmap, Transform};
+use ab_glyph::{point, Font, FontVec, GlyphId, PxScale, PxScaleFont, ScaleFont, VariableFont};
+use resvg::tiny_skia::{self, Color, FillRule, IntRect, Paint, Path as SkPath, PathBuilder, Pixmap, Transform};
+
+use crate::tones;
 
 pub type Rgba = (u8, u8, u8, u8);
 
-static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x007c_54d6);
+/// The accent, and the one for what is dark in both styles.
+static ACCENT_RGB: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0x007c_54d6) }; 2];
 
 thread_local! {
     /// Settings > Accessibility's High contrast and Reduce motion as last read from panel.conf (`set_access`). Kept per thread:
     /// the panel draws on its main thread only, and each test then draws with its own.
     static ACCESS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+    /// What the painter at work asked about the pointer so far (`asking`); None while nobody listens.
+    static ASKED: std::cell::RefCell<Option<Vec<Asked>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The most the panel grows with Settings > Accessibility's text size: past it the bar's pills no longer fit beside the notch
@@ -34,6 +39,35 @@ pub fn set_access(c: &yggdrasil_conf::PanelConf) {
 /// High contrast is on: the panel is black and white (whatever the style), its accent brightened to read at 7:1 on black.
 pub fn high_contrast() -> bool {
     ACCESS.with(|a| a.get().0)
+}
+
+/// A question a painter asked about the pointer (`over`): whether it is on `rect`, and the answer it was drawn with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Asked {
+    pub rect: (f32, f32, f32, f32),
+    pub answer: bool,
+}
+
+impl Asked {
+    pub fn on(&self, p: (f32, f32)) -> bool {
+        let r = self.rect;
+        p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+    }
+}
+
+/// Whether a painter draws `r` as pointed at with the pointer at `p`. Every painter asks here, so that `asking` hears of it.
+pub fn over(p: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
+    let mut asked = Asked { rect: r, answer: false };
+    asked.answer = asked.on(p);
+    ASKED.with_borrow_mut(|a| a.iter_mut().for_each(|a| a.push(asked)));
+    asked.answer
+}
+
+/// Draws, and tells what was asked about the pointer meanwhile (`drawn::Shown::asked`).
+pub fn asking<R>(draw: impl FnOnce() -> R) -> (R, Vec<Asked>) {
+    ASKED.set(Some(vec![]));
+    let r = draw();
+    (r, ASKED.take().unwrap_or_default())
 }
 
 /// Reduce motion is on: what slides or grows is shown at its end at once.
@@ -61,7 +95,18 @@ pub const HC_TILE: Rgba = (16, 16, 20, 255);
 /// The accent color (the system's, from Settings > Appearance) at opacity `a`; with high contrast, moved toward white until it
 /// reads at 7:1 on black (as the egui apps' high contrast does).
 pub fn accent(a: u8) -> Rgba {
-    let v = ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed);
+    accent_of(0, a)
+}
+
+/// `accent` on what is dark in both styles (`tones::night`): a colour scheme's own accent is another one there in the light style.
+pub fn night_accent(a: u8) -> Rgba {
+    accent_of(1, a)
+}
+
+fn accent_of(which: usize, a: u8) -> Rgba {
+    let v = ACCENT_RGB[which].load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let v = crate::readable::accent(which).unwrap_or(v);
     let rgb = [((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8];
     let [r, g, b] = if high_contrast() { hc_accent(rgb) } else { rgb };
     (r, g, b, a)
@@ -76,7 +121,7 @@ pub fn hc_accent(rgb: [u8; 3]) -> [u8; 3] {
 pub fn hc_on_accent(c: [u8; 3]) -> Rgba {
     let ratio = |t: [u8; 3]| yggdrasil_conf::contrast::ratio(t, c);
     if ratio([0, 0, 0]) >= ratio([255, 255, 255]) {
-        (0, 0, 0, 255)
+        tones::BLACK
     } else {
         HC_TEXT
     }
@@ -98,37 +143,165 @@ pub fn hc_select_for([r, g, b]: [u8; 3]) -> Rgba {
         })
         .find(|c| yggdrasil_conf::contrast::ratio(*c, [255, 255, 255]) >= yggdrasil_conf::contrast::TEXT)
         .map(|[r, g, b]| (r, g, b, 255))
-        .unwrap_or((0, 0, 0, 255))
+        .unwrap_or(tones::BLACK)
 }
 
-/// Text on the accent color: white, or near-black when the accent is light (a white accent); with high contrast, black or
-/// white, whichever stands out more.
+/// Text on the accent color: white or near-black, whichever stands out more; with high contrast, black or white.
 pub fn on_accent() -> Rgba {
-    let (r, g, b, _) = accent(255);
+    on(accent(255))
+}
+
+/// The same on `night_accent`.
+pub fn on_night_accent() -> Rgba {
+    on(night_accent(255))
+}
+
+fn on((r, g, b, _): Rgba) -> Rgba {
     if high_contrast() {
         return hc_on_accent([r, g, b]);
     }
-    let l = |c: u8| {
-        let v = c as f32 / 255.0;
-        if v <= 0.03928 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    if 0.2126 * l(r) + 0.7152 * l(g) + 0.0722 * l(b) > 0.45 {
-        (24, 20, 36, 255)
-    } else {
-        (255, 255, 255, 255)
+    let [r, g, b] = yggdrasil_conf::contrast::text_on([r, g, b]);
+    (r, g, b, 255)
+}
+
+/// `c`, `by` levels lighter in each channel: what goes with something in the accent.
+pub fn lighter((r, g, b, a): Rgba, by: u8) -> Rgba {
+    (r.saturating_add(by), g.saturating_add(by), b.saturating_add(by), a)
+}
+
+/// The ground of a button in the accent, a step quieter until the pointer is on it. It gets lighter from the accent where its text is dark,
+/// and comes up to it where the text is white: so neither step takes from the text.
+pub fn button(hot: bool) -> Rgba {
+    button_in(accent(255), hot)
+}
+
+/// `button` in `night_accent`.
+pub fn night_button(hot: bool) -> Rgba {
+    button_in(night_accent(255), hot)
+}
+
+fn button_in(accent: Rgba, hot: bool) -> Rgba {
+    match (on(accent) == tones::WHITE, hot) {
+        (true, false) => deeper(accent),
+        (true, true) | (false, false) => accent,
+        (false, true) => lighter(accent, 16),
     }
 }
 
-/// Read the accent colour (Settings > Appearance, `~/.config/yggdrasil/appearance.conf`; the operating system's default when none
-/// was chosen); true when it changed.
-pub fn refresh_accent() -> bool {
-    let [r, g, b] = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
-    let packed = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
-    ACCENT_RGB.swap(packed, std::sync::atomic::Ordering::Relaxed) != packed
+/// The ground of what is chosen, in the full accent; under the pointer it gives way to the side its text is not on.
+pub fn chosen(hot: bool) -> Rgba {
+    match (on_accent() == tones::WHITE, hot) {
+        (_, false) => accent(255),
+        (true, true) => deeper(accent(255)),
+        (false, true) => lighter(accent(255), 16),
+    }
+}
+
+/// An accent a step nearer to black. (Let through instead, it would be paler on a light card, and white text on it hard to read.)
+fn deeper(accent: Rgba) -> Rgba {
+    mix(tones::BLACK, accent, 0.86)
+}
+
+/// The night's accent with `share` of white in it: paler, where `lighter` is brighter.
+pub fn accent_pale(share: f32) -> Rgba {
+    mix(night_accent(255), tones::WHITE, share)
+}
+
+/// `share` of the night's accent over `ground`.
+pub fn accent_over(ground: Rgba, share: f32) -> Rgba {
+    mix(ground, night_accent(255), share)
+}
+
+/// Words in the accent on `grounds`: as much lighter or darker than it as they need to be read there. With high contrast they are
+/// `text`.
+pub fn accent_words(text: Rgba, grounds: &[Rgba]) -> Rgba {
+    if high_contrast() {
+        return text;
+    }
+    let (r, g, b, _) = accent(255);
+    let grounds: Vec<[u8; 3]> = grounds.iter().map(|g| [g.0, g.1, g.2]).collect();
+    let [r, g, b] = yggdrasil_conf::contrast::toward([r, g, b], &grounds, yggdrasil_conf::contrast::STATUS);
+    (r, g, b, 255)
+}
+
+/// What `over`, which may let its ground through, looks like on `ground`.
+pub fn seen(over: Rgba, ground: Rgba) -> Rgba {
+    mix(ground, over, f32::from(over.3) / 255.0)
+}
+
+fn mix(ground: Rgba, over: Rgba, share: f32) -> Rgba {
+    let m = |under: u8, over: u8| (f32::from(under) + (f32::from(over) - f32::from(under)) * share).round() as u8;
+    (m(ground.0, over.0), m(ground.1, over.1), m(ground.2, over.2), 255)
+}
+
+/// The contrast of two colours, as if they were opaque.
+fn ratio(a: Rgba, b: Rgba) -> f32 {
+    yggdrasil_conf::contrast::ratio([a.0, a.1, a.2], [b.0, b.1, b.2])
+}
+
+/// Whether `text` on `ground` can be read: 4.5:1 (WCAG's AA level for text).
+fn reads(text: Rgba, ground: Rgba) -> bool {
+    ratio(text, ground) >= yggdrasil_conf::contrast::STATUS
+}
+
+/// What is chosen in a list on `ground` with `text` on it: `most` of the accent, or as much less as leaves the text readable.
+pub fn select(ground: Rgba, text: Rgba, most: f32) -> Rgba {
+    select_for(accent(255), ground, text, most)
+}
+
+/// `c`, or `plain` where `c` would not be seen on `ground`: an accent may be as light or as dark as the ground itself.
+pub fn seen_or(c: Rgba, ground: Rgba, plain: Rgba) -> Rgba {
+    if stands_off(c, ground) {
+        c
+    } else {
+        plain
+    }
+}
+
+/// Whether `c` is seen as an area on `ground`: one channel at least 24 levels away.
+fn stands_off(c: Rgba, ground: Rgba) -> bool {
+    [(c.0, ground.0), (c.1, ground.1), (c.2, ground.2)].iter().any(|(a, b)| a.abs_diff(*b) >= 24)
+}
+
+/// The accent as a sign on `ground`: moved toward white or black until it is to be seen there (3:1).
+pub fn accent_sign(ground: Rgba) -> Rgba {
+    let (c, back) = (accent(255), [ground.0, ground.1, ground.2]);
+    let [r, g, b] = yggdrasil_conf::contrast::toward([c.0, c.1, c.2], &[back], yggdrasil_conf::contrast::LINES);
+    (r, g, b, 255)
+}
+
+/// `select` for an accent.
+fn select_for(accent: Rgba, ground: Rgba, text: Rgba, most: f32) -> Rgba {
+    (0..10).map(|i| mix(ground, accent, most * (10 - i) as f32 / 10.0)).find(|c| reads(text, *c)).unwrap_or(ground)
+}
+
+/// The tile that stands for a program without an icon, a deep shade of the accent, and its letter.
+pub fn letter_tile() -> (Rgba, Rgba) {
+    letter_tile_for(accent(255))
+}
+
+/// `letter_tile` for an accent: as deep as it must be for the letter, light or dark, to be read (with high contrast at its 7:1).
+fn letter_tile_for(accent: Rgba) -> (Rgba, Rgba) {
+    use yggdrasil_conf::contrast::{STATUS, TEXT};
+    let (light, level) = (tones::of(true).shelf_text, if high_contrast() { TEXT } else { STATUS });
+    let on = |tile: Rgba| {
+        let [r, g, b] = yggdrasil_conf::contrast::text_on([tile.0, tile.1, tile.2]);
+        [light, (r, g, b, 255)].into_iter().find(|letter| ratio(*letter, tile) >= level).map(|letter| (tile, letter))
+    };
+    (0..10).find_map(|i| on(mix(tones::BLACK, accent, 0.68 * (10 - i) as f32 / 10.0))).unwrap_or((tones::BLACK, light))
+}
+
+/// Read the colour scheme and the accent (Settings > Appearance, `~/.config/yggdrasil/appearance.conf`; the scheme's own accent or the
+/// operating system's when none was chosen); true when one of them changed.
+pub fn refresh_colours() -> bool {
+    let look = yggdrasil_conf::appearance::load();
+    let scheme = tones::set_scheme(look.scheme);
+    let changed = |i: usize, [r, g, b]: [u8; 3]| {
+        let packed = u32::from_be_bytes([0, r, g, b]);
+        ACCENT_RGB[i].swap(packed, std::sync::atomic::Ordering::Relaxed) != packed
+    };
+    let accents = [look.accent(), look.accent_on(true)];
+    accents.into_iter().enumerate().fold(scheme, |any, (i, a)| changed(i, a) || any)
 }
 
 /// The icon pack chosen in Settings > Appearance > Icons (None: Liki).
@@ -252,6 +425,8 @@ pub fn fill_polygon(pix: &mut Pixmap, pts: &[(f32, f32)], c: Rgba) {
 pub struct Fonts {
     pub regular: FontVec,
     pub bold: FontVec,
+    /// Another one each time they are loaded, for the keys (drawn.rs).
+    pub id: u64,
 }
 
 fn fc_match(pattern: &str) -> Option<PathBuf> {
@@ -271,27 +446,54 @@ impl Fonts {
         };
         let regular = load("sans-serif", 400.0)?;
         let bold = load("sans-serif:bold", 700.0).or_else(|| load("sans-serif", 400.0))?;
-        Some(Fonts { regular, bold })
+        Some(Fonts { regular, bold, id: crate::drawn::next() })
+    }
+
+    /// Whether the font has every letter of a text (else it draws boxes).
+    pub fn can_draw(&self, text: &str) -> bool {
+        text.chars().all(|c| self.regular.glyph_id(c).0 != 0)
+    }
+}
+
+/// The width of a text in pixels as it grows, a character at a time.
+pub struct Width<'a> {
+    font: PxScaleFont<&'a FontVec>,
+    last: Option<GlyphId>,
+    sum: f32,
+}
+
+impl Width<'_> {
+    pub fn new(font: &FontVec, size: f32) -> Width<'_> {
+        Width { font: font.as_scaled(PxScale::from(size)), last: None, sum: 0.0 }
+    }
+
+    /// How wide it is with `c` after it, which is not added.
+    pub fn with(&self, c: char) -> f32 {
+        self.to(self.font.glyph_id(c))
+    }
+
+    /// Adds `c`: how wide it is with it.
+    pub fn push(&mut self, c: char) -> f32 {
+        let g = self.font.glyph_id(c);
+        self.sum = self.to(g);
+        self.last = Some(g);
+        self.sum
+    }
+
+    fn to(&self, g: GlyphId) -> f32 {
+        self.sum + self.last.map_or(0.0, |l| self.font.kern(l, g)) + self.font.h_advance(g)
     }
 }
 
 pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
-    let f = font.as_scaled(PxScale::from(size));
-    let mut w = 0.0;
-    let mut prev = None;
-    for ch in s.chars() {
-        let g = f.scaled_glyph(ch);
-        if let Some(p) = prev {
-            w += f.kern(p, g.id);
-        }
-        w += f.h_advance(g.id);
-        prev = Some(g.id);
-    }
-    w
+    let mut w = Width::new(font, size);
+    s.chars().fold(0.0, |_, c| w.push(c))
 }
 
 /// Draw `s` with its left edge at `x` and the text vertically centred on `cy`. Returns the width.
 pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c: Rgba, s: &str) -> f32 {
+    #[cfg(test)]
+    crate::readable::look(pix, (x, cy, text_width(font, size, s), size), c, s);
     let f = font.as_scaled(PxScale::from(size));
     let baseline = cy + (f.ascent() + f.descent()) / 2.0;
     let mut cursor = x;
@@ -345,6 +547,9 @@ pub const LOOSE_ICONS: &str = "/usr/share/pixmaps";
 /// ever drawn (YGG-88).
 const ICONS_KEPT_BYTES: usize = 16 << 20;
 
+/// Between the path and the time in the name of a picture that is not of the pack (`Icons::get_own`).
+const OWN: char = '\0';
+
 /// An icon drawn (or found missing) and when it was last used.
 struct Drawn {
     pix: Option<Pixmap>,
@@ -366,13 +571,28 @@ pub struct Icons {
     themes: Vec<String>,
     /// What the icon folders looked like when the cache was filled (see `refresh_if_changed`).
     fp: u64,
+    /// Another one each time the icons are looked for anew, for the keys (drawn.rs).
+    pub id: u64,
 }
 
 impl Icons {
     pub fn new() -> Icons {
-        let mut i = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: Self::chain(selected_icon_theme().as_deref()), fp: 0 };
+        let mut i = Icons {
+            cache: HashMap::new(),
+            weight: 0,
+            uses: 0,
+            themes: Self::chain(selected_icon_theme().as_deref()),
+            fp: 0,
+            id: crate::drawn::next(),
+        };
         i.fp = i.fingerprint();
         i
+    }
+
+    /// Without any pack: what the panel draws where an icon is missing.
+    #[cfg(test)]
+    pub fn none() -> Icons {
+        Icons { themes: vec![], ..Icons::new() }
     }
 
     /// A number that changes when files appear in, or leave, the icon folders of the packs in use (looked at every 4 s only when
@@ -561,6 +781,24 @@ impl Icons {
     pub fn clear(&mut self) {
         self.cache.clear();
         self.weight = 0;
+        self.id = crate::drawn::next();
+    }
+
+    /// A picture from a file that is not of the pack, as it was at `time` (a tray icon from its app's own folder, `tray::Own`).
+    pub fn get_own(&mut self, path: &Path, time: std::time::SystemTime, size: u32) -> Option<&Pixmap> {
+        let path = path.display().to_string();
+        self.cached((format!("{path}{OWN}{time:?}"), size), |_| crate::fylgja::load_image(&path, size, size, 0.0))
+    }
+
+    /// The app they were read for is gone, or has others: these files' pictures go.
+    pub fn forget_own(&mut self, paths: &[&Path]) {
+        let of = |name: &str| name.rsplit_once(OWN).is_some_and(|(p, _)| paths.contains(&Path::new(p)));
+        let gone: Vec<(String, u32)> = self.cache.keys().filter(|k| of(&k.0)).cloned().collect();
+        for k in gone {
+            if let Some(d) = self.cache.remove(&k) {
+                self.weight -= d.weight(&k);
+            }
+        }
     }
 
     /// The icon under `key`, drawn by `draw` the first time it is asked for; past `ICONS_KEPT_BYTES` the least recently used go
@@ -606,6 +844,36 @@ impl Icons {
 
     pub fn get(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
         self.cached((name.to_string(), size), |i| i.render(name, size))
+    }
+}
+
+/// Runs `draw`, which draws within `r`, but keeps only what it draws between the lines `top` and `end` (all in pixels): something that
+/// is cut off there.
+pub fn between(pix: &mut Pixmap, r: (f32, f32, f32, f32), (top, end): (f32, f32), draw: impl FnOnce(&mut Pixmap)) {
+    let (left, right) = (r.0.floor().max(0.0) as i32, (r.0 + r.2).ceil() as i32);
+    let strip = |from: f32, to: f32| {
+        let at = IntRect::from_ltrb(left, from.max(0.0) as i32, right, to as i32)?;
+        Some((at, pix.clone_rect(at)?))
+    };
+    let kept = [strip(r.1.floor(), top.round()), strip(end.round(), (r.1 + r.3).ceil())];
+    draw(pix);
+    let back = tiny_skia::PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+    for (at, was) in kept.into_iter().flatten() {
+        pix.draw_pixmap(at.x(), at.y(), was.as_ref(), &back, Transform::identity(), None);
+    }
+}
+
+/// Runs `draw`, which draws within `r`, but keeps only what it draws from `left` to `right` (all in pixels).
+pub fn beside(pix: &mut Pixmap, r: (f32, f32, f32, f32), (left, right): (f32, f32), draw: impl FnOnce(&mut Pixmap)) {
+    let strip = |from: f32, to: f32| {
+        let at = IntRect::from_ltrb(from as i32, r.1.floor().max(0.0) as i32, to as i32, (r.1 + r.3).ceil() as i32)?;
+        Some((at, pix.clone_rect(at)?))
+    };
+    let kept = [strip(r.0.floor(), left.round()), strip(right.round(), (r.0 + r.2).ceil())];
+    draw(pix);
+    let back = tiny_skia::PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+    for (at, was) in kept.into_iter().flatten() {
+        pix.draw_pixmap(at.x(), at.y(), was.as_ref(), &back, Transform::identity(), None);
     }
 }
 
@@ -676,6 +944,120 @@ pub fn area_resize_rows(sw: u32, sh: u32, dw: u32, dh: u32, mut row: impl FnMut(
 }
 
 #[cfg(test)]
+mod accent_tests {
+    use super::*;
+
+    const PURPLE: Rgba = (124, 84, 214, 255);
+    /// The accents of Settings that are lightest and darkest, some between, and what somebody may write by hand.
+    const ACCENTS: [Rgba; 9] = [
+        PURPLE,
+        (255, 214, 10, 255),
+        (255, 159, 10, 255),
+        (101, 0, 11, 255),
+        (0, 122, 255, 255),
+        (255, 255, 255, 255),
+        (0, 0, 0, 255),
+        (128, 128, 128, 255),
+        (255, 230, 0, 255),
+    ];
+
+    /// Whether two colours are the same to the eye: no channel is more than `by` levels away.
+    fn near(a: Rgba, b: Rgba, by: u8) -> bool {
+        a.0.abs_diff(b.0) <= by && a.1.abs_diff(b.1) <= by && a.2.abs_diff(b.2) <= by && a.3 == b.3
+    }
+
+    /// The start menu's chosen row and the tile with a letter follow the accent; with the standard purple they are what they were
+    /// as fixed colours, and with every other one they can be read.
+    #[test]
+    fn a_chosen_row_and_a_letters_tile_follow_the_accent_and_stay_readable() {
+        let (dark, light) = (tones::of(true), tones::of(false));
+        assert!(near(select_for(PURPLE, dark.start, dark.start_text, 0.42), (58, 42, 107, 255), 6));
+        assert!(near(select_for(PURPLE, light.start, light.start_text, 0.25), (218, 206, 246, 255), 4));
+        assert!(near(letter_tile_for(PURPLE).0, (84, 58, 140, 255), 6));
+        assert_eq!(letter_tile_for(PURPLE).1, dark.shelf_text);
+        for a in ACCENTS {
+            for (t, most) in [(dark, 0.42), (light, 0.25)] {
+                let chosen = select_for(a, t.start, t.start_text, most);
+                assert!(reads(t.start_text, chosen), "text on a row chosen in {a:?}: {chosen:?}");
+            }
+            let (tile, letter) = letter_tile_for(a);
+            assert!(reads(letter, tile), "the letter {letter:?} on {tile:?} for {a:?}");
+        }
+        // with high contrast the letter has that one's level
+        set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        for a in ACCENTS {
+            let [r, g, b] = hc_accent([a.0, a.1, a.2]);
+            let (tile, letter) = letter_tile_for((r, g, b, 255));
+            assert!(ratio(letter, tile) >= yggdrasil_conf::contrast::TEXT, "the letter {letter:?} on {tile:?} for {a:?}");
+        }
+        set_access(&yggdrasil_conf::PanelConf::default());
+        // the accent as it is: no less of it than the text needs
+        let yellow = select_for(ACCENTS[1], dark.start, dark.start_text, 0.42);
+        assert!(yellow.0 > 90 && yellow.2 < 30, "a yellow row stays yellow: {yellow:?}");
+        let white = select_for(tones::WHITE, dark.start, dark.start_text, 0.42);
+        assert!(white != mix(dark.start, tones::WHITE, 0.42) && white.0 > dark.start.0 + 60, "less of a white one, not none: {white:?}");
+        let grey = (128, 128, 128, 255);
+        assert_eq!(select_for(tones::WHITE, grey, grey, 0.42), grey, "a text that cannot be read there is no worse for it");
+        // the tile too, with the letter that can be read on it as it is
+        for (a, dark_letter) in [(ACCENTS[1], true), (ACCENTS[4], false)] {
+            let (tile, letter) = letter_tile_for(a);
+            assert_eq!((tile, letter != dark.shelf_text), (mix(tones::BLACK, a, 0.68), dark_letter), "{a:?}: {letter:?}");
+        }
+    }
+
+    /// WCAG's level AA is 4.5:1: these two greys on white are the last above it and the first below it.
+    #[test]
+    fn a_text_reads_from_four_and_a_half_to_one_on() {
+        assert!(reads((118, 118, 118, 255), tones::WHITE) && !reads((119, 119, 119, 255), tones::WHITE));
+    }
+
+    /// With high contrast the accent is another colour than the one that is chosen: all that is drawn from it goes by that one.
+    #[test]
+    fn what_is_made_of_the_accent_follows_high_contrast() {
+        let (own, t) = (accent(255), tones::of(true));
+        set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        let hc = accent(255);
+        assert_ne!(hc, own);
+        assert_eq!(
+            (lighter(accent(255), 0), accent_pale(0.0), accent_over(t.start, 1.0), accent_over(t.start, 0.0)),
+            (hc, hc, hc, t.start)
+        );
+        assert_eq!(select(t.start, t.start_text, 0.42), select_for(hc, t.start, t.start_text, 0.42));
+        assert_eq!(letter_tile(), letter_tile_for(hc));
+        assert_ne!(
+            (select_for(hc, t.start, t.start_text, 0.42), letter_tile_for(hc)),
+            (select_for(own, t.start, t.start_text, 0.42), letter_tile_for(own))
+        );
+    }
+
+    /// Links and the like: the accent itself where it reads, else as much lighter or darker as it needs; with high contrast the text.
+    #[test]
+    fn words_in_the_accent_can_be_read() {
+        let (text, dark, light) = (tones::of(true).text, tones::of(true).card, tones::of(false).card);
+        for ground in [dark, light] {
+            let ink = accent_words(text, &[ground]);
+            assert!(reads(ink, ground) && ink != text, "{ink:?} on {ground:?}");
+        }
+        assert_eq!(accent_words(text, &[light]), accent(255), "the purple reads on a light card as it is");
+        assert_eq!(seen((255, 255, 255, 51), (0, 0, 0, 255)), (51, 51, 51, 255));
+        set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        assert_eq!(accent_words(text, &[dark]), text);
+    }
+
+    #[test]
+    fn a_lighter_accent_never_turns_over() {
+        assert_eq!(mix((10, 20, 30, 245), (110, 120, 130, 255), 0.5), (60, 70, 80, 255), "opaque, whatever lies under it");
+        let (r, g, b, _) = accent(255);
+        assert_eq!(lighter(accent(255), 0), (r, g, b, 255));
+        assert_eq!(lighter(accent(255), 255), (255, 255, 255, 255));
+        assert_eq!((accent_pale(0.0), accent_pale(1.0)), ((r, g, b, 255), tones::WHITE));
+        // the sliders of the apps' volumes and the voice wave's palest curve, as they were as fixed colours
+        assert!(near(mix(PURPLE, tones::WHITE, 0.40), (176, 150, 232, 255), 4));
+        assert!(near(mix(PURPLE, tones::WHITE, 0.85), (236, 222, 255, 255), 8));
+    }
+}
+
+#[cfg(test)]
 mod resize_tests {
     use super::*;
 
@@ -739,6 +1121,32 @@ mod resize_tests {
             }
         }
         Some(out)
+    }
+
+    /// Of what is drawn there, only what lies between the two lines is kept: above and below it all is as it was.
+    #[test]
+    fn what_is_cut_off_leaves_what_was_there() {
+        let red = |p: &mut Pixmap| fill_rounded(p, 0.0, 0.0, 40.0, 40.0, 0.0, (200, 0, 0, 255));
+        for (r, (top, end)) in [
+            ((5.0, 2.0, 30.0, 36.0), (10.0, 30.0)),
+            ((5.0, 12.0, 30.0, 10.0), (10.0, 30.0)),
+            ((-9.0, -9.0, 90.0, 90.0), (10.0, 30.0)),
+            ((0.0, 0.0, 40.0, 40.0), (-3.0, 90.0)),
+        ] {
+            let mut pix = Pixmap::new(40, 40).unwrap();
+            fill_rounded(&mut pix, 0.0, 0.0, 40.0, 25.0, 0.0, (10, 200, 30, 128));
+            let was = pix.clone();
+            between(&mut pix, r, (top, end), red);
+            for (x, y) in (0..1600).map(|i| (i % 40, i / 40)) {
+                let (now, was) = (pix.pixel(x, y).unwrap(), was.pixel(x, y).unwrap());
+                let (px, py) = (x as f32, y as f32);
+                let within = px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3;
+                if within {
+                    assert_eq!(now.red() == 200, py >= top && py < end, "{x} {y} of {r:?}");
+                    assert!(now.red() == 200 || now == was, "{x} {y} of {r:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -814,7 +1222,7 @@ mod icon_cache_tests {
 
     #[test]
     fn the_icons_drawn_stay_under_their_weight_and_the_ones_in_use_stay() {
-        let mut icons = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: vec![], fp: 0 };
+        let mut icons = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: vec![], fp: 0, id: 0 };
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><path d='M0 0h10v10H0z'/></svg>";
         // 256 px icons (256 kB each) in 200 colours: 50 MB drawn, one of them used all along
         for c in 0..200u32 {

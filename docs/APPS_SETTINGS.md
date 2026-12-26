@@ -20,6 +20,40 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   open page's sidebar row returns it to its first level. Each level keeps its own scroll position; a level just opened starts at
   its top. Before this a sub-page's own back button scrolled away with the page (the new level kept the old one's scroll
   offset), so the way back was often out of sight.
+- **Small windows and large text:** the text size is a zoom of the whole window, so at 200 % a window has room for half as
+  much. Settings opens as many times larger as its text (`packages/yggdrasil-ui/src/winsize.rs`: `open`; eframe takes that
+  down to the screen, the compositor to the room beside the bar and the dock), and its smallest size grows with the text
+  (`keep`), as far as the screen has room: on a 1366 x 768 laptop at 250 % that is 1350 x 627 pixels, all that the bar and the
+  dock leave. A text size changed while the window is open leaves it as large as it is, unless it is now smaller than the smallest size: then
+  it grows to that. A maximized, full screen or snapped window keeps its place, and gets the size when it is a free window again.
+  (Opened again, it has the size it was last closed at, as every window on Yggdrasil.)
+  Under 800 points of width (`NARROW` in main.rs) the sidebar makes way for the page, as
+  in Windows 11's Settings: a button at the top left opens the list over the page with the keyboard in its search box, and
+  choosing a page, Esc or a click beside it closes it. A row whose control does not fit beside its text has it on a line of its
+  own under the text (`ui::row_with`; never in a page 700 points wide or more, so the usual window looks as before), a row of
+  options goes on in a second line (`ui::segmented`), and so does a line of buttons (`ui::line`). A question, a form or the colour
+  picker over the page is as high as the window at most and scrolls: `ui::dialog`, `ui::modal` and the colour button all go
+  through `ui::over_page`, and nothing else in Settings may put a window over a page (the test below looks for that in the
+  sources). In a window lower than 280 points the bar of Free up space is the end of its page, which has no room over it.
+  Where the line at the top has no room for the page's whole name, the page begins with it.
+  Test: `src/sizes.rs` lays out every page in windows from 1060 x 720 down to 403 x 176 points (a 1024 x 600 screen at 250 %),
+  in half of a 1366 x 768 and of a 1920 x 1080 screen at 250 % (273 x 257 and 384 x 390 points, where a window put to one side
+  goes), and in the small ones of a 1366 x 768 and a 1280 x 800 screen with letters as wide as OpenDyslexic's too (egui's own
+  font made 1.7 times larger stands in for it: the font's file is not on every computer; half a screen is tried in the usual font
+  only). It fails, with the page, the size and the thing, when something is cut off or outside the window at a side, is cut short
+  with dots, is painted over the sidebar or over other words, or cannot be seen whole by scrolling, whether it is out of reach or
+  a box, something painted or another control hides it. It also fails when a control is too small to press or has no name for a
+  screen reader: what is set in it, an example of what goes in it and the unit after a number are none. A row names its control
+  after its title; one outside a row gets its name with `accessible_name`. It finds the pages by itself: each in `PAGES`, on
+  each made-up system in `tests/fixtures` with the integration files in `tests/os` (never this computer's own; one system has
+  none), then every page that a row or an (i) opens and what every button ending in "…" asks; it unfolds what is folded and
+  opens every drop-down, menu and colour. A page that looks the same on several of the systems is laid out once. What nothing of
+  these leads to is listed in `more` there, the two small windows with the graphics card's and the processor's readings in
+  `readouts`, and a window over a page that was never laid out fails the test too; a state drawn inside a page is not missed by
+  itself. Known not to be laid out: the folders chosen for an app, the form for a device's name, the wired network, a laptop's
+  Cooling, a mouse's DPI and polling rate, the note with "Set again" on Fonts and an alert's explanation with its link (in both,
+  words and a button share one line that wraps, which the test takes for words over a button). A test of the test plants things
+  that are out of the window, hidden or without a name, and expects each to be found.
 - **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
@@ -36,7 +70,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   counts them and has a button to Agora, which installs them. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
-  download size and repository. The private database is kept between checks in the session's runtime folder
+  download size and repository. A package that takes the place of an old one is an update too, and says which one it replaces.
+  The private database is kept between checks in the session's runtime folder
   (`$XDG_RUNTIME_DIR/yggdrasil-updates`), only when that runtime folder is a real folder (not a link) of the user's with no
   group or other permission bits, and never by root (su or sudo -E can hand root a user's runtime folder). logind's runtime
   folder (`/run/user/UID`) is also in memory and removed at logout, and a sandboxed app cannot reach it unless it is given
@@ -335,12 +370,20 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     made-up system reads both files from its fixture and changes nothing. The tests run the switch against a stand-in
     pkexec that writes down its command line; pkexec and sudo are never run.
 
-- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and **A color of
+- **Appearance > Match wallpaper** (`src/wallmatch.rs`; [PANEL.md](PANEL.md#the-wallpaper)): beside Light and Dark, and as the first
+  of the accents, in the color that the picture gives now and with a small picture on it. A line below each says what it goes by
+  ("Light while the sun is up, dark after sunset", "From the picture's colors"). A click writes a line into appearance.conf, and
+  the panel does the rest. Both are there only when the panel draws the wallpaper.
+- **Appearance > Color scheme** (`src/main.rs`, `scheme_choice`; [THEME.md](THEME.md#colour-schemes)): a card for each scheme with a
+  small window in its colours for the style in use, its name and what it is; the one in use is outlined in the accent. A click runs
+  `ygg-theme apply --scheme` and makes the icons again, since a scheme has an accent of its own. That one then stands first in
+  the row of accents ("Aizome's own"), and brings the scheme's accent back after another was chosen.
+- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the colours to click, and **A color of
   your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
   slider, and a field that takes `#7c54d6`, `7c54d6`, `124,84,214`, `rgb(124 84 214)` or `hsl(258 62% 59%)`). Applying an
   accent makes every program's colours again (`ygg-theme apply --accent`, the icons), so a colour picked is applied only once
   it has stayed put for 0.6 s with no button held, and a code once the field is left or Enter is pressed (`#7c5` is a colour
-  too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of the ten.
+  too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of the others.
 - **Appearance > Layout** (YGG-20): macOS-style (the top bar and the dock) or Windows-style (one taskbar),
   each a card with a small picture of it (`yggdrasil_ui::widgets::layout_choice`, drawn, no image files; the installer's
   Appearance page has the same cards). A click writes `layout` to panel.conf and the panel changes over at once, and runs
@@ -365,8 +408,17 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   (`yggdrasil-lock --preview` of the design in use, 640x360, nothing locked; a likeness drawn by Settings stands in while it
   is made: the lock is a program, its design code is not a library Settings can call); the desktop is drawn by Settings (the
   top bar, a window with the accent's border, the dock with the first pinned apps in the icon pack). Both are made again
-  only when one of those changes, and dropped when the page is left. Under it the pictures to choose from, the one in use
-  outlined in the accent with a tick (a screen reader hears it as "NAME, current"); **Folders**: the built-in pictures and
+  only when one of those changes, and dropped when the page is left. The desktop there shows the part of the picture that a
+  16:9 screen shows. Below the two, small and plain, stands what the picture in use says of itself in its text file: its title,
+  the place, what one sees there and who made it ([CONTRACTS.md](CONTRACTS.md), "A wallpaper's text file"); without one there is
+  nothing. A picture that goes through the day has **Light** under it (`src/wallday.rs`): Follows the day, Sunrise, Day, Sunset and
+  Night, each with a small picture that yggdrasil-daylight draws on a thread of its own; Tab goes through them, Space and Enter choose,
+  and to screen readers they are radio buttons. A choice shows on the desktop at once and belongs to this picture alone (the line
+  `light` in wallpapers.conf). The line below says when the sun rises and sets today and which place that is for: the city
+  chosen in Weather, or the main city of the time zone. It is worked out on this computer, and the place stands nowhere else.
+  Then come the pictures to choose from, the one in use outlined in the accent with a tick (a screen reader hears it
+  as "NAME, current", the name being the title, or the file's name when it has none; one that goes through the day has a small sun and its title on
+  it, and is "NAME, goes through the day"); **Folders**: the built-in pictures and
   folders of my own (each with its path, "Not found" while it is not there, and a bin to remove it), and **Add a folder…**
   through the desktop's file chooser; and **Slideshow**: on or off, every 5, 15 or 30 minutes, every hour or once a day, and
   with it on a switch on each folder, whether the slideshow takes its pictures. These are the notch's Wallpaper section's
@@ -518,7 +570,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 - **Appearance > Boot screen** (`boot_page` in `src/main.rs`; the helper `/usr/lib/yggdrasil/bootscreen`, `set` through
   pkexec, in `packages/settings-helpers`): what shows while the computer starts and shuts down, through Plymouth: the
   operating system's animation, the start-up messages as text, or a picture of my own. The first choice puts Plymouth in the
-  start-up image (a mkinitcpio drop-in) and `splash` on the kernel's command line: on GRUB in `/etc/default/grub` (the old
+  start-up image (a mkinitcpio drop-in; with NVIDIA's driver a second one adds its modules, for the kernels that have them)
+  and `splash` on the kernel's command line: on GRUB in `/etc/default/grub` (the old
   file kept as `/etc/default/grub.before-bootscreen`, then grub-mkconfig); on a system that starts through systemd-boot in
   Yggdrasil's own drop-in, `/etc/cmdline.d/yggdrasil-bootscreen.conf`, which every choice writes and the rebuild
   (`mkinitcpio -P`) puts in each unified kernel image ([CONTRACTS.md](CONTRACTS.md), "systemd-boot installs"). The animation
@@ -557,16 +610,18 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   unless "Show system tools" is ticked. Each row has icon-only buttons: restart, close (both only while it runs), remove
   (asks first; shows the package; the desktop's own packages are refused).
 - **An app's page** (click a row, or `yggdrasil-settings apps:ID`): Network (switch; click the name too), open at login,
-  status, storage with Clear cache and Clear data (the latter lists the folders and asks for the password), the privacy
-  sandbox, Remove.
+  status, storage with Clear cache and Clear data (the latter lists the folders and asks for the password; of Minos it leaves
+  the files that still wait to go into a cloud drive, and says so), the privacy sandbox, Remove.
 - **Optional software** is a row on the card at the top, its own page.
 - **Cloud Storage** (Personal in the sidebar; `yggdrasil-settings cloudstorage`; Minos's sidebar and its settings window open
   it): every cloud drive as a row with its kind, its folder and its state ("Mounted", "Not mounted", an error) and an (i), as
   the Wi-Fi list has. The row or its (i) opens the drive's own page (the header shows "Cloud Storage › its name"): its kind, its
-  folder with Open in Minos, its state, Mount / Unmount and "At sign-in" (rclone remotes), and Remove (asks first; removes the
-  rclone sign-in and the mount service, never files in the cloud). In Minos's sidebar a mounted drive shows how full it is as
-  its row's bar (red past 90 %), and its hover text says "5 GB used of 15 GB" (YGG-182). That figure is
-  `rclone about REMOTE: --json`, asked on a thread of its own at most every five minutes a drive and never on a frame. A
+  folder with Open in Minos, its state (with the reason, when files keep it off), Mount / Unmount and "At sign-in" (rclone
+  remotes), and Remove (asks first, and says how many files are not in the cloud yet and where they go; removes the rclone sign-in
+  and the mount service, never files in the cloud). Each drive is changed by itself: its page and the list say what is under way,
+  and meanwhile the other drives and Add can be used. A mount that is under way can be stopped there. In Minos's sidebar a mounted
+  drive shows how full it is as its row's bar (red past 90 %), and its hover text says "5 GB used of 15 GB" (YGG-182). That figure
+  is `rclone about REMOTE: --json`, asked on a thread of its own at most every five minutes a drive and never on a frame. A
   service without quotas shows only what is used, and no bar. **Add a cloud drive**: "What to add" is a drop-down of
   Proton Drive, Google Drive, OneDrive, Dropbox, Box, WebDAV / Nextcloud, S3, an existing rclone remote, or a folder a sync app
   keeps. The sign-in is the provider's own through rclone: the browser for Google Drive, OneDrive, Dropbox and Box (what rclone
@@ -785,7 +840,7 @@ About only when switched on, have no picture.
 | **Battery** (`laptop.json`): the charge, the last ten days, the apps' share, health and the charge limit. | ![Settings > Battery](../assets/screenshots/settings-battery.png) |
 | **Power > Cooling**: a fan controller's pump and fans, each with its speed now. | ![Settings > Power > Cooling](../assets/screenshots/settings-cooling.png) |
 | **Power > Cooling, a fan's curves**: the processor's curve, dragged point by point. | ![Settings > Power > Cooling, a fan's curves](../assets/screenshots/settings-cooling-curves.png) |
-| **Appearance**: light or dark, the accent (one of ten, or a colour of my own with the picker), the layout (macOS-style chosen), the pages inside it, a row to Accessibility. | ![Settings > Appearance](../assets/screenshots/settings-appearance.png) |
+| **Appearance**: light or dark, the accent (one of those offered, or a colour of my own with the picker), the layout (macOS-style chosen), the pages inside it, a row to Accessibility. | ![Settings > Appearance](../assets/screenshots/settings-appearance.png) |
 | **Appearance › Top bar and dock** (the macOS-style layout): the Dock, the Top bar, their add-ons. | ![Settings > Appearance > Top bar and dock](../assets/screenshots/settings-appearance-dock.png) |
 | **Appearance › Taskbar** (the Windows-style layout, the taskbar at the bottom of the picture): its edge, alignment, lock, auto-hide and background, then its add-ons. | ![Settings > Appearance > Taskbar](../assets/screenshots/settings-appearance-taskbar-windows.png) |
 | **Appearance > Fonts**: adding fonts first (here waiting for a newer Heimdall), then the system font's two rows, each in its own letters, then the installed fonts. | ![Settings > Appearance > Fonts](../assets/screenshots/settings-font.png) |
@@ -828,7 +883,10 @@ About only when switched on, have no picture.
   window is in front. Measured in the compositor's test machine (`packages/compositor/tests/drm-vm.sh`, OpenGL ES on virgl,
   60 s idle with the panel and Settings on General): the compositor 4.7 ms of CPU = 0.008 % of a core (the panel alone:
   0.012 %); Settings itself 0.6 ms in 30 s; on Displays 0.020 %. Headless (Mesa in software, 30 s on General): no new
-  pictures and 0.001 % of a core in Settings.
+  pictures and 0.001 % of a core in Settings. The thread that waits for dragged files (yggdrasil-ui's `dnd.rs`, in Minos too)
+  sleeps until the compositor says something: with nothing going on it is not woken once in 20 s. Until 2026-12-24 it looked
+  66 times a second, 0.18 % of a core in a debug build. It ends before the window does, also in the middle of a drag
+  (`tests/dnd.rs` in the compositor).
 - **SIGTERM, SIGINT and SIGHUP** (`src/quit.rs`) close the window as its close button does, and the
   single-instance socket goes with it (a forced end after 3 s if the window cannot draw any more); Settings unblocks them
   itself, so a shutdown never waits for it, and the compositor does not pass them on blocked either. Tests: `quit.rs` (each signal, with the

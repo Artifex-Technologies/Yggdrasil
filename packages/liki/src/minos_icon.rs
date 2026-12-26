@@ -21,7 +21,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const SRC: &str = "/usr/share/liki/minos-icon";
-const DEFAULT_ACCENT: &str = "124,84,214";
 const FILE_MANAGERS_SVG: [&str; 5] = ["system-file-manager", "file-manager", "org.kde.dolphin", "org.gnome.Nautilus", "nautilus"];
 const FILE_MANAGERS_PNG: [&str; 3] = ["system-file-manager", "file-manager", "org.kde.dolphin"];
 
@@ -37,7 +36,7 @@ pub fn main(args: &[OsString]) -> i32 {
     if accent == "-" || !is_accent(&accent) {
         accent = appearance(&conf, "accent");
         if !is_accent(&accent) {
-            accent = DEFAULT_ACCENT.into();
+            accent = yggdrasil_conf::integrations::default_accent().map(|c| c.to_string()).join(",");
         }
     }
     let mut mode = arg(1);

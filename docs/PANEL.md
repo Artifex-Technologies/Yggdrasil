@@ -2,7 +2,7 @@
 
 `yggdrasil-panel` (`packages/panel`) draws the desktop's top bar, dock, tray, start menu, calendar, notifications, wallpaper
 and Fylgja ([FYLGJA.md](FYLGJA.md), [NOTIFICATIONS.md](NOTIFICATIONS.md)), or, in the Windows-style layout, one taskbar
-(below). `yggdrasil-panelctl` sends it commands (for example `yggdrasil-panelctl quick-settings`).
+(below). `yggdrasil-panelctl` sends it commands (for example `yggdrasil-panelctl quick-settings`); without one it lists them.
 
 ## The main display
 
@@ -17,6 +17,54 @@ screen shows its sign-in on the same display ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)
 
 ![The calendar, from the date in the top bar](../assets/screenshots/calendar.png)
 
+## When the bar is full
+
+A small screen, large text or a busy day, and there is more to show than the bar has room for. Then its things get smaller or go
+behind an arrow, one after the other, and none lies under the notch or over another. `packages/panel/src/barplan.rs` decides it,
+for both halves of the top bar and for the far end of the taskbar.
+
+What gives way on the right, first to last, and of a kind the one furthest from the clock first:
+
+1. The tray's icons go behind the arrow. (One that its app keeps hidden is always there, and so is any past the eighth.)
+2. The bar add-ons that have an icon lose their text.
+3. The add-ons go behind the arrow, those that ask for attention (red) after all others.
+4. Bluetooth goes, then the network.
+5. The clock loses its date, then the battery its number.
+
+The time, the number of unread notifications and the signs (a shared screen, [INTEGRATIONS.md](INTEGRATIONS.md), "The screen
+sharing item") never go. Only a narrow screen with large text comes to the end of this list: there the battery goes behind the
+arrow too, and a sign shows its picture without the word.
+
+On the left the name of the app in front goes first. Then the desktops become one button with the number of the current one: a
+click on it lists them all, with **New desktop** at the end, and a right click opens the current desktop's menu.
+
+**The arrow** is there only while something is behind it, and wide enough for a finger. It has a red dot while an add-on
+behind it asks for attention, and an amber one while one warns. A click opens the list: each row has the icon, the name and, for
+an add-on, its text, and a click on it does what a click on the bar does. An add-on's card and an app's menu then open at the
+arrow. A second click on the arrow, Escape or a click elsewhere closes the list. The open list has the keyboard: Up, Down and Tab
+go from row to row, Home and End to the first and the last, Enter or Space presses the row that is lit. An app's menu that opens
+from there goes on the same way. When there is room for everything again, the list closes and the arrow goes.
+
+**Nothing jumps.** A countdown has the room of the widest digits until it is over, so its neighbours stand still while it runs.
+What went comes back only when there are 12 units to spare. And the room ends at the closed notch, also while Fylgja is open.
+A countdown behind the arrow, or shown as its icon alone, wakes nothing: the clock goes by seconds only for one that is to be seen.
+
+**A tiling screen's bar** has the app's name and the clock, no add-ons, no tray and no arrow. The signs are at its right end.
+
+**On the taskbar** the start button and the first four apps keep their room as long as something else can give way. The status
+button (network, sound and battery) and the date and time button always stay; along the bottom or the top the second loses its date
+when nothing else can go. A side taskbar shows an add-on's icon alone in any case, and the text of one that has no icon. The arrow
+points to where its list opens.
+
+Tests: `barplan.rs` (the order, every width from 800 to 3840 units, a countdown, the 12 units), `pills.rs` and `taskbar.rs` (the
+drawn bar and the taskbar on its four edges, from 800 pixels on, text from 100 to 175 %, three sets of things: nothing under the
+notch or over another, everything on the bar or in the list), `foldlist.rs` (the list) and, on the headless compositor by mouse,
+finger and keys, `a_crowded_bar_keeps_the_sign_and_lists_the_rest`, `a_crowded_taskbar_keeps_the_sign_and_lists_the_rest` and
+`a_tiling_screens_bar_shows_the_sign` (`packages/compositor/tests/apps.rs`).
+
+Known limitations: no key opens the list, since the bar itself takes no keyboard (a screen reader's click does open it). An add-on
+that has only a text, such as Agents, cannot get smaller and goes behind the arrow at once.
+
 ## Apps and icons appear at once
 
 An app installed or removed shows in the start menu, search and the dock at once, and so does a new or replaced icon: the
@@ -25,6 +73,237 @@ the folders of the icon packs in use (inotify), and takes up a package's burst o
 Folders that are not there yet (Flatpak before its first app) are waited for. Past the inotify watch limit the panel says so
 once in its log and looks every 4 s instead.
 
+## Which apps are listed
+
+The start menu, its folders and its search list the desktop entries of `XDG_DATA_DIRS`, Flatpak and the person's own folder
+(`packages/panel/src/apps.rs`), the folders in them too: Wine puts its apps into some.
+
+- Two files of one id are one app: the person's own counts, then Flatpak's, then the system's. `Hidden=true` in the more important
+  one takes the app away. A broken file is passed over, and so is an entry without a command.
+- Two apps of one name are listed once when they start the same command. Otherwise both are there, with where each comes from:
+  "Files (Flatpak)" and "Files (system)", or the program's name when the source is the same.
+- Names are in the language of the session when the entry has them in it. A name the panel's font has no letters for stays as it
+  is for every language. The search finds an app by both names.
+- An app is started on a thread of its own: a launcher that takes its time holds nothing up.
+
+## The wallpaper
+
+The panel draws the wallpaper, and a picture for a large screen takes a while to make. Until YGG-586 the panel made it between two
+draws: at every start and at every step of the slideshow the bar, the dock and the pop-ups stood still for half a second or
+more. Now a thread of its own makes it (`packages/panel/src/wallpaper.rs`), and the panel shows it when it is there.
+
+- **One thread for one picture file.** It reads the file once, however many screens there are (an SVG or a GIF, which resvg draws,
+  once more for each size), makes the picture for each of them in the screen's own points (at a scale of 1.5 too, so nothing scales
+  it a second time), and ends. The picture fills the screen and is cut evenly on the two sides that are over, as always, unless
+  a text file beside it says otherwise (below).
+- **What is up stays** until the new picture is there, and then it changes in one step. At the start nothing is up yet: the bar
+  and the dock are there at once, over the compositor's own dark ground, and the picture follows. No other colour is shown first.
+- **The newest choice counts.** Its picture is begun at once. The work on an older one is given up at the next row of the picture or
+  the next 64 kB of the file, and the older one never shows. What a decoder does in one go is ended first (a WebP, a GIF, an SVG, the
+  last step of a progressive JPEG: up to a second for a very large one); so that quick choices do not pile up, only one WebP is
+  decoded at a time.
+- **A file that cannot be shown** changes nothing, and the log says once which file and why: it is not there, it is broken or cut
+  short, it is a folder or a pipe, it has more than 268 million points (2^28), or it is over 64 MB and neither PNG, JPEG nor WebP.
+  It is tried again when it is chosen again and when the screens change. A PNG, a JPEG and a WebP are known by what is in the
+  file, whatever its name; an SVG has to be called .svg, and a GIF needs an ending of any kind.
+- **Memory.** There is one finished picture for each screen (20 MB at 3440x1440), and the compositor reads it where it is, so
+  the panel copies nothing. It is kept, so a screen has its picture at once when it comes back or when the panel makes its surfaces
+  again (a game ends). One that no screen shows any more goes when the next one is there; what the work itself takes (the whole
+  picture as it was read, 72 MB for 24 million points) goes with the thread.
+
+The scaling (`packages/yggdrasil-conf/src/scaler.rs`) is my own, in whole numbers, and the compiler turns its loops into the processor's
+instructions for many numbers at once, on a PC and on a Raspberry Pi. When a picture gets smaller, each point of the screen is the
+average of all that lies under it: thin lines stay even and a large photo does not look grainy. When it gets larger, it goes
+through the filter it went through before (Mitchell and Netravali's) and comes out the same to one step of colour in 255. At the
+screen's own size it is copied.
+
+**A picture can bring a text file** with the same name (`himeji.txt` beside `himeji.png`): what it is called, what it shows, who
+made it, and how it lies on a screen. [CONTRACTS.md](CONTRACTS.md), "A wallpaper's text file", has its lines, and
+`packages/yggdrasil-conf/src/wallfacts.rs` reads it and works out the place of the picture. The panel, the notch's small
+pictures, the lock screen, the login screen and the preview in Settings all go by that, so they show the same part of it.
+
+- **The middle.** `middle` names the column that stays in the middle of a screen that is narrower than the picture, `middle_down` the
+  row for one that is wider. Where the picture ends before that, it stops at its edge: nothing beside it is ever shown.
+- **Painter's points.** A picture with `enlarge = whole` was painted point by point, and none of its points may get blurred. It is
+  enlarged by a whole number wherever that costs no more than an eighth of its height or width besides what has to be cut
+  anyway, and then each point is copied as it is: 860x360 points are four times as large on 3440x1440, three times on 1920x1080,
+  four on 2560x1440, six on 3840x2160 and on an upright 1080x1920. Between two whole numbers (1366x768, 1600x900, 1920x1200) it
+  is enlarged by the next one and averaged down to the size it needs, in one step: all points stay equally large, and only a
+  point of the screen that lies on the border of two of them has a color of both. It never goes through the filter for photos.
+  What counts are the screen's own points, at a scale of 1.25 or 1.5 too.
+
+A picture without a text file looks as it always did, byte for byte. The text file is read with the picture, so a change in it
+shows when the panel starts, or when the picture comes back after another one; choosing the one in use again changes nothing.
+
+**A picture can go through the day** (YGG-612): its text file names a day file beside it (`day = himeji.day`), one drawing in twelve
+lights with its lamps, and the sun and the moon of the real sky ([packages/daylight](../packages/daylight/README.md)). The
+desktop then has the light of this moment at the place chosen in Weather, or in the main city of the time zone. Nothing is asked
+over the network for it. For each picture I can choose another light in Settings: sunrise, day, sunset or night, and then
+nothing runs after the one picture (`packages/panel/src/daywall.rs`).
+
+- **When it changes.** With each picture the library says from when on a person could see a difference. The bar's clock ticks on the
+  minute, by the wall clock, and asks whether that time has come: once a minute at most, and at once after a sleep, when the clock was
+  set, when the time zone changed and when the weather's place was written. There is no timer for it.
+- **Not while nobody sees it.** The panel does not make the next picture yet: it asks the compositor for a frame, and the answer comes
+  only when a screen shows the wallpaper ([COMPOSITOR.md](COMPOSITOR.md), "A wallpaper and a lock screen"). Under a full screen
+  window, on a screen that is off and behind the lock no new light is made, however long that lasts, and when the wallpaper is seen
+  again the right light is there a moment later. (Another picture, chosen or put up by the slideshow, is made at once, seen or not.)
+  While a game runs beside a wallpaper in sight, that wallpaper waits until the game is over; one that comes into sight during the
+  game has its light once.
+  A window without a full opaque area counts as see-through, and a maximized window leaves the wallpaper in sight around the bar
+  and the dock, so it goes on there.
+- **What it costs.** The same thread makes it, from one reading of the day file for all screens, and ends. No second picture is kept
+  beside the one of each screen, and no day file stays in memory.
+- **When something is wrong.** The day file is looked for beside the picture only: no path, no link, only an ordinary file of up to
+  32 MB, for a PNG of the same size. With any other the still picture shows, with one line in the panel's log, and the file is
+  looked at again an hour later.
+
+**Light or dark, and the accent, can go with the picture** (YGG-614; Settings > Appearance > Match wallpaper). The accent is the one
+in the picture's text file, or the color that the picture has most of: a clear color on a small part of it counts more than a pale
+sky, and a few stray points do not count. Its lightness is moved, and its hue kept, until it stands out at 3:1 on the dark and on
+the light ground of every color scheme and the text on it has 4.5:1 (`packages/yggdrasil-conf/src/wallcolours.rs`). A picture without color gives the
+usual accent. The style is light while the sun is up and dark after sunset with a picture that goes through the day, and with the
+slideshow; with a light chosen for the picture it is light for Day and dark for the others; any other picture counts as light or
+dark by its own brightness.
+
+- **When it changes** (`packages/panel/src/follow.rs`): when Match wallpaper, the picture, its light or the slideshow is chosen, when
+  the panel starts, and at sunrise and sunset, for which there is one timer, by the wall clock, and only while the style goes by the
+  sun. A thread works it out, and `ygg-theme` is run only when a value is another one. As with the wallpaper's own light, what comes by
+  itself waits until a game is over, and what I choose does not.
+- **By hand goes first.** Dark mode in quick settings, or Light, Dark or an accent in Settings, ends it for that one. A color scheme
+  brings its own accent; Match wallpaper chosen after it takes the picture's again, and the scheme's other colors stay.
+
+Measured on a 3440x1440 screen with an optimized panel: in the hour of the sunrise, a new picture each minute, it takes 23 ms of
+processor time a minute for Himeji and 33 ms for Yakushima, at noon 12 ms and 20 ms, and two such screens cost no more than
+one, for the picture is made once for each size. With a photo the panel holds 17.4 MB of memory, with Himeji 17.3 MB at first and
+19 MB after twenty changes of the light and after four hundred; while a picture is made it is at most 41 MB, where the photo takes 60 MB.
+
+The notch and Settings show the still picture in their lists, and so does the login screen.
+
+My own wallpapers are in `packages/wallpapers`, twelve places in Japan (one of them imagined) of 860x360 points each, each with its day, and the package
+yggdrasil-wallpapers puts them into `/usr/share/yggdrasil/wallpapers`, one of the folders of the built-in pictures. Which picture
+a new account starts with is the operating system's choice ([INTEGRATIONS.md](INTEGRATIONS.md), "branding").
+
+From the file to the finished picture on my PC, optimised build, in ms; the time on the clock and the processor's are the same,
+for it is one thread:
+
+| Picture | 3440x1440, before | now | 1920x1080, before | now |
+| --- | --- | --- | --- | --- |
+| PNG of few colours, 2560x1080 | 365 | 31 | 77 | 15 |
+| photo, PNG, 2560x1080 | 398 | 60 | 105 | 42 |
+| photo, PNG, 1920x1080 | 482 | 51 | 86 | 35 |
+| photo, JPEG, 6000x4000 (24 million points) | 624 | 135 | 285 | 131 |
+
+A JPEG of that size that keeps its colours in full (4:4:4) takes about 190 ms and one stored in passes (progressive) about a third of
+a second: nearly all of it is the reading, which I do not do myself, and nothing waits for it.
+
+All of the time before was the main thread's. Now a change of wallpaper costs that thread 1 to 2 ms.
+
+With a screen of 3440x1440, over 40 large pictures one after the other, the panel stays at 17 MB resident (73 MB before) and the
+compositor at 72 MB (92 MB before): there were three finished pictures for a screen, and now there is one.
+
+Checked in `packages/yggdrasil-conf`: the scaler against a slow one that does the sums as they are written down, at whole and at
+odd scales (`scaler.rs`), the text file and the place of a picture on thirty screens from 800x600 to 7680x4320 (`wallfacts.rs`),
+and that each picture of the package has a complete one (`tests/wallpapers_package.rs`). In `packages/panel`: the thread with
+files that are read when the test says so (`wallpaper.rs`). On the headless compositor
+(`packages/compositor/tests/apps.rs`): `the_bar_and_the_dock_do_not_wait_for_a_wallpaper` holds the thread in the middle of its
+work, and the dock answers the pointer all the same; `each_screen_has_the_wallpaper_in_its_own_points_from_one_reading`;
+`a_picture_of_points_is_cut_around_its_middle_on_every_screen`; the wallpaper that goes through the day (`tests/apps/day.rs`), with a
+time and a place of the test's own and its pictures counted: at noon, at sunset and at night, under a full screen window, on dark
+screens, behind the lock, during a game and in a chosen light; the look that goes with the picture (`tests/apps/follows.rs`), with
+the ygg-theme of this repository and its calls counted; and
+`a_newer_wallpaper_overtakes_an_older_one_and_a_broken_one_changes_nothing`, which also looks at what is left afterwards: no
+thread, no wake-up, one picture.
+
+## A restart while programs are updated
+
+Restart, Shut down and Log out ask first, with a countdown, and then `yggdrasil-logout` closes the programs and ends the
+session. A computer switched off in the middle of an update may not start any more, so before it closes the first window it
+asks logind whether a program holds the shutdown. Then it closes nothing yet, and a box says what is going on:
+
+- **An update** ("Programs are being updated", how far it is when the operating system says so, "The computer restarts when it
+  is done."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away. A
+  notification says it at the start of those seconds, for when I went on working on another desktop. It comes once: when an
+  update makes a pause between two of its parts, it comes in that pause and not again at the end.
+- **Another program** that keeps the computer on is named with its own words, cut short and without control characters. When
+  several do, the box says so.
+- **An update that left something to repair** is the one case that does not go on by itself: that restart may be the one that
+  does not come back. Labyrinth OS leaves a note while this computer may not start again or an update was cut short
+  (docs/CONTRACTS.md), and the box shows the note's own title and text, with the command that repairs it on a line that can be
+  marked and copied. It does so whenever I choose Restart, also long after that update. (A note can say of itself that the
+  computer starts all the same. Then nothing asks.) When the repair begins, the box shows it as it shows any update, and when
+  that has ended well the computer restarts, as I had chosen. **Restart anyway** needs no password there, since nothing holds the
+  computer on.
+- **Cancel** (or Escape) leaves everything as it is, for as long as the box is there; it goes right before the first window is
+  closed. **Restart anyway** says what it can do to the computer, asks for an administrator's password, and goes past the hold;
+  **Log out anyway** needs no password, since the system itself holds back no log-out. Restart, Shut down or Log out chosen
+  again meanwhile takes the first one's place, also while the password is asked or the windows close. While other people are signed
+  in, logind wants a second permission. polkit gives it to whoever sits at the computer; where an administrator made that
+  stricter, its question comes before the windows close too.
+- **A button counts for what the box named**, and for nothing else: this update, this copy, this note. logind is asked once more
+  after the press, after the password, and when the windows have closed, also when it did not answer before. When something else
+  is in the way by then, nothing goes past it: the box is back and names it. A click in the first 0.7 seconds of a box, or of new
+  words in it, does not count either.
+- **Logging out** waits for an update too, whoever runs it: one started from the desktop ends with the session, and while the
+  graphics libraries are half replaced the login screen cannot start, so the screen would stay black. It also waits for my own
+  programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
+  waited for, and at the end the box speaks only of my own programs.
+
+Only logind's answer ends a wait, and only a whole one: a list that is cut short counts as silence. A logind that does not
+answer within two seconds holds nobody up at the first look; once something held, silence is no end of it. After ten seconds the
+box says that the system does not answer, and what it said last, and its button is the way out. The box is `yggdrasil-polkit
+--wait`, so it is there without the panel, in Safe Mode, too; should it not open, a notification says the same and it is tried
+again every ten seconds. It opens at the size my text size needs, and on a screen without that much room all of it is drawn
+smaller, so both buttons are in sight; a text that is too long for it can be scrolled.
+
+An update that begins only after the session has ended is waited for on the console before the computer restarts
+(`yggdrasil-compositor-session`). Any other program is given ten minutes there, and so is a logind that does not answer, from
+its last answer on; then the computer stays on and the console says why. In the middle of an update silence ends no wait there
+either. After ten minutes of it the console says how to get on: "The system has stopped answering: if it stays so and the update
+is surely over by now, hold the power button until the computer is off." That is the only way that is certain: whether another
+console or Ctrl+Alt+Del still works depends on what broke.
+
+The console asks no question, since nobody may be there. When that update leaves something to repair, the computer stays on, and
+the console shows the note and its command for up to twenty seconds before the login screen comes back. That screen's Restart
+and Shut down show the note too, and ask ([LOGIN_SCREEN.md](LOGIN_SCREEN.md), "What stands in the way of a restart"). A restart
+that I chose in spite of the note happens, also when something else holds it up for a moment first; only another update may leave
+a new note, which counts. Safe Mode's menu on a text screen shows the note too, and restarts when I type yes.
+
+**Sleep** and **Hibernate** are refused while something holds them. A notification says why, and nothing waits. The idle watch
+and a closed lid lock the computer instead and try again every minute (`packages/idle/README.md`).
+
+A hibernated computer has to start again, so **Hibernate** in the start menu shows the box too while there is something to repair.
+What goes to sleep by itself has nobody to ask and only suspends then: the idle watch, and a closed lid without the hibernation
+that would come later. A battery that is almost empty (5 %) is the exception: there both hibernate all the same, since an empty
+battery ends the session for certain. The battery watch only ever suspends, so the note changes nothing for it.
+
+On a system that leaves no such note, nothing here ever asks about an update; the box says that it has ended, not that it went
+well.
+
+Tests: `packages/compositor/tests/hold.rs`, `packages/session/tests/own_session.rs`, `packages/yggdrasil-conf/tests/hold.rs`, all
+with a made-up logind and a made-up note.
+
+## Only what changed is drawn
+
+The processor draws the panel, so each picture counts, on a Raspberry Pi above all. When something happens the panel looks at each
+of its surfaces (the bar, the dock, a pop-up ...) again, and it draws only those that would show something else
+(`packages/panel/src/drawn.rs`):
+
+- **Each surface has a key**: a number made of everything its picture is drawn from. When that is the number of the picture it shows,
+  nothing is painted and nothing is sent. The function that puts it together stands beside the painter (`dock_key` by `paint_dock`):
+  who draws from something new says so there. Large parts (the notifications, the apps) are in it as a number that is another one
+  after every change. Where the pointer is, is not in it; the painters ask whether it is on a rectangle (`paint::over`), and the
+  picture stays while the answers do.
+- **The net under it**: in a debug build a picture that is not drawn is drawn all the same, on the side, and has to be the shown one
+  byte for byte. A part that was forgotten in a key ends the panel there, with the surface's name and the first point that differs, in
+  every test that comes by. `YGGDRASIL_PANEL_NET=off` puts it off where time is measured; a release build does not have it.
+- **Movement follows the screen**: a surface that moves (the notch's slide, the circle around the pointer, the voice island) asks the
+  compositor with each picture when the next one is wanted, and what the pointer lights waits for that too. Nothing asks once the
+  movement is over. Its end goes by the clock, so it also ends on a screen that is off.
+
+With `YGGDRASIL_PANEL_DEBUG` set, `busctl --user call org.yggdrasil.Panel /Panel org.yggdrasil.Panel.Debug Pictures` counts the pictures
+of each surface.
+
 ## Idle when nothing happens
 
 No timer ticks, no program is started, nothing is looked at. The panel's short timers run only during what they are for (a
@@ -32,7 +311,9 @@ held key, the dock's peek over a full-screen window, a drag to the notch, the do
 the clock wakes on the minute (every second only while seconds show), on a wall-clock timer armed each time for the first
 minute after the time shown, and reads the time from that timer's own clock (`packages/panel/src/clock.rs`: time(2) reads a
 coarser copy a kernel tick behind it, which kept the bar a minute late); the desktops, network and Bluetooth are read again when
-the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume and the brightness wait for theirs.
+the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume, the brightness and what plays
+([FYLGJA.md](FYLGJA.md), "What is playing") wait for theirs. A program the panel starts and leaves alone (an app, a
+notification's sound) wakes it once, when it ends, to be collected (`packages/panel/src/started.rs`).
 Measured headless (the compositor's `--headless`, a private D-Bus, voluntary context switches from /proc): all its threads
 wake about 200 times a minute (about 100 with the screen-reader support off).
 `the_panel_ticks_only_while_something_goes_on` (`packages/compositor/tests/apps.rs`) holds it there. What still wakes it:
@@ -48,6 +329,9 @@ wake about 200 times a minute (about 100 with the screen-reader support off).
   ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Critical alerts from before the sign-in").
 - **How full the drives are**: one thread looks every ten minutes, at nothing while a game runs ([NOTIFICATIONS.md](NOTIFICATIONS.md),
   "When a drive is nearly full"): about 3 ms on my PC, nearly all of it the look for a game.
+- **What an update left to do**: one thread waits for a file to come or go in `/run` and in `/var/lib/pacman`, and looks again by
+  itself only while something waits: every 15 seconds for the end of an update, every 5 minutes for that of a game (once a minute where
+  the folders cannot be watched) ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update").
 - **Night Light** (yggdrasil-conf, shared with Settings) sleeps until the clock next changes the light (a turn-on or
   turn-off, each minute of a fade, the end of a hand switch, at most an hour ahead) on a wall-clock timer, or until the other
   program writes its files or the time zone changes (inotify); without a schedule it does not wake at all.
@@ -58,8 +342,9 @@ The Trash sits at the right end of the dock. A click opens it in Minos; a right 
 **Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash shows
 only a small pop-up with the question ("Delete N items for good? This cannot be undone") and two buttons, **OK** and
 **Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: OK empties the trash and the icon turns
-empty, Cancel deletes nothing. It works with no Minos open. The words follow the layout (**Empty Recycle Bin** in the Windows-style layout, which has
-no trash icon on its taskbar; Minos still words its button and tab that way).
+empty, Cancel deletes nothing. It works with no Minos open. The icon and its menu are about the home trash only: what was deleted
+on another drive lies in that drive's trash, which Minos shows. The words follow the layout (**Empty Recycle Bin** in the
+Windows-style layout, which has no trash icon on its taskbar; Minos still words its button and tab that way).
 
 ## The dock with a finger
 
@@ -97,9 +382,9 @@ colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or to
 size.
 
 - **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
-  middle; at the far end the bar add-ons, the tray's icons (the ones with no room and the hidden ones behind a chevron), the
-  status button (the network's and the sound's icons, and a laptop's battery) and the date and time button: the time and the
-  date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
+  middle; at the far end the bar add-ons, the arrow with what there is no room for ([When the bar is full](#when-the-bar-is-full)),
+  the tray's icons, the status button (the network's and the sound's icons, and a laptop's battery) and the date and time button:
+  the time and the date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
   while Do not disturb is on). The focused app has a lit button and a long accent line on the
   side toward the screen's edge, a running one a short line. Clicks are the dock's: focus, minimize, the next window; resting on
   an app lists its windows; a right click opens its menu ("Pin to taskbar" or "Unpin from taskbar"); a pinned app is dragged
@@ -142,9 +427,10 @@ size.
   More Wi-Fi settings and a fresh look for networks. **Bluetooth page**: the switch, the paired devices (a click connects or
   disconnects one), Add a new device and More Bluetooth settings. **Sound output page**: the outputs (a click makes one the one in
   use), the volume mixer (each app that plays, with its own volume) and More volume settings. Each page has a back arrow;
-  Escape closes it. It reads Fylgja's Controls (the same readings, every second while it is open) and the brightness, the
-  radios, the power profile, and the networks or the devices while their page shows; nothing is read while it is closed. The
-  status button's sound icon follows the volume as the volume pop-up hears it change, without looking.
+  Escape closes it. It reads Fylgja's Controls (the same readings, every second while it is open; what plays the players tell by
+  themselves) and the brightness, the radios, the power profile, and the networks or the devices while their page shows; nothing
+  is read while it is closed. The status button's sound icon follows the volume as the volume pop-up hears it change, without
+  looking.
 - **The notification centre** (`packages/panel/src/centre.rs`): the date and time button opens it beside the taskbar as quick
   settings opens (above a bottom taskbar, beside a side one, below a top one); so do Super+N (as Win+N) and the panel's
   `ToggleCalendar` on D-Bus. A second click, Escape or a click elsewhere closes it. Two cards, in Windows 11's arrangement:
@@ -153,9 +439,12 @@ size.
     and until when, with a link to Settings > Appearance > Notifications. Then the notifications grouped by app, the app with
     the newest first: each group shows its newest, and "+4 notifications" opens it out ("Show fewer" folds it again). A click
     on a notification opens it as a click on its pop-up does; pointed at, an x puts it away, and the x beside the app's name
-    clears all of that app's. The wheel scrolls a long list. They are the same notifications as Fylgja's list and the
-    right-hand pane (`notify.rs`): what is cleared, Do not disturb and an opened group are theirs too, and the centre open
-    marks them read (the bell's count goes).
+    clears all of that app's. One that is longer than its row has a caret, which opens the row out to the whole text. A question
+    that waits for an answer shows its buttons, and always has room: where the screen is small or the text large the month below
+    makes way for it, then the whole calendar card. Tab and the arrows reach the carets and those buttons too
+    ([NOTIFICATIONS.md](NOTIFICATIONS.md)). The wheel or a finger scrolls a long list. They are the same notifications as Fylgja's
+    list and the right-hand pane (`notify.rs`): what is cleared, Do not disturb and an opened group are theirs too, and the centre
+    open marks them read (the bell's count goes).
   - **Calendar**: today's date (a click goes back to this month) with a caret that folds the month away and back, and the
     month with arrows to the one before and after (the wheel over it turns it too). At its foot **Focus**: minus, the minutes
     (5 to 240, 30 at first), plus and a Focus button. Focus is Do not disturb for that many minutes: it is on at once, the foot
@@ -168,12 +457,13 @@ size.
     of its own: that wake-up is set for whichever comes first, the next minute or Focus's end, and while the centre is open,
     the next minute of its countdown (no seconds are shown, so nothing ticks every second).
 - **Screen readers**: the taskbar is a tool bar, "Taskbar", with the buttons the bar and the dock have (the start menu, each app
-  and its state, the add-ons, the tray, the clock); an open menu (the taskbar's, an app's, a tray icon's) is a menu of its
-  entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
+  and its state, the add-ons, the arrow and how many are behind it, the tray, the clock); an open menu (the taskbar's, an app's, a
+  tray icon's, the arrow's list) is a menu of its entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
   can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
   notification centre is a dialog, "Notification centre", whose buttons all have names: each notification by its app and title,
-  a group's "+N notifications" or "show fewer", Do not disturb with its state, Notification settings, the month's arrows, the
-  minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named
+  its caret ("Whole text, hidden"), a question's buttons by their labels, a group's "+N notifications" or "show fewer", Do not
+  disturb with its state,
+  Notification settings, the month's arrows, the minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named
   with its state ("Wi-Fi, on, connected to" the network, "Bluetooth, off", "Night light, on"), each arrow where it leads ("Wi-Fi
   networks", "Sound output"), the dots "Tiles, page 1 of 2, shown", the media buttons with what plays, and the brightness and
   the volumes as sliders with their level ("Volume, 64%"), which a reader sets (AT-SPI's value) or steps by 5 %, never by a
@@ -197,16 +487,17 @@ size.
 The pictures' notifications, Wi-Fi, Bluetooth, sound, what plays, and Fylgja's Top apps and number of processes are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
 of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
 
-Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu
-locked and unlocked), `a11y.rs` (the taskbar and its menu, the notification centre and quick settings with its sliders' steps,
-for a reader), Settings (`layout_tests`: the Dock and Top bar or the Taskbar page by the layout, the alignment's words by the
+Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, what gives
+way at the far end, the menu locked and unlocked), `a11y.rs` (the taskbar and its menu, the notification centre and quick settings
+with its sliders' steps, for a reader), Settings (`layout_tests`: the Dock and Top bar or the Taskbar page by the layout, the alignment's words by the
 edge, the clicks and what they write; `appearance:taskbar`), the installer (the Layout in the plan) and
 yggdrasil-install-system (the account's panel.conf written for Windows-style, none for macOS-style, an unknown layout refused),
 the compositor's table (Win+A), `tests/a11y/panel_a11y.sh` (quick settings over AT-SPI, its Wi-Fi page opened by a reader) and
 `tests/a11y/settings_a11y.sh` (Windows-style chosen and the Taskbar page opened by a reader), `centre.rs` (the groups
-folded and opened out, the list's scrolling, Focus's minutes and countdown, the note, the cards' heights, what can be clicked,
-the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf (Focus started, ended by time and by hand, kept
-in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
+folded and opened out, a long text opened out in its row, the list's scrolling, also through a row higher than the list, the
+room for a question on small screens, Focus's minutes and countdown, the note,
+the cards' heights, what can be clicked, the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf
+(Focus started, ended by time and by hand, kept in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
 and sliders only for what there is, the pages' heights), and on the headless compositor
 `quick_settings_opens_beside_the_taskbar_with_its_pages` (the status button, the Wi-Fi page and back, Escape, its readings
 only while open), `the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself` (the date and time button, the
@@ -224,7 +515,8 @@ quick settings open reads every second, as Fylgja's open card does.
 
 Known limitations: Quick settings has no spatial sound and no
 brightness for external monitors (DDC), and its Wi-Fi page lists seven networks at most. Fylgja, opened by its keys, hangs from
-the screen's top edge without its section titles (the top bar draws them). The notification centre shows no app's buttons and
-no reply field (as Fylgja's list), counts Focus down in whole minutes, cannot be moved through with the keyboard beyond Escape,
-and forgets the month folded away and the minutes chosen when the panel restarts (a running Focus is kept).
+the screen's top edge without its section titles (the top bar draws them). The notification centre shows no reply field, and
+buttons only on a question that waits (as Fylgja's list), counts Focus down in whole minutes, cannot be moved through with the
+keyboard beyond those buttons, the carets and Escape, and forgets the month folded away and the minutes chosen when the panel restarts (a
+running Focus is kept).
 

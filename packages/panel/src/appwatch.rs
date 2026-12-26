@@ -27,7 +27,7 @@ pub const LONGEST: Duration = Duration::from_secs(5);
 /// What is watched.
 #[derive(Clone, Debug, Default)]
 pub struct Places {
-    /// Folders of desktop entries (their files only).
+    /// Folders of desktop entries, each with the folders below it.
     pub apps: Vec<PathBuf>,
     /// The icon packs' folders: each with its folders below, two deep where one of them is an icon context ("48x48/apps").
     pub themes: Vec<PathBuf>,
@@ -89,13 +89,19 @@ fn wanted(p: &Places) -> Vec<(PathBuf, u8)> {
         s
     };
     let context = |p: &Path| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| ICON_CONTEXTS.contains(&n));
-    for (dirs, k) in [(&p.apps, APPS), (&p.icons, ICONS)] {
-        for d in dirs {
-            if d.is_dir() {
-                add(d, k);
-            } else {
-                above(d, &mut add);
-            }
+    for d in &p.apps {
+        // with the folders in it: Wine sorts its apps into some
+        let all = crate::apps::folders_below(d);
+        if all.is_empty() {
+            above(d, &mut add);
+        }
+        all.iter().for_each(|(d, _)| add(d, APPS));
+    }
+    for d in &p.icons {
+        if d.is_dir() {
+            add(d, ICONS);
+        } else {
+            above(d, &mut add);
         }
     }
     for t in &p.themes {
@@ -405,7 +411,7 @@ mod tests {
             move |st: &mut Seen, c| {
                 st.bursts.push(c);
                 if c.apps {
-                    st.apps = crate::apps::load_from(&dirs).into_iter().map(|a| a.name).collect();
+                    st.apps = crate::apps::load_from(&dirs, &crate::apps::Here::now(&|_| true)).into_iter().map(|a| a.name).collect();
                 }
             },
             |e| panic!("the watch limit, in a test: {e}"),
@@ -449,6 +455,25 @@ mod tests {
         // removed, as a package removal does
         std::fs::remove_file(apps.join("ygg-test-new.desktop")).unwrap();
         assert!(run_until(&mut ev, &mut st, 10, |st| st.apps.is_empty()), "the removed app goes");
+    }
+
+    #[test]
+    fn an_app_in_a_folder_of_its_own_shows_up() {
+        let s = Scratch::new("below");
+        let apps = s.0.join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let (mut ev, w, mut st) = watching(Places { apps: vec![apps.clone()], ..Default::default() });
+        // Wine's first program: its folders come with it
+        let below = apps.join("wine/Programs");
+        std::fs::create_dir_all(&below).unwrap();
+        std::fs::write(below.join("one.desktop"), desktop("One")).unwrap();
+        assert!(run_until(&mut ev, &mut st, 10, |st| st.apps == ["One"]), "{:?}", st.apps);
+        assert!(w.watched().contains(&below), "{:?}", w.watched());
+        // and the next one into a folder that is there
+        std::fs::write(below.join("two.desktop"), desktop("Two")).unwrap();
+        assert!(run_until(&mut ev, &mut st, 10, |st| st.apps.len() == 2), "{:?}", st.apps);
+        std::fs::remove_dir_all(apps.join("wine")).unwrap();
+        assert!(run_until(&mut ev, &mut st, 10, |st| st.apps.is_empty()), "{:?}", st.apps);
     }
 
     #[test]

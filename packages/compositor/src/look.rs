@@ -77,7 +77,7 @@ impl Look {
     pub fn load() -> Look {
         let a = yggdrasil_conf::appearance::load();
         let p = yggdrasil_conf::PanelConf::load();
-        Look { controls: p.layout, ..Look::new(a.accent, a.dark, p.reduce_motion) }
+        Look { controls: p.layout, ..Look::new(Some(a.accent()), a.dark, p.reduce_motion) }
     }
 
     /// The files it is read from, to read it again when one changes.
@@ -110,8 +110,8 @@ pub fn ease(t: f64) -> f64 {
     bez(y1, y2, (lo + hi) / 2.0)
 }
 
-/// The clock animations run on. Tests stop it and move it on by hand (the control socket's `clock`), so a frame in the middle
-/// of an animation can be looked at.
+/// The clock animations run on and a double click is told by. Tests stop it and move it on by hand (the control socket's
+/// `clock`), so a frame in the middle of an animation can be looked at and a slow computer makes no double click two.
 pub struct Clock {
     start: Instant,
     stopped: Option<Duration>,

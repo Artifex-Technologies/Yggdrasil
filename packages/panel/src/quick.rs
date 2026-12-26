@@ -15,9 +15,11 @@ use std::time::Duration;
 
 use resvg::tiny_skia::Pixmap;
 
+use crate::drawn::Key;
 use crate::fylgja::{FAct, FHit, Slider};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::Model;
+use crate::tones;
 
 pub type Rect = (f32, f32, f32, f32);
 
@@ -278,14 +280,15 @@ pub fn fixture_snapshot(snap: &mut crate::fylgja::Snapshot) {
             })
             .collect();
     }
-    if let Some(m) = f.get("media") {
-        snap.media = Some(crate::fylgja::Media {
-            title: m.get("title").map(text).unwrap_or_default(),
-            artist: m.get("artist").map(text).unwrap_or_default(),
-            playing: m.get("playing").and_then(|p| p.as_bool()).unwrap_or(false),
-            ..Default::default()
-        });
-    }
+}
+
+/// What the fixture says is playing (`fixture`): then no player is looked for.
+pub fn fixture_media() -> Option<crate::media::Media> {
+    let f = fixture()?;
+    let m = f.get("media")?;
+    let text = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let playing = m.get("playing").and_then(|p| p.as_bool()).unwrap_or(false);
+    Some(crate::media::Media { title: text("title"), artist: text("artist"), playing, ..Default::default() })
 }
 
 /// Fylgja's Stats from the fixture (`fixture`): its "Top apps" (`"top_apps": [[PROGRAM, CPU %, RAM MB], ...]`) and its number
@@ -377,43 +380,38 @@ pub struct Pal {
     pub hot: Rgba,
     pub foot: Rgba,
     pub track: Rgba,
+    /// The accent on it, and what is written on that.
+    pub accent: Rgba,
+    pub on_accent: Rgba,
 }
 
 pub fn pal(dark: bool) -> Pal {
     if paint::high_contrast() {
         return Pal {
-            bg: (0, 0, 0, 255),
+            bg: tones::BLACK,
             border: paint::HC_LINE,
             text: paint::HC_TEXT,
             dim: paint::HC_DIM,
             tile: paint::HC_TILE,
             hot: paint::HC_HOVER,
-            foot: (0, 0, 0, 255),
+            foot: tones::BLACK,
             track: paint::HC_DIM,
+            accent: paint::accent(255),
+            on_accent: paint::on_accent(),
         };
     }
-    if dark {
-        Pal {
-            bg: (24, 24, 30, 246),
-            border: (255, 255, 255, 34),
-            text: (240, 240, 246, 255),
-            dim: (150, 150, 166, 255),
-            tile: (255, 255, 255, 16),
-            hot: (255, 255, 255, 30),
-            foot: (17, 17, 22, 246),
-            track: (255, 255, 255, 50),
-        }
-    } else {
-        Pal {
-            bg: (250, 250, 252, 248),
-            border: (0, 0, 0, 30),
-            text: (24, 24, 32, 255),
-            dim: (110, 110, 126, 255),
-            tile: (0, 0, 0, 12),
-            hot: (0, 0, 0, 24),
-            foot: (240, 240, 244, 248),
-            track: (0, 0, 0, 40),
-        }
+    let (t, a) = (tones::of(dark), if dark { 246 } else { 248 });
+    Pal {
+        bg: tones::at(t.card, a),
+        border: tones::veil(dark, 34, 30),
+        text: t.text,
+        dim: t.dim,
+        tile: tones::veil(dark, 16, 12),
+        hot: tones::veil(dark, 30, 24),
+        foot: tones::at(t.foot, a),
+        track: tones::veil(dark, 50, 40),
+        accent: paint::accent(255),
+        on_accent: paint::on_accent(),
     }
 }
 
@@ -477,7 +475,7 @@ pub fn tile_pages(m: &Model) -> usize {
 }
 
 pub fn over(p: (f32, f32), r: Rect) -> bool {
-    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+    paint::over(p, r)
 }
 
 /// How tall the flyout's card is on its page (the card of what is playing comes on top of it).
@@ -504,7 +502,7 @@ fn rows(m: &Model, page: Page) -> usize {
 
 /// The whole flyout's size: the card and, while something plays, the card of what is playing over it.
 pub fn size(m: &Model, st: &QState) -> (f32, f32) {
-    let media = if m.fylgja.snap.media.is_some() { MEDIA_H + GAP } else { 0.0 };
+    let media = if m.fylgja.media.is_some() { MEDIA_H + GAP } else { 0.0 };
     (CARD_W, media + card_h(m, st))
 }
 
@@ -519,8 +517,8 @@ pub fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (
 }
 
 /// The pictures drawn here, in an 18-unit box scaled by `k`: an airplane, a person (accessibility), a leaf (the energy saver),
-/// the circling arrow of a fresh look, a plus and a phone (the bar's network icon while a phone shares its connection,
-/// YGG-474). False for a name it does not draw.
+/// the circling arrow of a fresh look, a plus, a phone (the bar's network icon while a phone shares its connection, YGG-474) and a
+/// screen that goes out (the sign of a shared screen, yggdrasil_conf::signs). False for a name it does not draw.
 pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: Rgba) -> bool {
     let at = |x: f32, y: f32| ((cx + x * k) * s, (cy + y * k) * s);
     let line = |pix: &mut Pixmap, pts: &[(f32, f32)], w: f32| {
@@ -574,6 +572,13 @@ pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32,
             paint::stroke_rounded(pix, x, y, 9.0 * k * s, 15.0 * k * s, 1.8 * k * s, 1.6 * k * s, c);
             paint::fill_circle(pix, hx, hy, 1.0 * k * s, c);
         }
+        "screen-shared-symbolic" => {
+            let (x, y) = at(-8.0, -7.0);
+            paint::stroke_rounded(pix, x, y, 16.0 * k * s, 11.5 * k * s, 2.0 * k * s, 1.7 * k * s, c);
+            line(pix, &[(-4.0, 7.5), (4.0, 7.5)], 1.7);
+            line(pix, &[(0.0, 1.8), (0.0, -3.6)], 1.7);
+            line(pix, &[(-2.6, -1.4), (0.0, -4.0), (2.6, -1.4)], 1.7);
+        }
         _ => return false,
     }
     true
@@ -608,6 +613,12 @@ fn slider(pix: &mut Pixmap, s: f32, r: Rect, percent: u32, p: &Pal) {
     paint::fill_circle(pix, (r.0 + fill) * s, cy * s, 5.5 * s, paint::accent(255));
 }
 
+/// What it is drawn from.
+pub fn key(k: &mut Key, m: &Model, st: &QState) {
+    let d = &m.fylgja;
+    k.add((st, &m.hang, &d.snap, &d.quick, &d.media, &d.art, battery(m)));
+}
+
 /// Draws the flyout on a pop-up surface of `pix`'s size (`s` pixels to its units), beside the taskbar (`m.hang`). Returns the
 /// rectangle it covers (both cards) and what each part does when clicked.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, model, state, pointer, fonts and icons
@@ -628,11 +639,11 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, st: &QState, pointer: (f32, f3
     let mut y = y0;
 
     // ---- what is playing, on a card of its own over the flyout
-    if let Some(media) = &m.fylgja.snap.media {
+    if let Some(media) = &m.fylgja.media {
         let r = (x, y, CARD_W, MEDIA_H);
         card(pix, r);
         let art = (x + PAD, y + (MEDIA_H - 58.0) / 2.0);
-        match &m.fylgja.art {
+        match &*m.fylgja.art {
             Some(a) => paint::draw_pixmap(pix, a, (art.0 * s) as i32, (art.1 * s) as i32),
             None => paint::fill_rounded(pix, art.0 * s, art.1 * s, 58.0 * s, 58.0 * s, 8.0 * s, p.tile),
         }
@@ -692,10 +703,12 @@ fn main_page(
         let fill = if t.on { paint::accent(255) } else { p.tile };
         paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 10.0 * s, fill);
         let ink = if t.on { paint::on_accent() } else { p.text };
+        // under the pointer, over the tile's own ground
+        let lit = tones::veil(m.dark || t.on, 26, 20);
         let split = if t.more.is_some() { 30.0 } else { 0.0 };
         let main = (b.0, b.1, b.2 - split, b.3);
         if over(pointer, main) {
-            paint::fill_rounded(pix, main.0 * s, main.1 * s, main.2 * s, main.3 * s, 10.0 * s, (255, 255, 255, 26));
+            paint::fill_rounded(pix, main.0 * s, main.1 * s, main.2 * s, main.3 * s, 10.0 * s, lit);
         }
         if !icon(pix, s, icons, t.icon, (main.0 + main.2 / 2.0, main.1 + main.3 / 2.0), 18.0, ink) {
             let l: String = t.label.chars().take(1).collect();
@@ -706,9 +719,9 @@ fn main_page(
         if let Some(more) = &t.more {
             let c = (b.0 + b.2 - split, b.1, split, b.3);
             if over(pointer, c) {
-                paint::fill_rounded(pix, c.0 * s, c.1 * s, c.2 * s, c.3 * s, 10.0 * s, (255, 255, 255, 26));
+                paint::fill_rounded(pix, c.0 * s, c.1 * s, c.2 * s, c.3 * s, 10.0 * s, lit);
             }
-            let line = if t.on { (255, 255, 255, 70) } else { p.border };
+            let line = if t.on { tones::at(paint::on_accent(), 70) } else { p.border };
             paint::fill_rounded(pix, c.0 * s, (c.1 + 12.0) * s, s, (c.3 - 24.0) * s, 0.0, line);
             chevron(pix, s, (c.0 + c.2 / 2.0, c.1 + c.3 / 2.0), false, ink);
             hits.push(FHit { rect: c, act: more.clone() });
@@ -767,7 +780,7 @@ fn main_page(
     let fy = y + h - FOOT_H;
     foot(pix, s, p, (x, fy, w, FOOT_H));
     if let Some((pct, charging, level)) = battery(m) {
-        crate::shell::draw_battery(pix, s, x + PAD, fy + FOOT_H / 2.0, pct, charging, level, p.text);
+        crate::shell::draw_battery(pix, s, x + PAD, fy + FOOT_H / 2.0, pct, charging, level, (p.text, m.dark));
         let label = format!("{}%", pct.round() as u32);
         paint::draw_text(pix, &fonts.regular, 12.5 * s, (x + PAD + 32.0) * s, (fy + FOOT_H / 2.0) * s, p.text, &label);
     }
@@ -990,7 +1003,7 @@ fn sub_page(
     if over(pointer, link) {
         paint::fill_rounded(pix, link.0 * s, link.1 * s, link.2 * s, link.3 * s, 8.0 * s, p.hot);
     }
-    let accent = if paint::high_contrast() { p.text } else { paint::accent(255) };
+    let accent = paint::accent_words(p.text, &[paint::seen(p.foot, p.bg), paint::seen(p.hot, paint::seen(p.foot, p.bg))]);
     paint::draw_text(pix, &fonts.regular, 12.5 * s, (x + PAD) * s, (fy + FOOT_H / 2.0) * s, accent, more);
     hits.push(FHit { rect: link, act: FAct::Quick(act) });
     if page == Page::Wifi {
@@ -1045,7 +1058,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
             (format!("{name}, {v}%"), String::new())
         }
         FAct::Prev | FAct::PlayPause | FAct::Next => {
-            let media = snap.media.as_ref()?;
+            let media = m.fylgja.media.as_ref()?;
             let name = match a {
                 FAct::Prev => "Previous",
                 FAct::Next => "Next",
@@ -1094,7 +1107,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
 #[cfg(test)]
 pub fn tests_model() -> Model {
     Model {
-        apps: vec![],
+        apps: Default::default(),
         pinned: vec![],
         wins: vec![],
         clock: String::new(),
@@ -1108,7 +1121,7 @@ pub fn tests_model() -> Model {
         notch_tab: None,
         notch_focus: None,
         notifs: Default::default(),
-        tray: vec![],
+        tray: Default::default(),
         addons: vec![],
         now_secs: 0,
         hang: None,
@@ -1124,6 +1137,14 @@ pub fn tests_model() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_under_the_pointer_gets_lighter_on_a_dark_card_and_darker_on_a_light_one() {
+        assert_eq!([true, false].map(|dark| pal(dark).hot).map(|c| (c.0, c.1, c.2)), [(255, 255, 255), (0, 0, 0)]);
+        for dark in [true, false] {
+            assert!(pal(dark).hot.3 > pal(dark).tile.3, "more than a tile at rest");
+        }
+    }
 
     /// Every symbolic icon the panel's code names is in Liki or drawn by the panel (glyph), so no pack leaves an empty slot in
     /// the bar (YGG-474: a phone's shared connection showed nothing). The battery's own levels (`battery-level-...`) are
@@ -1235,9 +1256,9 @@ mod tests {
         m.fylgja.quick.networks =
             (0..12).map(|i| Net { ssid: format!("n{i}"), signal: 50, secure: true, in_use: false, known: false }).collect();
         assert_eq!(card_h(&m, &wifi), one + (ROWS_SHOWN - 1) as f32 * ROW_H, "at most {ROWS_SHOWN} rows");
-        m.fylgja.snap.media = None;
+        m.fylgja.media = None;
         assert_eq!(size(&m, &st).1, card_h(&m, &st));
-        m.fylgja.snap.media = Some(Default::default());
+        m.fylgja.media = Some(Default::default());
         assert_eq!(size(&m, &st).1, card_h(&m, &st) + MEDIA_H + GAP, "the card of what plays on top");
     }
 

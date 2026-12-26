@@ -1,0 +1,20 @@
+# Yggdrasil's own wallpapers (packages/wallpapers): Japanese places in painter's points, and beside each picture a text file with
+# what it shows and how it lies on a screen (docs/CONTRACTS.md, "A wallpaper's text file"). They are offered as built-in pictures;
+# which one a new account starts with is the operating system's choice (its branding, docs/INTEGRATIONS.md).
+pkgname=yggdrasil-wallpapers
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Yggdrasil's wallpapers: Japanese places in painter's points, sharp on every screen"
+arch=('any')
+url="https://github.com/Artifex-Technologies/Yggdrasil"
+license=('MPL-2.0')
+
+_src="$startdir/../../wallpapers"
+# The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
+# which touch the folders above, the crates they use and this recipe (scripts/package-version.sh, Labyrinth_OS docs/VERSIONING.md)
+. "$startdir/../../../scripts/package-version.sh"
+_version "$startdir" "$_src"
+
+package() {
+  install -Dm644 -t "$pkgdir/usr/share/yggdrasil/wallpapers" "$_src"/*.png "$_src"/*.txt "$_src"/*.day
+}

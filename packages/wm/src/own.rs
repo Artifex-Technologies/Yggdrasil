@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Desktops, Rect, Screen, Window};
+use crate::{Desktops, LockState, Rect, Screen, Window};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// The answers are a line per window or output: far below this.
@@ -76,6 +76,11 @@ impl Own {
             }
         }
         screens
+    }
+
+    pub fn shown_for(&self, screen: &str) -> Option<Duration> {
+        let answer = plain_word(screen).then(|| self.ask(&format!("shown {screen}")).ok())??;
+        answer.first()?.parse().ok().map(Duration::from_millis)
     }
 
     pub fn cursor(&self) -> Option<(f64, f64)> {
@@ -175,6 +180,10 @@ impl Own {
         self.act("exit")
     }
 
+    pub fn locker(&self) -> Option<LockState> {
+        parse_locker(self.ask("locker").ok()?.first()?)
+    }
+
     pub fn focus_class(&self, class: &str) -> bool {
         plain_word(class) && self.windows().into_iter().find(|w| w.class == class).is_some_and(|w| self.focus_window(&w.id))
     }
@@ -226,6 +235,16 @@ impl Own {
     }
 }
 
+fn parse_locker(word: &str) -> Option<LockState> {
+    Some(match word {
+        "unlocked" => LockState::Unlocked,
+        "missing" => LockState::Missing,
+        "waiting" => LockState::Waiting,
+        "locked" => LockState::Locked,
+        _ => return None,
+    })
+}
+
 fn pair<T: std::str::FromStr>(s: &str, sep: char) -> Option<(T, T)> {
     let (a, b) = s.split_once(sep)?;
     Some((a.parse().ok()?, b.parse().ok()?))
@@ -274,6 +293,7 @@ pub fn parse_client(line: &str) -> Option<Window> {
         at: pair::<f64>(at, ','),
         size: pair::<f64>(size, 'x'),
         floating: Some(!states.contains(&"tiled")),
+        laid_out: ["maximized", "left", "right"].iter().any(|s| states.contains(s)),
         fullscreen: states.contains(&"fullscreen"),
         mapped: true,
         // minimized here is hidden: not on any desktop's screen
@@ -362,6 +382,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn who_holds_the_lock_is_read() {
+        use LockState::*;
+        for (word, l) in [("unlocked", Unlocked), ("missing", Missing), ("waiting", Waiting), ("locked", Locked)] {
+            assert_eq!(parse_locker(word), Some(l));
+        }
+        assert_eq!(parse_locker("Locked"), None, "a word that is none of them is no answer");
+    }
+
+    #[test]
     fn the_turns_are_read() {
         let lines: Vec<String> =
             ["DP-1\t0", "HDMI-A-1\t1", "eDP-1\t7", "odd", "DP-2\t8", "DP-3\tx"].iter().map(|l| l.to_string()).collect();
@@ -375,7 +404,11 @@ mod tests {
         assert_eq!(w.pid, Some(4321));
         assert_eq!((w.id.as_str(), w.class.as_str(), w.title.as_str()), ("7", "org.example.Editor", "notes - Editor"));
         assert_eq!((w.at, w.size, w.workspace, w.floating), (Some((40.0, 60.0)), Some((800.0, 600.0)), Some(2), Some(true)));
-        assert!(!w.minimized && !w.fullscreen);
+        assert!(!w.minimized && !w.fullscreen && !w.laid_out);
+        for state in ["left", "right", "maximized"] {
+            let line = format!("9\ta\tb\t0,0\t960x976\t1\tactive,floating,{state}\tHEADLESS-1\t1");
+            assert!(parse_client(&line).unwrap().laid_out, "{state}");
+        }
         assert_eq!(w.monitor.as_deref(), Some("HEADLESS-1"));
         let m = parse_client("8\ta\tb\t0,0\t10x10\t1\ttiled,minimized\tHEADLESS-1\t0").unwrap();
         assert!(m.minimized && m.special && m.hidden && m.floating == Some(false) && m.pid.is_none());

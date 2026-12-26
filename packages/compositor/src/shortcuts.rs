@@ -6,7 +6,7 @@
 //!   that key is let go with nothing else pressed in between, and the key still reaches the program.
 //! - The volume, brightness and magnifier keys repeat while held, after the keyboard's delay and at its rate (Settings >
 //!   Peripherals' input.conf, input.rs; 600 ms and 25 a second when it says nothing).
-//! - Only the media keys work on the lock screen (`works_locked`).
+//! - Only the media keys work on the lock screen, for the programs they start (`works_locked`).
 //!
 //! `~/.config/yggdrasil/shortcuts.conf` changes the table, one binding per line:
 //!
@@ -168,7 +168,7 @@ pub fn listed(b: &Binding) -> (u32, String, String, String) {
     let m = &b.mods;
     let mask = m.shift as u32 | (m.ctrl as u32) << 2 | (m.alt as u32) << 3 | (m.logo as u32) << 6;
     let kinds: Vec<&str> =
-        [(b.tap(), "release"), (b.repeat, "repeat"), (works_locked(b.sym), "locked")].into_iter().filter(|k| k.0).map(|k| k.1).collect();
+        [(b.tap(), "release"), (b.repeat, "repeat"), (works_locked(b), "locked")].into_iter().filter(|k| k.0).map(|k| k.1).collect();
     let kind = if kinds.is_empty() { "-".to_string() } else { kinds.join(",") };
     (mask, xkb::keysym_get_name(xkb::Keysym::new(b.sym)), b.desc.clone(), kind)
 }
@@ -389,11 +389,11 @@ pub fn switch_vt(modified_sym: u32) -> Option<i32> {
         .then(|| (modified_sym - keysyms::KEY_XF86Switch_VT_1) as i32 + 1)
 }
 
-/// The media keys (volume, microphone, player, brightness) work on the lock screen too, whatever they are bound to; no other
-/// shortcut runs while the screen is locked.
-pub fn works_locked(sym: u32) -> bool {
+/// The media keys (volume, microphone, player, brightness) start their programs on the lock screen too. No other shortcut runs
+/// while the screen is locked, nor a media key's that acts on the windows: the switcher would take the lock screen's keyboard.
+pub fn works_locked(b: &Binding) -> bool {
     use keysyms as k;
-    [
+    let media = [
         k::KEY_XF86AudioRaiseVolume,
         k::KEY_XF86AudioLowerVolume,
         k::KEY_XF86AudioMute,
@@ -405,8 +405,8 @@ pub fn works_locked(sym: u32) -> bool {
         k::KEY_XF86AudioStop,
         k::KEY_XF86MonBrightnessUp,
         k::KEY_XF86MonBrightnessDown,
-    ]
-    .contains(&sym)
+    ];
+    media.contains(&b.sym) && matches!(b.action, Action::Exec(_))
 }
 
 #[cfg(test)]

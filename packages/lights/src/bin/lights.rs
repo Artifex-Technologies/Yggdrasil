@@ -31,7 +31,7 @@ const SETTLE: Duration = Duration::from_millis(1200);
 
 /// The desktop's accent colour: the one chosen in Appearance, else the operating system's.
 fn accent() -> [u8; 3] {
-    yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent)
+    yggdrasil_conf::appearance::load().accent()
 }
 
 /// Changes for devices: (the device's id on the bus, the change).

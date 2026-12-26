@@ -1,0 +1,16 @@
+title = Kurama
+place = Kurama, Kyoto
+figure = Tengu, the winged master of the mountain
+about = The gate of the temple Kurama-dera on a summer night, with fireflies over the brook. Sojobo, the great tengu of this mountain, is said to have taught the young Yoshitsune to fight with a sword.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://ja.wikipedia.org/wiki/鞍馬寺
+source = https://yokai.jp/en/yokai/kurama-sojobo
+source = https://en.japantravel.com/kyoto/kurama-temple/3008
+enlarge = whole
+middle = 600
+middle_down = 150
+tint = #0b212e
+accent = #fccb78
+strong = #ff8f52
+day = kurama.day

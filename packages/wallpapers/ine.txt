@@ -1,0 +1,16 @@
+title = Ine
+place = Ine, Kyoto Prefecture
+figure = The turtle of Urashima Taro
+about = Boat houses along the bay of Ine, open to the water so that a boat can be drawn in below the rooms. The old tale of the fisherman Urashima Taro and the turtle is told on this coast.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://www.bunka.go.jp/seisaku/bunkazai/shokai/hozonchiku/pdf/94428201_64.pdf
+source = https://www.mlit.go.jp/tagengo-db/en/R2-01578.html
+source = https://projects.mcah.columbia.edu/jaanus/record/urashima
+enlarge = whole
+middle = 450
+middle_down = 190
+tint = #0a3b57
+accent = #ffd3a3
+strong = #f8a992
+day = ine.day

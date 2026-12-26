@@ -1,6 +1,7 @@
 //! One stacking order for everything: what is drawn in front (`App::scene`), what a click, a touch or the pointer lands on
 //! (`under`: the surface under the pointer, the window controls, the resize grips) and which window a click gives the keyboard
-//! to all walk Smithay's `Space` from its last element (the front) to its first. Nothing else orders windows.
+//! to all walk Smithay's `Space` from its last element (the front) to its first. Nothing else orders windows, and the X server
+//! is kept in the same order (`App::x11_stack`).
 //!
 //! The order changes only when a window is raised on purpose (it gets the keyboard at the same time: a click, Alt+Tab, the dock,
 //! `activate`) or a window is shown (opened, brought back from minimized, a workspace shown). Moving or resizing a window keeps
@@ -26,7 +27,7 @@ use smithay::utils::{FrameExtents, Logical, Point, Rectangle};
 use smithay::wayland::shell::wlr_layer::Layer;
 use smithay::xwayland::X11Surface;
 
-use super::{win_has, window_geometry, App, PtrFocus};
+use super::{win_has, window_geometry, x11_rect, App, PtrFocus};
 use crate::deco::{self, Hit};
 
 /// How far out from its window an X11 program's surface takes clicks. A program that draws its own shadow (GTK, Chromium) keeps
@@ -96,11 +97,7 @@ impl App {
         let output = self.output_at(pos);
         let origin = output.current_location();
         if self.locked {
-            return self
-                .lock_surfaces
-                .iter()
-                .find(|(o, _)| o == &output)
-                .map(|(_, l)| Under::Lock(l.wl_surface().clone(), origin.to_f64()));
+            return self.lock_surface_on(&output).map(|s| Under::Lock(s.clone(), origin.to_f64()));
         }
         if let Some((x, s, p)) = self.overlay_under(pos) {
             return Some(Under::Overlay(x, s, p));
@@ -109,18 +106,26 @@ impl App {
         let on_layer = |layer: Layer| {
             let map = layer_map_for_output(&output);
             let local = pos - origin.to_f64();
-            let l = map.layer_under(layer, local)?;
-            let geo = map.layer_geometry(l)?;
-            let (s, p) = l.surface_under(local - geo.loc.to_f64(), WindowSurfaceType::ALL)?;
-            Some(Under::Layer(l.clone(), layer, s, (p + geo.loc + origin).to_f64()))
+            // (one that lets the pointer through there leaves it to the next one under it)
+            let mut from_the_front = map.layers_on(layer).rev();
+            from_the_front.find_map(|l| {
+                let geo = map.layer_geometry(l)?;
+                let (s, p) = l.surface_under(local - geo.loc.to_f64(), WindowSurfaceType::ALL)?;
+                Some(Under::Layer(l.clone(), layer, s, (p + geo.loc + origin).to_f64()))
+            })
         };
         if let Some(u) = on_layer(Layer::Overlay).or_else(|| if full { None } else { on_layer(Layer::Top) }) {
             return Some(u);
         }
-        if let Some(u) = self.space.elements().rev().find_map(|w| self.window_part(w, pos)) {
+        if let Some(u) = self.window_under(pos) {
             return Some(u);
         }
         if full { on_layer(Layer::Top) } else { None }.or_else(|| on_layer(Layer::Bottom)).or_else(|| on_layer(Layer::Background))
+    }
+
+    /// The part of the frontmost window at `pos`, whatever lies over the windows there.
+    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<Under> {
+        self.space.elements().rev().find_map(|w| self.window_part(w, pos))
     }
 
     /// The part of one window at `pos`: its controls (drawn over its picture), its picture or menus, its grips (outside it).
@@ -165,6 +170,12 @@ impl App {
             if let Some((s, p)) = w.surface_under(pos - render.to_f64(), WindowSurfaceType::ALL) {
                 return Some(Under::Window(w.clone(), s, (p + render).to_f64()));
             }
+        }
+        // an X11 window has all of the place it was given, as for the X server: with a new resolution (YGG-481) or a new scale its
+        // picture is smaller than that for a moment, and a press there went to what was behind it
+        let placed = w.x11_surface().filter(|x| x11_rect(x).to_f64().contains(pos));
+        if let Some(s) = placed.and_then(|x| x.wl_surface()) {
+            return Some(Under::Window(w.clone(), s, render.to_f64()));
         }
         // grips around a decorated window, and around any floating one where its own surface does not reach (a program that
         // draws its own frame without a shadow to resize by, as Chromium and Electron programs do, would have no edge to drag
@@ -233,14 +244,12 @@ impl App {
     }
 
     /// Bring `window` to the front with its dialogs (each window whose parent chain reaches it), these in front of it in the
-    /// order they had. The X server is told the same order (X11 programs read it).
+    /// order they had.
     pub fn raise_with_dialogs(&mut self, window: &Window) {
         self.space.raise_element(window, true);
-        self.x11_raise(window);
         let dialogs: Vec<Window> = self.space.elements().filter(|w| *w != window && self.is_dialog_of(w, window)).cloned().collect();
         for d in dialogs {
             self.space.raise_element(&d, false);
-            self.x11_raise(&d);
         }
     }
 

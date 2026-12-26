@@ -56,6 +56,8 @@ package() {
   # the administrator helpers: a password-box stand-in for sudo, and one narrow pacman command that can be cancelled and cleaned up
   install -Dm755 "$srcdir/target/release/agora-sudo" "$pkgdir/usr/lib/agora/sudo"
   install -Dm755 "$srcdir/target/release/pkg-root" "$pkgdir/usr/lib/agora/pkg-root"
+  # the service in which it runs pacman: the end of the desktop is not pacman's end then
+  install -Dm644 "$_helpers/data/yggdrasil-agora-packages@.service" "$pkgdir/usr/lib/systemd/system/yggdrasil-agora-packages@.service"
   # the password is remembered a few minutes for the helper only, so one update asks once
   install -Dm644 "$_src/data/org.yggdrasil.agora.policy" "$pkgdir/usr/share/polkit-1/actions/org.yggdrasil.agora.policy"
   # the device-software offer: the check (a user service started at sign-in, on a USB device plugged in, on coming online), the

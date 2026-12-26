@@ -76,6 +76,16 @@ cards, six accents, and the clock's pill drawn opaque black on a see-through bar
 `the_bar_follows_the_text_size_and_high_contrast` (42 pixels and a black pill, back to 28 as the file is written) and
 `the_lock_screen_follows_the_accounts_high_contrast`; the panel's idle test passes with them.
 
+**Settings at a large text size:** its window opens as many times larger as the text, as far as the screen has room, and every
+page works in what is left: on a 1366 x 768 laptop that is 675 x 313 points at 200 % and 540 x 251 at 250 %, and 273 x 257 for a
+window put to one side of that screen. The fonts made for reading (below) are tried too, OpenDyslexic with letters 1.7 times as
+wide (not in half a screen). Every control has a name that says what it is for, sliders and text boxes too. A narrow window has
+the list of pages behind the button "Pages and search" at the top left, for the keyboard and screen readers too (the button says
+whether the list is open, the search box has the keyboard as it opens, and Esc gives it back to the button). What asks something
+over a page is never higher than the window and scrolls, so its buttons can always be reached. How, and the test that lays out
+every page: [APPS_SETTINGS.md](APPS_SETTINGS.md#the-layout). The other windows (Agora, Minos, Calculator and the rest) still
+open at one size whatever the text size is.
+
 **Fonts made for reading**: Atkinson Hyperlegible (and Next, and Mono) for low vision, Lexend, OpenDyslexic (and Mono), chosen
 in the installer's Font page and in Settings > Appearance > Fonts, for the whole system through fontconfig (the login screen
 too). Atkinson Hyperlegible is the system font by default, and Atkinson Hyperlegible Mono for code and terminals
@@ -90,9 +100,13 @@ beside it (through yggdrasil-wm; packages/compositor/README.md, "The magnifier")
 switch there gives the egui apps a black-and-white palette (`yggdrasil_ui::theme::palette_with`): text and dim text at least
 7:1 on every background, lines 3:1, status colours 4.5:1, the chosen accent moved toward white or black until it reads at 7:1,
 buttons and fields outlined; `the_high_contrast_palettes_meet_the_contrast_levels` checks every pair on both styles with six
-accents. It follows the switch without a restart. In the usual light style the amber of warnings and notes has at least 4.5:1
-too, on every surface it is written on (`the_light_amber_reads_on_every_surface`); on a selected row, whose colour comes from
-the accent, it gives way to the text colour where it would not read (`Palette::amber_on_select`). Agora's amber-tinted cautions
+accents. It goes before a colour scheme: with High contrast on every scheme looks the same. It follows the switch without a restart. Text and signs on the accent, and on a red button, are white or near-black,
+whichever stands out more (`yggdrasil_conf::contrast::text_on`: 4.2:1 at least on every colour there is), and so is the letter
+of a tile that is tinted with the accent (`Palette::tint` and `Palette::on`). Until YGG-603 only the lightest accents, white and
+yellow, had dark text: on orange, green and teal it was white, about 3:1. In the usual light style the amber of warnings and
+notes has at least 4.5:1 too, on every surface it is written on (`the_light_amber_reads_on_every_surface`); on a selected row,
+whose colour comes from the accent, it gives way to the text colour where it would not read (`Palette::amber_on_select`).
+Agora's amber-tinted cautions
 are written in the text colour, not the grey (`the_amber_panels_read_in_both_styles`), and Settings > Security says in words how
 serious each alert is, beside its coloured dot (`an_alert_says_its_severity_in_words`). Missing: sticky, slow and bounce keys,
 mono audio (item 7 below).
@@ -102,9 +116,9 @@ mono audio (item 7 below).
 | Piece | Toolkit | Screen reader (AT-SPI) | Keyboard only | Notes |
 | --- | --- | --- | --- | --- |
 | Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.38 | **Yes** (YGG-229, YGG-234, above): the window by its title, egui's own widgets and what Settings and Minos draw by hand (rows that open a page, the on/off switches, Minos's files) by name and state | Tab and arrows work in egui widgets; Tab reaches the hand-drawn rows, switches and files too; in Settings, as in the installer, an open drop-down closes when Tab goes on from it | Settings and Minos checked over AT-SPI (`tests/a11y/settings_a11y.sh`); not with Orca |
-| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, dock, pop-ups and kept notifications: yes (item 1); start menu, calendar and Fylgja's cards: no | Start menu: Super, typing, Tab/arrows/Enter/Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
+| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, the list behind its arrow, dock, pop-ups and kept notifications: yes (item 1); start menu, calendar, add-ons' cards and Fylgja's cards: no | Start menu: Super, typing, Tab/arrows/Enter/Escape. A question's buttons (Allow / Deny) and the carets of long texts in the notification list: Super+N, Down, arrows, Enter. The list behind the bar's arrow, once it is open: arrows, Tab, Home, End, Enter, Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
 | Lock screen | custom (`yggdrasil-lock`) | **Yes**: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys | Password typing and Enter only | the account's own text size and high contrast; an on-screen keyboard of its own (item 8) |
-| Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes**: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92) and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
+| Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes**: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92), the box that says what stands in the way of a restart as an alert with all of its words (YGG-558), and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
 | Calculator | egui | as above | as above | |
 | Notes | egui (eframe 0.38) | every control by name, and a tab's name says when its text is not saved (its tests check the AccessKit tree; not checked over AT-SPI) | Tab and Shift+Tab reach every control (tested); in the text Tab types a tab and Esc leaves the text | |
 | Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.38) | installer: **Yes** (YGG-269, above): every page by name and state, the step it is on and why Next waits, checked over AT-SPI (`tests/a11y/installer_a11y.sh`); GRUB: none | installer: **Yes** (above): everything with Tab, the arrows, Enter and Space, with a ring around what has the keyboard | Labyrinth's live medium has a boot entry with speech (the console read aloud by espeakup; item 6); Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
@@ -121,24 +135,35 @@ fails otherwise.
 
 1. **Screen readers and the panel:** the bar, dock, pop-ups and kept notifications are described to screen readers
    (`packages/panel/src/a11y.rs`, AccessKit over AT-SPI), Fylgja's section titles too (bar buttons; the arrow keys move the
-   reader's focus along them, YGG-215); the start menu, calendar and Fylgja's cards are not. A pop-up's reply
+   reader's focus along them, YGG-215); the start menu, calendar, the add-ons' cards and Fylgja's cards are not. The arrow of a
+   bar that has no room for everything ([PANEL.md](PANEL.md#when-the-bar-is-full)) is one toggle button, "5 more items, 1 needs
+   attention", pressed while its list is open. The list is a menu, "More items", whose rows have the names their buttons have on the
+   bar; it takes the keyboard, and the reader follows the arrow keys along the rows. Where there is room for one desktop alone,
+   its button is "Desktop 2 of 5" and opens the menu "Desktops". A pop-up's reply
    field (a chat app's notification that takes a typed reply, docs/NOTIFICATIONS.md) is a text field, "Reply to APP", with the
    app's grey text as its description and a "Send reply" button; a reader's click on the field puts typing there (checked by a
    unit test of the tree, not with Orca).
    `tests/a11y/panel_a11y.sh` checks it with the panel on Yggdrasil's compositor in its headless mode and an accessibility bus
    of its own (at-spi2-core's launcher and registry, never the desktop's): the tree as a screen reader reads it from the
    registry (the bar's buttons and an add-on of the test's own, the dock, a notification's pop-up and the kept list, the
-   "click" action on every button), a reader's click on the start button opening the start menu, and the reader's focus
-   following the arrow keys onto a Fylgja section title. The panel under test reads only the test's add-on folder
-   (`YGGDRASIL_PANEL_ADDONS`), never the computer's add-ons. With the panel's screen-reader support
-   off (`YGGDRASIL_A11Y=off`) every check of the tree fails.
+   "click" action on every button), a reader's click on the start button opening the start menu, the reader's focus
+   following the arrow keys onto a Fylgja section title, a waiting question's buttons in the kept list, answered by a
+   reader's click on the list's own button (at once, where a mouse waits half a second) and by the keyboard with the reader's
+   focus following, and the caret of a text longer than its row, pressed the same two ways, whose name says whether the whole text
+   shows, and the arrow of a crowded bar: its number and its state, the list's rows by name, a reader's click on one, and the
+   reader's focus on the row that the keys reached. The panel under test reads only the test's integration files
+   (`YGGDRASIL_PANEL_ADDONS`), never the computer's add-ons or its security monitor. With the panel's screen-reader support off (`YGGDRASIL_A11Y=off`) every check
+   of the tree fails.
 2. **The lock screen speaks** (YGG-27; `packages/lock/src/a11y.rs`): a screen reader finds its window
    ("Screen locked"), the password field ("Password for NAME"; never what was typed, nor how much) and a log it reads out as it
-   comes: "Screen locked. Enter your password" when the screen locks, "Wrong password" after each wrong one. While a reader
+   comes: "Screen locked. Enter your password" when the screen locks, "Checking" when a password's check takes longer than half
+   a second, "Wrong password" after each wrong one. While a reader
    listens, each also plays a short sound (freedesktop's dialog-information and dialog-warning, through pw-play or paplay).
    `tests/a11y/lock_a11y.sh` checks it as panel_a11y.sh does, with the lock's test build typing a wrong password. Both tests run in CI (the `compositor-headless` job). Not heard with Orca on a real session yet.
-3. **No keyboard path to the dock, bar, tray and toast buttons:** they are mouse-only, the Allow / Deny prompts of "Ask before
-   connecting" included.
+3. **No keyboard path to the dock, bar, tray and toast buttons:** they are mouse-only, and so is the arrow of a full bar, though the
+   list it opens has the keyboard. The Allow / Deny prompts of "Ask before
+   connecting" are answered with the keyboard in the notification list, where a text longer than its pop-up is read to its end too
+   (Super+N; [NOTIFICATIONS.md](NOTIFICATIONS.md)).
 4. **Text size, reduce motion and high contrast** (Settings > Accessibility) apply to the egui apps (Settings, Minos, the
    password box, Calculator, the keyring tool), and to the panel and the lock screen (above). With reduce motion, text that
    scrolls when it does not fit (the video player's title, `yggdrasil_ui::marquee`) stays still and ends in "…", the whole
@@ -187,7 +212,8 @@ fails otherwise.
 - Status is not shown by colour alone: Minos's Proton Drive marks differ in shape (cloud, check, arrows, cross), the sync badges likewise.
 - The start menu is fully keyboard operable and opens with the Super key.
 - Critical notifications and questions that wait for an answer show through Do not disturb and over a full-screen window
-  ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Full screen, and what always shows").
+  ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Full screen, and what always shows"). A question does not run out while I look for it: it
+  stays on screen, or in the list with its buttons, for as long as its program waits.
 
 ## How to verify (needs a person, about 30 minutes)
 

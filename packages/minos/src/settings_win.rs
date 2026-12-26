@@ -1,6 +1,6 @@
 //! Minos's own settings (Menu > Settings...): where new windows and tabs open, searching, hidden items, Proton Drive's file
 //! marks and the see-through window. They live in the desktop's settings file (yggdrasil_conf::PanelConf) as before; each change
-//! is written at once into a freshly read copy of that file, so nothing another program changed meanwhile is undone, and every
+//! is written at once, alone (`PanelConf::save`), so nothing another program changed meanwhile is undone, and every
 //! open Minos window follows within a second (they watch the settings folder). Cloud drives are managed in Settings > Cloud
 //! Storage; the window has a button to it.
 
@@ -24,6 +24,7 @@ impl SettingsWin {
     pub(crate) fn show(&mut self, ctx: &egui::Context, pal: &Palette, proton: bool, manage: &mut bool) -> bool {
         let mut open = true;
         let mut changed = false;
+        let was = self.conf;
         let c = &mut self.conf;
         let error = &self.error;
         egui::Window::new("Minos settings")
@@ -105,30 +106,14 @@ impl SettingsWin {
                 }
             });
         if changed {
-            self.error = save(&self.conf).err().map(|e| format!("Not saved: {e}"));
+            self.error = self.conf.save(&was).err().map(|e| format!("Not saved: {e}"));
+            if self.error.is_some() {
+                self.conf = was; // shown as it is, and written when it is chosen again
+            }
             ctx.request_repaint();
         }
         open
     }
-}
-
-/// Writes Minos's settings into the settings file as it is now (read again, so other programs' changes stay).
-fn save(c: &PanelConf) -> Result<(), String> {
-    let mut f = PanelConf::load();
-    merge(&mut f, c);
-    f.save()
-}
-
-/// Minos's own keys from `c` into `f`; every other key of `f` stays as it is.
-fn merge(f: &mut PanelConf, c: &PanelConf) {
-    f.minos_first_window = c.minos_first_window;
-    f.minos_more_windows = c.minos_more_windows;
-    f.minos_new_tab = c.minos_new_tab;
-    f.search_subfolders = c.search_subfolders;
-    f.show_hidden = c.show_hidden;
-    f.drive_status = c.drive_status;
-    f.minos_transparent = c.minos_transparent;
-    f.minos_opacity = c.minos_opacity;
 }
 
 fn heading(ui: &mut egui::Ui, pal: &Palette, text: &str, first: bool) {
@@ -174,36 +159,4 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: &Palette, label: &str, ex
     help(ui, pal, explain);
     ui.add_space(4.0);
     changed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_minos_keys_are_written() {
-        // what another program wrote meanwhile (a key Minos does not own) stays; every Minos key is taken from the window
-        let mut file = PanelConf::default();
-        file.clock_24h = !file.clock_24h;
-        let mut mine = PanelConf::default();
-        mine.minos_first_window = StartIn::Home;
-        mine.minos_more_windows = StartIn::Home;
-        mine.minos_new_tab = StartIn::Home;
-        mine.search_subfolders = !mine.search_subfolders;
-        mine.show_hidden = !mine.show_hidden;
-        mine.drive_status = !mine.drive_status;
-        mine.minos_transparent = !mine.minos_transparent;
-        mine.minos_opacity = 55;
-        let before = file.clock_24h;
-        merge(&mut file, &mine);
-        assert_eq!(file.clock_24h, before);
-        assert_eq!(file.minos_first_window, StartIn::Home);
-        assert_eq!(file.minos_more_windows, StartIn::Home);
-        assert_eq!(file.minos_new_tab, StartIn::Home);
-        assert_eq!(file.search_subfolders, mine.search_subfolders);
-        assert_eq!(file.show_hidden, mine.show_hidden);
-        assert_eq!(file.drive_status, mine.drive_status);
-        assert_eq!(file.minos_transparent, mine.minos_transparent);
-        assert_eq!(file.minos_opacity, 55);
-    }
 }

@@ -10,6 +10,7 @@ use std::path::Path;
 use resvg::tiny_skia::{self, BlendMode, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use crate::paint::{self, Rgba};
+use crate::tones;
 
 pub const WIDTH: u32 = 420;
 pub const HEIGHT: u32 = 104;
@@ -39,9 +40,11 @@ pub struct Viz {
 /// The three curve colours.
 pub fn palette(index: u8) -> [Rgba; 3] {
     match index {
-        1 => [(32, 133, 252, 255), (94, 252, 169, 255), (253, 71, 103, 255)], // Siri
-        2 => [(150, 100, 240, 255), (196, 150, 255, 255), (236, 222, 255, 255)], // accent: the default purple (124,84,214), lighter and lighter
-        _ => [(214, 120, 52, 255), (255, 178, 92, 255), (255, 226, 176, 255)],   // copper, like the ribbon the owner chose
+        1 => tones::WAVE_SIRI,
+        // lighter and lighter
+        2 => [paint::lighter(paint::night_accent(255), 26), paint::lighter(paint::night_accent(255), 72), paint::accent_pale(0.85)],
+        // like the ribbon the owner chose
+        _ => tones::WAVE_COPPER,
     }
 }
 
@@ -73,7 +76,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, v: &Viz, colors: [Rgba; 3]) {
     let pw = full * (0.55 + 0.45 * a);
     let ph = (12.0 * s) + (h - 12.0 * s) * a;
     let px = (w - pw) / 2.0;
-    paint::fill_rounded(pix, px, -20.0 * s, pw, 20.0 * s + ph, 30.0 * s, (0, 0, 0, 255));
+    paint::fill_rounded(pix, px, -20.0 * s, pw, 20.0 * s + ph, 30.0 * s, tones::BLACK);
     if a < 0.6 {
         return;
     }
@@ -88,7 +91,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, v: &Viz, colors: [Rgba; 3]) {
     mid.line_to(w / 2.0 + half, cy);
     if let Some(p) = mid.finish() {
         let mut pt = Paint::default();
-        pt.set_color(paint::color((255, 255, 255, (70.0 * fade) as u8)));
+        pt.set_color(paint::color(tones::white((70.0 * fade) as u8)));
         pt.anti_alias = true;
         pix.stroke_path(&p, &pt, &Stroke { width: 1.0 * s, ..Default::default() }, Transform::identity(), None);
     }
@@ -176,6 +179,15 @@ pub fn smooth(prev: f32, raw: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_accent_s_curves_get_lighter_and_lighter() {
+        for accent in ["White", "Rosewood", "Yellow"] {
+            crate::readable::set_accent(accent);
+            let light = palette(2).map(|c| yggdrasil_conf::contrast::ratio([c.0, c.1, c.2], [0; 3]));
+            assert!(light[0] > 1.5 && light.is_sorted(), "{accent}: {light:?}");
+        }
+    }
 
     #[test]
     fn the_ends_of_the_curve_are_calm_and_the_middle_is_free() {

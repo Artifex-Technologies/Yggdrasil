@@ -655,13 +655,17 @@ impl State {
                 "Layout",
                 Some("For every account on this computer, and the sign-in screen; asks for your password"),
                 |ui| {
-                    egui::ComboBox::from_id_salt("kb-layout").width(240.0).selected_text(name(&now.layout)).show_ui(ui, |ui| {
-                        for (code, desc) in layouts.iter() {
-                            if ui.selectable_label(*code == now.layout, desc).clicked() && *code != now.layout {
-                                chosen = Some((code.clone(), String::new()));
+                    egui::ComboBox::from_id_salt("kb-layout")
+                        .width(240.0_f32.min(ui.available_width()))
+                        .selected_text(name(&now.layout))
+                        .show_ui(ui, |ui| {
+                            ui::long_names(ui);
+                            for (code, desc) in layouts.iter() {
+                                if ui.selectable_label(*code == now.layout, desc).clicked() && *code != now.layout {
+                                    chosen = Some((code.clone(), String::new()));
+                                }
                             }
-                        }
-                    });
+                        });
                 },
             );
             let mine: Vec<&(String, String, String)> = variants.iter().filter(|(_, l, _)| *l == now.layout).collect();
@@ -674,16 +678,20 @@ impl State {
                     }
                 };
                 ui::row(ui, pal, false, "Variant", Some("Dvorak, Colemak, international and the like"), |ui| {
-                    egui::ComboBox::from_id_salt("kb-variant").width(240.0).selected_text(vname(&now.variant)).show_ui(ui, |ui| {
-                        if ui.selectable_label(now.variant.is_empty(), "Standard").clicked() && !now.variant.is_empty() {
-                            chosen = Some((now.layout.clone(), String::new()));
-                        }
-                        for (code, _, desc) in &mine {
-                            if ui.selectable_label(*code == now.variant, desc).clicked() && *code != now.variant {
-                                chosen = Some((now.layout.clone(), code.clone()));
+                    egui::ComboBox::from_id_salt("kb-variant")
+                        .width(240.0_f32.min(ui.available_width()))
+                        .selected_text(vname(&now.variant))
+                        .show_ui(ui, |ui| {
+                            ui::long_names(ui);
+                            if ui.selectable_label(now.variant.is_empty(), "Standard").clicked() && !now.variant.is_empty() {
+                                chosen = Some((now.layout.clone(), String::new()));
                             }
-                        }
-                    });
+                            for (code, _, desc) in &mine {
+                                if ui.selectable_label(*code == now.variant, desc).clicked() && *code != now.variant {
+                                    chosen = Some((now.layout.clone(), code.clone()));
+                                }
+                            }
+                        });
                 });
             }
         });
@@ -912,7 +920,7 @@ impl State {
     pub fn tool_rows(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         if self.tools.is_empty() && !self.openrazer {
             ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
+            ui::beside(ui, |ui| {
                 ui.label(
                     RichText::new("Lights, DPI and polling rate: install support for your devices from Agora > Devices.")
                         .size(12.5)
@@ -998,7 +1006,7 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
 
 /// The desktop's accent colour: the one chosen in Appearance, else the operating system's.
 fn accent() -> [u8; 3] {
-    yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent)
+    yggdrasil_conf::appearance::load().accent()
 }
 
 /// What one light's rows need besides the light itself.

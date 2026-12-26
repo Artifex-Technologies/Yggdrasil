@@ -34,8 +34,20 @@
 //!                                rate, where add-output's first @ is the scale), as the
 //!                                hardware backend's test commit can: a program asking for it through wlr-output-management
 //!                                is answered 'failed' (outputs.rs, `modes_taken`)
-//!   unplug NAME, replug NAME     a screen's link goes and comes back, as the hardware backend sees a connector: the screen is
-//!                                kept for 2 s (outputs.rs, UNPLUG_GRACE) and removed then unless replugged meanwhile
+//!   refuse-frames NAME on|off    the screen's (pretend) GPU refuses every frame with a change, and to switch the screen off, as a
+//!                                driver in trouble refuses the hardware backend's commits; then it takes them again
+//!   flips NAME stop|one|run      hold the screen's (simulated) page flips back, let one through (now, or the next one), let them
+//!                                come again: until its flip a frame drawn is not shown, and the screen is not drawn again
+//!   announce NAME off|on         programs are told that the screen went, or that it is there (its wl_output); it stays as it is.
+//!                                For a program that finds no screen at all: the compositor always keeps its last one
+//!   unplug NAME                  a screen's link goes, as the hardware backend sees its connector lose it: the screen is kept for
+//!                                2 s (outputs.rs, UNPLUG_GRACE) and removed then; the last one stays until another is there
+//!   replug NAME [WxH[@S[@HZ]] [unreadable]]
+//!                                its link comes back: with the monitor it had, or with another one of that size on the same
+//!                                connector; `unreadable`: one whose EDID cannot be read, which counts as the one it had
+//!   lid open|closed              a laptop's lid (laptop.rs): closed, its own screen (eDP-1) goes while another is connected and on
+//!   away on|off                  another terminal has the screens, as when the session is switched away from on the hardware:
+//!                                programs' frames are shown nowhere (`shown`, present.rs)
 //!   screenshot NAME FILE.png [pointer]
 //!                                draw what is pending and write the output's picture as a PNG; with "pointer", the pointer
 //!                                painted over it, as the screen shows it (pointer.rs: drawn as a cursor plane, not in the picture)
@@ -71,6 +83,8 @@
 //!   pointer-move DX DY           move the virtual mouse: the pointer goes as far as its speed in input.conf says (and a game
 //!                                hears it as relative motion; a pointer lock holds the pointer where it is)
 //!   scroll DY [DX]               turn its wheel (input.conf's scroll factor and natural scrolling applied)
+//!   wheel N                      turn it by N notches, down or (less than 0) up, with the steps a mouse's wheel tells: the panel
+//!                                scrolls by those
 //!   input                        the mouse and keyboard settings in force (input.rs: Settings > Peripherals' input.conf)
 //!   leds                         the locks' lights as they were last told to the keyboards: num=on|off caps=on|off scroll=on|off
 //!                                (Num Lock is on at the start unless input.conf's `numlock` says off, or remember and the
@@ -78,6 +92,15 @@
 //!   touch-down ID X Y, touch-move ID X Y, touch-up ID
 //!                                a finger (ID 0 to 15) on a touchscreen, at X,Y of the touchscreen's screen (touch.rs)
 //!   touch-cancel                 the touchscreen cancels its fingers, as libinput's touch cancel does
+//!   pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], pen-down [PRESSURE], pen-up, pen-button 1|2
+//!   press|release, pen-out, pen-unplug
+//!                                a pen (or its eraser end) on the touchscreen's screen, at X,Y of it as a finger is
+//!                                (headless/pen.rs): it comes near, moves (pressure 0 to 1, tilt in degrees), touches the glass
+//!                                and lifts, presses a side button, goes away; its tablet is unplugged, whatever the pen does
+//!   protocol-error lock|NAME     the lock screen's program, or the one with the panel (its namespace) or window (its app id)
+//!                                NAME, is told that it made a mistake in the protocol, which ends its connection, as one of its
+//!                                own would: for tests that a program of ours ends then
+//!   cut lock|NAME                the same without a word: all the program sees when it writes at that moment (a broken pipe)
 //!   power NAME on|off            switch an output on or off (as wlr-output-power does)
 //!   clock [stop|run|+MS]         the clock the animations run on: stop it, move a stopped one on, let it run again; without
 //!                                a word: "running" or "stopped" and its time (ms). For tests: a frame in an animation
@@ -87,7 +110,7 @@
 //!   quit                         end the compositor
 //! and the desktop commands Yggdrasil's own tools use through yggdrasil-wm (wmctl.rs: clients, active, workspaces, workspace N,
 //! activate, close, minimize, maximize, send, place, cursor, screens, screens all, pointer-timeout, zoom, modifiers, layers,
-//! binds, reload, paste, cursor-theme, keyboard, devices, pointer-held, ctm, transform, exit).
+//! binds, reload, paste, cursor-theme, keyboard, devices, pointer-held, locker, ctm, transform, exit).
 //! The answer is the lines, then "ok" or "error: ...".
 //!
 //! The input is made here, inside the compositor, for the tests: no input device is opened, and nothing reaches the running
@@ -98,9 +121,11 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
+use smithay::backend::input::TabletToolDescriptor;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::RenderElementStates;
 use smithay::backend::renderer::gles::{GlesRenderbuffer, GlesRenderer};
@@ -113,9 +138,12 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, Mode as LoopMode, PostAction};
 use smithay::reexports::pixman::Image;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FeedbackKind;
-use smithay::utils::Transform;
+use smithay::utils::{Logical, Point, Transform};
 
+use crate::outputs::Monitor;
 use crate::state::{self, App};
+
+mod pen;
 
 /// One virtual output: its size in pixels, its scale and its refresh rate (Hz).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -248,23 +276,57 @@ fn runtime_ok(dir: &Path, uid: u32, allow_shared: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// A virtual screen named `name` (HEADLESS-N, or as the kernel names a real one: eDP-1, HDMI-A-1) of this size, scale and
-/// refresh rate (its wl_output global and its place come with `App::add_output`).
-pub fn make_output(name: String, s: &OutputSpec) -> Output {
-    let o = Output::new(
-        name,
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Yggdrasil".into(),
-            model: "headless".into(),
-            serial_number: String::new(),
-        },
-    );
-    let mode = Mode { size: (s.w, s.h).into(), refresh: (s.hz * 1000.0).round() as i32 };
-    o.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(s.scale)), None);
-    o.set_preferred(mode);
-    o
+impl OutputSpec {
+    fn mode(&self) -> Mode {
+        Mode { size: (self.w, self.h).into(), refresh: (self.hz * 1000.0).round() as i32 }
+    }
+}
+
+/// A pretend connector and the monitor on it, as the hardware backend finds its GPU's: `unplug`, `replug` and `lid` change them,
+/// and `Headless::look` does what the hardware backend does then.
+pub struct Connector {
+    /// HEADLESS-N, or as the kernel names a real one: eDP-1, HDMI-A-1
+    name: String,
+    /// its monitor's size, scale and refresh rate
+    spec: OutputSpec,
+    /// which monitor it is; None: its EDID cannot be read
+    monitor: Option<Monitor>,
+    /// its link is there, and has settled (`Headless::look`)
+    linked: bool,
+    settled: bool,
+    /// it has a CRTC, as a screen of the hardware backend's has: a picture is sent there
+    lit: bool,
+}
+
+impl Connector {
+    /// With a monitor of its own on it.
+    pub fn new(name: String, spec: OutputSpec) -> Connector {
+        static MONITORS: AtomicU32 = AtomicU32::new(1);
+        let serial = (MONITORS.fetch_add(1, Ordering::Relaxed), String::new());
+        let monitor = Some(Monitor { make: "Yggdrasil".into(), model: "headless".into(), serial });
+        Connector { name, spec, monitor, linked: true, settled: false, lit: false }
+    }
+
+    /// A screen for its monitor (its wl_output global and its place come with `App::add_output`).
+    pub fn output(&self) -> Output {
+        let o = Output::new(
+            self.name.clone(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Yggdrasil".into(),
+                model: "headless".into(),
+                serial_number: String::new(),
+            },
+        );
+        let mode = self.spec.mode();
+        o.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(self.spec.scale)), None);
+        o.set_preferred(mode);
+        if let Some(m) = &self.monitor {
+            o.user_data().insert_if_missing(|| m.clone());
+        }
+        o
+    }
 }
 
 /// A name `add-output` may give a screen: letters, digits and dashes, as connectors are named (at most 32).
@@ -291,6 +353,14 @@ struct Screen {
     /// a frame with a change was drawn: it is shown (a simulated page flip) at this vblank, and the screen is not drawn again
     /// before then
     queued_until: Option<Instant>,
+    /// the `flips` command holds its flips back: how many more come (None: all, as ever)
+    flips_left: Option<u32>,
+    /// the `refuse-frames` command: its GPU refuses its frames, and to switch it off
+    refuses: bool,
+    /// it is switched off and dark
+    off: bool,
+    /// what the queued frame is of the lock (`App::lock_frame`), for its flip
+    queued_lock: Option<u64>,
     /// its last simulated flip
     last_flip: Option<Instant>,
     /// after a pass that drew nothing: not drawn again before this vblank, unless the change may go through (`pacing::held`)
@@ -330,6 +400,11 @@ impl Screen {
         crate::pacing::period_of(self.output.current_mode().map_or(60_000, |m| m.refresh))
     }
 
+    /// When its queued frame is shown (its simulated flip); None with none queued, or while its flips are held back.
+    fn flip_at(&self) -> Option<Instant> {
+        self.queued_until.filter(|_| self.flips_left != Some(0))
+    }
+
     /// The vblank after `now` on its grid.
     fn next_vblank(&self, now: Instant) -> Instant {
         crate::pacing::next_vblank(Some(self.last_flip.unwrap_or(self.epoch)), self.period(), now, false)
@@ -360,31 +435,43 @@ pub struct Headless {
     passes: u64,
     /// The modes `refuse-mode` named, which the App's mode_check refuses for their screen.
     refused: Rc<RefCell<Vec<(String, Mode)>>>,
+    /// the connectors, and the laptop's lid (`lid`)
+    connectors: Vec<Connector>,
+    lid_closed: bool,
+    /// the pen near the glass, and where it is (headless/pen.rs)
+    pen: Option<(TabletToolDescriptor, Point<f64, Logical>)>,
 }
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs).
-const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, virtual-output add NAME WxH[@S[@HZ]] [alone], \
+const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, shown NAME, virtual-output add NAME WxH[@S[@HZ]] [alone], \
                      virtual-output remove NAME, add-output WxH[@S[@HZ]] [NAME] (S the scale), \
-                     remove-output NAME, refuse-mode NAME WxH[@HZ] (HZ the rate), unplug NAME, replug NAME, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
+                     remove-output NAME, refuse-mode NAME WxH[@HZ] (HZ the rate), refuse-frames NAME on|off, flips NAME stop|one|run, announce NAME off|on, unplug NAME, \
+                     replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, away on|off, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
-                     press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, leds, touch-down ID X Y, \
-                     touch-move ID X Y, touch-up ID, touch-cancel, clock [stop|run|+MS], watch, frame-times NAME, quit; for the \
-                     tools: clients, \
+                     press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], wheel N, input, leds, touch-down ID X Y, \
+                     touch-move ID X Y, touch-up ID, touch-cancel, pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], \
+                     pen-down [PRESSURE], pen-up, pen-button 1|2 press|release, pen-out, pen-unplug, protocol-error lock|NAME, cut lock|NAME, \
+                     clock [stop|run|+MS], watch, frame-times NAME, quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
                      cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
-                     paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
+                     paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
                      transform [NAME N], mounted, exit";
 
-/// This backend's own commands (`own_command`; the touch ones are `touch_command`'s).
-const OWN: [&str; 21] = [
+/// This backend's own commands (`own_command`; the touch ones are `touch_command`'s, the pen's headless/pen.rs's).
+const OWN: [&str; 29] = [
     "resize",
     "add-output",
     "remove-output",
     "refuse-mode",
+    "refuse-frames",
+    "flips",
+    "announce",
     "unplug",
     "replug",
+    "lid",
+    "away",
     "screenshot",
     "key",
     "key-down",
@@ -396,8 +483,11 @@ const OWN: [&str; 21] = [
     "release",
     "pointer-move",
     "scroll",
+    "wheel",
     "input",
     "leds",
+    "protocol-error",
+    "cut",
     "clock",
     "frames",
 ];
@@ -421,7 +511,7 @@ pub fn software_gles() -> Result<GlesRenderer, String> {
 }
 
 impl Headless {
-    fn new(next: usize) -> Result<Headless, String> {
+    fn new(connectors: Vec<Connector>) -> Result<Headless, String> {
         let renderer = PixmanRenderer::new().map_err(|e| format!("the software renderer did not start: {e}"))?;
         let gl = match std::env::var("YGGDRASIL_COMPOSITOR_RENDERER").as_deref() {
             Ok("gles" | "gl") => {
@@ -435,14 +525,49 @@ impl Headless {
             renderer,
             gl,
             screens: vec![],
-            next,
+            next: connectors.len() + 1,
             pending: false,
             timer: None,
             control: Default::default(),
             drawn: 0,
             passes: 0,
             refused: Rc::default(),
+            connectors: connectors.into_iter().map(|c| Connector { settled: true, lit: true, ..c }).collect(),
+            lid_closed: false,
+            pen: None,
         })
+    }
+
+    /// The connectors changed: what the hardware backend does with its GPU's then (udev.rs, `device_changed`), with these. A
+    /// monitor just plugged in counts for the lid at once, and is set up after the rest, when its link has settled (SETTLE there,
+    /// no wait here).
+    fn look(&mut self, app: &mut App) {
+        self.look_once(app);
+        if self.connectors.iter().any(|c| !c.settled) {
+            self.connectors.iter_mut().for_each(|c| c.settled = true);
+            self.look_once(app);
+        }
+    }
+
+    fn look_once(&mut self, app: &mut App) {
+        let screens = self.connectors.iter().filter(|c| c.linked).map(|c| (c.name.clone(), app.on_once_set_up(&c.name)));
+        let lid = crate::laptop::lid_takes_off(self.lid_closed, &screens.collect::<Vec<_>>());
+        let kept = app.leaving_outputs();
+        let (mut came, mut gone) = (vec![], vec![]);
+        for c in &mut self.connectors {
+            let there = c.linked && !lid.contains(&c.name);
+            if c.lit && !there {
+                c.lit = false;
+                gone.extend(app.head(&c.name).map(|h| h.output.clone()));
+            } else if there && !c.lit {
+                let back = crate::outputs::kept_for(&kept, &c.name, c.monitor.as_ref()).cloned();
+                if let Some(o) = back.or_else(|| c.settled.then(|| c.output())) {
+                    c.lit = true;
+                    came.push((o, c.spec.scale));
+                }
+            }
+        }
+        app.connectors_changed(came, &gone, &lid);
     }
 
     /// A picture for every output in the space, none for those that left it.
@@ -464,6 +589,10 @@ impl Headless {
                     commit_dirty: false,
                     epoch: Instant::now(),
                     queued_until: None,
+                    flips_left: None,
+                    refuses: false,
+                    off: false,
+                    queued_lock: None,
                     last_flip: None,
                     hold: None,
                     callbacks_due: false,
@@ -509,9 +638,11 @@ impl Headless {
         let now = Instant::now();
         let mono = app.mono_now();
         for s in &mut self.screens {
-            if let Some(vblank) = s.queued_until.filter(|v| *v <= now) {
+            if let Some(vblank) = s.flip_at().filter(|v| *v <= now) {
                 (s.queued_until, s.last_flip, s.callbacks_due) = (None, Some(vblank), false);
                 s.flips += 1;
+                s.flips_left = s.flips_left.map(|n| n - 1);
+                app.lock_frame_shown(&s.output, s.queued_lock.take());
                 let t = mono.saturating_sub(now - vblank);
                 // the vblank grid for timed commits, and the feedback this frame answers
                 crate::timing::flipped(&s.output, t, s.flips, false);
@@ -578,10 +709,32 @@ impl Headless {
             // the timed commits due by the time this frame goes out are released first, so it has them
             let target = crate::timing::frame_target(crate::timing::vblanks(&s.output), s.period(), app.mono_now());
             app.release_timers(&s.output, target);
+            let dark = !app.power.is_on(&s.output);
+            // lit again, it is drawn whole, as the hardware backend does it
+            s.drawn &= dark || !s.off;
             let done = draw_screen(&mut self.renderer, self.gl.as_deref_mut(), s, app);
+            let refused = s.refuses && if dark { !s.off } else { done == Some(true) };
+            let done = done.filter(|_| !refused);
             self.drawn += done.unwrap_or(false) as u64;
             let now = Instant::now();
-            match done {
+            if done.is_some() && dark {
+                // dark at once, with no frame and no flip, but not before the frame on its way was shown
+                s.off = s.queued_until.is_none();
+                s.dirty = !s.off;
+                if s.off {
+                    s.queued_feedback.clear();
+                    app.lock_frame_shown(&s.output, app.lock_frame());
+                }
+            } else if done.is_some() {
+                s.off = false;
+                // a frame of the lock is shown at its flip; one that changed nothing is what the screen shows already, or
+                // will at the flip on its way
+                match s.queued_until.is_some() || done == Some(true) {
+                    true => s.queued_lock = app.lock_frame(),
+                    false => app.lock_frame_shown(&s.output, app.lock_frame()),
+                }
+            }
+            match done.map(|changed| changed && !dark) {
                 Some(true) => {
                     s.frames += 1;
                     s.queued_until = s.queued_until.or(Some(s.next_vblank(now)));
@@ -602,6 +755,9 @@ impl Headless {
                     s.empty_fifo.extend(app.showing_fifo(&s.output));
                 }
                 None => {
+                    // it shows an older picture: drawn again a refresh later, whole, whether anything changes until then or not
+                    (s.drawn, s.dirty, s.commit_dirty) = (false, true, by_commit);
+                    s.queued_feedback.clear();
                     s.hold = Some(crate::pacing::Hold { until: now + s.period(), strict: true, by_game: false });
                     s.callbacks_due = true;
                     s.empty_fifo.extend(app.showing_fifo(&s.output));
@@ -628,7 +784,7 @@ impl Headless {
     fn due(&self) -> Option<Instant> {
         self.screens
             .iter()
-            .flat_map(|s| s.queued_until.into_iter().chain(s.hold.filter(|_| s.dirty || s.callbacks_due).map(|h| h.until)))
+            .flat_map(|s| s.flip_at().into_iter().chain(s.hold.filter(|_| s.dirty || s.callbacks_due).map(|h| h.until)))
             .min()
     }
 
@@ -1016,8 +1172,9 @@ pub fn run(
     mut app: App,
     ping_source: smithay::reexports::calloop::ping::PingSource,
     runtime: PathBuf,
+    connectors: Vec<Connector>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let h = Rc::new(RefCell::new(Headless::new(app.heads.list.len() + 1)?));
+    let h = Rc::new(RefCell::new(Headless::new(connectors)?));
     // any mode goes, but those `refuse-mode` named, as a GPU's test commit can refuse one on the hardware backend
     let refused = h.borrow().refused.clone();
     app.mode_check = Some(Box::new(move |name, mode| match refused.borrow().iter().any(|(n, m)| n == name && *m == mode) {
@@ -1027,6 +1184,8 @@ pub fn run(
     let handle = event_loop.handle();
     // a closing window's last picture can be taken from the screens in memory
     app.pictures_of_closing = true;
+    // no logind is reached but one of a test's own (`check_env`), so it may be asked for a lock screen
+    app.lock.asks_logind = std::env::var_os("YGGDRASIL_COMPOSITOR_SHARED_RUNTIME").is_none();
 
     // a wake-up (a commit, a setting, a command): the screens it changed are drawn in a pass once this turn of the loop is
     // done, each when it is neither queued nor held (`pass`)
@@ -1068,7 +1227,7 @@ pub fn run(
     })?;
 
     event_loop.run(None, &mut app, |app| {
-        let _ = app.display_handle.flush_clients();
+        app.turn_done();
         h.borrow_mut().control.tell_watchers(app);
     })?;
     // the loop's sources hold handles to the loop itself, so they are never dropped and the Wayland socket would stay behind
@@ -1082,7 +1241,7 @@ pub fn run(
 
 /// The headless backend's own commands (the rest are control.rs's): None for a command that is not one of them.
 fn command(words: &[&str], app: &mut App, h: &mut Headless) -> Option<Result<Vec<String>, String>> {
-    if let Some(r) = touch_command(words, app) {
+    if let Some(r) = touch_command(words, app).or_else(|| pen::command(words, app, h)) {
         return Some(r);
     }
     if !words.first().is_some_and(|w| OWN.contains(w)) {
@@ -1091,19 +1250,26 @@ fn command(words: &[&str], app: &mut App, h: &mut Headless) -> Option<Result<Vec
     Some(own_command(words, app, h))
 }
 
+/// A number that is one.
+fn number(v: &str) -> Option<f64> {
+    v.parse().ok().filter(|v: &f64| v.is_finite())
+}
+
+/// Where a point given in the touchscreen's own logical size is, in the space of all screens (kept on that screen).
+fn on_touchscreen(app: &App, x: &str, y: &str) -> Option<Point<f64, Logical>> {
+    let r = state::output_rect(&app.touch_output());
+    let (x, y) = (number(x)?.clamp(0.0, r.size.w as f64), number(y)?.clamp(0.0, r.size.h as f64));
+    Some((r.loc.x as f64 + x, r.loc.y as f64 + y).into())
+}
+
 /// A finger on a touchscreen, made here (touch.rs): `touch-down ID X Y`, `touch-move ID X Y` (X, Y in the touchscreen's own
 /// logical size, as libinput gives a touch: the laptop's screen, else the main one) and `touch-up ID`, each a frame of its own;
 /// `touch-cancel` ends every finger without a lift.
 fn touch_command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, String>> {
     let slot = |id: &str| id.parse::<u32>().ok().filter(|n| *n < 16).map(|n| smithay::backend::input::TouchSlot::from(Some(n)));
-    let at = |app: &App, x: &str, y: &str| -> Option<smithay::utils::Point<f64, smithay::utils::Logical>> {
-        let (x, y) = (x.parse::<f64>().ok().filter(|v| v.is_finite())?, y.parse::<f64>().ok().filter(|v| v.is_finite())?);
-        let r = state::output_rect(&app.touch_output());
-        Some((r.loc.x as f64 + x.clamp(0.0, r.size.w as f64), r.loc.y as f64 + y.clamp(0.0, r.size.h as f64)).into())
-    };
     let usage = || Err("touch-down ID X Y, touch-move ID X Y, touch-up ID (ID 0 to 15), touch-cancel".to_string());
     let r = match words {
-        [w @ ("touch-down" | "touch-move"), id, x, y] => match (slot(id), at(app, x, y)) {
+        [w @ ("touch-down" | "touch-move"), id, x, y] => match (slot(id), on_touchscreen(app, x, y)) {
             (Some(s), Some(p)) => {
                 if *w == "touch-down" {
                     app.touch_down(s, p, smithay::backend::input::InputTime::now());
@@ -1151,6 +1317,9 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             for old in olds {
                 o.delete_mode(old);
             }
+            if let Some(c) = h.connectors.iter_mut().find(|c| c.name == *name) {
+                (c.spec.w, c.spec.h) = (w, hh);
+            }
             Ok(vec![])
         }
         ["add-output", spec, named @ ..] if named.len() <= 1 => {
@@ -1168,13 +1337,14 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
                     format!("HEADLESS-{}", h.next - 1)
                 }
             };
-            let o = make_output(name, &spec);
-            let name = o.name();
-            app.add_output(o, spec.scale);
+            h.connectors.retain(|c| c.name != name);
+            h.connectors.push(Connector::new(name.clone(), spec));
+            h.look(app);
             Ok(vec![name])
         }
         ["remove-output", name] => {
-            app.remove_output(name)?;
+            app.remove_output(&output(name, app)?)?;
+            h.connectors.retain(|c| c.name != *name);
             Ok(vec![])
         }
         ["refuse-mode", name, spec] => {
@@ -1185,15 +1355,68 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             h.refused.borrow_mut().push((name.to_string(), Mode { size: (w, hh).into(), refresh: (hz * 1000.0).round() as i32 }));
             Ok(vec![])
         }
-        ["unplug", name] => {
-            output(name, app)?;
-            app.output_unplugged(name);
+        ["flips", name, how] => {
+            // (one just plugged in, or on again since the last pass, too)
+            h.sync(app);
+            let s = h.screens.iter_mut().find(|s| s.output.name() == *name).ok_or_else(|| format!("no output {name} that is on"))?;
+            s.flips_left = match *how {
+                "stop" => Some(0),
+                "one" => Some(1),
+                "run" => None,
+                _ => return Err(format!("{how}: stop, one or run")),
+            };
+            // a queued frame's vblank has passed meanwhile: the pass this asks for shows it
+            app.wake();
             Ok(vec![])
         }
-        ["replug", name] => match app.output_back(name) {
-            true => Ok(vec![]),
-            false => Err(format!("{name} is not leaving (add-output plugs in a new screen)")),
-        },
+        ["refuse-frames", name, how @ ("on" | "off")] => {
+            h.sync(app);
+            let s = h.screens.iter_mut().find(|s| s.output.name() == *name).ok_or_else(|| format!("no output {name} that is on"))?;
+            s.refuses = *how == "on";
+            Ok(vec![])
+        }
+        ["announce", name, how @ ("off" | "on")] => {
+            app.announce_output(&output(name, app)?, *how == "on");
+            Ok(vec![])
+        }
+        ["unplug", name] => {
+            let c = h.connectors.iter_mut().find(|c| c.name == *name && c.linked);
+            c.ok_or_else(|| format!("no {name} that is plugged in"))?.linked = false;
+            h.look(app);
+            Ok(vec![])
+        }
+        ["replug", name, rest @ ..] if rest.is_empty() || rest.len() == 1 || rest[1..] == ["unreadable"] => {
+            let spec =
+                |s: &&str| parse_output(s).ok_or_else(|| format!("{s}: give WIDTHxHEIGHT, WIDTHxHEIGHT@SCALE or WIDTHxHEIGHT@SCALE@HZ"));
+            let another = rest.first().map(spec).transpose()?;
+            let c = h.connectors.iter_mut().find(|c| c.name == *name && !c.linked);
+            let c = c.ok_or_else(|| format!("no {name} that was unplugged (add-output plugs in a new screen)"))?;
+            (c.linked, c.settled) = (true, false);
+            if let Some(spec) = another {
+                *c = Connector::new(name.to_string(), spec);
+            }
+            let (mode, unreadable) = (c.spec.mode(), rest.len() == 2);
+            if unreadable {
+                c.monitor = None;
+            }
+            h.look(app);
+            if unreadable {
+                // a monitor taken for the one it had is put at a mode it has, as by the hardware backend's first frame on it
+                // (`follow_mode`)
+                app.mode_kept(name, mode);
+            }
+            Ok(vec![])
+        }
+        ["lid", how @ ("open" | "closed")] => {
+            h.lid_closed = *how == "closed";
+            h.look(app);
+            Ok(vec![])
+        }
+        ["away", how @ ("on" | "off")] => {
+            app.session_paused = *how == "on";
+            app.wake();
+            Ok(vec![])
+        }
         ["screenshot", name, path, rest @ ..] if rest.is_empty() || rest == ["pointer"] => {
             if app.head(name).is_none_or(|hd| !hd.enabled) {
                 return Err(format!("no output {name} that is on"));
@@ -1328,16 +1551,25 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             let (vy, vx) =
                 (crate::input::scroll(&m, num(dy)?), crate::input::scroll(&m, rest.first().map(|v| num(v)).transpose()?.unwrap_or(0.0)));
             let t = smithay::backend::input::InputTime::now();
-            app.wake();
-            let pointer = app.pointer.clone();
             let mut frame = smithay::input::pointer::AxisFrame::new(t).source(AxisSource::Wheel);
             for (axis, v) in [(Axis::Vertical, vy), (Axis::Horizontal, vx)] {
                 if v != 0.0 {
                     frame = frame.value(axis, v);
                 }
             }
-            pointer.axis(app, frame);
-            pointer.frame(app);
+            app.wheel(frame);
+            Ok(vec![])
+        }
+        ["wheel", n] => {
+            use smithay::backend::input::{AxisSource, InputTime};
+            let n = n.parse::<i16>().map_err(|_| "wheel N: notches, down or (less than 0) up")?;
+            let m = crate::input::mouse(&app.input, crate::input::HEADLESS_MOUSE);
+            // as libinput tells it: 15 and 120 steps a notch, the other way round with natural scrolling
+            let n = f64::from(n) * if m.natural { -1.0 } else { 1.0 };
+            let turn = (Some(15.0 * n), Some(120.0 * n));
+            if let Some(frame) = crate::input::axis_frame(InputTime::now(), AxisSource::Wheel, m.scroll, (None, None), turn) {
+                app.wheel(frame);
+            }
             Ok(vec![])
         }
         ["input"] => {
@@ -1351,6 +1583,39 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
         ["leds"] => {
             let on = |l: Option<bool>| if l == Some(true) { "on" } else { "off" };
             Ok(vec![format!("num={} caps={} scroll={}", on(app.leds.num), on(app.leds.caps), on(app.leds.scroll))])
+        }
+        [how @ ("protocol-error" | "cut"), name] => {
+            use smithay::reexports::wayland_server::{backend::protocol::ProtocolError, Client, Resource};
+            let message = "a mistake in the protocol, for a test";
+            let told = *how == "protocol-error";
+            // a mistake in a request ends its program at once. Without that libwayland would still take one more request from
+            // it, and a bind among them ends the compositor (wayland-server's "Dead client in bind")
+            let end = |app: &mut App, c: Option<Client>, object: String| {
+                let _ = app.display_handle.flush_clients();
+                let e = ProtocolError { code: 0, object_id: 0, object_interface: object, message: message.into() };
+                c.ok_or("it is gone")?.kill(&app.display_handle, e);
+                Ok(vec![])
+            };
+            if *name == "lock" {
+                let lock = app.locker().ok_or("no lock screen")?;
+                let c = lock.client();
+                if told {
+                    lock.post_error(0u32, message);
+                }
+                return end(app, c, "lock".into());
+            }
+            let panel = app.space.outputs().find_map(|o| {
+                let map = smithay::desktop::layer_map_for_output(o);
+                let l = map.layers().find(|l| l.namespace() == *name)?;
+                Some(l.wl_surface().clone())
+            });
+            let window = || app.all_windows().iter().find(|(w, _)| state::title_app(w).1 == *name).and_then(|(w, _)| state::surface_of(w));
+            let s = panel.or_else(window).ok_or_else(|| format!("no panel or window {name}"))?;
+            let c = s.client();
+            if told {
+                s.post_error(0u32, message);
+            }
+            end(app, c, (*name).into())
         }
         ["clock"] => Ok(vec![format!("{} {}", if app.clock.running() { "running" } else { "stopped" }, app.clock.now().as_millis())]),
         ["clock", "stop"] => {
@@ -1491,7 +1756,7 @@ mod tests {
             assert_eq!(parse_output(bad), None, "{bad}");
         }
         // a screen made at 143.97 Hz has that rate, in mHz as a mode has it
-        let o = make_output("HEADLESS-1".into(), &OutputSpec { w: 800, h: 600, scale: 1.0, hz: 143.97 });
+        let o = Connector::new("HEADLESS-1".into(), OutputSpec { w: 800, h: 600, scale: 1.0, hz: 143.97 }).output();
         assert_eq!(o.current_mode().map(|m| m.refresh), Some(143_970));
     }
 
@@ -1539,7 +1804,7 @@ mod tests {
     }
 
     /// An unknown command is answered with every command: each word the control socket takes here is named in USAGE. This
-    /// backend's own are OWN and the touch ones, `watch` is served before any command, and the tools' (wmctl.rs) and the
+    /// backend's own are OWN, the touch ones and the pen's, `watch` is served before any command, and the tools' (wmctl.rs) and the
     /// common ones (control.rs) are the first words of the arms of their `command`, read from the source.
     #[test]
     fn the_usage_names_every_command() {
@@ -1552,7 +1817,8 @@ mod tests {
         };
         let (tools, common) = (arms(include_str!("wmctl.rs")), arms(include_str!("control.rs")));
         assert!(tools.contains(&"clients") && common.contains(&"quit"), "the arms were read: {tools:?} {common:?}");
-        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch", "frame-times"]);
+        let pen = ["pen-in", "pen-move", "pen-down", "pen-up", "pen-button", "pen-out", "pen-unplug"];
+        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch", "frame-times"]).chain(&pen);
         for c in own.chain(&tools).chain(&common) {
             assert!(named.contains(c), "{c} is not in USAGE");
         }

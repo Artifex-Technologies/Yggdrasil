@@ -1441,6 +1441,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yggdrasil-daylight"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "yggdrasil-conf",
+]
+
+[[package]]
 name = "yggdrasil-gametime"
 version = "0.1.0"
 
@@ -1458,22 +1469,30 @@ dependencies = [
  "ab_glyph",
  "accesskit",
  "accesskit_unix",
+ "async-channel",
+ "async-io",
  "calloop",
  "calloop-wayland-source",
+ "futures-lite",
+ "image-webp",
  "libc",
  "memmap2",
+ "png",
  "resvg",
  "rustix",
+ "serde",
  "serde_json",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
  "xkbcommon",
  "yggdrasil-conf",
+ "yggdrasil-daylight",
  "yggdrasil-gametime",
  "yggdrasil-netjoin",
  "yggdrasil-wm",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

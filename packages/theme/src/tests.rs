@@ -3,6 +3,7 @@
 
 use super::colors::*;
 use super::files;
+use yggdrasil_conf::scheme::SCHEMES;
 
 /// A colour scheme as {"[section]": {key: value}}, as the Python test read it.
 fn parse_ini(text: &str) -> Vec<(String, Vec<(String, String)>)> {
@@ -40,7 +41,7 @@ const KEYS: &[&str] = &[
 #[test]
 fn test_every_section_has_every_key() {
     for dark in [true, false] {
-        let s = parse_ini(&scheme(dark, (124, 84, 214)));
+        let s = parse_ini(&scheme(&SCHEMES[0], dark, (124, 84, 214)));
         for sec in ["Button", "Complementary", "Header", "Selection", "Tooltip", "View", "Window"] {
             for k in KEYS {
                 let v = get(&s, &format!("[Colors:{sec}]"), k).unwrap_or_else(|| panic!("{sec} {k}"));
@@ -53,25 +54,30 @@ fn test_every_section_has_every_key() {
 #[test]
 fn test_the_name_says_dark_or_light() {
     // the apps decide dark or light from the scheme's name
-    assert_eq!(get(&parse_ini(&scheme(true, (1, 2, 3))), "[General]", "ColorScheme"), Some("YggdrasilDark"));
-    assert_eq!(get(&parse_ini(&scheme(false, (1, 2, 3))), "[General]", "ColorScheme"), Some("YggdrasilLight"));
+    assert_eq!(get(&parse_ini(&scheme(&SCHEMES[0], true, (1, 2, 3))), "[General]", "ColorScheme"), Some("YggdrasilDark"));
+    assert_eq!(get(&parse_ini(&scheme(&SCHEMES[0], false, (1, 2, 3))), "[General]", "ColorScheme"), Some("YggdrasilLight"));
 }
 
 #[test]
 fn test_the_accent_is_the_selection() {
-    assert_eq!(get(&parse_ini(&scheme(true, (10, 200, 30))), "[Colors:Selection]", "BackgroundNormal"), Some("10,200,30"));
+    assert_eq!(get(&parse_ini(&scheme(&SCHEMES[0], true, (10, 200, 30))), "[Colors:Selection]", "BackgroundNormal"), Some("10,200,30"));
 }
 
 #[test]
 fn test_text_on_a_light_accent_is_dark() {
-    assert_eq!(get(&parse_ini(&scheme(true, (255, 255, 255))), "[Colors:Selection]", "ForegroundNormal"), Some("24,20,36"));
-    assert_eq!(get(&parse_ini(&scheme(true, (124, 84, 214))), "[Colors:Selection]", "ForegroundNormal"), Some("255,255,255"));
+    assert_eq!(get(&parse_ini(&scheme(&SCHEMES[0], true, (255, 255, 255))), "[Colors:Selection]", "ForegroundNormal"), Some("24,20,36"));
+    assert_eq!(
+        get(&parse_ini(&scheme(&SCHEMES[0], true, (38, 162, 158))), "[Colors:Selection]", "ForegroundNormal"),
+        Some("24,20,36"),
+        "teal"
+    );
+    assert_eq!(get(&parse_ini(&scheme(&SCHEMES[0], true, (124, 84, 214))), "[Colors:Selection]", "ForegroundNormal"), Some("255,255,255"));
 }
 
 #[test]
 fn test_text_is_readable_on_its_background() {
-    for dark in [true, false] {
-        let s = parse_ini(&scheme(dark, (124, 84, 214)));
+    for (of, dark) in SCHEMES.iter().flat_map(|of| [(of, true), (of, false)]) {
+        let s = parse_ini(&scheme(of, dark, (124, 84, 214)));
         for sec in ["Window", "View", "Button"] {
             let c = |k: &str| {
                 let v: Vec<i64> = get(&s, &format!("[Colors:{sec}]"), k).unwrap().split(',').map(|x| x.parse().unwrap()).collect();
@@ -79,16 +85,53 @@ fn test_text_is_readable_on_its_background() {
             };
             let (lb, lf) = (lum(c("BackgroundNormal")), lum(c("ForegroundNormal")));
             let ratio = (lb.max(lf) + 0.05) / (lb.min(lf) + 0.05);
-            assert!(ratio > 7.0, "{dark} {sec} {ratio}");
+            assert!(ratio > 7.0, "{} {dark} {sec} {ratio}", of.id);
         }
     }
 }
 
 #[test]
 fn test_gtk_colours_carry_the_accent() {
-    let g = gtk_colors(true, (10, 200, 30));
+    let g = gtk_colors(&SCHEMES[0], true, (10, 200, 30));
     assert!(g.contains("@define-color accent_bg_color rgb(10,200,30);"));
     assert!(g.contains("@define-color theme_selected_bg_color rgb(10,200,30);"));
+}
+
+/// Other programs get the scheme's grounds and texts; the red, amber and green, in which they write words, can be read there.
+#[test]
+fn a_scheme_reaches_the_programs_that_yggdrasil_does_not_write() {
+    let ratio = |a: Rgb, b: Rgb| (lum(a).max(lum(b)) + 0.05) / (lum(a).min(lum(b)) + 0.05);
+    for (of, dark) in SCHEMES[1..].iter().flat_map(|of| [(of, true), (of, false)]) {
+        let (c, p) = (of.colours(dark), palette(of, dark));
+        let accent = ints(c.accent.unwrap());
+        let gtk = gtk_colors(of, dark, accent);
+        for (name, colour) in
+            [("window_bg_color", c.page), ("window_fg_color", c.text), ("headerbar_bg_color", c.strip), ("borders", c.border)]
+        {
+            let line = format!("@define-color {name} {};", css(ints(colour)));
+            assert!(gtk.contains(&line), "{}: {line}", of.id);
+        }
+        assert!(gtk.contains(&format!("@define-color accent_bg_color {};", css(accent))));
+        // words on what is chosen, on every second row too, and red ones on a field
+        let kde = scheme(of, dark, accent);
+        let chosen = kde.split("[Colors:Selection]").nth(1).unwrap();
+        let colour = |key: &str| {
+            let line = chosen.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).unwrap();
+            let c: Vec<i64> = line.split(',').map(|v| v.parse().unwrap()).collect();
+            (c[0], c[1], c[2])
+        };
+        for ground in ["BackgroundNormal", "BackgroundAlternate"].map(colour) {
+            let r = ratio(colour("ForegroundNormal"), ground);
+            assert!(r >= 4.5, "{} dark {dark}: words on {ground:?} are {r:.2}:1", of.id);
+        }
+        // what lies above the window: its fields are not darker than its lists
+        assert!(lum(p.view) >= lum(p.strip) && if dark { lum(p.field) > lum(p.view) } else { lum(p.view) > lum(p.field) }, "{}", of.id);
+        assert_eq!((p.dim, p.field_alt), (ints(c.dim), ints(c.hover)), "{}", of.id);
+        for sign in [p.red, p.amber, p.green] {
+            let here = ratio(sign, p.bg);
+            assert!(here >= 4.49, "{} dark {dark}: {sign:?} is {here:.2}:1", of.id);
+        }
+    }
 }
 
 struct Tmp(std::path::PathBuf);

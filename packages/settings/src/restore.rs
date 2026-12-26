@@ -625,7 +625,8 @@ mod tests {
     #[test]
     fn safe_modes_entry_is_named_as_its_menu_shows_it() {
         let menu = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../session/src/safe.rs")).unwrap();
-        assert!(menu.contains("\"  1  Undo the last update\\n\""));
+        // (what it does stands in brackets after the name)
+        assert!(menu.contains("\"  1  Undo the last update ("));
         for loader in [Loader::Grub, Loader::SystemdBoot] {
             assert!(going_back(loader, &full()).1.contains("Undo the last update in Safe Mode"), "{loader:?}");
         }

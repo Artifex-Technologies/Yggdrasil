@@ -1,0 +1,4 @@
+post_upgrade() {
+  # what the boot screen's page wrote into /etc/mkinitcpio.conf.d with an earlier version, in this version's words
+  /usr/lib/yggdrasil/bootscreen update || true
+}

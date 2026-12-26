@@ -9,8 +9,7 @@ license = "MPL-2.0"
 name = "yggdrasil-panel"
 path = "src/main.rs"
 
-# the small commands for key bindings and the panel (installed in /usr/bin): the panel's remote, the multimedia keys, and
-# opening a drive just connected
+# the small commands for key bindings (installed in /usr/bin): the panel's remote and the multimedia keys
 [[bin]]
 name = "yggdrasil-panelctl"
 path = "src/bin/yggdrasil-panelctl.rs"
@@ -19,10 +18,6 @@ path = "src/bin/yggdrasil-panelctl.rs"
 name = "yggdrasil-mediakey"
 path = "src/bin/yggdrasil-mediakey.rs"
 
-[[bin]]
-name = "yggdrasil-mount-open"
-path = "src/bin/yggdrasil-mount-open.rs"
-
 [dependencies]
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
@@ -30,13 +25,24 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 calloop = "0.14"
 calloop-wayland-source = "0.4"
 memmap2 = "0.9"
-rustix = { version = "1", features = ["fs", "shm", "event", "time"] }
+rustix = { version = "1", features = ["fs", "shm", "event", "time", "process"] }
 resvg = { version = "0.48", default-features = false, features = ["raster-images"] }
+# picture files, read by what resvg reads them with: the wallpaper (wallpaper.rs), and how large a cover says it is before it is
+# unpacked (covers.rs)
+png = "0.18"
+zune-jpeg = "0.5"
+image-webp = "0.2"
 ab_glyph = "0.2"
 libc = "0.2"
 serde_json = "1"
+# what players say of themselves (players.rs), read without keeping what is not needed
+serde = "1"
 xkbcommon = "0.8"
 zbus = "5"
+# what plays (media.rs) hears the bus on a thread of its own: zbus's own building blocks, at the versions it brings
+async-channel = "2.5"
+async-io = "2.6"
+futures-lite = "2.6"
 accesskit = "0.25"
 accesskit_unix = "0.24"
 yggdrasil-conf = { path = "../yggdrasil-conf" }
@@ -46,6 +52,8 @@ yggdrasil-wm = { path = "../wm" }
 yggdrasil-netjoin = { path = "../netjoin" }
 # game time: the wallpaper slideshow waits while a game runs (the same look through /proc as the chores'; no dependencies)
 yggdrasil-gametime = { path = "../gametime" }
+# wallpapers that go through the day (daywall.rs)
+yggdrasil-daylight = { path = "../daylight" }
 
 [profile.release]
 opt-level = 2

@@ -8,38 +8,27 @@
 //!   ends every finger and a move, resize or drag made with one, and the programs with a finger down are told (wl_touch.cancel,
 //!   also when it comes in a frame of its own, as libinput's does: our Smithay fork); XWayland then ends an X11 program's
 //!   finger, which it hears as the release, during its finger drag too.
-//! - **The pen** moves the pointer, and its tip is the left button, its first side button the right one and its second the
-//!   middle one, so every program takes it (tablet-v2, pressure and tilt for drawing programs, is not offered yet).
+//! - **The pen** lands on the same screen, turned the same way; who hears it from there (a program that takes pens, or as the
+//!   pointer) is pen.rs's.
 //!
 //! A turned screen (`transform`, the tablet watcher's in a 2-in-1's tablet mode) turns where a touch or the pen lands the same way:
 //! libinput tells the point across the glass as it is built, and `on_glass` finds it in the turned picture.
 //!
 //! **A screen that is off** (idle turned it off; the laptop is awake): a single touch, a brush in a bag, wakes nothing and
 //! reaches no program; two taps within half a second (`DOUBLE_TAP`) turn the screens on, and the lock screen shows if it is
-//! locked. Both taps are the gesture and reach no program. A suspend is different: the touchscreen wakes the laptop by itself.
+//! locked. Both taps are the gesture and reach no program. The pen's tip taps as a finger does; near the glass it is a person's
+//! hand, and activity as the mouse is. A suspend is different: the touchscreen wakes the laptop by itself.
 //!
 //! The hardware backend gives these from libinput (udev.rs), the nested window from the compositor it runs in, and the headless
 //! backend from its control socket (`touch-down`, `touch-move`, `touch-up`, `touch-cancel`), for the tests.
 
 use smithay::backend::input::InputTime;
-use smithay::backend::input::{
-    AbsolutePositionEvent, ButtonState, Event, InputBackend, InputEvent, ProximityState, TabletToolButtonEvent, TabletToolProximityEvent,
-    TabletToolTipEvent, TabletToolTipState, TouchEvent, TouchSlot,
-};
+use smithay::backend::input::{AbsolutePositionEvent, Event, InputBackend, InputEvent, TouchEvent, TouchSlot};
 use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Serial, Size, Transform, SERIAL_COUNTER};
 
 use crate::state::{output_rect, App};
-
-/// The pen's buttons as pointer buttons: BTN_STYLUS (0x14b) the right one, BTN_STYLUS2 (0x14c) the middle one.
-pub fn pen_button(code: u32) -> u32 {
-    match code {
-        0x14b => 0x111,
-        0x14c => 0x112,
-        c => c,
-    }
-}
 
 /// Where a point on the glass lands in the picture of a screen of `size` (logical, as the picture is turned): `u` and `v` are
 /// libinput's, from 0 to 1 across and down the glass as it is built. A turn is wl_output's: the picture turned counter-clockwise
@@ -83,10 +72,19 @@ impl App {
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
         self.wake();
         if !self.power.is_on(&self.touch_output()) {
-            self.tap_on_dark_screen(slot, std::time::Instant::now());
-            return;
+            self.touch_swallowed.push(slot);
+            return self.tap_on_dark_screen(std::time::Instant::now());
+        }
+        if self.waits(self.target_under(pos).map(|(f, _)| (f, Some(pos)))) {
+            let made_on = self.waits_for();
+            return self.later(move |app| match made_on {
+                Some(x) if !app.target_under(pos).is_some_and(|(on, _)| on.is_x11(&x)) => app.touch_swallowed.push(slot),
+                _ => app.touch_down(slot, pos, time),
+            });
         }
         self.idle_state.notify_activity(&self.seat);
+        // Ctrl held for it is not a tap of Ctrl
+        self.tap = None;
         let touch = match self.seat.get_touch() {
             Some(t) => t,
             None => self.seat.add_touch(),
@@ -103,6 +101,9 @@ impl App {
     }
 
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.touch_motion(slot, pos, time));
+        }
         self.wake();
         if self.touch_swallowed.contains(&slot) {
             return;
@@ -116,6 +117,9 @@ impl App {
     }
 
     pub fn touch_up(&mut self, slot: TouchSlot, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.touch_up(slot, time));
+        }
         self.wake();
         if let Some(i) = self.touch_swallowed.iter().position(|s| *s == slot) {
             self.touch_swallowed.remove(i);
@@ -134,11 +138,10 @@ impl App {
         self.fingers.iter().any(|f| f.serial == serial)
     }
 
-    /// A finger down while the touchscreen's screen is off: the first tap is remembered, a second within `DOUBLE_TAP` turns
-    /// every screen that is off on again and counts as activity (idle starts over, the lock screen shows). Neither reaches a
-    /// program, nor does what the finger does until it lifts.
-    fn tap_on_dark_screen(&mut self, slot: TouchSlot, now: std::time::Instant) {
-        self.touch_swallowed.push(slot);
+    /// A finger or the pen's tip down while the touchscreen's screen is off: the first tap is remembered, a second within
+    /// `DOUBLE_TAP` turns every screen that is off on again and counts as activity (idle starts over, the lock screen shows).
+    /// Neither reaches a program, nor does what the finger or the tip does until it lifts.
+    pub fn tap_on_dark_screen(&mut self, now: std::time::Instant) {
         if !second_tap(self.touch_wake_at, now) {
             self.touch_wake_at = Some(now);
             return;
@@ -156,12 +159,18 @@ impl App {
 
     /// The end of a group of touch changes (libinput says when; the headless commands after each one).
     pub fn touch_frame(&mut self) {
+        if self.waits(None) {
+            return self.later(App::touch_frame);
+        }
         if let Some(touch) = self.seat.get_touch() {
             touch.frame(self);
         }
     }
 
     pub fn touch_cancel(&mut self) {
+        if self.waits(None) {
+            return self.later(App::touch_cancel);
+        }
         self.touch_swallowed.clear();
         self.fingers.clear();
         if let Some(touch) = self.seat.get_touch() {
@@ -185,22 +194,7 @@ impl App {
             InputEvent::TouchUp { event } => self.touch_up(event.slot(), event.time()),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             InputEvent::TouchCancel { .. } => self.touch_cancel(),
-            InputEvent::TabletToolAxis { event } => self.pointer_to(at(event.position_transformed(glass)), event.time()),
-            InputEvent::TabletToolProximity { event } => {
-                if event.state() == ProximityState::In {
-                    self.pointer_to(at(event.position_transformed(glass)), event.time());
-                }
-            }
-            InputEvent::TabletToolTip { event } => {
-                self.pointer_to(at(event.position_transformed(glass)), event.time());
-                let state = match event.tip_state() {
-                    TabletToolTipState::Down => ButtonState::Pressed,
-                    TabletToolTipState::Up => ButtonState::Released,
-                };
-                self.button(0x110, state, event.time());
-            }
-            InputEvent::TabletToolButton { event } => self.button(pen_button(event.button()), event.button_state(), event.time()),
-            _ => return false,
+            _ => return self.on_pen(event, &at),
         }
         true
     }
@@ -224,13 +218,6 @@ mod tests {
         assert!(super::second_tap(Some(t), t + Duration::from_millis(300)));
         assert!(super::second_tap(Some(t), t + Duration::from_millis(500)));
         assert!(!super::second_tap(Some(t), t + Duration::from_millis(501)), "too far apart: a new first tap");
-    }
-
-    #[test]
-    fn the_pens_buttons_are_the_right_and_middle_ones() {
-        assert_eq!(super::pen_button(0x14b), 0x111);
-        assert_eq!(super::pen_button(0x14c), 0x112);
-        assert_eq!(super::pen_button(0x110), 0x110);
     }
 
     #[test]

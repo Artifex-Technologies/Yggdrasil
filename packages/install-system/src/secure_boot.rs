@@ -1,15 +1,15 @@
 //! Secure Boot for an OS that asks for it (`secure_boot = yes` in its installer integration file; YGG-296 on GRUB, YGG-455 on
-//! systemd-boot): what the install does to set it up: its own keys (sbctl), everything the firmware starts signed (on GRUB a
-//! GRUB built for it, the kernels and memtest; on systemd-boot its program, the unified kernel images and memtest), and the
-//! keys enrolled at the new system's first start.
+//! systemd-boot): what the install does to set it up: its own keys (sbctl); the boot files signed (on GRUB a GRUB built for it,
+//! the kernels and memtest; on systemd-boot its program, while the OS signs the images it builds and memtest); everything the
+//! firmware may start found signed; and the keys enrolled at the new system's first start.
 //!
 //! Secure Boot's state itself (UEFI's `SecureBoot` and `SetupMode` variables) is `yggdrasil_conf::secure_boot::state`, read from
 //! `Host::efi` + `/efivars` here and in install.rs.
 //!
-//! What is decided from what was read (`decide`), the files to sign (`files`, `systemd_boot_files`), the marker's text
-//! (`marker_text`, `read_marker`), what sbctl said (`unsigned`) and the enrollment's command line (`enroll_argv`) are pure
-//! functions. `tpm2` reads the kernel's list of TPMs, `other_loaders` the EFI partition's folders, `efi_programs` a folder's EFI
-//! programs and `enroll_main` the new system's files and runs sbctl. The install's steps that use them are in install.rs; the
+//! What is decided from what was read (`decide`), GRUB's files to sign (`files`), the marker's text (`marker_text`,
+//! `read_marker`), what sbctl said (`unsigned`) and the enrollment's command line (`enroll_argv`) are pure functions. `tpm2`
+//! reads the kernel's list of TPMs, `other_loaders` the EFI partition's folders, `efi_programs` a folder's EFI programs,
+//! `systemd_boot_files` what a start on systemd-boot may start, and `enroll_main` the new system's files and runs sbctl. The install's steps that use them are in install.rs; the
 //! first start's enrollment is `enroll_main` below.
 
 use std::path::Path;
@@ -17,7 +17,7 @@ use std::path::Path;
 use yggdrasil_conf::secure_boot::{state, State};
 
 use crate::conf::Loader;
-use crate::systemd_boot::{CMDLINE, ON_ESP, PROGRAM, PROGRAM_SIGNED, SNAPSHOT_UKIS, UKIS};
+use crate::systemd_boot::{CMDLINE, FALLBACK, ON_ESP, PROGRAM, PROGRAM_SIGNED, SNAPSHOT_UKIS, UKIS};
 
 /// What GRUB is installed with under Secure Boot, both for its named copy and the fallback copy (GRUB 2.16). The firmware
 /// checks GRUB's own file; GRUB then checks everything it loads (lockdown), and it refuses all of it ("verification requested
@@ -48,7 +48,8 @@ pub fn tpm2(dir: &Path) -> bool {
 
 /// The names under the EFI partition's EFI folder that are neither the fallback folder (BOOT), Windows' (Microsoft) nor `ours`
 /// (GRUB's folder; empty on systemd-boot, which has none of its own name), compared without case, sorted: other systems' boot
-/// loaders, which may stop starting once Secure Boot checks them (nothing of theirs is signed with our keys).
+/// loaders, which may stop starting once Secure Boot checks them (nothing of theirs is signed with our keys). BOOT is one of them
+/// when a systemd-boot is in it: before ours is installed that is another system's, and this install does not replace it.
 pub fn other_loaders(esp_efi: &Path, ours: &str) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(esp_efi) else {
         return vec![];
@@ -57,8 +58,13 @@ pub fn other_loaders(esp_efi: &Path, ours: &str) -> Vec<String> {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| {
-            let n = n.to_ascii_lowercase();
-            n != "boot" && n != "microsoft" && n != ours.to_ascii_lowercase()
+            let name = n.to_ascii_lowercase();
+            let fallback = || std::fs::read(esp_efi.join(n).join("BOOTX64.EFI"));
+            match &name[..] {
+                "microsoft" => false,
+                "boot" => fallback().is_ok_and(|program| is_systemd_boot(&program)),
+                _ => name != ours.to_ascii_lowercase(),
+            }
         })
         .collect();
     names.sort();
@@ -76,20 +82,26 @@ pub enum Decision {
     Refused(String),
 }
 
-/// Whether Secure Boot is set up, from what the install found (all of it read once, at the start of step 7, before the boot
-/// loader is installed: GRUB's options depend on this), for an OS that asked for it. A TPM 2.0 is needed on GRUB only: its
+/// What the install found, all of it read once, at the start of step 7, before the boot loader is installed.
+pub struct Found<'a> {
+    pub state: State,
+    pub loader: Loader,
+    pub tpm2: bool,
+    pub sbctl_present: bool,
+    pub keys_in_image: bool,
+    pub sbctl_configured: bool,
+    pub others: &'a [String],
+    /// the file system of an encrypted /
+    pub encrypted: Option<&'a str>,
+}
+
+/// Whether Secure Boot is set up (GRUB's options depend on this), for an OS that asked for it. A TPM 2.0 is needed on GRUB only: its
 /// `tpm` module is what verifies the files GRUB loads (`GRUB_OPTIONS`). On systemd-boot the firmware itself checks each
 /// unified kernel image's file, with the kernel, start-up image and command line inside it (not what the image's stub takes from
-/// outside it, which is the OS's choice of stub in its presets).
-pub fn decide(
-    state: State,
-    loader: Loader,
-    tpm2: bool,
-    sbctl_present: bool,
-    keys_in_image: bool,
-    sbctl_configured: bool,
-    others: &[String],
-) -> Decision {
+/// outside it, which is the OS's choice of stub in its presets). A signed start-up image for an encrypted / has to tell the disk
+/// from another one with the same UUID, by a secret on it, and btrfs alone leaves room for one.
+pub fn decide(found: &Found) -> Decision {
+    let Found { state, loader, tpm2, sbctl_present, keys_in_image, sbctl_configured, others, encrypted } = *found;
     let not = |why: &str| Decision::Not(why.to_string());
     match state {
         State::SetupMode => {}
@@ -120,11 +132,13 @@ pub fn decide(
             others.join(", ")
         ));
     }
+    if let Some(kind) = encrypted.filter(|kind| loader == Loader::SystemdBoot && *kind != "btrfs") {
+        return Decision::Not(format!("on an encrypted disk it needs btrfs, and / is {kind}; choose btrfs for / to have it set up"));
+    }
     Decision::SetUp
 }
 
-/// GRUB's boot files to sign, as paths inside the new system, in the order they are signed (each with `sbctl sign -s`,
-/// `Signing::saved`): GRUB's own file (`loader_id`'s folder on the EFI partition), the fallback copy when one was written,
+/// GRUB's boot files to sign, as paths inside the new system, in the order they are signed (each with `sbctl sign -s`): GRUB's own file (`loader_id`'s folder on the EFI partition), the fallback copy when one was written,
 /// every kernel, and memtest when it is there. Never anything of Windows' or of another system's.
 pub fn files(loader_id: &str, fallback: bool, memtest: bool, kernels: &[String]) -> Vec<String> {
     let mut list = vec![format!("/boot/efi/EFI/{loader_id}/grubx64.efi")];
@@ -140,67 +154,53 @@ pub fn files(loader_id: &str, fallback: bool, memtest: bool, kernels: &[String])
     list
 }
 
-/// One `sbctl sign` of the install's: the file, the signed copy's path when it is not the file itself (`-o`), and whether
-/// sbctl keeps it in its list of signed files (`-s`), whose every file `sbctl sign-all` signs again (sbctl's package hook runs
-/// it after a package changed a boot file).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Signing {
-    pub file: String,
-    pub output: Option<String>,
-    pub save: bool,
+/// The one `sbctl sign` on systemd-boot: the new system's own program, signed to `PROGRAM_SIGNED`, which bootctl copies whenever it is
+/// there (bootctl(1), "SIGNED .EFI FILES"), so `systemd-boot-update.service` puts a signed program on the EFI partition after
+/// systemd was updated. Kept in sbctl's list (`-s`): sbctl's package hook signs the new program to it first.
+pub fn sign_systemd_boot() -> Vec<String> {
+    ["sbctl", "sign", "-s", "-o", PROGRAM_SIGNED, PROGRAM].map(String::from).to_vec()
 }
 
-impl Signing {
-    /// Signed where it is and kept in sbctl's list.
-    pub fn saved(file: String) -> Signing {
-        Signing { file, output: None, save: true }
-    }
-
-    /// `sbctl sign [-s] [-o OUTPUT] FILE`.
-    pub fn argv(&self) -> Vec<String> {
-        let mut argv = vec!["sbctl".to_string(), "sign".into()];
-        if self.save {
-            argv.push("-s".into());
-        }
-        if let Some(output) = &self.output {
-            argv.extend(["-o".to_string(), output.clone()]);
-        }
-        argv.push(self.file.clone());
-        argv
-    }
-
-    /// The file that is signed afterwards: the one `sbctl verify` checks.
-    pub fn signed(&self) -> &str {
-        self.output.as_deref().unwrap_or(&self.file)
-    }
-}
-
-/// systemd-boot's boot files to sign, as paths inside the new system, in the order they are signed (`esp`: where the EFI
-/// partition is mounted, install.rs `Layout`):
-/// - systemd-boot's program on the EFI partition, and the fallback copy when one was written, each kept in sbctl's list;
-/// - the new system's own program, signed to `PROGRAM_SIGNED` and kept in the list: bootctl copies that file whenever it is
-///   there (bootctl(1), "SIGNED .EFI FILES"), so `systemd-boot-update.service` puts a signed program on the EFI partition
-///   after systemd was updated (sbctl's package hook signs the new one to it first);
-/// - the unified kernel images (`ukis`, names in `UKIS`), not kept in the list: mkinitcpio's sbctl hook signs every image it
-///   builds, and a listed one that its kernel's removal deletes would make every later `sbctl sign-all` fail;
-/// - memtest when it is there, kept in the list.
+/// What the firmware may start, or systemd-boot's menu, on the system at `root` ("" for the one that runs), and what bootctl puts on
+/// the EFI partition (`esp`: where it is mounted) next, as paths inside that system: every one must be signed before the keys are
+/// enrolled.
+/// - systemd-boot's program on the EFI partition, its signed copy in the system, and the firmware's fallback copy when it is a
+///   systemd-boot too (`is_systemd_boot`: on an EFI partition kept as it is, it is Windows' or another system's);
+/// - the main unified kernel images (`UKIS`) and an OS's snapshot entries' (`SNAPSHOT_UKIS`);
+/// - memtest when it is there.
+///
+/// Err without the program or without a main image: a system starts from these two, so they are gone or cannot be read (a boot
+/// partition not mounted, say).
 ///
 /// Never a /boot/vmlinuz-*: a signed kernel would start with any start-up image and command line. Never anything of Windows'
 /// or of another system's. Never bootctl's backup of the program its update replaced (EFI/systemd/systemd-boot-fallbackx64.efi):
-/// it is not there yet, and nothing starts it (docs/INSTALLER.md, "Secure Boot").
-pub fn systemd_boot_files(esp: &str, fallback: bool, memtest: bool, ukis: &[String]) -> Vec<Signing> {
-    let mut list = vec![Signing::saved(format!("{esp}/{ON_ESP}"))];
-    if fallback {
-        list.push(Signing::saved(format!("{esp}/EFI/BOOT/BOOTX64.EFI")));
+/// nothing starts it (docs/INSTALLER.md, "Secure Boot").
+pub fn systemd_boot_files(root: &str, esp: &str) -> Result<Vec<String>, String> {
+    let main = efi_programs(root, UKIS);
+    if main.is_empty() {
+        return Err(format!("no unified kernel image is in {UKIS}"));
     }
-    list.push(Signing { file: PROGRAM.to_string(), output: Some(PROGRAM_SIGNED.to_string()), save: true });
-    let mut ukis: Vec<&String> = ukis.iter().collect();
-    ukis.sort();
-    list.extend(ukis.into_iter().map(|u| Signing { file: format!("{UKIS}/{u}"), output: None, save: false }));
-    if memtest {
-        list.push(Signing::saved(MEMTEST.to_string()));
+    let mut list = vec![format!("{esp}/{ON_ESP}")];
+    if !crate::py::exists(&format!("{root}{}", list[0])) {
+        return Err(format!("systemd-boot is not on the EFI partition: {} is not there", list[0]));
     }
-    list
+    let fallback = format!("{esp}/{FALLBACK}");
+    if std::fs::read(format!("{root}{fallback}")).is_ok_and(|program| is_systemd_boot(&program)) {
+        list.push(fallback);
+    }
+    list.push(PROGRAM_SIGNED.to_string());
+    list.extend(main);
+    list.extend(efi_programs(root, SNAPSHOT_UKIS));
+    if crate::py::exists(&format!("{root}{MEMTEST}")) {
+        list.push(MEMTEST.to_string());
+    }
+    Ok(list)
+}
+
+/// Whether an EFI program is a systemd-boot, of whatever system: by the words bootctl knows it by.
+fn is_systemd_boot(program: &[u8]) -> bool {
+    let words = b"#### LoaderInfo: systemd-boot ";
+    program.windows(words.len()).any(|w| w == words)
 }
 
 /// The marker's text, for the first start's enrollment (`read_marker`): empty on GRUB, whose EFI partition is always at
@@ -251,8 +251,11 @@ pub fn efi_programs(root: &str, dir: &str) -> Vec<String> {
 
 /// Which of the `wanted` files `sbctl verify --json` did not report as signed: every one it names with an `is_signed` other
 /// than 1 and every one it does not name at all. Err when what it printed is not JSON, is empty or is not a list: sbctl exits
-/// 0 for unsigned files and prints nothing for a file that is not a program, so only what parses counts.
+/// 0 for unsigned files, and when one of them is not a program (cut to nothing, say) it stops there and prints nothing of any.
 pub fn unsigned(json: &str, wanted: &[String]) -> Result<Vec<String>, String> {
+    if json.trim().is_empty() {
+        return Err(format!("one of these is not an EFI program: {}", wanted.join(", ")));
+    }
     let Ok(parsed) = crate::pyjson::loads(json.trim(), 8) else {
         return Err("sbctl verify did not print JSON".to_string());
     };
@@ -315,10 +318,14 @@ pub fn with_said(what: &str, r: &crate::py::R<crate::sys::Output>) -> String {
 
 /// The files `sbctl verify` must find signed, from sbctl's own list (`/var/lib/sbctl/files.json`, text): an object of each signed
 /// file's input path to `{"file", "output_file"}`, where the output is the file that is signed (`sbctl sign -o` makes it another
-/// than the input) and the one `sbctl verify` checks. None when the list is not that shape, is empty, or an entry has no output.
+/// than the input) and the one `sbctl verify` checks. None when the list is not that shape, or an entry has no output. A blank file is
+/// an empty list, as for sbctl, which makes one where there is none.
 pub fn signed_outputs(text: &str) -> Option<Vec<String>> {
+    if text.trim().is_empty() {
+        return Some(vec![]);
+    }
     let parsed = crate::pyjson::loads(text, 8).ok()?;
-    let list = parsed.as_dict().filter(|d| !d.is_empty())?;
+    let list = parsed.as_dict()?;
     let mut out: Vec<String> = vec![];
     for (_, entry) in list.iter() {
         let file = entry.at("output_file").as_str().filter(|f| !f.is_empty())?;
@@ -333,10 +340,10 @@ pub fn signed_outputs(text: &str) -> Option<Vec<String>> {
 /// kernel started on this computer, still in setup mode). `root` is "" on the new system. One try: the marker is removed, and
 /// that made durable, before anything that touches the firmware, and every check is made again, since the computer may have
 /// changed since the install. What the marker says (`read_marker`) names the boot loader, for the TPM GRUB needs, and the EFI
-/// partition sbctl is told of; an empty one (GRUB's) on a system with `CMDLINE` (one on systemd-boot) stops it. On systemd-boot
-/// every unified kernel image the menu may start is checked too, besides sbctl's list: the main ones (`UKIS`, signed without
-/// -s; none there stops it) and an OS's snapshot entries' (`SNAPSHOT_UKIS`). Says INFO or WARN lines; exit code 0 enrolled or
-/// nothing to do, 1 not enrolled.
+/// partition sbctl is told of; an empty one (GRUB's) on a system with `CMDLINE` (one on systemd-boot) stops it. What must be
+/// signed is on GRUB everything in sbctl's list; on systemd-boot what a start may start (`systemd_boot_files`), and beside it
+/// what that list has (fwupd's program, say), which may be empty or not there. Says INFO or WARN lines; exit code 0 enrolled
+/// or nothing to do, 1 not enrolled.
 pub fn enroll_main(root: &str, host: &crate::install::Host, sys: &mut dyn crate::sys::System) -> i32 {
     let marker = format!("{root}{MARKER}");
     if !Path::new(&marker).exists() {
@@ -380,20 +387,24 @@ pub fn enroll_main(root: &str, host: &crate::install::Host, sys: &mut dyn crate:
         return warn(sys, "this computer has no TPM 2.0 now, which GRUB needs under Secure Boot");
     }
     // what sbctl signed, read from its own list: the files it checks, which are each entry's output
-    let Some(mut wanted) = std::fs::read_to_string(format!("{root}{FILES_DB}")).ok().and_then(|t| signed_outputs(&t)) else {
-        return warn(sys, "sbctl's list of signed files is missing or not as sbctl writes it");
+    let listed = match std::fs::read_to_string(format!("{root}{FILES_DB}")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(vec![]),
+        read => read.ok().and_then(|text| signed_outputs(&text)),
     };
-    // systemd-boot starts every image in these folders, and none of them is in sbctl's list; the system started from one of the
-    // main ones, so none there means they cannot be read (a boot partition not mounted, say), and nothing is checked blind
-    if loader == Loader::SystemdBoot {
-        let main = efi_programs(root, UKIS);
-        if main.is_empty() {
-            return warn(sys, &format!("no unified kernel image is in {UKIS}"));
-        }
-        for file in main.into_iter().chain(efi_programs(root, SNAPSHOT_UKIS)) {
-            if !wanted.contains(&file) {
-                wanted.push(file);
-            }
+    let Some(listed) = listed else {
+        return warn(sys, "sbctl's list of signed files is not as sbctl writes it");
+    };
+    let mut wanted = match loader {
+        Loader::Grub if listed.is_empty() => return warn(sys, "sbctl's list of signed files is missing or empty"),
+        Loader::Grub => vec![],
+        Loader::SystemdBoot => match systemd_boot_files(root, &esp) {
+            Ok(files) => files,
+            Err(why) => return warn(sys, &why),
+        },
+    };
+    for file in listed {
+        if !wanted.contains(&file) {
+            wanted.push(file);
         }
     }
     let mut verify = vec!["env".to_string()];
@@ -461,11 +472,45 @@ mod tests {
         assert_eq!(other_loaders(&dir, "systemd"), ["Fedora", "example"], "ours is ignored");
         assert_eq!(other_loaders(&dir, ""), ["Fedora", "example", "systemd"], "none of ours");
         assert!(other_loaders(Path::new("/nonexistent/EFI"), "x").is_empty());
+        // the fallback copy counts when it is a systemd-boot, and Windows' or GRUB's does not
+        for (program, there) in [(&b"MZ Windows Boot Manager"[..], false), (OURS, true)] {
+            std::fs::write(dir.join("BOOT/BOOTX64.EFI"), program).unwrap();
+            assert_eq!(other_loaders(&dir, "").contains(&"BOOT".to_string()), there);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn no(why: &str) -> Decision {
         Decision::Not(why.to_string())
+    }
+
+    /// The decision for an unencrypted /.
+    fn decide(state: State, loader: Loader, tpm2: bool, sbctl: bool, keys: bool, configured: bool, others: &[String]) -> Decision {
+        let found =
+            Found { state, loader, tpm2, sbctl_present: sbctl, keys_in_image: keys, sbctl_configured: configured, others, encrypted: None };
+        super::decide(&found)
+    }
+
+    #[test]
+    fn an_encrypted_disk_needs_btrfs_on_systemd_boot() {
+        let on = |loader, kind| {
+            let found = Found {
+                state: State::SetupMode,
+                loader,
+                tpm2: true,
+                sbctl_present: true,
+                keys_in_image: false,
+                sbctl_configured: false,
+                others: &[],
+                encrypted: Some(kind),
+            };
+            super::decide(&found)
+        };
+        assert_eq!([on(Loader::SystemdBoot, "btrfs"), on(Loader::Grub, "ext4")], [Decision::SetUp, Decision::SetUp]);
+        for kind in ["ext4", "xfs"] {
+            let why = format!("on an encrypted disk it needs btrfs, and / is {kind}; choose btrfs for / to have it set up");
+            assert_eq!(on(Loader::SystemdBoot, kind), no(&why));
+        }
     }
 
     #[test]
@@ -523,9 +568,10 @@ mod tests {
         );
         let same = r#"{"/a": {"file": "/a", "output_file": "/x"}, "/b": {"file": "/b", "output_file": "/x"}}"#;
         assert_eq!(signed_outputs(same), Some(vec!["/x".to_string()]), "each output once");
+        for none in ["{}\n", "", "\n"] {
+            assert_eq!(signed_outputs(none), Some(vec![]), "{none:?}: the list of a system that has signed nothing");
+        }
         for bad in [
-            "",
-            "{}",
             "[]",
             "not json",
             r#"{"/a": {}}"#,
@@ -572,7 +618,8 @@ mod tests {
         assert_eq!(unsigned(some, &wanted), Ok(vec!["/b".to_string()]));
         assert_eq!(unsigned("[]", &wanted), Ok(wanted.to_vec()));
         for broken in ["", "   ", "not json", "{\"a\": 1}", "\"a\"", "[{"] {
-            assert!(unsigned(broken, &wanted).is_err(), "{broken:?}");
+            let why = unsigned(broken, &wanted).unwrap_err();
+            assert_eq!(why == "one of these is not an EFI program: /a, /b", broken.trim().is_empty(), "{broken:?}: {why}");
         }
     }
 
@@ -620,28 +667,53 @@ mod tests {
         argv.iter().any(|a| a == "--disable-landlock") || file.starts_with(&format!("{esp}/")) || listed.iter().any(|l| l == file)
     }
 
-    /// Every file the check asks about can be read by sbctl, on every layout: the install's (`files`, `systemd_boot_files`) and,
-    /// at the first start, a snapshot entry's image. With a boot partition the unified kernel images are on /boot, outside the
-    /// EFI partition at /efi and outside sbctl's list (signed without -s), so with the sandbox on they were never found signed
+    /// A systemd-boot system's files at `dir` ("" inside it), its EFI partition at `esp`: the program, the fallback copy with
+    /// `fallback`'s bytes, two main images, a snapshot entry's and memtest.
+    fn on_systemd_boot(dir: &Path, esp: &str, fallback: &[u8]) -> String {
+        let root = dir.to_string_lossy().into_owned();
+        let put = |path: &str, data: &[u8]| {
+            let path = format!("{root}{path}");
+            std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(path, data).unwrap();
+        };
+        put(&format!("{esp}/{ON_ESP}"), OURS);
+        put(&format!("{esp}/{FALLBACK}"), fallback);
+        for file in ["/boot/EFI/Linux/example-linux.efi", "/boot/EFI/Linux/example-linux-lts.efi", "/boot/snapshots/3/linux.efi", MEMTEST] {
+            put(file, b"MZ");
+        }
+        // what is never one of them: a kernel, an unfinished image, bootctl's backup, another system's loader
+        for file in ["/boot/vmlinuz-linux", "/boot/EFI/Linux/.example-linux.efi.0123abcd", "/efi/EFI/Microsoft/Boot/bootmgfw.efi"] {
+            put(file, b"MZ");
+        }
+        put(&format!("{esp}/EFI/systemd/systemd-boot-fallbackx64.efi"), OURS);
+        root
+    }
+
+    /// The words every systemd-boot has, in the middle of the file.
+    const OURS: &[u8] = b"MZ\0\0#### LoaderInfo: systemd-boot 262.3-1-arch ####\0\0";
+
+    /// Every file the check asks about can be read by sbctl, on every layout. With a boot partition the unified kernel images are on
+    /// /boot, outside the EFI partition at /efi and outside sbctl's list, so with the sandbox on they were never found signed
     /// and Secure Boot was never set up there (YGG-483).
     #[test]
     fn sbctl_can_read_every_file_the_check_names_on_every_layout() {
         use crate::install::Layout;
-        let ukis = ["example-linux.efi".to_string(), "example-linux-lts.efi".to_string()];
         for (loader, boot_partition) in [(Loader::Grub, false), (Loader::SystemdBoot, false), (Loader::SystemdBoot, true)] {
             let esp = Layout::of(loader, boot_partition).esp;
-            let signings: Vec<Signing> = match loader {
-                Loader::Grub => files("Example", true, true, &["vmlinuz-linux".to_string()]).into_iter().map(Signing::saved).collect(),
-                Loader::SystemdBoot => systemd_boot_files(esp, true, true, &ukis),
+            let dir = scratch(&format!("reads-{loader:?}-{boot_partition}"));
+            let (listed, wanted) = match loader {
+                Loader::Grub => {
+                    let files = files("Example", true, true, &["vmlinuz-linux".to_string()]);
+                    (files.clone(), files)
+                }
+                Loader::SystemdBoot => {
+                    (vec![PROGRAM_SIGNED.to_string()], systemd_boot_files(&on_systemd_boot(&dir, esp, OURS), esp).unwrap())
+                }
             };
-            let listed: Vec<String> = signings.iter().filter(|s| s.save).map(|s| s.signed().to_string()).collect();
-            let mut wanted: Vec<String> = signings.iter().map(|s| s.signed().to_string()).collect();
-            if loader == Loader::SystemdBoot {
-                wanted.push(format!("{SNAPSHOT_UKIS}/1/linux.efi"));
-            }
             let argv = verify_argv(esp, &wanted);
             let hidden: Vec<&String> = wanted.iter().filter(|f| !sbctl_reads(&argv, &listed, f)).collect();
             assert!(hidden.is_empty(), "{loader:?} {boot_partition}: sbctl cannot read {hidden:?} with {argv:?}");
+            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 
@@ -667,64 +739,51 @@ mod tests {
         }
     }
 
-    fn argvs(list: &[Signing]) -> Vec<String> {
-        list.iter().map(|s| s.argv().join(" ")).collect()
+    /// What a start on systemd-boot may start: its program, the fallback copy when it is a systemd-boot, the signed copy that bootctl puts
+    /// there next, every image of the menu, and memtest when it is there.
+    #[test]
+    fn what_a_start_on_systemd_boot_may_start_is_all_named_and_nothing_else() {
+        for esp in ["/boot", "/efi"] {
+            let images = ["/boot/EFI/Linux/example-linux-lts.efi", "/boot/EFI/Linux/example-linux.efi", "/boot/snapshots/3/linux.efi"];
+            let (program, fallback) = (format!("{esp}/EFI/systemd/systemd-bootx64.efi"), format!("{esp}/EFI/BOOT/BOOTX64.EFI"));
+            let signed = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed";
+            let dir = scratch(&format!("starts{}", esp.replace('/', "-")));
+            let root = on_systemd_boot(&dir, esp, OURS);
+            let mut want = vec![program.as_str(), &fallback, signed];
+            want.extend(images);
+            want.push("/boot/memtest86+/memtest86x64.efi");
+            assert_eq!(systemd_boot_files(&root, esp).unwrap(), want);
+            // the fallback copy of Windows (an EFI partition kept as it is) is not one of ours, nor is a cut one, nor none
+            for other in [&b"MZ Windows Boot Manager"[..], b"", &OURS[..20]] {
+                std::fs::write(format!("{root}{fallback}"), other).unwrap();
+                want.retain(|f| *f != fallback);
+                assert_eq!(systemd_boot_files(&root, esp).unwrap(), want);
+            }
+            std::fs::remove_file(format!("{root}{fallback}")).unwrap();
+            // no memtest
+            std::fs::remove_file(format!("{root}{MEMTEST}")).unwrap();
+            assert_eq!(systemd_boot_files(&root, esp).unwrap(), want[..want.len() - 1]);
+            // the signed copy is named though it is not there: sbctl then finds it not signed. Without the program nothing starts
+            assert!(!Path::new(&format!("{root}{signed}")).exists());
+            std::fs::remove_file(format!("{root}{program}")).unwrap();
+            assert_eq!(systemd_boot_files(&root, esp), Err(format!("systemd-boot is not on the EFI partition: {program} is not there")));
+            // no main image: they cannot be read, whatever else is there
+            for main in &images[..2] {
+                std::fs::remove_file(format!("{root}{main}")).unwrap();
+            }
+            assert_eq!(systemd_boot_files(&root, esp), Err("no unified kernel image is in /boot/EFI/Linux".to_string()));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
+    /// One signature on systemd-boot, from / to /: nothing that lies on /boot or on the EFI partition is read to be signed.
     #[test]
-    fn systemd_boots_files_are_its_program_the_unified_kernel_images_and_memtest_never_a_kernel() {
-        let ukis = ["example-linux.efi".to_string(), "example-linux-lts.efi".to_string()];
-        // an EFI partition made now, which is /boot: the fallback copy too, and memtest
-        let erased = systemd_boot_files("/boot", true, true, &ukis);
+    fn systemd_boots_program_is_signed_from_the_system_to_the_system() {
+        let argv = sign_systemd_boot();
         assert_eq!(
-            argvs(&erased),
-            [
-                "sbctl sign -s /boot/EFI/systemd/systemd-bootx64.efi",
-                "sbctl sign -s /boot/EFI/BOOT/BOOTX64.EFI",
-                "sbctl sign -s -o /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi",
-                "sbctl sign /boot/EFI/Linux/example-linux-lts.efi",
-                "sbctl sign /boot/EFI/Linux/example-linux.efi",
-                "sbctl sign -s /boot/memtest86+/memtest86x64.efi",
-            ]
+            argv.join(" "),
+            "sbctl sign -s -o /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi"
         );
-        // what sbctl verify checks: each signed file, the program's signed copy rather than the program
-        let checked: Vec<&str> = erased.iter().map(Signing::signed).collect();
-        assert_eq!(
-            checked,
-            [
-                "/boot/EFI/systemd/systemd-bootx64.efi",
-                "/boot/EFI/BOOT/BOOTX64.EFI",
-                "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed",
-                "/boot/EFI/Linux/example-linux-lts.efi",
-                "/boot/EFI/Linux/example-linux.efi",
-                "/boot/memtest86+/memtest86x64.efi",
-            ]
-        );
-        // an EFI partition kept as it is (Windows'), at /efi beside a boot partition: no fallback copy, no memtest
-        let kept = systemd_boot_files("/efi", false, false, &ukis[..1]);
-        assert_eq!(
-            argvs(&kept),
-            [
-                "sbctl sign -s /efi/EFI/systemd/systemd-bootx64.efi",
-                "sbctl sign -s -o /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi",
-                "sbctl sign /boot/EFI/Linux/example-linux.efi",
-            ]
-        );
-        // an EFI partition made now beside a boot partition, with memtest
-        let both = systemd_boot_files("/efi", true, true, &ukis);
-        assert_eq!(both[1].argv().join(" "), "sbctl sign -s /efi/EFI/BOOT/BOOTX64.EFI");
-        assert_eq!(both.last().unwrap().argv().join(" "), "sbctl sign -s /boot/memtest86+/memtest86x64.efi");
-        for list in [&erased, &kept, &both, &systemd_boot_files("/boot", false, false, &[])] {
-            assert_eq!(list.iter().filter(|s| s.output.is_some()).count(), 1, "one -o: the program's signed copy");
-            for s in list.iter() {
-                assert!(!s.file.contains("vmlinuz") && !s.signed().contains("vmlinuz"), "{s:?}");
-                assert!(!s.file.contains("Microsoft") && !s.file.contains("fwupd"), "{s:?}");
-                // the images are signed without -s, everything else with it
-                assert_eq!(s.save, !s.file.starts_with("/boot/EFI/Linux/"), "{s:?}");
-            }
-        }
-        // GRUB's are each signed where they are and kept in sbctl's list, as `files` gives them
-        assert_eq!(Signing::saved("/boot/vmlinuz-linux".into()).argv(), ["sbctl", "sign", "-s", "/boot/vmlinuz-linux"]);
     }
 
     #[test]

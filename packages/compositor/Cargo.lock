@@ -1501,7 +1501,7 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/Artifex-Technologies/smithay-yggdrasil?rev=43889d3037777640271a3b9d5c4d6d39a0669346#43889d3037777640271a3b9d5c4d6d39a0669346"
+source = "git+https://github.com/Artifex-Technologies/smithay-yggdrasil?rev=8268a1043d1af2a3b0875b1333f662fa8c2fa33d#8268a1043d1af2a3b0875b1333f662fa8c2fa33d"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
@@ -2603,6 +2603,7 @@ name = "yggdrasil-compositor"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "flate2",
  "libc",
  "png 0.17.16",
  "resvg",

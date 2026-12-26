@@ -1,5 +1,6 @@
 # systemd USER unit (shipped with Minos): mounts Proton Drive at ~/ProtonDrive so Minos shows it under "Cloud", like OneDrive in
-# Windows Explorer. The control socket (private to you, in the runtime folder) lets Minos show syncing / failed uploads and retry them.
+# Windows Explorer. The control socket (private to you, in the runtime folder) lets Minos show syncing / failed uploads, retry them, and
+# send what waits for the drive into the cloud.
 # Needs an rclone remote named "proton" of type "protondrive": Minos's "Connect Proton Drive" makes it.
 # Minos enables it when you connect (systemctl --user enable --now proton-drive); nothing runs until then.
 [Unit]
@@ -12,17 +13,29 @@ StartLimitBurst=3
 
 [Service]
 Type=notify
+# each command below gets this time. With uploads waiting, park-uploads takes less than three minutes, and rclone then looks up those that
+# stay with it, one after the other, before it says that it is ready: four minutes at the most, and twice that on a bad line
+TimeoutStartSec=10min
 ExecStartPre=-/usr/bin/rm -f %t/rclone-proton.sock
 ExecStartPre=/usr/bin/mkdir -p %h/ProtonDrive
-# uploads Proton keeps refusing would be looked up one by one before rclone says it is ready, longer than systemd waits: a crowd of them
-# is set aside here and written back through the mount once it is up (minos-cloud, held.rs)
-ExecStartPre=-/usr/bin/minos-cloud park-uploads
+# rclone goes on with the uploads that wait in its cache, over whatever the cloud has by then. So an rclone of its own asks the cloud
+# about each one first and ends again: what the cloud has something against is set aside, and goes in beside it once the drive is on.
+# Without an answer (no network yet) nothing is touched and this start fails, as rclone's own would. rclone also refuses a folder that is
+# not empty: what was saved in it while the drive was off is set aside too, and goes back there when the start fails (put-back, which
+# also removes the dead mount an rclone that crashed leaves behind). minos-cloud, held.rs
+ExecStartPre=/usr/bin/minos-cloud park-uploads
+# written by park-uploads when uploads stay with rclone: they wait until the drive is on and resume-uploads has opened them
+EnvironmentFile=-%t/proton-drive.env
+# rclone (1.74 to 1.76.1) notes a file that was read as unchanged five seconds later, also when a program has replaced it meanwhile. When
+# the drive then goes off before the upload, the new one never goes up. Without those five seconds it is right
+Environment=RCLONE_VFS_HANDLE_CACHING=0
 # an upload Proton refuses with "a draft exists" replaces that draft (replace_existing_draft = true), so it does not wait forever:
 # added to the proton remote when a sign-in made before Minos wrote it lacks it
 ExecStartPre=-/usr/bin/minos-cloud proton-defaults
 ExecStart=/usr/bin/rclone mount proton: %h/ProtonDrive --vfs-cache-mode full --vfs-cache-max-size 20G --dir-cache-time 5m --rc --rc-addr unix://%t/rclone-proton.sock --rc-no-auth
 ExecStartPost=-/usr/bin/minos-cloud resume-uploads
 ExecStop=/usr/bin/fusermount3 -u %h/ProtonDrive
+ExecStopPost=-/usr/bin/minos-cloud put-back
 ExecStopPost=-/usr/bin/rm -f %t/rclone-proton.sock
 Restart=on-failure
 RestartSec=30

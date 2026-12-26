@@ -3,7 +3,7 @@
 An app store laid out like the macOS one: **Discover** (featured cards, then picks for Create, Work, Play and Develop), the four tabs, **Categories** (every sub-category with its count), **Updates**, search, and an app page with a Get / Open button, the source, review notes and what installing will run.
 
 ## How installing works
-No hidden installs: an app's page says what Get runs, `sudo pacman -S --needed ...` (Arch repositories), `yay -S --needed ...` (the AUR: `yay` is the AUR helper installed on this system), `flatpak install -y flathub ...`, or the operating system's component command (its own components). Where it runs depends on whose app it is:
+No hidden installs: an app's page says what Get runs, `sudo pacman -S --needed ...` (the package repositories; Source on the page names the one, "Labyrinth OS repository" or "Arch repositories", by the package lists on this computer), `yay -S --needed ...` (the AUR: `yay` is the AUR helper installed on this system), `flatpak install -y flathub ...`, or the operating system's component command (its own components). Where it runs depends on whose app it is:
 
 - **Reviewed apps** (the operating system's own catalog) are installed, reinstalled and removed inside Agora, and so is everything **Update all** does: with a progress card, the output under "Show details" and the desktop's own password box ("Install progress, reinstall" below).
 - **Apps from repositories you added** open a terminal (Ghostty) that runs the command, for Get and for Remove, so the prompts and all output can be read there before saying yes; when the window closes the app's button changes to Open.
@@ -121,16 +121,43 @@ An app's page can show a fuller description, screenshots, the licence, the maker
 
 ## Install progress, reinstall
 Installs, removals and updates of **reviewed** apps now run inside the Marketplace: the Get pill fills as it goes, the app's page shows a progress card (what it is doing, a bar, and "Show details" for the output), and **Activity** in the sidebar lists everything running or finished (the badge counts running ones). A desktop notification says when it is done. **Reinstall** (next to Remove, on an installed reviewed app) runs the install again without `--needed`.
-- Commands: `pkexec pacman -S/-Rs --noconfirm` (repositories), `yay -S --noconfirm --sudo /usr/lib/agora/sudo` (AUR), `flatpak install --user` (Flathub), the integration's `component` command with `install`/`remove` (components, with `AGORA_SUDO=/usr/lib/agora/sudo`), `yay -Syu` for "Update all".
+- Commands: `pkexec pacman -S/-Rs --noconfirm` (repositories), `yay -S --noconfirm --sudo /usr/lib/agora/sudo` (AUR), `flatpak install --user` (Flathub), the integration's `component` command with `install`/`remove` (components, with `AGORA_SUDO=/usr/lib/agora/sudo`); "Update all" has steps of its own ([Updates](#updates)).
+- On a system where a repository has no package list yet (fresh from an old image, or a repository was added since), pacman finds no package of it and yay would look for all of them in the AUR. An install or reinstall from the repositories or the AUR then begins with the full update of the repositories, in the same job, which fetches the lists; the lists alone would leave the system half updated. While that step runs the card has no Cancel. In a terminal the line begins with `sudo pacman -Syu`. Removing an app needs no lists.
 - Administrator rights are asked for through the desktop's own password box (polkit); `/usr/lib/agora/sudo` is a stand-in for `sudo` that yay and the component command use. A dismissed box shows as "Cancelled".
 - Apps from repositories you added are not run this way: they still open a terminal, so their prompts (an AUR build file, for instance) can be read before saying yes.
 - One package operation runs at a time: another one started meanwhile shows "Waiting" and starts when the one before it ends (they share the package database's lock); one cancelled while it waits is dropped.
+- pacman's lines under "Show details" are English, whatever the desktop's language: Agora reads the bar and the reason of a failure from them.
 - An AUR build says which package it is on: "Building libexample (1 of 2)", then "Packaging" and "Installing", from yay's `(n/m) Parsing SRCINFO` lines and makepkg's `==> Making package`. The bar follows the builds (each package a share of it), not pacman's installs of build dependencies in between, and makepkg's own steps (its source download, "Removing libtool files") keep the build's words. Tested on a recorded install (`packages/market/tests/fixtures/yay-aur-build.txt`).
 
 ## Cancel, history, smoother bar
 - **Cancel** (on the progress card): the user-level programs (yay, makepkg, flatpak) are stopped through their process group; the administrator part runs inside `/usr/lib/agora/pkg-root` (started with pkexec, one password box), which watches a cancel file in `/run/user/<uid>/agora/` and, on cancel, stops pacman, removes the packages that run had added (the set of installed packages before and after) and the package files it downloaded. The Marketplace removes an AUR build's folders in `~/.cache/yay` and uninstalls a Flatpak it had just added. A cancelled install is not put in the history. `pkg-root` (packages/agora-helpers) accepts only `pacman` install and remove commands with a short list of options, plain package names, and a cancel file inside the invoking user's runtime folder (`packages/agora-helpers/tests/pkg_root.rs`).
 - **History** (sidebar, above Sources): apps whose install (or reinstall) *finished*, newest first, with the date; Open or Get beside each one, "Clear history". Kept in `~/.local/share/yggdrasil/market/history.json`. Cancelled and failed installs, removals and updates are not added.
 - **Bar:** downloading and installing are two stretches of one bar (each half, when there was a download; pacman's per-file download bars and its `(n/m)` install counts are read), it never goes backwards, it starts moving the moment the job begins, moves on gently while a build gives no numbers, and is eased toward each new value so it glides.
+
+## When the desktop ends in the middle
+pacman and a component's setup run in a service of the system (packages/agora-helpers/README.md, "The service"), so a crash of
+the desktop, a sign-out or the end of Agora does not cut them off. The next Agora shows such a job in Activity and on the app's
+page like any other: its output from the first line, the bar, Cancel where the job has it (a full update has none), and how it
+ended. Nothing else starts beside it. A job that ended meanwhile is shown the same way, once. A finished install goes into the
+history as always.
+
+- **What had not begun is not begun by itself.** The card says what was not done, and **Retry** does it: "The update is done, but
+  Agora was closed before the apps from the AUR were updated", "the system is updated, but Agora was closed before Krita was
+  installed", "Agora was closed before the rest was removed. Tarot was removed; Sarina is still installed." A job that was still
+  waiting its turn is forgotten.
+- **yay's builds and Flatpak end with the desktop.** They change nothing of the system. The card says "Installing Krita was cut
+  off" and "Agora was closed before it was done", with Retry. So it does when the password had not been given yet.
+- **What Settings or the device offer asked for** is shown as well, with the packages' names as its title. It has no
+  notification of Agora's and is not in the history.
+- **After a restart** nothing is left to follow, so a job that ran until then is shown as cut off, also when its pacman came to
+  its end before the computer switched off. Retry finds that part done then.
+
+For this Agora keeps a note of each job that runs in `~/.local/state/yggdrasil/agora/running/`: its title, its steps and the one
+it is on, written when a step starts and gone when the job is over. `~/.local/state/yggdrasil/agora/seen` names what was shown.
+A lock on the note ends with its Agora, so of two Agoras that are open one has the job. Without a note, or with a damaged one,
+the packages' names are the title. Tested in `packages/market/src/again.rs` and `src/main.rs`: a job that runs on, that ended
+and that was killed; missing and damaged notes; a full update, an install that began with one, a removal of several things, a
+component and yay, each ended in every step; a cancel; an Agora that is killed in the middle of a job; the cards and their Retry.
 
 ## Editions: Labyrinth and LykanOS
 The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)). The integration's `edition`, else `/etc/os-release` `ID=`, picks the edition (`AGORA_EDITION=lykanos` tries the other one). An app in the catalog can carry `"editions": ["lykanos"]` and is then listed only there; no `editions` means both. LykanOS's `ID=` is `lykanos`, and that is the name both catalogs use for it. An add-on (above) takes `editions` like any entry, so an app can have add-ons that only one edition lists. LykanOS-only today: Ghidra and reverse engineering, Wireshark. Tools only LykanOS lists, such as Argus, go in the same way (add the entry with `"editions": ["lykanos"]` once it has a package or a source). Labyrinth's own listing describes Sarina as a helper and companion. Repositories users add cannot set `editions`. Not changed: the Labyrinth image still contains the reverse-engineering component and its preset (`components.json`, `labyrinth-rea`); say if LykanOS-only components should leave the Labyrinth image too.
@@ -147,22 +174,67 @@ only those take memory; one check at a time, and one that waits over two minutes
 other has it, without a refresh, while one that cannot use it otherwise reads pacman's own databases; refreshed under `fakeroot`
 with a copy of pacman.conf, written whole by each check, that does not check signatures, because without root the keyring cannot
 be read, and leaves out `DownloadUser`, as pacman cannot switch to that user without root; the list is only names and versions,
-a line holding anything else is dropped, and the update itself still checks everything), and the AUR with `yay -Qua`. **The
-system's own builds** (the `local_builds` list in its catalog and the folders in the integration's `own_builds`, on Labyrinth
-`/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out, because the AUR has unrelated
-packages with the same names (a different `heimdall-git`, a different WhiteSur version). "Update all" is one run of
-`yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root steps go through
-`pkg-root`, which turns yay's refresh (`pacman -S -y`) into a full repository upgrade (a refresh alone would leave the system half
-updated), then installs the AUR builds (`pacman -U`, package files only, `--config /etc/pacman.conf` only). Because one process asks
-for every step, the password box asks once: the polkit action `org.yggdrasil.agora.packages` (`auth_admin_keep`, for
-`/usr/lib/agora/pkg-root` only) remembers it for polkit's few minutes. An update whose AUR builds take longer than that asks again.
-It has no Cancel (cancelling a system upgrade half-way is not safe).
+a line holding anything else is dropped, and the update itself still checks everything), then the AUR with `yay -Qua` and those same
+lists. **The system's own builds** (the `local_builds` list in its catalog and the folders in the integration's `own_builds`, on
+Labyrinth `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out, because the AUR has
+unrelated packages with the same names (a different `heimdall-git`, a different WhiteSur version).
+
+- **A package that takes the place of an old one is an update too.** When a repository's package replaces an installed one
+  (pacman's "Replace X with os/Y?"), the page has one line for it: the new name, the versions, and "replaces X". It counts like
+  any other, here and in Settings > General > Software Update ([packages/updates](../packages/updates/README.md)).
+- **yay asks the AUR only about what no repository has**, by the lists the look has just fetched. When nothing of that kind is
+  installed, yay is not started. When a repository has no list, every package installed from it would pass for one of the AUR's:
+  then the AUR is not asked at all, and the page says so.
+- **When the AUR could not be asked, the line at the top says it**: "No updates known (the apps from the AUR could not be checked:
+  it did not answer)", or that it takes no more questions from this internet connection for now. It never says "Everything is up
+  to date" then.
+
+**What the last update left to do** stands under the page's heading for as long as it is so (`packages/market/src/after.rs`); the panel
+says it once when it happens ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update"):
+
+- **Something to repair:** the operating system's note with its title and text, and the command that repairs it, with **Copy**. Agora
+  shows that command and never runs it. The card is red while this computer may not start again, and says that an ordinary update does
+  not repair this; else it is amber. When the note cannot be read there is no command, and the card says: "Do not restart yet, and ask
+  for help."
+- **"Restart to finish the update"**, with **Restart**: the running kernel was replaced, or the loaded NVIDIA driver is not the
+  installed one any more. After a new kernel it says that this computer keeps running the old one, so I can finish my work first. The
+  button brings the panel's countdown, as Restart in the start menu does (`yggdrasil-panelctl restart`), and where no panel answers it
+  runs `yggdrasil-logout reboot`. The card is not there while this computer may not start again.
+
+Neither is there while Agora's own update runs, which may be the repair, and no restart is proposed while anything changes packages
+(pacman's lock, a job of Agora's). The page looks for these things when it is drawn, at once when its window gets the focus and when a
+job of Agora's has ended. An untouched page looks again every ten seconds while one of the cards is there, or while a restart waits for
+the end of what changes packages; without that it draws nothing.
+
+**Update all** is one job of three steps. The bar has a share for the first, and for each of the others when the page knew of
+something for it:
+
+1. The repositories, by pacman alone: `pacman -Syu --noconfirm` through `pkg-root`. pacman takes nothing from the AUR, so nothing
+   is held back from it, and an old package that a repository's one replaces is replaced. What `/etc/pacman.conf` ignores stays
+   ignored. This step decides whether the update went in: when it fails, nothing after it runs.
+2. What joined the operating system ("New in the system" below).
+3. The apps from the AUR: `yay -Sua --noconfirm --sudo /usr/lib/agora/sudo --ignore <what it must leave alone>`, which refreshes no
+   package list and updates nothing of the repositories. What came from outside them is worked out only when this step begins, with
+   the lists the first step fetched. When none of it is the AUR's to update, yay is not started. yay's root steps go through
+   `pkg-root` (`pacman -S` for what a build needs, `pacman -U` for what it built: package files only, `--config /etc/pacman.conf` only).
+
+What the AUR's step could not do does not make the update a failure, because the system is updated by then:
+
+- An app that could not be built is named: "The update is done, but spotify from the AUR could not be updated". yay's own words are
+  under Show details.
+- An AUR that did not answer: "The update is done, but the apps from the AUR could not be checked", with the reason.
+
+The next press then begins with the AUR's step, as long as the page lists nothing else that waits. When nothing at all is
+listed, because the AUR could not be asked, the page offers Check again until it answers.
+
+One helper runs the root steps of all three, so the password is asked once ("One password" below). The card has no Cancel
+(stopping a system upgrade half-way is not safe).
 
 What Update all leaves alone: only a package installed from outside every repository that is not known to come from
 the AUR (an own build made on this computer, something installed by hand), since yay would replace it with an AUR package of the
-same name. The names go to pacman's `--ignore`, which holds back a repository's update too, so a package the operating system's
-repository has (the panel, Agora, the security monitor ...) is never on that list. After a job Agora also reads
-the operating system's catalog again when an update replaced it, so new apps show without closing the window.
+same name. One case stays: yay does build the AUR's package of that name when an app from the AUR needs a newer version of it.
+What pacman.conf ignores is left alone too, and not counted. After a job Agora also reads the operating system's catalog again when an update replaced it, so new apps show without
+closing the window.
 
 The Updates page says which updates Update all will hold back. An AUR update for a package on that list
 (installed by hand with yay, for example) is not counted with the rest, where it would show as waiting forever. It is
@@ -183,10 +255,10 @@ new to the system, so what became part of the operating system later would not c
 catalog, or with the package's own name and description when the catalog does not have it. They are counted neither in the badge
 nor in "N packages can be updated". When there is no update, Settings > General > Software Update says how many wait.
 
-- **Update all installs them after the update**, as the last step of the same job: one `pacman -S --needed` with their names,
+- **Update all installs them after the update**, as the second step of the same job: one `pacman -S --needed` with their names,
   through the same root helper, so the password is asked once, and as packages installed on purpose. What joined is asked
   again when that step begins, because the list comes with the update; most of the time there is nothing.
-- **To undo it, all of that is one update.** When the update changed something, the last step takes no snapshots of its own (it
+- **To undo it, all of that is one update.** When the update changed something, this step takes no snapshots of its own (it
   runs with snap-pac's `SNAP_PAC_SKIP=y`), so Safe Mode's **Undo the last update** goes back to before the update and not to
   between the two. pacman's log says whether it changed something. When it did not, the new packages have snapshots of their own,
   as any install has.
@@ -197,27 +269,24 @@ nor in "N packages can be updated". When there is no update, Settings > General 
   "not all that is new in Labyrinth OS could be installed: Limbo (conflicting files)". The page still lists it, and the next
   update tries it again. After a password box that was dismissed nothing more is tried, nor after two of them by
   themselves that no server answered: with the network gone, each further one would only wait for all of them again.
-- **An AUR app that does not build does not keep them away.** It ends yay's run with an error, and the card says that the update
-  could not be completed. The new packages still go in when the repositories' part of the update is through: pacman's log says
-  that a full update began in this job, which it writes once it has the newest package lists, and by those lists `pacman -Qu`
-  knows no update that waits, without the ones `/etc/pacman.conf` ignores.
-- **An AUR that does not answer does not make the update a failure.** yay asks it after the repositories' part and ends with an
-  error when it gets no answer, or when this internet connection has asked too often that day. The card then says "The update is
-  done, but the apps from the AUR could not be checked", with the reason. That goes by yay's last word: when it got further and an
-  app could not be built, the update has failed. On a computer without an app from the AUR the update does not ask it (yay's
-  `--repo`): it would name every package that no repository has, also one somebody built for themselves. The look for updates
-  still does.
 - **After an update in a terminal**, the next look for updates finds them.
 - **One that is not wanted** is removed afterwards like any app: the operating system's command leaves out what was removed
   here, so it does not come back. A name in `IgnorePkg` in `/etc/pacman.conf` keeps it out from the start.
 
 Without the key the page has no such group. Tested in `packages/market/src/install.rs`, with a stand-in for pacman that answers
 and writes its log as the real one does (after the update and asked for at that moment, with snapshots of their own or without,
-each by itself, pacman's reason, a refused password, a network that is gone, after a failure in the AUR's part and not when an
-update still waits, one install that `pkg-root` accepts; once also in a namespace of its own (`unshare -rm`) with a made-up
-`/usr/share` and `/var/log`, so that the files Agora really reads are covered), in `src/catalog.rs` (a look for updates asks
+each by itself, pacman's reason, a refused password, a network that is gone, not when the repositories' part failed, one install
+that `pkg-root` accepts; once also in a namespace of its own (`unshare -rm`) with a made-up `/usr/share` and `/var/log`, so that
+the files Agora really reads are covered), in `src/catalog.rs` (a look for updates asks
 whichever `packages` file has the key, and whose words describe them) and in `src/main.rs` (the group on the page, the button
-and the two steps it runs, the card, the notification).
+and the steps it runs, the card, the notification).
+
+The steps of Update all are tested there too: a stand-in yay with the real one's words (an app that does not build, an AUR that
+does not answer or refuses, a refused password, a cancel in each step), and what the bar and the card show. I also ran the job in
+a container without a network, with the real pacman, yay 13, `pkg-root` and sudo stand-in, made-up repositories and a made-up AUR.
+It began without any package list. The old package was replaced, the one named in `IgnorePkg` stayed, and one made by hand was not
+taken from the AUR, which had a higher version under its name. The app from the AUR was updated when the AUR answered; when it
+refused, was silent, or had one that does not build, the update was done and the card named what was left.
 
 A component (the operating system's own optional software) asks once as well: the sudo stand-in sends every pacman
 command through `pkg-root`, whoever started it, and the component's own root steps (setup commands, groups, services) are one
@@ -232,11 +301,12 @@ itself (with pkg-root and the job's cancel file, as the stand-in would) and read
 started by Agora, of the same user, are answered (`pkg_root::broker::serve`). Those requests go to one helper Agora keeps for
 a while (`pkexec /usr/lib/agora/pkg-root --serve`, YGG-95): the password is asked when it starts, and it
 runs every pkg-root request of Agora's installs and updates until 15 minutes after the last one, 30 minutes at most, and
-ends at once when Agora closes. Each request is a fresh run of pkg-root with all its rules; the helper's input and output are
-Agora's pipes alone. A repository install, reinstall or removal goes the same way (as the stand-in's `pacman`). With a
+ends when Agora closes (a pacman it began goes on: "When the desktop ends in the middle"). Each request is a fresh run of pkg-root with all its rules; the helper's input and output are
+Agora's pipes alone. A repository install, reinstall, removal or update goes the same way (as the stand-in's `pacman`). With a
 pkg-root too old to serve, each request is plain pkexec, and polkit keeps the password about five minutes for Agora. Before, each install had a new program asking (a new stand-in or a broker of its own), and an
 AUR install asked a second time for marking the package as installed on purpose (`pacman -D --asexplicit`). Without a runtime
-folder Agora cannot listen, and each install asks for itself as before.
+folder Agora cannot listen, and each install asks for itself as before; Update all then asks twice, once for Agora (the repositories
+and what joined the system) and once for yay.
 
 ### A step that stalls, and what jobs printed (YGG-194)
 

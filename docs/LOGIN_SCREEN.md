@@ -44,9 +44,10 @@ each of them.
   not an xkb name (letters, digits and `_-,:+()`) is dropped before that.
 - Tests: `yggdrasil-conf`'s `keyboard.rs` (the installer's and localectl's lines, which file wins, what is dropped),
   `greeter_cage.rs` (the layout as the three variables, a layout xkb cannot build) and `tests/greeter_cage.rs`: greeter-cage
-  with a stand-in `cage` alone on its PATH, a script that prints its arguments and the XKB variables (never the real cage or
-  the greeter): the login screen's command line, this machine's layout from /etc (US only when greeter-cage's standard error
-  says xkb cannot build it), inherited variables replaced or taken out, and cage's exit status passed on. The layout it
+  with a stand-in `cage` alone on its PATH, a script that prints its arguments, the XKB variables and its PATH (never the real
+  cage or the greeter): the login screen's command line, this machine's layout from /etc (US only when greeter-cage's standard
+  error says xkb cannot build it), inherited variables replaced or taken out, PATH handed on as it was (the login screen finds
+  `busctl` and `fc-match` there), and cage's exit status passed on. The layout it
   expects comes from /etc and that line, never from what cage was given, so a greeter-cage that ignores /etc fails it on a
   machine set up with a layout other than US; on one set up with US it cannot tell such a greeter-cage apart.
 
@@ -66,20 +67,24 @@ initramfs), which neither this screen nor the session sets: its Num Lock is what
   stay black). A click, or Enter or Space on one reached with Tab, asks once: the button turns to the accent colour and reads
   "Shut down now?", and the line under the field says how to answer. The same button again (a click, or Enter) does it;
   Escape, typing, a click elsewhere or ten seconds without an answer take the question back. A second click within 0.4 s
-  is a double-click, not an answer.
+  is a double-click, not an answer. Both count from when the question is on the screen to when the click was made: one that
+  waited while a slow computer drew is no answer to what it drew. Restart and Shut down look first for what stands in the way
+  (the next section).
 - **Only logind does it** (`packages/lock/src/power.rs`): the greeter asks logind on the system bus which of the three this
   machine offers (`CanSuspend`, `CanReboot`, `CanPowerOff`: "yes" or "challenge" shows the button, "no" or "na" hides it) and
-  calls `Suspend`, `Reboot` or `PowerOff` with `interactive` false. No command is started and nothing read from a file
-  decides what runs. The greeter runs in greetd's greeter session, the active session on the seat, and on Arch polkit's
+  calls `Suspend`, `Reboot` or `PowerOff` with `interactive` false. No command does it, and nothing read from a file decides
+  what runs. The greeter runs in greetd's greeter session, the active session on the seat, and on Arch polkit's
   defaults let the active session do all three (`org.freedesktop.login1.power-off`, `-multiple-sessions`, `reboot`,
   `suspend`: `allow_active` yes); logind refuses when a program holds a "block" inhibitor (that needs an administrator:
-  `power-off-ignore-inhibit`) or when a local polkit rule says no. Then the line under the field reads "Shut down was
-  refused" (or Restart, Suspend), and nothing else happens. Without logind on the bus there are no buttons.
+  `power-off-ignore-inhibit`) or when a local polkit rule says no. Then a box says "Shut down was refused" (or Restart,
+  Suspend) and why, when that can be found out: which program holds the computer on, or that the system does not answer.
+  Without a reason, and while somebody is being signed in, the line under the field says it. Nothing else happens. Without
+  logind on the bus there are no buttons.
 - **Screen readers** get them as buttons with their labels (the question while one asks), the reader's focus on the one the
   keyboard is on, and a reader's click does what a pointer's click does; the window is "Sign in", and the question, a
-  refusal and "Wrong password" are read out (`packages/lock/src/a11y.rs`, shared with the lock screen).
+  refusal and "Wrong password" are read out, each time they come (`packages/lock/src/a11y.rs`, shared with the lock screen).
 - **An account without a picture** gets the first letters of the first and last word of its full name (the comment in
-  /etc/passwd; "Example User": EU), else the first letter of the account's name, in white on a circle in the accent
+  /etc/passwd; "Example User": EU), else the first letter of the account's name, on a circle in the accent
   colour; when neither name has a letter or digit, a plain person, head and shoulders. The lock screen draws the same.
   Pictures themselves did not show before this (the circle was cut with a mask of another size than the screen, which
   tiny-skia refuses, so nothing was drawn); they do now, cut from the middle of the picture.
@@ -90,8 +95,55 @@ initramfs), which neither this screen nor the session sets: its Num Lock is what
   and the initial, Tab Tab Tab and Enter turning Shut down into its question with nothing done, and a second Enter reaching
   the stand-in. The test build never talks to logind: `YGGDRASIL_GREETER_TEST_POWER=FILE` writes the action asked for to
   FILE instead (`YGGDRASIL_GREETER_TEST_CAN` names what it offers), and `YGGDRASIL_GREETER_TEST_KEYS` types keys (`\t` Tab,
-  `\n` Enter) one every half second. The greeters in the test have the test's own runtime and home folders and bus
-  addresses that lead nowhere. CI runs it in the `compositor-headless` job.
+  `\n` Enter) one every half second; at a Ctrl+W it waits until the file that `YGGDRASIL_GREETER_TEST_GATE` names is there.
+  The greeters in the test have the test's own runtime and home folders and bus addresses that lead nowhere. CI runs it in
+  the `compositor-headless` job.
+
+## What stands in the way of a restart (YGG-558)
+
+A computer that is switched off in the middle of an update may not start any more, and after an update that ended badly any
+restart may be the one that does not come back. The desktop looks for both before it restarts ([PANEL.md](PANEL.md), "A restart
+while programs are updated"). When the computer stayed on for that reason after I had signed out, the login screen's Restart is
+the first thing I see, so its Restart and Shut down look too. They ask where the desktop asks (`yggdrasil_conf::hold`): logind,
+through `busctl`, for what holds the computer on, and then the operating system's note of what an update left to repair
+([CONTRACTS.md](CONTRACTS.md); only root's own file counts).
+
+- **While it looks** the button only shows that it has the keyboard. It takes a moment, two seconds at most, and nothing waits
+  for it: the clock goes on, and what I type goes into the field. The button again does nothing then; Escape, typing, a click
+  elsewhere or another button drops the question that is on its way.
+- **Nothing in the way:** the question, as above. So it is when logind does not answer or there is no `busctl` (a note is looked for
+  then too: it does not need logind), and after about four seconds when a `busctl` that hangs cannot even be ended: that must
+  never keep anybody from switching off.
+- **Something holds the computer on:** no question, since logind would refuse it. A box says what it is, how far an update has
+  come, and that the computer can restart (or shut down) once it is done. It goes with the next key, click or tap, or after 30
+  seconds. The button again looks again, so the numbers are of now.
+- **An update left something to repair:** the question, and with it a box with the note's own title and text, the command that
+  repairs it, and how to answer. The command is for a terminal, after signing in: the login screen shows it and never runs it.
+  The same button again, or Enter, does it in spite of the note, but not in the first 0.7 seconds of the box; a press that comes
+  too soon begins them anew, so whoever goes on clicking restarts nothing. The box stays for two minutes. Escape, typing and a
+  click elsewhere take the question back; a click or a tap on the box itself does nothing, since a finger may follow what
+  somebody reads. (A note can say of itself that the computer starts all the same. Then there is only the question.)
+- **Suspend** asks without looking: a suspended computer goes on where it was.
+- **The box** (`packages/lock/src/notice.rs`) is in the middle of the room over the power buttons, and over the on-screen
+  keyboard while it shows. It never covers a power button or a key, but it may cover the clock, the field with the button
+  beside it, and the drop-downs. The line under the field is empty meanwhile: the box says all of it. It has an amber edge
+  for a note and one in the accent for the rest. It grows with the text size; where it does not fit then, its letters get
+  smaller, down to 13 pixels on a screen 720 lines high, and after that the note's text is cut short ("…"), never its title,
+  the command or how to answer. A command that is longer than a line goes on further in, so that it does not look like two,
+  and its spaces are a little wider than others, so that nobody has to guess where one is.
+- **Screen readers** have the box as an alert of the window, with its title and all of its words. When it comes it is read out
+  as a whole, the question last.
+- Known limitation: letters that are written from right to left are drawn from left to right, as everywhere on this screen.
+- Tests: `power.rs` (the question without a clock or a logind: it is told the time and the answers, in every order of five steps
+  out of thirteen), `notice.rs` (the lines and the place of the box in all six designs at 1280x720, 1920x1080, 3440x1440,
+  800x1280 and 1024x600, the usual look, 1.5 times in high contrast and 2.5 times, the keyboard shown or not: with Labyrinth
+  OS's own notes, the longest a note can be, one word of 1000 letters, and wide and right-to-left letters), `a11y.rs` (the box in
+  the tree), and `a_restart_is_asked_after_what_stands_in_its_way` in `tests/greeter_screens.rs`: the test build in cage, with a
+  `busctl` of the test's own first in its PATH and a made-up note (`YGGDRASIL_HOLD_NOTE`). An update that holds, one with a note
+  beside it, a note, a note that says the computer may restart, a `busctl` that hangs, and nothing at all: what the first press
+  shows, what the second one does, and what reached the stand-in for logind. Then refusals with and without a reason, a tap on
+  the box and one beside it, and a letter typed while `busctl` hangs. `YGGDRASIL_TEST_SHOTS=DIR cargo test --bin
+  yggdrasil-greeter pictures` in `packages/lock` writes pictures of the box into DIR.
 
 ## Text size and high contrast (YGG-34)
 
@@ -149,7 +201,7 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
   was typed for the one before), as Down and Up wait until nothing is typed.
 - **Where it never goes:** the boxes and the lists stay in the room above the on-screen keyboard while it shows, never reach
   the power buttons' row (a list too long for the room goes on in a second column, or starts over the boxes) and never cover
-  the keyboard's button beside the field, in all four designs (`packages/lock/src/picker.rs`).
+  the keyboard's button beside the field, in all six designs (`packages/lock/src/picker.rs`).
 - **Screen readers** get the session and the account as combo boxes ("Session", "Account"; the value is the chosen one's
   name, expanded while its list is open) with the names as options, the chosen one selected. They are in the tree whenever
   there is more than one to choose from, drawn or not; a reader's click on the box opens or closes the list, a click on an
@@ -157,7 +209,7 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
 - Nothing new is read: the sessions are the same list as F2's, from `/usr/share/wayland-sessions` as before, and the accounts
   the same as Down and Up's.
 - Tests: `picker.rs` (the boxes and every list, open or closed, never on a power button, the keyboard's button or a key in
-  any of the four designs, at 1280x720, 1920x1080, 800x1280 and 1024x600, the usual look, 1.5 times in high contrast and
+  any of the six designs, at 1280x720, 1920x1080, 800x1280 and 1024x600, the usual look, 1.5 times in high contrast and
   2.5 times, the keyboard shown or not; a tap finds the box and the row; the chosen row in the accent made readable),
   `a11y.rs` (the combo boxes, their options and a reader's clicks), and the end of
   `the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_picks_the_session_and_the_account` in
@@ -167,7 +219,8 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
   Enter go to a stand-in for greetd (a socket of the test's own, `GREETD_SOCK`), which records the account and the session it
   was asked to start. The test build alone reads `YGGDRASIL_GREETER_SESSIONS` (a folder of made-up session files) and takes
   Ctrl+T, Ctrl+P, Ctrl+U and Ctrl+N in `YGGDRASIL_GREETER_TEST_KEYS` as a finger's taps (on an empty corner, on the session
-  box, on the account box, on the first other name in the open list).
+  box, on the account box, on the first other name in the open list); Ctrl+B and Ctrl+X are taps on the box of the section on
+  restarts and on the black of another screen.
 
 ## Several screens
 
@@ -194,8 +247,9 @@ The sign-in (clock, account, password) is on the **main display** only; every ot
   it, at most 1 KiB, every line a comment or one of the three keys once, with names of 1 to 64 printable characters and a
   connector of letters, digits and `-`. Anything else and the whole file is ignored (`yggdrasil_conf::display::parse_system`).
 - The screens are not moved to the places in monitors.lua at the login screen: with all but the main one black nothing shows
-  where they are (the pointer is used only for the main screen's buttons, the drop-downs and the keyboard), and placing them would be an output configuration (a commit to the graphics
-  driver) at the login screen, the kind of change avoided on NVIDIA.
+  where they are (the pointer is used only for the main screen's buttons, the drop-downs and the keyboard; a click on the black
+  takes a question back, wherever it is), and placing them would be an output configuration (a commit to the graphics driver) at
+  the login screen, the kind of change avoided on NVIDIA.
 - Tests: the main screen from made-up screen lists (no choice, a choice, a choice not connected, odd places), the copy's
   parser with hostile input, the helper's writing, and `packages/lock/tests/greeter_screens.rs`: the greeter in cage with
   three headless screens, pixels checked (sign-in on exactly one screen, the others all black), in CI too.

@@ -37,6 +37,8 @@ test-auth = []
 
 [dependencies]
 yggdrasil-conf = { path = "../yggdrasil-conf" }
+# wallpapers that go through the day (daywall.rs)
+yggdrasil-daylight = { path = "../daylight" }
 # the screenshot tool's windows and the splash's "is the desktop up" (from the compositor)
 yggdrasil-wm = { path = "../wm" }
 wayland-client = "0.31"
@@ -45,7 +47,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 calloop = "0.14"
 calloop-wayland-source = "0.4"
 memmap2 = "0.9"
-rustix = { version = "1", features = ["fs", "shm"] }
+rustix = { version = "1", features = ["event", "fs", "shm"] }
 tiny-skia = "0.11"
 ab_glyph = "0.2"
 libc = "0.2"
@@ -63,3 +65,13 @@ zbus = "5"
 opt-level = 2
 lto = "thin"
 strip = true
+
+# (the tests draw every design in many sizes, and the drawing crates take most of that time without this)
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+[profile.dev.package.ab_glyph]
+opt-level = 3
+[profile.dev.package.ab_glyph_rasterizer]
+opt-level = 3

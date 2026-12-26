@@ -5,7 +5,8 @@
 //! name of a file in /usr/share/wayland-sessions (as other login screens list them), or a command; without one, the first session there.
 //! Down and Up switch user while nothing is typed; Enter signs in; Escape clears what was typed. Tab and Shift+Tab move the
 //! keyboard between the password field and the power buttons (power.rs: Suspend when the machine can, Restart, Shut down,
-//! bottom right; each asks once before logind does it). An account without a picture gets its initials in the accent colour.
+//! bottom right; each asks once before logind does it, and what stands in the way of the last two is said in a box, notice.rs).
+//! An account without a picture gets its initials in the accent colour.
 //! With several screens the sign-in is on the main display only and the others are black (screens.rs); which one is main comes
 //! from the latest sign-in's choice, /var/lib/yggdrasil/greeter/display.conf (`YGGDRASIL_GREETER_DISPLAY` overrides the path,
 //! for tests), read strictly and only when root owns it. The text size and high contrast come from
@@ -15,7 +16,7 @@
 //! or a tap presses (the login screen cannot know whether a 2-in-1 is folded: the button only).
 //! By touch (picker.rs, YGG-92): from the first touch on, drop-downs top left for the session (the list F2 goes through) and,
 //! with several accounts, the account; a tap opens the list, a tap on a name picks it.
-//! Exit status: 0 the session was started (greetd takes over), 2 setup problem.
+//! Exit status: 0 the session was started (greetd takes over), 1 the compositor ended the connection, 2 setup problem.
 
 // shared with the lock screen, which also reads its own lock.conf, wallpaper and avatar
 mod a11y;
@@ -23,11 +24,16 @@ mod a11y;
 mod design;
 mod draw;
 mod greetd;
+mod notice;
 mod osk;
 mod picker;
 mod power;
+#[allow(dead_code)] // there they stand still
+mod rain;
+mod readable;
 mod screens;
 mod state;
+mod wall;
 
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -67,6 +73,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::{
     zxdg_output_v1::{self, ZxdgOutputV1},
 };
 use xkbcommon::xkb;
+use yggdrasil_conf::hold::Answer;
 
 use greetd::{Fail, Greetd};
 use state::{Action, Key, Lock};
@@ -84,8 +91,10 @@ enum Msg {
     SignIn(Result<(), Fail>),
     /// Which power buttons logind offers.
     Offered(Vec<power::Act>),
-    /// logind's answer to a power button.
-    Power(power::Act, Result<(), String>),
+    /// What stands in the way of a restart or a shutdown: the end of the look that a power button began.
+    Found(Answer),
+    /// logind's answer to a power button. When it refused: why, if that is known.
+    Power(power::Act, Result<(), Option<String>>),
 }
 
 /// A key as the login screen understands it.
@@ -98,6 +107,8 @@ enum Press {
     /// F2: another session.
     Session,
     Key(Key),
+    /// A key that types nothing: Shift, Num Lock, the volume.
+    Other,
 }
 
 /// A connected screen: what wl_output and xdg-output say about it.
@@ -160,7 +171,11 @@ struct App {
     picks: picker::Hits,
     /// The power button that has the keyboard (None: the password field).
     focus: Option<usize>,
+    /// When the key, click or tap being handled was made (`made`); none for a screen reader's click.
+    made: Option<u32>,
+    /// What the power buttons have open, and where its box was last drawn, if it has one (notice.rs).
     confirm: power::Confirm,
+    notice_at: Option<picker::Rect>,
     /// The login screen for screen readers (a11y.rs).
     a11y: a11y::A11y,
     /// Pictures handed to the compositor that it has not given back yet (see MAX_IN_FLIGHT).
@@ -172,7 +187,8 @@ struct App {
     design: design::Design,
     /// Text size and high contrast from the login screen's copy of Settings > Accessibility (yggdrasil_conf::greeter).
     look: design::Look,
-    wallpaper: Option<Pixmap>,
+    characters: Option<design::Characters>,
+    wallpaper: Option<wall::Wall>,
     walls: std::collections::HashMap<(u32, u32), (Pixmap, Pixmap)>,
     /// The sessions to choose from (F2), and the chosen one.
     sessions: Vec<Session>,
@@ -183,7 +199,9 @@ struct App {
     done: Option<i32>,
     /// Tests only (feature `test-auth`): keys typed by themselves, one every half second, from YGGDRASIL_GREETER_TEST_KEYS
     /// (`\n` Enter, `\t` Tab, ESC Escape, Ctrl+O (U+000F) a click on the on-screen keyboard's button, Ctrl+T, Ctrl+P, Ctrl+U
-    /// and Ctrl+N a finger's taps on the drop-downs (see the timer in `main`), anything else as typed).
+    /// and Ctrl+N a finger's taps on the drop-downs, Ctrl+B one on the box and Ctrl+X one on the black (see the timer in
+    /// `main`), Ctrl+W a wait for the test: until the file YGGDRASIL_GREETER_TEST_GATE names is there, which is taken away
+    /// then; anything else as typed).
     #[cfg(feature = "test-auth")]
     test_keys: std::collections::VecDeque<char>,
 }
@@ -348,8 +366,10 @@ impl Dispatch<WlPointer, ()> for App {
             wl_pointer::Event::Leave { .. } => app.pointer_on_ui = false,
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => app.pointer_at = (surface_x, surface_y),
             // the left button
-            wl_pointer::Event::Button { button: 0x110, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } if app.pointer_on_ui => {
-                app.click(app.pointer_at.0 as f32, app.pointer_at.1 as f32)
+            wl_pointer::Event::Button { time, button: 0x110, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
+                app.made = Some(time);
+                app.click(app.pointer_on_ui, app.pointer_at.0 as f32, app.pointer_at.1 as f32);
+                app.made = None;
             }
             _ => {}
         }
@@ -359,8 +379,10 @@ impl Dispatch<WlPointer, ()> for App {
 impl Dispatch<WlTouch, ()> for App {
     fn event(app: &mut Self, _: &WlTouch, e: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         // a tap on the sign-in: the finger down presses what is under it (moves and lifts do nothing)
-        if let wl_touch::Event::Down { surface, x, y, .. } = e {
+        if let wl_touch::Event::Down { time, surface, x, y, .. } = e {
+            app.made = Some(time);
             app.touch_down(surface == app.ui, x as f32, y as f32);
+            app.made = None;
         }
     }
 }
@@ -387,7 +409,11 @@ impl Dispatch<WlKeyboard, ()> for App {
                     x.update_mask(mods_depressed, mods_latched, locked, 0, 0, group);
                 }
             }
-            wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => app.key(key),
+            wl_keyboard::Event::Key { time, key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => {
+                app.made = Some(time);
+                app.key(key);
+                app.made = None;
+            }
             _ => {}
         }
     }
@@ -433,7 +459,7 @@ impl App {
             0xff7f => {
                 // Num_Lock: the compositor turns its own round and tells it in the modifiers that follow
                 self.numlock.pressed();
-                return;
+                Press::Other
             }
             0xff09 => Press::Focus(1),  // Tab
             0xfe20 => Press::Focus(-1), // Shift+Tab (ISO_Left_Tab)
@@ -443,76 +469,81 @@ impl App {
             0xff0d | 0xff8d => Press::Key(Key::Enter),
             0xff08 => Press::Key(Key::Backspace),
             0xff1b => Press::Key(Key::Escape),
-            _ => match x.key_get_utf8(kc).chars().next() {
-                Some(c) => Press::Key(Key::Char(c)),
-                None => return,
-            },
+            _ => x.key_get_utf8(kc).chars().next().map_or(Press::Other, |c| Press::Key(Key::Char(c))),
         };
         self.press(p);
     }
 
+    /// A key pressed; what it changes is drawn once.
     fn press(&mut self, p: Press) {
         if self.busy {
             return;
         }
-        match p {
+        // Enter or Space on a power button presses it
+        if let (Press::Key(Key::Enter | Key::Char(' ')), Some(i)) = (p, self.focus) {
+            return self.activate(i);
+        }
+        // any other key is no answer: it takes back what the power buttons have open (one that types nothing only a box that
+        // asks nothing)
+        let gone = if p == Press::Other { self.confirm.touched() } else { self.confirm.cancel() };
+        let changed = match p {
             Press::Focus(by) => self.move_focus(by),
             Press::User(by) => self.switch_user(by),
             Press::Session => self.switch_session(),
-            // Enter or Space on a power button presses it
-            Press::Key(Key::Enter | Key::Char(' ')) if self.focus.is_some() => self.activate(self.focus.unwrap_or(0)),
             // Escape closes an open drop-down's list
             Press::Key(Key::Escape) if self.open.is_some() => {
                 self.open = None;
-                self.draw();
+                true
             }
             // Escape takes a question back and the keyboard to the field first; only then does it clear what was typed
-            Press::Key(Key::Escape) if self.focus.is_some() || self.confirm.asking(Instant::now()).is_some() => {
+            Press::Key(Key::Escape) if gone || self.focus.is_some() => {
                 self.focus = None;
-                self.confirm.cancel();
-                self.draw();
+                true
             }
-            Press::Key(k) => {
-                // typing goes to the field, wherever the keyboard was
-                let moved = self.focus.take().is_some() | self.confirm.cancel();
-                if moved {
-                    self.draw();
-                }
-                self.apply_key(k);
-            }
+            // typing goes to the field, wherever the keyboard was
+            Press::Key(k) => self.focus.take().is_some() | self.apply_key(k),
+            Press::Other => false,
+        };
+        if gone || changed {
+            self.draw();
         }
     }
 
-    /// Tab: the field, then each power button, then the field again (Shift+Tab the other way). A question is taken back.
-    fn move_focus(&mut self, by: i32) {
+    /// Tab: the field, then each power button, then the field again (Shift+Tab the other way). True when there is a button.
+    fn move_focus(&mut self, by: i32) -> bool {
         let n = self.power.len() as i32;
         if n == 0 {
-            return;
+            return false;
         }
         let at = self.focus.map_or(0, |i| i as i32 + 1);
         let next = (at + by).rem_euclid(n + 1);
         self.focus = (next > 0).then(|| next as usize - 1);
-        self.confirm.cancel();
-        self.draw();
+        true
     }
 
     /// A finger down at (x, y), on the sign-in (`on_ui`) or the black around it: it presses what is under it, and the first
     /// one shows the drop-downs (YGG-92), from then on.
     fn touch_down(&mut self, on_ui: bool, x: f32, y: f32) {
-        if on_ui {
-            self.click(x, y);
-        }
+        self.click(on_ui, x, y);
         if !self.touched {
             self.touched = true;
             self.draw();
         }
     }
 
-    /// A click or a tap on the sign-in at (x, y): a drop-down's box opens its list (closes it, when open), a name in the open
-    /// list picks it, anywhere else closes the list; else the keyboard's button shows or hides it, a key is pressed, a power
-    /// button presses it; anywhere else takes a question back.
-    fn click(&mut self, x: f32, y: f32) {
+    /// A click or a tap at (x, y) on the sign-in (`on_ui`), or on the black around it, where nothing is: a drop-down's box opens
+    /// its list (closes it, when open), a name in the open list picks it, anywhere else closes the list; else the keyboard's
+    /// button shows or hides it, a key is pressed, a power button presses it. A question is taken back by a click anywhere but
+    /// on its button and on its box, which lies over everything else.
+    fn click(&mut self, on_ui: bool, x: f32, y: f32) {
         if self.busy {
+            return;
+        }
+        let (x, y) = if on_ui { (x, y) } else { (-1.0, -1.0) };
+        if self.notice_at.is_some_and(|r| picker::inside(r, x, y)) {
+            if self.confirm.touched() {
+                self.draw();
+            }
             return;
         }
         if let Some(kind) = self.open {
@@ -553,6 +584,7 @@ impl App {
         } else {
             self.kb.shown = true;
         }
+        self.confirm.cancel();
         self.draw();
     }
 
@@ -560,40 +592,62 @@ impl App {
     fn press_cap(&mut self, cap: osk::Cap) {
         match self.kb.press(cap) {
             Some(k) => self.press(Press::Key(k)),
-            None => self.draw(),
+            None => {
+                self.confirm.cancel();
+                self.draw();
+            }
         }
     }
 
-    /// A power button pressed (pointer, Enter or a screen reader): the first press asks, the second does it through logind.
+    /// A power button pressed (pointer, Enter or a screen reader): the first press asks, the second does it (power.rs). What
+    /// logind, polkit and busctl are asked for is waited for on a thread of its own, never on the one that draws.
     fn activate(&mut self, i: usize) {
-        let Some(&act) = self.power.get(i) else { return };
+        let Some(&a) = self.power.get(i).filter(|_| !self.busy) else { return };
         self.focus = Some(i);
-        match self.confirm.press(act, Instant::now()) {
-            power::Step::Ask(a) => {
-                self.lock_state.message.clear();
-                self.a11y.say(a.question(), "dialog-information");
-                self.draw();
-            }
-            power::Step::Go(a) => {
-                self.lock_state.message.clear();
-                self.draw();
-                let tx = self.tx.clone();
-                // logind and polkit answer over D-Bus: never on the thread that draws
-                std::thread::spawn(move || {
-                    let r = power::run(a);
-                    let _ = tx.send(Msg::Power(a, r));
+        self.open = None;
+        let step = self.confirm.press(a, made(self.made, monotonic(), Instant::now()));
+        if step != power::Step::Nothing {
+            self.lock_state.message.clear();
+        }
+        let tx = self.tx.clone();
+        match step {
+            power::Step::Ask => return self.opened(),
+            power::Step::Look => drop(std::thread::spawn(move || tx.send(Msg::Found(power::look())))),
+            power::Step::Go => drop(std::thread::spawn(move || {
+                let done = power::run(a).map_err(|e| {
+                    eprintln!("yggdrasil-greeter: {}: {e}", a.word());
+                    power::why(a)
                 });
-            }
+                tx.send(Msg::Power(a, done))
+            })),
             power::Step::Nothing => {}
         }
+        self.draw();
     }
 
-    fn powered(&mut self, a: power::Act, r: Result<(), String>) {
-        if let Err(e) = r {
-            eprintln!("yggdrasil-greeter: {}: {e}", a.word());
-            self.lock_state.message = a.refused().into();
-            self.a11y.say(a.refused(), "dialog-warning");
+    /// Shows what the power buttons have open now, and has it read out.
+    fn opened(&mut self) {
+        // (first the box, then the words of it: a reader finds it where it is said to be)
+        self.draw();
+        let sound = if self.confirm.notice().is_some() { "dialog-warning" } else { "dialog-information" };
+        self.a11y.say(&self.confirm.says(), sound);
+    }
+
+    fn found(&mut self, answer: Answer) {
+        if self.confirm.answer(answer) {
+            self.opened();
+        }
+    }
+
+    fn powered(&mut self, a: power::Act, done: Result<(), Option<String>>) {
+        let Err(why) = done else { return };
+        self.lock_state.message = a.refused().into();
+        // (while a sign-in is checked nothing would close a box)
+        if why.is_some_and(|why| !self.busy && self.confirm.refused(a, why)) {
+            self.opened();
+        } else {
             self.draw();
+            self.a11y.say(a.refused(), "dialog-warning");
         }
     }
 
@@ -603,6 +657,7 @@ impl App {
             return;
         }
         self.open = if self.open == Some(kind) { None } else { Some(kind) };
+        self.confirm.cancel();
         self.draw();
     }
 
@@ -622,41 +677,40 @@ impl App {
             _ => {}
         }
         self.open = None;
+        self.confirm.cancel();
         self.draw();
     }
 
-    /// F2: the next session, when more than one is installed.
-    fn switch_session(&mut self) {
-        if self.busy || self.sessions.len() < 2 {
-            return;
+    /// F2: the next session, when more than one is installed. True then.
+    fn switch_session(&mut self) -> bool {
+        if self.sessions.len() < 2 {
+            return false;
         }
         self.sess_sel = (self.sess_sel + 1) % self.sessions.len();
-        self.draw();
+        true
     }
 
-    fn switch_user(&mut self, by: i32) {
-        if self.busy || self.lock_state.dots() > 0 || self.users.len() < 2 {
-            return;
+    /// Down and Up: another account, when there is one and nothing is typed. True then.
+    fn switch_user(&mut self, by: i32) -> bool {
+        if self.lock_state.dots() > 0 || self.users.len() < 2 {
+            return false;
         }
         let n = self.users.len() as i32;
         self.sel = ((self.sel as i32 + by).rem_euclid(n)) as usize;
         self.lock_state.message.clear();
-        self.draw();
+        true
     }
 
-    fn apply_key(&mut self, k: Key) {
-        if self.busy {
-            return;
-        }
+    /// A key for the password field. True when there is something new to see.
+    fn apply_key(&mut self, k: Key) -> bool {
         match self.lock_state.key(k, Instant::now()) {
-            Action::Nothing => {}
-            Action::Redraw => self.draw(),
+            Action::Nothing => return false,
+            Action::Redraw => {}
             Action::Submit(mut pw) => {
                 let chosen = &self.sessions[self.sess_sel];
                 let (user, cmd, env, tx) = (self.users[self.sel].name.clone(), chosen.cmd.clone(), chosen.env.clone(), self.tx.clone());
                 self.busy = true;
                 self.lock_state.message = "Signing in".into();
-                self.draw();
                 // PAM can take a while (and waits on purpose after a wrong password): never on the thread that draws
                 std::thread::spawn(move || {
                     let r = Greetd::connect().map_err(Fail::Other).and_then(|mut g| g.login(&user, &pw, &cmd, &env));
@@ -665,6 +719,7 @@ impl App {
                 });
             }
         }
+        true
     }
 
     fn answered(&mut self, r: Result<(), Fail>) {
@@ -694,7 +749,7 @@ impl App {
         let Some(mut pix) = Pixmap::new(w, h) else { return };
         let key = (w, h);
         if !self.walls.contains_key(&key) {
-            if let Some(c) = self.wallpaper.as_ref().and_then(|p| design::cover(p, w, h)) {
+            if let Some(c) = self.wallpaper.as_ref().and_then(|p| p.cover(w, h, (w, h))) {
                 if let Some(b) = design::blur(&c) {
                     self.walls.insert(key, (c, b));
                 }
@@ -702,9 +757,11 @@ impl App {
         }
         let (time, date) = design::clock_text();
         let user = &self.users[self.sel];
-        let asking = self.confirm.asking(Instant::now());
-        // the question of a power button, else what went wrong, else (nothing typed) the session and the keys
+        let asking = self.confirm.asking();
+        // the question of a power button, else what went wrong, else (nothing typed) the session and the keys; none beside a box, which
+        // says all of its own and may lie over the line
         let (message, hint) = match asking {
+            _ if self.confirm.notice().is_some() => (String::new(), false),
             Some(a) => (a.how_to_answer(), true),
             None if !self.lock_state.message.is_empty() => (self.lock_state.message.clone(), false),
             None if self.lock_state.dots() == 0 => (hint_text(&self.sessions, self.sess_sel, self.users.len()), true),
@@ -732,10 +789,14 @@ impl App {
             blurred: self.walls.get(&key).map(|x| &x.1),
             avatar: user.avatar.as_ref(),
             initials: user.initials.as_deref(),
-            accent: design::accent(),
+            accent: design::accent(None),
             power: &buttons,
             field_focus: self.focus.is_none(),
             look: self.look,
+            characters: self.characters.as_ref(),
+            falling: false,
+            // (the drop-downs in the top left corner are drawn for a dark ground)
+            evening: true,
         };
         self.hits = design::paint_all(self.design, &mut pix, &scene, &self.kb);
         // the power buttons are drawn above the keyboard while it shows
@@ -755,7 +816,14 @@ impl App {
             self.open = None;
         }
         self.picks = picker::layout(&self.fonts, w as f32, self.hits.design_h, &pickers, self.open, k);
+        picker::ground(&mut pix, &self.picks, self.design, &self.look);
         picker::draw(&mut pix, &self.fonts, &pickers, &self.picks, self.open, &self.look, scene.accent);
+        // over all of it what the power buttons have to say
+        self.notice_at = self.confirm.notice().map(|n| {
+            let placed = notice::layout(&self.fonts, n, w as f32, h as f32, self.hits.design_h, &self.look);
+            notice::draw(&mut pix, &scene, n, &placed);
+            placed.rect
+        });
         self.a11y.show(a11y::Shown {
             window: "Sign in".into(),
             user: user.name.clone(),
@@ -769,6 +837,7 @@ impl App {
             account: self.sel,
             accounts_open: self.open == Some(picker::Pick::Account),
             accounts,
+            notice: self.confirm.notice().map_or(vec![], notice::Notice::words),
         });
         let stride = w * 4;
         let size = (stride * h) as usize;
@@ -799,7 +868,24 @@ impl App {
         if let Some(b) = old {
             b.destroy();
         }
+        self.confirm.shown(Instant::now());
     }
+}
+
+/// When an input was made: a press that waited while pictures were drawn is an answer to what was on the screen then, not to what
+/// is there now. Its own `time` is in milliseconds of the monotonic clock (libinput's, as cage and Yggdrasil's compositor hand it
+/// on); one that is not of the last minute by that clock is of another, and then it counts from when it is handled.
+fn made(time: Option<u32>, clock: u32, now: Instant) -> Instant {
+    let ago = Duration::from_millis(time.map_or(0, |t| clock.wrapping_sub(t)).into());
+    now.checked_sub(ago).filter(|_| ago < Duration::from_secs(60)).unwrap_or(now)
+}
+
+/// The monotonic clock as inputs have it.
+fn monotonic() -> u32 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the clock is there on every Linux, and `t` is written before it is read
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    (t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000) as u32
 }
 
 /// Num Lock at the login screen. The compositor owns the keyboard and tells its own Num Lock: cage's is off, Yggdrasil's own
@@ -1093,7 +1179,7 @@ fn main() {
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_file())
         .or_else(yggdrasil_conf::integrations::default_wallpaper)
-        .and_then(|p| design::load_picture(&p));
+        .and_then(|p| wall::Wall::load(&p));
     // the test build may name a folder of made-up sessions (YGGDRASIL_GREETER_SESSIONS); the real one reads only the system's
     #[cfg(feature = "test-auth")]
     let sessions_dir = std::env::var_os("YGGDRASIL_GREETER_SESSIONS").map_or_else(|| std::path::PathBuf::from(SESSIONS), Into::into);
@@ -1124,6 +1210,7 @@ fn main() {
     });
     let (click_tx, clicks) = channel::<a11y::Clicked>();
     let a11y = a11y::A11y::new(a11y::Shown { window: "Sign in".into(), user: users[0].name.clone(), ..Default::default() }, Some(click_tx));
+    let design = conf("design").and_then(|d| design::Design::parse(&d)).unwrap_or(design::Design::Split);
     let mut app = App {
         qh: qh.clone(),
         conn: conn.clone(),
@@ -1154,14 +1241,17 @@ fn main() {
         open: None,
         picks: picker::Hits::default(),
         focus: None,
+        made: None,
         confirm: power::Confirm::default(),
+        notice_at: None,
         a11y,
         in_flight: 0,
         users,
         sel: 0,
         lock_state: Lock::default(),
         fonts,
-        design: conf("design").and_then(|d| design::Design::parse(&d)).unwrap_or(design::Design::Split),
+        design,
+        characters: design.characters(design::accent(None)),
         look: design::Look::of(&accessibility()),
         wallpaper,
         walls: Default::default(),
@@ -1199,7 +1289,8 @@ fn main() {
                 (app.power, app.power_known) = (acts, true);
                 app.draw();
             }
-            ChanEvent::Msg(Msg::Power(a, r)) => app.powered(a, r),
+            ChanEvent::Msg(Msg::Found(answer)) => app.found(answer),
+            ChanEvent::Msg(Msg::Power(a, done)) => app.powered(a, done),
             ChanEvent::Closed => {}
         })
         .unwrap_or_else(|_| die("no channel"));
@@ -1224,8 +1315,11 @@ fn main() {
     event_loop
         .handle()
         .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app| {
-            app.confirm.expire(Instant::now());
-            app.draw(); // the clock, and a question taken back after a while
+            if app.confirm.tick(Instant::now()) {
+                app.opened();
+            } else {
+                app.draw(); // the clock, and a question or a box that goes after a while
+            }
             TimeoutAction::ToDuration(Duration::from_secs(1))
         })
         .unwrap_or_else(|_| die("no timer"));
@@ -1238,14 +1332,17 @@ fn main() {
                     // a click in the middle of the keyboard's button, where it was drawn
                     Some('\u{f}') => {
                         let (x, y, w, h) = app.hits.osk_button;
-                        app.click(x + w / 2.0, y + h / 2.0);
+                        app.click(true, x + w / 2.0, y + h / 2.0);
                     }
                     // a finger (YGG-92): Ctrl+T on the sign-in's top left corner, where nothing is; Ctrl+P on the session
                     // drop-down and Ctrl+U on the account one, where they were drawn; Ctrl+N on the first name in the open
-                    // list that is not the chosen one. One not drawn yet is tried again at the next tick.
+                    // list that is not the chosen one; Ctrl+B on the middle of the power buttons' box; Ctrl+X on the black of
+                    // another screen. One not drawn yet is tried again at the next tick.
                     Some('\u{14}') => app.touch_down(true, 2.0, 2.0),
-                    Some(c @ ('\u{10}' | '\u{15}' | '\u{e}')) => {
+                    Some('\u{18}') => app.touch_down(false, 2.0, 2.0),
+                    Some(c @ ('\u{10}' | '\u{15}' | '\u{e}' | '\u{2}')) => {
                         let target = match c {
+                            '\u{2}' => app.notice_at,
                             '\u{e}' => {
                                 let chosen = if app.open == Some(picker::Pick::Account) { app.sel } else { app.sess_sel };
                                 app.picks.rows.iter().find(|r| r.0 != chosen).map(|r| r.1)
@@ -1258,6 +1355,11 @@ fn main() {
                         match target {
                             Some((x, y, w, h)) => app.touch_down(true, x + w / 2.0, y + h / 2.0),
                             None => app.test_keys.push_front(c),
+                        }
+                    }
+                    Some('\u{17}') => {
+                        if !std::env::var_os("YGGDRASIL_GREETER_TEST_GATE").is_some_and(|f| std::fs::remove_file(f).is_ok()) {
+                            app.test_keys.push_front('\u{17}');
                         }
                     }
                     Some(c) => app.press(match c {
@@ -1274,6 +1376,10 @@ fn main() {
         .unwrap_or_else(|_| die("no timer"));
     let status = loop {
         if event_loop.dispatch(Some(Duration::from_millis(200)), &mut app).is_err() {
+            break 1;
+        }
+        // ended by the compositor for a mistake in the protocol (the Wayland source tells the loop only of the socket's errors)
+        if conn.protocol_error().is_some() {
             break 1;
         }
         if let Some(code) = app.done {
@@ -1334,6 +1440,25 @@ mod session_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_press_counts_from_when_it_was_made() {
+        let now = Instant::now();
+        let ago = |time, clock| now - made(time, clock, now);
+        assert_eq!(ago(Some(10_000), 10_700), Duration::from_millis(700));
+        assert_eq!(ago(Some(u32::MAX - 99), 200), Duration::from_millis(300), "the clock begins anew every seven weeks");
+        // a reader's click has no time, and a compositor may have a clock of its own
+        for (time, clock) in [(None, 5), (Some(5), 5), (Some(90_000), 10_000), (Some(0), 60_000)] {
+            assert_eq!(ago(time, clock), Duration::ZERO, "{time:?} by {clock}");
+        }
+        // what waited while the question was drawn is no answer to it
+        let mut c = power::Confirm::default();
+        c.press(power::Act::Suspend, now);
+        c.shown(now);
+        let later = now + Duration::from_secs(2);
+        assert_eq!(c.press(power::Act::Suspend, made(Some(8_000), 10_100, later)), power::Step::Nothing);
+        assert_eq!(c.press(power::Act::Suspend, made(Some(9_000), 10_100, later)), power::Step::Go);
+    }
 
     #[test]
     fn the_number_pad_types_digits_with_num_lock_set_and_the_key_turns_it_round() {

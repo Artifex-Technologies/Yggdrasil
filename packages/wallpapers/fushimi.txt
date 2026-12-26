@@ -1,0 +1,15 @@
+title = Fushimi
+place = Fushimi, Kyoto
+figure = Kitsune, the fox
+about = Red gates climb the hill of Fushimi Inari, the shrine whose messengers are foxes. The pagoda belongs to the temple Daigo-ji, which stands some way off in the same part of Kyoto.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://www.gov-online.go.jp/eng/publicity/book/hlj/html/202010/202010_07_en.html
+source = https://en.wikipedia.org/wiki/Daigo-ji
+enlarge = whole
+middle = 590
+middle_down = 190
+tint = #111d3c
+accent = #ffb8a2
+strong = #ff8f74
+day = fushimi.day

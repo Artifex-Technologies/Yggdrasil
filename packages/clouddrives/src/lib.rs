@@ -19,6 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// The list's file name, in Yggdrasil's settings folder.
 pub const LIST_FILE: &str = "cloud-drives.conf";
@@ -191,6 +192,11 @@ pub fn valid_name(name: &str) -> bool {
         && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
 }
 
+/// The same for a new one. A dash at the end makes a name that rclone refuses to mount.
+pub fn valid_new_name(name: &str) -> bool {
+    valid_name(name) && !name.ends_with('-')
+}
+
 /// A folder a drive may be mounted at or listed from: absolute, not `/`, no `..`, and none of the characters a unit file or the
 /// list would have to escape (`"`, `\`, control characters).
 pub fn valid_path(p: &Path) -> bool {
@@ -287,6 +293,8 @@ pub struct Paths {
     /// systemd's folder for the user's own units.
     pub units: PathBuf,
     pub home: PathBuf,
+    /// This session's folder for sockets and the like.
+    pub run: PathBuf,
 }
 
 impl Paths {
@@ -295,9 +303,14 @@ impl Paths {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
         let config =
             std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
-        Paths { list: yggdrasil_conf::dirs::config().join(LIST_FILE), units: config.join("systemd/user"), home }
+        let run = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| PathBuf::from("/nonexistent"), PathBuf::from);
+        Paths { list: yggdrasil_conf::dirs::config().join(LIST_FILE), units: config.join("systemd/user"), home, run }
     }
 }
+
+/// Held while the list, the folders in it or rclone's settings are looked at and then changed: of two changes at once one could undo the
+/// other.
+static TURN: Mutex<()> = Mutex::new(());
 
 /// The list as saved (empty when there is none).
 pub fn load(paths: &Paths) -> Vec<Drive> {
@@ -392,6 +405,11 @@ fn sd_arg(s: &str) -> String {
     format!("\"{}\"", s.replace('%', "%%").replace('$', "$$"))
 }
 
+/// What rclone is told to do in the unit.
+fn mount_args(name: &str, mount: &Path) -> String {
+    format!(" mount {name}: {} --vfs-cache-mode full --dir-cache-time 5m", sd_arg(&mount.to_string_lossy()))
+}
+
 /// The unit that mounts remote `name` at `mount`, with rclone and fusermount3 at the paths given. None for a name or path that is
 /// not allowed.
 pub fn unit_text(name: &str, mount: &Path, rclone: &Path, fusermount: &Path) -> Option<String> {
@@ -414,7 +432,7 @@ pub fn unit_text(name: &str, mount: &Path, rclone: &Path, fusermount: &Path) -> 
          [Service]\n\
          Type=notify\n\
          ExecStartPre=/usr/bin/mkdir -p {m}\n\
-         ExecStart={rc} mount {name}: {m} --vfs-cache-mode full --dir-cache-time 5m\n\
+         ExecStart={rc}{mounts}\n\
          ExecStop={fm} -u {m}\n\
          Restart=on-failure\n\
          RestartSec=30\n\
@@ -422,6 +440,7 @@ pub fn unit_text(name: &str, mount: &Path, rclone: &Path, fusermount: &Path) -> 
          [Install]\n\
          WantedBy=default.target\n",
         mount = mount.display(),
+        mounts = mount_args(name, mount),
     ))
 }
 
@@ -439,6 +458,58 @@ pub fn write_unit(paths: &Paths, d: &Drive, rclone: &Path, fusermount: &Path) ->
     }
     write_file(&file, &text).map_err(|e| format!("could not write {}: {e}", file.display()))?;
     Ok(true)
+}
+
+/// Whether the drive's unit mounts it as the one written here does. Of one that somebody wrote or changed by hand it is not known what
+/// it mounts, and how.
+pub fn own_unit(paths: &Paths, d: &Drive) -> bool {
+    let unit = unit_name(&d.name);
+    let text = std::fs::read_to_string(paths.units.join(&unit)).unwrap_or_default();
+    // systemd reads the folder of this unit, and one for each part of its name that ends in a dash (`systemctl --user edit`)
+    let stem = unit.trim_end_matches(".service");
+    let changes = |s: &str| std::fs::read_dir(paths.units.join(format!("{s}.service.d"))).into_iter().flatten().flatten();
+    let changed = |s: &str| changes(s).any(|f| f.path().extension().is_some_and(|e| e == "conf"));
+    text.lines().any(|l| l.starts_with("ExecStart=") && l.ends_with(&mount_args(&d.name, d.path())))
+        && !stem.match_indices('-').map(|(i, _)| &stem[..=i]).chain([stem]).any(changed)
+}
+
+// ------------------------------------------------------------------------------------------------ the folder
+
+/// Another drive that has the same folder as `d`, or one in it or around it: of a file that is saved there nobody can say for which of
+/// the two it is. What is mounted somewhere else (another cloud drive, a share) is not asked: it may not answer.
+pub fn clash<'a>(mountinfo: &str, drives: &'a [Drive], d: &Drive) -> Option<&'a Drive> {
+    // what is not there yet will be in a folder that may be reached by a link
+    let real = |p: &Path| p.ancestors().find_map(|a| Some(a.canonicalize().ok()?.join(p.strip_prefix(a).ok()?))).unwrap_or(p.into());
+    let mine = real(d.path());
+    let mut away = mount_points(mountinfo);
+    away.retain(|m| !mine.starts_with(m));
+    drives.iter().filter(|o| o.name != d.name).find(|o| {
+        let there = o.path();
+        let other = if away.iter().any(|m| there.starts_with(m)) { there.into() } else { real(there) };
+        other.starts_with(&mine) || mine.starts_with(&other)
+    })
+}
+
+/// Whether a new drive may have its folder; Err says why not. What a person keeps in a folder is never for the cloud.
+pub fn check_folder(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<(), String> {
+    // Proton Drive's is its own before it is added, too
+    let drives: Vec<Drive> = load(paths).into_iter().chain([proton_drive(&paths.home)]).collect();
+    if let Some(o) = clash(&sys.mountinfo(), &drives, d) {
+        return Err(format!("That is the folder of {}, or one of the two is inside the other. Choose another folder.", o.label()));
+    }
+    match std::fs::read_dir(d.path()).map(|mut files| files.next().is_none()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("That folder has something in it. Choose an empty one, or one that is not there yet.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => Err("That is a file. Choose a folder.".into()),
+        Err(e) => Err(format!("That folder cannot be opened: {e}")),
+    }
+}
+
+/// Why a drive stays off although it was to be mounted, where Minos' step before the mount left it in words.
+pub fn why(paths: &Paths, d: &Drive) -> Option<String> {
+    let file = paths.run.join(d.unit()?).with_extension("why");
+    Some(std::fs::read_to_string(file).ok()?.trim().to_string()).filter(|w| !w.is_empty())
 }
 
 // ------------------------------------------------------------------------------------------------ state
@@ -632,6 +703,13 @@ fn systemctl(sys: &dyn Sys, args: &[&str]) -> Result<(), String> {
     sys.act("systemctl", &all)
 }
 
+/// Stops a unit. rclone may end with an error when it is told to, and a unit that failed is read as a drive that could not be mounted.
+fn stop(sys: &dyn Sys, unit: &str) -> Result<(), String> {
+    systemctl(sys, &["stop", unit])?;
+    let _ = systemctl(sys, &["reset-failed", unit]);
+    Ok(())
+}
+
 /// Mounts a remote: writes its unit (the first time), and starts it. Returns when systemd has started it (the mount itself
 /// may take a few seconds more; the state says when it is there).
 pub fn mount(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<(), String> {
@@ -642,13 +720,13 @@ pub fn mount(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<(), String> {
     }
     // a mount that kept failing may have hit its retry limit: cleared, so this start is a fresh one
     let _ = systemctl(sys, &["reset-failed", &unit]);
-    systemctl(sys, &["start", &unit]).map_err(|e| format!("could not mount {}: {e}", d.label()))
+    systemctl(sys, &["start", &unit]).map_err(|e| format!("could not mount {}: {}", d.label(), why(paths, d).unwrap_or(e)))
 }
 
 /// Unmounts a remote (its unit stops; the files stay in the cloud and in rclone's cache).
 pub fn unmount(sys: &dyn Sys, d: &Drive) -> Result<(), String> {
     let unit = d.unit().ok_or("a folder is not mounted")?;
-    systemctl(sys, &["stop", &unit]).map_err(|e| format!("could not unmount {}: {e}", d.label()))
+    stop(sys, &unit).map_err(|e| format!("could not unmount {}: {e}", d.label()))
 }
 
 /// "Mount at sign-in": the unit is enabled (written first when needed) or disabled. It is not started or stopped by this.
@@ -663,13 +741,61 @@ pub fn set_at_login(sys: &dyn Sys, paths: &Paths, d: &Drive, on: bool) -> Result
     systemctl(sys, &[if on { "enable" } else { "disable" }, &unit])
 }
 
-/// Removes a drive from this computer: for a remote its unit is stopped, disabled and (when it is ours) deleted, its rclone remote
-/// is deleted and its empty mount folder removed; then it leaves the list. Files in the cloud, and files in a folder, are never
-/// touched (an empty folder is removed with rmdir, which cannot remove anything in it).
-pub fn remove(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<(), String> {
+/// Where files wait for a cloud, in the folder for programs' data: Minos sets them aside there, in a folder with the drive's name, and
+/// Proton Drive's by themselves. (Those on another disk wait on that disk.)
+pub const WAITING: &str = "minos/cloud-waiting";
+pub const PROTON_WAITING: &str = "minos/proton-waiting";
+
+/// Whether there are any, `data` being that folder: Minos makes a folder for each time that it sets files aside.
+pub fn files_wait(data: &Path) -> bool {
+    let folders = |p: PathBuf| {
+        let all = std::fs::read_dir(p).into_iter().flatten().flatten();
+        all.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path())
+    };
+    folders(data.join(WAITING)).flat_map(folders).chain(folders(data.join(PROTON_WAITING))).next().is_some()
+}
+
+/// What waits for a drive and is not in the cloud yet: how many files, and the folders they are moved to before the drive is removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    pub files: usize,
+    pub to: Vec<PathBuf>,
+}
+
+/// Asks Minos, which looks after such files. None without it, and when it is too old to know: they stay where they are then.
+pub fn not_in(sys: &dyn Sys, d: &Drive) -> Option<Left> {
+    let said: serde_json::Value = serde_json::from_str(&sys.run("minos-cloud", &of_drive("not-in", d)?)?).ok()?;
+    let to = said["to"].as_array()?.iter().filter_map(|to| Some(to.as_str()?.into())).collect();
+    Some(Left { files: said["files"].as_u64()? as usize, to })
+}
+
+/// A command of minos-cloud for a remote.
+fn of_drive<'a>(what: &'a str, d: &'a Drive) -> Option<[&'a str; 4]> {
+    Some([what, &d.name, d.provider()?, d.path().to_str()?])
+}
+
+/// Has them moved there: rclone and Minos would send them into the next drive that gets this name.
+fn move_out(sys: &dyn Sys, d: &Drive) -> Result<(), String> {
+    let args = of_drive("move-out", d).ok_or("nothing waits for a folder")?;
+    sys.act("minos-cloud", &args).map_err(|e| format!("could not move what is not in {} yet: {e}", d.label()))
+}
+
+/// Removes a drive from this computer: for a remote its unit is stopped, what is not in the cloud yet is moved out (and returned), its
+/// unit is disabled and (when it is ours) deleted, its rclone remote is deleted and its empty mount folder removed; then it leaves the
+/// list. Files in the cloud, and files in a folder, are never touched (an empty folder is removed with rmdir, which cannot remove
+/// anything in it).
+pub fn remove(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<Option<Left>, String> {
+    let mut left = None;
     if let Kind::Remote { mount, .. } = &d.kind {
         let unit = d.unit().unwrap_or_default();
-        let _ = systemctl(sys, &["stop", &unit]);
+        let _ = stop(sys, &unit);
+        if mount_points(&sys.mountinfo()).iter().any(|m| m == mount) {
+            return Err(format!("{} is still mounted (a program may have a file open in it); close it and try again", d.label()));
+        }
+        left = not_in(sys, d);
+        if left.is_some() {
+            move_out(sys, d)?;
+        }
         let _ = systemctl(sys, &["disable", &unit]);
         if !d.is_proton() {
             let file = paths.units.join(&unit);
@@ -678,24 +804,35 @@ pub fn remove(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<(), String> {
                 let _ = systemctl(sys, &["daemon-reload"]);
             }
         }
-        if mount_points(&sys.mountinfo()).iter().any(|m| m == mount) {
-            return Err(format!("{} is still mounted (a program may have a file open in it); close it and try again", d.label()));
-        }
+        let _turn = TURN.lock();
         sys.act("rclone", &["config", "delete", &d.name, "--ask-password=false"])
             .map_err(|e| format!("rclone could not forget {}: {e}", d.label()))?;
         let _ = std::fs::remove_dir(mount);
     }
+    let _turn = TURN.lock();
     let mut list = load(paths);
     list.retain(|x| x.name != d.name);
-    save(paths, &list).map_err(|e| format!("could not save the list: {e}"))
+    save(paths, &list).map_err(|e| format!("could not save the list: {e}"))?;
+    Ok(left.filter(|l| l.files > 0))
 }
 
-/// Adds a drive to the list (one with the same name is replaced).
-pub fn add(paths: &Paths, d: Drive) -> Result<(), String> {
+/// Adds a drive to the list (one with the same name is replaced). A remote gets a folder of its own, and nothing of an earlier one of its
+/// name: what still waits for that is moved out first, and returned.
+pub fn add(sys: &dyn Sys, paths: &Paths, d: Drive) -> Result<Option<Left>, String> {
+    let _turn = TURN.lock();
+    let mut left = None;
+    if matches!(d.kind, Kind::Remote { .. }) {
+        check_folder(sys, paths, &d)?;
+        left = not_in(sys, &d).filter(|l| l.files > 0);
+        if left.is_some() {
+            move_out(sys, &d)?;
+        }
+    }
     let mut list = load(paths);
     list.retain(|x| x.name != d.name);
     list.push(d);
-    save(paths, &list).map_err(|e| format!("could not save the list: {e}"))
+    save(paths, &list).map_err(|e| format!("could not save the list: {e}"))?;
+    Ok(left)
 }
 
 /// rclone's own sign-in for a new remote: `rclone config create NAME TYPE`, with `--all` (every question asked) for a provider
@@ -802,7 +939,12 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ygg-clouddrives-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        Paths { list: root.join("config/yggdrasil").join(LIST_FILE), units: root.join("config/systemd/user"), home: root.join("home") }
+        Paths {
+            list: root.join("config/yggdrasil").join(LIST_FILE),
+            units: root.join("config/systemd/user"),
+            home: root.join("home"),
+            run: root.join("run"),
+        }
     }
 
     fn gdrive(home: &Path) -> Drive {
@@ -838,6 +980,8 @@ mod tests {
         for bad in ["", "-x", "_x", "has space", "dot.name", "slash/x", "ünï", &"x".repeat(33)] {
             assert!(!valid_name(bad), "{bad:?}");
         }
+        // rclone takes no name with a dash at its end. One that is in the list already stays there
+        assert!(["work-2", "a--b", "a_"].iter().all(|n| valid_new_name(n)) && !valid_new_name("work-") && valid_name("work-"));
         assert!(valid_path(Path::new("/home/me/Cloud/My Drive")));
         for bad in ["relative", "/", "/home/me/../x", "/home/\"q\"", "/home/back\\slash", "/home/new\nline"] {
             assert!(!valid_path(Path::new(bad)), "{bad:?}");
@@ -928,6 +1072,143 @@ mod tests {
         assert!(unit_text("x", Path::new("rel"), Path::new("/usr/bin/rclone"), Path::new("/f")).is_none());
     }
 
+    /// One that somebody wrote or changed by hand may mount something else, or be there to read only.
+    #[test]
+    fn the_unit_is_known_as_the_one_written_here() {
+        let paths = temp_paths("own");
+        let d = gdrive(&paths.home);
+        assert!(!own_unit(&paths, &d), "there is none");
+        write_unit(&paths, &d, Path::new("/opt/rclone"), Path::new("/usr/bin/fusermount3")).unwrap();
+        assert!(own_unit(&paths, &d));
+        let file = paths.units.join(unit_name(&d.name));
+        let text = std::fs::read_to_string(&file).unwrap();
+        for (from, to) in
+            [("mount GoogleDrive:", "mount other:"), ("Cloud/GoogleDrive\" --vfs", "Cloud/Other\" --vfs"), (" 5m\n", " 5m --read-only\n")]
+        {
+            std::fs::write(&file, text.replace(from, to)).unwrap();
+            assert!(text.contains(from) && !own_unit(&paths, &d), "{to}");
+        }
+        std::fs::write(&file, &text).unwrap();
+        let elsewhere = Drive { kind: Kind::Remote { provider: "drive".into(), mount: paths.home.join("elsewhere") }, ..d.clone() };
+        assert!(!own_unit(&paths, &elsewhere), "the list has another folder");
+        // what `systemctl --user edit` leaves beside it, for this one or for all whose names begin like it
+        let dashes = Drive { name: "a-b".into(), ..d.clone() };
+        write_unit(&paths, &dashes, Path::new("/usr/bin/rclone"), Path::new("/usr/bin/fusermount3")).unwrap();
+        for (d, stem) in
+            [(&d, "yggdrasil-cloud-GoogleDrive"), (&dashes, "yggdrasil-cloud-a-"), (&dashes, "yggdrasil-cloud-"), (&d, "yggdrasil-")]
+        {
+            let beside = paths.units.join(format!("{stem}.service.d"));
+            std::fs::create_dir_all(&beside).unwrap();
+            std::fs::write(beside.join("override.conf~"), "").unwrap();
+            assert!(own_unit(&paths, d), "nothing is changed by that: {stem}");
+            std::fs::write(beside.join("override.conf"), "[Service]\nEnvironment=RCLONE_READ_ONLY=true\n").unwrap();
+            assert!(!own_unit(&paths, d), "{stem}");
+            std::fs::remove_dir_all(beside).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+    }
+
+    /// Settings does several things at once, each in a thread of its own.
+    #[test]
+    fn of_several_changes_at_once_none_undoes_another() {
+        let paths = temp_paths("at-once");
+        let drive =
+            |name: String, folder: &str| Drive { name, kind: Kind::Remote { provider: "drive".into(), mount: paths.home.join(folder) } };
+        let old: Vec<Drive> = (0..12).map(|i| drive(format!("old{i}"), &format!("old{i}"))).collect();
+        save(&paths, &old).unwrap();
+        let new = |i: usize, folder: &str| add(&Fake::default(), &paths, drive(format!("{folder}-{i}"), folder));
+        std::thread::scope(|s| {
+            for (i, old) in old.iter().enumerate() {
+                s.spawn(|| remove(&Fake::default(), &paths, old).unwrap());
+                s.spawn(move || new(i, &format!("new{i}")).unwrap());
+            }
+        });
+        let mut now: Vec<String> = load(&paths).into_iter().map(|d| d.name).collect();
+        now.sort_by_key(|n| n.split_once('-').and_then(|(_, i)| i.parse::<usize>().ok()));
+        assert_eq!(now, (0..12).map(|i| format!("new{i}-{i}")).collect::<Vec<_>>());
+        // and of several that want one folder one gets it
+        let got = std::thread::scope(|s| {
+            let all: Vec<_> = (0..12).map(|i| s.spawn(move || new(i, "same").is_ok())).collect();
+            all.into_iter().filter_map(|t| t.join().ok()).filter(|ok| *ok).count()
+        });
+        assert_eq!(got, 1);
+        let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+    }
+
+    #[test]
+    fn a_new_drive_gets_a_folder_that_is_empty_and_only_its_own() {
+        let (paths, f) = (temp_paths("free"), Fake::default());
+        let at = |name: &str, folder: &str| Drive {
+            name: name.into(),
+            kind: Kind::Remote { provider: "drive".into(), mount: paths.home.join(folder) },
+        };
+        let sync = Drive { name: "Nextcloud".into(), kind: Kind::Folder { path: paths.home.join("Nextcloud") } };
+        let drives = [at("work", "Cloud/work"), sync];
+        save(&paths, &drives).unwrap();
+        std::fs::create_dir_all(paths.home.join("Cloud/work")).unwrap();
+        std::fs::create_dir_all(paths.home.join("Empty")).unwrap();
+        std::fs::create_dir_all(paths.home.join("Stuff/of mine")).unwrap();
+        std::fs::write(paths.home.join("file"), "").unwrap();
+        std::os::unix::fs::symlink(paths.home.join("Cloud"), paths.home.join("link")).unwrap();
+        for free in ["Cloud/new", "Empty", "not there/yet", "Cloud/work2"] {
+            assert_eq!(check_folder(&f, &paths, &at("new", free)), Ok(()), "{free}");
+        }
+        for (folder, why) in [
+            ("Stuff", "has something in it"),
+            ("file", "is a file"),
+            ("Cloud/work", "work"),
+            ("Cloud/work/in it", "work"),
+            ("Cloud", "work"),
+            ("link/work", "work"),
+            ("link/work/new", "work"),
+            ("Nextcloud/new", "Nextcloud"),
+            // also before it is added
+            ("ProtonDrive/new", "Proton Drive"),
+        ] {
+            let said = check_folder(&f, &paths, &at("new", folder)).unwrap_err();
+            assert!(said.contains(why), "{folder}: {said}");
+        }
+        // the same drive once more is no other one
+        assert_eq!(clash("", &drives, &at("work", "Cloud/work")), None);
+        assert_eq!(clash("", &drives, &at("other", "Cloud/work")).map(|d| &*d.name), Some("work"));
+        let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+    }
+
+    /// A share that is away, or a drive whose rclone hangs, would hold up all the other drives.
+    #[test]
+    fn what_is_mounted_elsewhere_is_not_asked_whether_it_clashes() {
+        let paths = temp_paths("away");
+        let mine = gdrive(&paths.home);
+        let other = Drive { name: "Nextcloud".into(), kind: Kind::Folder { path: paths.home.join("share/files") } };
+        // when it is asked, it leads into my folder
+        std::fs::create_dir_all(mine.path()).unwrap();
+        std::fs::create_dir(paths.home.join("share")).unwrap();
+        std::os::unix::fs::symlink(mine.path(), other.path()).unwrap();
+        let table = |p: &Path| format!("60 29 0:55 / {} rw - nfs4 nas:/files rw\n", p.display());
+        let drives = [other.clone()];
+        assert_eq!(clash("", &drives, &mine), Some(&other));
+        assert_eq!(clash(&table(&paths.home.join("share")), &drives, &mine), None);
+        // my own folder is on it: then it has to answer anyway
+        assert_eq!(clash(&table(&paths.home), &drives, &mine), Some(&other));
+        let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+    }
+
+    #[test]
+    fn why_a_drive_stays_off_is_read_where_the_step_before_the_mount_left_it() {
+        let paths = temp_paths("why");
+        let d = gdrive(&paths.home);
+        assert_eq!(why(&paths, &d), None);
+        std::fs::create_dir_all(&paths.run).unwrap();
+        std::fs::write(paths.run.join("yggdrasil-cloud-GoogleDrive.why"), "The folder is not empty.\n").unwrap();
+        assert_eq!(why(&paths, &d).as_deref(), Some("The folder is not empty."));
+        // who presses Mount reads that, and not what systemd says
+        let f = Fake { fail: vec!["systemctl --user start yggdrasil-cloud-GoogleDrive.service".into()], ..Default::default() };
+        assert_eq!(mount(&f, &paths, &d), Err("could not mount GoogleDrive: The folder is not empty.".into()));
+        std::fs::remove_file(paths.run.join("yggdrasil-cloud-GoogleDrive.why")).unwrap();
+        assert_eq!(mount(&f, &paths, &d), Err("could not mount GoogleDrive: refused".into()));
+        let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+    }
+
     #[test]
     fn state_comes_from_the_mounts_the_unit_and_the_token() {
         let home = Path::new("/home/me");
@@ -989,8 +1270,11 @@ mod tests {
         f.log.borrow_mut().clear();
         mount(&f, &paths, &d).unwrap();
         assert!(!f.log.borrow().iter().any(|l| l.contains("daemon-reload")), "the same unit is not written or reloaded again");
+        f.log.borrow_mut().clear();
         unmount(&f, &d).unwrap();
-        assert_eq!(f.log.borrow().last().unwrap(), "systemctl --user stop yggdrasil-cloud-GoogleDrive.service");
+        // rclone that ends with an error when it is told to stop is no drive that could not be mounted
+        let stopped = ["stop", "reset-failed"].map(|what| format!("systemctl --user {what} yggdrasil-cloud-GoogleDrive.service"));
+        assert_eq!(*f.log.borrow(), stopped);
         // Proton Drive's unit ships with Minos: never written
         let p = proton_drive(&paths.home);
         mount(&f, &paths, &p).unwrap();
@@ -1023,19 +1307,22 @@ mod tests {
         let paths = temp_paths("remove");
         let d = gdrive(&paths.home);
         let keep = Drive { name: "Nextcloud".into(), kind: Kind::Folder { path: paths.home.join("Nextcloud") } };
-        add(&paths, d.clone()).unwrap();
-        add(&paths, keep.clone()).unwrap();
         let f = Fake::default();
+        add(&f, &paths, d.clone()).unwrap();
+        add(&f, &paths, keep.clone()).unwrap();
         mount(&f, &paths, &d).unwrap();
         // a file left in the mount folder (it is not mounted: something written there by hand) stays, and so does the folder
         std::fs::create_dir_all(d.path()).unwrap();
         std::fs::write(d.path().join("mine.txt"), "keep me").unwrap();
         f.log.borrow_mut().clear();
-        remove(&f, &paths, &d).unwrap();
+        // (no Minos, or one that is older than its "not-in")
+        assert_eq!(remove(&f, &paths, &d), Ok(None));
         assert_eq!(
             *f.log.borrow(),
             [
                 "systemctl --user stop yggdrasil-cloud-GoogleDrive.service",
+                "systemctl --user reset-failed yggdrasil-cloud-GoogleDrive.service",
+                &format!("minos-cloud not-in GoogleDrive drive {}", d.path().display()),
                 "systemctl --user disable yggdrasil-cloud-GoogleDrive.service",
                 "systemctl --user daemon-reload",
                 "rclone config delete GoogleDrive --ask-password=false"
@@ -1049,13 +1336,93 @@ mod tests {
         remove(&f, &paths, &keep).unwrap();
         assert!(keep.path().is_dir() && load(&paths).is_empty());
         // still mounted (busy): the remote is kept, and it says why
-        add(&paths, d.clone()).unwrap();
+        std::fs::remove_file(d.path().join("mine.txt")).unwrap();
+        add(&f, &paths, d.clone()).unwrap();
         let busy =
             Fake { mountinfo: format!("99 30 0:77 / {} rw - fuse.rclone GoogleDrive: rw\n", d.path().display()), ..Default::default() };
         assert!(remove(&busy, &paths, &d).unwrap_err().contains("still mounted"));
         assert!(!busy.log.borrow().iter().any(|l| l.starts_with("rclone")));
         assert_eq!(load(&paths).len(), 1);
         let _ = std::fs::remove_dir_all(paths.list.ancestors().nth(3).unwrap());
+    }
+
+    /// A system where this many files wait for the drive.
+    fn waiting(d: &Drive, files: usize) -> Fake {
+        let mut f = Fake::default();
+        let what = format!("minos-cloud not-in {} {} {}", d.name, d.provider().unwrap(), d.path().display());
+        f.answers.insert(what, format!(r#"{{"files":{files},"to":["/home/me/Cloud/GoogleDrive (not uploaded)"]}}"#));
+        f
+    }
+
+    /// rclone, and Minos, would send it into the next drive of that name.
+    #[test]
+    fn what_is_not_in_the_cloud_is_moved_out_before_a_drive_is_removed() {
+        let paths = temp_paths("out");
+        let d = gdrive(&paths.home);
+        let mut f = waiting(&d, 3);
+        let left = Left { files: 3, to: vec!["/home/me/Cloud/GoogleDrive (not uploaded)".into()] };
+        assert_eq!(not_in(&f, &d), Some(left.clone()));
+        save(&paths, std::slice::from_ref(&d)).unwrap();
+        mount(&f, &paths, &d).unwrap();
+        let move_out = format!("minos-cloud move-out GoogleDrive drive {}", d.path().display());
+        // it does not work: the drive stays as it is, only off
+        f.fail.push(move_out.clone());
+        f.log.borrow_mut().clear();
+        assert_eq!(remove(&f, &paths, &d), Err("could not move what is not in GoogleDrive yet: refused".into()));
+        assert_eq!(f.log.borrow().len(), 4, "{:?}", f.log);
+        assert_eq!((load(&paths), own_unit(&paths, &d)), (vec![d.clone()], true));
+        f.fail.clear();
+        f.log.borrow_mut().clear();
+        assert_eq!(remove(&f, &paths, &d), Ok(Some(left)));
+        assert_eq!(
+            *f.log.borrow(),
+            [
+                "systemctl --user stop yggdrasil-cloud-GoogleDrive.service",
+                "systemctl --user reset-failed yggdrasil-cloud-GoogleDrive.service",
+                &format!("minos-cloud not-in GoogleDrive drive {}", d.path().display()),
+                &move_out,
+                "systemctl --user disable yggdrasil-cloud-GoogleDrive.service",
+                "systemctl --user daemon-reload",
+                "rclone config delete GoogleDrive --ask-password=false"
+            ]
+        );
+        assert!(load(&paths).is_empty());
+        // Proton Drive goes the same way, and its unit stays
+        let p = proton_drive(&paths.home);
+        let f = waiting(&p, 1);
+        assert_eq!(remove(&f, &paths, &p).unwrap().unwrap().files, 1);
+        assert_eq!(f.log.borrow()[3], format!("minos-cloud move-out proton protondrive {}/ProtonDrive", paths.home.display()));
+        let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+    }
+
+    #[test]
+    fn a_new_drive_gets_nothing_that_waits_for_an_earlier_one_of_its_name() {
+        let paths = temp_paths("anew");
+        let d = gdrive(&paths.home);
+        let none = waiting(&d, 0);
+        assert_eq!(add(&none, &paths, d.clone()), Ok(None));
+        assert_eq!((none.log.borrow().len(), load(&paths)), (1, vec![d.clone()]));
+        save(&paths, &[]).unwrap();
+        let mut f = waiting(&d, 2);
+        f.fail.push(format!("minos-cloud move-out GoogleDrive drive {}", d.path().display()));
+        assert_eq!(add(&f, &paths, d.clone()), Err("could not move what is not in GoogleDrive yet: refused".into()));
+        assert!(load(&paths).is_empty());
+        f.fail.clear();
+        assert_eq!(add(&f, &paths, d.clone()).unwrap().unwrap().files, 2);
+        assert_eq!(f.log.borrow().last().unwrap(), &format!("minos-cloud move-out GoogleDrive drive {}", d.path().display()));
+        assert_eq!(load(&paths), vec![d.clone()]);
+        // what a person has in a folder is for no cloud
+        save(&paths, &[]).unwrap();
+        std::fs::create_dir_all(d.path()).unwrap();
+        std::fs::write(d.path().join("mine.txt"), "mine").unwrap();
+        let f = waiting(&d, 2);
+        assert!(add(&f, &paths, d.clone()).unwrap_err().contains("has something in it"));
+        assert!(f.log.borrow().is_empty() && load(&paths).is_empty());
+        // and a sync app's folder is never empty
+        let sync = Drive { name: "Nextcloud".into(), kind: Kind::Folder { path: d.path().into() } };
+        assert_eq!(add(&f, &paths, sync), Ok(None));
+        assert!(f.log.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
     }
 
     #[test]

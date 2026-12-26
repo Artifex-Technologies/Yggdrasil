@@ -19,6 +19,10 @@ mod draw;
 #[allow(dead_code)]
 mod osk;
 #[allow(dead_code)]
+mod rain;
+#[allow(dead_code)]
+mod readable;
+#[allow(dead_code)]
 mod state;
 
 use std::os::fd::AsFd;
@@ -502,7 +506,7 @@ fn main() {
         std::process::exit(1);
     };
     let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
-    let accent = design::accent();
+    let accent = design::accent(None);
     let mut app = App {
         compositor,
         shm,

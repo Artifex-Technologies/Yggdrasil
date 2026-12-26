@@ -1,0 +1,17 @@
+title = Tono
+place = Tono, Iwate Prefecture
+figure = Kappa, the water spirit
+about = A farmhouse of the kind where people and horses lived under one bent roof, beside a mill in the summer fields. The kappa in the pool is red, as they are in Tono, where people still fish for them with a cucumber.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://projects.mcah.columbia.edu/jaanus/node/2594
+source = https://www.worthsharing.jpf.go.jp/en/lifelong-favorites/tales-of-tono
+source = https://www.tohokukanko.jp/en/attractions/detail_1028.html
+source = https://tonojikan.jp/ml/?p=470
+enlarge = whole
+middle = 530
+middle_down = 215
+tint = #0d3336
+accent = #ffe29a
+strong = #f2b52e
+day = tono.day

@@ -32,8 +32,8 @@
 //! `act` with an id the card listed. `interval = 0` runs a command add-on only when its card opens and after presses.
 //!
 //! The JSON may also name an `"icon"` (replacing the conf's while it does), and carry `"until": UNIX-SECONDS`: "{countdown}" in its text is then drawn as the time left (m:ss, or h:mm:ss), redrawn
-//! every second by the panel itself, so a countdown needs no program running every second. `"ring": 0-100` draws a small
-//! ring before the text, filled that far (in the text's colour: amber or red with the state).
+//! every second by the panel itself while it is to be seen, so a countdown needs no program running every second. `"ring": 0-100`
+//! draws a small ring before the text, filled that far (in the text's colour: amber or red with the state).
 //!
 //! A command add-on can also name folders to watch (`watch = %h/.claude/sessions /var/lib/x`, absolute, at most 8): a file
 //! written, made or removed in one runs the command again, at most once a minute, instead of waiting for its interval. A
@@ -41,12 +41,20 @@
 //!
 //! Add-ons the user hid in Settings (`~/.config/yggdrasil/bar-hidden`, yggdrasil_conf::bar_hidden) are left out altogether:
 //! no pill and their programs are not run. So is an add-on that names a program that is not installed.
+//!
+//! The signs (yggdrasil_conf::signs: a shared screen) are add-ons that a person must see. That list does not count for them, and
+//! whatever is in their file but "off", they show: red, with the panel's own picture, and its word when the file has no text.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use yggdrasil_conf::signs;
+
+use crate::tones;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Feed {
@@ -73,12 +81,23 @@ pub struct Addon {
 /// A command add-on is run again for a change in its watched folders at most this often.
 const WATCH_GAP: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     #[default]
     Ok,
     Warn,
     Alert,
+}
+
+impl Level {
+    /// The colour an add-on's text has: `ink` like the rest of the bar, amber or red when it says something needs attention.
+    pub fn colour(self, ink: crate::paint::Rgba, dark: bool) -> crate::paint::Rgba {
+        match self {
+            Level::Ok => ink,
+            Level::Warn => tones::signals(dark).warn,
+            Level::Alert => tones::signals(dark).alert,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -187,9 +206,26 @@ pub struct View {
 }
 
 impl View {
+    /// Whether it has something to show on the bar.
+    pub fn has_pill(&self) -> bool {
+        !self.off && !(self.text.is_empty() && self.icon.is_empty())
+    }
+
+    /// The moment its text counts down to, while it does.
+    pub fn counts(&self) -> Option<i64> {
+        self.until.filter(|_| self.text.contains("{countdown}"))
+    }
+
     /// The pill's text at `now`: "{countdown}" becomes the time left until `until`.
     pub fn display(&self, now: i64) -> String {
         self.fill(&self.text, now)
+    }
+
+    /// The pill's text for a screen reader: a countdown in whole minutes, or it would be news every second.
+    pub fn words(&self, now: i64) -> String {
+        let Some(until) = self.counts() else { return self.text.clone() };
+        let min = ((until - now).max(0) + 59) / 60;
+        self.text.replace("{countdown}", &format!("{min} minute{} left", if min == 1 { "" } else { "s" }))
     }
 
     /// `text` with "{countdown}" as the time left until `until`.
@@ -244,14 +280,20 @@ fn expand(p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(p.replace("%h", &home))
 }
 
-/// The folders the integration files of the add-ons and the assistant are read from: the system's, or only the one
+/// The folders the integration files (the add-ons' and the ones `integration` finds) are read from: the system's, or only the one
 /// `YGGDRASIL_PANEL_ADDONS` names (the tests' own: a panel under test never runs the computer's add-ons, which may reach the
-/// network, nor its assistant).
-pub fn integration_dirs() -> Vec<std::path::PathBuf> {
+/// network, nor hears its security monitor).
+fn integration_dirs() -> Vec<std::path::PathBuf> {
     match std::env::var_os("YGGDRASIL_PANEL_ADDONS") {
         Some(dir) => vec![dir.into()],
         None => vec![yggdrasil_conf::dirs::system_data().join("integrations"), yggdrasil_conf::dirs::system_config().join("integrations")],
     }
+}
+
+/// The operating system's integration of `kind` that the panel uses itself: its security monitor ("security"), its assistant, its
+/// app launcher ("apps").
+pub fn integration(kind: &str) -> Option<yggdrasil_conf::integrations::Integration> {
+    yggdrasil_conf::integrations::all_in(&integration_dirs()).into_iter().find(|i| i.kind == kind)
 }
 
 /// The installed add-ons, less the ones hidden in Settings.
@@ -259,12 +301,12 @@ pub fn load() -> Vec<Addon> {
     addons(yggdrasil_conf::integrations::all_in(&integration_dirs()), &yggdrasil_conf::bar_hidden::load())
 }
 
-/// The add-ons among `list`, less the `hidden` ones and those that name a program (`command`, `open`, `act`, `settings`) that
-/// is not installed: such an add-on is not shown at all.
+/// The add-ons among `list`, less the `hidden` ones (a sign cannot be hidden) and those that name a program (`command`, `open`,
+/// `act`, `settings`) that is not installed: such an add-on is not shown at all.
 fn addons(list: Vec<yggdrasil_conf::integrations::Integration>, hidden: &[String]) -> Vec<Addon> {
     list.into_iter()
         .filter(|i| i.kind == "bar-item")
-        .filter(|i| !hidden.contains(&i.id()))
+        .filter(|i| signs::of(&i.id()).is_some() || !hidden.contains(&i.id()))
         .filter(|i| i.programs_installed(&yggdrasil_conf::integrations::BAR_ITEM_PROGRAMS))
         .filter_map(|i| {
             let name = i.get("name").unwrap_or("Add-on").to_string();
@@ -558,6 +600,7 @@ fn file_stamp(p: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
 
 /// What an add-on shows now, read from its feed.
 fn read(a: &Addon) -> View {
+    let sign = signs::of(&a.id);
     let mut view = match &a.feed {
         Feed::Command { cmd, .. } => run(cmd).map(|o| parse(&a.id, &a.name, &o)).unwrap_or_else(|| View {
             id: a.id.clone(),
@@ -566,12 +609,23 @@ fn read(a: &Addon) -> View {
             ..Default::default()
         }),
         Feed::File(p) => {
-            let text = std::fs::File::open(p).ok().and_then(|f| {
+            // (a pipe in its place would never end: it is opened without waiting, and not read)
+            let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(p);
+            let text = file.and_then(|f| {
                 let mut s = String::new();
-                f.take(64 << 10).read_to_string(&mut s).ok().map(|_| s)
+                match f.metadata()?.is_file() {
+                    true => f.take(64 << 10).read_to_string(&mut s).map(|_| s),
+                    false => Err(ErrorKind::Other.into()),
+                }
             });
-            // no file yet: just the icon, if there is one (the add-on writes the file when it has something to say)
-            parse(&a.id, &a.name, text.as_deref().unwrap_or("{}"))
+            // no file yet: just the icon, if there is one (the add-on writes the file when it has something to say); no sign. But a
+            // sign whose file is there and cannot be read shows
+            let nothing = match &text {
+                Err(e) if sign.is_some() && e.kind() != ErrorKind::NotFound => "{}",
+                _ if sign.is_some() => r#"{"state":"off"}"#,
+                _ => "{}",
+            };
+            parse(&a.id, &a.name, text.as_deref().ok().filter(|t| !t.trim().is_empty()).unwrap_or(nothing))
         }
         Feed::Text(t) => View { id: a.id.clone(), name: a.name.clone(), text: t.clone(), ..Default::default() },
     };
@@ -582,6 +636,14 @@ fn read(a: &Addon) -> View {
     // the add-on's own JSON may change the icon (the weather's follows the sky); the conf's is the default
     if view.icon.is_empty() {
         view.icon = a.icon.clone();
+    }
+    if let Some(sign) = sign {
+        view.level = Level::Alert;
+        view.icon = sign.icon.into();
+        // its own word, whatever its file says beside it
+        if !view.text.starts_with(sign.word) {
+            view.text = sign.word.into();
+        }
     }
     view
 }
@@ -761,6 +823,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_warning_is_amber_and_an_alert_is_red() {
+        let ink = (1, 2, 3, 255);
+        for dark in [true, false] {
+            let [ok, warn, alert] = [Level::Ok, Level::Warn, Level::Alert].map(|l| l.colour(ink, dark));
+            assert_eq!(ok, ink, "like the text beside it");
+            assert!(warn.0 > warn.1 && warn.1 > warn.2 + 50, "{warn:?}");
+            assert!(alert.0 > alert.1 + 80 && alert.0 > alert.2 + 80, "{alert:?}");
+            assert_eq!((warn, alert), (tones::signals(dark).warn, tones::signals(dark).alert), "this style's");
+        }
+        assert_ne!(tones::signals(true).warn, tones::signals(false).warn);
+    }
+
+    #[test]
     fn an_add_on_whose_program_is_not_installed_does_not_show() {
         let i = |name: &str, text: &str| {
             yggdrasil_conf::integrations::Integration::parse(std::path::Path::new(&format!("/x/{name}.conf")), text).unwrap()
@@ -855,6 +930,65 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// YGG-585: the red sign of a shared screen is there whatever a program of the account writes, but for "off" from the sign's own.
+    #[test]
+    fn a_sign_is_neither_hidden_nor_emptied() {
+        let conf = |id: &str| {
+            let file = format!("/x/{id}.conf");
+            yggdrasil_conf::integrations::Integration::parse(std::path::Path::new(&file), "kind = bar-item\nname = X\ntext = 1\n").unwrap()
+        };
+        let hidden = ["screen-sharing", "weather"].map(String::from);
+        let shown = addons(vec![conf("screen-sharing"), conf("weather")], &hidden);
+        assert_eq!(shown.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["screen-sharing"], "bar-hidden does not count for it");
+
+        let dir = std::env::temp_dir().join(format!("ygg-panel-sign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("screen-sharing.json");
+        let mut a = Addon { feed: Feed::File(file.clone()), icon: "none".into(), ..shown[0].clone() };
+        assert!(!read(&a).has_pill(), "nothing was ever shared");
+        let says = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            let v = read(&a);
+            v.has_pill().then_some((v.text, v.icon, v.level))
+        };
+        for off in [r#"{"state":"off"}"#, r#"{"state":"off","text":"x"}"#, "", " \n"] {
+            assert_eq!(says(off), None, "{off:?}");
+        }
+        let sign = |text: &str| Some((text.to_string(), "screen-shared-symbolic".to_string(), Level::Alert));
+        for odd in ["{}", "no json", r#"{"state":"ok"}"#, r#"{"text":" ","state":"alert","icon":"x"}"#, r#"["off"]"#] {
+            assert_eq!(says(odd), sign("Sharing"), "{odd}");
+        }
+        for other in [r#"{"text":"\u200b"}"#, r#"{"text":"\u3164"}"#, r#"{"text":"All is well"}"#] {
+            assert_eq!(says(other), sign("Sharing"), "{other}: another word than its own, or none that can be read");
+        }
+        assert_eq!(says(r#"{"text":"Sharing 2 screens","state":"alert"}"#), sign("Sharing 2 screens"));
+        // one that is no text says something all the same, and so does one that cannot be read
+        std::fs::write(&file, b"{\"text\":\"Caf\xe9\"}").unwrap();
+        assert_eq!((read(&a).has_pill(), read(&a).text.as_str()), (true, "Sharing"), "a letter that is none");
+        std::fs::write(&file, format!("{}\u{e9}", "x".repeat((64 << 10) - 1))).unwrap();
+        assert!(read(&a).has_pill(), "a long one, cut in a letter");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(read(&a).has_pill(), "a folder in its place");
+        std::fs::remove_dir(&file).unwrap();
+        assert!(!read(&a).has_pill(), "none at all");
+        assert!(Command::new("mkfifo").arg(&file).status().unwrap().success());
+        assert!(read(&a).has_pill(), "a pipe, which nobody writes into");
+        std::fs::remove_file(&file).unwrap();
+        // another add-on is as it was
+        a.id = "weather".into();
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!((read(&a).text.as_str(), read(&a).icon.as_str(), read(&a).level), ("", "none", Level::Ok));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The integration files are the system's alone: none in a person's own folder can take the place of one of them.
+    #[test]
+    fn the_add_ons_come_from_the_systems_folders() {
+        let system = ["/usr/share/yggdrasil/integrations", "/etc/yggdrasil/integrations"].map(std::path::PathBuf::from);
+        assert_eq!(integration_dirs(), system);
+    }
+
     fn tray_item(id: &str) -> crate::tray::TrayItem {
         crate::tray::TrayItem {
             key: format!(":1.5/{id}"),
@@ -864,6 +998,7 @@ mod tests {
             title: String::new(),
             icon_name: String::new(),
             theme_path: String::new(),
+            own: vec![],
             pixmap: None,
             status: "Active".into(),
             menu_path: "/com/canonical/dbusmenu".into(),

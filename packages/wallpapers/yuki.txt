@@ -1,0 +1,16 @@
+title = Gokayama
+place = Gokayama, Toyama Prefecture
+figure = Yuki-onna, the snow woman
+about = Farmhouses with steep thatched roofs in a mountain valley where the snow lies two or three meters deep. Yuki-onna, the snow woman of the old tales, leaves no footprints.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://www.mlit.go.jp/tagengo-db/en/R1-00110.html
+source = https://www.mlit.go.jp/tagengo-db/en/R1-00113.html
+source = https://en.wikipedia.org/wiki/Yuki-onna
+enlarge = whole
+middle = 605
+middle_down = 185
+tint = #0e1c42
+accent = #f8cf8d
+strong = #f9953f
+day = yuki.day

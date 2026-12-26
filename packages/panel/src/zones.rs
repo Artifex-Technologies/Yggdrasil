@@ -18,7 +18,9 @@ use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::zones::{self, Layout, Monitor, Rect, ZonesConf};
 use yggdrasil_wm::Desk;
 
+use crate::drawn::Key;
 use crate::paint::{self, Fonts};
+use crate::tones;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -182,9 +184,11 @@ impl ButtonEvents {
     }
 
     /// Other devices in place of these: the mice again after one was plugged in or out, or none once window zones are off.
-    /// Closing a device takes it out of the epoll.
     fn replace(&mut self, files: Vec<std::fs::File>) {
-        self.devices.clear();
+        for (f, _) in self.devices.drain(..) {
+            // before it is closed: a program that is just being started holds a copy of it, which would keep it in the epoll
+            let _ = rustix::event::epoll::delete(&self.epoll, &f);
+        }
         self.take(files);
     }
 
@@ -424,6 +428,11 @@ const PAD: f32 = 14.0;
 /// A zone's rectangle on the sheet with its (layout, zone index).
 pub type ZoneHit = (Rect4, (usize, usize));
 
+/// What it is drawn from.
+pub fn key(k: &mut Key, s: &Session) {
+    k.add((s.mode, &s.monitor, &s.layouts, s.gap, s.hover));
+}
+
 /// The sheet under the notch: a card with one small picture per layout, its zones drawn in it. Returns each zone's rectangle on
 /// the surface (logical pixels) with its layout and zone index. Also lights, at its real size and place, the zone under the
 /// pointer.
@@ -437,11 +446,9 @@ pub fn paint(pix: &mut Pixmap, scale: f32, s: &Session, fonts: &Fonts, dark: boo
     let cw = n * THUMB_W + (n - 1.0) * 10.0 + 2.0 * PAD;
     let ch = PAD + 20.0 + th + 22.0 + PAD;
     let (cx, cy) = ((w - cw) / 2.0, 8.0);
-    let (bg, text, dim, tile, zone, edge) = if dark {
-        ((24, 24, 30, 240), (240, 240, 245, 255), (150, 150, 165, 255), (255, 255, 255, 14), (255, 255, 255, 34), (255, 255, 255, 60))
-    } else {
-        ((250, 250, 252, 242), (20, 20, 28, 255), (100, 100, 115, 255), (0, 0, 0, 10), (0, 0, 0, 26), (0, 0, 0, 50))
-    };
+    let t = tones::of(dark);
+    let (bg, text, dim) = (tones::at(t.card, if dark { 240 } else { 242 }), t.text, t.dim_note);
+    let (tile, zone, edge) = (tones::veil(dark, 14, 10), tones::veil(dark, 34, 26), tones::veil(dark, 60, 50));
     // the zone under the pointer, where the window will go
     if let Some(hit) = s.hover {
         if let Some((gx, gy, gw, gh)) = target(s, hit) {
@@ -600,11 +607,14 @@ mod tests {
         s.read();
         assert!(!s.held());
 
-        // zones off: the mouse is closed, so a press reaches no one and nothing ticks
+        // zones off: the mouse is closed, so a press reaches no one and nothing ticks, not even while a program that is being
+        // started still holds a copy of it
+        let copy = s.events.devices[0].0.try_clone().unwrap();
         s.set_on(false);
-        assert_eq!(handles(&mouse), 1, "only the test's end");
+        assert_eq!(handles(&mouse), 2, "the test's end and the copy");
         send(&mut kernel, EV_KEY, BTN_LEFT as u16, 1);
         assert!(!ready(&epoll), "zones off: a press wakes nothing");
+        drop(copy);
         assert!(!s.held());
         // a mouse plugged in meanwhile is not opened either
         s.devices_changed();

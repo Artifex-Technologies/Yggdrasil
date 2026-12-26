@@ -93,10 +93,12 @@ The component command gets Agora's sudo stand-in as AGORA_SUDO and runs its root
 `COMPONENT setup ID...` / `COMPONENT teardown ID...` (a component's own root steps after its packages are in and before they
 go: setup commands, groups, services), go through Agora's root helper, whose password polkit remembers a few minutes for the
 program that asked. Agora and the device offers start the component command under that stand-in as a broker (`sudo --broker --
-COMMAND install ID`; packages/agora-helpers/README.md), which makes every request in the install, so one install asks once. The helper runs `setup` and `teardown` as root, with SUDO_USER (the user who
-asked) and nothing else of the caller's environment, and only for the integration's own `component` (one absolute path; the
-integration file and the program root's and writable by no one else) with plain ids. Anything else the command runs through
-AGORA_SUDO asks every time.
+COMMAND install ID`; packages/agora-helpers/README.md), which makes every request in the install, so one install asks once.
+The helper runs `setup` and `teardown` as root, in a service of the system and not in the user's session
+([CONTRACTS.md](CONTRACTS.md), "Package transactions"), with SUDO_USER (the user who asked) and nothing else of the caller's
+environment, and only for the integration's own `component` (one absolute path; the integration file and the program root's and
+writable by no one else) with plain ids. Every account of the computer can read what they print. Anything else the command runs
+through AGORA_SUDO asks every time.
 
 With `devices`, the installed system offers device software by itself (packages/device-offers/README.md): when it comes online,
 when a USB device is plugged in and at sign-in, the entries whose `chosen_if_usb` / `usb_kind` / `chosen_if_machine` match this
@@ -112,8 +114,8 @@ system, a package that would bring something removed back because it needs it, a
 tell, it says why on standard error and ends with an exit code other than 0, and nothing it printed counts. Agora runs it
 directly, as the signed-in user, at each look for updates and again after a full update, because the command and what it knows
 come with updates too. Of what it prints, plain package names that a repository has count; Agora's Updates page lists them and
-its full update installs them last ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it with each check of Software
-Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
+its full update installs them after the repositories' packages ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it
+with each check of Software Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
 names the catalog, for an OS whose command comes with another package than that file (Labyrinth's is `labyrinth-tools.conf`): the
 first file that has the key counts, and Agora reads the other keys from the first `packages` file, so this one is named to sort
 after it.
@@ -192,8 +194,12 @@ drawn as given (cut short, control characters removed): an add-on can show thing
 are installed as packages (Agora lists them under Plugins), so removing the package removes the pill; an add-on that names a
 program (`command`, `open`, `act`, `settings`) that is not there is left out of the bar and of Settings. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
-in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). A panel started with
-`YGGDRASIL_PANEL_ADDONS=FOLDER` reads its add-ons and the assistant from that folder alone (the tests give one of their own).
+in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). The one that is a sign (the
+screen sharing item, below) has no switch. Where the bar has no room for everything, an add-on with an icon first shows that alone
+and then goes behind the bar's arrow; one without goes there at once ([PANEL.md](PANEL.md), "When the bar is full"). A panel started with
+`YGGDRASIL_PANEL_ADDONS=FOLDER` reads the integration files it uses from that folder alone: its add-ons, the security monitor, the
+assistant and the app launcher (the tests give one of their own, so neither a program nor a warning of the computer they run on
+gets into a test).
 
 A `command` add-on can also name folders to watch, so it is run when something changes instead of on a short interval:
 
@@ -216,7 +222,15 @@ settings = /usr/bin/yggdrasil-weather-settings   # the card gets a Settings butt
 ```
 
 The JSON may name an `"icon"` (an icon name, replacing the conf's while it does) and carry `"until": UNIX-SECONDS`; `{countdown}` in its text is then drawn as the time left (m:ss or h:mm:ss) and
-redrawn by the panel every second, so a countdown needs no program running every second.
+redrawn by the panel every second while it is to be seen, so a countdown needs no program running every second. Its pill has the
+length of the widest digits and gets no shorter before that moment, so nothing beside it moves. A screen reader hears whole minutes.
+
+An operating system that shows its updates with a `file` item can count them there: `"packages": N`, how many packages are
+installed, updated or removed now, and `"done": M`, how many of them are, both whole numbers beside the other keys. A log-out,
+restart or shutdown that waits for the update ([PANEL.md](PANEL.md), "A restart while programs are updated") then says
+"61 of 290 are done." So does the login screen ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)), when its own account may read the file.
+Without `done`, without the file or with anything odd in it, they say only that programs are being updated: whether they are is
+logind's word alone.
 
 #### The Agents item (packages/agent-usage)
 
@@ -247,6 +261,24 @@ anything is, a red "Sharing" pill with the screen-shared icon, whose card lists 
 program") with the screens it sees, and a Stop sharing button: its `act`, `yggdrasil-portal --stop-sharing`, has the running
 portal end every share at once (each program is told its session closed).
 
+It is a **sign**, something I must see for as long as it goes on. The signs are a fixed list in the code
+(`packages/yggdrasil-conf/src/signs.rs`), known by the name of their integration file, so an add-on cannot make itself one.
+What is different for a sign:
+
+- It never goes behind the bar's arrow. Where there is almost no room it shows its picture without the word.
+- A line in `bar-hidden` does not count for it, and Settings has no switch for it.
+- The bar of a tiling screen, which has no other add-ons, has it at its right end.
+- The panel draws its picture itself, whatever the icon pack, always in red, and says "Sharing" when the file has another text or
+  none. Only `"state": "off"`, an empty file or none at all means that nothing is shared. Whatever else it says, the sign shows.
+
+Integration files come from `/usr/share/yggdrasil/integrations` and `/etc/yggdrasil/integrations` alone, which are root's. There is
+no folder of my own for them, so no program of mine can put a file in the sign's place. The file with the state is mine, though: a
+program that runs as me and means harm can write "off" into it, as it could end the panel or have the next one start with
+`YGGDRASIL_PANEL_ADDONS`, and one that copies the screen without asking the portal shows no sign at all.
+
+The sign is on the bar, so it is not to be seen over a full-screen window, nor while an auto-hidden taskbar is away, and on a small
+screen the open Fylgja lies over it.
+
 #### Standing in for an app's tray icon (`tray`)
 
 An add-on that shows what an app's tray icon shows can take the icon's place instead of sitting beside it:
@@ -256,7 +288,7 @@ tray = Claude_status_icon_*     # the icons' ids (StatusNotifierItem's Id): a wh
 ```
 
 While the add-on shows (not switched off in Settings, not "off"), the panel leaves an icon with such an id out of the tray
-and out of the list behind the tray's arrow, reads the icon's own menu, and puts its entries that can be pressed (not greyed
+and out of the list behind the bar's arrow, reads the icon's own menu, and puts its entries that can be pressed (not greyed
 out, not separators or submenus; at most 6) as buttons at the top of the add-on's card. A press goes to the app as a choice
 from its menu and closes the card. The menu is read when the icon appears and again each time the card opens. When the add-on
 is switched off the icon is in the tray again. The buttons' ids (`tray:NUMBER`) are the panel's: an add-on's own JSON
@@ -314,8 +346,8 @@ network_rules = /etc/labyrinth/app-network.json    # {"rules": {UID: {ID: mode}}
 network_ask = /run/labyrinth/appnet-ask.sock       # {"op":"list"} and {"op":"forget","app","ip"}, one JSON line each way
 ```
 
-Without one, apps start as their desktop entries say, and Settings > Apps leaves out the network and sandbox sections. `%h` is the
-home folder.
+Without one, or when it exits with anything but 0, an app starts by its desktop entry's own command. Without one, Settings > Apps
+leaves out the network and sandbox sections. `%h` is the home folder.
 
 ### `branding`
 
@@ -375,16 +407,18 @@ account, which the window says). Without this file the report is made all the sa
 
 ```
 kind = recovery
-undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to before the last update
+undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to right before its last update
 rollback = /usr/bin/labyrinth-rollback     # optional: takes list, a restore point's number, undo
 boot_menu = the two newest restore points from before an update (the fresh install until there are two)   # optional
 ```
 
 Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
-command is run with pkexec (the administrator's password, as for any change to the system) in the menu's terminal, so it can
-say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
-the whole system, older packages); Yggdrasil only starts the command. What Agora's Update all installs after an update has no
-snapshots of its own ([CONTRACTS.md](CONTRACTS.md)): it goes with that update. Without such a file the entry is not in the menu.
+command is run with pkexec (an administrator's password, as for any change to the system) in the menu's terminal, so it can
+say what it will do and ask before it does it. The menu says beforehand that this goes back to right before the last update of
+the whole system and that what was installed since goes too, so that is what the command has to do. How the update is undone is
+the operating system's business (a snapshot of the whole system, older packages); Yggdrasil only starts the command. What Agora's Update all installs after an
+update has no snapshots of its own ([CONTRACTS.md](CONTRACTS.md)): it goes with that update. Without such a file the entry is not
+in the menu.
 
 Settings > Restore points uses the same file to say how to go back to a restore point, and names only what the file says the
 system has; it runs none of these commands:
@@ -430,4 +464,5 @@ Anything every system needs is Yggdrasil's own: media keys, screen keys, user ac
 Proton Drive in Minos is Minos's own feature too (an rclone mount; its user unit ships with Minos and runs only once you connect).
 Minos reads a folder on it, or on any FUSE or network drive, in the background: while the drive is slow to answer the tab says
 "Waiting for the drive to answer" and the window keeps working, and the disk list asks only the computer's own disks for their size.
+What else it asks of such a drive (a file's details, a rename, the trash) runs in the background too.
 Those helpers live in Yggdrasil under `yggdrasil-*` names.

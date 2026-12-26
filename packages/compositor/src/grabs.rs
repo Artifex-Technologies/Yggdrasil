@@ -3,8 +3,10 @@
 //! and a program's drag and drop (`DragGrab`).
 //!
 //! A move or a resize (`Move`, `Resize`: what the window does) is held by a pointer button (`ByButton`) until that button is let
-//! go, or by a finger (`ByFinger`) until that finger lifts or the touchscreen cancels it.
+//! go, by a finger (`ByFinger`) until that finger lifts or the touchscreen cancels it, or by the pen's tip on a program that
+//! hears the pen itself (`ByPen`, pen.rs) until it lifts or the pen is taken away. A drag is held in the same three ways.
 
+use smithay::backend::input::InputTime;
 use smithay::desktop::Window;
 use smithay::input::dnd::GrabType;
 use smithay::input::pointer::{
@@ -12,6 +14,7 @@ use smithay::input::pointer::{
     GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData as PointerStart,
     MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
 };
+use smithay::input::tablet::tool::{self as pen, GrabStartData as PenStart, TabletToolGrab, TabletToolInnerHandle};
 use smithay::input::touch::{self, GrabStartData as TouchStart, TouchGrab, TouchInnerHandle};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use smithay::utils::{Logical, Point, Size};
@@ -28,7 +31,7 @@ const DRAG_OUT: f64 = 8.0;
 /// A window held this near its top is held by its title bar, which is as high whatever the window's size.
 const TITLE_BAR: f64 = 60.0;
 
-/// What is under the pointer or a finger: the surface and where its origin is.
+/// What is under the pointer, a finger or the pen: the surface and where its origin is.
 type Under = Option<(PtrFocus, Point<f64, Logical>)>;
 
 /// What the window does while the button or finger holding it is `moved` from where it went down.
@@ -345,9 +348,63 @@ impl<F: Follow> TouchGrab<App> for ByFinger<F> {
     }
 }
 
-/// A program's drag (Smithay's drag and drop grab, `grab`) held by a pointer button or by a finger (`by`). Smithay tells a
-/// drag's end (`DndGrabHandler::dropped`, `cancelled`) without saying whose it was, and a drag ends only within a call to its
-/// grab, which comes through here: `App::drag_by` says whose for that call, so only that device's drag ends (state.rs).
+/// A move or resize held by the pen's tip on a tablet-v2 program, until it lifts or the pen leaves the glass. The program
+/// hears nothing of the pen meanwhile (it was told the tool left when this began); once the tip lifts the pen is its again
+/// if it is still over it.
+pub struct ByPen<F> {
+    pub start: PenStart<App>,
+    pub what: F,
+}
+
+impl<F: Follow> TabletToolGrab<App> for ByPen<F> {
+    fn start_data(&self) -> &PenStart<App> {
+        &self.start
+    }
+
+    fn proximity_in(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, _focus: Under, event: &pen::ProximityInEvent) {
+        handle.proximity_in(data, None, event);
+    }
+
+    fn proximity_out(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::ProximityOutEvent) {
+        handle.proximity_out(data, event);
+        handle.unset_grab(self, data, event.serial, event.time, false);
+    }
+
+    fn motion(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, _focus: Under, event: &pen::MotionEvent) {
+        handle.motion(data, None, event);
+        self.what.follow(data, event.location - self.start.location);
+    }
+
+    fn down(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::DownEvent) {
+        handle.down(data, event);
+    }
+
+    fn up(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::UpEvent) {
+        handle.up(data, event);
+        handle.unset_grab(self, data, event.serial, event.time, true);
+    }
+
+    fn button(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::ButtonEvent) {
+        handle.button(data, event);
+    }
+
+    fn axis(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, frame: pen::AxisFrame) {
+        handle.axis(data, frame);
+    }
+
+    fn frame(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, time: InputTime) {
+        handle.frame(data, time);
+    }
+
+    fn unset(&mut self, data: &mut App) {
+        data.moving = false;
+        data.by_hand = None;
+    }
+}
+
+/// A program's drag (Smithay's drag and drop grab, `grab`) held by a pointer button, a finger or the pen's tip (`by`). Smithay
+/// tells a drag's end (`DndGrabHandler::dropped`, `cancelled`) without saying whose it was, and a drag ends only within a call to
+/// its grab, which comes through here: `App::drag_by` says whose for that call, so only that device's drag ends (state.rs).
 pub struct DragGrab<G> {
     pub grab: G,
     pub by: GrabType,
@@ -400,6 +457,24 @@ impl<G: TouchGrab<App>> TouchGrab<App> for DragGrab<G> {
     }
 
     fn start_data(&self) -> &TouchStart<App> {
+        self.grab.start_data()
+    }
+}
+
+impl<G: TabletToolGrab<App>> TabletToolGrab<App> for DragGrab<G> {
+    as_the_drag! {
+        proximity_in(handle: &mut TabletToolInnerHandle<'_, App>, focus: Under, event: &pen::ProximityInEvent);
+        proximity_out(handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::ProximityOutEvent);
+        motion(handle: &mut TabletToolInnerHandle<'_, App>, focus: Under, event: &pen::MotionEvent);
+        down(handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::DownEvent);
+        up(handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::UpEvent);
+        button(handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::ButtonEvent);
+        axis(handle: &mut TabletToolInnerHandle<'_, App>, frame: pen::AxisFrame);
+        frame(handle: &mut TabletToolInnerHandle<'_, App>, time: InputTime);
+        unset();
+    }
+
+    fn start_data(&self) -> &PenStart<App> {
         self.grab.start_data()
     }
 }

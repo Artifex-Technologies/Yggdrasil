@@ -307,7 +307,7 @@ fn tile_colors(level: u32, colors: Colors, pal: &Palette) -> (Color32, Color32) 
             } else {
                 mix(pal.field, pal.accent, 0.12 + 0.88 * t)
             };
-            (bg, if t > 0.4 { Color32::WHITE } else { pal.text })
+            (bg, if t > 0.4 { pal.on(bg) } else { pal.text })
         }
     }
 }

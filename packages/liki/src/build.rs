@@ -7,8 +7,6 @@ use crate::py::{self, f1, g, join};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub const PURPLE: &str = "7c54d6";
-
 /// The shapes, in the order argparse lists them, with how large the logo is on each (a share of the canvas).
 pub const GLYPH_SIZE: [(&str, f64); 5] = [("glyph", 0.84), ("squircle", 0.56), ("rounded", 0.58), ("circle", 0.52), ("hexagon", 0.48)];
 const SHAPES: [&str; 5] = ["glyph", "squircle", "rounded", "circle", "hexagon"];
@@ -436,11 +434,12 @@ fn config_home() -> PathBuf {
 }
 
 /// The desktop's accent colour (Settings > Appearance: `accent = r,g,b` in ~/.config/yggdrasil/appearance.conf) as rrggbb;
-/// Labyrinth purple when it is not set, or when the first accent line that is not three whole numbers is met.
+/// the operating system's when it is not set, or when the first accent line that is not three whole numbers is met.
 pub fn accent_hex() -> String {
+    let usual = || yggdrasil_conf::integrations::default_accent().map(|c| format!("{c:02x}")).concat();
     let path = join(&join(&config_home(), "yggdrasil"), "appearance.conf");
     let Ok(Ok(text)) = py::read_text(&path, true) else {
-        return PURPLE.into();
+        return usual();
     };
     for line in text.split_inclusive('\n') {
         let before_hash = line.split('#').next().unwrap();
@@ -448,13 +447,13 @@ pub fn accent_hex() -> String {
         if pycompat::strip(key) == "accent" {
             let parts: Vec<&str> = value.split(',').collect();
             if parts.len() != 3 {
-                return PURPLE.into();
+                return usual();
             }
             let mut c = [0i128; 3];
             for (k, p) in parts.iter().enumerate() {
                 match pycompat::int(p) {
                     Some(v) => c[k] = v,
-                    None => return PURPLE.into(),
+                    None => return usual(),
                 }
             }
             if c.iter().all(|v| (0..256).contains(v)) {
@@ -462,7 +461,7 @@ pub fn accent_hex() -> String {
             }
         }
     }
-    PURPLE.into()
+    usual()
 }
 
 pub fn conf_path() -> PathBuf {
@@ -552,8 +551,15 @@ pub fn parser() -> Parser {
     )
 }
 
+/// What is there already is not written again: most of a pack stays as it is in another accent. The others come whole, or whoever
+/// reads the pack meanwhile finds half an icon.
 fn write(path: &Path, text: &str) {
-    if let Err(e) = std::fs::write(path, text) {
+    if std::fs::read(path).is_ok_and(|there| there == text.as_bytes()) {
+        return;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)) {
         crate::crash("liki-build", format!("{}: {e}", path.display()));
     }
 }
@@ -619,16 +625,14 @@ pub fn main(argv: &[String]) -> i32 {
     let out =
         out_arg.clone().unwrap_or_else(|| join(&join(&py::env_or("XDG_DATA_HOME", || py::expanduser("/.local/share")), "icons"), &name));
     let apps = join(&join(&out, "apps"), "scalable");
+    // the last build's icons; those that this one does not make go at the end
+    let mut left: std::collections::HashSet<PathBuf> = Default::default();
     for (ctx, _) in CONTEXTS {
         let d = join(&join(&out, ctx), "scalable");
         if let Err(e) = std::fs::create_dir_all(&d) {
             crate::crash("liki-build", format!("{}: {e}", d.display()));
         }
-        for f in py::listing(&d, ".svg") {
-            if let Err(e) = std::fs::remove_file(&f) {
-                crate::crash("liki-build", format!("{}: {e}", f.display()));
-            }
-        }
+        left.extend(py::listing(&d, ".svg"));
     }
 
     let read_svg = |path: PathBuf| -> String {
@@ -648,32 +652,32 @@ pub fn main(argv: &[String]) -> i32 {
         let svg = read_svg(join(&join(&src, "native"), format!("{key}.svg")));
         let icon = made(&shape, &style, &svg, &accent);
         for (ctx, n) in names.iter() {
-            write(&join(&join(&join(&out, ctx), "scalable"), format!("{n}.svg")), &icon);
+            let to = join(&join(&join(&out, ctx), "scalable"), format!("{n}.svg"));
+            write(&to, &icon);
+            left.remove(&to);
             written += 1;
         }
     }
     // file types, each in its own colour (not the accent)
     for (n, colour, glyph) in MIME {
-        write(&join(&join(&join(&out, "mimetypes"), "scalable"), format!("{n}.svg")), &mime_icon(colour, glyph));
+        let to = join(&join(&join(&out, "mimetypes"), "scalable"), format!("{n}.svg"));
+        write(&to, &mime_icon(colour, glyph));
+        left.remove(&to);
         written += 1;
     }
     // the system's symbolic icons (Lucide, ISC, in currentColor so the program tints them)
     let symbolic = join(&PathBuf::from(py::dirname(src.as_os_str())), "symbolic");
     for f in py::listing(&symbolic, ".svg") {
         let dest = join(&join(&join(&out, "status"), "scalable"), f.file_name().unwrap_or_default());
-        if let Err(e) = std::fs::copy(&f, &dest) {
-            crate::crash("liki-build", format!("{}: {e}", f.display()));
-        }
+        write(&dest, &read_svg(f));
+        left.remove(&dest);
         written += 1;
     }
-    // the brands' apps (the file is opened before the icon is made, as the script's open(..).write(make(..)) did)
-    let logo = |path: PathBuf, slug: &str| {
+    // the brands' apps
+    let mut logo = |path: PathBuf, slug: &str| {
         let svg = read_svg(join(&join(&src, "icons"), format!("{slug}.svg")));
-        let mut f = std::fs::File::create(&path).unwrap_or_else(|e| crate::crash("liki-build", format!("{}: {e}", path.display())));
-        let icon = made(&shape, &style, &svg, &colour_of(slug));
-        if let Err(e) = std::io::Write::write_all(&mut f, icon.as_bytes()) {
-            crate::crash("liki-build", format!("{}: {e}", path.display()));
-        }
+        write(&path, &made(&shape, &style, &svg, &colour_of(slug)));
+        left.remove(&path);
     };
     let mut seen: std::collections::HashSet<String> = Default::default();
     if !natives_only {
@@ -695,6 +699,11 @@ pub fn main(argv: &[String]) -> i32 {
             seen.insert(icon_name.to_string());
             logo(join(&apps, format!("{icon_name}.svg")), slug);
             written += 1;
+        }
+    }
+    for f in left {
+        if let Err(e) = std::fs::remove_file(&f) {
+            crate::crash("liki-build", format!("{}: {e}", f.display()));
         }
     }
     let dirs: Vec<String> = CONTEXTS.iter().map(|(c, _)| format!("{c}/scalable")).collect();
@@ -728,6 +737,8 @@ pub fn main(argv: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PURPLE: &str = "7c54d6";
 
     #[test]
     fn the_logo_is_found_through_names_parts_suffixes_and_aliases() {

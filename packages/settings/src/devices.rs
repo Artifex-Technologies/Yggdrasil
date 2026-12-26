@@ -266,6 +266,9 @@ pub fn parse_look(body: &str, now: i64) -> List {
 
 /// One look at connection `uuid`, waiting for it (about LOOK_SECONDS).
 pub fn look(uuid: &str, now: i64) -> Result<List, String> {
+    if crate::fixture::get().is_some() {
+        return Err("A made-up system (a fixture): nothing is looked for.".into());
+    }
     let cmd = monitor().and_then(|i| i.command("devices_look")).ok_or("The security monitor cannot look at this network.")?;
     let args = look_args(&cmd, uuid).ok_or("Not a connection the security monitor can look at.")?;
     let out =

@@ -6,6 +6,7 @@
 //! file an editor has open, the folder a file manager shows, a terminal's title as it is, and otherwise the title without the
 //! app's name; the app's name when nothing is left.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
@@ -13,8 +14,10 @@ use std::time::Duration;
 
 use resvg::tiny_skia::Pixmap;
 
+use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons};
 use crate::shell::Model;
+use crate::tones;
 use crate::trayui::{Rect, RowAct};
 
 const BROWSERS: [(&str, &[&str]); 10] = [
@@ -237,6 +240,16 @@ pub fn cross_rect(tile: Rect) -> Rect {
     (tile.0 + tile.2 - 30.0, tile.1 + 3.0, 26.0, 24.0)
 }
 
+/// What it is drawn from.
+pub fn key(k: &mut Key, anchor_x: f32, app_id: &str, m: &Model, thumbs: &Counted<HashMap<String, Pixmap>>) {
+    k.add((anchor_x, app_id, &m.hang, thumbs));
+    let Some(item) = crate::shell::dock_items(m).into_iter().find(|i| i.app_id == app_id) else { return };
+    for w in item.wins.iter().filter_map(|w| m.wins.get(*w)) {
+        k.add((&w.uuid, &w.app_id, &w.title, w.active(), w.minimized()));
+    }
+    k.add(item);
+}
+
 /// Draws the card of `app_id`'s windows and returns it with what each part does when clicked.
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
@@ -245,18 +258,16 @@ pub fn paint(
     anchor_x: f32,
     app_id: &str,
     model: &Model,
-    thumbs: &std::collections::HashMap<String, Pixmap>,
+    thumbs: &HashMap<String, Pixmap>,
     pointer: (f32, f32),
     fonts: &Fonts,
     icons: &mut Icons,
 ) -> (Rect, Vec<(Rect, RowAct)>) {
     let (w, h) = (pix.width() as f32 / s, pix.height() as f32 / s);
     let dark = model.dark;
-    let (bg, border, text, dim, hover, well) = if dark {
-        ((24, 24, 30, 246), (255, 255, 255, 34), (240, 240, 246, 255), (150, 150, 166, 255), (255, 255, 255, 20), (255, 255, 255, 12))
-    } else {
-        ((250, 250, 252, 248), (0, 0, 0, 30), (24, 24, 32, 255), (110, 110, 126, 255), (0, 0, 0, 14), (0, 0, 0, 10))
-    };
+    let t = tones::of(dark);
+    let (bg, text, dim) = (tones::at(t.card, if dark { 246 } else { 248 }), t.text, t.dim);
+    let (border, hover, well) = (tones::veil(dark, 34, 30), tones::veil(dark, 20, 14), tones::veil(dark, 12, 10));
     let items = crate::shell::dock_items(model);
     let Some(item) = items.iter().find(|i| i.app_id == app_id) else { return ((0.0, 0.0, 0.0, 0.0), vec![]) };
     let wins = item.wins.clone();
@@ -266,7 +277,7 @@ pub fn paint(
     }
     paint::fill_rounded(pix, card.0 * s, card.1 * s, card.2 * s, card.3 * s, 12.0 * s, bg);
     paint::stroke_rounded(pix, (card.0 + 0.5) * s, (card.1 + 0.5) * s, (card.2 - 1.0) * s, (card.3 - 1.0) * s, 12.0 * s, s, border);
-    let over = |r: Rect| pointer.0 >= r.0 && pointer.0 < r.0 + r.2 && pointer.1 >= r.1 && pointer.1 < r.1 + r.3;
+    let over = |r: Rect| paint::over(pointer, r);
     let mut hits = vec![];
     for (&wi, &tile) in wins.iter().zip(tiles.iter()) {
         let Some(win) = model.wins.get(wi) else { continue };
@@ -300,7 +311,7 @@ pub fn paint(
             let xr = cross_rect(tile);
             let on_x = over(xr);
             if on_x {
-                paint::fill_rounded(pix, xr.0 * s, xr.1 * s, xr.2 * s, xr.3 * s, 6.0 * s, (232, 72, 84, 255));
+                paint::fill_rounded(pix, xr.0 * s, xr.1 * s, xr.2 * s, xr.3 * s, 6.0 * s, tones::status().red);
             }
             let tw = paint::text_width(&fonts.regular, 18.0 * s, "\u{d7}");
             paint::draw_text(
@@ -309,7 +320,7 @@ pub fn paint(
                 18.0 * s,
                 (xr.0 + xr.2 / 2.0) * s - tw / 2.0,
                 (xr.1 + xr.3 / 2.0) * s,
-                if on_x { (255, 255, 255, 255) } else { text },
+                if on_x { tones::WHITE } else { text },
                 "\u{d7}",
             );
             hits.push((xr, RowAct::CloseWin(wi)));
@@ -343,7 +354,7 @@ pub fn paint(
                 (nw + 10.0) * s,
                 18.0 * s,
                 9.0 * s,
-                (0, 0, 0, 150),
+                tones::at(tones::BLACK, 150),
             );
             paint::draw_text(
                 pix,
@@ -351,7 +362,7 @@ pub fn paint(
                 11.0 * s,
                 (bx + THUMB_W - nw - 9.0) * s,
                 (by + THUMB_H - 13.0) * s,
-                (230, 230, 236, 255),
+                tones::night().soft,
                 note,
             );
         }

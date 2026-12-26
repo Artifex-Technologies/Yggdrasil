@@ -4,9 +4,10 @@
 //! terminal, where the prompts (an AUR package's build file, for instance) can be read before saying yes.
 //!
 //! A job is one command, or a few run one after the other (`Step`): removing an app with its add-ons removes the add-ons
-//! first. The first step that does not end well ends the job. A full update's last step installs what joined the operating
-//! system (`JOINED`, `install_joined`): what it cannot install is said, and the update before it is still done. It also runs
-//! after an update that stopped, when that was in the AUR's part (`update_waits`).
+//! first. The first step that does not end well ends the job. A full update (`update_steps`) is the repositories' update, by
+//! pacman alone, whose end is the job's; then what joined the operating system (`install_joined`); then the apps from the AUR
+//! (`update_aur`). What the last two cannot do is said, and the update before them is still done. A job that runs has a note of
+//! its own (again.rs): when Agora ends in the middle, the next one goes on from there.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -19,7 +20,8 @@ use std::time::{Duration, Instant};
 use pkg_root::{broker, sudo};
 use yggdrasil_updates::history;
 
-use crate::catalog::{Entry, Joined, Source};
+use crate::again::{Note, Place};
+use crate::catalog::{Entry, Joined, Outside, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -51,6 +53,7 @@ impl Op {
     pub fn cancelled(self) -> &'static str {
         match self {
             Op::Remove => "what was already removed stays removed",
+            Op::UpdateAll => "what was already updated stays updated",
             _ => "what it had downloaded or installed was removed",
         }
     }
@@ -86,7 +89,7 @@ pub struct Names {
 
 impl Names {
     /// The step that ran ended well: what it removes is gone.
-    fn step_done(&mut self) {
+    pub fn step_done(&mut self) {
         if !self.left.is_empty() {
             self.gone.extend(self.left.remove(0));
         }
@@ -118,14 +121,19 @@ pub struct Job {
     pub phase: String,
     /// How far along the step that runs is, when the tool says (otherwise the bar just moves); `whole` is the job's.
     pub frac: Option<f32>,
-    /// Which of its steps it is on (from 0), and how many it has: each is an equal share of the bar.
+    /// Which of its steps it is on (from 0), and for each whether it has a share of the bar, all of them equal.
     pub step: usize,
-    pub steps: usize,
+    pub shares: Vec<bool>,
     /// What a removal in several steps removed, and what it did not yet (YGG-407).
     pub names: Names,
     pub status: Status,
-    /// What a full update could not install of what joined the operating system, and why (`joined_note`); empty: nothing.
+    /// What a full update that is done could not do: install what joined the operating system (`joined_note`), update the apps
+    /// from the AUR (`update_aur`). Empty: nothing.
     pub note: String,
+    /// Whether that was the AUR's part, its last step: the next press may begin there (`again`).
+    pub aur_left: bool,
+    /// Its Agora ended before all of it was begun (again.rs): the rest, from `step` on once it is over, waits for a Retry.
+    pub cut: bool,
     /// Progress of the downloading part and of the installing part (pacman does them one after the other).
     pub dl: Option<f32>,
     pub inst: Option<f32>,
@@ -137,7 +145,11 @@ pub struct Job {
     pub aur_total: usize,
     pub aur_started: usize,
     pub aur_current: String,
+    /// The apps from the AUR that yay said it would update, with the version each had.
+    pub aur_updates: Vec<(String, String)>,
     pub started: Instant,
+    /// When it was over, in seconds since 1970.
+    pub ended: i64,
     /// When the progress last moved (the bar creeps on slowly while a build gives no numbers).
     pub moved: Instant,
     /// When it last printed anything (YGG-194: a step that stops printing for STALL is shown as stalled).
@@ -245,6 +257,14 @@ mod held {
 
     static HELD: Mutex<Option<Held>> = Mutex::new(None);
 
+    /// Held while the helper does a request.
+    static ASKING: Mutex<()> = Mutex::new(());
+
+    /// Waits until the helper is done with the request that it does.
+    pub(super) fn settled() {
+        drop(ASKING.lock());
+    }
+
     /// The kept helper let go (its input closed, so it ends): tests start from none.
     #[cfg(test)]
     pub(super) fn forget() {
@@ -268,6 +288,11 @@ mod held {
                 }
             }
             let h = g.as_mut()?;
+            let _asking = ASKING.lock();
+            // maybe while the password was asked for
+            if cur.job.lock().unwrap().cancel_requested {
+                return Some(130);
+            }
             match ask(h, args, cur) {
                 Some(code) => return Some(code),
                 None => *g = None,
@@ -338,7 +363,7 @@ mod held {
 
 /// What a job's program prints, read into the job line by line on a thread of its own (programs redraw progress with carriage
 /// returns: both end a "line").
-fn read_into(st: Box<dyn Read + Send>, j: Shared, repaint: Arc<dyn Fn() + Send + Sync>) -> std::thread::JoinHandle<()> {
+pub fn read_into(st: Box<dyn Read + Send>, j: Shared, repaint: Arc<dyn Fn() + Send + Sync>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut r = BufReader::new(st);
         let mut buf = Vec::new();
@@ -386,8 +411,9 @@ const SUDO_WRAPPER: &str = "/usr/lib/agora/sudo";
 const ROOT_HELPER: &str = "/usr/lib/agora/pkg-root";
 /// Replaced by the job's cancel file when it starts.
 const CANCEL: &str = "{CANCEL}";
-/// Stands for what installs what joined the operating system (`joined_step`).
-const JOINED: &str = "{JOINED}";
+/// Stands for what installs what joined the operating system, and for the update of the apps from the AUR (`update_steps`).
+pub const JOINED: &str = "{JOINED}";
+pub const AUR: &str = "{AUR}";
 
 /// One command of a job: the program and its arguments.
 pub type Step = (String, Vec<String>);
@@ -395,6 +421,12 @@ pub type Step = (String, Vec<String>);
 /// The command for an entry and operation, as program + arguments; None when it cannot be done here (a plugin).
 pub fn command(e: &Entry, op: Op) -> Option<Step> {
     source_command(&e.source, op, crate::catalog::component_command())
+}
+
+/// The steps that do it: that command, after a full update where one has to come first (`catalog::lists_first`).
+pub fn steps(e: &Entry, op: Op) -> Option<Vec<Step>> {
+    let step = command(e, op)?;
+    Some(if crate::catalog::lists_first(&e.source, op) { vec![repositories_update(), step] } else { vec![step] })
 }
 
 /// The commands that remove several things in the order given (`catalog::removal`: an app's installed add-ons, then the
@@ -410,11 +442,23 @@ fn remove_steps_with(order: &[(Source, Vec<String>)], component: Option<Vec<Stri
     steps.filter(|s| !s.is_empty()).map(|s| (s, names))
 }
 
-/// The step after a full update: what joined the operating system and this computer does not have (`catalog::joined`) is
-/// installed, in the same job and through the same helper, so with the same password. What that is gets asked when the step's
-/// turn comes, because the update before it may have brought the news; `known` is what was found before, for the bar.
-pub fn joined_step(known: Vec<String>) -> Step {
-    (JOINED.into(), known)
+/// The steps of a full update. The repositories' packages come first, by pacman alone, which takes nothing from the AUR: nothing
+/// has to be held back from it, and an old package that a repository's one replaces is replaced. Then what joined the
+/// operating system (`catalog::joined`) and the apps from the AUR, all in one job through the same helper, so with one
+/// password. What there is of both is worked out when the step's turn comes, because the update before it fetches the
+/// package lists and may bring the news; `joined` and `aur` are what was found before, for the bar.
+pub fn update_steps(joined: Vec<String>, aur: Vec<String>) -> Vec<Step> {
+    vec![repositories_update(), (JOINED.into(), joined), (AUR.into(), aur)]
+}
+
+/// The full update of the repositories' packages.
+fn repositories_update() -> Step {
+    request(&["pacman", "-Syu", "--noconfirm"].map(String::from))
+}
+
+/// The step that asks the root helper for one thing.
+pub fn request(words: &[String]) -> Step {
+    ("pkexec".into(), [ROOT_HELPER, CANCEL].map(String::from).iter().chain(words).cloned().collect())
 }
 
 /// `joined_install`, or a test's own.
@@ -429,14 +473,32 @@ fn joined_install(names: &[String], snapshots: bool) -> Option<Step> {
     Some((prog, args))
 }
 
-/// What the step of `joined_step` needs of this computer; the tests have their own.
-struct System {
-    joined: Box<dyn Fn() -> Vec<Joined> + Send>,
+/// What the steps of `update_steps` and the job's note need of this computer; the tests have their own.
+pub struct System {
+    pub joined: Box<dyn Fn() -> Vec<Joined> + Send>,
     install: Install,
-    /// the program asked what waits (`update_waits`) and how it words an error (`error_word`)
+    /// `catalog::from_outside`
+    pub outside: Box<dyn Fn() -> Option<Outside> + Send>,
+    yay: String,
+    /// the program asked what is installed (`still_there`)
     pacman: PathBuf,
     /// what pacman writes down of all it does
     log: PathBuf,
+    place: Place,
+}
+
+impl System {
+    pub fn here() -> System {
+        System {
+            joined: Box::new(crate::catalog::joined),
+            install: Box::new(joined_install),
+            outside: Box::new(crate::catalog::from_outside),
+            yay: "yay".into(),
+            pacman: "pacman".into(),
+            log: history::LOG.into(),
+            place: Place::here(),
+        }
+    }
 }
 
 /// pacman's log from where a job began: what the job did to the packages so far.
@@ -466,46 +528,24 @@ impl Since {
     fn changed(&self) -> bool {
         !history::parse(&self.text()).is_empty()
     }
-
-    /// Whether a full update of the repositories' packages began: pacman writes this once it has their newest lists.
-    fn upgraded(&self) -> bool {
-        self.text().lines().any(|l| l.ends_with("[PACMAN] starting full system upgrade"))
-    }
 }
 
-/// Whether an update from the repositories is still to come, by the lists the update before this fetched (`Since::upgraded`)
-/// and without what pacman.conf ignores; also when pacman cannot tell. Nothing new goes in then: it was built for newer
-/// versions of what is installed than this computer has.
-fn update_waits(pacman: &Path) -> bool {
-    let Ok(said) = Command::new(pacman).arg("-Qu").env("LC_ALL", "C").stdin(Stdio::null()).output() else { return true };
-    let (out, err) = (String::from_utf8_lossy(&said.stdout), String::from_utf8_lossy(&said.stderr));
-    out.lines().any(|l| !l.ends_with("[ignored]")) || err.lines().any(|l| l.starts_with("error:"))
-}
-
-/// What pacman's errors begin with in the session's language, which the root helper's pacman speaks too ("error:", "Fehler:"):
-/// the start of its answer about a package no computer has (in French an empty line follows it).
-fn error_word(pacman: &Path) -> String {
-    let said = Command::new(pacman).args(["-Q", "?"]).stdin(Stdio::null()).output();
-    let said = said.map(|o| plain(&String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
-    said.lines().rfind(|l| !l.is_empty()).and_then(|l| l.split_inclusive([':', '：']).next()).unwrap_or_default().to_string()
-}
+/// What pacman's errors begin with. The root helper's pacman speaks English, whatever the session does.
+const ERROR: &str = "error:";
 
 /// pacman's own short reason in what it printed: what the brackets of its last error hold ("failed to commit transaction
 /// (conflicting files)"), else that error's words ("target not found: x"). An error can follow a question on the same line.
-fn pacmans_reason(said: &[String], error: &str) -> Option<String> {
-    if error.is_empty() {
-        return None;
-    }
-    let errors: Vec<&str> = said.iter().filter_map(|l| l.rsplit_once(error)).map(|(_, words)| words.trim()).collect();
+fn pacmans_reason(said: &[String]) -> Option<String> {
+    let errors: Vec<&str> = said.iter().filter_map(|l| l.rsplit_once(ERROR)).map(|(_, words)| words.trim()).collect();
     let reason = errors.iter().rev().find_map(|e| in_brackets(e)).or(errors.last().copied());
     reason.filter(|r| !r.is_empty()).map(str::to_string)
 }
 
-/// Whether a try failed because no server answered. pacman has a line for each file and server, with the reason in curl's own words,
-/// which are English in every language; no other error names a package's file without its folder.
-fn no_answer(said: &[String], error: &str) -> bool {
+/// Whether a try failed because no server answered. pacman has a line for each file and server, with the reason in curl's own
+/// words; no other error names a package's file without its folder.
+fn no_answer(said: &[String]) -> bool {
     let file = |l: &&String| {
-        let end = l.find(".pkg.tar").filter(|_| !error.is_empty() && l.contains(error));
+        let end = l.find(".pkg.tar").filter(|_| l.contains(ERROR));
         end.is_some_and(|end| !l[..end].rsplit([' ', '\'', '"']).next().is_some_and(|name| name.contains('/')))
     };
     let failed: Vec<_> = said.iter().filter(file).collect();
@@ -514,7 +554,7 @@ fn no_answer(said: &[String], error: &str) -> bool {
 
 /// What the brackets at the end of a line hold, others inside them kept ("invalid or corrupted package (checksum)").
 fn in_brackets(line: &str) -> Option<&str> {
-    let line = line.trim_end_matches('.').strip_suffix(')')?;
+    let line = line.strip_suffix(')')?;
     let mut open = 1;
     let start = line.char_indices().rev().find(|(_, c)| {
         open += match c {
@@ -527,7 +567,7 @@ fn in_brackets(line: &str) -> Option<&str> {
     start.map(|(i, _)| &line[i + 1..])
 }
 
-/// The step of `joined_step`: what joined the operating system goes in, all in one go. When that fails each is tried by itself,
+/// The second step of `update_steps`: what joined the operating system goes in, all in one go. When that fails each is tried by itself,
 /// so that one that cannot be installed keeps none of the others away, until three tries in a row had no answer from any server:
 /// each waits for every one of them, and the first by itself may be the only one with that trouble. The job's note names what stayed out, and why. `run` runs a command of the job.
 fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step) -> Result<Option<i32>, String>) {
@@ -565,12 +605,11 @@ fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step)
             Ok(code @ Some(126 | 127)) => (why(code), true),
             Err(e) => (e, true),
             Ok(code) => {
-                let error = error_word(&system.pacman);
                 let g = j.lock().unwrap();
                 let from = g.log.iter().rposition(|l| *l == heading).map_or(0, |i| i + 1);
                 let said = &g.log[from..];
-                unanswered = if no_answer(said, &error) { unanswered + 1 } else { 0 };
-                (pacmans_reason(said, &error).unwrap_or_else(|| why(code)), unanswered > 2)
+                unanswered = if no_answer(said) { unanswered + 1 } else { 0 };
+                (pacmans_reason(said).unwrap_or_else(|| why(code)), unanswered > 2)
             }
         };
         if !hopeless && group.len() > 1 {
@@ -601,6 +640,78 @@ fn joined_note(os: &str, all: usize, out: &[(String, String)]) -> String {
         [(reason, names)] if names.len() > 1 => format!("what is new in {os} could not be installed: {reason}"),
         _ => format!("what is new in {os} could not be installed: {}", some.join("; ")),
     }
+}
+
+/// Why the AUR is not asked on a system where a repository has no package list: what came from there cannot be told from what
+/// came from elsewhere then.
+pub const NO_LISTS: &str = "a package list is missing";
+
+/// What the job's note and the Updates page say of an AUR that could not be asked.
+pub fn aur_unchecked(why: &str) -> String {
+    format!("the apps from the AUR could not be checked: {why}")
+}
+
+/// The last step of `update_steps`: the apps from the AUR, by yay, which is not started when nothing here is the AUR's to
+/// update. The update before it stands whatever happens here: the job's note names the apps that are not updated, or says why
+/// the AUR could not be asked. `run` runs a command of the job.
+fn update_aur(j: &Shared, system: &System, run: impl Fn(Step) -> Result<Option<i32>, String>) {
+    let heading = "Updating the apps from the AUR...";
+    {
+        let mut g = j.lock().unwrap();
+        push_log(&mut g, heading);
+        g.phase = heading.into();
+    }
+    let left = match (system.outside)() {
+        None => aur_unchecked(NO_LISTS),
+        Some(Outside { foreign, skip }) if foreign.iter().all(|p| skip.contains(p)) => return,
+        Some(Outside { skip, .. }) => {
+            let end = run((system.yay.clone(), aur_update(&skip)));
+            let g = j.lock().unwrap();
+            if g.cancel_requested || end == Ok(Some(0)) {
+                return;
+            }
+            let from = g.log.iter().rposition(|l| *l == heading).map_or(0, |i| i + 1);
+            let silent = aur_silent(&g.log[from..]);
+            let (apps, _) = listed(&still_there(&system.pacman, &g.aur_updates));
+            match (end, silent) {
+                // yay ended with an error after all of them went in
+                _ if apps.is_empty() && !g.aur_updates.is_empty() => return,
+                (Err(e), _) => format!("the apps from the AUR could not be updated: {e}"),
+                (Ok(_), Some(why)) if apps.is_empty() => aur_unchecked(why),
+                // the system's word, not pkexec's: yay names the apps before it asks for any rights
+                (Ok(Some(127)), _) if apps.is_empty() => "the apps from the AUR could not be updated: yay does not start".into(),
+                (Ok(code), _) if apps.is_empty() => format!("the apps from the AUR could not be updated: {}", why(code)),
+                (Ok(code @ Some(126 | 127)), _) => format!("{apps} from the AUR could not be updated: {}", why(code)),
+                (Ok(_), Some(why)) => format!("{apps} from the AUR could not be updated: {why}"),
+                // yay's exit code tells nothing more, its words are under Show details
+                (Ok(_), None) => format!("{apps} from the AUR could not be updated"),
+            }
+        }
+    };
+    let mut g = j.lock().unwrap();
+    g.aur_left = true;
+    g.note = if g.note.is_empty() { left } else { format!("{}; {left}", g.note) };
+}
+
+/// yay's arguments for the update of the apps from the AUR alone: it refreshes no package list and updates nothing of the
+/// repositories. `skip` came from elsewhere, whatever the AUR has under those names.
+fn aur_update(skip: &[String]) -> Vec<String> {
+    let mut a = ["-Sua", "--noconfirm", "--sudo", SUDO_WRAPPER].map(String::from).to_vec();
+    if !skip.is_empty() {
+        a.extend(["--ignore".into(), skip.join(",")]);
+    }
+    a
+}
+
+/// Those of the packages given that are installed in the version given with them.
+fn still_there(pacman: &Path, packages: &[(String, String)]) -> Vec<String> {
+    if packages.is_empty() {
+        return vec![];
+    }
+    let said = Command::new(pacman).arg("-Q").args(packages.iter().map(|(name, _)| name)).stdin(Stdio::null()).output();
+    let said = said.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let here = |(name, version): &&(String, String)| said.lines().any(|l| l.split_once(' ') == Some((name, version)));
+    packages.iter().filter(here).map(|(name, _)| name.clone()).collect()
 }
 
 /// A step as it is started: with the job's cancel file, the download limit for yay, and through Agora's own broker (`own`:
@@ -647,43 +758,21 @@ fn source_command(source: &Source, op: Op, component: Option<Vec<String>>) -> Op
             ("flatpak".into(), s(&["install", "--user", "-y", "--noninteractive", "--reinstall", "flathub", a]))
         }
         (Source::Flatpak(a), Op::Remove) => ("flatpak".into(), s(&["uninstall", "--user", "-y", "--noninteractive", a])),
-        (Source::Component(c), op) if op != Op::UpdateAll => {
+        (Source::Component(c), op) => {
             let mut cmd = component.filter(|c| !c.is_empty())?;
             cmd.extend(s(&[if op == Op::Remove { "remove" } else { "install" }, c]));
             under_broker(cmd)
         }
-        (_, Op::UpdateAll) => {
-            // One yay run does it all: the repositories (its refresh becomes a full upgrade in the helper), then the AUR. Every root
-            // step then comes from the same process, so the password box asks once (polkit keeps it a few minutes for the helper only).
-            // Nothing from outside the repositories is taken from the AUR unless it is known to come from there: the operating
-            // system's own builds and anything installed by hand keep what they are.
-            let foreign = crate::catalog::foreign_packages();
-            let skip = crate::catalog::aur_ignore(&foreign, &crate::catalog::aur_allowed(), &crate::catalog::local_builds());
-            ("yay".into(), full_update(&foreign, &skip))
-        }
-        (Source::Plugin { .. }, _) | (Source::Component(_), _) => return None,
+        // a full update is no app's: `update_steps`
+        (_, Op::UpdateAll) | (Source::Plugin { .. }, _) => return None,
     })
 }
 
-/// yay's arguments for a full update: `foreign` came from outside the repositories, `skip` of it is not to be taken from the AUR. When
-/// that is all of it the AUR is left out (`--repo`). yay would ask it about every one of them by name, also about what somebody
-/// built for themselves, and an AUR that does not answer would end the update with an error (YGG-552).
-fn full_update(foreign: &[String], skip: &[String]) -> Vec<String> {
-    let mut a = ["-Syu", "--noconfirm", "--sudo", SUDO_WRAPPER].map(String::from).to_vec();
-    if foreign.iter().all(|p| skip.contains(p)) {
-        a.push("--repo".into());
-    }
-    if !skip.is_empty() {
-        a.extend(["--ignore".into(), skip.join(",")]);
-    }
-    a
-}
-
-/// Why yay, which ended with an error, could not ask the AUR what is new there, in the job's note's words; None when it stopped at
-/// something else. Its lines (yay 13.1, English in every language): "-> request failed: Get "https://...": dial tcp: ...", "-> AUR is
+/// Why yay could not ask the AUR, in the words of the job's note and the Updates page; None when it stopped at something else, or at
+/// nothing. Its lines (yay 13.1, English in every language): "-> request failed: Get "https://...": dial tcp: ...", "-> AUR is
 /// unavailable at this moment", "-> response decoding failed: ..." and "-> status 429: Rate limit reached". Only its last word counts:
 /// it says the same when a question about a dependency got no answer, asks again and goes on.
-fn aur_silent(said: &[String]) -> Option<&'static str> {
+pub fn aur_silent(said: &[String]) -> Option<&'static str> {
     let last = said.iter().rev().find_map(|l| l.strip_prefix("-> "))?;
     if last.starts_with("status 429") {
         return Some("it takes no more questions from this internet connection for now");
@@ -715,7 +804,7 @@ fn set_progress(job: &mut Job) {
 }
 
 /// The line without terminal colour codes (ESC [ ... letter).
-fn plain(raw: &str) -> String {
+pub fn plain(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
@@ -752,8 +841,19 @@ fn aur_progress(job: &mut Job, stage: f32) {
     }
 }
 
+/// yay's line about an app it is going to update ("2  aur/spotify  1-1 -> 2-1 [1d]"): its name and the installed version.
+fn aur_updated(line: &str) -> Option<(String, String)> {
+    let mut words = line.split_whitespace().skip_while(|w| !w.starts_with("aur/"));
+    let (name, version) = (words.next()?.strip_prefix("aur/")?, words.next()?);
+    (words.next() == Some("->")).then(|| (name.to_string(), version.to_string()))
+}
+
 /// What yay and makepkg say about an AUR build; true when the line was one of theirs.
 fn read_aur(job: &mut Job, line: &str) -> bool {
+    if let Some(app) = aur_updated(line) {
+        job.aur_updates.push(app);
+        return true;
+    }
     // yay: "(1/2) Parsing SRCINFO: name", "(1/2) Downloaded PKGBUILD: name" (with or without ":: " in front)
     if line.contains("Parsing SRCINFO") || line.contains("Downloaded PKGBUILD") || line.contains("Failed to download PKGBUILD") {
         if let Some((_, m)) = count_in(line) {
@@ -923,7 +1023,7 @@ pub fn request_cancel(job: &Shared) {
         return;
     }
     g.cancel_requested = true;
-    g.phase = "Cancelling and cleaning up...".into();
+    g.phase = "Cancelling and cleaning up. A package that is being installed right now is finished first...".into();
     let _ = std::fs::write(&g.cancel_file, b"cancel");
     if let Some(pid) = g.pid {
         // the user-level programs (yay, makepkg, flatpak ...) are in their own group
@@ -963,10 +1063,12 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         phase: "Waiting until the one before it is done".into(),
         frac: None,
         step: 0,
-        steps: 1,
+        shares: vec![true],
         names: Names::default(),
         status: Status::Queued,
         note: String::new(),
+        aur_left: false,
+        cut: false,
         dl: None,
         inst: None,
         dl_files: 1,
@@ -975,7 +1077,9 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         aur_total: 0,
         aur_started: 0,
         aur_current: String::new(),
+        aur_updates: vec![],
         started: now,
+        ended: 0,
         moved: now,
         heard: now,
         cancel_requested: false,
@@ -993,13 +1097,22 @@ pub fn run(
     repaint: impl Fn() + Send + Sync + 'static,
     done: impl FnOnce(Status) + Send + 'static,
 ) {
-    let system = System {
-        joined: Box::new(crate::catalog::joined),
-        install: Box::new(joined_install),
-        pacman: "pacman".into(),
-        log: history::LOG.into(),
-    };
-    run_on(job, steps, undo, system, repaint, done)
+    run_on(job, steps, undo, System::here(), repaint, done)
+}
+
+/// A job of these steps begins.
+pub fn begin(g: &mut Job, steps: &[Step]) {
+    g.status = Status::Running;
+    g.phase = format!("{}...", g.op.verb());
+    g.started = Instant::now();
+    g.moved = g.started;
+    g.heard = g.started;
+    g.step = 0;
+    // what a full update brings besides the repositories' has a share of the bar only when some is known by now
+    g.shares = steps.iter().map(|(prog, known)| ![JOINED, AUR].contains(&prog.as_str()) || !known.is_empty()).collect();
+    if !g.shares.contains(&true) {
+        g.shares.fill(true);
+    }
 }
 
 /// `run` on the computer given.
@@ -1013,14 +1126,7 @@ fn run_on(
 ) {
     let cancel_file = {
         let mut g = job.lock().unwrap();
-        g.status = Status::Running;
-        g.phase = format!("{}...", g.op.verb());
-        g.started = Instant::now();
-        g.moved = g.started;
-        g.heard = g.started;
-        g.step = 0;
-        // what joined the operating system has a share of the bar only when some is known by now
-        g.steps = steps.iter().filter(|(prog, known)| prog != JOINED || !known.is_empty()).count().max(1);
+        begin(&mut g, &steps);
         g.cancel_file.clone()
     };
     let j = job;
@@ -1030,91 +1136,92 @@ fn run_on(
         if socket.is_some() {
             *own::CURRENT.lock().unwrap() = Some(own::Current { job: j.clone(), cancel: cancel_file.clone(), repaint: repaint.clone() });
         }
+        let mut note = cancel_file.file_stem().and_then(|name| Note::take(&system.place, name.to_str()?));
         let since = Since::now(&system.log);
         let run = |step: Step| run_step(&j, step, &cancel_file, socket, &repaint);
         let mut end = Ok(Some(0));
-        let mut unchecked = None;
         let last = steps.len().saturating_sub(1);
-        for (n, step) in steps.into_iter().enumerate() {
+        for (n, step) in steps.iter().enumerate() {
+            let now = j.lock().unwrap().clone();
             // cancelled between two steps: the next one never starts
-            if j.lock().unwrap().cancel_requested {
+            if now.cancel_requested {
                 break;
             }
-            let well = end == Ok(Some(0));
-            if step.0 == JOINED {
-                // one yay run updates the repositories' packages and then the AUR's: when it stopped after the first, what joined
-                // the operating system goes in all the same
-                if well || (since.upgraded() && !update_waits(&system.pacman)) {
-                    install_joined(&j, &system, &since, run);
+            if let Some(note) = &mut note {
+                note.step(&now, &steps, &undo);
+            }
+            match step.0.as_str() {
+                JOINED => install_joined(&j, &system, &since, run),
+                AUR => update_aur(&j, &system, run),
+                _ => {
+                    end = run(step.clone());
+                    if end != Ok(Some(0)) {
+                        break;
+                    }
+                    j.lock().unwrap().names.step_done();
                 }
-                continue;
             }
-            if !well {
-                break;
-            }
-            end = run(step);
-            let mut g = j.lock().unwrap();
-            // (an app's install may begin with a full update as well, and the app is not there when the AUR does not answer)
-            if g.op == Op::UpdateAll && g.aur_started == 0 && matches!(end, Ok(Some(c)) if ![0, 126, 127].contains(&c)) {
-                unchecked = aur_silent(&g.log);
-            }
-            if end == Ok(Some(0)) {
-                g.names.step_done();
-                // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
-                if n < last {
-                    g.next_step();
-                }
+            // it ended: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
+            if n < last {
+                j.lock().unwrap().next_step();
             }
         }
         if socket.is_some() {
             *own::CURRENT.lock().unwrap() = None;
         }
-        let cancelled = j.lock().unwrap().cancel_requested;
-        // the repositories' part is in, and nothing of the AUR's had begun: that is an update, with a word about the rest
-        if let Some(why) = unchecked.filter(|_| !cancelled && since.upgraded() && !update_waits(&system.pacman)) {
-            let mut g = j.lock().unwrap();
-            let rest = if g.note.is_empty() { String::new() } else { format!("; {}", g.note) };
-            g.note = format!("the apps from the AUR could not be checked: {why}{rest}");
-            end = Ok(Some(0));
+        // the helper looks for the cancel file now and then, and takes away what it did: both before the file goes
+        if j.lock().unwrap().cancel_requested {
+            held::settled();
         }
-        let status = if cancelled {
-            // what the administrator helper could not reach: the build folders in the user's cache, a Flatpak
-            for d in &undo.dirs {
-                let _ = std::fs::remove_dir_all(d);
-            }
-            if let Some(app) = &undo.flatpak {
-                let _ = Command::new("flatpak").args(["uninstall", "--user", "-y", "--noninteractive", app]).stdin(Stdio::null()).output();
-            }
-            Status::Cancelled
-        } else {
-            let g = j.lock().unwrap();
-            match end {
-                Ok(Some(0)) => Status::Done,
-                Ok(code @ Some(126 | 127)) => g.failed(format!("Cancelled: {}", why(code))),
-                Ok(code) => g.failed(why(code)),
-                Err(e) => g.failed(e),
-            }
-        };
-        let _ = std::fs::remove_file(&cancel_file);
-        {
-            let mut g = j.lock().unwrap();
-            g.status = status.clone();
-            match status {
-                Status::Done => {
-                    g.frac = Some(1.0);
-                    g.phase = "Done".into();
-                }
-                Status::Cancelled => g.phase = format!("Cancelled; {}", g.cancelled()),
-                _ => {}
-            }
-        }
-        // what it printed, kept for Activity after Agora closes (YGG-194)
-        if let Ok(g) = j.lock() {
-            keep_output(&g, &jobs_dir(), unix_now());
+        let status = finish(&j, end, &undo, unix_now());
+        if let Some(note) = note {
+            note.over();
         }
         repaint();
         done(status);
     });
+}
+
+/// A job is over, since `ended`: `end` is the exit code of the step that ran last, or why there is none. What a cancel leaves
+/// behind is taken away.
+pub fn finish(j: &Shared, end: Result<Option<i32>, String>, undo: &Undo, ended: i64) -> Status {
+    let (cancelled, cancel_file) = {
+        let g = j.lock().unwrap();
+        (g.cancel_requested, g.cancel_file.clone())
+    };
+    let status = if cancelled {
+        // what the administrator helper could not reach: the build folders in the user's cache, a Flatpak
+        for d in &undo.dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        if let Some(app) = &undo.flatpak {
+            let _ = Command::new("flatpak").args(["uninstall", "--user", "-y", "--noninteractive", app]).stdin(Stdio::null()).output();
+        }
+        Status::Cancelled
+    } else {
+        let g = j.lock().unwrap();
+        match end {
+            Ok(Some(0)) => Status::Done,
+            Ok(code @ Some(126 | 127)) => g.failed(format!("Cancelled: {}", why(code))),
+            Ok(code) => g.failed(why(code)),
+            Err(e) => g.failed(e),
+        }
+    };
+    let _ = std::fs::remove_file(&cancel_file);
+    let mut g = j.lock().unwrap();
+    g.status = status.clone();
+    g.ended = ended;
+    match status {
+        Status::Done => {
+            g.frac = Some(1.0);
+            g.phase = "Done".into();
+        }
+        Status::Cancelled => g.phase = format!("Cancelled; {}", g.cancelled()),
+        _ => {}
+    }
+    // what it printed, kept for Activity after Agora closes (YGG-194)
+    keep_output(&g, &jobs_dir(), g.ended);
+    status
 }
 
 /// Runs one command of a job to its end and reads what it prints into the job: its exit code (None: a signal ended it), or why
@@ -1204,17 +1311,24 @@ fn with_download_limit(args: Vec<String>) -> Vec<String> {
 pub const STALL: Duration = Duration::from_secs(4 * 60);
 
 impl Job {
-    /// How far along the whole job is: the steps done and the running one's share (`frac`). With one step it is `frac`; on a
-    /// step that has no share (what joined the operating system, when only the update brought the news of it) it is the end.
+    /// How far along the whole job is: the steps done and the running one's share (`frac`), of those that have one. A step that
+    /// has none (what a full update brings that nobody knew of) leaves the bar where it is. With one share it is `frac`.
     pub fn whole(&self) -> Option<f32> {
-        let steps = self.steps.max(1);
-        if self.step >= steps {
-            return Some(1.0);
+        let count = |steps: &[bool]| steps.iter().filter(|share| **share).count();
+        let (before, all) = (count(&self.shares[..self.step.min(self.shares.len())]), count(&self.shares));
+        let frac = self.frac.filter(|_| self.shares.get(self.step) == Some(&true));
+        match (before, all) {
+            _ if before == all => Some(1.0),
+            (0, _) => frac.map(|f| f / all as f32),
+            _ => Some((before as f32 + frac.unwrap_or(0.0)) / all as f32),
         }
-        if steps == 1 {
-            return self.frac;
-        }
-        (self.step > 0 || self.frac.is_some()).then(|| (self.step as f32 + self.frac.unwrap_or(0.0)) / steps as f32)
+    }
+
+    /// Whether a full update runs: the whole job, or the step an install began with (`steps`). pacman stopped half-way through one
+    /// leaves the system half updated, so the card has no Cancel and no Retry then.
+    pub fn full_update(&self) -> bool {
+        let first = self.status == Status::Running && self.step == 0 && self.shares.len() > 1;
+        self.op == Op::UpdateAll || first && matches!(self.op, Op::Install | Op::Reinstall)
     }
 
     /// What is left of `steps` (the ones this job was started with) when it is run again: the step it stopped at and
@@ -1229,12 +1343,8 @@ impl Job {
         (self.rest(steps).to_vec(), self.names.clone())
     }
 
-    /// The end of a job that failed because of `why`: with some of a removal done, also what is gone and what is still there;
-    /// of an update, also what it could not install (`note`).
+    /// The end of a job that failed because of `why`: with some of a removal done, also what is gone and what is still there.
     fn failed(&self, why: String) -> Status {
-        if !self.note.is_empty() {
-            return Status::Failed(format!("{why}. Also, {}", self.note));
-        }
         if !self.names.partly() {
             return Status::Failed(why);
         }
@@ -1248,7 +1358,14 @@ impl Job {
     /// may have got anywhere, so what it removes is not said to be still there.
     pub fn cancelled(&self) -> String {
         if !self.names.partly() {
-            return self.op.cancelled().into();
+            return match self.op {
+                // an install that began with the system's update (`steps`)
+                Op::Install | Op::Reinstall if self.shares.len() > 1 => match self.step {
+                    0 => Op::UpdateAll.cancelled().into(),
+                    _ => format!("{}, the update of the system before it stays", self.op.cancelled()),
+                },
+                op => op.cancelled().into(),
+            };
         }
         let (gone, many) = listed(&self.names.gone);
         let (were, stay) = if many { ("were", "stay") } else { ("was", "stays") };
@@ -1256,7 +1373,7 @@ impl Job {
     }
 
     /// The next step begins: what was read of the one before (its downloads, its counts) is not the new one's.
-    fn next_step(&mut self) {
+    pub fn next_step(&mut self) {
         self.step += 1;
         self.frac = None;
         self.dl = None;
@@ -1267,6 +1384,7 @@ impl Job {
         self.aur_total = 0;
         self.aur_started = 0;
         self.aur_current.clear();
+        self.aur_updates.clear();
         self.moved = Instant::now();
     }
 
@@ -1280,21 +1398,26 @@ impl Job {
 /// How many jobs' output is kept.
 pub const KEEP_JOBS: usize = 20;
 
-/// Where each job's output is kept: ~/.local/state/yggdrasil/agora/jobs.
+/// Where Agora keeps what it needs of its jobs: ~/.local/state/yggdrasil/agora.
 #[cfg(not(test))]
-pub fn jobs_dir() -> PathBuf {
-    yggdrasil_conf::dirs::state().join("agora/jobs")
+pub fn state_dir() -> PathBuf {
+    yggdrasil_conf::restart::agora()
 }
 
 /// In the tests: a folder of their own, so the jobs they run leave nothing in the account's state folder (where they
 /// would show under Activity, and push real jobs' outputs out of the KEEP_JOBS kept). One folder for every run, so it
 /// never holds more than KEEP_JOBS files.
 #[cfg(test)]
-pub fn jobs_dir() -> PathBuf {
-    std::env::temp_dir().join("agora-test-jobs")
+pub fn state_dir() -> PathBuf {
+    std::env::temp_dir().join("agora-test")
 }
 
-fn unix_now() -> i64 {
+/// Where each job's output is kept.
+pub fn jobs_dir() -> PathBuf {
+    state_dir().join("jobs")
+}
+
+pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -1426,10 +1549,12 @@ mod tests {
             phase: String::new(),
             frac: None,
             step: 0,
-            steps: 1,
+            shares: vec![true],
             names: Names::default(),
             status: Status::Running,
             note: String::new(),
+            aur_left: false,
+            cut: false,
             dl: None,
             inst: None,
             dl_files: 1,
@@ -1438,7 +1563,9 @@ mod tests {
             aur_total: 0,
             aur_started: 0,
             aur_current: String::new(),
+            aur_updates: vec![],
             started: now,
+            ended: 0,
             moved: now,
             heard: now,
             cancel_requested: false,
@@ -1517,6 +1644,40 @@ mod tests {
         // an older pkg-root without --serve takes it for a cancel file and refuses: plain pkexec asks instead
         let old = script("old", "#!/bin/sh\necho 'agora pkg-root: the cancel file must be in ...' >&2\nexit 2\n");
         assert_eq!(held::run(&old, &args, &cur), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A job that is cancelled is over when the helper has seen the cancel file and is done, and no request comes after that.
+    #[test]
+    fn a_cancel_is_over_when_the_helper_is_done_with_it() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        held::forget();
+        let d = std::env::temp_dir().join(format!("agora-settled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // it looks for the cancel file now and then, as the helper does, and needs a while to take away what it did
+        let look = "for i in 1 2 3 4 5 6 7 8 9; do sleep 0.2; [ -e \"$d/x.cancel\" ] && break; done";
+        let body = "while IFS= read -r l; do dd bs=1 count=${l#R } >/dev/null 2>&1; echo asked >> \"$d/did\"";
+        let serve = format!("#!/bin/sh\nd='{}'\necho READY\n{body}; {look}; echo undone >> \"$d/did\"; echo 'X 130'; done\n", d.display());
+        let serve = program(&d, "pkexec", &serve).to_string_lossy().into_owned();
+        let did = || std::fs::read_to_string(d.join("did")).unwrap_or_default();
+        let job = queued("x", "X", Op::Install);
+        job.lock().unwrap().cancel_file = d.join("x.cancel");
+        run(job.clone(), vec![("sleep".into(), vec!["20".into()])], Undo::default(), || {}, |_| {});
+        let cur = own::Current { job: job.clone(), cancel: d.join("x.cancel"), repaint: Arc::new(|| {}) };
+        let ask = move || held::run(&serve, &["x.cancel".into(), "pacman".into()], &cur);
+        std::thread::scope(|s| {
+            let asked = s.spawn(&ask);
+            while did().is_empty() || job.lock().unwrap().pid.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            request_cancel(&job);
+            assert_eq!(wait(&job).status, Status::Cancelled);
+            assert_eq!(did(), "asked\nundone\n", "what the card says is so");
+            assert_eq!(asked.join().unwrap(), Some(130));
+        });
+        assert_eq!((ask(), did().as_str()), (Some(130), "asked\nundone\n"), "the password was given after the cancel");
+        held::forget();
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1700,7 +1861,7 @@ mod tests {
         run(job.clone(), vec![step("add-on", 0), step("parent", 0)], Undo::default(), || {}, |_| {});
         let j = wait(&job);
         assert_eq!(j.status, Status::Done);
-        assert_eq!((j.step, j.steps, j.whole()), (1, 2, Some(1.0)));
+        assert_eq!((j.step, j.shares.len(), j.whole()), (1, 2, Some(1.0)));
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "add-on\nparent\n", "the add-on first");
         assert!(j.log.iter().any(|l| l.contains("removing add-on")) && j.log.iter().any(|l| l.contains("removing parent")));
         let _ = std::fs::remove_file(&log);
@@ -1743,7 +1904,7 @@ mod tests {
         assert_eq!(j.rest(&steps), &steps[1..]);
         let again = queued("again", "Again", Op::Remove);
         run(again.clone(), j.rest(&steps).to_vec(), Undo::default(), || {}, |_| {});
-        assert_eq!(wait(&again).steps, 1);
+        assert_eq!(wait(&again).shares.len(), 1);
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "add-on\nparent\nparent\n", "the add-on's step ran once");
         let _ = std::fs::remove_file(&log);
         // the first step is the one that failed: all of it again
@@ -1905,7 +2066,7 @@ mod tests {
         assert_eq!(j.whole(), None);
         j.frac = Some(0.4);
         assert_eq!(j.whole(), Some(0.4), "one step: its own progress");
-        j.steps = 2;
+        j.shares = vec![true; 2];
         assert_eq!(j.whole(), Some(0.2));
         j.dl = Some(1.0);
         j.next_step();
@@ -1913,27 +2074,37 @@ mod tests {
         assert_eq!(j.whole(), Some(0.5), "the first step is done");
         j.frac = Some(1.0);
         assert_eq!(j.whole(), Some(1.0));
-        // a step that was not counted when the job began does not take the bar back
-        (j.steps, j.frac) = (1, None);
+        // a step without a share of its own, last or between two others, leaves the bar where the one before it did (YGG-542)
+        (j.shares, j.frac) = (vec![true, false], None);
         assert_eq!(j.whole(), Some(1.0));
+        j.shares = vec![true, false, true];
+        assert_eq!(j.whole(), Some(0.5));
+        j.frac = Some(0.9);
+        assert_eq!(j.whole(), Some(0.5));
+        j.next_step();
+        assert_eq!(j.whole(), Some(0.5));
+        j.frac = Some(0.5);
+        assert_eq!(j.whole(), Some(0.75));
     }
 
-    /// A computer for the tests of a full update (YGG-353): a folder with a stand-in for pacman, which answers and writes its log
-    /// as the real one does. The file `waits` holds the updates that wait, and `did` what changed packages, in order.
+    /// A computer for the tests of a full update (YGG-353): a folder with stand-ins for pacman, which answers and writes its log as
+    /// the real one does, and for yay. The file `waits` holds the updates that wait, `installed` what is installed of the
+    /// AUR's apps (`NAME VERSION` a line), `foreign` what came from outside the repositories and `not-aurs` what of it is not
+    /// the AUR's (no `foreign`: a package list is missing), and `did` what was run and asked, in order.
     struct Computer(PathBuf);
 
-    /// The stand-in. A file `no-NAME` holds what it prints instead of installing that package, `no-update` lets a full update
-    /// end with the update still waiting, `no-lists` before it began, and `no-rights` is a dismissed password box.
+    /// The stand-in for pacman. A file `no-NAME` holds what it prints instead of installing that package, `no-update` lets a full
+    /// update end with the update still waiting, `no-lists` before it began, and `no-rights` is a dismissed password box.
     const PACMAN: &str = r#"#!/bin/sh
 cd "$(dirname "$0")"
 log() { echo "[2026-12-22T10:00:00+0100] $*" >> pacman.log; }
 case "$*" in
 "-Q ?") echo "error: package '?' was not found" >&2; exit 1 ;;
--Qu) cat waits; exit ;;
+-Q*) shift; for name; do grep "^$name " installed || code=1; done; exit $code ;;
 esac
 echo "$*" >> did
 [ ! -e no-rights ] || exit 126
-if [ "$1" = -Syu ]; then
+if [ "$2" = -Syu ]; then
     log '[PACMAN] synchronizing package lists'
     [ ! -e no-lists ] || exit 1
     log '[PACMAN] starting full system upgrade'
@@ -1949,6 +2120,16 @@ fi
 log '[ALPM] transaction started'
 "#;
 
+    /// The stand-in for yay: it prints the file `aur-says` and ends with the code in `aur-ends`.
+    const YAY: &str = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"yay $*\" >> did\ncat aur-says\nexit \"$(cat aur-ends)\"\n";
+
+    /// What a press of Update all did when all of it was done: the repositories' update, what joined the operating system
+    /// (`joined`, the install of it when there is any) and the apps from the AUR.
+    fn all_done(joined: Option<String>) -> Vec<String> {
+        let yay = format!("yay -Sua --noconfirm --sudo {SUDO_WRAPPER}");
+        ["pacman -Syu --noconfirm".into(), "joined?".into()].into_iter().chain(joined).chain(["outside?".into(), yay]).collect()
+    }
+
     impl Computer {
         fn new(name: &str) -> Computer {
             let d = std::env::temp_dir().join(format!("agora-computer-{name}-{}", std::process::id()));
@@ -1956,8 +2137,12 @@ log '[ALPM] transaction started'
             std::fs::create_dir_all(&d).unwrap();
             let c = Computer(d);
             c.has("pacman.log", "[2026-12-01T10:00:00+0100] [ALPM] transaction started\n");
-            c.has("waits", "");
+            for (file, text) in [("waits", ""), ("installed", "spotify 1-1\n"), ("foreign", "spotify"), ("not-aurs", "")] {
+                c.has(file, text);
+            }
+            c.aur(0, "");
             program(&c.0, "pacman", PACMAN);
+            program(&c.0, "yay", YAY);
             c
         }
 
@@ -1965,44 +2150,69 @@ log '[ALPM] transaction started'
             std::fs::write(self.0.join(file), text).unwrap();
         }
 
-        /// A press of Update all: pacman's full update, then the AUR's part, which prints the file `aur-says` and ends with `aur`; then
-        /// `joined` is what joined the operating system, of which `known` was found before. The job as it ended, what was done in
-        /// which order, and every place the bar was at.
-        fn update(&self, aur: u8, known: &[&str], joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
-            self.press(Op::UpdateAll, aur, known, joined)
+        /// How yay ends from now on, and what it says.
+        fn aur(&self, ends: u8, says: &str) {
+            self.has("aur-ends", &ends.to_string());
+            self.has("aur-says", says);
         }
 
-        /// `update` as a job that does something else.
-        fn press(&self, op: Op, aur: u8, known: &[&str], joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
-            self.has("did", "");
-            let (pacman, said) = (self.0.join("pacman"), self.0.join("aur-says"));
-            let full: Step = (
-                "sh".into(),
-                vec!["-c".into(), format!("'{}' -Syu && {{ cat '{}' 2>/dev/null; exit {aur}; }}", pacman.display(), said.display())],
-            );
+        /// This computer for a job on which `joined` joined the operating system.
+        fn system(&self, joined: &[&str]) -> System {
             let joined: Vec<Joined> =
                 joined.iter().map(|p| Joined { package: p.to_string(), name: p.to_uppercase(), line: String::new() }).collect();
-            let (did, stand_in) = (self.0.join("did"), pacman.to_string_lossy().into_owned());
-            let system = System {
+            let (d, pacman) = (self.0.clone(), self.0.join("pacman").to_string_lossy().into_owned());
+            let asked = move |what: &str| {
+                let before = std::fs::read_to_string(d.join("did")).unwrap();
+                std::fs::write(d.join("did"), format!("{before}{what}\n")).unwrap();
+            };
+            let (d, ask) = (self.0.clone(), asked.clone());
+            let names = move |file: &str| {
+                let text = std::fs::read_to_string(d.join(file)).ok()?;
+                Some(text.split_whitespace().map(String::from).collect::<Vec<_>>())
+            };
+            System {
                 joined: Box::new(move || {
-                    let before = std::fs::read_to_string(&did).unwrap();
-                    std::fs::write(&did, before + "asked\n").unwrap();
+                    asked("joined?");
                     joined.clone()
                 }),
                 // what Agora asks of its helper, asked of the stand-in
                 install: Box::new(move |names, snapshots| {
                     let (_, args) = joined_install(names, snapshots)?;
-                    Some((stand_in.clone(), args[2..].to_vec()))
+                    Some((pacman.clone(), args[2..].to_vec()))
                 }),
-                pacman,
+                outside: Box::new(move || {
+                    ask("outside?");
+                    Some(Outside { foreign: names("foreign")?, skip: names("not-aurs")? })
+                }),
+                yay: self.0.join("yay").to_string_lossy().into_owned(),
+                pacman: self.0.join("pacman"),
                 log: self.0.join("pacman.log"),
-            };
+                place: Place { run: self.0.join("run"), state: self.0.join("state"), uid: 1000 },
+            }
+        }
+
+        /// The steps of a full update that knows `joined` and `aur` before it begins, for this computer.
+        fn steps(&self, joined: &[&str], aur: &[&str]) -> Vec<Step> {
+            let known = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+            let mut steps = update_steps(known(joined), known(aur));
+            steps[0] = (self.0.join("pacman").to_string_lossy().into_owned(), steps[0].1[2..].to_vec());
+            steps
+        }
+
+        /// A press of Update all on a computer where `joined` joined the operating system, of which `known` was found before: the
+        /// job as it ended, what was done in which order, and every place the bar was at.
+        fn update(&self, known: &[&str], joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
+            self.press(Op::UpdateAll, self.steps(known, &[]), joined)
+        }
+
+        /// A job of these steps.
+        fn press(&self, op: Op, steps: Vec<Step>, joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
+            self.has("did", "");
             let job = queued("joined", "All updates", op);
             let bar = Arc::new(Mutex::new(vec![]));
             let (drawn, at) = (job.clone(), bar.clone());
-            let steps = vec![full, joined_step(known.iter().map(|n| n.to_string()).collect())];
             let moved = move || at.lock().unwrap().push(drawn.lock().unwrap().whole());
-            run_on(job.clone(), steps, Undo::default(), system, moved, |_| {});
+            run_on(job.clone(), steps, Undo::default(), self.system(joined), moved, |_| {});
             let j = wait(&job);
             let did = std::fs::read_to_string(self.0.join("did")).unwrap().lines().map(String::from).collect();
             let bar = bar.lock().unwrap().clone();
@@ -2022,25 +2232,26 @@ log '[ALPM] transaction started'
         format!("{}pacman -S --needed --noconfirm {names}", if snapshots { "" } else { "SNAP_PAC_SKIP=y " })
     }
 
-    /// YGG-353: what joined the operating system is installed after a full update, in the same job. What that is gets asked
-    /// only then, because the update may have brought the news, and not at all when the update did not go through.
+    /// YGG-353: what joined the operating system is installed after the update of the repositories, in the same job. What that is
+    /// gets asked only then, because the update may have brought the news, and not at all when the update did not go through.
     #[test]
     fn what_joined_the_system_is_asked_for_after_the_update_and_installed_with_it() {
         let c = Computer::new("joined");
         for known in [&["notes"][..], &[]] {
             c.has("waits", "mesa 1-1 -> 2-1\n");
-            let (j, did, _) = c.update(0, known, &["notes", "viewer"]);
-            assert_eq!(did, ["-Syu".to_string(), "asked".into(), installs("notes viewer", false)]);
+            let (j, did, _) = c.update(known, &["notes", "viewer"]);
+            assert_eq!(did, all_done(Some(installs("notes viewer", false))));
             assert_eq!((&j.status, j.note.as_str(), j.whole()), (&Status::Done, "", Some(1.0)));
-            assert_eq!(j.steps, 1 + known.len(), "it has a share of the bar when some of it is known before");
+            assert_eq!(j.shares, [true, !known.is_empty(), false], "it has a share of the bar when some of it is known before");
         }
         // most updates bring no news
-        let (j, did, _) = c.update(0, &[], &[]);
-        assert_eq!((did.join(" ").as_str(), &j.status, j.note.as_str()), ("-Syu asked", &Status::Done, ""));
+        let (j, did, _) = c.update(&[], &[]);
+        assert_eq!((did, &j.status, j.note.as_str()), (all_done(None), &Status::Done, ""));
         c.has("waits", "mesa 2-1 -> 3-1\n");
         c.has("no-update", "");
-        let (j, did, _) = c.update(0, &["notes"], &["notes"]);
-        assert_eq!((did.join(" ").as_str(), &j.status), ("-Syu", &Status::Failed("it stopped with an error (code 1)".into())));
+        let (j, did, _) = c.update(&["notes"], &["notes"]);
+        assert_eq!(did, ["pacman -Syu --noconfirm"]);
+        assert_eq!(j.status, Status::Failed("it stopped with an error (code 1)".into()));
     }
 
     /// YGG-353: to undo it, a press of Update all is one update: what changes the packages first has snap-pac's snapshots and
@@ -2049,20 +2260,20 @@ log '[ALPM] transaction started'
     fn what_joined_the_system_has_snapshots_only_when_the_update_changed_nothing() {
         let c = Computer::new("snapshots");
         c.has("waits", "mesa 1-1 -> 2-1\n");
-        assert_eq!(c.update(0, &[], &["notes"]).1[2..], [installs("notes", false)]);
-        assert_eq!(c.update(0, &[], &["notes"]).1[2..], [installs("notes", true)], "only new packages waited");
+        assert_eq!(c.update(&[], &["notes"]).1[2], installs("notes", false));
+        assert_eq!(c.update(&[], &["notes"]).1[2], installs("notes", true), "only new packages waited");
         // the first that goes in by itself has them for the others of its press
         c.has("no-limbo", "error: failed to commit transaction (conflicting files)\n");
-        let (_, did, _) = c.update(0, &[], &["limbo", "notes", "viewer"]);
+        let (_, did, _) = c.update(&[], &["limbo", "notes", "viewer"]);
         let tried = [("limbo notes viewer", true), ("limbo", true), ("notes", true), ("viewer", false)];
-        assert_eq!(did[2..], tried.map(|(names, snapshots)| installs(names, snapshots)));
+        assert_eq!(did[2..6], tried.map(|(names, snapshots)| installs(names, snapshots)));
         // a log that was cleared meanwhile still tells; without one that can be read the install has its own
         let since = Since::now(&c.0.join("pacman.log"));
         assert!(!since.changed());
         c.has("pacman.log", "[2026-12-22T10:00:00+0100] [ALPM] transaction started\n");
         assert!(since.changed());
         std::fs::remove_file(c.0.join("pacman.log")).unwrap();
-        assert!(!since.changed() && !since.upgraded());
+        assert!(!since.changed());
     }
 
     /// YGG-353: one new package that cannot be installed keeps none of the others away. The update stays done, and the job says
@@ -2076,8 +2287,8 @@ log '[ALPM] transaction started'
             "error: failed to commit transaction (conflicting files)\nlimbo: /usr/bin/limbo exists in filesystem (owned by here)\n",
         );
         c.has("waits", "mesa 1-1 -> 2-1\n");
-        let (j, did, _) = c.update(0, &["limbo", "notes", "viewer"], &["limbo", "notes", "viewer"]);
-        assert_eq!(did[2..], ["limbo notes viewer", "limbo", "notes", "viewer"].map(|names| installs(names, false)));
+        let (j, did, _) = c.update(&["limbo", "notes", "viewer"], &["limbo", "notes", "viewer"]);
+        assert_eq!(did[2..6], ["limbo notes viewer", "limbo", "notes", "viewer"].map(|names| installs(names, false)));
         assert_eq!(j.status, Status::Done);
         assert_eq!(j.note, format!("not all that is new in {os} could be installed: LIMBO (conflicting files)"));
         assert!(j.log.iter().any(|l| l == "Installing NOTES by itself..."), "the output says which try it is");
@@ -2089,22 +2300,22 @@ log '[ALPM] transaction started'
                      (could not satisfy dependencies)\n:: unable to satisfy dependency 'x' required by it\n";
         c.has("no-notes", needs);
         c.has("no-gimp", needs);
-        let (j, _, _) = c.update(0, &[], &["limbo", "notes", "viewer", "gimp"]);
+        let (j, _, _) = c.update(&[], &["limbo", "notes", "viewer", "gimp"]);
         let out = "LIMBO (conflicting files); NOTES and GIMP (could not satisfy dependencies)";
         assert_eq!(j.note, format!("not all that is new in {os} could be installed: {out}"));
         // none of it: by name, or the reason alone when it is one for all of several
         let none = format!("what is new in {os} could not be installed");
-        let (j, did, _) = c.update(0, &[], &["limbo"]);
-        assert_eq!((did.len(), j.note), (3, format!("{none}: LIMBO (conflicting files)")), "one package is one try");
-        assert_eq!(c.update(0, &[], &["notes", "gimp"]).0.note, format!("{none}: could not satisfy dependencies"));
+        let (j, did, _) = c.update(&[], &["limbo"]);
+        assert_eq!((did.len(), j.note), (all_done(None).len() + 1, format!("{none}: LIMBO (conflicting files)")), "one package is one try");
+        assert_eq!(c.update(&[], &["notes", "gimp"]).0.note, format!("{none}: could not satisfy dependencies"));
         assert_eq!(
-            c.update(0, &[], &["limbo", "gimp"]).0.note,
+            c.update(&[], &["limbo", "gimp"]).0.note,
             format!("{none}: LIMBO (conflicting files); GIMP (could not satisfy dependencies)")
         );
         // no word of pacman's: what is known, and not the reason of the try before it
         c.has("no-gimp", "");
         assert_eq!(
-            c.update(0, &[], &["limbo", "gimp"]).0.note,
+            c.update(&[], &["limbo", "gimp"]).0.note,
             format!("{none}: LIMBO (conflicting files); GIMP (it stopped with an error (code 1))")
         );
     }
@@ -2121,12 +2332,16 @@ log '[ALPM] transaction started'
         let slow = "Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds";
         let end = "warning: failed to retrieve some files\nerror: failed to commit transaction";
         let all = ["limbo", "notes", "viewer"];
-        let tried =
-            |c: &Computer| c.update(0, &[], &all).1[2..].iter().map(|l| l.rsplit(' ').next().unwrap().to_string()).collect::<Vec<_>>();
+        // the installs that were tried: what lies between the question what joined and the one what is foreign
+        let installs_of = |did: Vec<String>| did[2..did.len() - 2].to_vec();
+        let tried = |c: &Computer| {
+            let last = |l: &String| l.rsplit(' ').next().unwrap().to_string();
+            installs_of(c.update(&[], &all).1).iter().map(last).collect::<Vec<_>>()
+        };
         for (why, reason) in [(slow, "download library error"), ("Could not resolve host: mirror.example", "invalid url for server")] {
             all.iter().for_each(|n| c.has(&format!("no-{n}"), &format!("{}{end} ({reason})\n", file(n, why))));
-            let (j, did, _) = c.update(0, &[], &all);
-            assert_eq!(did[2..], ["limbo notes viewer", "limbo", "notes"].map(|names| installs(names, true)), "{why}");
+            let (j, did, _) = c.update(&[], &all);
+            assert_eq!(installs_of(did), ["limbo notes viewer", "limbo", "notes"].map(|names| installs(names, true)), "{why}");
             assert_eq!((&j.status, j.note), (&Status::Done, format!("what is new in {os} could not be installed: {reason}")));
         }
         // it went away only after the first of them
@@ -2147,15 +2362,14 @@ log '[ALPM] transaction started'
         }
         // one server without an answer and one that has it not: the network is there
         let mixed = file("limbo", slow) + &file("limbo", "The requested URL returned error: 404");
-        assert!(!no_answer(&mixed.lines().map(String::from).collect::<Vec<_>>(), "error:"));
-        let german = format!("Fehler: Konnte Datei 'limbo-1-1-any.pkg.tar.zst' nicht von mirror.example übertragen: {slow}");
-        assert!(no_answer(&[german], "Fehler:"));
-        assert!(!no_answer(&[], "error:") && !no_answer(&[file("limbo", slow)], ""));
+        assert!(!no_answer(&mixed.lines().map(String::from).collect::<Vec<_>>()));
+        assert!(no_answer(&[file("limbo", slow)]) && !no_answer(&[]));
     }
 
     /// YGG-353: `run` and the look for updates ask the computer itself: what its own integration files name is found and
-    /// installed, and its own pacman log says that the update changed packages. The test runs itself again in a user and mount
-    /// namespace (`unshare -rm`) with a /usr/share, /var/log and /etc/yggdrasil of its own, where stand-ins are the only programs
+    /// installed, its own pacman log says that the update changed packages, and without package lists nothing is asked of the
+    /// AUR (no stand-in for yay is there to start) and an app's install begins with the full update (YGG-542). The test runs
+    /// itself again in a user and mount namespace (`unshare -rm`) with a /usr/share, /var/log and /etc/yggdrasil of its own, where stand-ins are the only programs
     /// to find. Left out where that is not allowed (some containers).
     #[test]
     fn what_joined_the_system_is_asked_of_the_computer_itself() {
@@ -2167,6 +2381,7 @@ log '[ALPM] transaction started'
             program(&d, "pacman", "#!/bin/sh\n[ \"$1\" != -Si ] || printf 'Name        : %s\\nDescription : Notes\\n' \"$2\"\n");
             let log = "transaction started\n[ALPM] upgraded mesa (1-1 -> 2-1)\n[ALPM] transaction completed\n";
             let log = format!("[ALPM] {log}").replace("[ALPM]", "[2026-12-22T10:00:00+0100] [ALPM]");
+            program(&d, "pacman-conf", "#!/bin/sh\nprintf '[options]\\nDBPath = %s/\\n[os]\\nUsage = All\\n' \"$HOME\"\n");
             program(&d, "pkexec", &format!("#!/bin/sh\necho \"$*\" >> \"$HOME/did\"\nprintf '%s' '{log}' >> /var/log/pacman.log\n"));
             let own = "blank() { /usr/bin/mkdir -p \"$1\" && /usr/bin/mount -t tmpfs tmpfs \"$1\" || exit 77; }\n\
                        blank /usr/share; blank /var/log; [ ! -e /etc/yggdrasil ] || blank /etc/yggdrasil\nexec \"$0\" \"$@\"";
@@ -2187,10 +2402,20 @@ log '[ALPM] transaction started'
         let found: Vec<String> = crate::catalog::check_updates().joined.into_iter().map(|p| p.package).collect();
         assert_eq!(found, ["notes"], "the look for updates");
         let job = queued("made-up", "All updates", Op::UpdateAll);
-        run(job.clone(), vec![("pkexec".into(), vec!["update".into()]), joined_step(found)], Undo::default(), || {}, |_| {});
+        run(job.clone(), update_steps(found, vec![]), Undo::default(), || {}, |_| {});
         let j = wait(&job);
-        let did = std::fs::read_to_string(Path::new(&std::env::var_os("HOME").unwrap()).join("did")).unwrap();
+        assert_eq!((&j.status, j.note.as_str()), (&Status::Done, aur_unchecked(NO_LISTS).as_str()));
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let did = std::fs::read_to_string(home.join("did")).unwrap();
         let last = did.lines().last().unwrap();
+        let app = |source| crate::names::tests::entry("app", "App", true, "", source);
+        let (repo, aur) = (app(Source::Pacman(vec!["app".into()])), app(Source::Aur(vec!["app".into()])));
+        let begins = |e: &Entry, op| steps(e, op).unwrap()[0] == repositories_update();
+        assert!([&repo, &aur].iter().all(|e| begins(e, Op::Install) && begins(e, Op::Reinstall) && !begins(e, Op::Remove)));
+        assert!(!begins(&app(Source::Flatpak("org.example.App".into())), Op::Install), "Flathub has lists of its own");
+        std::fs::create_dir(home.join("sync")).unwrap();
+        std::fs::write(home.join("sync/os.db"), "a list").unwrap();
+        assert!(!begins(&repo, Op::Install) && !begins(&aur, Op::Install), "the lists are there");
         assert!(did.lines().count() == 2 && last.ends_with(&installs("notes", false)), "{did} {:?} {}", j.status, j.note);
     }
 
@@ -2202,12 +2427,7 @@ log '[ALPM] transaction started'
         let refused = move |after: usize| {
             let (job, done) = (queued("refused", "All updates", Op::UpdateAll), std::cell::Cell::new(0));
             let joined = ["limbo", "notes", "viewer"].map(|p| Joined { package: p.into(), name: p.to_uppercase(), line: String::new() });
-            let system = System {
-                joined: Box::new(move || joined.to_vec()),
-                install: Box::new(joined_install),
-                pacman: c.0.join("pacman"),
-                log: c.0.join("pacman.log"),
-            };
+            let system = System { joined: Box::new(move || joined.to_vec()), ..c.system(&[]) };
             install_joined(&job, &system, &Since::now(&system.log), |_| {
                 done.set(done.get() + 1);
                 Ok(Some(if done.get() > after { 126 } else { 1 }))
@@ -2223,116 +2443,199 @@ log '[ALPM] transaction started'
     }
 
     /// YGG-552: when yay cannot ask the AUR it ends with an error, although the repositories' part is in. That is an update, and its
-    /// note says what was not checked.
+    /// note says what was not checked, after what else could not be done; the next press may begin with the AUR.
     #[test]
     fn an_aur_that_does_not_answer_does_not_make_the_update_a_failure() {
         let c = Computer::new("silent-aur");
-        let unchecked = |why: &str| format!("the apps from the AUR could not be checked: {why}");
+        let limit = "it takes no more questions from this internet connection for now";
         for (said, why) in [
             ("-> request failed: Get \"https://aur.archlinux.org/rpc?arg%5B%5D=spotify\": dial tcp: no route", "it did not answer"),
             ("-> AUR is unavailable at this moment", "it did not answer"),
             ("-> response decoding failed: invalid character '<' looking for beginning of value", "it did not answer"),
-            ("-> status 429: Rate limit reached", "it takes no more questions from this internet connection for now"),
+            ("-> status 429: Rate limit reached", limit),
         ] {
             c.has("waits", "mesa 1-1 -> 2-1\n");
-            c.has("aur-says", said);
-            let (j, did, _) = c.update(1, &[], &["notes"]);
-            assert_eq!((&j.status, &j.note, j.whole()), (&Status::Done, &unchecked(why), Some(1.0)), "{said}");
-            assert_eq!(did, ["-Syu".to_string(), "asked".into(), installs("notes", false)]);
+            c.aur(1, said);
+            let (j, did, _) = c.update(&[], &["notes"]);
+            assert_eq!((&j.status, &j.note, j.whole()), (&Status::Done, &aur_unchecked(why), Some(1.0)), "{said}");
+            assert_eq!(did, all_done(Some(installs("notes", false))));
+            let steps = c.steps(&[], &[]);
+            assert!(j.aur_left);
+            assert_eq!(j.again(&steps).0, steps[2..], "the AUR's step alone");
         }
         let os = crate::catalog::system_name();
         c.has("no-notes", "error: failed to commit transaction (conflicting files)\n");
-        let out = format!("; what is new in {os} could not be installed: NOTES (conflicting files)");
-        assert_eq!(
-            c.update(1, &[], &["notes"]).0.note,
-            unchecked("it takes no more questions from this internet connection for now") + &out
-        );
-        // however much is printed after yay has ended
-        let long: String = (0..500).map(|n| format!("notes: /usr/share/notes/{n} exists in filesystem\n")).collect();
-        c.has("no-notes", &format!("{long}error: failed to commit transaction (conflicting files)\n"));
-        assert_eq!(c.update(1, &[], &["notes"]).0.status, Status::Done);
-        // an app that is installed on a system without package lists comes after a full update too, and it is not there
-        let failed = Status::Failed("it stopped with an error (code 1)".into());
-        for op in [Op::Install, Op::Remove] {
-            assert_eq!(c.press(op, 1, &[], &[]).0.status, failed);
-        }
-        // yay asked again and got further: what it stopped at is its last word, and makepkg's are in the session's language
-        for further in [
-            "1 aur/spotify 1-1 -> 2-1\n-> could not find all required packages: dep-a",
-            "-> error fetching spotify: Cloning into 'spotify'...",
-            "==> Erstelle Paket: spotify 2-1\n-> error making: spotify-exit status 4\n-> Failed to install the following packages",
-        ] {
-            c.has("aur-says", &format!("-> status 429: Rate limit reached\n{further}"));
-            assert_eq!(c.update(1, &[], &[]).0.status, failed, "{further}");
-        }
-        // an update still waits, a build began, or yay stopped at something else
-        c.has("waits", "mesa 2-1 -> 3-1\n");
-        c.has("no-update", "");
-        assert_eq!(c.update(1, &[], &[]).0.status, failed);
-        c.has("waits", "");
-        c.has("aur-says", "==> Making package: spotify 1-1\n-> request failed: Get \"https://aur.archlinux.org/x\"");
-        assert_eq!(c.update(1, &[], &[]).0.status, failed);
-        c.has("aur-says", "-> error installing repo packages");
-        assert_eq!(c.update(1, &[], &[]).0.status, failed);
+        let out = format!("what is new in {os} could not be installed: NOTES (conflicting files); ");
+        assert_eq!(c.update(&[], &["notes"]).0.note, out + &aur_unchecked(limit));
+        // yay is not there
+        let mut system = c.system(&[]);
+        system.yay = "/nowhere/yay".into();
+        let job = queued("no-yay", "All updates", Op::UpdateAll);
+        run_on(job.clone(), c.steps(&[], &[]), Undo::default(), system, || {}, |_| {});
+        let j = wait(&job);
+        assert_eq!(j.status, Status::Done);
+        assert!(j.note.starts_with("the apps from the AUR could not be updated: could not start /nowhere/yay"), "{}", j.note);
     }
 
-    /// YGG-353: an AUR app that does not build does not keep what joined the operating system away: it goes in when the
-    /// repositories' part of the update is through, and not on a computer where one of their updates still waits. The job says
-    /// that the update stopped, and what could not be installed besides.
+    /// YGG-542: an app from the AUR that is not updated does not take the update back: the job is done and says which app it is, by
+    /// what is installed afterwards and not by yay's words, which are in the session's language; and why, when that is known.
     #[test]
-    fn what_joined_the_system_comes_when_only_the_aurs_part_failed() {
-        let c = Computer::new("aur");
-        let failed = |why: &str| Status::Failed(format!("it stopped with an error (code {why}"));
+    fn an_app_from_the_aur_that_is_not_updated_is_named() {
+        let c = Computer::new("aur-app");
+        c.has("installed", "spotify 1-1\nzoom 2-1\nslack 3:1-1\n");
+        let both = ":: 2 packages to upgrade/install.\n2  aur/spotify  1-1 -> 2-1 [1d]\n1  \u{1b}[1maur/\u{1b}[0mzoom  1-1 -> 2-1 [3h]\n";
+        let built = "==> Erstelle Paket: spotify 2-1\n==> FEHLER: Ein Fehler geschah in build().\n-> Fehler beim Erstellen: spotify";
+        for (ends, said, why) in [
+            (1, built, ""),
+            (1, "-> could not find all required packages: dep-a", ""),
+            (1, "-> error fetching spotify: Cloning into 'spotify'...", ""),
+            (1, "-> error installing repo packages", ""),
+            (126, "exit status 126", ": administrator rights were not given"),
+            (1, "==> Making package: spotify 2-1\n-> request failed: Get \"https://aur.archlinux.org/x\"", ": it did not answer"),
+        ] {
+            c.has("waits", "mesa 1-1 -> 2-1\n");
+            // it asked again about a dependency and got further: only its last word counts
+            c.aur(ends, &format!("-> status 429: Rate limit reached\n{both}{said}"));
+            let (j, _, _) = c.update(&[], &["notes"]);
+            assert_eq!(j.status, Status::Done, "{said}");
+            assert_eq!((j.note, j.aur_left), (format!("spotify from the AUR could not be updated{why}"), true), "{said}");
+        }
+        c.aur(1, &format!("{both}3  aur/slack  3:1-1 -> 3:2-1\n-> error"));
+        assert_eq!(c.update(&[], &[]).0.note, "spotify and slack from the AUR could not be updated");
+        // all of them are in, whatever it stopped at afterwards; and an end before it said what it would update
+        c.has("installed", "spotify 2-1\nzoom 2-1\n");
+        c.aur(1, both);
+        let (j, _, _) = c.update(&[], &[]);
+        assert_eq!((j.status, j.note.as_str(), j.aur_left), (Status::Done, "", false));
+        let refused = "administrator rights were not given";
+        for (ends, why) in [(4, "it stopped with an error (code 4)"), (126, refused), (127, "yay does not start")] {
+            c.aur(ends, "-> something else");
+            assert_eq!(c.update(&[], &[]).0.note, format!("the apps from the AUR could not be updated: {why}"));
+        }
+    }
+
+    /// YGG-353, YGG-542: the update of the repositories comes first and decides: when it did not go through, or its lists could not
+    /// be fetched, or the password box was dismissed, nothing else is installed or asked. What it left out because pacman.conf
+    /// ignores it holds nothing up, and neither does what the AUR says afterwards.
+    #[test]
+    fn nothing_else_runs_when_the_repositories_part_failed() {
+        let c = Computer::new("first");
         c.has("waits", "mesa 1-1 -> 2-1\n");
-        let (j, did, _) = c.update(4, &["notes"], &["notes"]);
-        assert_eq!(did, ["-Syu".to_string(), "asked".into(), installs("notes", false)]);
-        assert_eq!((&j.status, j.step), (&failed("4)"), 0));
-        let (_, did, _) = c.update(4, &[], &["notes"]);
-        assert_eq!(did[1..], ["asked".to_string(), installs("notes", true)], "the repositories had nothing newer");
-        c.has("no-notes", "error: failed to commit transaction (conflicting files)\n");
-        let (j, _, _) = c.update(4, &[], &["notes"]);
-        let os = crate::catalog::system_name();
-        assert_eq!(j.status, failed(&format!("4). Also, what is new in {os} could not be installed: NOTES (conflicting files)")));
-        // the repositories' part did not go through, or its lists could not be fetched
-        c.has("waits", "mesa 2-1 -> 3-1\n");
-        for file in ["no-update", "no-lists"] {
+        let error = "it stopped with an error (code 1)";
+        for (file, why) in [("no-update", error), ("no-lists", error), ("no-rights", "Cancelled: administrator rights were not given")] {
             c.has(file, "");
-            let (j, did, _) = c.update(0, &["notes"], &["notes"]);
-            assert_eq!((did.join(" ").as_str(), &j.status), ("-Syu", &failed("1)")), "{file}");
+            let (j, did, _) = c.update(&["notes"], &["notes"]);
+            assert_eq!((did, &j.status), (vec!["pacman -Syu --noconfirm".into()], &Status::Failed(why.into())), "{file}");
+            assert_eq!((j.step, j.aur_left, j.note.as_str()), (0, false, ""));
+            std::fs::remove_file(c.0.join(file)).unwrap();
         }
-        c.has("waits", "");
-        assert_eq!(c.update(0, &["notes"], &["notes"]).1, ["-Syu"], "nothing waits by lists that are not the newest");
+        c.aur(4, "");
+        assert_eq!(c.update(&[], &["notes"]).1, all_done(Some(installs("notes", false))), "the AUR comes last");
     }
 
-    /// YGG-353: an update waits when pacman lists one that it does not ignore, or cannot read its lists.
+    /// YGG-542: yay is started only when something here is the AUR's to update, by the lists the update has just fetched, and is
+    /// told what is not. Without the lists all that is installed would pass for the AUR's, so nothing is asked and the note says why.
     #[test]
-    fn an_update_of_the_repositories_waits_unless_pacman_ignores_it() {
-        let c = Computer::new("waits");
-        for (said, waits) in [
-            ("", false),
-            ("mesa 1-1 -> 2-1", true),
-            ("mesa 1-1 -> 2-1 [ignored]", false),
-            ("krita 1-1 -> 2-1 [ignored]\nmesa 1-1 -> 2-1", true),
-        ] {
-            c.has("waits", said);
-            assert_eq!(update_waits(&c.0.join("pacman")), waits, "{said:?}");
-        }
-        let cannot = program(&c.0, "cannot", "#!/bin/sh\necho \"error: could not read db 'os' (Missing type keyword)\" >&2\nexit 1\n");
-        assert!(update_waits(&cannot));
-        assert!(update_waits(Path::new("/nowhere/pacman")));
+    fn the_aur_is_asked_only_when_something_came_from_it() {
+        let c = Computer::new("asked");
+        let asked = |foreign: &str, not_aurs: &str| {
+            c.has("foreign", foreign);
+            c.has("not-aurs", not_aurs);
+            let (j, did, _) = c.update(&[], &[]);
+            assert_eq!((&j.status, j.note.as_str(), j.aur_left), (&Status::Done, "", false));
+            did[3..].join(" ")
+        };
+        let yay = all_done(None).pop().unwrap();
+        assert_eq!(asked("", ""), "");
+        assert_eq!(asked("mine own-git", "mine own-git"), "");
+        assert_eq!(asked("mine spotify own-git", "mine own-git"), format!("{yay} --ignore mine,own-git"));
+        assert_eq!(asked("spotify", ""), yay);
+        std::fs::remove_file(c.0.join("foreign")).unwrap();
+        let (j, did, _) = c.update(&[], &[]);
+        assert_eq!(did, all_done(None)[..3], "no yay");
+        assert_eq!((&j.status, &j.note, j.aur_left), (&Status::Done, &aur_unchecked(NO_LISTS), true));
     }
 
-    /// YGG-353: pacman's own short reason, from what the real one printed when an install failed: in English and other
-    /// languages, after a question on the same line, before details that end in brackets too, with brackets inside.
+    /// The bar of a full update: a share for the repositories, and one each for what joined the operating system and for the apps from
+    /// the AUR when some of it was found before; it never goes back (`press`), and the AUR's part alone has all of it.
+    #[test]
+    fn a_full_updates_steps_have_their_shares_of_the_bar() {
+        let c = Computer::new("bar");
+        c.aur(0, "1  aur/spotify  1-1 -> 2-1\n:: (1/1) Parsing SRCINFO: spotify\n==> Making package: spotify 2-1\n==> Starting build()\n");
+        let steps = c.steps(&["notes"], &["spotify"]);
+        let (j, _, bar) = c.press(Op::UpdateAll, steps.clone(), &["notes"]);
+        assert_eq!((j.shares, j.step), (vec![true; 3], 2));
+        let build = 2.0 / 3.0 + 0.1 * 0.97 / 3.0;
+        assert!(bar.contains(&Some(1.0 / 3.0)) && bar.iter().flatten().any(|at| (at - build).abs() < 0.001), "{bar:?}");
+        assert_eq!(c.press(Op::UpdateAll, c.steps(&[], &["spotify"]), &["notes"]).0.shares, [true, false, true]);
+        for alone in [&steps[2..], &c.steps(&[], &[])[2..]] {
+            let (j, did, bar) = c.press(Op::UpdateAll, alone.to_vec(), &[]);
+            assert_eq!((j.shares, did), (vec![true], all_done(None)[2..].to_vec()));
+            assert!(bar.iter().flatten().any(|at| (at - 0.1 * 0.97).abs() < 0.001), "{bar:?}");
+        }
+    }
+
+    /// A cancel stops a full update in whichever step it is, and nothing of the later ones runs; what is in stays, and that is said.
+    #[test]
+    fn a_cancel_stops_a_full_update_in_every_step() {
+        let c = Computer::new("cancel");
+        let waits = |name: &str| program(&c.0, name, "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$*\" >> did\necho here; exec sleep 30\n");
+        for step in 0..3 {
+            c.has("did", "");
+            let mut steps = c.steps(&[], &[]);
+            let mut system = c.system(&["notes"]);
+            let stuck = waits("stuck").to_string_lossy().into_owned();
+            match step {
+                0 => steps[0].0 = stuck,
+                1 => system.install = Box::new(move |_, _| Some((stuck.clone(), vec![]))),
+                _ => system.yay = stuck,
+            }
+            let job = queued("cancel", "All updates", Op::UpdateAll);
+            let seen = job.clone();
+            let cancel_once_heard = move || {
+                let heard = seen.lock().unwrap().log.iter().any(|l| l == "here");
+                if heard {
+                    request_cancel(&seen);
+                }
+            };
+            run_on(job.clone(), steps, Undo::default(), system, cancel_once_heard, |_| {});
+            let j = wait(&job);
+            assert_eq!((j.status, j.phase.as_str()), (Status::Cancelled, "Cancelled; what was already updated stays updated"));
+            let did = std::fs::read_to_string(c.0.join("did")).unwrap().lines().count();
+            assert_eq!(did, [1, 3, 5][step], "step {step}");
+            assert_eq!((j.note.as_str(), j.aur_left), ("", false));
+        }
+    }
+
+    /// YGG-542: on a system where a repository has no package list, an app's install begins with the full update that fetches them;
+    /// the app is not there when its own step fails, whatever yay says of the AUR (YGG-552). What a cancel leaves is said for both.
+    #[test]
+    fn an_install_that_began_with_the_systems_update() {
+        let c = Computer::new("first-lists");
+        let app = |says: &str| {
+            c.aur(1, says);
+            vec![c.steps(&[], &[]).remove(0), (c.0.join("yay").to_string_lossy().into_owned(), vec!["-S".into(), "spotify".into()])]
+        };
+        let steps = app("-> status 429: Rate limit reached");
+        for op in [Op::Install, Op::Reinstall] {
+            let (j, did, _) = c.press(op, steps.clone(), &[]);
+            assert_eq!(did, ["pacman -Syu --noconfirm", "yay -S spotify"]);
+            assert_eq!(j.status, Status::Failed("it stopped with an error (code 1)".into()));
+            assert_eq!((j.step, j.note.as_str()), (1, ""), "again: the app alone");
+        }
+        let mut j = job();
+        assert_eq!(j.cancelled(), "what it had downloaded or installed was removed");
+        j.shares = vec![true; 2];
+        assert_eq!(j.cancelled(), "what was already updated stays updated");
+        j.step = 1;
+        assert_eq!(j.cancelled(), "what it had downloaded or installed was removed, the update of the system before it stays");
+    }
+
+    /// YGG-353: pacman's own short reason, from what the real one printed when an install failed: after a question on the same
+    /// line, before details that end in brackets too, with brackets inside.
     #[test]
     fn a_failed_install_gives_pacmans_own_reason() {
-        let c = Computer::new("reason");
-        let word = |said: &str| error_word(&program(&c.0, "word", &format!("#!/bin/sh\nprintf '{said}' >&2\nexit 1\n")));
-        assert_eq!(word("error: package ?? was not found\\n"), "error:");
-        assert_eq!(word("erreur\u{a0}: le paquet « ? » n’a pas été trouvé\\n\\n"), "erreur\u{a0}:");
-        assert_eq!(word("错误：软件包 ? 未找到\\n"), "错误：");
-        assert_eq!((word("").as_str(), error_word(Path::new("/nowhere/pacman")).as_str()), ("", ""));
-        let reason = |said: &str, word: &str| pacmans_reason(&said.lines().map(String::from).collect::<Vec<_>>(), word);
+        let reason = |said: &str| pacmans_reason(&said.lines().map(String::from).collect::<Vec<_>>());
         for (said, why) in [
             (
                 "checking for file conflicts...\nerror: failed to commit transaction (conflicting files)\n\
@@ -2361,15 +2664,9 @@ log '[ALPM] transaction started'
             ),
             ("error: target not found: notes", "target not found: notes"),
         ] {
-            assert_eq!(reason(said, "error:").as_deref(), Some(why));
+            assert_eq!(reason(said).as_deref(), Some(why));
         }
-        let german = "Fehler: Der Vorgang konnte nicht durchgeführt werden (In Konflikt stehende Dateien)";
-        assert_eq!(reason(german, "Fehler:").as_deref(), Some("In Konflikt stehende Dateien"));
-        // Catalan ends with a full stop
-        assert_eq!(reason("Error: No s’ha pogut fer (fitxers en conflicte).", "Error:").as_deref(), Some("fitxers en conflicte"));
-        for (said, word) in [("agora pkg-root: refused", "error:"), ("error:", "error:"), ("error: x (y)", "")] {
-            assert_eq!(reason(said, word), None, "{said:?} {word:?}");
-        }
+        assert_eq!((reason("agora pkg-root: refused"), reason("error:")), (None, None));
     }
 
     /// YGG-353: what joined the operating system is one install of plain names that the root helper accepts, asked of the
@@ -2457,25 +2754,21 @@ log '[ALPM] transaction started'
         assert!(j.log.iter().any(|l| l == "oops"), "errors are read too");
     }
 
+    /// YGG-542: a full update asks for every root step through the one helper, so for one password: the repositories' update is a
+    /// request of pacman's that it accepts, with nothing held back, and yay is given the same sudo stand-in.
     #[test]
-    fn update_everything_is_one_yay_run_through_the_password_box() {
-        let c = parse_catalog(SAMPLE, "Sample", true).unwrap();
-        let e = c.apps[0].clone();
-        let (p, a) = command(&e, Op::UpdateAll).unwrap();
-        assert_eq!(p, "yay", "one process asks for every root step, so the password is asked once");
-        assert_eq!(&a[..4], &["-Syu", "--noconfirm", "--sudo", SUDO_WRAPPER]);
-        assert!(!a.iter().any(|x| x == "sudo" || x == "-c"), "no shell, no plain sudo");
-    }
-
-    /// YGG-552: an update asks the AUR only on a computer that has something of it.
-    #[test]
-    fn the_aur_is_asked_only_when_something_came_from_it() {
-        let v = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        let args = |foreign: &[&str], skip: &[&str]| full_update(&v(foreign), &v(skip))[4..].join(" ");
-        assert_eq!(args(&[], &[]), "--repo");
-        assert_eq!(args(&["mine", "own-git"], &["mine", "own-git"]), "--repo --ignore mine,own-git");
-        assert_eq!(args(&["mine", "spotify"], &["mine"]), "--ignore mine");
-        assert_eq!(args(&["spotify"], &[]), "");
+    fn a_full_update_asks_through_the_one_helper() {
+        let steps = update_steps(vec!["notes".into()], vec![]);
+        assert_eq!(steps[1..], [(JOINED.into(), vec!["notes".into()]), (AUR.into(), vec![])]);
+        let cancel = "/run/user/1000/agora/_update_-1.cancel";
+        let (prog, args) = ready(steps[0].clone(), Path::new(cancel), false);
+        assert_eq!((prog.as_str(), args[0].as_str()), ("pkexec", ROOT_HELPER));
+        let plan = pkg_root::plan(&args[1..], "1000", &|_| false).expect("pkg-root accepts it");
+        assert_eq!(plan.args, ["-Syu", "--noconfirm"]);
+        assert!(!plan.installing, "a cancel removes nothing of an update");
+        let own = ready(steps[0].clone(), Path::new(cancel), true);
+        assert_eq!((own.0.as_str(), own.1.join(" ")), (SUDO_WRAPPER, "pacman -Syu --noconfirm".into()));
+        assert_eq!(aur_update(&[]), ["-Sua", "--noconfirm", "--sudo", SUDO_WRAPPER], "no shell, no plain sudo");
     }
 
     #[test]

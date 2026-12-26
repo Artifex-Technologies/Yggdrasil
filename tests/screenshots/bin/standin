@@ -1,26 +1,26 @@
 #!/bin/sh
-# A stand-in for the programs Yggdrasil's apps run directly (not through a fixture), for the screenshots only: scripts/screenshots.sh
-# puts it first in PATH under each name below, or binds it over the installed program inside its sandbox. It prints made-up
-# answers and changes nothing.
+# A stand-in for the programs Yggdrasil's apps run directly (not through a fixture), for the pictures and the tests only: scripts/screenshots.sh
+# and Settings' test of every page put it first in PATH under each name below. It prints made-up answers and changes nothing.
 case "$(basename "$0") $*" in
-"yggdrasil-gpu-run list --json")
-  echo '[{"number":1,"name":"GeForce RTX 2080 Ti","driver":"nvidia","boot":true,"screens":2},{"number":2,"name":"UHD Graphics 630","driver":"i915","boot":false,"screens":0}]' ;;
 "nvidia-smi --query-gpu=name,utilization.gpu,clocks.gr,memory.used,memory.total --format=csv,noheader,nounits")
   # Fylgja's graphics card: the same made-up GeForce RTX 2080 Ti as the Task Manager's NVML stand-in (tests/screenshots/nvml)
   echo 'NVIDIA GeForce RTX 2080 Ti, 23, 1635, 3277, 11264' ;;
-"game-fix list --json")
-  echo '[{"appid":"367520","name":"Hollow Knight","title":"Ultrawide","about":"The game draws at 16:9; this lets it use the whole screen.","tip":"","state":"applied","screen":"3440x1440"},{"appid":"620","name":"Portal 2","title":"Screen size","about":"Sets the game to the screen size.","tip":"","state":"start once","screen":""}]' ;;
+"nvidia-smi --id=0 --query-gpu=temperature.gpu"*)
+  # three readings of a hot card for Settings' page of it
+  printf '%s\n' "82, 251.30, 260.00, 1905, 7000, 2160, 7000, 98, 10874, 11264, 100, 0x64" "83, 259.71, 260.00, 1890, 7000, 2160, 7000, 100, 10874, 11264, 100, 0x64" \
+    "83, 258.02, 260.00, 1890, 7000, 2160, 7000, 100, 10874, 11264, 100, 0x64" ;;
 "snapper --jsonout -c root list")
   echo '{"root":[{"number":0,"type":"single","date":"","description":"current"},{"number":41,"type":"pre","date":"2026-11-09 18:02:11","description":"pacman -Syu","cleanup":"number"},{"number":42,"type":"post","date":"2026-11-09 18:04:37","description":"pacman -Syu","cleanup":"number"},{"number":43,"type":"single","date":"2026-11-10 21:15:00","description":"Before trying the new driver","cleanup":"","userdata":{"important":"yes"}},{"number":44,"type":"single","date":"2026-11-12 03:00:00","description":"timeline","cleanup":"timeline"}]}' ;;
-"labyrinth-sarina-setting voice list") printf 'Amber\nRowan\nSlate\n' ;;
-"labyrinth-sarina-setting voice get") echo Amber ;;
-"labyrinth-sarina-setting tone status") echo on ;;
-"labyrinth-quarantine list --json") echo '[]' ;;
-"labyrinth-security-setting auto-quarantine status") echo on ;;
 "sarina fleet-status --json")
   # the Agents picture's made-up fleet (written by scripts/screenshots.sh's agents_demo); none before it
   [ -f "$HOME/.local/state/agents-demo/fleet.json" ] && exec cat "$HOME/.local/state/agents-demo/fleet.json"
   exit 1 ;;
+"fc-list "*)
+  # the fonts there are: the first one's file is there in the test of every page, the others have no sample to show
+  printf '%s\t%s\t%s\t0\n' "Example Sans" Regular "$HOME/.local/share/fonts/ExampleSans.ttf" "Example Mono" Regular /nonexistent/ExampleMono.ttf \
+    "Example Sans" Bold /nonexistent/ExampleSans-Bold.ttf "Example Serif Condensed with a Rather Long Name" Regular /nonexistent/ExampleSerif.ttf \
+    "Example Handwriting" Regular "$HOME/.local/share/fonts/ExampleHandwriting.ttf" ;;
+"heimdall-fileguard --help") printf '  heimdall-fileguard %s\n' scan extract ;;
 "systemctl "*) exit 0 ;;
 "heimdall-strip --can "*) exit 0 ;;
 *) exit 1 ;;

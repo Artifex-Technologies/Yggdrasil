@@ -20,6 +20,7 @@ const USAGE: &str = "\
 #   ask-release      the talk key came up (accepted from older bindings; does nothing)
 #   zones            the window zones sheet for the window in front, or close it   (bind to Super+Shift+Z)
 #   shortcuts        show or hide the keyboard shortcuts card   (bind to Super+/)
+#   restart          restart the computer after the countdown, which can be cancelled, as Restart in the start menu does
 #   cursor-tap       Ctrl was tapped on its own: two taps in a row put a spotlight on the pointer (Find my mouse)
 # Example (~/.config/yggdrasil/shortcuts.conf):  Super+S = exec yggdrasil-panelctl ask
 ";
@@ -42,6 +43,7 @@ fn main() {
         "ask-release" => &["AskRelease"],
         "zones" => &["ZonesPick"],
         "shortcuts" => &["ToggleShortcuts"],
+        "restart" => &["Restart"],
         "cursor-tap" => &["CursorTap"],
         _ => {
             eprint!("{USAGE}");

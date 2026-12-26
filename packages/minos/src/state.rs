@@ -152,6 +152,9 @@ pub struct State {
     /// The desktop's layout (Settings > Appearance), which words the trash by (not saved here).
     #[serde(skip)]
     pub layout: yggdrasil_conf::DesktopLayout,
+    /// Where rclone has Proton Drive mounted now (not saved here): only the files in there are marked.
+    #[serde(skip)]
+    pub proton_mount: Option<PathBuf>,
 }
 
 impl State {
@@ -198,6 +201,7 @@ impl Default for State {
             system_accent: None,
             opacity: 100,
             layout: yggdrasil_conf::DesktopLayout::MacOs,
+            proton_mount: None,
         }
     }
 }

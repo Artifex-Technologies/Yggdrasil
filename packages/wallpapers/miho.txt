@@ -1,0 +1,15 @@
+title = Miho
+place = Miho, Shizuoka Prefecture
+figure = Tennyo, the heavenly maiden
+about = Mount Fuji across the bay from the pines of Miho. A fisherman found a robe of feathers on one of them and gave it back to the heavenly maiden it belonged to, and she danced for him.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://miho-no-matsubara.jp/lang/en/about/
+source = https://the-noh.com/en/plays/data/detail_011.html
+enlarge = whole
+middle = 430
+middle_down = 170
+tint = #eef2f8
+accent = #3a4570
+strong = #b5483c
+day = miho.day

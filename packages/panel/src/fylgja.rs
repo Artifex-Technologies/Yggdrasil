@@ -1,7 +1,7 @@
 //! Fylgja: the notch. It hangs from the top bar's black tab. Resting the pointer on the tab opens a
 //! small card with what is playing; the wheel opens the full notch and moves through its sections;
-//! moving the pointer away closes it. This file reads what the sections show (what is playing,
-//! volumes, load, what was copied, the wallpapers) with the system's own tools, records a spoken
+//! moving the pointer away closes it. This file reads what the sections show (volumes, load, what
+//! was copied, the wallpapers; what is playing comes from media.rs) with the system's own tools, records a spoken
 //! question for the assistant, and draws all of it. The parsing is separate from the commands so it can be
 //! tested.
 
@@ -10,13 +10,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use resvg::tiny_skia::Pixmap;
 use serde_json::Value;
 
+use crate::drawn::{Counted, Key, Moment};
+use crate::media::Media;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{Model, PowerAct, StartAct};
+use crate::started;
+use crate::tones::{self, WHITE};
 use yggdrasil_conf::nightlight;
 use yggdrasil_conf::wallpapers;
 
@@ -57,6 +61,19 @@ pub enum WallMenu {
     Every,
 }
 
+// the keys the notch and the notification list take, by their evdev codes, as Wayland sends them
+const ESC: u32 = 1;
+pub const TAB: u32 = 15;
+pub const ENTER: u32 = 28;
+pub const SPACE: u32 = 57;
+pub const KP_ENTER: u32 = 96;
+const HOME: u32 = 102;
+pub const UP: u32 = 103;
+pub const LEFT: u32 = 105;
+pub const RIGHT: u32 = 106;
+const END: u32 = 107;
+pub const DOWN: u32 = 108;
+
 /// What a key does in the notch (`key_act`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAct {
@@ -77,15 +94,6 @@ pub enum KeyAct {
 /// last; Enter or Space opens the focused section. Escape closes a drop-down that is open over the card, as a click away from
 /// it does, and otherwise the notch. The titles are one row, so Up and Down do nothing.
 pub fn key_act(st: &FyState, titles: bool, key: u32, shift: bool) -> KeyAct {
-    const ESC: u32 = 1;
-    const TAB: u32 = 15;
-    const ENTER: u32 = 28;
-    const SPACE: u32 = 57;
-    const KP_ENTER: u32 = 96;
-    const HOME: u32 = 102;
-    const LEFT: u32 = 105;
-    const RIGHT: u32 = 106;
-    const END: u32 = 107;
     if key == ESC {
         let dropped = (st.section == CONTROLS && (st.picker || st.night)) || (st.section == WALLPAPER && st.wall_menu.is_some());
         return if titles && dropped { KeyAct::CloseDropDown } else { KeyAct::Close };
@@ -117,20 +125,6 @@ pub enum Voice {
     Thinking(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Media {
-    /// The player's D-Bus name (org.mpris.MediaPlayer2.…).
-    pub bus: String,
-    pub title: String,
-    pub artist: String,
-    pub playing: bool,
-    /// The cover picture, a file on this computer.
-    pub art: Option<String>,
-    /// How far into the song, and how long it is, in microseconds (0 when the player does not say).
-    pub pos_us: u64,
-    pub len_us: u64,
-}
-
 /// One app that is playing sound, with its own volume.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppVol {
@@ -145,7 +139,6 @@ pub struct Snapshot {
     pub ready: bool,
     /// The slower readings (networks, Bluetooth, outputs, Night Light) have been done too.
     pub slow_ready: bool,
-    pub media: Option<Media>,
     /// The main output's volume in percent, and whether it is muted.
     pub master: Option<(u32, bool)>,
     pub apps: Vec<AppVol>,
@@ -171,10 +164,13 @@ pub struct Snapshot {
 pub struct FyData {
     pub snap: Snapshot,
     pub voice: Voice,
-    /// The cover of what is playing, ready to draw.
-    pub art: Option<Pixmap>,
+    /// What is playing, and its cover, ready to draw.
+    pub media: Option<Media>,
+    pub art: Counted<Option<Pixmap>>,
     /// The pictures on offer (the built-in folders', then my own folders'), the page of them shown, and their small pictures.
-    pub walls: Vec<PathBuf>,
+    pub walls: Counted<Vec<PathBuf>>,
+    /// What each of them is called (yggdrasil_conf::wallfacts::name).
+    pub wall_names: Vec<String>,
     pub wall_page: usize,
     pub thumbs: Thumbs,
     /// The picture that is the wallpaper now (marked among the thumbnails).
@@ -217,11 +213,6 @@ pub fn parse_sink_inputs(json: &str) -> Vec<AppVol> {
         .collect()
 }
 
-/// A property printed by `busctl --json=short get-property`.
-pub fn parse_busctl(json: &str) -> Option<Value> {
-    serde_json::from_str::<Value>(json).ok()?.get("data").cloned()
-}
-
 /// The sound outputs from `pactl -f json list sinks`, as (name, description).
 pub fn parse_sinks(json: &str) -> Vec<(String, String)> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else { return vec![] };
@@ -248,20 +239,6 @@ pub fn parse_connected_name(devices: &str) -> String {
     devices.lines().next().map(|l| l.splitn(3, ' ').nth(2).unwrap_or("").trim().to_string()).unwrap_or_default()
 }
 
-/// (title, artist, cover address, length in microseconds) from a player's Metadata.
-pub fn parse_metadata(data: &Value) -> (String, String, String, u64) {
-    let text = |k: &str| data.get(k).and_then(|v| v.get("data")).cloned();
-    let title = text("xesam:title").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    let artist = match text("xesam:artist") {
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "),
-        Some(Value::String(s)) => s,
-        _ => String::new(),
-    };
-    let art = text("mpris:artUrl").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    let len = text("mpris:length").and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n.max(0) as u64))).unwrap_or(0);
-    (title, artist, art, len)
-}
-
 /// (busy, total) jiffies from the first line of /proc/stat.
 pub fn parse_cpu_stat(stat: &str) -> Option<(u64, u64)> {
     let nums: Vec<u64> = stat.lines().next()?.split_whitespace().skip(1).filter_map(|n| n.parse().ok()).collect();
@@ -279,23 +256,52 @@ pub fn parse_meminfo(m: &str) -> Option<(u64, u64)> {
     Some(((total - kb("MemAvailable:")?) / 1024, total / 1024))
 }
 
-/// `text` broken into lines of at most `max` pixels, at spaces where it can.
-pub fn wrap(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> Vec<String> {
+/// `text` in lines of at most `max` pixels, `most` of them: broken between words where it can be, a word longer than a line where
+/// the line ends; its own line breaks stay, but for those around it. With more than that "…" ends the last line. Whether there is.
+pub fn wrap(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32, most: usize) -> (Vec<String>, bool) {
     let mut lines = vec![];
-    for para in text.lines() {
-        let mut cur = String::new();
-        for word in para.split_whitespace() {
-            let try_it = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-            if cur.is_empty() || paint::text_width(font, size, &try_it) <= max {
-                cur = try_it;
-            } else {
-                lines.push(std::mem::take(&mut cur));
-                cur = word.to_string();
-            }
-        }
-        lines.push(cur);
+    let mut rest = text.trim();
+    while !rest.is_empty() && lines.len() < most {
+        let (line, after) = first_line(font, size, rest, max);
+        lines.push(line.to_string());
+        rest = after;
     }
-    lines
+    if let Some(last) = lines.last_mut().filter(|_| !rest.is_empty()) {
+        // (behind a full stop it would look like four dots)
+        *last = fit(font, size, &format!("{}…", last.trim_end_matches(['.', ',', ':', ';'])), max);
+    }
+    (lines, !rest.is_empty())
+}
+
+/// The first line of `text`, and what comes after it.
+fn first_line<'a>(font: &ab_glyph::FontVec, size: f32, text: &'a str, max: f32) -> (&'a str, &'a str) {
+    // where a line may end: at any space but those that hold words together
+    let space = |c: char| c != '\n' && c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}');
+    let text = text.trim_start_matches(space);
+    let mut width = paint::Width::new(font, size);
+    let (mut word, mut letter) = (0, 0);
+    for (i, c) in text.char_indices() {
+        if c == '\n' {
+            return (text[..i].trim_end(), &text[i + 1..]);
+        }
+        if space(c) {
+            word = i;
+        } else if !on_letter(c) {
+            letter = i;
+        }
+        // (a space at the end may hang over it; a line has a letter, however little room there is)
+        if width.push(c) > max && !space(c) && i > 0 {
+            let end = [word, letter, i].into_iter().find(|e| *e > 0).unwrap_or(i);
+            return (text[..end].trim_end(), text[end..].trim_start_matches(space));
+        }
+    }
+    (text, "")
+}
+
+/// Whether `c` stands on the letter before it, as an accent does: no line begins with it.
+fn on_letter(c: char) -> bool {
+    // the standard library has the table: it escapes what cannot be shown by itself
+    !c.is_ascii() && c.escape_debug().len() > 1
 }
 
 // ---------------------------------------------------------------- reading
@@ -308,117 +314,6 @@ fn out(cmd: &str, args: &[&str]) -> String {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default()
-}
-
-fn cache_dir() -> Option<PathBuf> {
-    let d = yggdrasil_conf::dirs::cache().join("fylgja");
-    std::fs::create_dir_all(&d).ok()?;
-    Some(d)
-}
-
-/// The cover as a file here: a file:// address is used as it is, a web address is fetched once and kept.
-fn cover_file(url: &str) -> Option<String> {
-    if let Some(p) = url.strip_prefix("file://") {
-        let p = p.replace("%20", " ");
-        // a browser's cover is often a bare temp file: the decoder needs an extension, so keep a copy that has one
-        let known = Path::new(&p)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| matches!(e.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif"))
-            .unwrap_or(false);
-        if known {
-            return Some(p);
-        }
-        let data = std::fs::read(&p).ok()?;
-        let ext = image_ext(&data)?;
-        let mut h: u64 = 0xcbf29ce484222325;
-        for b in p.bytes().chain(data.len().to_string().bytes()) {
-            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-        }
-        let copy = cache_dir()?.join(format!("cover-{h:016x}.{ext}"));
-        if !copy.is_file() {
-            std::fs::write(&copy, &data).ok()?;
-        }
-        return Some(copy.display().to_string());
-    }
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return None;
-    }
-    let mut h: u64 = 0xcbf29ce484222325; // FNV-1a, to name the file
-    for b in url.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-    }
-    // The picture decoder goes by the file's extension, and a web cover has none: keep it under one that matches
-    // what it really is (told by its first bytes).
-    let base = cache_dir()?.join(format!("cover-{h:016x}"));
-    for ext in ["jpg", "png", "webp", "gif"] {
-        let p = base.with_extension(ext);
-        if p.is_file() {
-            return Some(p.display().to_string());
-        }
-    }
-    let ok =
-        Command::new("curl").args(["-sfL", "--max-time", "6", "-o"]).arg(&base).arg(url).status().map(|s| s.success()).unwrap_or(false);
-    if !ok {
-        let _ = std::fs::remove_file(&base);
-        return None;
-    }
-    let ext = std::fs::read(&base).ok().and_then(|d| image_ext(&d));
-    let Some(ext) = ext else {
-        let _ = std::fs::remove_file(&base);
-        return None;
-    };
-    let path = base.with_extension(ext);
-    std::fs::rename(&base, &path).ok()?;
-    Some(path.display().to_string())
-}
-
-/// The extension for a picture, from its first bytes.
-fn image_ext(d: &[u8]) -> Option<&'static str> {
-    if d.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("jpg")
-    } else if d.starts_with(&[0x89, b'P', b'N', b'G']) {
-        Some("png")
-    } else if d.len() > 12 && &d[0..4] == b"RIFF" && &d[8..12] == b"WEBP" {
-        Some("webp")
-    } else if d.starts_with(b"GIF8") {
-        Some("gif")
-    } else {
-        None
-    }
-}
-
-fn media() -> Option<Media> {
-    let list = out("busctl", &["--user", "list", "--no-legend", "--no-pager"]);
-    let mut best: Option<Media> = None;
-    for bus in list.lines().filter_map(|l| l.split_whitespace().next()).filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {
-        let get = |prop: &str| {
-            parse_busctl(&out(
-                "busctl",
-                &["--user", "--json=short", "get-property", bus, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", prop],
-            ))
-        };
-        let status = get("PlaybackStatus").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        let (title, artist, art, len_us) = get("Metadata").map(|d| parse_metadata(&d)).unwrap_or_default();
-        let pos_us = get("Position").and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n.max(0) as u64))).unwrap_or(0);
-        if title.is_empty() && status != "Playing" {
-            continue;
-        }
-        let m = Media {
-            bus: bus.to_string(),
-            title,
-            artist,
-            playing: status == "Playing",
-            art: if art.is_empty() { None } else { cover_file(&art) },
-            pos_us,
-            len_us,
-        };
-        // one that is playing wins over one that is paused
-        if best.as_ref().map(|b| !b.playing && m.playing).unwrap_or(true) {
-            best = Some(m);
-        }
-    }
-    best
 }
 
 fn temperature() -> Option<u32> {
@@ -460,7 +355,6 @@ pub fn spawn_poller(active: Arc<AtomicBool>, shared: Arc<Mutex<Snapshot>>) {
                 }
             }
             prev = cur;
-            snap.media = media();
             snap.master = parse_wpctl(&out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]));
             snap.apps = parse_sink_inputs(&out("pactl", &["-f", "json", "list", "sink-inputs"]));
             snap.mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| parse_meminfo(&m)).unwrap_or_default();
@@ -514,7 +408,8 @@ pub fn load_image(path: &str, w: u32, h: u32, radius: f32) -> Option<Pixmap> {
     load_image_k(path, w, h, radius, k)
 }
 
-/// A picture scaled to fill the whole of a screen (cropped to fit), drawn once at that size: for the wallpaper.
+/// A picture scaled to fill the whole of a screen (cropped to fit), drawn once at that size: for a wallpaper of a kind that
+/// wallpaper.rs does not read itself.
 pub fn load_cover(path: &str, w: u32, h: u32) -> Option<Pixmap> {
     load_image_k(path, w, h, 0.0, 1)
 }
@@ -539,7 +434,7 @@ fn load_image_k(path: &str, w: u32, h: u32, radius: f32, k: u32) -> Option<Pixma
 }
 
 /// Each pixel of `dst` is the average of the k x k block of `src` behind it (premultiplied, so edges stay right).
-fn average_down(src: &Pixmap, dst: &mut Pixmap, k: u32) {
+pub fn average_down(src: &Pixmap, dst: &mut Pixmap, k: u32) {
     let (sw, dw, dh) = (src.width() as usize, dst.width() as usize, dst.height() as usize);
     let k = k as usize;
     let s = src.data();
@@ -564,7 +459,7 @@ fn average_down(src: &Pixmap, dst: &mut Pixmap, k: u32) {
 }
 
 /// Fade the corners to transparent along a circle of `radius` (about a pixel of smoothing).
-fn round_corners(pm: &mut Pixmap, radius: f32) {
+pub fn round_corners(pm: &mut Pixmap, radius: f32) {
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let r = radius.min(w.min(h) / 2.0);
     if r <= 0.0 {
@@ -615,6 +510,11 @@ pub struct Thumbs {
 const THUMBS_KEPT: usize = 48;
 
 impl Thumbs {
+    /// Which of these are there to be drawn, and how big: one made for the scale before may come after all were let go.
+    pub fn there(&self, of: &[PathBuf]) -> Vec<Option<(u32, u32)>> {
+        self.ready.lock().map(|g| of.iter().map(|p| g.get(p).map(|t| (t.width(), t.height()))).collect()).unwrap_or_default()
+    }
+
     /// Makes the small pictures of `want` that are not made or being made yet, at `size`, in a thread of their own that ends when
     /// they are done. The rest are let go once more than THUMBS_KEPT are kept.
     pub fn ask(&mut self, want: &[PathBuf], size: (u32, u32)) {
@@ -639,7 +539,7 @@ impl Thumbs {
         let into = self.ready.clone();
         std::thread::spawn(move || {
             for p in todo {
-                if let Some(pm) = load_image(&p.display().to_string(), size.0, size.1, 6.0 * size.1 as f32 / 56.0) {
+                if let Some(pm) = crate::wallpaper::small(&p, size, 6.0 * size.1 as f32 / 56.0) {
                     if let Ok(mut g) = into.lock() {
                         g.insert(p, pm);
                     }
@@ -719,8 +619,8 @@ fn voice_dir() -> Option<PathBuf> {
     Some(d)
 }
 
-fn quiet(mut c: Command) -> Option<Child> {
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+fn quiet(mut c: Command) {
+    started::start(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));
 }
 
 /// The node properties of the voice-input recording. Heimdall's private microphone knows Sarina's voice input by
@@ -794,11 +694,7 @@ pub fn speak(text: &str) {
 pub fn stop_speaking() {
     if let Some(mut c) = crate::assistant::get().and_then(|a| a.speak()) {
         c.arg("--stop");
-        if let Some(mut ch) = quiet(c) {
-            std::thread::spawn(move || {
-                let _ = ch.wait();
-            });
-        }
+        quiet(c);
     }
 }
 
@@ -829,9 +725,7 @@ impl Speaker {
     /// The answer is complete: the voice finishes what it has and ends.
     pub fn end(mut self) {
         drop(self.stdin.take());
-        std::thread::spawn(move || {
-            let _ = self.child.wait();
-        });
+        started::leave(self.child);
     }
 }
 
@@ -975,19 +869,14 @@ pub struct FHit {
     pub act: FAct,
 }
 
-fn run(cmd: &str, args: &[&str]) {
-    let _ = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-}
-
-pub fn media_control(bus: &str, method: &str) {
-    run("busctl", &["--user", "call", bus, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", method]);
-}
-
 /// Dark or light, the way Settings > Appearance does it (Yggdrasil's colour scheme and GTK colours, by ygg-theme, in the accent already chosen).
 pub fn set_dark(dark: bool) {
     std::thread::spawn(move || {
         let _ = Command::new("ygg-theme").args(["apply", if dark { "--dark" } else { "--light" }]).status();
         let _ = Command::new("liki-minos-icon").args(["-", if dark { "dark" } else { "light" }]).status();
+        if yggdrasil_conf::appearance::load().accent_follows_style() {
+            let _ = Command::new("liki-build").arg("--rebuild").status();
+        }
     });
 }
 
@@ -1044,24 +933,31 @@ pub fn set_volume(target: &Slider, percent: u32) {
 
 // ---------------------------------------------------------------- drawing
 
-const WHITE: Rgba = (255, 255, 255, 255);
 /// Dim text (with high contrast `paint::HC_DIM`).
 fn dim() -> Rgba {
-    paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
+    paint::hc_or(tones::night().dim, paint::HC_DIM)
 }
 /// Faint lines and tracks (with high contrast `paint::HC_LINE`, lines at 3:1).
 fn faint() -> Rgba {
-    paint::hc_or((60, 60, 72, 255), paint::HC_LINE)
+    paint::hc_or(tones::night().line, paint::HC_LINE)
 }
 
 /// Whether there is anything to show: the small card only appears when something is playing.
 pub fn visible(m: &Model, st: &FyState) -> bool {
-    st.open || m.fylgja.snap.media.is_some()
+    st.open || m.fylgja.media.is_some()
 }
 
 /// Whether the section titles are showing in the bar: the full notch is open.
 pub fn titles(st: &FyState) -> bool {
     st.open
+}
+
+const NOTIFS_H: f32 = 372.0;
+
+/// How big the notification list is in its card on a surface `h` high: on a small screen with large text the card ends where the
+/// screen does.
+pub fn notifs_size(h: f32) -> (f32, f32) {
+    (400.0, NOTIFS_H.min(h) - 22.0)
 }
 
 /// The card's size in logical pixels for what it is showing.
@@ -1070,7 +966,7 @@ pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
         return match st.section {
             0 => (440.0, controls_height(m, st)),
             2 => (crate::stats::CARD_W, crate::stats::card_h(m)),
-            NOTIFS => (440.0, 372.0),
+            NOTIFS => (440.0, NOTIFS_H),
             WALLPAPER => (440.0, wallpaper_height(m, st)),
             _ => (440.0, 192.0),
         };
@@ -1095,15 +991,19 @@ pub fn ease(ms: u128) -> f32 {
 
 pub const SLIDE_MS: u128 = 170;
 
+/// `text` when it fits in `max` pixels, else as much of it as does with "…" after it.
 pub fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
-    if paint::text_width(font, size, text) <= max {
-        return text.to_string();
+    let mut width = paint::Width::new(font, size);
+    let mut end = 0;
+    for (i, c) in text.char_indices() {
+        if !on_letter(c) && width.with('…') <= max {
+            end = i;
+        }
+        if width.push(c) > max {
+            return format!("{}…", &text[..end]);
+        }
     }
-    let mut t: String = text.to_string();
-    while !t.is_empty() && paint::text_width(font, size, &format!("{t}…")) > max {
-        t.pop();
-    }
-    format!("{t}…")
+    text.to_string()
 }
 
 fn slider(pix: &mut Pixmap, s: f32, x: f32, cy: f32, w: f32, percent: u32, c: Rgba) {
@@ -1115,7 +1015,7 @@ fn slider(pix: &mut Pixmap, s: f32, x: f32, cy: f32, w: f32, percent: u32, c: Rg
 }
 
 pub fn over(p: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
-    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+    paint::over(p, r)
 }
 
 /// A round-cornered button with a symbolic icon; a hit is added for it.
@@ -1131,7 +1031,7 @@ fn icon_button(
     act: FAct,
 ) {
     if over(pointer, rect) {
-        paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 10.0 * s, (255, 255, 255, 28));
+        paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 10.0 * s, tones::white(28));
     }
     let px = (20.0 * s) as u32;
     if let Some(ic) = icons.get_tinted(icon, px, WHITE) {
@@ -1174,11 +1074,11 @@ fn tile(
     // high contrast: an accent bright enough to read with black or white on it, and every tile outlined
     let hc = paint::high_contrast();
     let fill = match (on, hot) {
-        (true, true) if hc => paint::accent(255),
-        (true, true) => (140, 100, 226, 255),
-        (true, false) => paint::accent(255),
-        (false, true) => paint::hc_or((44, 44, 54, 255), paint::HC_HOVER),
-        (false, false) => paint::hc_or((30, 30, 38, 255), paint::HC_TILE),
+        (true, true) if hc => paint::night_accent(255),
+        (true, true) => paint::lighter(paint::night_accent(255), 16),
+        (true, false) => paint::night_accent(255),
+        (false, true) => paint::hc_or(tones::night().tile_lit, paint::HC_HOVER),
+        (false, false) => paint::hc_or(tones::night().tile, paint::HC_TILE),
     };
     paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 14.0 * s, fill);
     let (x, y, w, h) = rect;
@@ -1186,9 +1086,9 @@ fn tile(
         let line = if on && hot { paint::HC_TEXT } else { paint::HC_LINE };
         paint::stroke_rounded(pix, (x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (h - 1.0) * s, 14.0 * s, s, line);
     }
-    let ink = if on && hc { paint::on_accent() } else { WHITE };
+    let ink = if on { paint::on_night_accent() } else { WHITE };
     let chev = if more.is_some() { 26.0 } else { 0.0 };
-    paint::fill_circle(pix, (x + 24.0) * s, (y + h / 2.0) * s, 14.0 * s, (255, 255, 255, if on { 40 } else { 20 }));
+    paint::fill_circle(pix, (x + 24.0) * s, (y + h / 2.0) * s, 14.0 * s, tones::at(ink, if on { 40 } else { 20 }));
     if let Some(ic) = icons.get_tinted(icon, (16.0 * s) as u32, ink) {
         paint::draw_pixmap(pix, ic, ((x + 24.0 - 8.0) * s) as i32, ((y + h / 2.0 - 8.0) * s) as i32);
     }
@@ -1202,7 +1102,7 @@ fn tile(
         (y + h / 2.0 + 8.0) * s,
         match (on, hc) {
             (true, true) => ink,
-            (true, false) => (232, 224, 255, 255),
+            (true, false) => tones::at(ink, 215),
             (false, _) => dim(),
         },
         &fit(&fonts.regular, 10.0 * s, sub, room),
@@ -1218,7 +1118,7 @@ fn tile(
                 1.0 * s,
                 (h - 20.0) * s,
                 0.5 * s,
-                paint::hc_or((255, 255, 255, 40), paint::HC_LINE),
+                paint::hc_or(tones::at(ink, 40), paint::HC_LINE),
             );
             if let Some(ic) = icons.get_tinted("pan-down-symbolic", (14.0 * s) as u32, ink) {
                 paint::draw_pixmap(pix, ic, ((c.0 + 6.0) * s) as i32, ((y + h / 2.0 - 7.0) * s) as i32);
@@ -1233,7 +1133,7 @@ fn tile(
 pub fn controls_height(m: &Model, st: &FyState) -> f32 {
     let snap = &m.fylgja.snap;
     let mixer = if st.mixer && !snap.apps.is_empty() { snap.apps.len().min(4) as f32 * 26.0 + 8.0 } else { 0.0 };
-    let media = if snap.media.is_some() { 116.0 } else { 0.0 };
+    let media = if m.fylgja.media.is_some() { 116.0 } else { 0.0 };
     let base: f32 = 174.0 + media + mixer;
     // Night Light's drop-down hangs from its tile over what is below; the card grows if it would reach past the bottom
     if st.night {
@@ -1318,7 +1218,7 @@ fn chevron(pix: &mut Pixmap, s: f32, (x, y): (f32, f32), c: Rgba) {
 
 /// A button with a label and a chevron (its drop-down), lit while the pointer is on it or its list is open.
 fn menu_button(pix: &mut Pixmap, s: f32, fonts: &Fonts, rect: (f32, f32, f32, f32), label: &str, lit: bool) {
-    paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 9.0 * s, (255, 255, 255, if lit { 34 } else { 16 }));
+    paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 9.0 * s, tones::white(if lit { 34 } else { 16 }));
     paint::draw_text(pix, &fonts.regular, 11.5 * s, (rect.0 + 11.0) * s, (rect.1 + rect.3 / 2.0) * s, WHITE, label);
     chevron(pix, s, (rect.0 + rect.2 - 13.0, rect.1 + rect.3 / 2.0), dim());
 }
@@ -1352,7 +1252,7 @@ fn paint_wallpaper(
         let rect = thumb_rect(card, i);
         match thumbs.as_ref().and_then(|t| t.get(p)) {
             Some(pm) => paint::draw_pixmap(pix, pm, (rect.0 * s) as i32, (rect.1 * s) as i32),
-            None => paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, (30, 30, 38, 255)),
+            None => paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, tones::night().tile),
         }
         if d.wall_current.as_deref() == Some(p.as_path()) {
             // the wallpaper now: an outline in the accent just outside the picture, and a tick in its corner
@@ -1365,13 +1265,13 @@ fn paint_wallpaper(
                 (rect.3 + 2.0 * o) * s,
                 8.0 * s,
                 2.5 * s,
-                paint::accent(255),
+                paint::night_accent(255),
             );
             let c = (rect.0 + rect.2 - 10.0, rect.1 + 10.0);
-            paint::fill_circle(pix, c.0 * s, c.1 * s, 7.5 * s, paint::accent(255));
-            tick(pix, s, c, 3.6, paint::on_accent());
+            paint::fill_circle(pix, c.0 * s, c.1 * s, 7.5 * s, paint::night_accent(255));
+            tick(pix, s, c, 3.6, paint::on_night_accent());
         } else if over(pointer, rect) && st.wall_menu.is_none() {
-            paint::stroke_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, 2.0 * s, (255, 255, 255, 150));
+            paint::stroke_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, 2.0 * s, tones::white(150));
         }
         hits.push(FHit { rect, act: FAct::Wall(p.clone()) });
     }
@@ -1388,9 +1288,10 @@ fn paint_wallpaper(
         track.2 * s,
         track.3 * s,
         8.0 * s,
-        if on { paint::accent(255) } else { (70, 70, 84, 255) },
+        if on { paint::night_accent(255) } else { tones::night().off },
     );
-    paint::fill_circle(pix, (track.0 + if on { 22.0 } else { 8.0 }) * s, (track.1 + 8.0) * s, 6.0 * s, WHITE);
+    let knob = if on { paint::on_night_accent() } else { WHITE };
+    paint::fill_circle(pix, (track.0 + if on { 22.0 } else { 8.0 }) * s, (track.1 + 8.0) * s, 6.0 * s, knob);
     let label = "Slideshow";
     let lw = paint::text_width(&fonts.regular, 12.0 * s, label) / s;
     paint::draw_text(pix, &fonts.regular, 12.0 * s, (x0 + 38.0) * s, (ry + 13.0) * s, WHITE, label);
@@ -1430,15 +1331,15 @@ fn paint_wallpaper(
     let lw = if menu == WallMenu::Folders { 290.0 } else { 190.0 };
     let lx = if menu == WallMenu::Folders { (folders.0 + folders.2 - lw).max(x0) } else { every_x };
     let (ly, lh) = (cy + WALL_MENU, rows as f32 * MENU_ROW + 10.0);
-    paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, (38, 38, 48, 255));
-    paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, (255, 255, 255, 36));
+    paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, tones::night().menu);
+    paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, tones::white(36));
     let row = |i: usize| (lx + 5.0, ly + 5.0 + MENU_ROW * i as f32, lw - 10.0, MENU_ROW - 2.0);
     let text_at = |pix: &mut Pixmap, x: f32, r: (f32, f32, f32, f32), c: Rgba, text: &str| {
         let shown = fit(&fonts.regular, 11.5 * s, text, (r.0 + r.2 - x - 30.0) * s);
         paint::draw_text(pix, &fonts.regular, 11.5 * s, x * s, (r.1 + r.3 / 2.0) * s, c, &shown);
     };
     let hover = |pix: &mut Pixmap, r: (f32, f32, f32, f32), fill: Option<Rgba>| {
-        if let Some(c) = fill.or_else(|| over(pointer, r).then_some((255, 255, 255, 24))) {
+        if let Some(c) = fill.or_else(|| over(pointer, r).then_some(tones::white(24))) {
             paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 8.0 * s, c);
         }
     };
@@ -1446,7 +1347,7 @@ fn paint_wallpaper(
         WallMenu::Every => {
             for (i, &every) in wallpapers::EVERY.iter().enumerate() {
                 let r = row(i);
-                hover(pix, r, (every == d.wall_conf.every).then(|| paint::accent(90)));
+                hover(pix, r, (every == d.wall_conf.every).then(|| paint::night_accent(90)));
                 text_at(pix, r.0 + 10.0, r, WHITE, &wallpapers::every_label(every));
                 hits.push(FHit { rect: r, act: FAct::Every(every) });
             }
@@ -1463,8 +1364,8 @@ fn paint_wallpaper(
                     let inside = d.wall_conf.in_slideshow(folder.map(PathBuf::as_path));
                     let b = (r.0 + 9.0, r.1 + r.3 / 2.0 - 7.0, 14.0, 14.0);
                     if inside {
-                        paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, paint::accent(255));
-                        tick(pix, s, (b.0 + 7.0, b.1 + 7.0), 3.4, paint::on_accent());
+                        paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, paint::night_accent(255));
+                        tick(pix, s, (b.0 + 7.0, b.1 + 7.0), 3.4, paint::on_night_accent());
                     } else {
                         paint::stroke_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, 1.5 * s, dim());
                     }
@@ -1499,8 +1400,8 @@ fn paint_wallpaper(
 fn paint_night(pix: &mut Pixmap, s: f32, m: &Model, (x, y, w): (f32, f32, f32), pointer: (f32, f32), fonts: &Fonts, hits: &mut Vec<FHit>) {
     use nightlight::{MAX_TEMP, MIN_TEMP};
     let n = &m.fylgja.night;
-    paint::fill_rounded(pix, x * s, y * s, w * s, NIGHT_H * s, 14.0 * s, (38, 38, 48, 255));
-    paint::stroke_rounded(pix, (x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (NIGHT_H - 1.0) * s, 14.0 * s, s, (255, 255, 255, 36));
+    paint::fill_rounded(pix, x * s, y * s, w * s, NIGHT_H * s, 14.0 * s, tones::night().menu);
+    paint::stroke_rounded(pix, (x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (NIGHT_H - 1.0) * s, 14.0 * s, s, tones::white(36));
     let (lx, iw) = (x + 14.0, w - 28.0);
 
     let cy = y + 22.0;
@@ -1522,15 +1423,7 @@ fn paint_night(pix: &mut Pixmap, s: f32, m: &Model, (x, y, w): (f32, f32, f32), 
     hits.push(FHit { rect: (lx, sy - 12.0, iw, 24.0), act: FAct::Slide(Slider::Night) });
 
     let b = (lx, y + 70.0, iw, 26.0);
-    paint::fill_rounded(
-        pix,
-        b.0 * s,
-        b.1 * s,
-        b.2 * s,
-        b.3 * s,
-        9.0 * s,
-        if over(pointer, b) { (255, 255, 255, 34) } else { (255, 255, 255, 16) },
-    );
+    paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 9.0 * s, tones::white(if over(pointer, b) { 34 } else { 16 }));
     let label = "Night Light settings…";
     let lw = paint::text_width(&fonts.regular, 11.5 * s, label);
     paint::draw_text(pix, &fonts.regular, 11.5 * s, (b.0 + b.2 / 2.0) * s - lw / 2.0, (b.1 + b.3 / 2.0) * s, WHITE, label);
@@ -1674,10 +1567,9 @@ fn paint_controls(
     );
 
     // the master volume, with a caret that drops down the mixer (only when an app is playing sound)
-    let has_apps_early = !snap.apps.is_empty();
     let vy = y0 + 108.0;
     let vr = (x0, vy, inner, 30.0);
-    paint::fill_rounded(pix, vr.0 * s, vr.1 * s, vr.2 * s, vr.3 * s, 15.0 * s, (30, 30, 38, 255));
+    paint::fill_rounded(pix, vr.0 * s, vr.1 * s, vr.2 * s, vr.3 * s, 15.0 * s, tones::night().tile);
     let pct = snap.master.map(|(p, _)| p).unwrap_or(0);
     let fillw = (inner * pct.min(100) as f32 / 100.0).max(30.0);
     if snap.master.is_some() {
@@ -1688,15 +1580,10 @@ fn paint_controls(
             fillw * s,
             vr.3 * s,
             15.0 * s,
-            if muted { (90, 90, 104, 255) } else { paint::accent(255) },
+            if muted { tones::night().muted } else { paint::night_accent(255) },
         );
     }
-    if let Some(ic) =
-        icons.get_tinted(if muted { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" }, (16.0 * s) as u32, WHITE)
-    {
-        paint::draw_pixmap(pix, ic, ((x0 + 10.0) * s) as i32, ((vy + 7.0) * s) as i32);
-    }
-    paint::draw_text(pix, &fonts.bold, 11.0 * s, (x0 + 34.0) * s, (vy + 15.0) * s, WHITE, "Master");
+    let speaker = if muted { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" };
     let label = if snap.master.is_some() {
         format!("{pct}%")
     } else if snap.ready {
@@ -1705,17 +1592,30 @@ fn paint_controls(
         String::new()
     };
     let lw = paint::text_width(&fonts.bold, 12.0 * s, &label);
-    let label_right = if has_apps_early { x0 + inner - 38.0 } else { x0 + inner - 14.0 };
-    paint::draw_text(pix, &fonts.bold, 12.0 * s, label_right * s - lw, (vy + 15.0) * s, WHITE, &label);
     let has_apps = !snap.apps.is_empty();
+    let label_right = x0 + inner - if has_apps { 38.0 } else { 14.0 };
     let caret = (x0 + inner - 34.0, vy, 34.0, 30.0);
     if has_apps && over(pointer, caret) {
-        paint::fill_rounded(pix, (caret.0 + 4.0) * s, (vy + 3.0) * s, 26.0 * s, 24.0 * s, 12.0 * s, (255, 255, 255, 30));
+        paint::fill_rounded(pix, (caret.0 + 4.0) * s, (vy + 3.0) * s, 26.0 * s, 24.0 * s, 12.0 * s, tones::white(30));
     }
-    if has_apps {
-        if let Some(ic) = icons.get_tinted(if st.mixer { "pan-up-symbolic" } else { "pan-down-symbolic" }, (14.0 * s) as u32, WHITE) {
+    let mut words = |pix: &mut Pixmap, ink: Rgba| {
+        if let Some(ic) = icons.get_tinted(speaker, (16.0 * s) as u32, ink) {
+            paint::draw_pixmap(pix, ic, ((x0 + 10.0) * s) as i32, ((vy + 7.0) * s) as i32);
+        }
+        paint::draw_text(pix, &fonts.bold, 11.0 * s, (x0 + 34.0) * s, (vy + 15.0) * s, ink, "Master");
+        paint::draw_text(pix, &fonts.bold, 12.0 * s, label_right * s - lw, (vy + 15.0) * s, ink, &label);
+        let arrow = if st.mixer { "pan-up-symbolic" } else { "pan-down-symbolic" };
+        if let Some(ic) = icons.get_tinted(arrow, (14.0 * s) as u32, ink).filter(|_| has_apps) {
             paint::draw_pixmap(pix, ic, ((caret.0 + 10.0) * s) as i32, ((vy + 8.0) * s) as i32);
         }
+    };
+    // on the volume's fill they are in the ink of the accent, beside it white: a word that the fill ends in has both
+    let (bar, end) = ((vr.0 * s, vr.1 * s, vr.2 * s, vr.3 * s), (x0 + fillw) * s);
+    if snap.master.is_some() && !muted && paint::on_night_accent() != WHITE {
+        paint::beside(pix, bar, (bar.0, end), |pix| words(pix, paint::on_night_accent()));
+        paint::beside(pix, bar, (end, bar.0 + bar.2), |pix| words(pix, WHITE));
+    } else {
+        words(pix, WHITE);
     }
     if snap.master.is_some() {
         // the whole bar is the slider: a click sets the level, and so does dragging along it
@@ -1735,7 +1635,7 @@ fn paint_controls(
             inner * s,
             (snap.apps.len().min(4) as f32 * 26.0 + 4.0) * s,
             12.0 * s,
-            (24, 24, 30, 255),
+            tones::night().well,
         );
         for (i, a) in snap.apps.iter().take(4).enumerate() {
             let y = vy + 52.0 + 26.0 * i as f32;
@@ -1749,7 +1649,7 @@ fn paint_controls(
                 &fit(&fonts.regular, 11.5 * s, &a.name, 96.0 * s),
             );
             let (sx, sw) = (x0 + 120.0, inner - 120.0 - 56.0);
-            slider(pix, s, sx, y, sw, a.percent, (176, 150, 232, 255));
+            slider(pix, s, sx, y, sw, a.percent, paint::accent_pale(0.40));
             let p = format!("{}%", a.percent);
             let pw = paint::text_width(&fonts.regular, 11.0 * s, &p);
             paint::draw_text(pix, &fonts.regular, 11.0 * s, (x0 + inner - 14.0) * s - pw, y * s, dim(), &p);
@@ -1760,8 +1660,8 @@ fn paint_controls(
 
     // what is playing (left out when nothing is)
     let (my, mh) = (next + 0.0, 106.0);
-    if let Some(md) = &snap.media {
-        paint::fill_rounded(pix, x0 * s, my * s, inner * s, mh * s, 14.0 * s, (24, 24, 30, 255));
+    if let Some(md) = &m.fylgja.media {
+        paint::fill_rounded(pix, x0 * s, my * s, inner * s, mh * s, 14.0 * s, tones::night().well);
         paint::draw_text(
             pix,
             &fonts.regular,
@@ -1772,9 +1672,9 @@ fn paint_controls(
             &fit(&fonts.regular, 10.0 * s, &sink, 200.0 * s),
         );
         let art = (x0 + 14.0, my + 26.0, 58.0, 58.0);
-        match &m.fylgja.art {
+        match &*m.fylgja.art {
             Some(a) => paint::draw_pixmap(pix, a, (art.0 * s) as i32, (art.1 * s) as i32),
-            None => paint::fill_rounded(pix, art.0 * s, art.1 * s, art.2 * s, art.3 * s, 8.0 * s, (44, 44, 54, 255)),
+            None => paint::fill_rounded(pix, art.0 * s, art.1 * s, art.2 * s, art.3 * s, 8.0 * s, tones::night().tile_lit),
         }
         let tx = x0 + 84.0;
         let room = (inner - 84.0 - 124.0) * s;
@@ -1788,7 +1688,7 @@ fn paint_controls(
             let end = clock(md.len_us);
             let ew = paint::text_width(&fonts.regular, 10.0 * s, &end);
             paint::draw_text(pix, &fonts.regular, 10.0 * s, (x0 + inner - 14.0) * s - ew, by * s, dim(), &end);
-            slider(pix, s, bx, by, bw, ((md.pos_us as f32 / md.len_us as f32) * 100.0).min(100.0) as u32, paint::accent(255));
+            slider(pix, s, bx, by, bw, ((md.pos_us as f32 / md.len_us as f32) * 100.0).min(100.0) as u32, paint::night_accent(255));
         }
     }
 
@@ -1799,8 +1699,8 @@ fn paint_controls(
         let (lw, lh) = (220.0, rows * 30.0 + 10.0);
         let lx = x0 + inner - lw;
         let ly = y0 + 50.0;
-        paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, (38, 38, 48, 255));
-        paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, (255, 255, 255, 36));
+        paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, tones::night().menu);
+        paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, tones::white(36));
         if snap.sinks.is_empty() {
             paint::draw_text(pix, &fonts.regular, 11.5 * s, (lx + 14.0) * s, (ly + 22.0) * s, dim(), "No sound outputs found");
         }
@@ -1815,7 +1715,7 @@ fn paint_controls(
                     rect.2 * s,
                     rect.3 * s,
                     8.0 * s,
-                    if current { paint::accent(90) } else { (255, 255, 255, 24) },
+                    if current { paint::night_accent(90) } else { tones::white(24) },
                 );
             }
             paint::draw_text(
@@ -1838,6 +1738,55 @@ fn paint_controls(
     }
 }
 
+/// What other threads put there for the notch, as it is at one moment. The key is taken before and after a drawing and has to have the
+/// same both times: what comes in meanwhile is drawn the next time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meanwhile {
+    /// Which of the small pictures are there, and how big.
+    thumbs: Vec<Option<(u32, u32)>>,
+    /// Which of my own folders are there, while they are listed.
+    folders: Vec<bool>,
+    speed: String,
+}
+
+impl Meanwhile {
+    pub fn at(m: &Model, st: &FyState, now: Instant) -> Meanwhile {
+        let fy = &m.fylgja;
+        match st.section {
+            WALLPAPER if st.open => Meanwhile {
+                thumbs: fy.thumbs.there(&wall_pages_shown(&fy.walls, fy.wall_page)),
+                folders: match st.wall_menu {
+                    Some(WallMenu::Folders) => fy.wall_conf.folders.iter().take(FOLDERS_SHOWN).map(|f| f.is_dir()).collect(),
+                    _ => vec![],
+                },
+                ..Default::default()
+            },
+            2 if st.open => Meanwhile { speed: crate::stats::speed_words(m, now), ..Default::default() },
+            _ => Meanwhile::default(),
+        }
+    }
+}
+
+/// What it is drawn from: the section that shows, and nothing of the others.
+pub fn key(k: &mut Key, m: &Model, st: &FyState, slide: f32, now: &Moment, meanwhile: &Meanwhile) {
+    let d = &m.fylgja;
+    // (what the keyboard is on is shown by the bar, and nothing shows that it stays)
+    let FyState { section, open, pinned: _, picker, mixer, night, wall_menu, focus: _ } = st;
+    k.add(((section, open, picker, mixer, night, wall_menu), slide, &d.media, &d.art));
+    if !st.open {
+        return;
+    }
+    match st.section {
+        0 => _ = k.add((&d.snap, &d.night, &m.status.net)),
+        1 => _ = k.add((&m.clock_secs, m.today, m.wins.iter().filter(|w| w.listed()).count())),
+        2 => crate::stats::key(k, m, &meanwhile.speed),
+        NOTIFS => crate::notify::list_key(k, &m.notifs, now.secs),
+        WALLPAPER => _ = k.add((&d.walls, d.wall_page, &d.wall_current, &d.wall_conf, (&meanwhile.thumbs, &meanwhile.folders))),
+        POWER => _ = k.add(m.hibernate),
+        _ => {}
+    }
+}
+
 /// Draws the notch and returns its card and what can be clicked, in logical pixels.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint(
@@ -1847,6 +1796,7 @@ pub fn paint(
     st: &FyState,
     slide: f32,
     pointer: (f32, f32),
+    at: &Moment,
     fonts: &Fonts,
     icons: &mut Icons,
 ) -> ((f32, f32, f32, f32), Vec<FHit>) {
@@ -1855,15 +1805,19 @@ pub fn paint(
     if !visible(m, st) {
         return ((w / 2.0, 0.0, 0.0, 0.0), vec![]);
     }
-    let card = card_rect(w, card_size(m, st), slide);
+    let mut size = card_size(m, st);
+    let (_, list_h) = notifs_size(pix.height() as f32 / s);
+    if st.open && st.section == NOTIFS {
+        size.1 = list_h + 22.0;
+    }
+    let card = card_rect(w, size, slide);
     let (cx, cy, cw, ch) = card;
     // pure black, square at the top where it joins the bar, round at the bottom
-    paint::fill_rounded(pix, cx * s, (cy - 20.0) * s, cw * s, (ch + 20.0) * s, 20.0 * s, (0, 0, 0, 255));
+    paint::fill_rounded(pix, cx * s, (cy - 20.0) * s, cw * s, (ch + 20.0) * s, 20.0 * s, tones::BLACK);
     let mut hits: Vec<FHit> = vec![];
     let pad = 20.0;
     let (x0, inner) = (cx + pad, cw - 2.0 * pad);
     let d = &m.fylgja;
-    let snap = &d.snap;
     let centred = |pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, y: f32, c: Rgba, text: &str| {
         let tw = paint::text_width(font, size * s, text);
         paint::draw_text(pix, font, size * s, (cx + cw / 2.0) * s - tw / 2.0, y * s, c, text);
@@ -1871,16 +1825,13 @@ pub fn paint(
 
     // ---- the small card: what is playing
     if !st.open {
-        if !snap.ready {
-            return (card, hits);
-        }
-        if let Some(md) = &snap.media {
+        if let Some(md) = &d.media {
             let mut tx = x0;
-            if let Some(art) = &d.art {
+            if let Some(art) = &*d.art {
                 paint::draw_pixmap(pix, art, (x0 * s) as i32, ((cy + 14.0) * s) as i32);
                 tx = x0 + art.width() as f32 / s + 12.0;
             } else {
-                paint::fill_rounded(pix, x0 * s, (cy + 14.0) * s, 58.0 * s, 58.0 * s, 8.0 * s, (30, 30, 38, 255));
+                paint::fill_rounded(pix, x0 * s, (cy + 14.0) * s, 58.0 * s, 58.0 * s, 8.0 * s, tones::night().tile);
                 tx = tx.max(x0 + 70.0);
             }
             let room = (cx + cw - pad - 112.0) - tx;
@@ -1917,10 +1868,11 @@ pub fn paint(
             let open = m.wins.iter().filter(|w| w.listed()).count();
             centred(pix, &fonts.regular, 12.5, top + 108.0, dim(), &format!("{open} window{} open", if open == 1 { "" } else { "s" }));
         }
-        2 => crate::stats::paint(pix, s, m, card, pointer, fonts, icons, &mut hits),
+        2 => crate::stats::paint(pix, s, m, card, pointer, at.at, fonts, icons, &mut hits),
         NOTIFS => {
-            let area = (x0, cy + 14.0, inner, ch - 22.0);
-            for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, pointer, crate::notify::now_secs(), fonts, icons) {
+            let area = (x0, cy + 14.0, inner, list_h);
+            let now = at.secs;
+            for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, &crate::notify::on_black(), pointer, now, fonts, icons) {
                 hits.push(FHit { rect, act: FAct::Notif(act) });
             }
         }
@@ -1944,7 +1896,7 @@ pub fn paint(
                     rect.2 * s,
                     rect.3 * s,
                     14.0 * s,
-                    if over(pointer, rect) { (255, 255, 255, 34) } else { (255, 255, 255, 14) },
+                    tones::white(if over(pointer, rect) { 34 } else { 14 }),
                 );
                 if let Some(ic) = icons.get_tinted(icon, (26.0 * s) as u32, WHITE) {
                     paint::draw_pixmap(pix, ic, ((rect.0 + (rect.2 - 26.0) / 2.0) * s) as i32, ((rect.1 + 16.0) * s) as i32);
@@ -2113,19 +2065,8 @@ mod tests {
     }
 
     #[test]
-    fn what_is_playing() {
-        let j = r#"{"type":"a{sv}","data":{"xesam:title":{"type":"s","data":"Gimme Shelter"},"xesam:artist":{"type":"as","data":["The Rolling Stones","Merry Clayton"]},"mpris:artUrl":{"type":"s","data":"file:///tmp/a%20b.jpg"}}}"#;
-        let d = parse_busctl(j).unwrap();
-        assert_eq!(
-            parse_metadata(&d),
-            ("Gimme Shelter".to_string(), "The Rolling Stones, Merry Clayton".to_string(), "file:///tmp/a%20b.jpg".to_string(), 0)
-        );
-        let long = parse_busctl(r#"{"type":"a{sv}","data":{"mpris:length":{"type":"x","data":242000000}}}"#).unwrap();
-        assert_eq!(parse_metadata(&long).3, 242_000_000);
+    fn a_place_in_a_song() {
         assert_eq!(clock(242_000_000), "4:02");
-        assert_eq!(cover_file("file:///tmp/a%20b.jpg").as_deref(), Some("/tmp/a b.jpg"));
-        assert_eq!(cover_file("ftp://x/y"), None);
-        assert_eq!(parse_busctl(r#"{"type":"s","data":"Playing"}"#).unwrap().as_str(), Some("Playing"));
     }
 
     #[test]
@@ -2156,17 +2097,9 @@ mod tests {
         assert_eq!(parse_meminfo(mem), Some((8000, 16000)));
     }
 
-    #[test]
-    fn covers_are_named_by_what_they_are() {
-        assert_eq!(image_ext(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]), Some("jpg"));
-        assert_eq!(image_ext(b"\x89PNG\r\n\x1a\n"), Some("png"));
-        assert_eq!(image_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 "), Some("webp"));
-        assert_eq!(image_ext(b"<html>not a picture"), None);
-    }
-
     fn model() -> Model {
         Model {
-            apps: vec![],
+            apps: Default::default(),
             pinned: vec![],
             wins: vec![],
             clock: String::new(),
@@ -2180,7 +2113,7 @@ mod tests {
             notch_tab: Some(WALLPAPER),
             notch_focus: None,
             notifs: Default::default(),
-            tray: vec![],
+            tray: Default::default(),
             addons: vec![],
             now_secs: 0,
             hang: None,
@@ -2195,7 +2128,8 @@ mod tests {
 
     /// Three pictures with their thumbnails ready (each one colour), the second the wallpaper now.
     fn walls(m: &mut Model, size: (u32, u32)) {
-        m.fylgja.walls = (0..3).map(|i| PathBuf::from(format!("/w/{i}.png"))).collect();
+        m.fylgja.walls = (0..3).map(|i| PathBuf::from(format!("/w/{i}.png"))).collect::<Vec<_>>().into();
+        m.fylgja.wall_names = ["0", "Himeji", "Ine"].map(String::from).to_vec();
         m.fylgja.wall_current = Some(m.fylgja.walls[1].clone());
         let mut g = m.fylgja.thumbs.ready.lock().unwrap();
         for (p, c) in m.fylgja.walls.iter().zip([(200u8, 40u8, 40u8), (40, 200, 40), (40, 40, 200)]) {
@@ -2218,12 +2152,12 @@ mod tests {
         let mut m = model();
         walls(&mut m, (94, 53));
         let mut pix = Pixmap::new(1200, 420).unwrap();
-        let (card, hits) = paint(&mut pix, 1.0, &m, &open_on_wallpaper(), 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let (card, hits) = paint(&mut pix, 1.0, &m, &open_on_wallpaper(), 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
         let at = |x: f32, y: f32| {
             let p = pix.pixel(x as u32, y as u32).unwrap().demultiply();
             (p.red(), p.green(), p.blue())
         };
-        let (ar, ag, ab, _) = paint::accent(255);
+        let (ar, ag, ab, _) = paint::night_accent(255);
         for (i, p) in m.fylgja.walls.iter().enumerate() {
             let r = thumb_rect(card, i);
             assert!(hits.iter().any(|h| h.rect == r && h.act == FAct::Wall(p.clone())), "each thumbnail can be clicked");
@@ -2272,7 +2206,7 @@ mod tests {
         m.fylgja.wall_conf = kept.clone();
         let mut st = FyState { wall_menu: Some(WallMenu::Folders), ..open_on_wallpaper() };
         let mut pix = Pixmap::new(1200, 520).unwrap();
-        let (card, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let (card, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
         let acts: Vec<&FAct> = hits.iter().map(|h| &h.act).collect();
         assert!(acts.contains(&&FAct::RemoveFolder(mine.clone())) && acts.contains(&&FAct::RemoveFolder(gone.clone())));
         assert!(acts.contains(&&FAct::AddFolder));
@@ -2281,12 +2215,12 @@ mod tests {
         assert!(card.3 > 192.0);
         // with the slideshow on: a box for the built-in pictures and for each of mine
         m.fylgja.wall_conf.slideshow = true;
-        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
         let boxes = hits.iter().filter(|h| matches!(h.act, FAct::InSlideshow(_))).count();
         assert_eq!(boxes, 3);
         // the times drop-down: the five times, and a click away closes it
         st.wall_menu = Some(WallMenu::Every);
-        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
         let times: Vec<u32> = hits.iter().filter_map(|h| if let FAct::Every(e) = h.act { Some(e) } else { None }).collect();
         assert_eq!(times, wallpapers::EVERY);
         assert!(hits.iter().any(|h| h.act == FAct::WallMenuClose));
@@ -2311,11 +2245,158 @@ mod tests {
             .filter(|(_, n)| n.description() == Some("Wallpaper"))
             .filter_map(|(_, n)| n.label().map(str::to_owned))
             .collect();
-        assert_eq!(items, ["0", "1, current", "2"]);
+        assert_eq!(items, ["0", "Himeji, current", "Ine"], "each by what it is called");
         assert!(actions.values().any(|a| *a == crate::shell::Action::Wallpaper(PathBuf::from("/w/1.png"))));
         // the notch on another section: no such list
         m.notch_tab = Some(1);
         let (update, _) = crate::a11y::tree(&m, &[], None);
         assert!(!update.nodes.iter().any(|(_, n)| n.description() == Some("Wallpaper")));
+    }
+
+    /// YGG-550: a text in lines no wider than their room: broken between words, a word longer than a line where the line ends, the
+    /// text's own line breaks and empty lines kept, and nothing of it lost.
+    #[test]
+    fn a_text_is_broken_into_lines() {
+        let Some(fonts) = Fonts::load() else { return };
+        let (font, size, room) = (&fonts.regular, 12.0, 120.0);
+        let lines = |text: &str, max: f32| wrap(font, size, text, max, usize::MAX).0;
+        let within = |lines: &[String], max: f32| lines.iter().all(|l| paint::text_width(font, size, l) <= max);
+
+        let said = "An update was cut short in the middle of lib32-mesa and zlib. Please do not restart before that is repaired.";
+        let got = lines(said, room);
+        assert!(got.len() > 3 && within(&got, room), "{got:?}");
+        assert_eq!(got.join(" "), said, "between words");
+        assert!(got.windows(2).all(|l| !within(&[format!("{} {}", l[0], l[1].split(' ').next().unwrap())], room)), "full lines: {got:?}");
+
+        // the app's own breaks
+        assert_eq!(lines("one\ntwo", room), ["one", "two"]);
+        assert_eq!(lines("\n one \n\n\n two\n\n", room), ["one", "", "", "two"], "empty lines between, none around");
+        assert!(lines("", room).is_empty() && lines("\n \n\n", room).is_empty(), "nothing but line breaks");
+
+        // one long word, on a line of its own and as wide as the line is; Chinese has no spaces at all
+        for word in ["https://example.org/".to_string() + &"abcdefghij".repeat(20), "\u{8a71}\u{984c}".repeat(60)] {
+            let got = lines(&format!("See {word} now"), room);
+            assert!(within(&got, room), "{got:?}");
+            assert_eq!(got[0], "See");
+            assert_eq!(got.concat(), format!("See{word} now"));
+            let next = |i: usize| got[i].clone() + &got[i + 1][..got[i + 1].chars().next().unwrap().len_utf8()];
+            assert!((1..got.len() - 2).all(|i| !within(&[next(i)], room)), "full lines: {got:?}");
+        }
+
+        // an accent stays on its letter, also a Thai one, which is as wide as a letter in a font without it; a no-break space holds what
+        // is around it together
+        for letters in ["e\u{301}a\u{308}\u{301}", "\u{e01}\u{e31}"] {
+            let got = lines(&letters.repeat(60), room);
+            assert!(got.len() > 2 && within(&got, room) && got.iter().all(|l| l.starts_with(['e', 'a', '\u{e01}'])), "{got:?}");
+        }
+        for room in (60..200).step_by(7) {
+            let got = lines(&"100\u{a0}GB ".repeat(12), room as f32);
+            assert!(got.len() > 1 && got.iter().all(|l| l.starts_with("100") && l.ends_with("GB")), "{room}: {got:?}");
+        }
+
+        // no room for a letter, or for all the accents on one: still a letter at a time, and it ends
+        assert_eq!(lines("ab c", 1.0), ["a", "b", "c"]);
+        assert_eq!(lines(&"\u{8a71}\u{301}".repeat(3), 1.0).concat(), "\u{8a71}\u{301}".repeat(3));
+
+        // no more lines than asked for: "…" at the end of the last says that there is more
+        let (three, more) = wrap(font, size, said, room, 3);
+        assert!(more && three.len() == 3 && within(&three, room) && three[2].ends_with('…'), "{three:?}");
+        assert_eq!(three[..2], lines(said, room)[..2]);
+        assert_eq!(wrap(font, size, "one\ntwo", room, 2), (vec!["one".into(), "two".into()], false));
+        assert_eq!(wrap(font, size, "one\n\ntwo", room, 1), (vec!["one…".into()], true), "more under it");
+        assert_eq!(wrap(font, size, "One.\nTwo.", room, 1), (vec!["One…".into()], true), "three dots, not four");
+        assert_eq!(wrap(font, size, "", room, 1), (vec![], false));
+    }
+
+    /// The most of a text that fits with "…" after it, and an accent not without its letter.
+    #[test]
+    fn a_text_too_long_is_cut_where_its_room_ends() {
+        let Some(fonts) = Fonts::load() else { return };
+        let (font, size) = (&fonts.regular, 12.0);
+        let wide = |t: &str| paint::text_width(font, size, t);
+        let accents = ['\u{301}', '\u{e31}'];
+        for text in ["AVAVA Wave: To. LT", "e\u{301}e\u{301}e\u{301}e\u{301}", "\u{e01}\u{e31}\u{e01}\u{e31}", "\u{8a71}\u{984c}\u{8a71}"] {
+            assert_eq!(fit(font, size, text, wide(text)), text, "just enough room");
+            for room in (0..wide(text) as i32).map(|r| r as f32) {
+                let got = fit(font, size, text, room);
+                let kept = got.strip_suffix('…').unwrap_or_else(|| panic!("{got:?} in {room}"));
+                assert!(text.starts_with(kept) && (kept.is_empty() || wide(&got) <= room), "{got:?} in {room}");
+                let rest = &text[kept.len()..];
+                assert!(!rest.starts_with(accents), "{got:?}: the accent of its last letter");
+                let next = rest.char_indices().skip(1).find(|(_, c)| !accents.contains(c)).map_or(rest.len(), |(i, _)| i);
+                assert!(next == rest.len() || wide(&format!("{kept}{}…", &rest[..next])) > room, "{got:?} in {room}: no more fits");
+            }
+        }
+    }
+
+    /// Words and signs on the accent are in the ink that reads on it, those beside it in white. (With high contrast the accent is a light
+    /// one, and what stands on it black.)
+    #[test]
+    fn what_stands_on_the_accent_is_in_its_ink() {
+        let Some(fonts) = Fonts::load() else { return };
+        paint::set_access(&yggdrasil_conf::PanelConf { high_contrast: true, ..Default::default() });
+        assert_eq!(paint::on_night_accent(), tones::BLACK);
+        let mut icons = Icons::new();
+        const S: f32 = 2.0;
+        let mut draw = |m: &Model, section: usize| {
+            let mut pix = Pixmap::new(1600, 1000).unwrap();
+            let st = FyState { section, open: true, ..Default::default() };
+            let (_, hits) = paint(&mut pix, S, m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
+            (pix, hits)
+        };
+        // how many pixels of a part are black, and how many white
+        let inks = |pix: &Pixmap, (x, y, w, h): (f32, f32, f32, f32)| {
+            let (mut black, mut white) = (0, 0);
+            for (px, py) in
+                ((y * S) as u32..((y + h) * S) as u32).flat_map(|py| ((x * S) as u32..((x + w) * S) as u32).map(move |px| (px, py)))
+            {
+                let c = pix.pixel(px, py).unwrap();
+                black += u32::from(c.red().max(c.green()).max(c.blue()) < 12);
+                white += u32::from(c.red().min(c.green()).min(c.blue()) > 230);
+            }
+            (black, white)
+        };
+        let place = |hits: &[FHit], act: &FAct| hits.iter().find(|h| h.act == *act).unwrap_or_else(|| panic!("no {act:?}")).rect;
+        let mut m = model();
+        (m.notch_tab, m.fylgja.snap.ready, m.fylgja.snap.slow_ready) = (None, true, true);
+
+        // a switch, on and off: its word and its sign
+        for on in [true, false] {
+            m.dark = on;
+            let (pix, hits) = draw(&m, CONTROLS);
+            let (x, y, w, h) = place(&hits, &FAct::Dark);
+            let (black, white) = inks(&pix, (x + 12.0, y + 6.0, w - 24.0, h - 12.0));
+            assert!(if on { black > 20 && white == 0 } else { black == 0 && white > 20 }, "on {on}: {black} black, {white} white");
+        }
+        // the volume: "Master" at its left, the level at its right
+        for (level, muted, left_on, right_on) in
+            [(70, false, true, false), (100, false, true, true), (70, true, false, false), (0, false, false, false)]
+        {
+            m.fylgja.snap.master = Some((level, muted));
+            let (pix, hits) = draw(&m, CONTROLS);
+            let (x, y, w, h) = place(&hits, &FAct::Slide(Slider::Master));
+            for (part, on, what) in
+                [((x + 34.0, y, 44.0, h), left_on, "its name"), ((x + w - 50.0, y + 4.0, 38.0, h - 8.0), right_on, "the level")]
+            {
+                let (black, white) = inks(&pix, part);
+                assert!(
+                    if on { black > 20 && white == 0 } else { black == 0 && white > 20 },
+                    "{level} %, muted {muted}, {what}: {black} black, {white} white"
+                );
+            }
+        }
+        // the figures: which list of programs is shown, and the button of the speed test
+        m.fylgja.stats.ready = true;
+        for ram in [false, true] {
+            m.fylgja.top_ram = ram;
+            let (pix, hits) = draw(&m, 2);
+            let (x, y, _, h) = place(&hits, &FAct::TopToggle);
+            let lit = x + if ram { 35.0 } else { 0.0 };
+            let (black, white) = inks(&pix, (lit + 7.0, y + 3.0, 21.0, h - 6.0));
+            assert!(black > 5 && white == 0, "ram {ram}: {black} black, {white} white");
+            let (x, y, w, h) = place(&hits, &FAct::SpeedTest);
+            let (black, white) = inks(&pix, (x + 10.0, y + 4.0, w - 20.0, h - 8.0));
+            assert!(black > 20 && white == 0, "the speed test: {black} black, {white} white");
+        }
     }
 }

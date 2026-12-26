@@ -136,6 +136,8 @@ struct Ask {
     chosen: Vec<(Kind, Vec<Item>)>,
     gain: String,
     lines: Vec<Line>,
+    /// where each line ends, in a list this wide
+    ends: (f32, Vec<f32>),
     left_out: Option<String>,
 }
 
@@ -159,8 +161,10 @@ pub struct Panel {
     drawn: usize,
     ask: Option<Ask>,
     clean: Option<Clean>,
-    result: Option<Vec<Outcome>>,
+    pub(crate) result: Option<Vec<Outcome>>,
     status: String,
+    /// The window is so low that the page itself ends with what the bar says (`bar`).
+    low: bool,
     /// Something was removed: Storage reads the disks again.
     cleaned: bool,
     /// The window was in front in the last frame.
@@ -196,6 +200,7 @@ impl Panel {
             clean: None,
             result: None,
             status: String::new(),
+            low: false,
             cleaned: false,
             front: true,
             look: None,
@@ -373,36 +378,41 @@ impl Panel {
         self.clean = Some(Clean { done, stop });
     }
 
-    /// The bar under the page, always in view: what is gained, and Clean up. Not there while there is nothing to clean.
-    pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        if self.clean.is_none() && self.found.values().all(|f| f.items.is_empty()) {
+    /// The bar under the page, always in view: what is gained, and Clean up. Not there while there is nothing to clean, and in a low
+    /// window it is the end of the page instead, which would have no room over it. `left` is the page's own margin.
+    pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette, left: i8) {
+        self.low = ui.available_height() < 280.0;
+        if self.low || self.clean.is_none() && self.found.values().all(|f| f.items.is_empty()) {
             return;
         }
+        let frame = egui::Frame::new().fill(pal.sidebar).inner_margin(Margin { left, right: 26, top: 4, bottom: 6 });
+        let shown = egui::Panel::bottom("free-up-space").frame(frame).show(ui, |ui| self.gained(ui, pal));
+        let top = shown.response.rect;
+        ui.painter().hline(top.x_range(), top.top(), Stroke::new(1.0, pal.border));
+    }
+
+    /// What is gained, and Clean up; Stop while it cleans.
+    fn gained(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let chosen = self.chosen();
         let (head, line) = match &self.clean {
             Some(_) => ("Cleaning up\u{2026}".to_string(), "You can leave this page. Keep Settings open until it is done.".to_string()),
             None => gain(&chosen),
         };
         let mut ask = false;
-        let frame = egui::Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 32, right: 26, top: 4, bottom: 6 });
-        let shown = egui::Panel::bottom("free-up-space").frame(frame).show(ui, |ui| {
-            let head = |ui: &mut egui::Ui| {
-                ui.add(egui::Label::new(RichText::new(head).size(15.0).strong()).wrap());
-            };
-            let button = |ui: &mut egui::Ui| match &self.clean {
-                Some(c) => {
-                    if ui::quiet(ui, pal, "Stop").clicked() {
-                        c.stop.stop();
-                    }
+        let head = |ui: &mut egui::Ui| {
+            ui.add(egui::Label::new(RichText::new(head).size(15.0).strong()).wrap());
+        };
+        let button = |ui: &mut egui::Ui| match &self.clean {
+            Some(c) => {
+                if ui::quiet(ui, pal, "Stop").clicked() {
+                    c.stop.stop();
                 }
-                None => ask = ui.add_enabled_ui(!chosen.is_empty(), |ui| ui::action(ui, pal, "Clean up")).inner.clicked(),
-            };
-            // as wide as the page's cards
-            let width = ui.available_width().min(766.0);
-            ui.allocate_ui(vec2(width, 0.0), |ui| ui::row_with(ui, pal, true, head, Some(&line), button));
-        });
-        let top = shown.response.rect;
-        ui.painter().hline(top.x_range(), top.top(), Stroke::new(1.0, pal.border));
+            }
+            None => ask = ui.add_enabled_ui(!chosen.is_empty(), |ui| ui::action(ui, pal, "Clean up")).inner.clicked(),
+        };
+        // as wide as the page's cards
+        let width = ui.available_width().min(766.0);
+        ui.allocate_ui(vec2(width, 0.0), |ui| ui::row_with(ui, pal, true, head, Some(&line), button));
         if ask {
             self.ask = Some(self.question());
         }
@@ -423,20 +433,20 @@ impl Panel {
         let left_out = (!open.is_empty()).then(|| format!("{} open and will be left out.", are(&open)));
         let gain = gain(&chosen).0;
         let chosen = chosen.into_iter().map(|(k, items)| (k, items.into_iter().cloned().collect())).collect();
-        Ask { chosen, gain, lines, left_out }
+        Ask { chosen, gain, lines, ends: Default::default(), left_out }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         if !self.status.is_empty() {
             ui.colored_label(pal.red, &self.status);
         }
-        if self.clean.is_some() {
-            waiting(ui, "Cleaning up\u{2026}");
-            return;
-        }
         match self.open {
+            _ if self.clean.is_some() => waiting(ui, "Cleaning up\u{2026}"),
             Some(kind) => self.list(ui, pal, kind),
             None => self.kinds(ui, pal),
+        }
+        if self.low && (self.clean.is_some() || self.found.values().any(|f| !f.items.is_empty())) {
+            self.gained(ui, pal);
         }
         self.ask_window(ui.ctx(), pal);
     }
@@ -565,29 +575,46 @@ impl Panel {
 
     /// "Clean up?": everything that goes, by name. Cancel has the keyboard; Esc and a click beside it cancel too.
     fn ask_window(&mut self, ctx: &egui::Context, pal: &Palette) {
-        let Some(ask) = &self.ask else { return };
+        let Some(ask) = &mut self.ask else { return };
         let (mut go, mut cancel) = (false, false);
         let screen = ctx.content_rect().size();
         let id = egui::Id::unique("cleanup-question");
-        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name("Clean up?"));
-        let shown = modal.frame(egui::Frame::popup(&ctx.global_style()).inner_margin(16)).show(ctx, |ui| {
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(16);
+        let shown = ui::modal(id, "Clean up?", frame).show(ctx, |ui| {
             ui.set_width(440.0_f32.min(screen.x - 60.0));
             ui.label(RichText::new("Clean up?").size(18.0).strong());
             ui.add_space(4.0);
             ui.add(egui::Label::new(format!("{}. This is what goes:", ask.gain)).wrap());
             ui.add_space(8.0);
-            let height = 22.0;
             let list = egui::Frame::new().stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(8));
             list.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // always to be seen when there is more than fits
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                 let area = egui::ScrollArea::vertical().max_height((screen.y * 0.45).min(320.0)).auto_shrink([false, true]);
-                area.show_rows(ui, height, ask.lines.len(), |ui, range| {
+                area.show_viewport(ui, |ui, view| {
                     // a long list by the keyboard: its lines take no focus
                     let page = |k| ui.input(|i| i.key_pressed(k)) as i32 as f32 * 200.0;
                     ui.scroll_with_delta(vec2(0.0, page(egui::Key::PageUp) - page(egui::Key::PageDown)));
-                    ask.lines[range].iter().for_each(|l| line(ui, pal, l, height));
+                    // each line is as high as its name is long; only those in view are drawn, for there can be thousands
+                    if ask.ends.0 != ui.available_width() {
+                        let mut end = 0.0;
+                        let ends = ask.lines.iter().map(|l| {
+                            end += line_height(ui, l);
+                            end
+                        });
+                        ask.ends = (ui.available_width(), ends.collect());
+                    }
+                    let ends = &ask.ends.1;
+                    ui.set_height(ends.last().copied().unwrap_or_default());
+                    let top = ui.max_rect().top();
+                    let first = ends.partition_point(|end| *end < view.top());
+                    ui.skip_ahead_auto_ids(first);
+                    for n in (first..ends.len()).take_while(|n| *n == 0 || ends[n - 1] < view.bottom()) {
+                        let from = if n == 0 { 0.0 } else { ends[n - 1] };
+                        let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top + from..=top + ends[n]);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| line(ui, pal, &ask.lines[n], rect.height()));
+                    }
                 });
             });
             let mut say = |text: &str| {
@@ -609,8 +636,7 @@ impl Panel {
                 }
                 cancel = c.clicked();
                 let fill = if trash { pal.red } else { pal.accent };
-                let ink = if trash { egui::Color32::WHITE } else { pal.on_accent() };
-                let button = egui::Button::new(RichText::new("Clean up").color(ink)).fill(fill);
+                let button = egui::Button::new(RichText::new("Clean up").color(pal.on(fill))).fill(fill);
                 go = ui.add(button.corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0))).clicked();
             });
         });
@@ -624,12 +650,28 @@ impl Panel {
     }
 }
 
-/// One line of the question: a kind in strong, or a thing with its size at the right.
-fn line(ui: &mut egui::Ui, pal: &Palette, l: &Line, height: f32) {
-    let (name, size, dent) = match l {
+/// What a line of the question says: its name, the size at the right, and how far in it begins.
+fn parts(l: &Line) -> (RichText, &str, f32) {
+    match l {
         Line::Kind(k) => (RichText::new(k).strong(), "", 0.0),
         Line::Thing(name, size) => (RichText::new(name), size.as_str(), 10.0),
+    }
+}
+
+/// How high that line is: as its name is where it has room for it.
+fn line_height(ui: &egui::Ui, l: &Line) -> f32 {
+    let (name, size, dent) = parts(l);
+    let high = |text: &str, font: f32, width: f32| {
+        ui.painter().layout(text.to_string(), egui::FontId::proportional(font), egui::Color32::WHITE, width).size()
     };
+    let size = high(size, 12.5, f32::INFINITY);
+    let room = ui.available_width() - dent - size.x - 3.0 * ui.spacing().item_spacing.x;
+    (high(name.text(), 13.0, room).y.max(size.y) + 4.0).max(22.0)
+}
+
+/// One line of the question: a kind in strong, or a thing with its size at the right.
+fn line(ui: &mut egui::Ui, pal: &Palette, l: &Line, height: f32) {
+    let (name, size, dent) = parts(l);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.set_min_height(height);
         if !size.is_empty() {
@@ -637,7 +679,7 @@ fn line(ui: &mut egui::Ui, pal: &Palette, l: &Line, height: f32) {
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.add_space(dent);
-            ui.add(egui::Label::new(name.size(13.0)).truncate());
+            ui.add(egui::Label::new(name.size(13.0)).wrap());
         });
     });
 }
@@ -841,12 +883,16 @@ fn tick_row(ui: &mut egui::Ui, pal: &Palette, first: bool, row: &Row, tick: Tick
     // the sizes stand in one column whichever word follows them
     let words = word("View").size().x.max(word("Choose").size().x);
     let size = one(&row.size, if tick == Tick::Never { pal.dim } else { pal.text });
-    let room = (width - DENT - GAP - size.size().x - GAP - words).max(60.0);
+    // in a narrow window they are a line of their own under the text
+    let beside = width - DENT - GAP - size.size().x - GAP - words;
+    let under_it = beside < 120.0;
+    let room = if under_it { width - DENT } else { beside };
     let wrap = |text: &str, pt, color| p.layout(text.to_string(), FontId::proportional(pt), color, room);
     let name = wrap(row.name, 14.0, pal.text);
     let about = (!row.about.is_empty()).then(|| wrap(&row.about, 12.0, pal.dim));
     let text = name.size().y + about.as_ref().map_or(0.0, |a| a.size().y + 2.0);
-    let height = (text + 14.0).max(if about.is_some() { 50.0 } else { 40.0 });
+    let last = if under_it { size.size().y + 10.0 } else { 0.0 };
+    let height = (text + 14.0).max(if about.is_some() { 50.0 } else { 40.0 }) + last;
 
     let can = tick != Tick::Never;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), if can { Sense::click() } else { Sense::hover() });
@@ -859,7 +905,8 @@ fn tick_row(ui: &mut egui::Ui, pal: &Palette, first: bool, row: &Row, tick: Tick
         n.set_description(if row.about.is_empty() { row.size.clone() } else { format!("{} {}", row.about, row.size) });
     });
     let open = (!row.link.is_empty()).then(|| {
-        let at = Rect::from_min_max(pos2(rect.right() - words - GAP / 2.0, rect.top() + 1.0), rect.max);
+        let top = if under_it { rect.bottom() - last - 6.0 } else { rect.top() + 1.0 };
+        let at = Rect::from_min_max(pos2(rect.right() - words - GAP / 2.0, top), rect.max);
         let open = ui.interact(at, resp.id.with("open"), Sense::click());
         ui::opens_page(&open, &format!("{} {}", row.link, row.name), None);
         open
@@ -871,7 +918,7 @@ fn tick_row(ui: &mut egui::Ui, pal: &Palette, first: bool, row: &Row, tick: Tick
     if !first {
         p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, pal.border));
     }
-    let mid = rect.center().y;
+    let mid = rect.center().y - last / 2.0;
     let square = Rect::from_center_size(pos2(rect.left() + BOX / 2.0, mid), vec2(BOX, BOX));
     let round = CornerRadius::same(6);
     match tick {
@@ -900,10 +947,12 @@ fn tick_row(ui: &mut egui::Ui, pal: &Palette, first: bool, row: &Row, tick: Tick
     if let Some(a) = about {
         p.galley(pos2(left, under), a, pal.dim);
     }
-    p.galley(pos2(rect.right() - words - GAP - size.size().x, mid - size.size().y / 2.0), size, pal.text);
+    let (size_at, line) =
+        if under_it { (left, rect.bottom() - 7.0 - last / 2.0) } else { (rect.right() - words - GAP - size.size().x, mid) };
+    p.galley(pos2(size_at, line - size.size().y / 2.0), size, pal.text);
     if let Some(open) = &open {
         let g = word(row.link);
-        let at = Rect::from_min_size(pos2(rect.right() - g.size().x, mid - g.size().y / 2.0), g.size());
+        let at = Rect::from_min_size(pos2(rect.right() - g.size().x, line - g.size().y / 2.0), g.size());
         if open.hovered() {
             p.hline(at.x_range(), at.bottom(), Stroke::new(1.0, accent));
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -955,7 +1004,7 @@ mod tests {
         fn draw(panel: &mut Panel, ui: &mut egui::Ui) {
             let pal = palette(true);
             panel.poll(&ui.ctx().clone());
-            panel.bar(ui, &pal);
+            panel.bar(ui, &pal, 32);
             egui::CentralPanel::default().show(ui, |ui| panel.show(ui, &pal));
         }
 

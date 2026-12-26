@@ -13,123 +13,25 @@
 
 mod common;
 
-use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use common::dnd::*;
 use common::*;
-use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
+use wayland_client::protocol::wl_data_device::WlDataDevice;
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
-use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
-use wayland_client::protocol::wl_data_source::{self, WlDataSource};
-use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::protocol::wl_data_offer::WlDataOffer;
+use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_client::protocol::wl_touch::{self, WlTouch};
-use wayland_client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, SelectionNotifyEvent,
-    SelectionRequestEvent, Window as XWindow, WindowClass, SELECTION_NOTIFY_EVENT,
-};
+use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window as XWindow, WindowClass};
 use x11rb::protocol::Event;
-use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
-
-const MIME: &str = "text/plain;charset=utf-8";
-const WORDS: &[u8] = b"dropped from one program into another";
-/// A file, as a file manager drags one: its URI (text/uri-list: one per line, each line ending in CR LF).
-const URI_MIME: &str = "text/uri-list";
-const URI: &[u8] = b"file:///tmp/dropped%20file.txt\r\n";
-
-/// What the receiving and the dragging program were told (each test runs on a thread of its own, with a log of its own).
-#[derive(Default)]
-struct Log {
-    /// the receiver: the offer it was given when the drag came in, with its serial, and the types it offers
-    entered: Option<(u32, WlDataOffer)>,
-    mimes: Vec<String>,
-    dropped: bool,
-    /// the receiver: told the drag left it (wl_data_device.leave)
-    left: bool,
-    /// the receiver: the clipboard it was offered
-    clipboard: Option<WlDataOffer>,
-    /// the dragging program: the action the receiver chose, data asked for, the drop finished
-    action: Option<DndAction>,
-    sent: usize,
-    finished: bool,
-    cancelled: bool,
-    /// the dragging (or copying) program is a slow one (`hold`): asked for its data, it keeps the pipe for later (`held`)
-    hold: bool,
-    held: Option<OwnedFd>,
-    /// a program's looks at the serial counter (`look`), the serial of the last finger down it was told of, and whether it was
-    /// told a finger lifted
-    looks: Vec<u32>,
-    touched: Option<u32>,
-    lifted: bool,
-}
-
-thread_local! {
-    static LOG: RefCell<Log> = RefCell::default();
-}
-
-fn log<T>(f: impl FnOnce(&mut Log) -> T) -> T {
-    LOG.with(|l| f(&mut l.borrow_mut()))
-}
-
-/// Our own user data types, so these handlers sit beside the harness's ignoring ones.
-struct Receiver;
-struct Offered;
-struct Dragged;
-
-impl Dispatch<WlDataDevice, Receiver> for State {
-    fn event(_: &mut Self, _: &WlDataDevice, event: wl_data_device::Event, _: &Receiver, _: &Connection, _: &QueueHandle<Self>) {
-        match event {
-            wl_data_device::Event::Enter { serial, id: Some(offer), .. } => log(|l| l.entered = Some((serial, offer))),
-            wl_data_device::Event::Drop => log(|l| l.dropped = true),
-            wl_data_device::Event::Leave => log(|l| l.left = true),
-            wl_data_device::Event::Selection { id } => log(|l| l.clipboard = id),
-            _ => {}
-        }
-    }
-
-    event_created_child!(State, WlDataDevice, [
-        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, Offered),
-    ]);
-}
-
-impl Dispatch<WlDataOffer, Offered> for State {
-    fn event(_: &mut Self, _: &WlDataOffer, event: wl_data_offer::Event, _: &Offered, _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_data_offer::Event::Offer { mime_type } = event {
-            log(|l| l.mimes.push(mime_type));
-        }
-    }
-}
-
-impl Dispatch<WlDataSource, Dragged> for State {
-    fn event(_: &mut Self, _: &WlDataSource, event: wl_data_source::Event, _: &Dragged, _: &Connection, _: &QueueHandle<Self>) {
-        match event {
-            wl_data_source::Event::Send { mime_type, fd } => {
-                if log(|l| l.hold) {
-                    log(|l| l.held = Some(fd));
-                } else {
-                    let what = match mime_type.as_str() {
-                        MIME => WORDS,
-                        URI_MIME => URI,
-                        _ => &[],
-                    };
-                    let _ = std::fs::File::from(fd).write_all(what);
-                }
-                log(|l| l.sent += 1);
-            }
-            wl_data_source::Event::Action { dnd_action: WEnum::Value(a) } => log(|l| l.action = Some(a)),
-            wl_data_source::Event::DndFinished => log(|l| l.finished = true),
-            wl_data_source::Event::Cancelled => log(|l| l.cancelled = true),
-            _ => {}
-        }
-    }
-}
 
 /// A window of a program's own that is never drawn (so never shown): its first configure's serial tells where the serial
 /// counter stands, as any program can see it (`look`).
@@ -162,85 +64,13 @@ impl Dispatch<WlTouch, Finger> for State {
     }
 }
 
-/// Dispatches the programs until `done`, at most 5 s.
-fn until(programs: &mut [&mut Client], what: &str, done: impl Fn(&Log) -> bool) {
-    until_in(5, programs, what, done);
-}
-
-/// Dispatches the programs until `done`, at most `secs` seconds.
-fn until_in(secs: u64, programs: &mut [&mut Client], what: &str, done: impl Fn(&Log) -> bool) {
-    let start = Instant::now();
-    while !log(|l| done(l)) {
-        for p in programs.iter_mut() {
-            p.roundtrip();
-        }
-        assert!(start.elapsed() < Duration::from_secs(secs), "{what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// The control socket's number for a window, by its app id (an X11 window's: its WM_CLASS class).
-fn id_of(comp: &Compositor, app: &str) -> String {
-    let lines = comp.must("clients");
-    let line = lines.iter().find(|l| l.split('\t').nth(1) == Some(app)).unwrap_or_else(|| panic!("{app} in {lines:?}"));
-    line.split('\t').next().unwrap().to_string()
-}
-
-/// The receiving program's data device, made before the drag comes.
-fn data_device(t: &mut Client) -> WlDataDevice {
-    let m: WlDataDeviceManager = t.globals.bind(&t.qh, 3..=3, ()).expect("wl_data_device_manager 3");
-    let device = m.get_data_device(&t.seat, &t.qh, Receiver);
-    t.roundtrip();
-    device
-}
-
 /// The button held on the program's window `w` (placed at `at`), and a drag of `mime` started there, offered as a copy.
 fn drag_from(comp: &Compositor, s: &mut Client, w: &Window, at: (i32, i32), mime: &str) {
     comp.must(&format!("pointer {} {}", at.0 + 100, at.1 + 100));
     s.until("the pointer on the source", |st| st.pointer_on == Some(w.surface.id()));
     comp.must("press");
     s.until("the press", |st| st.button_serial != 0);
-    let m: WlDataDeviceManager = s.globals.bind(&s.qh, 3..=3, ()).expect("wl_data_device_manager 3");
-    let device: WlDataDevice = m.get_data_device(&s.seat, &s.qh, ());
-    let source: WlDataSource = m.create_data_source(&s.qh, Dragged);
-    source.offer(mime.into());
-    source.set_actions(DndAction::Copy);
-    device.start_drag(Some(&source), &w.surface, None, s.state.button_serial);
-    s.roundtrip();
-}
-
-/// A new source of the program `c`'s text, offered as a copy.
-fn text(c: &Client, m: &WlDataDeviceManager) -> WlDataSource {
-    let source = m.create_data_source(&c.qh, Dragged);
-    source.offer(MIME.into());
-    source.set_actions(DndAction::Copy);
-    source
-}
-
-/// Drag icons' colours (ARGB, and as a screenshot shows them).
-const RED: u32 = 0xffff0000;
-const MAGENTA: u32 = 0xffff00ff;
-const RGB_RED: (u8, u8, u8) = (255, 0, 0);
-const RGB_MAGENTA: (u8, u8, u8) = (255, 0, 255);
-
-/// A drag's icon of the program `c`: a 20 x 20 picture of one colour, drawn with its corner at the pointer or the finger.
-fn icon(c: &Client, argb: u32) -> WlSurface {
-    let icon = c.compositor.create_surface(&c.qh, ());
-    icon.attach(Some(&c.buffer(20, 20, argb)), 0, 0);
-    icon.damage_buffer(0, 0, 20, 20);
-    icon.commit();
-    icon
-}
-
-/// Where the screen shows a drag's icon of that colour: its corner, the one 20 x 20 square of the colour there is; None when
-/// none is drawn.
-fn icon_at(comp: &Compositor, rgb: (u8, u8, u8)) -> Option<(i32, i32)> {
-    let pic = comp.screenshot("HEADLESS-1");
-    let (x, y) = (0..pic.h).flat_map(|y| (0..pic.w).map(move |x| (x, y))).find(|&(x, y)| pic.at(x, y) == rgb)?;
-    let (x, y) = (x as i32, y as i32);
-    let all = pic.count((0, 0, pic.w as i32, pic.h as i32), rgb);
-    assert_eq!((pic.count((x, y, 20, 20), rgb), all), (400, 400), "one icon of {rgb:?}, whole, at {x},{y}");
-    Some((x, y))
+    start_drag(s, w, mime, s.state.button_serial, None);
 }
 
 /// Where the serial counter stands, as the program `c` can see it at any time: a window of its own (`Look`) and the serial of
@@ -568,12 +398,84 @@ fn a_finger_drag_the_touchscreen_cancels_ends_with_its_icon() {
     s.roundtrip();
     assert_eq!(icon_at(&comp, RGB_RED), Some((x, y)), "the drag's icon under the finger");
     assert_eq!(comp.must("pointer-look"), pointer, "the pointer as it was, not a drag's closed hand");
+    assert_eq!(comp.must("shown HEADLESS-1"), ["0"], "the icon lies over every panel: none counts as seen meanwhile");
 
     // the touchscreen cancels the finger: the drag ends, and its icon with it
     comp.must("touch-cancel");
     until(&mut [&mut s], "the dragging program told its drag is cancelled", |l| l.cancelled);
     assert_eq!(icon_at(&comp, RGB_RED), None, "the icon gone with the drag");
     assert_eq!(comp.must("pointer-look"), pointer, "the pointer still as it was");
+    assert_ne!(comp.must("shown HEADLESS-1"), ["0"], "the panels in sight again");
+}
+
+/// The session locks in the middle of a drag, made with the mouse or with a finger: the drag ends there. The dragging program is
+/// told it is cancelled, the window it was over that it left, and its icon and closed hand are gone, for good: letting go,
+/// behind the lock or after the unlock, drops nothing.
+#[test]
+fn a_drag_ends_as_the_session_locks() {
+    let _l = limit(120, "a drag as the session locks");
+    for (finger, let_go_while_locked) in [(false, true), (false, false), (true, true), (true, false)] {
+        log(|l| *l = Log::default());
+        let comp = Compositor::start(&["--size", "1000x600"]);
+        // the seat has a touchscreen once one was used
+        comp.must("touch-down 0 900 500");
+        comp.must("touch-up 0");
+        let mut s = comp.connect();
+        let (_sk, _sp) = s.input();
+        let _touch = s.seat.get_touch(&s.qh, Finger);
+        let sw = s.window("test.source", "Source");
+        s.draw(&sw, (300, 200), 0xff0000ff);
+        let mut t = comp.connect();
+        let (_tk, _tp) = t.input();
+        let tw = t.window("test.target", "Target");
+        t.draw(&tw, (300, 200), 0xff00ff00);
+        comp.must(&format!("place {} 50 100 300 200", id_of(&comp, "test.source")));
+        comp.must(&format!("place {} 600 100 300 200", id_of(&comp, "test.target")));
+        let _tdev = data_device(&mut t);
+        let moved = |x: i32, y: i32| match finger {
+            true => comp.must(&format!("touch-move 1 {x} {y}")),
+            false => comp.must(&format!("pointer {x} {y}")),
+        };
+        let let_go = || comp.must(if finger { "touch-up 1" } else { "release" });
+        comp.must("pointer 150 200");
+        s.until("the pointer on the source", |st| st.pointer_on == Some(sw.surface.id()));
+        let pressed = if finger {
+            comp.must("touch-down 1 150 200");
+            until(&mut [&mut s], "the finger down", |l| l.touched.is_some());
+            log(|l| l.touched.unwrap())
+        } else {
+            comp.must("press");
+            s.until("the press", |st| st.button_serial != 0);
+            s.state.button_serial
+        };
+        let m: WlDataDeviceManager = s.globals.bind(&s.qh, 3..=3, ()).expect("wl_data_device_manager 3");
+        let device: WlDataDevice = m.get_data_device(&s.seat, &s.qh, ());
+        device.start_drag(Some(&text(&s, &m)), &sw.surface, Some(&icon(&s, RED)), pressed);
+        s.roundtrip();
+        moved(750, 200);
+        until(&mut [&mut s, &mut t], "the receiver offered the drag", |l| l.entered.is_some());
+        assert_eq!(icon_at(&comp, RGB_RED), Some((750, 200)), "its icon where it is");
+
+        let mut l = Locker::ask(&comp);
+        l.until_told();
+        until(&mut [&mut s, &mut t], "the drag cancelled, and out of the window it was over", |l| l.cancelled && l.left);
+        let pointer = comp.must("pointer-look");
+        assert!(pointer[0].ends_with("\tdefault"), "no closed hand: {pointer:?}");
+        log(|l| l.entered = None);
+        moved(700, 180);
+        if let_go_while_locked {
+            let_go();
+        }
+        l.unlock(&comp);
+        moved(720, 190);
+        if !let_go_while_locked {
+            let_go();
+        }
+        assert_eq!(icon_at(&comp, RGB_RED), None, "no icon after the unlock");
+        s.roundtrip();
+        t.roundtrip();
+        assert!(log(|l| l.entered.is_none() && !l.dropped && l.sent == 0), "nothing offered or dropped");
+    }
 }
 
 /// A drag made with a finger draws its icon under the finger and keeps it there while the mouse moves (a palm on a 2-in-1's
@@ -716,178 +618,6 @@ fn a_mouse_drag_and_a_finger_drag_at_once_each_keep_their_own_look() {
 
 // ------------------------------------------------------------------ X11 programs (XDND)
 
-/// The XDND version the test's X11 programs speak (the newest).
-const XDND: u32 = 5;
-
-/// An X11 program on the compositor's XWayland, with XDND's atoms and the clipboard's.
-struct X11 {
-    conn: RustConnection,
-    root: XWindow,
-    aware: Atom,
-    enter: Atom,
-    position: Atom,
-    status: Atom,
-    leave: Atom,
-    drop: Atom,
-    finished: Atom,
-    selection: Atom,
-    copy: Atom,
-    uri: Atom,
-    clipboard: Atom,
-    targets: Atom,
-}
-
-impl X11 {
-    fn connect(display: &str) -> X11 {
-        let (conn, screen) = x11rb::connect(Some(display)).expect("connect to XWayland");
-        let root = conn.setup().roots[screen].root;
-        let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
-        X11 {
-            root,
-            aware: atom("XdndAware"),
-            enter: atom("XdndEnter"),
-            position: atom("XdndPosition"),
-            status: atom("XdndStatus"),
-            leave: atom("XdndLeave"),
-            drop: atom("XdndDrop"),
-            finished: atom("XdndFinished"),
-            selection: atom("XdndSelection"),
-            copy: atom("XdndActionCopy"),
-            uri: atom(URI_MIME),
-            clipboard: atom("CLIPBOARD"),
-            targets: atom("TARGETS"),
-            conn,
-        }
-    }
-
-    /// A 300x200 window with `class` as its WM_CLASS, hearing `events`, shown.
-    fn window(&self, class: &[u8], events: EventMask) -> XWindow {
-        let win = self.conn.generate_id().unwrap();
-        let aux = CreateWindowAux::new().background_pixel(0x00ff00).event_mask(events);
-        self.conn
-            .create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, self.root, 0, 0, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
-            .unwrap();
-        self.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, class).unwrap();
-        self.conn.map_window(win).unwrap();
-        self.conn.flush().unwrap();
-        win
-    }
-
-    /// The XDND version a window takes (its XdndAware), if it takes XDND.
-    fn aware_of(&self, w: XWindow) -> Option<u32> {
-        self.conn.get_property(false, w, self.aware, AtomEnum::ATOM, 0, 1).ok()?.reply().ok()?.value32()?.next()
-    }
-
-    /// The window under the pointer that takes XDND, as an XDND source looks for its target: from the top window there down
-    /// (the window manager frames X11 windows, so a program's own window is inside its frame).
-    fn target_under_pointer(&self) -> Option<XWindow> {
-        let mut w = self.root;
-        loop {
-            w = self.conn.query_pointer(w).ok()?.reply().ok()?.child;
-            if w == x11rb::NONE || self.aware_of(w).is_some() {
-                return Some(w).filter(|w| *w != x11rb::NONE);
-            }
-        }
-    }
-
-    /// An XDND message `kind` to the window `to`.
-    fn send(&self, to: XWindow, kind: Atom, data: [u32; 5]) {
-        self.conn.send_event(false, to, EventMask::NO_EVENT, ClientMessageEvent::new(32, to, kind, data)).unwrap();
-        self.conn.flush().unwrap();
-    }
-
-    /// Waits (at most 5 s) for the event `want` picks, dispatching the Wayland programs meanwhile; the events before it are
-    /// passed over.
-    fn until<T>(&self, programs: &mut [&mut Client], what: &str, mut want: impl FnMut(&Event) -> Option<T>) -> T {
-        let start = Instant::now();
-        loop {
-            while let Some(e) = self.conn.poll_for_event().expect("the X11 connection") {
-                if let Some(t) = want(&e) {
-                    return t;
-                }
-            }
-            for p in programs.iter_mut() {
-                p.roundtrip();
-            }
-            assert!(start.elapsed() < Duration::from_secs(5), "{what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// The data of the next XDND message `kind` the program is sent.
-    fn message(&self, programs: &mut [&mut Client], kind: Atom, what: &str) -> [u32; 5] {
-        self.until(programs, what, |e| match e {
-            Event::ClientMessage(m) if m.type_ == kind => Some(m.data.as_data32()),
-            _ => None,
-        })
-    }
-
-    /// The time the program hears the pointer move to `at` (on the X screen).
-    fn motion(&self, programs: &mut [&mut Client], at: (i32, i32)) -> u32 {
-        self.until(programs, &format!("the X11 program hears the pointer at {at:?}"), |e| match e {
-            Event::MotionNotify(m) if (m.root_x as i32, m.root_y as i32) == at => Some(m.time),
-            _ => None,
-        })
-    }
-
-    /// The time the program hears a finger move to `at`, give or take a pixel: XWayland passes a finger to a program as the
-    /// pointer (`x11_finger_drag_from`), through its touch device's range (0 to 65535 across the screen), which loses one.
-    fn finger_motion(&self, programs: &mut [&mut Client], at: (i32, i32)) -> u32 {
-        self.until(programs, &format!("the X11 program hears the finger at {at:?}"), |e| match e {
-            Event::MotionNotify(m) if (m.root_x as i32 - at.0).abs() <= 1 && (m.root_y as i32 - at.1).abs() <= 1 => Some(m.time),
-            _ => None,
-        })
-    }
-
-    /// The next request for `selection` (XdndSelection: what it drags; the clipboard: what it copied), which this program owns.
-    fn asked(&self, programs: &mut [&mut Client], selection: Atom) -> SelectionRequestEvent {
-        self.until(programs, "the X11 program asked for what it owns", |e| match e {
-            Event::SelectionRequest(r) if r.selection == selection => Some(*r),
-            _ => None,
-        })
-    }
-
-    /// Answers a request for the selection with `data`, as its owner.
-    fn give(&self, asked: &SelectionRequestEvent, data: &[u8]) {
-        self.conn.change_property8(PropMode::REPLACE, asked.requestor, asked.property, asked.target, data).unwrap();
-        self.answered(asked);
-    }
-
-    /// Answers a request for the types the selection comes in (TARGETS) with `types`, as its owner.
-    fn give_types(&self, asked: &SelectionRequestEvent, types: &[Atom]) {
-        self.conn.change_property32(PropMode::REPLACE, asked.requestor, asked.property, AtomEnum::ATOM, types).unwrap();
-        self.answered(asked);
-    }
-
-    /// Tells the program that asked that the answer is in its property (SelectionNotify).
-    fn answered(&self, asked: &SelectionRequestEvent) {
-        let given = SelectionNotifyEvent {
-            response_type: SELECTION_NOTIFY_EVENT,
-            sequence: 0,
-            time: asked.time,
-            requestor: asked.requestor,
-            selection: asked.selection,
-            target: asked.target,
-            property: asked.property,
-        };
-        self.conn.send_event(false, asked.requestor, EventMask::NO_EVENT, given).unwrap();
-        self.conn.flush().unwrap();
-    }
-}
-
-/// The events an X11 program that drags hears: the pointer and its buttons.
-fn pointer_events() -> EventMask {
-    EventMask::ENTER_WINDOW | EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE
-}
-
-/// Waits until the X11 window placed at `at` is drawn there (the green X11::window gives it): only then has XWayland made its
-/// surface, so the pointer and a drag can be in it.
-fn x11_drawn(comp: &Compositor, at: (i32, i32)) {
-    comp.wait(10, "the X11 window drawn where it was placed", |c| {
-        c.screenshot("HEADLESS-1").count((at.0 + 20, at.1 + 20, 50, 50), (0, 255, 0)) == 50 * 50
-    });
-}
-
 /// The button held on the X11 program's window `win` (placed at `at`), and the program starts a drag with it
 /// (`x11_takes_the_drag`). The stand-in.
 fn x11_drag_from(comp: &Compositor, x: &X11, win: XWindow, at: (i32, i32), over: (i32, i32)) -> XWindow {
@@ -914,39 +644,6 @@ fn x11_finger_drag_from(comp: &Compositor, x: &X11, win: XWindow, at: (i32, i32)
         _ => None,
     });
     x11_takes_the_drag(x, win, pressed, over)
-}
-
-/// The X11 program takes XdndSelection with its press (heard at `pressed`), as an X11 program starting a drag does. The window
-/// manager's stand-in for the Wayland windows comes: a window of its own that takes XDND, over the whole screen while the drag
-/// lasts (looked for at `over`). The stand-in.
-fn x11_takes_the_drag(x: &X11, win: XWindow, pressed: u32, over: (i32, i32)) -> XWindow {
-    x.conn.set_selection_owner(win, x.selection, pressed).unwrap();
-    assert_eq!(x.conn.get_selection_owner(x.selection).unwrap().reply().unwrap().owner, win, "XdndSelection taken");
-    let start = Instant::now();
-    loop {
-        let child = x.conn.translate_coordinates(x.root, x.root, over.0 as i16, over.1 as i16).unwrap().reply().unwrap().child;
-        if child != x11rb::NONE && x.aware_of(child).is_some() {
-            return child;
-        }
-        assert!(start.elapsed() < Duration::from_secs(5), "no window that takes XDND at {over:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// A point on the X screen as XDND gives it: x in the high 16 bits, y in the low ones.
-fn xy(x: i32, y: i32) -> u32 {
-    ((x as u32) << 16) | (y as u32 & 0xffff)
-}
-
-/// What comes through the pipe until it is closed (at most 5 s).
-fn read_all(mut from: std::io::PipeReader) -> Vec<u8> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut got = vec![];
-        let _ = from.read_to_end(&mut got);
-        let _ = tx.send(got);
-    });
-    rx.recv_timeout(Duration::from_secs(5)).expect("the pipe closed")
 }
 
 /// A Wayland program drags a file onto an X11 program, an XDND target: the X11 program is told the drag came and where the
@@ -1785,6 +1482,70 @@ fn an_x11_menu_gets_the_pointer_after_an_x11_drag_was_given_up() {
     m.until(&mut [&mut t], "the menu hears the pointer", |e| matches!(e, Event::EnterNotify(_) | Event::MotionNotify(_)).then_some(()));
 }
 
+/// Waits until the window manager's stand-in is no longer over the X11 window placed at `at`.
+fn stand_in_gone(x: &X11, at: (i32, i32)) {
+    let start = Instant::now();
+    loop {
+        let on_win = x.conn.translate_coordinates(x.root, x.root, at.0 as i16 + 100, at.1 as i16 + 100);
+        let child = on_win.unwrap().reply().unwrap().child;
+        if child != x11rb::NONE && x.aware_of(child).is_none() {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "the stand-in still over the X11 window after the drag ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The session locks in the middle of an X11 program's drag: it ends as a Wayland program's does (`a_drag_ends_as_the_session_
+/// locks`). The Wayland window it was over hears it leave and no drop, the window manager's stand-in goes, and after the unlock
+/// both windows have the mouse as ever.
+#[test]
+fn an_x11_programs_drag_ends_as_the_session_locks() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "an X11 drag as the session locks");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = X11::connect(&display);
+    let win = x.window(b"x11source\0X11source\0", pointer_events());
+    comp.wait(10, "the X11 window managed", |c| c.window("X11source").is_some());
+    place_x11(&comp, "X11source", (600, 100));
+    let mut t = comp.connect();
+    let (_tk, _tp) = t.input();
+    let tw = t.window("test.target", "Target");
+    t.draw(&tw, (300, 200), 0xff00ff00);
+    comp.must(&format!("place {} 0 0 300 200", id_of(&comp, "test.target")));
+    t.roundtrip();
+    let (xi, ti) = (comp.window("X11source").unwrap(), comp.window("test.target").unwrap());
+    let _tdev = data_device(&mut t);
+    let (px, py) = (ti.at.0 + 150, ti.at.1 + 100);
+    let stand_in = x11_drag_from(&comp, &x, win, xi.at, (px, py));
+    comp.must(&format!("pointer {px} {py}"));
+    let moved = x.motion(&mut [&mut t], (px, py));
+    x.send(stand_in, x.enter, [win, XDND << 24, x.uri, 0, 0]);
+    x.send(stand_in, x.position, [win, 0, xy(px, py), moved, x.copy]);
+    x.message(&mut [&mut t], x.status, "XdndStatus");
+    comp.must(&format!("pointer {} {py}", px + 10));
+    until(&mut [&mut t], "the Wayland program offered the drag", |l| l.entered.is_some());
+
+    let mut l = Locker::ask(&comp);
+    l.until_told();
+    until(&mut [&mut t], "the Wayland program told the drag left", |l| l.left);
+    stand_in_gone(&x, xi.at);
+    log(|l| l.entered = None);
+    comp.must(&format!("pointer {} {py}", px - 10));
+    comp.must("release");
+    l.unlock(&comp);
+    comp.must(&format!("pointer {px} {py}"));
+    comp.must("click");
+    t.until("a click on the Wayland window", |s| s.pointer_on == Some(tw.surface.id()) && s.released.len() == 1);
+    assert!(log(|l| !l.dropped && l.entered.is_none()), "nothing dropped, and no drag after the unlock");
+    let on_win = (xi.at.0 + 120, xi.at.1 + 110);
+    comp.must(&format!("pointer {} {}", on_win.0, on_win.1));
+    x.motion(&mut [&mut t], on_win);
+}
+
 /// After an X11 program gave a drag up (`give_an_x11_drag_up`), its next drag is one again: the window manager's stand-in comes
 /// over the Wayland window, which is offered the URI.
 #[test]
@@ -1811,16 +1572,7 @@ fn an_x11_program_drags_again_after_it_gave_a_drag_up() {
     // the window manager's stand-in, which covers the whole screen above every X11 window while a drag lasts, goes with the
     // grab: else it takes the next press on the X11 window, which then reaches the window only if the compositor's raise of
     // it gets to XWayland before the press does (CI, YGG-146)
-    let on_win = (xi.at.0 + 100, xi.at.1 + 100);
-    let start = Instant::now();
-    loop {
-        let child = x.conn.translate_coordinates(x.root, x.root, on_win.0 as i16, on_win.1 as i16).unwrap().reply().unwrap().child;
-        if child != x11rb::NONE && x.aware_of(child).is_none() {
-            break;
-        }
-        assert!(start.elapsed() < Duration::from_secs(5), "the stand-in still over the X11 window after the drag ended");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    stand_in_gone(&x, xi.at);
 
     // its next drag, from its window again: the stand-in comes, and the Wayland window is offered the URI
     log(|l| *l = Log::default());
@@ -2745,13 +2497,6 @@ fn an_x11_program_cannot_read_a_wayland_drag_its_target_refused_at_the_drop() {
 
 // ------------------------------------------------------------------ XWayland going away in the middle of a transfer
 
-/// Places the X11 program's window `app` at `at` once XWayland has made its surface. The window is listed a moment before
-/// that, and it takes the keyboard when its surface comes: a window made after this keeps the keyboard.
-fn place_x11(comp: &Compositor, app: &str, at: (i32, i32)) {
-    comp.wait(10, &format!("{app} managed"), |c| c.window(app).is_some());
-    comp.wait(10, &format!("{app} placed"), |c| c.ctl(&format!("place {} {} {} 300 200", id_of(c, app), at.0, at.1)).is_ok());
-}
-
 /// Kills this test's XWayland (as when it crashes) and waits until it has ended, its connections closed. Its process number.
 fn end_xwayland(comp: &Compositor) -> u32 {
     let xwayland = xwayland_of(comp).expect("an Xwayland");
@@ -3042,4 +2787,218 @@ fn a_drop_on_an_x11_program_ends_when_xwayland_goes_away() {
     written_after_xwayland_went_away(&mut comp, gone, URI);
     until(&mut [&mut s], "the dragging program told the drop was cancelled", |l| l.cancelled);
     assert!(!log(|l| l.finished), "the drop finished");
+}
+
+/// Minos and Settings, files dragged in and out of them (yggdrasil-ui's dnd.rs: it speaks the protocol for them, on a thread of
+/// its own). YGGDRASIL_TEST_MINOS and YGGDRASIL_TEST_SETTINGS name the programs; without them these tests are skipped, unless
+/// YGGDRASIL_TEST_APPS_REQUIRED is set (CI's compositor-headless job).
+mod programs {
+    use super::*;
+    use std::path::PathBuf;
+
+    const LONG: u64 = 60;
+
+    /// The program under test on the left, showing a folder of files if it is Minos, and another program beside it.
+    struct Stage {
+        app: App,
+        name: &'static str,
+        bin: PathBuf,
+        arg: String,
+        other: Client,
+        window: Window,
+        bus: Bus,
+        comp: Compositor,
+    }
+
+    impl Stage {
+        fn new(bin: PathBuf, name: &'static str) -> Stage {
+            let comp = Compositor::start(&["--size", "1920x1080"]);
+            let bus = Bus::start(&comp.dir);
+            let files = comp.dir.join("files");
+            std::fs::create_dir(&files).unwrap();
+            // (enough of them that one is under the pointer in the middle of the window)
+            for n in 0..60 {
+                std::fs::write(files.join(format!("file {n}.txt")), "a file").unwrap();
+            }
+            let arg = if name == "minos" { files.display().to_string() } else { "appearance:fonts".into() };
+            let mut other = comp.connect();
+            let _ = other.input();
+            let window = other.window("test.other", "Other");
+            other.draw(&window, (300, 200), 0xff00ff00);
+            comp.must(&format!("place {} 1500 100 300 200", id_of(&comp, "test.other")));
+            let app = Stage::open(&comp, &bus, &bin, name, &arg);
+            Stage { app, name, bin, arg, other, window, bus, comp }
+        }
+
+        fn open(comp: &Compositor, bus: &Bus, bin: &std::path::Path, name: &str, arg: &str) -> App {
+            let env = [&SOFT[..], &[("MINOS_DEBUG", "1")]].concat();
+            let mut app = App::start_with(comp, bin, Some(bus), &env, &[arg]);
+            wait_for(comp, &mut app, 120, name, |c| c.window(name).is_some_and(|w| w.size.0 > 0));
+            comp.must(&format!("place {} 50 100 1200 760", id_of(comp, name)));
+            app
+        }
+
+        fn again(&mut self) {
+            self.app = Stage::open(&self.comp, &self.bus, &self.bin, self.name, &self.arg);
+        }
+
+        /// Its close button. It ends as it should, also in the middle of a drag.
+        fn close(&mut self) {
+            self.comp.must(&format!("close {}", id_of(&self.comp, self.name)));
+            assert_eq!(self.app.wait_exit(LONG), Some(0), "{}: {}", self.name, self.app.log());
+        }
+
+        /// How often its drag and drop thread woke so far.
+        fn wakes(&self) -> u64 {
+            let tasks = std::fs::read_dir(format!("/proc/{}/task", self.app.child.id())).unwrap().flatten().map(|t| t.path());
+            let read = |t: &PathBuf, what: &str| std::fs::read_to_string(t.join(what)).unwrap_or_default();
+            let thread = tasks.into_iter().find(|t| read(t, "comm").trim() == "yggdrasil-dnd").expect("its drag and drop thread");
+            let status = read(&thread, "status");
+            status.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:")).unwrap().trim().parse().unwrap()
+        }
+
+        /// With nothing going on, the thread is not woken at all.
+        fn rests(&self) {
+            self.comp.must("pointer 1700 900");
+            self.comp.wait(LONG, "its drag and drop thread at rest", |_| {
+                let before = self.wakes();
+                std::thread::sleep(Duration::from_secs(1));
+                println!("{}: woke {} times in a second", self.name, self.wakes() - before);
+                self.wakes() == before
+            });
+        }
+
+        /// The other program drags a file over the window, which takes it.
+        fn drag_in(&mut self) {
+            self.other.state.button_serial = 0;
+            drag_from(&self.comp, &mut self.other, &self.window, (1500, 100), URI_MIME);
+            self.comp.must("pointer 650 480");
+            until_in(LONG, &mut [&mut self.other], "the window takes the file", |l| l.action == Some(DndAction::Copy));
+        }
+
+        /// A file of Minos's list, dragged by hand to the other program, which is offered it.
+        fn drag_out(&mut self) -> (u32, WlDataOffer) {
+            let gone = |a: &App| a.log().matches("dragging 1 item(s) out of the window").count();
+            let before = gone(&self.app);
+            let start = Instant::now();
+            // to the window's edge, and there to and fro until Minos hands it to the compositor; once more from the start when it
+            // does not (pressed before it had drawn its files, there was none under the pointer)
+            'dragged: loop {
+                self.comp.must("pointer 650 480");
+                self.comp.must("press");
+                for x in (55..650).rev().step_by(20).chain([55, 56].into_iter().cycle().take(100)) {
+                    if gone(&self.app) > before {
+                        break 'dragged;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(LONG), "no file left the window: {}", self.app.log());
+                    self.comp.must(&format!("pointer {x} 480"));
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                self.comp.must("release");
+            }
+            // (it says so just before it asks, and the compositor offers the file to who is under the pointer when that moves)
+            let start = Instant::now();
+            for x in [1650, 1651].into_iter().cycle() {
+                self.comp.must(&format!("pointer {x} 200"));
+                self.other.roundtrip();
+                if log(|l| l.entered.is_some() && l.mimes.iter().any(|m| m == URI_MIME)) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(LONG), "offered the file");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            log(|l| l.entered.take()).unwrap()
+        }
+    }
+
+    /// Files dropped on the window arrive, its thread sleeps before and after, and it closes as it should while a drop is still
+    /// being read and while files are dragged over it.
+    fn files_dragged_in(bin: PathBuf, name: &'static str) {
+        let mut on = Stage::new(bin, name);
+        on.rests();
+        let file = on.comp.dir.join("dropped.txt");
+        std::fs::write(&file, "dropped").unwrap();
+        log(|l| l.file = Some(file.display().to_string()));
+        on.drag_in();
+        on.comp.must("release");
+        until_in(LONG, &mut [&mut on.other], "told that it arrived", |l| l.finished);
+        if name == "minos" {
+            // (Settings takes fonts, and none before Heimdall's file guard has looked at it, which is not here)
+            let copy = std::path::Path::new(&on.arg).join("dropped.txt");
+            on.comp.wait(LONG, "the file in the folder", |_| std::fs::read(&copy).is_ok_and(|read| read == b"dropped"));
+        }
+        on.rests();
+
+        // the other program is slow to write its list, and the window closes
+        log(|l| *l = Log { hold: true, ..Default::default() });
+        on.drag_in();
+        on.comp.must("release");
+        until_in(LONG, &mut [&mut on.other], "asked for its file", |l| l.held.is_some());
+        on.close();
+        until_in(LONG, &mut [&mut on.other], "told that its file was not taken", |l| l.cancelled);
+        assert!(!log(|l| l.finished));
+
+        // files over the window, and it closes; the drag goes on without it (the compositor looks for the window under the pointer
+        // when that moves)
+        log(|l| *l = Log::default());
+        on.again();
+        on.drag_in();
+        on.close();
+        assert!(!log(|l| l.cancelled), "still dragged");
+        on.comp.must("pointer 650 900");
+        on.comp.must("release");
+        until_in(LONG, &mut [&mut on.other], "told that nobody took it", |l| l.cancelled);
+    }
+
+    #[test]
+    fn files_dragged_into_minos_arrive() {
+        let Some(minos) = program("YGGDRASIL_TEST_MINOS") else { return };
+        let _l = limit(600, "files into Minos");
+        files_dragged_in(minos, "minos");
+    }
+
+    #[test]
+    fn files_dragged_into_settings_arrive() {
+        let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+        let _l = limit(600, "files into Settings");
+        files_dragged_in(settings, "yggdrasil-settings");
+    }
+
+    #[test]
+    fn a_file_dragged_out_of_minos_arrives() {
+        let Some(minos) = program("YGGDRASIL_TEST_MINOS") else { return };
+        let _l = limit(600, "a file out of Minos");
+        let mut on = Stage::new(minos, "minos");
+        let _device = data_device(&mut on.other);
+        let (serial, offer) = on.drag_out();
+        offer.accept(serial, Some(URI_MIME.into()));
+        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        on.other.roundtrip();
+        on.comp.must("release");
+        until_in(LONG, &mut [&mut on.other], "the drop", |l| l.dropped);
+        let (mut read, write) = std::io::pipe().unwrap();
+        offer.receive(URI_MIME.into(), write.as_fd());
+        drop(write);
+        on.other.roundtrip();
+        let mut got = String::new();
+        read.read_to_string(&mut got).unwrap();
+        assert!(got.starts_with(&format!("file://{}/file%20", on.arg)) && got.ends_with(".txt\r\n"), "{got:?}");
+        offer.finish();
+        offer.destroy();
+        on.other.roundtrip();
+        on.rests();
+        on.close();
+
+        // Minos closes with its file over the other window: the drag ends as the pointer moves on, and the mouse is free again
+        log(|l| *l = Log::default());
+        on.again();
+        on.drag_out();
+        on.close();
+        on.comp.must("pointer 1660 210");
+        until_in(LONG, &mut [&mut on.other], "the drag gone", |l| l.left);
+        on.comp.must("release");
+        on.other.state.button_serial = 0;
+        on.comp.must("click");
+        on.other.until("a click on the other window", |st| st.button_serial != 0);
+    }
 }

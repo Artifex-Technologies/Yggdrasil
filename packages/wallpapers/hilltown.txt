@@ -1,0 +1,15 @@
+title = Hillside town
+place = An imagined town, partly after Onomichi, Hiroshima Prefecture
+figure = Nekomata, the old cat with two tails
+about = Roofs, lanes and wires on a hillside above the lights of a city at night. A house cat that grows old enough is said to get a second tail and to become a nekomata.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://en.wikipedia.org/wiki/Nekomata
+source = https://web-japan.org/trends/11_food/jfd131028.html
+enlarge = whole
+middle = 620
+middle_down = 190
+tint = #0c2a26
+accent = #d8ec8a
+strong = #e9f27a
+day = hilltown.day

@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use crate::deco::{self, Bar, Hit, Key as BarKey};
 use crate::draw::Fonts;
-use crate::grabs::{ByButton, ByFinger, DragGrab, Follow, Move, Resize};
+use crate::grabs::{ByButton, ByFinger, ByPen, DragGrab, Follow, Move, Resize};
 use crate::shortcuts::{self, Action, Binding, Mods};
 use crate::switcher;
 use crate::tiling::{self, Profile};
 use crate::toplevels::Toplevels;
+use crate::xwayland::Stretch;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, ButtonState, Device, Event, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
-    PointerButtonEvent, PointerMotionEvent,
+    PointerButtonEvent, PointerMotionEvent, TabletToolDescriptor,
 };
 use smithay::backend::renderer::element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement};
 use smithay::backend::renderer::element::surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement};
@@ -30,11 +31,12 @@ use smithay::input::pointer::{
     GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent, PointerHandle,
     PointerTarget, RelativeMotionEvent,
 };
+use smithay::input::tablet::tool::{self as pen, TabletToolTarget};
+use smithay::input::tablet::Tablet;
 use smithay::input::touch::{FrameMarker, TouchTarget};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
-use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecoMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
@@ -55,7 +57,7 @@ use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, WlOfferData};
 use smithay::wayland::selection::SelectionHandler;
-use smithay::wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker};
+use smithay::wayland::session_lock::SessionLockManagerState;
 use smithay::wayland::shell::wlr_layer::{Layer, LayerSurface as WlrLayerSurface, WlrLayerShellHandler, WlrLayerShellState};
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState};
@@ -66,11 +68,14 @@ use std::sync::Arc;
 
 mod bar;
 mod frames;
+mod lock;
 mod present;
 mod stacking;
+mod waiting;
 pub use bar::STRIP_H;
 pub use present::ShownFifo;
 use stacking::Under;
+use waiting::X11_WAIT;
 
 smithay::render_elements! {
     /// What is drawn each frame: the programs' own pictures and the title bars the compositor adds.
@@ -343,15 +348,25 @@ pub struct App {
     pub keyboard: KeyboardHandle<Self>,
     pub pointer: PointerHandle<Self>,
     pub pointer_location: Point<f64, Logical>,
+    /// What the pointer was last told is under it, and that surface's origin (`renew_pointer`).
+    pub pointed: Option<(PtrFocus, Point<f64, Logical>)>,
+    /// It was told of an X11 window whose place the X server had not taken yet, or XWayland dropped it (constraints.rs): told once
+    /// more when that is over.
+    pub pointed_early: bool,
+    /// How XWayland stretched the X11 window that heard it (with a button held: the one that got the press).
+    pub pointed_stretch: Option<Stretch>,
+    /// Since when it waits for the X server to take the place of an X11 window that came under it.
+    x11_since: Option<std::time::Instant>,
+    /// What the mouse, a finger or a keyboard did that waits for the X server (state/waiting.rs).
+    waiting: waiting::Waiting,
     /// The session is locked: only the lock surfaces are shown (one per output) and they alone get input.
     pub locked: bool,
+    /// Who holds the lock, its surfaces and the answer it waits for (state/lock.rs).
+    pub lock: lock::Lock,
     /// Tell logind when the session locks and unlocks (its LockedHint, which the lights service follows to pause drawn
     /// effects, YGG-227): only the hardware backend sets it, so a headless or nested compositor never marks the session it
     /// runs inside as locked.
     pub tell_logind: bool,
-    lock_surfaces: Vec<(Output, LockSurface)>,
-    /// The lock object of the locker that holds the lock (a second locker is refused while it is alive).
-    lock_owner: Option<ExtSessionLockV1>,
     opened: usize,
     /// Where a window was (and how big) before it was maximized or made full screen.
     saved: Vec<(WlSurface, Rectangle<i32, Logical>)>,
@@ -370,10 +385,12 @@ pub struct App {
     /// The fingers down on the touchscreen now (touch.rs): a finger's drag draws its icon at its finger, and a program moves,
     /// resizes or drags only with a finger still down.
     pub fingers: Vec<crate::touch::Finger>,
+    /// The pen near the glass, and who hears it (pen.rs).
+    pub pen: crate::pen::Pen,
     pub bindings: Vec<Binding>,
     /// A modifier key with a tap binding went down and nothing else was pressed since (its key code and what letting go does):
     /// Super on its own opens the start menu, Ctrl on its own is a tap of Find my mouse.
-    tap: Option<(u32, Action)>,
+    pub tap: Option<(u32, Action)>,
     /// The key of a repeating binding held down now (its code and a number of its own: the repeat timer of an older press stops).
     repeating: Option<(u32, u64)>,
     repeat_serial: u64,
@@ -395,7 +412,7 @@ pub struct App {
     decorated: Vec<WlSurface>,
     decorate_all: bool,
     bar_hover: Option<(WlSurface, Hit)>,
-    last_click: Option<(std::time::Instant, WlSurface)>,
+    last_click: Option<(Duration, WlSurface)>,
     pub _decoration_state: XdgDecorationState,
     /// Windows, most recently used first (for the switcher).
     focus_order: Vec<WlSurface>,
@@ -404,16 +421,17 @@ pub struct App {
     /// Windows in the order they were opened (tiling follows it).
     opened_at: Vec<WlSurface>,
     /// The Alt+Tab switcher while it is open (switcher.rs): its cards in order, the chosen one, its screen and pictures.
-    switcher: Option<switcher::Switcher>,
+    pub switcher: Option<switcher::Switcher>,
     /// The modifiers held down to keep the switcher open (those of the Tab binding): letting go of one picks the window.
     switcher_hold: Mods,
-    /// A mouse button pressed on the switcher: its release is not passed on either.
-    switcher_button: Option<u32>,
+    /// The mouse buttons down now, each with whether its release is taken too: the switcher took its press, or the session
+    /// locked or unlocked meanwhile (`let_go_of_input`).
+    buttons: Vec<(u32, bool)>,
     /// While the switcher is open no program has the keyboard: what gets it back when the switcher closes with no window chosen
     /// (what had it when it opened, or what was given it meanwhile: `give_keyboard`).
     switcher_back: Option<WlSurface>,
     /// The hint while it shows (switcher.rs): Alt+Tab with no window open, Win+Tab; None (nothing kept or timed) otherwise.
-    hint: Option<switcher::Hint>,
+    pub hint: Option<switcher::Hint>,
     current_ws: usize,
     /// How many workspaces there are now: `WORKSPACES_KEPT` and the ones made past them (at most `WORKSPACES`).
     ws_count: usize,
@@ -423,7 +441,7 @@ pub struct App {
     /// Windows the user set floating on a tiling workspace.
     floating: Vec<WlSurface>,
     /// The profile question: (workspace, chosen card), and its picture.
-    chooser: Option<(usize, usize)>,
+    pub chooser: Option<(usize, usize)>,
     chooser_art: Option<((usize, usize), MemoryRenderBuffer)>,
     asked_at_start: bool,
     /// workspaces.conf's, shortcuts.conf's and opaque.conf's stamps as last read (configs.rs)
@@ -462,6 +480,10 @@ pub struct App {
     pub x11_active: Option<u32>,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     pub overlays: Vec<X11Surface>,
+    /// one of them came: they are drawn in the X server's order (`x11_stack`)
+    pub overlays_came: bool,
+    /// one stacked itself anew a moment ago: if it does so again, that waits
+    pub overlays_rest: bool,
     /// the control socket's `frame-times NAME` streams: who watches which screen's flips (frametimes.rs)
     pub frame_times: crate::frametimes::Watchers,
     /// XWayland as a Wayland client: its client scale is the scale X11 programs draw at (xwayland.rs, follow_scale).
@@ -516,10 +538,13 @@ pub struct App {
     /// A drag and drop a program started with the button held (a file dragged out of Minos): while it lasts the pointer is a
     /// closed hand whatever the windows under it ask for, and the drag's icon is drawn under the pointer.
     pub pointer_drag: Option<Drag>,
+    /// One a program that hears the pen itself started with its tip (pen.rs): the same look, at the pen.
+    pub pen_drag: Option<Drag>,
     /// One a program started with a finger (that finger's slot): its icon is drawn under the finger, and the pointer keeps its
-    /// own look. Each device's drag is its own: the mouse and a finger can drag at once, and each drag ends on its own.
+    /// own look. Each device's drag is its own: the mouse, the pen and a finger can drag at once, and each drag ends on its own.
     pub finger_drag: Option<(smithay::backend::input::TouchSlot, Drag)>,
-    /// Whose drag a call through a drag's grab is for (grabs.rs, `DragGrab`): the pointer's, a finger's, or None outside one.
+    /// Whose drag a call through a drag's grab is for (grabs.rs, `DragGrab`): the pointer's, the pen's, a finger's, or None
+    /// outside one.
     pub drag_by: Option<GrabType>,
     /// The standard window list (ext-foreign-toplevel-list; its handles are kept in toplevels.rs) and the window and screen
     /// copies of ext-image-copy-capture (capture.rs: the panel's previews; headless only).
@@ -639,6 +664,9 @@ impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for App {
     /// only switching to another virtual terminal is a real keyboard's alone.
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<smithay::wayland::virtual_keyboard::VirtualKeyboardBackend>) {
         use smithay::wayland::virtual_keyboard::VirtualKeyboardSpecialEvent as Special;
+        if self.waits(None) {
+            return self.later(move |app| app.process_virtual_keyboard_event(event));
+        }
         match event {
             InputEvent::Keyboard { event } => {
                 self.virtual_keymap(&event.device());
@@ -745,6 +773,15 @@ impl smithay::wayland::security_context::SecurityContextHandler for App {
     }
 }
 
+/// Whether the program of `s` is being taken down. libwayland ends a program's objects one after another, with our `destroyed`
+/// handlers called in between, and the others still look alive then; an event that names one of them (enter, leave, a finger
+/// down) would end the compositor with the program: its bindings find no such program any more and panic, in a callback that
+/// cannot unwind. The keyboard, the pointer and the fingers ask here before they tell a surface anything of the kind, so no
+/// handler has to know which surface it may still give them to.
+fn going(s: &WlSurface) -> bool {
+    s.is_alive() && s.client().is_none()
+}
+
 /// Who has the keyboard: a Wayland surface (a window, a panel, the locker), or an X11 window. An X11 window needs more than its
 /// surface: the X server must also be told which of its windows has the focus, or XWayland passes the keys to none of them
 /// (Smithay's X11Surface does that, then hands the keys to its surface).
@@ -763,6 +800,11 @@ impl KbFocus {
             KbFocus::Wl(s) => Some(s.clone()),
             KbFocus::X11(x) => x.wl_surface(),
         }
+    }
+
+    /// Its program is being taken down: it is told nothing (`going`).
+    fn going(&self) -> bool {
+        self.surface().is_some_and(|s| going(&s))
     }
 }
 
@@ -786,9 +828,12 @@ impl WaylandFocus for KbFocus {
 
 impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
     fn enter(&self, seat: &Seat<App>, data: &mut App, keys: Vec<smithay::input::keyboard::KeysymHandle<'_>>, serial: Serial) {
+        let told = !self.going();
         match self {
             KbFocus::Wl(s) => {
-                smithay::input::keyboard::KeyboardTarget::enter(s, seat, data, keys, serial);
+                if told {
+                    smithay::input::keyboard::KeyboardTarget::enter(s, seat, data, keys, serial);
+                }
                 // no X11 window is active now (Wine stops reading the keys of a game that lost the focus)
                 if data.x11_active.take().is_some() {
                     if let Some(r) = &data.x11_reader {
@@ -797,7 +842,9 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
                 }
             }
             KbFocus::X11(x) => {
-                smithay::input::keyboard::KeyboardTarget::enter(x, seat, data, keys, serial);
+                if told {
+                    smithay::input::keyboard::KeyboardTarget::enter(x, seat, data, keys, serial);
+                }
                 // marked active and given the X input focus, as EWMH window managers do (x11asked.rs)
                 data.x11_active = Some(x.window_id());
                 if let Some(r) = &data.x11_reader {
@@ -807,14 +854,18 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
         }
     }
     fn leave(&self, seat: &Seat<App>, data: &mut App, serial: Serial) {
+        let told = !self.going();
         match self {
-            KbFocus::Wl(s) => smithay::input::keyboard::KeyboardTarget::leave(s, seat, data, serial),
+            KbFocus::Wl(s) if told => smithay::input::keyboard::KeyboardTarget::leave(s, seat, data, serial),
+            KbFocus::Wl(_) => {}
             KbFocus::X11(x) => {
                 // before Smithay's release of the X focus, so a focus the second connection gives late is not left (YGG-258)
                 if let Some(r) = &data.x11_reader {
                     r.left();
                 }
-                smithay::input::keyboard::KeyboardTarget::leave(x, seat, data, serial)
+                if told {
+                    smithay::input::keyboard::KeyboardTarget::leave(x, seat, data, serial)
+                }
             }
         }
     }
@@ -854,9 +905,9 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
     }
 }
 
-/// What the pointer or a finger is over: a Wayland surface, or an X11 window (a window, a menu) and its surface. The events go to
-/// the surface either way (XWayland reads an X11 window's on its surface); a drag needs the X11 window itself, to speak XDND to
-/// the program.
+/// What the pointer, a finger or the pen is over: a Wayland surface, or an X11 window (a window, a menu) and its surface. The
+/// events go to the surface either way (XWayland reads an X11 window's on its surface); a drag needs the X11 window itself, to
+/// speak XDND to the program.
 // large for the same reason as KbFocus; it is made on every motion, and boxing it would add an allocation there
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
@@ -868,6 +919,11 @@ pub enum PtrFocus {
 }
 
 impl PtrFocus {
+    /// Whether it is this X11 window, one that is still there.
+    pub fn is_x11(&self, x: &X11Surface) -> bool {
+        matches!(self, PtrFocus::X11(on, _) if on == x)
+    }
+
     /// The surface that receives the events (an X11 window's own surface).
     pub fn surface(&self) -> &WlSurface {
         match self {
@@ -891,9 +947,17 @@ impl WaylandFocus for PtrFocus {
     }
 }
 
+// (what a program being taken down is not told: `going`)
 impl PointerTarget<App> for PtrFocus {
     fn enter(&self, seat: &Seat<App>, data: &mut App, event: &MotionEvent) {
-        PointerTarget::enter(self.surface(), seat, data, event)
+        if going(self.surface()) {
+            return;
+        }
+        match self {
+            PtrFocus::Wl(s) => PointerTarget::enter(s, seat, data, event),
+            // (Smithay puts right where XWayland thinks the pointer comes into a game it stretches)
+            PtrFocus::X11(x, _) => PointerTarget::enter(x, seat, data, event),
+        }
     }
     fn motion(&self, seat: &Seat<App>, data: &mut App, event: &MotionEvent) {
         PointerTarget::motion(self.surface(), seat, data, event)
@@ -935,13 +999,17 @@ impl PointerTarget<App> for PtrFocus {
         PointerTarget::gesture_hold_end(self.surface(), seat, data, event)
     }
     fn leave(&self, seat: &Seat<App>, data: &mut App, serial: Serial, time: InputTime) {
-        PointerTarget::leave(self.surface(), seat, data, serial, time)
+        if !going(self.surface()) {
+            PointerTarget::leave(self.surface(), seat, data, serial, time)
+        }
     }
 }
 
 impl TouchTarget<App> for PtrFocus {
     fn down(&self, seat: &Seat<App>, data: &mut App, event: &smithay::input::touch::DownEvent) {
-        TouchTarget::down(self.surface(), seat, data, event)
+        if !going(self.surface()) {
+            TouchTarget::down(self.surface(), seat, data, event)
+        }
     }
     fn up(&self, seat: &Seat<App>, data: &mut App, event: &smithay::input::touch::UpEvent) {
         TouchTarget::up(self.surface(), seat, data, event)
@@ -963,6 +1031,35 @@ impl TouchTarget<App> for PtrFocus {
     }
     fn last_frame(&self, seat: &Seat<App>, data: &mut App) -> Option<FrameMarker> {
         TouchTarget::last_frame(self.surface(), seat, data)
+    }
+}
+
+impl TabletToolTarget<App> for PtrFocus {
+    fn proximity_in(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, tablet: &Tablet, serial: Serial) {
+        if !going(self.surface()) {
+            TabletToolTarget::proximity_in(self.surface(), seat, data, tool, tablet, serial)
+        }
+    }
+    fn proximity_out(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor) {
+        TabletToolTarget::proximity_out(self.surface(), seat, data, tool)
+    }
+    fn down(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, event: &pen::DownEvent) {
+        TabletToolTarget::down(self.surface(), seat, data, tool, event)
+    }
+    fn up(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, event: &pen::UpEvent) {
+        TabletToolTarget::up(self.surface(), seat, data, tool, event)
+    }
+    fn motion(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, event: &pen::MotionEvent) {
+        TabletToolTarget::motion(self.surface(), seat, data, tool, event)
+    }
+    fn axis(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, frame: pen::AxisFrame) {
+        TabletToolTarget::axis(self.surface(), seat, data, tool, frame)
+    }
+    fn button(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, event: &pen::ButtonEvent) {
+        TabletToolTarget::button(self.surface(), seat, data, tool, event)
+    }
+    fn frame(&self, seat: &Seat<App>, data: &mut App, tool: &TabletToolDescriptor, time: InputTime) {
+        TabletToolTarget::frame(self.surface(), seat, data, tool, time)
     }
 }
 
@@ -1138,6 +1235,14 @@ pub fn picture_geometry(w: &Window) -> Rectangle<i32, Logical> {
     Rectangle::new((g.loc.x, g.loc.y + b).into(), (g.size.w, g.size.h - b).into())
 }
 
+/// Where a window was when it was last minimized. (Not in `App::saved`: a full screen one still has its place from before there.)
+struct MinimizedAt(std::cell::Cell<Point<i32, Logical>>);
+
+/// Where a minimized window comes back to.
+fn minimized_at(w: &Window) -> &std::cell::Cell<Point<i32, Logical>> {
+    &w.user_data().get_or_insert(|| MinimizedAt(std::cell::Cell::new((80, 80).into()))).0
+}
+
 /// The shadow `x11_place` last placed an X11 window's X window around.
 struct PlacedShadow(std::cell::Cell<FrameExtents<i32, Logical>>);
 
@@ -1241,10 +1346,14 @@ impl App {
             keyboard,
             pointer,
             pointer_location: (0.0, 0.0).into(),
+            pointed: None,
+            pointed_early: false,
+            pointed_stretch: None,
+            x11_since: None,
+            waiting: Default::default(),
             locked: false,
+            lock: Default::default(),
             tell_logind: false,
-            lock_surfaces: vec![],
-            lock_owner: None,
             opened: 0,
             saved: vec![],
             minimized: vec![],
@@ -1255,6 +1364,7 @@ impl App {
             touch_wake_at: None,
             touch_swallowed: vec![],
             fingers: vec![],
+            pen: Default::default(),
             bindings: {
                 let text = std::fs::read_to_string(shortcuts::config_path()).unwrap_or_default();
                 let (b, bad) = shortcuts::load(&text);
@@ -1284,7 +1394,7 @@ impl App {
             opened_at: vec![],
             switcher: None,
             switcher_hold: Mods::default(),
-            switcher_button: None,
+            buttons: vec![],
             switcher_back: None,
             hint: None,
             current_ws: 0,
@@ -1313,6 +1423,8 @@ impl App {
             x11_active: None,
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(dh),
             overlays: vec![],
+            overlays_came: false,
+            overlays_rest: false,
             frame_times: Default::default(),
             xwayland_client: None,
             xwayland_conf_stamp: None,
@@ -1334,6 +1446,7 @@ impl App {
             cursor_theme: None,
             cursor: Default::default(),
             pointer_drag: None,
+            pen_drag: None,
             finger_drag: None,
             drag_by: None,
             input_stamp: crate::configs::stamp(yggdrasil_wm::input::InputConf::path()),
@@ -1414,12 +1527,15 @@ impl App {
             return;
         }
         let surface = surface_of(window);
-        // (an X11 window that asks before XWayland has made its surface has no place worth remembering yet)
+        let now = Rectangle::new(self.space.element_location(window).unwrap_or_default(), window_size(window));
         if let Some(s) = &surface {
             if !self.saved.iter().any(|(x, _)| x == s) {
-                let loc = self.space.element_location(window).unwrap_or_default();
-                self.saved.push((s.clone(), Rectangle::new(loc, window_size(window))));
+                self.saved.push((s.clone(), now));
             }
+        } else {
+            // an X11 window that asks before XWayland has made its surface: its place is kept with it until then (adopt)
+            let place = window.user_data().get_or_insert(|| crate::xwayland::PlaceBefore(std::cell::Cell::new(None)));
+            place.0.set(place.0.get().or(Some(now)));
         }
         // a full screen window has no bar; any other keeps its own (state/bar.rs)
         set_bar_height(window, self.wanted_bar(window, state == xdg_toplevel::State::Fullscreen));
@@ -2082,7 +2198,6 @@ impl App {
                 t.send_pending_configure();
             }
         }
-        self.x11_raise(window);
     }
 
     /// Bring a window forward (from minimized too) and give it the keyboard.
@@ -2110,8 +2225,7 @@ impl App {
     /// A minimized window back on the desktop where it was (not yet raised or given the keyboard).
     fn unminimize(&mut self, i: usize) -> Window {
         let w = self.minimized.remove(i);
-        let surface = surface_of(&w);
-        let at = self.saved.iter().find(|(s, _)| Some(s) == surface.as_ref()).map(|(_, r)| r.loc).unwrap_or((80, 80).into());
+        let at = minimized_at(&w).get();
         if let Some(x) = w.x11_surface() {
             let _ = x.set_hidden(false);
             if let Some(r) = &self.x11_reader {
@@ -2192,9 +2306,7 @@ impl App {
         self.wake();
         self.peek.retain(|s| s != surface);
         let Some(window) = self.shown_window(surface) else { return };
-        let loc = self.space.element_location(&window).unwrap_or_default();
-        self.saved.retain(|(s, _)| s != surface);
-        self.saved.push((surface.clone(), Rectangle::new(loc, window_size(&window))));
+        minimized_at(&window).set(self.space.element_location(&window).unwrap_or_default());
         self.space.unmap_elem(&window);
         // an X11 program is told it is hidden (_NET_WM_STATE_HIDDEN, and WM_STATE Iconic from Smithay), so a game may stop drawing
         if let Some(x) = window.x11_surface() {
@@ -2241,13 +2353,13 @@ impl App {
     /// Decides what a key does: a shortcut (taken, not passed to the focused program) or nothing special.
     fn key_filter(&mut self, code: u32, state: KeyState, mods: &ModifiersState, sym: u32) -> FilterResult<Action> {
         if self.locked {
-            // only the media keys' shortcuts run on the lock screen (volume and brightness repeating); every other key goes to the lock
+            // only the media keys' programs run on the lock screen (volume and brightness repeating); every other key goes to the lock
             self.tap = None;
             if state == KeyState::Pressed {
                 self.repeating = None;
             }
-            if state == KeyState::Pressed && shortcuts::works_locked(sym) {
-                if let Some(b) = shortcuts::find(&self.bindings, Mods::of(mods), sym) {
+            if state == KeyState::Pressed {
+                if let Some(b) = shortcuts::find(&self.bindings, Mods::of(mods), sym).filter(|b| shortcuts::works_locked(b)) {
                     self.taken.push(code);
                     if b.repeat {
                         self.repeat_serial += 1;
@@ -2401,7 +2513,6 @@ impl App {
         }
         match self.focused_surface() {
             Some(f) if self.space.elements().any(|w| is_window_of(w, &f)) => Some(f),
-            Some(f) if self.lock_surfaces.iter().any(|(_, l)| l.wl_surface() == &f) => None,
             _ => self.active_window(),
         }
     }
@@ -2722,7 +2833,7 @@ impl App {
                 // one card is shown too (as Windows does), chosen; letting go of Alt then brings its window forward
                 let i = if dir > 0 { 1.min(entries.len() - 1) } else { entries.len() - 1 };
                 self.end_hint();
-                self.switcher = Some(switcher::Switcher::new(entries, i, self.switcher_output(), accent()));
+                self.switcher = Some(switcher::Switcher::new(entries, i, self.switcher_output(), switcher::Tones::load()));
                 // the keyboard is the switcher's while it is open, as on Windows, KWin and Mutter: the window leaves it now
                 // (wl_keyboard.leave; an X11 window loses the X input focus), so the keys meant for the switcher, Alt's release
                 // among them, reach no program. The window kept it before, saw Alt go down and up with nothing between, took
@@ -3062,7 +3173,12 @@ impl App {
     /// grab (Smithay holds the grab's lock while one runs).
     fn resize_look(&self, pos: Point<f64, Logical>) -> Option<smithay::input::pointer::CursorIcon> {
         use smithay::input::pointer::CursorIcon as C;
-        let edges = match self.pointer.with_grab(|_, g| g.downcast_ref::<ByButton<Resize>>().map(|r| r.what.edges)) {
+        let by_button = self.pointer.with_grab(|_, g| g.downcast_ref::<ByButton<Resize>>().map(|r| r.what.edges));
+        let by_pen = || {
+            let tool = self.pen.tool.as_ref().filter(|_| self.pen.is_pen())?;
+            tool.with_grab(|_, g| g.downcast_ref::<ByPen<Resize>>().map(|r| r.what.edges))
+        };
+        let edges = match by_button.or_else(by_pen) {
             Some(resizing) => resizing,
             None => self.edge_at(pos).map(|(_, e)| e),
         }?;
@@ -3161,10 +3277,6 @@ impl App {
     /// A click on the window controls or a resize grip. Returns true when the compositor took it (the program under it never sees it).
     fn press_on_decoration(&mut self, serial: Serial, button: u32) -> bool {
         let pos = self.pointer_location;
-        // an X11 menu over the controls takes the click
-        if self.over_overlay(pos) {
-            return false;
-        }
         let pointer = self.pointer.clone();
         let start = smithay::input::pointer::GrabStartData { focus: None, button, location: pos };
         if let Some((window, edges)) = self.edge_at(pos) {
@@ -3185,9 +3297,10 @@ impl App {
                 self.set_maximized(&surface, on);
             }
             Hit::Drag => {
+                let now = self.clock.now();
                 let double =
-                    matches!(&self.last_click, Some((t, s)) if s == &surface && t.elapsed() < std::time::Duration::from_millis(400));
-                self.last_click = Some((std::time::Instant::now(), surface.clone()));
+                    matches!(&self.last_click, Some((t, s)) if s == &surface && now.saturating_sub(*t) < Duration::from_millis(400));
+                self.last_click = Some((now, surface.clone()));
                 if double {
                     let on = !self.has_state(&surface, xdg_toplevel::State::Maximized);
                     self.set_maximized(&surface, on);
@@ -3254,6 +3367,7 @@ impl App {
         // where a picture made by the compositor (in logical coordinates of the space) goes on this output
         let at = |p: Point<i32, Logical>| -> Point<f64, smithay::utils::Physical> { cam.point(p.to_f64()) };
         let screen = logical_size(output);
+        // (from here to the layers: what lies over every panel, so a panel under it does not count as shown, `note_shown`)
         // the drags' icons: the pointer's under the pointer (which is drawn on top of the scene), a finger's under the finger
         for (icon, held, offset) in self.drag_icons() {
             if !icon.is_alive() {
@@ -3272,7 +3386,7 @@ impl App {
             if let Some((ws, sel)) = self.chooser {
                 if self.chooser_art.as_ref().map(|(k, _)| *k != (ws, sel)).unwrap_or(true) {
                     if let Some(f) = &self.fonts {
-                        self.chooser_art = Some(((ws, sel), switcher::make_chooser(f, ws, sel, accent())));
+                        self.chooser_art = Some(((ws, sel), switcher::make_chooser(f, ws, sel, &switcher::Tones::load())));
                     }
                 }
                 if let Some((_, buf)) = &self.chooser_art {
@@ -3521,11 +3635,7 @@ impl App {
             layer_map_for_output(&o).arrange();
         }
         self.retile();
-        for (o, ls) in &self.lock_surfaces {
-            let size = logical_size(o);
-            ls.with_pending_state(|s| s.size = Some((size.w as u32, size.h as u32).into()));
-            ls.send_configure();
-        }
+        self.resize_lock_surfaces();
         self.apply_scale();
     }
 
@@ -3542,17 +3652,11 @@ impl App {
         }
         self.space.unmap_output(o);
         self.capture_source_gone(|src| matches!(src, crate::capture::Source::Output(x) if x == o));
-        had |= self.lock_surfaces.iter().any(|(x, l)| x == o && focus.as_ref() == Some(l.wl_surface()));
-        self.lock_surfaces.retain(|(x, _)| x != o);
         self.power.off.retain(|n| *n != o.name());
-        if had {
-            if self.locked {
-                let next = self.lock_surfaces.first().map(|(_, l)| KbFocus::Wl(l.wl_surface().clone()));
-                let kb = self.keyboard.clone();
-                kb.set_focus(self, next, SERIAL_COUNTER.next_serial());
-            } else {
-                self.focus_back();
-            }
+        if self.locked {
+            self.lock_screen_gone(o);
+        } else if had {
+            self.focus_back();
         }
     }
 
@@ -3589,6 +3693,12 @@ impl App {
         let saved: Vec<Moved> = self.saved.iter().enumerate().filter_map(|(i, (_, r))| follow(*r).map(|(n, o)| (i, *r, n, o))).collect();
         for (i, r, n, o) in saved {
             self.saved[i].1 = inside(self, n, r, &o);
+        }
+        for w in &self.minimized {
+            let r = Rectangle::new(minimized_at(w).get(), window_size(w));
+            if let Some((n, o)) = follow(r) {
+                minimized_at(w).set(inside(self, n, r, &o).loc);
+            }
         }
         let parked: Vec<Moved> = self
             .parked
@@ -3701,8 +3811,8 @@ impl App {
         R::TextureId: Clone + 'static,
     {
         let scale = output.current_scale().fractional_scale();
-        match self.lock_surfaces.iter().find(|(o, _)| o == output) {
-            Some((_, ls)) => render_elements_from_surface_tree(renderer, ls.wl_surface(), (0, 0), scale, 1.0, Kind::Unspecified),
+        match self.lock_surface_on(output) {
+            Some(s) => render_elements_from_surface_tree(renderer, s, (0, 0), scale, 1.0, Kind::Unspecified),
             None => vec![],
         }
     }
@@ -3724,6 +3834,15 @@ impl App {
         self.under(pos).and_then(Under::target)
     }
 
+    /// What the pointer's events go to: what is seen under it. Only a game that holds the pointer (constraints.rs) keeps it when a
+    /// panel or a pop-up comes up over it there, as long as the game's window has the keyboard.
+    pub fn pointer_target(&self) -> Option<(PtrFocus, Point<f64, Logical>)> {
+        let seen = self.under(self.pointer_location);
+        let game = matches!(seen, Some(Under::Layer(..))).then(|| self.window_under(self.pointer_location)).flatten();
+        let game = game.filter(|g| g.window().is_some_and(|w| surface_of(w).is_some_and(|s| Some(s) == self.focused_surface())));
+        game.and_then(Under::target).filter(|(f, _)| self.holds_pointer(f.surface())).or_else(|| seen.and_then(Under::target))
+    }
+
     /// A click gives the keyboard to what is under the pointer (a window, raised, or a panel that asks for the keyboard).
     pub fn focus_under_pointer(&mut self, serial: Serial) {
         self.focus_at(self.pointer_location, serial);
@@ -3734,11 +3853,8 @@ impl App {
         if self.locked {
             return;
         }
-        // a click in an X11 menu leaves the keyboard where it is (the menu's own window keeps it)
-        if self.over_overlay(pos) {
-            return;
-        }
-        // what is in front there, as it is drawn (stacking.rs): a panel hidden behind a full screen window takes nothing
+        // what is in front there, as it is drawn (stacking.rs): a panel hidden behind a full screen window takes nothing, and a
+        // click in an X11 menu leaves the keyboard where it is (the menu's own window keeps it)
         let window = match self.under(pos) {
             Some(Under::Layer(l, layer, ..)) => {
                 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, LayerSurfaceCachedState};
@@ -3791,14 +3907,11 @@ impl App {
             }
             InputEvent::PointerButton { event } => self.button(event.button_code(), event.state(), event.time()),
             InputEvent::PointerAxis { event } => {
-                self.input_seen();
-                let pointer = self.pointer.clone();
                 let factor = if own_settings { self.scroll_factor_of(&event.device().name()) } else { 1.0 };
                 let of = |a: Axis| (event.amount(a), event.amount_v120(a));
                 let frame = crate::input::axis_frame(event.time(), event.source(), factor, of(Axis::Horizontal), of(Axis::Vertical));
                 if let Some(frame) = frame {
-                    pointer.axis(self, frame);
-                    pointer.frame(self);
+                    self.wheel(frame);
                 }
             }
             _ => {}
@@ -3815,13 +3928,16 @@ impl App {
     }
 
     /// Any input: draw again soon, and the user is not idle.
-    fn input_seen(&mut self) {
+    pub fn input_seen(&mut self) {
         self.wake();
         self.idle_state.notify_activity(&self.seat);
     }
 
     /// A key went down or up (an xkb key code: the kernel's code + 8). Shortcuts are taken here; the rest goes to the focus.
     pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.key(code, state, time));
+        }
         // a real keyboard types with the configured keymap, also after a virtual one (YGG-159)
         if self.vkeys.active.is_some() {
             self.configured_keymap_back();
@@ -3876,15 +3992,25 @@ impl App {
     /// it left and reached are drawn again, unless something that shows elsewhere follows it: a grab (a window resized), a
     /// drag, a window being moved, the magnifier, or a window bar's hover changing.
     pub fn pointer_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.pointer_to(pos, time));
+        }
+        // the mouse has it now, a pen that rests near the glass no longer
+        self.pen.gives_way();
+        self.pointer_goes(pos, time);
+    }
+
+    /// The mouse or the pen brings the pointer to `pos` (`pointer_to`, pen.rs).
+    pub fn pointer_goes(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         self.idle_state.notify_activity(&self.seat);
         let mut screens = self.pointer_screens(self.pointer_location);
         let hover = self.bar_hover.clone();
         self.pointer_motion_seen();
-        self.motion(pos, time);
+        self.motion(pos, time, true);
         let wide = self.pointer.is_grabbed()
-            || self.pointer_drag.is_some()
+            || self.drags()
             || self.finger_drag.is_some()
-            || self.moving
+            || self.by_hand.is_some()
             || self.zoom != 1.0
             || hover != self.bar_hover;
         if wide {
@@ -3962,10 +4088,83 @@ impl App {
     /// The pointer put somewhere by the compositor (its screen went): not input, the idle time and a resting pointer stay.
     pub fn pointer_moved_to(&mut self, pos: Point<f64, Logical>) {
         self.wake();
-        self.motion(pos, InputTime::now());
+        let time = InputTime::now();
+        self.motion(pos, time, false);
+        if let Some(tool) = self.pen.tool.clone() {
+            tool.frame(self, time);
+        }
     }
 
-    fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
+    /// What the pointer is in now, or the pen when its program hears the pen itself.
+    pub fn has_pointer(&self) -> Option<PtrFocus> {
+        match self.pen.tool.as_ref().filter(|_| self.pen.is_pen()) {
+            Some(tool) => tool.current_focus(),
+            None => self.pointer.current_focus(),
+        }
+    }
+
+    /// The pointer is on what is seen under it now, though the mouse did not move: a surface came there, went, moved or got another
+    /// size. So a press goes to what is seen, and counts on what came up under a mouse at rest. A held button leaves it with what
+    /// got the press, and a finger that is down is alone: a program would take the mouse's place for that of the finger moving
+    /// its window. Not input: a hidden pointer stays hidden, a dark screen dark, and the idle time goes on. All of it goes for a
+    /// pen at rest near the glass as well, and for its tip as for a button (pen.rs).
+    ///
+    /// An X11 window that moves under it is not told: the X server keeps the pointer's place on the screen and works the rest out.
+    /// A menu that moves is: it moves itself, and the X server may have read the pointer's place in it for where it was before.
+    /// One that comes under it is told once the X server has the window's new place, or it would count from the old one; after
+    /// `X11_WAIT`, or with a press (`now`: it waited as long, state/waiting.rs), it is told anyway, and once more then. One that the
+    /// mouse moves on while the X server may still have another in front there (`motion`) is told as late, but not once more: the X
+    /// server finds the one in front itself as the order changes. A program that locked the pointer hears nothing.
+    ///
+    /// A game that picked a resolution (YGG-481) is told as well when XWayland stretches its window from now on, no longer or from
+    /// another size: the place the X server keeps is another one of the game's picture then, or outside of its window, and a press
+    /// went to the window behind it. With a button held it hears so too, as it got the press; and once more as a lock on the pointer
+    /// ends (constraints.rs).
+    pub fn renew_pointer(&mut self, now: bool) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let since = self.x11_since.take();
+        let has = self.has_pointer();
+        let restretched = has.as_ref().and_then(Stretch::of) != self.pointed_stretch;
+        if !self.buttons.is_empty() || !self.fingers.is_empty() || self.pen.holds() {
+            let pressed = self.fingers.is_empty() && (self.pointer.is_grabbed() || self.pen.holds());
+            if pressed && restretched && self.pointer_held() != Some("locked") {
+                self.pointer_moved_to(self.pointer_location);
+                self.constraint_check();
+            }
+            return;
+        }
+        let under = self.pointer_target();
+        let on = under.as_ref().map(|u| &u.0);
+        // (as a held button is let go, the pointer is still on what got the press)
+        let left_behind = !self.pointer.is_grabbed() && has.as_ref() != on;
+        let stays = !left_behind && on == self.pointed.as_ref().map(|u| &u.0);
+        let taken = match on {
+            Some(PtrFocus::X11(x, _)) if !x.is_override_redirect() => Some(self.x11_ready(x, Some(self.pointer_location))),
+            _ => None,
+        };
+        let again = self.pointed_early && (now || taken == Some(true));
+        let nothing_new = !again && !restretched && (taken.is_some() || under == self.pointed);
+        if stays && !self.pen_turns() && (nothing_new || self.pointer_held() == Some("locked")) {
+            return;
+        }
+        if taken == Some(false) && !now {
+            let since = since.unwrap_or_else(|| {
+                // (the end of the wait is a pass of the loop, no more; begun before the timer, or that could end just before it)
+                let begun = std::time::Instant::now();
+                let _ = self.loop_handle.insert_source(Timer::from_duration(X11_WAIT), |_, _, _| TimeoutAction::Drop);
+                begun
+            });
+            if since.elapsed() < X11_WAIT {
+                self.x11_since = Some(since);
+                return;
+            }
+        }
+        self.pointer_moved_to(self.pointer_location);
+        self.constraint_check();
+    }
+
+    /// The pointer is at `pos`: the mouse or the pen `moved` it there, or the compositor did.
+    pub fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime, moved: bool) {
         let pointer = self.pointer.clone();
         let from = self.output_at(self.pointer_location);
         self.pointer_location = pos;
@@ -3987,11 +4186,31 @@ impl App {
         if hover != self.bar_hover {
             self.bar_hover = hover;
         }
-        let under = self.target_under(pos);
+        let under = self.pointer_target();
         let on_program = under.is_some();
+        let held = pointer.is_grabbed() || self.pen.holds();
+        if moved && !held && matches!(&under, Some((PtrFocus::X11(x, _), _)) if self.x11_covered(x, pos)) {
+            // XWayland could still give it to a window that is out of sight by now: told in a moment (`renew_pointer`)
+            self.pointed = None;
+            self.pen.held_back(pos);
+            return pointer.frame(self);
+        }
+        self.pointed.clone_from(&under);
+        self.pointed_early = matches!(&under, Some((PtrFocus::X11(x, _), _)) if !self.x11_taken(x));
+        let had = pointer.current_focus();
+        // (the pen first: the pointer's look is the arrow when it leaves a program, whatever the one the pen left had)
+        let under = if self.pen_follows(&under, pos, serial, time) { None } else { under };
         pointer.motion(self, under, &MotionEvent { location: pos, serial, time });
+        let has = pointer.current_focus();
+        self.pointed_stretch = self.has_pointer().as_ref().and_then(Stretch::of);
+        // An X11 program that hears a place, not only that the pointer came in (`PtrFocus::enter`), though the mouse did not move:
+        // with a movement of nothing, or XWayland makes one of the place for games that read the mouse itself (raw motion).
+        if !moved && matches!(has, Some(PtrFocus::X11(..))) && (has == had || self.pointed_stretch.is_some()) {
+            let none = Point::from((0.0, 0.0));
+            pointer.relative_motion(self, self.pointed.clone(), &RelativeMotionEvent { delta: none, delta_unaccel: none, time });
+        }
         // after the motion, as Smithay gives the pointer the default look when it leaves a program
-        if self.pointer_drag.is_none() {
+        if !self.drags() {
             // a window being resized, or one of the compositor's resize grips: the arrows for that edge; over no program (the
             // background, the compositor's own title bars): the default arrow
             let resize = self.resize_look(pos);
@@ -4009,27 +4228,59 @@ impl App {
         pointer.frame(self);
     }
 
+    /// A wheel turned, or fingers scrolled on a touchpad.
+    pub fn wheel(&mut self, frame: AxisFrame) {
+        if self.waits(self.hears_pointer().filter(|_| !self.x11_stands_still())) {
+            return self.later(move |app| app.wheel(frame));
+        }
+        self.input_seen();
+        self.pen.gives_way();
+        self.renew_pointer(true);
+        let pointer = self.pointer.clone();
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
     /// A pointer button went down or up (a kernel button code: 0x110 is the left one).
     pub fn button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        if self.waits(self.hears_pointer()) {
+            let made_on = self.waits_for().filter(|_| state == ButtonState::Pressed);
+            return self.later(move |app| {
+                if made_on.is_none_or(|x| app.hears_pointer().is_some_and(|(on, _)| on.is_x11(&x))) {
+                    app.button(button, state, time);
+                }
+            });
+        }
         self.input_seen();
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             eprintln!("button at {:?}, over {:?}", self.pointer_location, self.surface_under(self.pointer_location).map(|x| x.0.id()));
         }
+        // (a pen that is the pointer comes here itself)
+        if self.pen.is_pen() {
+            self.pen.gives_way();
+        }
+        // (what is there may have changed since the last pass of the loop)
+        self.renew_pointer(true);
         let pointer = self.pointer.clone();
         let serial = SERIAL_COUNTER.next_serial();
         if state == ButtonState::Pressed {
             // Super held for a Super+drag is not a tap of Super
             self.tap = None;
-        }
-        // the switcher takes the mouse's buttons while it is open (and the release of a press it took)
-        if state == ButtonState::Pressed && self.switcher.is_some() && !self.locked {
-            self.switcher_button = Some(button);
-            self.switcher_click();
-            return;
-        }
-        if state == ButtonState::Released && self.switcher_button == Some(button) {
-            self.switcher_button = None;
-            return;
+            // the switcher takes the mouse's buttons while it is open, their release too
+            let taken = self.switcher.is_some() && !self.locked;
+            // one entry for a button, as Smithay has it: a release that got lost would leave one that takes a later click
+            self.buttons.retain(|b| b.0 != button);
+            self.buttons.push((button, taken));
+            if taken {
+                self.switcher_click();
+                return;
+            }
+        } else {
+            // the release of a press that was taken, or of none
+            let down = self.buttons.iter().position(|b| b.0 == button).map(|i| self.buttons.remove(i));
+            if down.is_none_or(|(_, taken)| taken) {
+                return;
+            }
         }
         if state == ButtonState::Pressed
             && !pointer.is_grabbed()
@@ -4110,7 +4361,7 @@ impl App {
             })
             .collect();
         for w in &self.minimized {
-            let at = surface_of(w).and_then(|s| self.saved.iter().find(|(x, _)| *x == s).map(|(_, r)| r.loc)).unwrap_or_default();
+            let at = minimized_at(w).get();
             out.push(WindowInfo { window: w.clone(), workspace: self.current_ws, at, states: states(w, true) });
         }
         for (w, ws, at) in &self.parked {
@@ -4131,7 +4382,7 @@ impl App {
         if !f.alive() {
             return "gone".into();
         }
-        if let Some((o, _)) = self.lock_surfaces.iter().find(|(_, l)| l.wl_surface() == f) {
+        if let Some(o) = self.lock_surface_screen(f) {
             return format!("lock\t{}", o.name());
         }
         if let Some(w) = self.window_for(f) {
@@ -4145,11 +4396,6 @@ impl App {
             }
         }
         "surface".into()
-    }
-
-    /// The lock surfaces: their output and the size the locker drew at (None until it has).
-    pub fn lock_infos(&self) -> Vec<(Output, Option<smithay::utils::Size<u32, Logical>>)> {
-        self.lock_surfaces.iter().map(|(o, l)| (o.clone(), l.with_committed_state(|c| c.and_then(|c| c.size)))).collect()
     }
 }
 
@@ -4172,6 +4418,7 @@ impl CompositorHandler for App {
         if self.keyboard.current_focus() == Some(KbFocus::Wl(surface.clone())) {
             self.keyboard_check();
         }
+        self.lock_surface_gone(surface);
         if self.inhibitors.contains(surface) {
             self.inhibitors.retain(|s| s != surface && s.is_alive());
             self.idle_state.set_is_inhibited(!self.inhibitors.is_empty());
@@ -4198,6 +4445,9 @@ impl CompositorHandler for App {
         }
         // a drag's icon moved by its program (wl_surface.offset): it keeps its place from the pointer or finger
         if let Some(d) = self.pointer_drag.as_mut() {
+            d.committed(surface);
+        }
+        if let Some(d) = self.pen_drag.as_mut() {
             d.committed(surface);
         }
         if let Some((_, d)) = self.finger_drag.as_mut() {
@@ -4284,8 +4534,8 @@ impl CompositorHandler for App {
                 break;
             }
         }
-        if let Some((o, _)) = self.lock_surfaces.iter().find(|(_, ls)| ls.wl_surface() == surface) {
-            only = Some(vec![o.clone()]);
+        if let Some(o) = self.lock_surface_screen(surface) {
+            only = Some(vec![o]);
         }
         if matches!(&self.cursor.status, CursorImageStatus::Surface(s) if s == surface) {
             only = Some(self.pointer_screens(self.pointer_location));
@@ -4380,9 +4630,17 @@ impl smithay::wayland::xdg_activation::XdgActivationHandler for App {
     }
 }
 
-// Cursor shapes by name (cursor-shape-v1; it needs the tablet protocol's seat part, which costs nothing without a tablet).
+// The pen through tablet-v2 (pen.rs); cursor-shape-v1 needs its seat part too.
 impl smithay::input::tablet::TabletSeatHandler for App {
-    type ToolFocus = WlSurface;
+    type ToolFocus = PtrFocus;
+
+    /// A program the pen is over set the pen's look (zwp_tablet_tool_v2.set_cursor or cursor-shape-v1; Smithay takes it only
+    /// from the program the tool is in, with its proximity serial): the pointer shows it while the pen is a pen there.
+    fn tablet_tool_image(&mut self, _: &TabletToolDescriptor, image: CursorImageStatus) {
+        if self.pen.is_pen() {
+            self.pen_look(image);
+        }
+    }
 }
 
 impl SeatHandler for App {
@@ -4418,16 +4676,23 @@ impl SeatHandler for App {
         }
     }
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
-        if self.pointer_drag.is_some() {
+        if self.drags() {
             // the drag's closed hand stays; a window under it (its edge, a column divider) does not change it
             return;
         }
-        self.cursor.status = image.clone();
-        self.cursor.resize_look = false;
-        self.wake();
+        self.show_cursor(image);
+    }
+}
+
+impl App {
+    /// The pointer looks as `image` says (a program's own picture, a named shape, or hidden).
+    pub fn show_cursor(&mut self, image: CursorImageStatus) {
         if let Some(f) = self.cursor_hook.as_mut() {
             f(&image);
         }
+        self.cursor.status = image;
+        self.cursor.resize_look = false;
+        self.wake();
     }
 }
 
@@ -4470,26 +4735,39 @@ impl DataDeviceHandler for App {
     }
 }
 
-/// Did the button or finger held go down on a surface of the program that owns `asker`? Smithay checks only a request's serial,
-/// and serials are one counter every program sees (a program learns them from its own configures): without this, any program
-/// could take another program's press, or the compositor's own Super+drag (a grab on no surface), for its drag or its move.
+/// Did the button, the finger or the pen's tip held go down on a surface of the program that owns `asker`? Smithay checks only
+/// a request's serial, and serials are one counter every program sees (a program learns them from its own configures): without
+/// this, any program could take another program's press, or the compositor's own Super+drag (a grab on no surface), for its drag
+/// or its move.
 fn pressed_by(focus: Option<&(PtrFocus, Point<f64, Logical>)>, asker: &ObjectId) -> bool {
     focus.is_some_and(|(f, _)| f.surface().id().same_client_as(asker))
 }
 
-/// The button or the finger a program's own move or resize request came with (`App::own_press`): where it went down, and on
-/// which surface.
-enum Press {
+/// The button, the finger or the pen's tip a program's own move or resize request came with (`App::own_press`): where it went
+/// down, and on which surface (the pen's with its tool).
+pub enum Press {
     Button(smithay::input::pointer::GrabStartData<App>),
     Finger(smithay::input::touch::GrabStartData<App>),
+    Pen(pen::TabletToolHandle<App>, pen::GrabStartData<App>),
+}
+
+impl Press {
+    /// Where it went down.
+    pub fn at(&self) -> Point<f64, Logical> {
+        match self {
+            Press::Button(start) => start.location,
+            Press::Finger(start) => start.location,
+            Press::Pen(_, start) => start.location,
+        }
+    }
 }
 
 impl WaylandDndGrabHandler for App {
-    /// A program started dragging, with the left button held or a finger down on its own window: the drag grab that routes the
-    /// offer to the window under the pointer or the finger, and the drag's look: with the button, a closed hand and its icon
-    /// under the pointer; with a finger, its icon under the finger (the pointer stays as it is). A program asking with a press
-    /// or finger that is not its own, or with a finger that has lifted (`finger_down`), is told its drag is cancelled, and
-    /// nothing changes.
+    /// A program started dragging, with the left button held or a finger or the pen's tip down on its own window: the drag grab
+    /// that routes the offer to the window under the pointer, the finger or the pen, and the drag's look: with the button or the
+    /// pen, a closed hand and its icon under it; with a finger, its icon under the finger (the pointer stays as it is). A program
+    /// asking with a press that is not its own, or with a finger that has lifted (`finger_down`), is told its drag is cancelled,
+    /// and nothing changes.
     fn dnd_requested<S: Source>(&mut self, source: S, icon: Option<WlSurface>, seat: Seat<Self>, serial: Serial, type_: GrabType) {
         // the program asking: its data source's, or without one (a drag within the program) its origin surface's
         let any: &dyn std::any::Any = &source;
@@ -4523,6 +4801,15 @@ impl WaylandDndGrabHandler for App {
                 touch.set_grab(self, DragGrab { grab, by: type_ }, serial);
                 self.finger_drag = Some((slot, Drag::new(icon)));
             }
+            GrabType::TabletTool => {
+                let tool = self.pen.tool.clone().filter(|t| t.has_grab(serial));
+                let start = tool.as_ref().and_then(|t| t.grab_start_data()).filter(|s| pressed_by(s.focus.as_ref(), &asker));
+                let (Some(tool), Some(start)) = (tool, start) else { return source.cancel() };
+                let grab = DnDGrab::new_tablet_tool(&self.display_handle, start, source, seat);
+                tool.set_grab(self, DragGrab { grab, by: type_ }, InputTime::now(), serial, Focus::Keep);
+                self.pen_drag = Some(Drag::new(icon));
+                self.cursor.status = CursorImageStatus::Named(smithay::input::pointer::CursorIcon::Grabbing);
+            }
         }
         self.wake();
     }
@@ -4534,8 +4821,9 @@ impl DndGrabHandler for App {
         self.drag_ended();
     }
 
-    /// A drag ended without a drop: the touchscreen cancelled the finger, another grab took the button or the finger (the
-    /// program's own move), or the program went away. The same as a drop: Smithay main ends these here, not in `dropped`.
+    /// A drag ended without a drop: the touchscreen cancelled the finger, the pen was taken away, another grab took the button,
+    /// the finger or the tip (the program's own move), or the program went away. The same as a drop: Smithay main ends these here,
+    /// not in `dropped`.
     fn cancelled(&mut self, _seat: Seat<Self>, _at: Point<f64, Logical>) {
         self.drag_ended();
     }
@@ -4641,42 +4929,53 @@ impl DndFocus<App> for PtrFocus {
 
 impl App {
     /// A drag ended (`dropped`, `cancelled`): its look ends with its grab, and only its own (`drag_by` says whose). The
-    /// pointer's drag takes its icon and closed hand with it (the arrow until a window sets its own); a finger's takes its icon
-    /// and leaves the pointer as it is. An X11 program's drag (Smithay's window manager starts it, and the program draws its own
-    /// icon and sets the pointer through XWayland) leaves the arrow, unless the pointer is in a drag of its own. Smithay reports
-    /// every end of a drag's grab here, so nothing else ends a look: a finger's drag goes on while the mouse moves, and the
-    /// mouse's while a finger moves or lifts.
+    /// pointer's drag, or the pen's, takes its icon and closed hand with it (the arrow until a window sets its own); a finger's
+    /// takes its icon and leaves the pointer as it is. An X11 program's drag (Smithay's window manager starts it, and the program
+    /// draws its own icon and sets the pointer through XWayland) leaves the arrow, unless the pointer is in a drag of its own.
+    /// Smithay reports every end of a drag's grab here, so nothing else ends a look: a finger's drag goes on while the mouse
+    /// moves, and the mouse's while a finger moves or lifts.
     fn drag_ended(&mut self) {
         match self.drag_by {
             Some(GrabType::Touch) => self.finger_drag = None,
-            Some(GrabType::Pointer) => {
-                self.pointer_drag = None;
+            Some(by) => {
+                *(if by == GrabType::Pointer { &mut self.pointer_drag } else { &mut self.pen_drag }) = None;
                 self.cursor.status = CursorImageStatus::default_named();
             }
-            None if self.pointer_drag.is_none() => self.cursor.status = CursorImageStatus::default_named(),
+            None if !self.drags() => self.cursor.status = CursorImageStatus::default_named(),
             None => return,
         }
         self.wake();
     }
 
-    /// The drags' icons, each with where its pointer or finger is (the icon goes at its offset from there): the pointer's drag's
-    /// at the pointer, a finger's at that finger.
-    fn drag_icons(&self) -> impl Iterator<Item = (&WlSurface, Point<f64, Logical>, Point<i32, Logical>)> + '_ {
-        let pointer = self.pointer_drag.as_ref().map(|d| (d, self.pointer_location));
-        let finger = self.finger_drag.as_ref().and_then(|(slot, d)| Some((d, self.fingers.iter().find(|f| f.slot == *slot)?.at)));
-        pointer.into_iter().chain(finger).filter_map(|(d, at)| Some((d.icon.as_ref()?, at, d.offset)))
+    /// A Wayland program's drag with a button or the pen goes on: the pointer looks as a closed hand.
+    pub fn drags(&self) -> bool {
+        self.pointer_drag.is_some() || self.pen_drag.is_some()
     }
 
-    /// What a program may move or resize its window with: the pointer's grab under `serial`, else the touchscreen's, if that
-    /// button or finger went down on one of the program's own surfaces (`pressed_by`), and a finger only while it is still down
-    /// (`finger_down`).
+    /// The drags' icons, each with where its pointer, pen or finger is (the icon goes at its offset from there).
+    pub fn drag_icons(&self) -> impl Iterator<Item = (&WlSurface, Point<f64, Logical>, Point<i32, Logical>)> + '_ {
+        let pointer = self.pointer_drag.as_ref().map(|d| (d, self.pointer_location));
+        let finger = self.finger_drag.as_ref().and_then(|(slot, d)| Some((d, self.fingers.iter().find(|f| f.slot == *slot)?.at)));
+        let pen = self.pen_drag.as_ref().map(|d| (d, self.pen.at));
+        pointer.into_iter().chain(pen).chain(finger).filter_map(|(d, at)| Some((d.icon.as_ref()?, at, d.offset)))
+    }
+
+    /// What a program may move or resize its window with: the pointer's grab under `serial`, else the touchscreen's, else the
+    /// pen's (its tip on a program that hears the pen itself, pen.rs), if that button, finger or tip went down on one of the
+    /// program's own surfaces (`pressed_by`), and a finger only while it is still down (`finger_down`; the pen's grab ends with
+    /// its lift).
     fn own_press(&self, surface: &ToplevelSurface, serial: Serial) -> Option<Press> {
         let asker = surface.wl_surface().id();
         if let Some(start) = self.pointer.with_grab(|s, g| (s == serial).then(|| g.start_data().clone())).flatten() {
             return pressed_by(start.focus.as_ref(), &asker).then_some(Press::Button(start));
         }
-        let start = self.seat.get_touch()?.with_grab(|s, g| (s == serial).then(|| g.start_data().clone())).flatten()?;
-        (self.finger_down(serial) && pressed_by(start.focus.as_ref(), &asker)).then_some(Press::Finger(start))
+        let touch = self.seat.get_touch().and_then(|t| t.with_grab(|s, g| (s == serial).then(|| g.start_data().clone())).flatten());
+        if let Some(start) = touch {
+            return (self.finger_down(serial) && pressed_by(start.focus.as_ref(), &asker)).then_some(Press::Finger(start));
+        }
+        let tool = self.pen.tool.clone()?;
+        let start = tool.with_grab(|s, g| (s == serial).then(|| g.start_data().clone())).flatten()?;
+        pressed_by(start.focus.as_ref(), &asker).then_some(Press::Pen(tool, start))
     }
 
     /// The window follows the finger down on its program until that finger lifts, as when the program asks for a move with it (the
@@ -4691,9 +4990,9 @@ impl App {
         true
     }
 
-    /// The window does `what` (a move or a resize) as the button or finger of a program's own request goes, until that button
-    /// is let go or that finger lifts (grabs.rs).
-    fn follow_press(&mut self, press: Press, serial: Serial, what: impl Follow) {
+    /// The window does `what` (a move or a resize) as the button, the finger or the pen's tip of a program's own request goes,
+    /// until that button is let go, that finger or the tip lifts (grabs.rs).
+    pub fn follow_press(&mut self, press: Press, serial: Serial, what: impl Follow) {
         match press {
             Press::Button(start) => self.pointer.clone().set_grab(self, ByButton { start, what }, serial, Focus::Clear),
             Press::Finger(start) => {
@@ -4701,6 +5000,7 @@ impl App {
                     touch.set_grab(self, ByFinger::new(start, what), serial);
                 }
             }
+            Press::Pen(tool, start) => tool.set_grab(self, ByPen { start, what }, InputTime::now(), serial, Focus::Clear),
         }
     }
 }
@@ -4749,6 +5049,7 @@ impl XdgShellHandler for App {
             let with = match &press {
                 Some(Press::Button(_)) => "the button",
                 Some(Press::Finger(_)) => "a finger",
+                Some(Press::Pen(..)) => "the pen's tip",
                 None => "no press of its own",
             };
             eprintln!("move request, serial {serial:?}, with {with}");
@@ -4756,11 +5057,7 @@ impl XdgShellHandler for App {
         let (Some(press), Some(window)) = (press, self.window_of(&surface)) else {
             return;
         };
-        let pressed = match &press {
-            Press::Button(start) => start.location,
-            Press::Finger(start) => start.location,
-        };
-        if let Some(what) = self.move_of(window, pressed) {
+        if let Some(what) = self.move_of(window, press.at()) {
             self.follow_press(press, serial, what);
         }
     }
@@ -4846,70 +5143,6 @@ impl WlrLayerShellHandler for App {
     }
 }
 
-impl SessionLockHandler for App {
-    fn lock_state(&mut self) -> &mut SessionLockManagerState {
-        &mut self.lock_state
-    }
-
-    fn lock(&mut self, confirmation: SessionLocker) {
-        self.wake();
-        // A second locker while the first is running is refused (dropping the confirmation tells it "finished"). One whose
-        // locker died may be taken over by a new one, which can then unlock.
-        if self.locked && self.lock_owner.as_ref().is_some_and(|l| l.is_alive()) {
-            return;
-        }
-        self.lock_owner = Some(confirmation.ext_session_lock().clone());
-        // From now on nothing of the session is drawn or receives input. Confirmed at once: the screen is already only the lock's.
-        self.locked = true;
-        self.locked_hint(true);
-        // the keyboard is the lock's now (and the window used last's after it)
-        self.switcher = None;
-        self.switcher_back = None;
-        self.end_hint();
-        confirmation.lock();
-        let kb = self.keyboard.clone();
-        kb.set_focus(self, None, SERIAL_COUNTER.next_serial());
-        let (pointer, location) = (self.pointer.clone(), self.pointer_location);
-        pointer.motion(self, None, &MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: InputTime::now() });
-    }
-
-    fn unlock(&mut self) {
-        self.wake();
-        self.locked = false;
-        self.locked_hint(false);
-        self.lock_surfaces.clear();
-        self.lock_owner = None;
-        // the keyboard goes back to the window used last (it was the lock's while locked)
-        self.focus_back();
-    }
-
-    /// A lock its program gave up before it was confirmed: none is here. `lock` confirms or refuses a lock as it is asked for,
-    /// so none ever waits for its answer. Giving up a confirmed one is a protocol error (Smithay's) and the session stays
-    /// locked; a refused one never held it. A `lock` that kept a confirmation for later would have to drop it here and unlock,
-    /// but only a session that was not locked before (a new locker takes over from one that died).
-    fn lock_destroyed(&mut self, _lock: &ExtSessionLockV1) {}
-
-    /// One lock surface per output, as big as it; the keyboard goes to the one on the first output. Only the surfaces of the
-    /// lock that holds the session are taken: showing another program's would put up its lock screen in place of the real one,
-    /// with the keyboard and so the password. Smithay passes on no surface of a lock it refused (sent `finished`), but it does
-    /// pass on those of every lock still waiting for an answer and leaves the match to us; `lock` answers at once today.
-    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        if self.lock_owner.as_ref() != Some(surface.ext_session_lock()) {
-            return;
-        }
-        let output = Output::from_resource(&output).unwrap_or_else(|| self.output.clone());
-        let size = logical_size(&output);
-        surface.with_pending_state(|s| s.size = Some((size.w as u32, size.h as u32).into()));
-        surface.send_configure();
-        if output == self.output || self.lock_surfaces.is_empty() {
-            let kb = self.keyboard.clone();
-            kb.set_focus(self, Some(KbFocus::Wl(surface.wl_surface().clone())), SERIAL_COUNTER.next_serial());
-        }
-        self.lock_surfaces.retain(|(o, _)| o != &output);
-        self.lock_surfaces.push((output, surface));
-    }
-}
-
 impl IdleNotifierHandler for App {
     fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
         &mut self.idle_state
@@ -4959,13 +5192,6 @@ impl App {
         }
         t.send_pending_configure();
     }
-}
-
-/// The accent for the switcher and chooser: the one chosen in Settings > Appearance, else the operating system's default (its
-/// branding), else Yggdrasil's. Read when one of them is drawn anew.
-fn accent() -> (u8, u8, u8) {
-    let a = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
-    (a[0], a[1], a[2])
 }
 
 #[cfg(test)]

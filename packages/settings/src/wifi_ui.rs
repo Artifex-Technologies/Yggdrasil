@@ -95,7 +95,10 @@ fn fact(ui: &mut egui::Ui, pal: &Palette, first: &mut bool, k: &str, v: &str, su
         return;
     }
     ui::row(ui, pal, *first, k, sub, |ui| {
-        ui.add(egui::Label::new(RichText::new(v).color(pal.dim)).selectable(true).extend());
+        // on one line of its own, unless the window is narrower than that
+        let long = ui::width_of(ui, v, egui::TextStyle::Body.resolve(ui.style()).size) > ui.available_width();
+        let label = egui::Label::new(RichText::new(v).color(pal.dim)).selectable(true);
+        ui.add(if long { label.wrap() } else { label.extend() });
     });
     *first = false;
 }
@@ -126,45 +129,43 @@ fn header(ui: &mut egui::Ui, pal: &Palette, sub: &str) {
 pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Request, n: &sys::Network) -> Option<bool> {
     let mut done = None;
     let title = if r.hidden { "Join a hidden network".to_string() } else { format!("Connect to “{}”", r.ssid) };
-    egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(
-        ctx,
-        |ui| {
-            if r.hidden {
-                ui.label("Network name");
-                let name = ui.add(egui::TextEdit::singleline(&mut r.ssid).desired_width(280.0));
-                if r.ssid.is_empty() {
-                    name.request_focus();
-                }
-                ui.add_space(4.0);
-                ui.label("Security");
-                if let Some(k) = ui::segmented(ui, pal, &["None", "WPA/WPA2/WPA3 Personal"], usize::from(r.secured)) {
-                    r.secured = k == 1;
-                }
-                ui.add_space(4.0);
+    ui::dialog(title).show(ctx, |ui| {
+        if r.hidden {
+            ui.label("Network name");
+            let name = ui.add(egui::TextEdit::singleline(&mut r.ssid).desired_width(280.0)).accessible_name("Network name");
+            if r.ssid.is_empty() {
+                name.request_focus();
             }
-            let asks = !r.hidden || r.secured;
-            if asks {
-                ui.label("Password");
-                let pw = ui.add(egui::TextEdit::singleline(&mut r.password).password(true).desired_width(280.0));
-                if !r.hidden || !r.ssid.is_empty() {
-                    pw.request_focus();
-                }
+            ui.add_space(4.0);
+            ui.label("Security");
+            if let Some(k) = ui::segmented(ui, pal, &["None", "WPA/WPA2/WPA3 Personal"], usize::from(r.secured)) {
+                r.secured = k == 1;
             }
-            ui.add_space(6.0);
-            address_choice(ui, pal, r, n);
-            let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            ui.add_space(6.0);
-            let ready = !r.ssid.trim().is_empty() && (!asks || !r.password.is_empty());
-            ui.horizontal(|ui| {
-                if (ui::action(ui, pal, "Connect").clicked() || enter) && ready {
-                    done = Some(true);
-                }
-                if ui::quiet(ui, pal, "Cancel").clicked() || escape {
-                    done = Some(false);
-                }
-            });
-        },
-    );
+            ui.add_space(4.0);
+        }
+        let asks = !r.hidden || r.secured;
+        if asks {
+            ui.label("Password");
+            let pw = ui.add(egui::TextEdit::singleline(&mut r.password).password(true).desired_width(280.0));
+            let pw = pw.accessible_name("Password");
+            if !r.hidden || !r.ssid.is_empty() {
+                pw.request_focus();
+            }
+        }
+        ui.add_space(6.0);
+        address_choice(ui, pal, r, n);
+        let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        ui.add_space(6.0);
+        let ready = !r.ssid.trim().is_empty() && (!asks || !r.password.is_empty());
+        ui.horizontal(|ui| {
+            if (ui::action(ui, pal, "Connect").clicked() || enter) && ready {
+                done = Some(true);
+            }
+            if ui::quiet(ui, pal, "Cancel").clicked() || escape {
+                done = Some(false);
+            }
+        });
+    });
     done
 }
 
@@ -177,22 +178,23 @@ pub(crate) fn address_choice(ui: &mut egui::Ui, pal: &Palette, r: &mut Request, 
     let seen = yggdrasil_netjoin::mac::seen_by_network(&n.addresses, n.private_wifi, r.real_address);
     let many = seen.len() > 1;
     for (label, mac) in seen {
-        ui.horizontal(|ui| match mac {
-            Some(m) => {
-                let what = if many { format!("{label}: address (MAC) {m}") } else { format!("This computer's Wi-Fi address (MAC): {m}") };
-                ui.label(RichText::new(what).color(pal.dim));
-                if ui::quiet(ui, pal, "Copy").clicked() {
-                    ui.ctx().copy_text(m);
+        let what = match &mac {
+            Some(m) if many => format!("{label}: address (MAC) {m}"),
+            Some(m) => format!("This computer's Wi-Fi address (MAC): {m}"),
+            None if many => format!("{label}: a private address of its own for this network"),
+            None => "A private address of its own for this network (made as it joins)".to_string(),
+        };
+        ui.scope(|ui| {
+            // on one line, wider than the rest of the window, where Settings is wide enough for that
+            ui.set_max_width(ui.ctx().content_rect().width() - 40.0);
+            ui::line(ui, |ui| {
+                ui::words(ui, RichText::new(what).color(pal.dim));
+                if let Some(m) = mac {
+                    if ui::quiet(ui, pal, "Copy").clicked() {
+                        ui.ctx().copy_text(m);
+                    }
                 }
-            }
-            None => {
-                let what = if many {
-                    format!("{label}: a private address of its own for this network")
-                } else {
-                    "A private address of its own for this network (made as it joins)".to_string()
-                };
-                ui.label(RichText::new(what).color(pal.dim));
-            }
+            });
         });
     }
 }
@@ -580,7 +582,7 @@ impl App {
         let mut back = false;
         let mut forget = false;
         // join (or disconnect) and Delete side by side at the top, where they are seen; Delete asks once more
-        ui.horizontal(|ui| {
+        ui::line(ui, |ui| {
             if saved.wifi {
                 if live.is_some() {
                     if ui::quiet(ui, pal, "Disconnect").clicked() {
@@ -598,7 +600,8 @@ impl App {
                     self.net_forget = true;
                 }
             } else {
-                ui.label(if saved.wifi { "Its password and settings go; joining again needs the password." } else { "Its settings go." });
+                let goes = if saved.wifi { "Its password and settings go; joining again needs the password." } else { "Its settings go." };
+                ui::words(ui, RichText::new(goes));
                 if ui.button(RichText::new("Delete").color(pal.red)).clicked() {
                     forget = true;
                 }
@@ -843,7 +846,7 @@ impl App {
         let dirty = d != saved;
         let (mut save, mut rejoin, mut undo) = (false, false, false);
         if dirty {
-            ui.horizontal(|ui| {
+            ui::line(ui, |ui| {
                 if ui::action(ui, pal, "Save").clicked() {
                     save = true;
                 }

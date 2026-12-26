@@ -331,8 +331,12 @@ fn screens_plugged_in_and_out_and_the_windows_move_off() {
     let names: Vec<&str> = c2.state.outputs.iter().map(|o| o.name.as_str()).collect();
     assert_eq!(names, ["HEADLESS-1", "HEADLESS-2"]);
 
-    // on the new screen: a window maximized there, and a floating one in front of it
+    // on the new screen: a window minimized there, one maximized, and a floating one in front of it
     comp.must("pointer 1700 300");
+    let m = c2.window("test.m", "M");
+    c2.draw(&m, (200, 100), RED);
+    let (mx, my, mw, mh) = comp.window("test.m").unwrap().rect();
+    comp.must(&format!("minimize {}", number_of(&comp, "test.m")));
     let b = c2.window("test.b", "B");
     c2.draw(&b, (300, 200), YELLOW);
     comp.must("key super+up");
@@ -345,11 +349,15 @@ fn screens_plugged_in_and_out_and_the_windows_move_off() {
     comp.must("remove-output HEADLESS-2");
     assert_eq!(comp.must("outputs"), ["HEADLESS-1 1280x720 scale=1 at=0,0 logical=1280x720"]);
     assert_eq!(comp.window("test.a").unwrap().rect(), (312, 234, 400, 300));
+    let there = (mx - 1280, my, mw, mh);
+    assert_eq!(comp.window("test.m").unwrap().rect(), there, "the place the minimized one has when it comes back");
     let info = settle(&comp, &mut c2, &b, "test.b", YELLOW);
     assert_eq!(info.rect(), maximized_in((0, 32, 1280, 688)), "maximized in the first screen's free room");
     assert!(info.has("maximized"));
     assert!(comp.ctl("remove-output HEADLESS-1").is_err(), "the last screen stays");
     snapshot!(comp.screenshot("HEADLESS-1"), "outputs-unplugged");
+    comp.must(&format!("activate {}", number_of(&comp, "test.m")));
+    assert_eq!(comp.window("test.m").unwrap().rect(), there, "and has then");
 
     // plugged back in: a name not used before, and the windows stay where they are
     assert_eq!(comp.must("add-output 1024x768@2"), ["HEADLESS-3"]);
@@ -789,4 +797,21 @@ fn windows_on_a_virtual_screen_are_told_its_scale() {
     let shown = told("the other desktop shown");
     assert_eq!(first.0, Some(240), "the window on screen draws at the new scale");
     assert_eq!(shown.1, Some(240), "the one of another desktop, once it is shown");
+}
+
+#[test]
+fn a_lock_is_confirmed_without_a_frame_on_a_virtual_screen() {
+    let _l = limit(60, "a lock beside a virtual screen");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    comp.must("virtual-output add IPAD 800x600 alone");
+    comp.must("refuse-frames IPAD on");
+    let mut l = comp.connect();
+    let mgr: ExtSessionLockManagerV1 = l.globals.bind(&l.qh, 1..=1, ()).unwrap();
+    let lock = mgr.lock(&l.qh, ());
+    let at = Instant::now();
+    l.until("locked", |s| s.locked);
+    assert!(at.elapsed() < Duration::from_millis(700), "not only when the wait for a missing screen is over: {:?}", at.elapsed());
+    assert_eq!(comp.screenshot("IPAD").count((0, 0, 800, 600), (0, 0, 0)), 800 * 600, "its copies are the locked picture");
+    lock.unlock_and_destroy();
+    l.roundtrip();
 }

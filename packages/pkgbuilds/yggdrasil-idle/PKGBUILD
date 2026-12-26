@@ -38,8 +38,11 @@ Type=Application
 Name=Yggdrasil idle watch
 Comment=Logs how long you have been away (observe-only unless idle.conf says mode = act)
 Exec=/usr/bin/yggdrasil-idle
+OnlyShowIn=Yggdrasil;
 NoDisplay=true
 EOT
+  # its unit starts it again after a crash and leaves the lock screen it started alone (the comments in the file)
+  install -Dm644 "$_src/yggdrasil-idle-autostart.conf" "$pkgdir"'/usr/lib/systemd/user/app-yggdrasil\x2didle@autostart.service.d/yggdrasil.conf'
   # the lid's suspend-then-hibernate (Settings > Power > When the lid is closed): asleep 25 minutes, then hibernate (closed 5 min,
   # then 30 min from closing); Settings writes /etc/systemd/sleep.conf.d/50-yggdrasil-lid.conf when the times change
   install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/sleep.conf.d/50-yggdrasil-lid.conf" <<'EOT'

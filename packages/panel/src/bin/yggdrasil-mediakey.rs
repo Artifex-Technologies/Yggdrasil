@@ -1,16 +1,27 @@
 //! yggdrasil-mediakey KEY: what the multimedia keys do, for the session's key bindings: the sound output and the microphone
-//! (wpctl), the music player that is running (its MPRIS interface, through busctl) and the screen brightness (brightnessctl).
-//! The same calls, output and exit codes as the shell script of the same name; the player is found in `busctl --user list`
-//! here, without awk.
+//! (wpctl), the music player that counts (MPRIS: the one the panel shows) and the screen brightness (brightnessctl). The same
+//! calls, output and exit codes as the shell script of the same name, but for the player.
 
+use std::collections::HashMap;
+use std::future::Future;
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use async_io::Timer;
+use futures_lite::{future, StreamExt};
+use zbus::message::Type;
+use zbus::{Connection, MessageStream};
+
+#[path = "../players.rs"]
+mod players;
+use players::{Said, Standing, Status};
 
 const USAGE: &str = "\
 # yggdrasil-mediakey KEY: what the multimedia keys do, for the session's key bindings.
 #
 #   volume-up | volume-down | mute            the sound output (PipeWire, wpctl); the panel shows its own volume pop-up
 #   mic-mute                                   the microphone
-#   play-pause | next | previous | stop        the music player that is running (MPRIS)
+#   play-pause | next | previous | stop        the music player that plays, or played last (MPRIS): the one the panel shows
 #   brightness-up | brightness-down            the screen brightness, 5 % a press (brightnessctl when installed, else
 #                                              the backlight through logind, which the person at the computer may set)
 #   brightness-set PERCENT                     the screen brightness at that percentage (the same way; quick settings' slider)
@@ -199,25 +210,79 @@ fn airplane() -> i32 {
     code
 }
 
-/// The running player's method: nothing (exit 0) when no player is running.
+/// So long is waited for the panel, and for what the players say of themselves: a key acts at once.
+const AT_ONCE: Duration = Duration::from_millis(500);
+/// And so long for the player to do it.
+const DONE: Duration = Duration::from_secs(5);
+
+/// This method of the player that counts: nothing (exit 0) when there is none.
 fn mpris(method: &str) -> i32 {
-    let Some(p) = player() else { return 0 };
-    let mut c = Command::new("busctl");
-    c.args(["--user", "call", &p, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", method]).stdout(Stdio::null());
-    status(&mut c)
+    match zbus::block_on(press(method)) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("yggdrasil-mediakey: {e}");
+            1
+        }
+    }
 }
 
-/// The first bus name in `busctl --user list --no-legend` that starts with org.mpris.MediaPlayer2. (its first field).
-fn player() -> Option<String> {
-    let o = Command::new("busctl").args(["--user", "list", "--no-legend"]).stderr(Stdio::null()).output().ok()?;
-    first_player(&String::from_utf8_lossy(&o.stdout))
+async fn press(method: &str) -> Result<(), String> {
+    // (without a session bus there is no player)
+    let Some(Ok(bus)) = within(DONE, Connection::session()).await else { return Ok(()) };
+    // the player the panel shows; what the players say themselves when it does not answer, or knows of none
+    let panel = "org.yggdrasil.Panel";
+    let shown = within(AT_ONCE, bus.call_method(Some(panel), "/Panel", Some(panel), "MediaPlayer", &())).await;
+    let shown = shown.and_then(Result::ok).and_then(|m| players::read::<String>(&m)).filter(|p| !p.is_empty());
+    let Some(player) = (match shown {
+        Some(player) => Some(player),
+        None => by_themselves(&bus).await.map_err(|e| e.to_string())?,
+    }) else {
+        return Ok(());
+    };
+    let done = bus.call_method(Some(player.as_str()), players::OBJECT, Some(players::PLAYER), method, &());
+    match within(DONE, done).await {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(e)) => Err(format!("{player}: {e}")),
+        None => Err(format!("{player}: no answer")),
+    }
 }
 
-fn first_player(list: &str) -> Option<String> {
-    list.split('\n')
-        .find(|l| l.starts_with("org.mpris.MediaPlayer2."))
-        .and_then(|l| l.split([' ', '\t']).find(|w| !w.is_empty()))
-        .map(str::to_string)
+/// The player that counts by what they say of themselves. All are asked at once, and one that does not answer comes last.
+async fn by_themselves(bus: &Connection) -> zbus::Result<Option<String>> {
+    let driver = "org.freedesktop.DBus";
+    let list = bus.call_method(Some(driver), "/org/freedesktop/DBus", Some(driver), "ListNames", &());
+    let Some(list) = within(AT_ONCE, list).await else { return Ok(None) };
+    let names: Vec<String> = players::read(&list?).unwrap_or_default();
+    let mut heard = MessageStream::from(bus);
+    let (mut all, mut asked) = (vec![], HashMap::new());
+    for name in names.into_iter().filter(|n| players::is_player(n)).take(players::CROWD) {
+        let question = players::question(&name)?;
+        asked.insert(question.primary_header().serial_num(), all.len());
+        all.push((Standing::default(), name));
+        bus.send(&question).await?;
+    }
+    let answers = async {
+        while !asked.is_empty() {
+            let Some(Ok(m)) = heard.next().await else { return };
+            let head = m.header();
+            let Some(n) = head.reply_serial().and_then(|number| asked.remove(&number)) else { continue };
+            let said = players::read::<Said>(&m).filter(|_| m.message_type() == Type::MethodReturn);
+            if let (Some(said), Some(from)) = (said, head.sender()) {
+                all[n].0 = Standing::new(said.status == Some(Status::Playing), &said.track.unwrap_or_default().title, 0, from);
+            }
+        }
+    };
+    within(AT_ONCE, answers).await;
+    Ok(players::counts(all))
+}
+
+/// What comes of this in that time.
+async fn within<T>(time: Duration, what: impl Future<Output = T>) -> Option<T> {
+    let late = async {
+        Timer::after(time).await;
+        None
+    };
+    future::or(async { Some(what.await) }, late).await
 }
 
 fn run(argv: &[&str]) -> i32 {
@@ -244,15 +309,6 @@ fn status(c: &mut Command) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_first_player_on_the_bus() {
-        let list =
-            ":1.5 123 x\norg.freedesktop.Notifications 9 y\norg.mpris.MediaPlayer2.vlc 77 vlc u\norg.mpris.MediaPlayer2.spotify 8 s\n";
-        assert_eq!(first_player(list).as_deref(), Some("org.mpris.MediaPlayer2.vlc"));
-        assert_eq!(first_player("org.mpris.MediaPlayer2 1 x\n x org.mpris.MediaPlayer2.a\n"), None);
-        assert_eq!(first_player(""), None);
-    }
 
     #[test]
     fn brightness_steps_and_never_goes_quite_dark() {

@@ -8,10 +8,16 @@
 # desktop, the clock (which opens the calendar), the notifications button and the test's own add-on; the dock its pinned app and
 # the trash; the pop-up and the kept list the notification; every button the "click" action; that a reader's click on the
 # start button opens the start menu; that the reader's focus follows the arrow keys along Fylgja's section titles; that
-# Fylgja's Wallpaper section lists its pictures, the one in use as "current"; and, in the Windows-style layout, that quick
-# settings (opened by the call Super+A makes) is a dialog whose tiles, arrows and sliders say what they are and their state,
-# with the made-up Wi-Fi, Bluetooth and sound of tests/screenshots/panel-fixture.json (YGGDRASIL_PANEL_FIXTURE, which only a
-# debug build reads), and that a reader's click on the Wi-Fi arrow opens the Wi-Fi page with its networks.
+# Fylgja's Wallpaper section lists its pictures, the one in use as "current"; that a question which waits for an answer has its
+# buttons in the kept list, where a reader's click answers it at once, and the keyboard once it was there to be read
+# (YGGDRASIL_PANEL_SEEN_MS makes that three seconds here; a debug build alone reads it), for as long as its program waits; that a
+# text longer than its row is read whole, and has a caret in the open list that a reader's click and the keyboard press; that the
+# arrow of a bar with more on it than it has room for says how many things are behind it and whether its list is open, that the
+# list has them by name, a reader's click on one is a click on its pill and the reader follows the keys along them, and that the sign
+# of a shared screen is on that bar; and, in the Windows-style layout, that quick settings (opened by the call Super+A makes) is a
+# dialog whose tiles, arrows and sliders say what they are and their state, with the made-up Wi-Fi, Bluetooth and sound of
+# tests/screenshots/panel-fixture.json (YGGDRASIL_PANEL_FIXTURE, which only a debug build reads), and that a reader's click on the
+# Wi-Fi arrow opens the Wi-Fi page with its networks.
 #
 #   tests/a11y/panel_a11y.sh [path/to/yggdrasil-panel]
 #       default panel: target/debug/yggdrasil-panel; Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else
@@ -19,10 +25,12 @@
 #
 # It never touches the running desktop: every program starts from an empty environment with the test's own runtime folder,
 # Wayland socket, home folder, session bus (no service activation) and accessibility bus, no system bus, GSettings in memory
-# (never dconf), an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and
-# an add-on folder of the test's own (YGGDRASIL_PANEL_ADDONS: the computer's bar add-ons are never run, nor reach the network).
+# (never dconf), an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and of
+# /proc (YGGDRASIL_PANEL_PROC: a full drive of the computer's brings no pop-up), and a folder of integration files of the test's
+# own (YGGDRASIL_PANEL_ADDONS: the computer's bar add-ons are never run, nor reach the network, and a warning of its security
+# monitor brings no pop-up).
 # Whatever is left running at the end is found by its runtime folder and ended.
-# Needs dbus-daemon, busctl, at-spi2-core and python-dbus.
+# Needs dbus-daemon, busctl, notify-send (libnotify), at-spi2-core and python-dbus.
 # Exit status: 0 passed, 1 failed, 2 something needed is missing.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -34,12 +42,12 @@ libexec() { local d; for d in /usr/lib /usr/libexec /usr/lib/at-spi2-core; do [ 
 launcher=$(libexec at-spi-bus-launcher)
 registry=$(libexec at-spi2-registryd)
 [ -n "$launcher" ] && [ -n "$registry" ] || { echo "panel_a11y.sh: needs at-spi2-core (at-spi-bus-launcher, at-spi2-registryd)"; exit 2; }
-for t in dbus-daemon busctl python3; do command -v "$t" > /dev/null || { echo "panel_a11y.sh: needs $t"; exit 2; }; done
+for t in dbus-daemon busctl notify-send python3; do command -v "$t" > /dev/null || { echo "panel_a11y.sh: needs $t"; exit 2; }; done
 python3 -I -c 'import dbus' 2> /dev/null || { echo "panel_a11y.sh: needs python-dbus"; exit 2; }
 
 # short: a socket's path must fit in 108 bytes
 W=$(mktemp -d "${TMPDIR:-/tmp}/ygg-a11y.XXXXXX")
-mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/home/.local/share/applications" "$W/input" "$W/addons"
+mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/home/.local/share/applications" "$W/input" "$W/proc" "$W/addons"
 chmod 0700 "$W/run"
 S=unix:path=$W/bus
 # an array, not a function: a program started in the background with it has its own pid in $! (a function would run in a
@@ -107,16 +115,19 @@ ctl() { "${in_test[@]}" "$comp" ctl --socket "$ctl_sock" "$@"; }
 # the dock: one app pinned, the test's own
 printf 'ygg-a11y-test\n' > "$W/home/.config/yggdrasil/dock"
 printf '[Desktop Entry]\nType=Application\nName=Test App\nExec=true\n' > "$W/home/.local/share/applications/ygg-a11y-test.desktop"
-# the notch's wallpapers: a folder of the test's own (its pictures need not load: a reader hears their names), one in use
+# the notch's wallpapers: a folder of the test's own (its pictures need not load: a reader hears their names), one in use, which
+# has a title
 mkdir -p "$W/home/Walls"
 : > "$W/home/Walls/a-test.png"
 : > "$W/home/Walls/b-test.png"
+printf 'title = The Castle\n' > "$W/home/Walls/b-test.txt"
 printf 'folder = %s\n' "$W/home/Walls" > "$W/home/.config/yggdrasil/wallpapers.conf"
 printf '%s\n' "$W/home/Walls/b-test.png" > "$W/home/.config/yggdrasil/wallpaper"
 # the bar: one add-on, the test's own, with a fixed text (nothing run)
 printf 'kind = bar-item\nname = Test add-on\ntext = 42\n' > "$W/addons/ygg-a11y-test.conf"
-"${in_test[@]}" WAYLAND_DISPLAY="$sock" YGGDRASIL_PANEL_INPUT="$W/input" YGGDRASIL_PANEL_ADDONS="$W/addons" \
-    YGGDRASIL_PANEL_FIXTURE="$repo/tests/screenshots/panel-fixture.json" XDG_CURRENT_DESKTOP=Yggdrasil "$panel" > "$W/panel.log" 2>&1 &
+"${in_test[@]}" WAYLAND_DISPLAY="$sock" YGGDRASIL_PANEL_INPUT="$W/input" YGGDRASIL_PANEL_PROC="$W/proc" YGGDRASIL_PANEL_ADDONS="$W/addons" \
+    YGGDRASIL_PANEL_FIXTURE="$repo/tests/screenshots/panel-fixture.json" YGGDRASIL_PANEL_SEEN_MS=3000 XDG_CURRENT_DESKTOP=Yggdrasil \
+    "$panel" > "$W/panel.log" 2>&1 &
 panel_pid=$!
 pids+=($!)
 up=""
@@ -206,9 +217,150 @@ for _ in $(seq 50); do
     walk > "$W/tree" 2> /dev/null && grep -q 'list "Fylgja, Wallpaper"' "$W/tree" && break
     sleep 0.1
 done
-check "the wallpaper in use says so" under 'list "Fylgja, Wallpaper"' 'list item "b-test, current" - Wallpaper actions=click'
+check "the wallpaper in use says so" under 'list "Fylgja, Wallpaper"' 'list item "The Castle, current" - Wallpaper actions=click'
 check "another wallpaper does not" under 'list "Fylgja, Wallpaper"' 'list item "a-test" - Wallpaper actions=click'
 ctl key Escape > /dev/null
+
+# questions that wait for an answer, asked as the firewall does (YGG-516): each one's buttons are in the kept list for as long as
+# its program waits, a reader's click answers it, and the reader follows the keyboard onto them
+ask() { # ask NAME: its program is $asker (it waits a minute at most, as the firewall's does five), the answer goes to $W/NAME
+    "${in_test[@]}" timeout 60 notify-send -t 0 -a "A11y test" -h boolean:suppress-sound:true -A yes=Yes -A no=No \
+        "$1" "A question for the screen reader" > "$W/$1" 2> /dev/null &
+    asker=$!
+    pids+=($!)
+}
+# kept PATTERN: a line under one of the kept notifications, eight spaces in (the pop-ups' buttons are not)
+kept() { awk '$0 == "    list \"Kept notifications\"" { on = 1; next } /^    [^ ]/ { on = 0 } on' "$W/tree" | grep -qxF -- "        $1"; }
+tree_until() { # tree_until COMMAND...: reads the tree until the command succeeds, 5 s at most
+    for _ in $(seq 25); do walk > "$W/tree" 2> /dev/null && "$@" && return; sleep 0.2; done
+    return 1
+}
+gone() { ! kept "$1"; }
+ask first
+first=$asker
+check "a waiting question's button in the kept list" tree_until kept 'button "Yes" - A11y test: first actions=click'
+check "and its other one" kept 'button "No" - A11y test: first actions=click'
+# in the kept list, not on the pop-up; a reader's click names its button, so it does not have to wait like any other press
+walk --press "Yes" "Kept notifications"
+wait "$first"
+check "a reader's click there answers it at once ($(cat "$W/first"))" [ "$(cat "$W/first")" = yes ]
+check "its buttons are gone" tree_until gone 'button "Yes" - A11y test: first actions=click'
+ask second
+second=$asker
+tree_until kept 'button "No" - A11y test: second actions=click'
+bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 3 > /dev/null
+for _ in $(seq 50); do [ "$(ctl focus | cut -f1,2)" = "$start_menu" ] && break; sleep 0.1; done
+ctl key Down > /dev/null
+ctl key Right > /dev/null
+for _ in $(seq 50); do
+    reader=$(walk --focused 2> /dev/null)
+    [ "$reader" = 'button "No"' ] && break
+    sleep 0.1
+done
+check "the reader's focus on the button the keyboard is on (${reader:-nothing})" [ "$reader" = 'button "No"' ]
+sleep 4
+ctl key Return > /dev/null
+wait "$second"
+check "Enter answers it ($(cat "$W/second"))" [ "$(cat "$W/second")" = no ]
+ctl key Escape > /dev/null
+ask third
+tree_until kept 'button "Yes" - A11y test: third actions=click'
+kill "$asker"
+check "no buttons once the program that asked is gone" tree_until gone 'button "Yes" - A11y test: third actions=click'
+check "and the notification still there" grep -q '^      list item "A11y test: third"' "$W/tree"
+
+# a text longer than its row in the list (YGG-550): a reader has all of it in any case; in the open list its caret says whether the
+# row shows it all, and the reader follows the keyboard onto it
+long="The update was cut short, and this computer may not start again before it is repaired: do not switch it off until then"
+bus call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Notify 'susssasa{sv}i' \
+    "Long test" 0 "" "Warning" "$long" 0 2 urgency y 0 suppress-sound b true 0 > /dev/null
+caret() { kept "button \"Whole text, $1\" - Long test: Warning actions=click"; }
+no_caret() { ! caret hidden && ! caret shown; }
+whole_text() { grep -qxF "      list item \"Long test: Warning\" - $long" "$W/tree"; }
+check "the whole of a long text" tree_until whole_text
+check "no caret while no list is open" no_caret
+bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 3 > /dev/null
+check "its caret in the open list" tree_until caret hidden
+walk --press "Whole text, hidden" "Kept notifications"
+check "a reader's click there opens its row out" tree_until caret shown
+for _ in $(seq 50); do [ "$(ctl focus | cut -f1,2)" = "$start_menu" ] && break; sleep 0.1; done
+ctl key Down > /dev/null
+for _ in $(seq 50); do
+    reader=$(walk --focused 2> /dev/null)
+    [ "$reader" = 'button "Whole text, shown"' ] && break
+    sleep 0.1
+done
+check "the reader's focus on the caret the keyboard is on (${reader:-nothing})" [ "$reader" = 'button "Whole text, shown"' ]
+ctl key Return > /dev/null
+check "Enter closes the row" tree_until caret hidden
+check "with the whole text still there for the reader" whole_text
+ctl key Escape > /dev/null
+check "no caret once the list is closed" tree_until no_caret
+
+# more on the bar than it has room for (YGG-585): on a small screen two add-ons with texts too long for it and one that wants
+# attention, which go behind the arrow with the one from the start, and the sign of a shared screen, which a line in bar-hidden does
+# not take away
+ctl resize HEADLESS-1 1024x768 > /dev/null
+printf 'screen-sharing\n' > "$W/home/.config/yggdrasil/bar-hidden"
+printf '{"text": "Sharing", "state": "alert"}\n' > "$W/sharing.json"
+printf 'kind = bar-item\nname = Screen sharing\nfile = %s\n' "$W/sharing.json" > "$W/addons/screen-sharing.conf"
+printf '#!/bin/sh\n: > "%s"\n' "$W/opened" > "$W/open"
+chmod +x "$W/open"
+printf '{"text": "Almost full", "state": "warn"}\n' > "$W/first.json"
+printf 'kind = bar-item\nname = First\nfile = %s\nopen = %s\n' "$W/first.json" "$W/open" > "$W/addons/crowd-1.conf"
+for n in 2 3; do printf 'kind = bar-item\nname = Number %s\ntext = %s\n' "$n" "as much text as an add-on may have here" > "$W/addons/crowd-$n.conf"; done
+bar() { under 'tool bar "Top bar"' "$1"; }
+behind="4 more items, 1 needs attention"
+arrow="toggle button \"$behind\" - What the bar has no room for"
+open_list() { walk --states 2> /dev/null | grep -qxF "      $arrow [pressed] actions=click"; }
+closed_list() { walk --states 2> /dev/null | grep -qxF "      $arrow actions=click"; }
+until_true() { for _ in $(seq 25); do "$@" && return; sleep 0.2; done; return 1; }
+check "the arrow of a crowded bar says how many are behind it" tree_until bar "$arrow actions=click"
+echo "What a screen reader finds of a crowded bar:"
+sed -n '/^    tool bar "Top bar"/,/^    [^ t]/p' "$W/tree"
+check "the sign of a shared screen is beside it" bar 'button "Screen sharing, Sharing" - Opens its details actions=click'
+check "its list is closed, it says" closed_list
+walk --press "$behind"
+check "a reader's click on it opens the list, with its rows by name" tree_until under 'menu "More items"' 'menu item "First, Almost full" actions=click'
+check "and the others in it" under 'menu "More items"' 'menu item "Test add-on, 42" actions=click'
+check "its list is open, it says" open_list
+walk --press "$behind"
+check "a second click closes it" until_true closed_list
+walk --press "$behind"
+tree_until under 'menu "More items"' 'menu item "First, Almost full" actions=click'
+walk --press "First, Almost full"
+check "a reader's click on a row is a click on its pill" until_true [ -e "$W/opened" ]
+check "and closes the list" until_true closed_list
+walk --press "$behind"
+for _ in $(seq 50); do [ "$(ctl focus | cut -f1,2)" = "$start_menu" ] && break; sleep 0.1; done
+ctl key End > /dev/null
+on_row() { reader=$(walk --focused 2> /dev/null); [ "$reader" = "$1" ]; }
+until_true on_row 'menu item "Test add-on, 42"'
+check "the reader's focus on the row the keys moved to (${reader:-nothing})" [ "$reader" = 'menu item "Test add-on, 42"' ]
+for x in 500 501; do ctl pointer "$x" 400 > /dev/null; done
+until_true on_row ""
+check "none once the pointer moves over the list (${reader:-nothing})" [ -z "$reader" ]
+ctl key End > /dev/null
+until_true on_row 'menu item "Test add-on, 42"'
+ctl key Escape > /dev/null
+check "Escape closes the list" until_true closed_list
+until_true on_row ""
+check "no focus left in the panel then (${reader:-nothing})" [ -z "$reader" ]
+walk --press "$behind"
+until_true open_list
+ctl key End > /dev/null
+until_true on_row 'menu item "Test add-on, 42"'
+ctl resize HEADLESS-1 1024x760 > /dev/null # the bar is made anew, and the list goes with it
+until_true closed_list
+walk --press "$behind"
+until_true open_list
+on_row ""
+check "opened anew the list has no row lit (${reader:-nothing})" [ -z "$reader" ]
+rm "$W"/addons/crowd-*.conf
+no_arrow() { ! grep -qE 'more items?|"More items"' "$W/tree"; }
+check "no arrow and no list once there is room for everything" tree_until no_arrow
+check "but the sign" bar 'button "Screen sharing, Sharing" - Opens its details actions=click'
+ctl resize HEADLESS-1 1920x1080 > /dev/null
 
 # quick settings (the Windows-style layout, YGG-20): the panel follows panel.conf at once; the D-Bus call Super+A makes opens it
 printf 'layout = windows\n' > "$W/home/.config/yggdrasil/panel.conf"

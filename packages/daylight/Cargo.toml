@@ -1,0 +1,28 @@
+[package]
+name = "yggdrasil-daylight"
+version = "0.1.0"
+edition = "2021"
+description = "Wallpapers that go through the day: day files (one drawing, twelve lights), and where sun and moon stand"
+license = "MPL-2.0"
+
+[lib]
+name = "yggdrasil_daylight"
+path = "src/lib.rs"
+
+[dependencies]
+# where the weather keeps its place (~/.config/yggdrasil/weather.json), and the time zone's city
+yggdrasil-conf = { path = "../yggdrasil-conf" }
+# a day file is gzip with a head in JSON (all three are in the tree of the panel, the lock screen and Settings already)
+flate2 = "1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# how far the clock is ahead of UTC, and opening a file without following a link
+libc = "0.2"
+
+[dev-dependencies]
+# examples/frames.rs: pictures to look at, and the processor's time
+png = "0.18"
+
+# as the panel is built
+[profile.release]
+opt-level = 2

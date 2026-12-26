@@ -1,7 +1,8 @@
 //! systemd-boot (YGG-443): an OS whose integration file says `boot_loader = systemd-boot` starts through systemd-boot and
 //! unified kernel images (UKIs: kernel, start-up image and command line in one EFI program) that mkinitcpio builds from the
-//! OS's own presets. $BOOT is /boot: the EFI partition itself, or a boot partition (XBOOTLDR) with the EFI partition at /efi
-//! (install.rs, `Layout`). What the installer does for it, beside what every install does:
+//! OS's own presets, or that the OS's own hook after mkinitcpio's image makes, for presets that name none. $BOOT is /boot: the
+//! EFI partition itself, or a boot partition (XBOOTLDR) with the EFI partition at /efi (install.rs, `Layout`). What the
+//! installer does for it, beside what every install does:
 //!
 //! - step 1, for an encrypted disk: the medium's start-up images must be built with systemd (`medium_builds_with_systemd`);
 //! - step 3, for an encrypted disk: the password's key slot has cryptsetup's own threads and memory (GRUB's limits are for
@@ -11,19 +12,20 @@
 //!   /etc/crypttab's line for it, which sd-encrypt copies into every image, and no key file (install.rs, `encryption_setup`);
 //! - step 7, before the images: the presets must make a UKI where loader.conf's default finds it (`uki_presets`); for an
 //!   encrypted disk every image they build must have the systemd and sd-encrypt hooks (`images_open_the_disk`); on an EFI
-//!   partition made or formatted now, `bootctl install` runs beside the image builds (`bootctl`);
-//! - step 7, after them: every preset made its UKI (`ukis_made`); on an EFI partition made or formatted now, the program
-//!   there checked, the menu's settings and systemd-boot's update unit (`loader_settings`);
+//!   partition made or formatted now, `bootctl install` (`bootctl`), the check of the program it put there, the menu's settings
+//!   and systemd-boot's update unit (`loader_settings`);
+//! - step 7, after them: every preset has its UKI (`ukis_made`);
 //! - step 9, after the Install click: on an EFI partition kept as it is (Windows', or another system's), what an earlier
 //!   install of the same OS left there goes, systemd-boot's program is copied there by hand (`kept_esp`: bootctl would also
 //!   replace the firmware's fallback copy, which is the other system's) and `loader_settings` follows. Nothing there changes
 //!   before the click, as another system may start from it. Then the firmware's boot entry (install.rs, `boot_entry`). There
 //!   is no GRUB menu to write, and Windows needs no entry of ours: systemd-boot lists Windows' boot manager by itself;
-//! - step 9, for an OS that asks for Secure Boot on a computer that allows it (secure_boot.rs, `systemd_boot_files`): the
-//!   program on the EFI partition (put there by bootctl or `kept_esp`, and checked against `source`) and its fallback copy
-//!   signed where they are, the new system's program signed to `PROGRAM_SIGNED` (which bootctl copies from then on), the
-//!   unified kernel images and memtest. Nothing of it is checked by the firmware before the keys are enrolled, at the first
-//!   start;
+//! - step 9, for an OS that asks for Secure Boot on a computer that allows it (secure_boot.rs): the new system's program signed
+//!   to `PROGRAM_SIGNED` (which bootctl copies from then on), and that copy put on the EFI partition over the program and its
+//!   fallback copy (`signed_program`). Nothing that lies on /boot or on the EFI partition is ever read to be signed. The
+//!   images are the OS's own to build and to sign, and memtest too: its last checks do both once the keys are there, and
+//!   after them everything a start may start must be found signed (install.rs, `secure_boot_check`). Nothing of it is checked
+//!   by the firmware before the keys are enrolled, at the first start;
 //! - the end of step 9, for an encrypted disk: the install key's slot is removed and the key forgotten, so the password's is
 //!   the disk's only slot (install.rs, `remove_install_key`).
 
@@ -42,12 +44,14 @@ pub const PROGRAM: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
 pub const PROGRAM_SIGNED: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed";
 /// Its place on the EFI partition.
 pub const ON_ESP: &str = "EFI/systemd/systemd-bootx64.efi";
+/// The firmware's fallback copy there, which bootctl install writes too.
+pub const FALLBACK: &str = "EFI/BOOT/BOOTX64.EFI";
 /// The file the firmware's boot entry starts (efibootmgr -l).
 pub const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 /// The unit that puts a newer systemd-boot on the EFI partition at the start after systemd was updated.
 pub const UPDATE_UNIT: &str = "systemd-boot-update.service";
-/// Where the main unified kernel images are (the OS's presets' `default_uki`, `<id>-<kernel>.efi`), and where an OS's snapshot
-/// entries keep theirs (docs/CONTRACTS.md, "systemd-boot installs").
+/// Where the main unified kernel images are (`<id>-<kernel>.efi`: the OS's presets' `default_uki`, or its hook's), and where an
+/// OS's snapshot entries keep theirs (docs/CONTRACTS.md, "systemd-boot installs").
 pub const UKIS: &str = "/boot/EFI/Linux";
 pub const SNAPSHOT_UKIS: &str = "/boot/snapshots";
 
@@ -156,8 +160,9 @@ impl Ctx<'_> {
 
     /// Before the images are built: every preset of the new system (/etc/mkinitcpio.d/*.preset, which the OS's clean-up
     /// writes; the installer never does) makes a UKI at /boot/EFI/Linux/<id>-*.efi, where loader.conf's default finds it,
-    /// and the folder of its start-up image is there (mkinitcpio refuses an image whose folder is missing). Each preset's
-    /// name and UKI, for `ukis_made`.
+    /// or names only a start-up image, from which the OS's own hook after mkinitcpio's image makes the UKI
+    /// <id>-<the preset's name>.efi there; and the folder of its start-up image is there (mkinitcpio refuses an image whose
+    /// folder is missing). Each preset's name and UKI, for `ukis_made`.
     pub(crate) fn uki_presets(&mut self) -> R<Vec<(String, String)>> {
         let dir = self.t("/etc/mkinitcpio.d");
         let mut names: Vec<String> =
@@ -172,10 +177,13 @@ impl Ctx<'_> {
         for name in names {
             let text = read_text(&py::join(&dir, &name))?;
             let named = |u: &String| u.strip_prefix(&folder).and_then(|k| k.strip_suffix(".efi")).is_some_and(|k| !k.contains('/'));
-            let Some(uki) = preset_value(&text, "default_uki").filter(named) else {
-                return stop(format!("{none}: {name} has no default_uki at {folder}<kernel>.efi"));
+            let image = preset_value(&text, "default_image");
+            let uki = match preset_value(&text, "default_uki") {
+                Some(uki) if named(&uki) => uki,
+                None if image.is_some() => format!("{folder}{}.efi", &name[..name.len() - ".preset".len()]),
+                _ => return stop(format!("{none}: {name} has no default_uki at {folder}<kernel>.efi")),
             };
-            if let Some(image) = preset_value(&text, "default_image") {
+            if let Some(image) = image {
                 let parent = py::dirname(&image);
                 if !py::isdir(&self.t(&parent)) {
                     return stop(format!("the start-up preset {name} puts its image in {parent}, which is not there"));
@@ -186,8 +194,9 @@ impl Ctx<'_> {
         Ok(ukis)
     }
 
-    /// After the builds: every preset made its UKI. One whose PRESETS leaves out `default` builds none, and mkinitcpio still
-    /// exits 0: the new system would not be in the menu.
+    /// After the builds: every preset has its UKI. One whose PRESETS leaves out `default` builds none, and mkinitcpio still
+    /// exits 0, as it does for one that names none on an OS without a hook that makes it: the new system would not be in the
+    /// menu.
     pub(crate) fn ukis_made(&self, ukis: &[(String, String)]) -> R<()> {
         match ukis.iter().find(|(_, uki)| !py::isfile(&self.t(uki))) {
             Some((name, uki)) => stop(format!("the start-up preset {name} made no unified kernel image at {uki}")),
@@ -195,16 +204,30 @@ impl Ctx<'_> {
         }
     }
 
-    /// `bootctl install` for an EFI partition made or formatted now, as the job beside the image builds: no firmware variable
-    /// (the boot entry waits for the Install click), no random seed (systemd-boot-random-seed.service writes it at the first
-    /// start) and no entry folder (UKIs need none). It also writes the firmware's fallback copy (EFI/BOOT/BOOTX64.EFI).
-    pub(crate) fn bootctl(&self) -> Vec<Vec<String>> {
+    /// The file the images of kernel BASE are built from, as its preset names it (`default_kver`, else `ALL_kver`): a copy the
+    /// OS keeps in /boot, or on /, which is encrypted when the disk is. /boot/vmlinuz-BASE for a preset that names no file, or
+    /// the package's own.
+    pub(crate) fn kernel_copy(&self, base: &str) -> String {
+        let preset = read_text(&self.t(&format!("/etc/mkinitcpio.d/{base}.preset"))).unwrap_or_default();
+        preset_value(&preset, "default_kver")
+            .or_else(|| preset_value(&preset, "ALL_kver"))
+            .filter(|k| k.starts_with('/') && !k.starts_with("/usr/lib/modules/") && !k.split('/').any(|c| c == ".."))
+            .unwrap_or_else(|| format!("/boot/vmlinuz-{base}"))
+    }
+
+    /// `bootctl install` for an EFI partition made or formatted now, before the images and not beside them: an OS's hook that
+    /// makes the UKIs may ask the file system of /boot whether it is sound, which it cannot say while another program writes
+    /// there. No firmware variable (the boot entry waits for the Install click), no random seed
+    /// (systemd-boot-random-seed.service writes it at the first start) and no entry folder (UKIs need none). It also writes the
+    /// firmware's fallback copy (EFI/BOOT/BOOTX64.EFI).
+    pub(crate) fn bootctl(&mut self) -> R<()> {
         let mut argv = vec!["bootctl".to_string(), "install".into(), format!("--esp-path={}", self.layout.esp)];
         if let Some(boot) = self.layout.xbootldr {
             argv.push(format!("--boot-path={boot}"));
         }
         argv.extend(strings(&["--variables=no", "--random-seed=no", "--make-entry-directory=no"]));
-        vec![argv]
+        self.inside(&argv, None, true)?;
+        Ok(())
     }
 
     /// What bootctl copies onto the EFI partition, so what systemd-boot's program there is to be: the new system's signed copy
@@ -264,6 +287,17 @@ impl Ctx<'_> {
         }
         write_synced(&format!("{esp}/{ON_ESP}"), &program)?;
         write_synced(&format!("{esp}/loader/entries.srel"), b"type1\n")
+    }
+
+    /// Under Secure Boot (step 9), once the new system's program is signed (`PROGRAM_SIGNED`): that copy in the program's place on the
+    /// EFI partition, as bootctl puts it there at every later update, and in the fallback copy's when bootctl wrote one (`fallback`).
+    pub(crate) fn signed_program(&self, fallback: bool) -> R<()> {
+        let program = std::fs::read(self.t(PROGRAM_SIGNED)).map_err(|e| py::oserror(&e, PROGRAM_SIGNED))?;
+        let esp = self.t(self.layout.esp);
+        if fallback {
+            write_synced(&format!("{esp}/{FALLBACK}"), &program)?;
+        }
+        write_synced(&format!("{esp}/{ON_ESP}"), &program)
     }
 
     /// After bootctl (step 7), or after `kept_esp` (step 9), and before Secure Boot's signatures (also step 9): systemd-boot's

@@ -30,7 +30,7 @@ pub struct Facts {
     pub in_archive: bool,
     /// The folder is the trash: nothing is made in it (the New button gives way to the trash's Empty button).
     pub in_trash: bool,
-    /// The folder is the trash or a folder opened from it: Cut and Paste are not there, and Delete is for good.
+    /// The folder is a trash or a folder opened from it: Cut, Paste and Rename are not there, and Delete is for good.
     pub inside_trash: bool,
 }
 
@@ -48,7 +48,7 @@ pub fn enabled(c: Command, f: &Facts) -> bool {
         Command::Delete => writable && f.selected > 0,
         Command::Copy => files && f.selected > 0,
         Command::Paste => writable && !f.inside_trash && f.clipboard,
-        Command::Rename => writable && f.selected == 1,
+        Command::Rename => writable && !f.inside_trash && f.selected == 1,
         Command::Share => false,
         // only in the trash folder itself, where each item has its record (the bar draws it nowhere else)
         Command::Restore => writable && f.in_trash && f.selected > 0,
@@ -123,11 +123,12 @@ mod tests {
     }
 
     #[test]
-    fn cut_and_paste_are_not_in_the_trash_and_restore_is_only_in_its_top_folder() {
+    fn cut_paste_and_rename_are_not_in_the_trash_and_restore_is_only_in_its_top_folder() {
         let top = Facts { in_trash: true, inside_trash: true, selected: 2, clipboard: true, ..Default::default() };
         let deeper = Facts { in_trash: false, ..top };
         for f in [top, deeper] {
             assert!(!enabled(Command::Cut, &f) && !enabled(Command::Paste, &f));
+            assert!(!enabled(Command::Rename, &Facts { selected: 1, ..f }), "an item's record is found by its name (YGG-368)");
             assert!(enabled(Command::Copy, &f) && enabled(Command::Delete, &f));
         }
         assert!(enabled(Command::Restore, &top) && !enabled(Command::Restore, &deeper), "a folder's contents have no records");

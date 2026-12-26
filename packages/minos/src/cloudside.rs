@@ -1,15 +1,20 @@
 //! Cloud Storage in the sidebar (YGG-170): every cloud drive Settings > Cloud Storage keeps
 //! (`yggdrasil_clouddrives`), with its state. The list is read again when the settings folder changes (Settings wrote it); whether
-//! a drive is mounted is read from /proc/self/mountinfo by a thread every few seconds, and only a change wakes the window.
+//! a drive is mounted is read from /proc/self/mountinfo by a thread every few seconds, and only a change wakes the window. The same
+//! thread counts now and then how many files are not in it yet, and looks after Proton Drive, whose row is in main.rs.
 //! Mounting and unmounting go through the drive's systemd user unit, on a thread. What a mounted drive holds is asked of rclone
 //! (`rclone about`, YGG-182) on a thread of its own, at most every five minutes a drive, and shown as its row's bar.
 
 use super::*;
+use minos_core::drives::{self, CloudDrive};
+use minos_core::held;
 use std::sync::Mutex;
 use yggdrasil_clouddrives::{self as cd, Drive, Kind, Sys};
 
 /// How often the mount table is looked at while there are remotes to watch.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
+/// How often the files that are not in a drive yet are counted while nothing else changed.
+const COUNT_EVERY: Duration = Duration::from_secs(30);
 /// How often a mounted drive is asked what it holds (it goes to the service).
 const USAGE_EVERY: Duration = Duration::from_secs(5 * 60);
 
@@ -20,6 +25,27 @@ enum Msg {
     Done(String, Result<(), String>),
     /// What a drive holds (None: its service does not say).
     Usage(String, Option<cd::Usage>),
+    /// Proton Drive was mounted or went away.
+    Proton,
+    /// What the watcher found out about the drive with this label.
+    Found(String, Found),
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Found {
+    /// Why it stays off, from the step before its mount.
+    why: Option<String>,
+    /// The files that are not in it yet.
+    not_in: held::NotIn,
+}
+
+/// What the watcher looks at.
+#[derive(Clone, Default)]
+struct Watched {
+    /// The remotes from the list.
+    drives: Vec<Drive>,
+    /// Whether Proton Drive was added; None while there is nothing of it to look at.
+    proton: Option<bool>,
 }
 
 pub(crate) struct CloudDrives {
@@ -31,16 +57,19 @@ pub(crate) struct CloudDrives {
     errors: BTreeMap<String, String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
-    /// The mount points the watcher looks for (shared with it); its thread starts with the first remote.
-    watched: Arc<Mutex<Vec<PathBuf>>>,
+    /// What the watcher looks at (shared with it); its thread starts with the first remote or with Proton Drive.
+    watched: Arc<Mutex<Watched>>,
     watcher: bool,
+    proton_moved: bool,
+    /// By the drive's label, Proton Drive among them.
+    found: BTreeMap<String, Found>,
     /// What each mounted drive holds, and when each was last asked.
     usage: BTreeMap<String, cd::Usage>,
     asked: BTreeMap<String, Instant>,
 }
 
 impl CloudDrives {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(proton_added: bool) -> Self {
         let (tx, rx) = channel();
         let mut c = CloudDrives {
             list: vec![],
@@ -51,10 +80,13 @@ impl CloudDrives {
             rx,
             watched: Default::default(),
             watcher: false,
+            proton_moved: false,
+            found: BTreeMap::new(),
             usage: BTreeMap::new(),
             asked: BTreeMap::new(),
         };
         c.reload_list();
+        c.watch_proton(proton_added);
         c.mounted = cd::mount_points(&cd::Real.mountinfo()).into_iter().filter(|m| c.list.iter().any(|d| d.path() == m)).collect();
         c
     }
@@ -62,36 +94,37 @@ impl CloudDrives {
     /// Reads the list again (Settings changed it).
     pub(crate) fn reload_list(&mut self) {
         self.list = cd::load(&cd::Paths::user()).into_iter().filter(|d| !d.is_proton()).collect();
-        let points: Vec<PathBuf> =
-            self.list.iter().filter(|d| matches!(d.kind, Kind::Remote { .. })).map(|d| d.path().to_path_buf()).collect();
         if let Ok(mut w) = self.watched.lock() {
-            *w = points;
+            w.drives = self.list.iter().filter(|d| matches!(d.kind, Kind::Remote { .. })).cloned().collect();
         }
         self.errors.retain(|n, _| self.list.iter().any(|d| d.name == *n));
     }
 
-    /// Starts the mount watcher once there is a remote to watch.
+    /// Has Proton Drive looked after once it was added, or while files of it still wait on this computer.
+    pub(crate) fn watch_proton(&mut self, added: bool) {
+        if let Ok(mut w) = self.watched.lock() {
+            let waits = || CloudDrive::new(proton_drive()).is_some_and(|d| d.places.iter().any(|p| p.is_dir()));
+            w.proton = (added || waits()).then_some(added);
+        }
+    }
+
+    /// Starts the watcher once there is something to watch.
     fn ensure_watcher(&mut self, ctx: &egui::Context) {
-        if self.watcher || !self.list.iter().any(|d| matches!(d.kind, Kind::Remote { .. })) {
+        if self.watcher || self.watched.lock().is_ok_and(|w| w.drives.is_empty() && w.proton.is_none()) {
             return;
         }
         self.watcher = true;
         let (tx, watched, c) = (self.tx.clone(), self.watched.clone(), ctx.clone());
-        let mut last = self.mounted.clone();
+        let mut watch = Watch::new(self.mounted.clone());
         std::thread::spawn(move || loop {
-            std::thread::sleep(WATCH_EVERY);
-            let points = watched.lock().map(|w| w.clone()).unwrap_or_default();
-            if points.is_empty() {
-                continue;
-            }
-            let now: Vec<PathBuf> = cd::mount_points(&cd::Real.mountinfo()).into_iter().filter(|m| points.contains(m)).collect();
-            if now != last {
-                last = now.clone();
-                if tx.send(Msg::Mounted(now)).is_err() {
+            let w = watched.lock().map(|w| w.clone()).unwrap_or_default();
+            for msg in watch.look(&w) {
+                if tx.send(msg).is_err() {
                     return;
                 }
                 c.request_repaint();
             }
+            std::thread::sleep(WATCH_EVERY);
         });
     }
 
@@ -101,7 +134,13 @@ impl CloudDrives {
         let (mut open, mut say) = (None, None);
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Mounted(now) => self.mounted = now,
+                Msg::Mounted(now) => {
+                    // one that came up by itself has no error any more
+                    self.errors.retain(|n, _| !self.list.iter().any(|d| d.name == *n && now.iter().any(|m| m == d.path())));
+                    self.mounted = now;
+                }
+                Msg::Proton => self.proton_moved = true,
+                Msg::Found(label, found) => _ = self.found.insert(label, found),
                 Msg::Usage(name, u) => match u {
                     Some(u) => {
                         self.usage.insert(name, u);
@@ -166,8 +205,13 @@ impl CloudDrives {
         }
     }
 
+    /// The files that are not in the drive with this label yet, when there are any.
+    pub(crate) fn not_in(&self, label: &str) -> Option<&held::NotIn> {
+        self.found.get(label).map(|f| &f.not_in).filter(|n| n.files > 0)
+    }
+
     pub(crate) fn state(&self, d: &Drive) -> cd::State {
-        cd::state_of(d, &self.mounted, None, None, &|p| p.is_dir())
+        cd::state_of(d, &self.mounted, None, None, &places::folder)
     }
 
     /// Mounts (`up`) or unmounts a drive on a thread; mounting waits up to 20 seconds for the folder to be mounted.
@@ -196,6 +240,113 @@ impl CloudDrives {
             let _ = tx.send(Msg::Done(d.name.clone(), res));
             c.request_repaint();
         });
+    }
+}
+
+/// Proton Drive, at the folder where it is looked for first.
+fn proton_drive() -> Drive {
+    let mount = places::proton_drive_candidates().into_iter().next().unwrap_or_default();
+    Drive { name: cd::PROTON_REMOTE.into(), kind: Kind::Remote { provider: cd::PROTON_TYPE.into(), mount } }
+}
+
+/// What the watcher knows.
+struct Watch {
+    mounted: Vec<PathBuf>,
+    proton: DriveWatch,
+    others: Vec<DriveWatch>,
+}
+
+impl Watch {
+    fn new(mounted: Vec<PathBuf>) -> Watch {
+        let proton = DriveWatch { mount: places::proton_mount(), ..DriveWatch::new(proton_drive()) };
+        Watch { mounted, proton, others: vec![] }
+    }
+
+    /// Looks at all of them once: what is new.
+    fn look(&mut self, w: &Watched) -> Vec<Msg> {
+        let mut news = vec![];
+        if let Some(added) = w.proton {
+            let mount = places::proton_mount();
+            if mount != self.proton.mount {
+                news.push(Msg::Proton);
+            }
+            news.extend(self.proton.look(mount, added));
+        }
+        self.others.retain(|o| w.drives.contains(&o.drive));
+        for d in &w.drives {
+            if !self.others.iter().any(|o| o.drive == *d) {
+                self.others.push(DriveWatch::new(d.clone()));
+            }
+        }
+        if !w.drives.is_empty() {
+            let info = places::mountinfo();
+            let mut now = cd::mount_points(&info);
+            now.retain(|m| w.drives.iter().any(|d| d.path() == m));
+            if now != self.mounted {
+                self.mounted.clone_from(&now);
+                news.push(Msg::Mounted(now));
+            }
+            for o in &mut self.others {
+                let mount = drives::mounted(&info, &o.drive).then(|| o.drive.path().to_path_buf());
+                news.extend(o.look(mount, true));
+            }
+        }
+        news
+    }
+}
+
+/// What the watcher knows of a drive.
+struct DriveWatch {
+    drive: Drive,
+    mount: Option<PathBuf>,
+    /// The changes in rclone's cache. They are read once when the drive goes away: until it is back there come no others.
+    cached: Option<Vec<PathBuf>>,
+    found: Option<Found>,
+    count_at: Option<Instant>,
+}
+
+impl DriveWatch {
+    fn new(drive: Drive) -> DriveWatch {
+        DriveWatch { drive, mount: None, cached: None, found: None, count_at: None }
+    }
+
+    /// The drive is mounted at `mount` now, or it is not: what is new about it. `added`: false of a Proton Drive that was not added; its
+    /// folder may be a copy another program keeps, and only what was set aside counts.
+    fn look(&mut self, mount: Option<PathBuf>, added: bool) -> Option<Msg> {
+        if mount != self.mount {
+            (self.mount, self.cached, self.count_at) = (mount, None, None);
+        }
+        let mut found = self.found.clone().unwrap_or_default();
+        found.why = if self.mount.is_none() { cd::why(&cd::Paths::user(), &self.drive) } else { None };
+        if self.count_at.is_none_or(|t| Instant::now() >= t) {
+            found.not_in = self.count(added)?;
+        }
+        (self.found.as_ref() != Some(&found)).then(|| {
+            self.found = Some(found.clone());
+            Msg::Found(self.drive.label().into(), found)
+        })
+    }
+
+    /// Now and then: how many files are not in it yet.
+    fn count(&mut self, added: bool) -> Option<held::NotIn> {
+        let (start, drive) = (Instant::now(), CloudDrive::new(self.drive.clone())?);
+        // a file that was set aside is counted there, until it is uploaded
+        let aside = held::waiting_names(&drive.places);
+        let (here, cached) = if !added {
+            (0, 0)
+        } else if self.mount.is_some() {
+            let queue = cloud::upload_queue_at(&drive.socket).unwrap_or_default();
+            let refused = |i: &&cloud::QueueItem| cloud::queue_state(i) == cloud::Avail::Failed && !aside.contains(Path::new(&i.name));
+            (queue.iter().filter(refused).count(), 0)
+        } else {
+            let cached = || drive.cache().map_or(vec![], |(_, records)| held::waiting(&records));
+            let cached = self.cached.get_or_insert_with(cached);
+            (drive.saved_here(), cached.iter().filter(|rel| !aside.contains(*rel)).count())
+        };
+        let not_in = held::not_in_drive(&drive.places, drive.folder(), here, cached);
+        // a count that takes long, over many files, is made less often
+        self.count_at = Some(start + COUNT_EVERY.max(start.elapsed() * 100));
+        Some(not_in)
     }
 }
 
@@ -231,14 +382,58 @@ fn provider_icons(provider: Option<&str>) -> &'static [&'static str] {
 }
 
 impl App {
+    /// Once Proton Drive came up or went away: its row, and the tabs in its folder, which is another folder from then on.
+    pub(crate) fn follow_proton(&mut self) {
+        if !std::mem::take(&mut self.cloud_drives.proton_moved) {
+            return;
+        }
+        self.read_proton();
+        let (drive, hidden) = (proton_drive(), self.st.show_hidden);
+        for p in &mut self.panes {
+            p.reload(hidden, |dir| dir.starts_with(drive.path()));
+            if p.cur().dir().starts_with(drive.path()) {
+                (p.watch, p.unwatched) = (None, None);
+            }
+        }
+    }
+
+    /// Under a drive's row: how many files are not in it yet. A click shows them.
+    pub(crate) fn not_in_drive_row(&self, ui: &mut egui::Ui, pal: &Palette, label: &str, actions: &mut Vec<Action>) {
+        let Some(held::NotIn { files, at }) = self.cloud_drives.not_in(label) else { return };
+        let text = format!("{files} file{} not in {label} yet", if *files == 1 { "" } else { "s" });
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+        if r.hovered() && at.is_some() {
+            ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
+        }
+        ui.painter().circle_filled(pos2(rect.left() + 17.0, rect.center().y), 3.5, pal.amber);
+        ui.painter().with_clip_rect(rect.shrink2(vec2(4.0, 0.0))).text(
+            pos2(rect.left() + 34.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            text,
+            FontId::proportional(12.5),
+            pal.dim,
+        );
+        let mut tip = "So far on this computer only. They go in while the drive is connected.".to_string();
+        if let Some(at) = at {
+            tip += &format!("\nClick to see them: {}", at.display());
+            if r.clicked() {
+                actions.push(Action::Go(self.focus, at.clone()));
+            }
+        }
+        r.on_hover_text(tip);
+    }
+
     /// The cloud drives' rows under Cloud Storage: a mounted drive (or a sync app's folder that is there) opens on a click; one not
     /// mounted is greyed and mounts on a click or with Mount on right-click.
     pub(crate) fn cloud_drive_rows(&self, ui: &mut egui::Ui, pal: &Palette, actions: &mut Vec<Action>) {
         for d in &self.cloud_drives.list {
             let state = self.cloud_drives.state(d);
             let busy = self.cloud_drives.busy.contains_key(&d.name);
-            let error = self.cloud_drives.errors.get(&d.name);
             let is_remote = matches!(d.kind, Kind::Remote { .. });
+            // a sync app's folder may be called Proton Drive
+            let why = || self.cloud_drives.found.get(d.label()).filter(|_| is_remote)?.why.as_ref();
+            let error = self.cloud_drives.errors.get(&d.name).or_else(why);
             let selected = {
                 let p = &self.panes[self.focus];
                 p.tabs[p.active].dir() == d.path()
@@ -319,6 +514,9 @@ impl App {
                     ui.close();
                 }
             });
+            if is_remote {
+                self.not_in_drive_row(ui, pal, d.label(), actions);
+            }
         }
     }
 }
@@ -326,6 +524,33 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn remote(name: &str) -> Drive {
+        Drive { name: name.into(), kind: Kind::Remote { provider: "drive".into(), mount: Path::new("/nowhere").join(name) } }
+    }
+
+    #[test]
+    fn only_the_drives_in_the_list_are_looked_at() {
+        let mut watch = Watch::new(vec![]);
+        for drives in [vec![remote("work"), remote("mail")], vec![remote("mail")], vec![]] {
+            watch.look(&Watched { drives: drives.clone(), proton: None });
+            assert_eq!(watch.others.iter().map(|o| o.drive.clone()).collect::<Vec<_>>(), drives);
+        }
+    }
+
+    /// A count walks through all that waits.
+    #[test]
+    fn files_are_counted_when_a_drive_comes_or_goes_and_else_now_and_then() {
+        let mut watch = DriveWatch::new(remote("work"));
+        let mut look = |mount: Option<&str>| {
+            watch.look(mount.map(PathBuf::from), true);
+            watch.count_at.unwrap()
+        };
+        let first = look(None);
+        assert_eq!(look(None), first, "not at every look");
+        let on = look(Some("/nowhere/work"));
+        assert!(on > first && look(Some("/nowhere/work")) == on && look(None) > on);
+    }
 
     #[test]
     fn a_drives_usage_is_a_bar_and_words() {

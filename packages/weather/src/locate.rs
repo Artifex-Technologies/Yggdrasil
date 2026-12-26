@@ -3,7 +3,9 @@
 //! while a VPN is on). Nothing here runs unless the user picked that mode.
 
 use geolocate::round2;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use yggdrasil_conf::timezone::{self, NoCity};
 
 /// "yggdrasil-weather/1.0.0 (+https://github.com/Artifex-Technologies/Yggdrasil)"
 fn ua() -> String {
@@ -19,60 +21,27 @@ pub struct Found {
     pub lon: f64,
 }
 
-/// ISO 6709 as zone1970.tab writes it: "+394421-1045903" or "+2232+08822".
-pub fn parse_iso6709(s: &str) -> Option<(f64, f64)> {
-    let split = s[1..].find(['+', '-'])? + 1;
-    let (a, b) = s.split_at(split);
-    fn part(p: &str, deg_digits: usize) -> Option<f64> {
-        let sign = if p.starts_with('-') { -1.0 } else { 1.0 };
-        let d = &p[1..];
-        let num = |r: std::ops::Range<usize>| d.get(r).and_then(|x| x.parse::<f64>().ok());
-        let deg = num(0..deg_digits)?;
-        let min = num(deg_digits..deg_digits + 2)?;
-        let sec = if d.len() >= deg_digits + 4 { num(deg_digits + 2..deg_digits + 4)? } else { 0.0 };
-        Some(sign * (deg + min / 60.0 + sec / 3600.0))
-    }
-    Some((part(a, 2)?, part(b, 3)?))
-}
-
-/// The coordinates zone1970.tab gives `zone` (its main city).
-pub fn zone_coords(tab: &str, zone: &str) -> Option<(f64, f64)> {
-    tab.lines().filter(|l| !l.starts_with('#')).find_map(|l| {
-        let f: Vec<&str> = l.split('\t').collect();
-        (f.get(2) == Some(&zone)).then(|| parse_iso6709(f.get(1)?)).flatten()
-    })
-}
-
-/// "America/Argentina/Buenos_Aires" -> "Buenos Aires".
-pub fn zone_city(zone: &str) -> String {
-    zone.rsplit('/').next().unwrap_or(zone).replace('_', " ")
-}
-
-/// The system's time zone name ("America/Denver").
-pub fn system_zone() -> Option<String> {
-    if let Ok(t) = std::env::var("TZ") {
-        let t = t.trim_start_matches(':');
-        if t.contains('/') && !t.starts_with('/') {
-            return Some(t.to_string());
-        }
-    }
-    if let Ok(p) = std::fs::read_link("/etc/localtime") {
-        let s = p.to_string_lossy().to_string();
-        if let Some(i) = s.find("zoneinfo/") {
-            return Some(s[i + 9..].to_string());
-        }
-    }
-    let o = std::process::Command::new("timedatectl").args(["show", "-p", "Timezone", "--value"]).output().ok()?;
-    let z = String::from_utf8_lossy(&o.stdout).trim().to_string();
-    (!z.is_empty()).then_some(z)
-}
-
 /// Offline and rough: the time zone's main city.
 pub fn from_timezone() -> Result<Found, String> {
-    let zone = system_zone().ok_or("the time zone is not set")?;
-    let tab = std::fs::read_to_string("/usr/share/zoneinfo/zone1970.tab").map_err(|e| format!("no time zone table: {e}"))?;
-    let (lat, lon) = zone_coords(&tab, &zone).ok_or_else(|| format!("{zone} has no place in the time zone table"))?;
-    Ok(Found { name: zone_city(&zone), lat: round2(lat), lon: round2(lon) })
+    // where the C library looks for the zones too, on a system that keeps them elsewhere; TZDIR may also name a folder without
+    // the tables (/usr/share/zoneinfo/right)
+    let zones = std::env::var_os("TZDIR")
+        .map(PathBuf::from)
+        .filter(|d| ["zone1970.tab", "zone.tab"].iter().any(|t| d.join(t).exists()))
+        .unwrap_or_else(|| "/usr/share/zoneinfo".into());
+    zone_city(&zones, std::env::var("TZ").ok().as_deref(), Path::new("/etc/localtime"))
+}
+
+/// The main city of the zone that TZ or the link `localtime` names.
+fn zone_city(zones: &Path, tz: Option<&str>, localtime: &Path) -> Result<Found, String> {
+    // only an Area/City in TZ says where the computer is; a program may have been started with TZ=UTC anywhere
+    let tz = tz.map(|t| t.trim_start_matches(':')).filter(|t| t.contains('/') && !t.starts_with('/'));
+    let zone = timezone::zone(tz, localtime).ok_or("the time zone is not set")?;
+    let city = timezone::city(zones, &zone).map_err(|e| match e {
+        NoCity::NoTable(e) => format!("no time zone table: {e}"),
+        NoCity::NoPlace => format!("{zone} has no place in the time zone table"),
+    })?;
+    Ok(Found { name: city.name(), lat: round2(city.lat), lon: round2(city.lon) })
 }
 
 pub fn km(a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -108,19 +77,29 @@ pub fn search_places(query: &str) -> Result<Vec<crate::openmeteo::Place>, String
 mod tests {
     use super::*;
 
-    const TAB: &str = "# comment\nAU\t-3133+15905\tAustralia/Lord_Howe\tLord Howe Island\nIN\t+2232+08822\tAsia/Kolkata\nUS\t+394421-1045903\tAmerica/Denver\tMountain (most areas)\nAR\t-3436-05827\tAmerica/Argentina/Buenos_Aires\n";
-
     #[test]
-    fn time_zones_become_places() {
-        let (lat, lon) = zone_coords(TAB, "America/Denver").unwrap();
-        assert!((lat - 39.7392).abs() < 0.001 && (lon + 104.9842).abs() < 0.001, "{lat} {lon}");
-        let (lat, lon) = zone_coords(TAB, "Asia/Kolkata").unwrap();
-        assert!((lat - 22.5333).abs() < 0.001 && (lon - 88.3667).abs() < 0.001);
-        let (lat, lon) = zone_coords(TAB, "Australia/Lord_Howe").unwrap();
-        assert!(lat < -31.0 && lon > 159.0);
-        assert_eq!(zone_coords(TAB, "Mars/Olympus"), None);
-        assert_eq!(zone_city("America/Argentina/Buenos_Aires"), "Buenos Aires");
-        assert_eq!(round2(39.73921), 39.74);
+    fn the_zone_is_that_of_tz_or_of_the_link() {
+        let dir = std::env::temp_dir().join(format!("ygg-weather-zone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("zone.tab"), "NO\t+5955+01045\tEurope/Oslo\nUS\t+394421-1045903\tAmerica/Denver\n").unwrap();
+        let link = dir.join("localtime");
+        let city = |tz: Option<&str>| zone_city(&dir, tz, &link).map(|f| (f.name, f.lat, f.lon));
+        assert_eq!(city(None), Err("the time zone is not set".into()));
+        std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", &link).unwrap();
+        let denver = Ok(("Denver".to_string(), 39.74, -104.98));
+        // a TZ that is no Area/City says nothing about the place
+        for tz in [None, Some(""), Some("UTC"), Some("EST5EDT"), Some("<+03>-3"), Some(":/etc/localtime"), Some("/no/such/file")] {
+            assert_eq!(city(tz), denver, "{tz:?}");
+        }
+        for tz in ["Europe/Oslo", ":Europe/Oslo"] {
+            assert_eq!(city(Some(tz)), Ok(("Oslo".into(), 59.92, 10.75)), "{tz}");
+        }
+        // a computer that runs in UTC
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("../usr/share/zoneinfo/UTC", &link).unwrap();
+        assert_eq!(city(None), Err("UTC has no place in the time zone table".into()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

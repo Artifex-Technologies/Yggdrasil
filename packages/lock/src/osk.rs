@@ -8,6 +8,7 @@
 //! screen reader gets the keys as buttons with their names, never what was typed (a11y.rs).
 
 use crate::draw::{self, fill_rounded, stroke_rounded, Fonts, Rgba};
+use crate::readable::{self, LARGE};
 use crate::state::Key;
 use tiny_skia::Pixmap;
 
@@ -174,6 +175,10 @@ pub struct Colours {
     pub high_contrast: bool,
     pub accent: Rgba,
     pub on_accent: Rgba,
+    /// What the keys lie on.
+    pub block: Rgba,
+    /// The button beside the field while no keyboard shows: its ground and its sign.
+    pub button: (Rgba, Rgba),
 }
 
 /// Draws the keyboard at the bottom of `pix`: a dark block, the keys on it. Nothing marks a pressed key.
@@ -181,7 +186,7 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, kb: &Keyboard, keys: &[Placed], k: 
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let (ax, ay, aw, ah) = kb.area(w, h, k);
     let hc = c.high_contrast;
-    fill_rounded(pix, ax, ay, aw, ah + 16.0, 14.0, if hc { (0, 0, 0, 255) } else { (14, 10, 26, 235) });
+    fill_rounded(pix, ax, ay, aw, ah + 16.0, 14.0, c.block);
     if hc {
         stroke_rounded(pix, (ax + 1.0, ay + 1.0, aw - 2.0, ah + 14.0), 14.0, 2.0, (255, 255, 255, 255));
     }
@@ -228,9 +233,11 @@ pub fn draw_button(pix: &mut Pixmap, r: (f32, f32, f32, f32), on: bool, c: &Colo
     let hc = c.high_contrast;
     let (fill, ink) = match (on, hc) {
         (true, _) => (c.accent, c.on_accent),
-        (false, true) => ((0, 0, 0, 255), (255, 255, 255, 255)),
-        (false, false) => ((255, 255, 255, 30), (240, 236, 250, 255)),
+        (false, _) => c.button,
     };
+    if !on && !hc {
+        fill_rounded(pix, x, y, s, s, s / 2.0, (0, 0, 0, readable::shade_for(pix, r, ink, fill.3, LARGE)));
+    }
     fill_rounded(pix, x, y, s, s, s / 2.0, fill);
     if hc && !on {
         stroke_rounded(pix, (x + 1.0, y + 1.0, s - 2.0, s - 2.0), s / 2.0, 2.0, (255, 255, 255, 255));

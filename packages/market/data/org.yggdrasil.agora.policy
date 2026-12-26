@@ -3,7 +3,7 @@
 <policyconfig>
   <vendor>Yggdrasil</vendor>
   <!-- Agora's root helper only: it runs one checked pacman command (install, remove, update) and nothing else. The password is
-       remembered for a few minutes for the process that asked, so one update (a single yay run) asks once. Every other pkexec use
+       remembered for a few minutes for the process that asked, so one update asks once. Every other pkexec use
        still asks every time. -->
   <action id="org.yggdrasil.agora.packages">
     <description>Install, remove or update software with Agora</description>

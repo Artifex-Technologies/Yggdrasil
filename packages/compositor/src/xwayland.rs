@@ -3,7 +3,8 @@
 //! about the windows and the compositor treats them like Wayland windows: the same placement, tiling, window controls, window
 //! list and keyboard rules. Menus and tooltips (override-redirect windows) are drawn where they ask, on top, without focus.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Stdio;
 
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
@@ -12,14 +13,14 @@ use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesT
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::backend::renderer::PresentationMode;
 use smithay::desktop::Window;
-use smithay::input::pointer::{Focus, GrabStartData};
 use smithay::output::Output;
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use smithay::reexports::wayland_server::protocol::wl_output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource as _;
-use smithay::utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform, SERIAL_COUNTER};
+use smithay::utils::{Buffer as BufferCoords, IsAlive, Logical, Physical, Point, Rectangle, Scale, Size, Transform, SERIAL_COUNTER};
+use smithay::wayland::compositor::with_states;
 use smithay::wayland::selection::data_device::{
     clear_data_device_selection, current_data_device_selection_userdata, request_data_device_client_selection, set_data_device_selection,
 };
@@ -27,16 +28,17 @@ use smithay::wayland::selection::primary_selection::{
     clear_primary_selection, current_primary_selection_userdata, request_primary_client_selection, set_primary_selection,
 };
 use smithay::wayland::selection::SelectionTarget;
+use smithay::wayland::viewporter::ViewportCachedState;
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
 use smithay::xwayland::xwm::settings::Value;
 use smithay::xwayland::xwm::{Reorder, ResizeEdge as X11Edge, WmWindowProperty, XwmId};
 use smithay::xwayland::{X11Sockets, X11Surface, X11Wm, XWayland, XWaylandClientData, XWaylandEvent, XwmHandler};
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Family, HostMode, InputFocus, PropMode};
+use x11rb::rust_connection::{DefaultStream, RustConnection};
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::grabs::ByButton;
-use crate::state::{self, App, KbFocus, PtrFocus};
+use crate::state::{self, App, KbFocus, Press, PtrFocus};
 
 /// Make X11 programs possible: XWayland starts when the first X11 program connects, not with the compositor (about 23 MB and
 /// its start-up saved while none runs). The display's sockets are bound now, so DISPLAY is known at once (printed as
@@ -96,21 +98,59 @@ pub fn remove_display_files(app: &App) {
     }
 }
 
+/// A socket for XWayland's `-initfd` and our connection to it. XWayland takes programs from the display's own sockets only once
+/// the window manager holds WM_S0, from this one at once: what has to hold when the first program comes in is set through it
+/// (`before_programs`). XWayland inherits the socket, so it is made right before that starts and dropped after.
+fn early_connection() -> std::io::Result<(UnixListener, UnixStream)> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR is not set"))?;
+    // a socket needs a name to be connected to; it loses it at once, so nothing else ever comes in there
+    let path = std::path::Path::new(&dir).join(format!("yggdrasil-x11-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let theirs = UnixListener::bind(&path)?;
+    let ours = UnixStream::connect(&path);
+    let _ = std::fs::remove_file(&path);
+    rustix::io::fcntl_setfd(&theirs, rustix::io::FdFlags::empty())?;
+    Ok((theirs, ours?))
+}
+
+/// Set what has to hold before XWayland lets the first X11 program in. The connection is to be kept until the window manager
+/// runs, also when a request failed: XWayland ends with its last one.
+fn before_programs(ours: UnixStream) -> Result<RustConnection, Box<dyn std::error::Error>> {
+    let conn = RustConnection::connect_to_stream(DefaultStream::from_unix_stream(ours)?.0, 0)?;
+    // root is let in beside this account (as `xhost +si:localuser:root` does), for programs started as root with a password
+    // (pkexec, YGG-223); root can do anything to the session anyway, and no other account gets in
+    let root = conn.change_hosts(HostMode::INSERT, Family::SERVER_INTERPRETED, b"localuser\0root")?;
+    // no window has the keyboard, as whenever a Wayland window has it. The X server starts with it on whatever is under the
+    // pointer, and the end of that is a lost focus to the first program (a full screen GLFW window minimizes itself then)
+    let focus = conn.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME)?;
+    if let Err(e) = root.check() {
+        eprintln!("yggdrasil-compositor: XWayland does not let programs started as root in: {e}");
+    }
+    if let Err(e) = focus.check() {
+        eprintln!("yggdrasil-compositor: XWayland's focus could not be set: {e}");
+    }
+    Ok(conn)
+}
+
 /// Start XWayland on the display's sockets (an X11 program is waiting on them). It answers a moment later; then its window
 /// manager starts.
 fn spawn(app: &mut App, handle: LoopHandle<'static, App>, sockets: X11Sockets) -> Result<(), Box<dyn std::error::Error>> {
     // XWayland's own messages are rarely useful; YGGDRASIL_COMPOSITOR_DEBUG shows them
     let out = || if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() { Stdio::inherit() } else { Stdio::null() };
+    // without it X11 programs still run, but for those started as root
+    let (theirs, mut ours) =
+        early_connection().inspect_err(|e| eprintln!("yggdrasil-compositor: no early connection to XWayland: {e}")).ok().unzip();
     let (xwayland, client) = XWayland::spawn_with_sockets(
         &app.display_handle,
         sockets,
         // WAYLAND_DEBUG reaches XWayland when the compositor has it (Smithay starts XWayland with nothing else)
         std::env::vars().filter(|(k, _)| k == "WAYLAND_DEBUG"),
-        std::iter::empty::<String>(),
+        theirs.iter().flat_map(|l| ["-initfd".to_string(), l.as_raw_fd().to_string()]),
         out(),
         out(),
         |_| (),
     )?;
+    drop(theirs);
     // X11 programs at the screens' own resolution from the start (follow_scale), before XWayland reads the screens
     app.xwayland_client = Some(client.clone());
     app.follow_scale();
@@ -119,6 +159,11 @@ fn spawn(app: &mut App, handle: LoopHandle<'static, App>, sockets: X11Sockets) -
         .insert_source(xwayland, move |event, _, app| {
             match event {
                 XWaylandEvent::Ready { x11_socket, display_number } => {
+                    let _early = ours.take().and_then(|s| {
+                        before_programs(s)
+                            .inspect_err(|e| eprintln!("yggdrasil-compositor: the early connection to XWayland failed: {e}"))
+                            .ok()
+                    });
                     match X11Wm::start_wm(wm_handle.clone(), &app.display_handle, x11_socket, client.clone()) {
                         Ok(mut wm) => {
                             // games ask for the primary monitor to know where to go full screen
@@ -171,10 +216,16 @@ fn same(a: &X11Surface, b: &X11Surface) -> bool {
     a.xwm_id() == b.xwm_id() && a.window_id() == b.window_id()
 }
 
-/// Did the held button go down on this X11 window? Only such a press may become its move or resize: not another program's press,
-/// a press on the desktop, nor the compositor's own Super+drag.
-fn pressed_on(start: &GrabStartData<App>, window: &X11Surface) -> bool {
-    matches!(&start.focus, Some((PtrFocus::X11(x, _), _)) if same(x, window))
+/// The button held, or the pen's tip, when it went down on this X11 window. Only such a press may become its move or resize: not
+/// another program's press, a press on the desktop, nor the compositor's own Super+drag.
+fn pressed_on(app: &App, window: &X11Surface) -> Option<Press> {
+    let on_it = |focus: &Option<(PtrFocus, _)>| matches!(focus, Some((PtrFocus::X11(x, _), _)) if same(x, window));
+    if let Some(start) = app.pointer.grab_start_data().filter(|s| on_it(&s.focus)) {
+        return Some(Press::Button(start));
+    }
+    let tool = app.pen.tool.clone()?;
+    let start = tool.grab_start_data().filter(|s| on_it(&s.focus))?;
+    Some(Press::Pen(tool, start))
 }
 
 /// `want` made to fit in `zone`: no bigger than it, and moved so that all of it is on it.
@@ -186,9 +237,29 @@ pub fn fit_in(zone: Rectangle<i32, Logical>, want: Rectangle<i32, Logical>) -> R
     Rectangle::new((x, y).into(), (w, h).into())
 }
 
-/// Where an X11 window made full screen or maximized as it was shown (it asked before) would have gone: where it goes back to.
-/// Kept with the window until XWayland has made its surface (state.rs, `adopt` moves it to the places kept by surface), or
-/// taken by a restore that comes before that (`restore_window`: a program that leaves the state at once, YGG-473). Taken once.
+/// How XWayland stretches an X11 window at a resolution its program picked (YGG-481).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stretch {
+    /// From this place and size on the X screen, as XWayland works with it: known before the game's next picture.
+    Window(Rectangle<f64, Logical>),
+    /// The picture's part and its size: old games' override-redirect windows, which XWayland stretches without the window manager.
+    Picture(Option<Rectangle<f64, Logical>>, Size<i32, Logical>),
+}
+
+impl Stretch {
+    pub fn of(focus: &PtrFocus) -> Option<Stretch> {
+        let PtrFocus::X11(x, s) = focus else { return None };
+        x.scaled_from().map(Stretch::Window).or_else(|| {
+            let v = s.alive().then(|| with_states(s, |st| *st.cached_state.get::<ViewportCachedState>().current()))?;
+            Some(Stretch::Picture(v.src, v.dst?))
+        })
+    }
+}
+
+/// Where an X11 window made full screen or maximized as it was shown (it asked before) would have gone, or was (it asked right
+/// after, `fit_window`): where it goes back to. Kept with the window until XWayland has made its surface (state.rs, `adopt`
+/// moves it to the places kept by surface), or taken by a restore that comes before that (`restore_window`: a program that
+/// leaves the state at once, YGG-473). Taken once.
 pub struct PlaceBefore(pub std::cell::Cell<Option<Rectangle<i32, Logical>>>);
 
 /// An X11 window that asked to start minimized (WM_HINTS' initial state Iconic): minimized once XWayland has made its surface.
@@ -337,7 +408,7 @@ pub fn gtk_xsettings(ini: &str) -> Vec<(String, XVal)> {
 /// the X server is a client of this compositor and may be waiting on it.
 fn set_x_resources(display: u32, set: Vec<(&'static str, String)>) {
     let _ = std::thread::Builder::new().name("x-resources".into()).spawn(move || {
-        let Ok((conn, screen)) = x11rb::rust_connection::RustConnection::connect(Some(&format!(":{display}"))) else { return };
+        let Ok((conn, screen)) = RustConnection::connect(Some(&format!(":{display}"))) else { return };
         let root = conn.setup().roots[screen].root;
         let old = conn
             .get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 1 << 20)
@@ -401,11 +472,43 @@ impl App {
         self.all_windows().into_iter().map(|(w, _)| w).find(|w| w.x11_surface().is_some_and(|s| same(s, x)))
     }
 
-    /// Put an X11 window on top in the X server's stacking order too (X11 programs read it, e.g. to place their menus).
-    pub fn x11_raise(&mut self, window: &Window) {
-        if let (Some(x), Some(wm)) = (window.x11_surface(), self.xwm.as_mut()) {
-            let _ = wm.raise_window(x);
+    /// The X server's stacking order is the one drawn, from the back: the windows on show, then the menus and tooltips. XWayland
+    /// gives the pointer, the wheel and a finger to the topmost window of its own order, whatever surface they were sent to, and
+    /// X11 programs read that order too. A window out of sight (minimized, on another workspace, not drawn yet) is at the bottom,
+    /// and XWayland passes over it: its frame takes no input. Its program is told nothing of that and may go on drawing.
+    ///
+    /// This is the one place that says the order, and it looks at what is drawn, not at what was done: after every turn of the
+    /// loop, and before a press is judged (state/waiting.rs). The X server is sent only what differs, one change at a time, and
+    /// never waited for. Returns whether it has the order.
+    ///
+    /// Menus and tooltips stack themselves: they are drawn as the X server has them, and the windows go below them again. A program
+    /// that answers that by stacking its menu once more would go round and round with the compositor, so it is done once in a frame of
+    /// a screen at most.
+    pub fn x11_stack(&mut self) -> bool {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+        let Some(wm) = &mut self.xwm else { return true };
+        let restacked = wm.is_restacked_by_client();
+        if restacked && self.overlays_rest {
+            return false;
         }
+        if std::mem::take(&mut self.overlays_came) || restacked {
+            wm.sort_by_stacking_order(&mut self.overlays);
+        }
+        let windows = self.space.elements().filter_map(|w| w.x11_surface()).chain(&self.overlays);
+        let stacked = wm.set_stacking_order(windows.filter(|x| x.is_mapped())).unwrap_or(true);
+        if restacked && !wm.is_restacked_by_client() {
+            // (what was held back goes out in the pass of the loop that ends it, and is drawn then)
+            let rest = self.loop_handle.insert_source(Timer::from_duration(FRAME), |_, _, app| {
+                app.overlays_rest = false;
+                if app.xwm.as_ref().is_some_and(|wm| wm.is_restacked_by_client()) {
+                    app.wake();
+                }
+                TimeoutAction::Drop
+            });
+            self.overlays_rest = rest.is_ok();
+        }
+        stacked
     }
 
     /// The scale X11 programs draw at now (XWayland's client scale; 1 before XWayland runs).
@@ -458,19 +561,19 @@ impl App {
         }
         // (a client-side shadow is counted in those pixels too: the window keeps its place and size, the X window is placed
         // around it)
-        for w in self.space.elements() {
+        for (w, _) in self.all_windows() {
             if let Some(x) = w.x11_surface() {
                 let r = state::x11_rect(x);
-                state::x11_place(w, r.loc, r.size);
+                state::x11_place(&w, r.loc, r.size);
             }
         }
+        // (as is a menu or a splash screen the window manager placed; one that places itself does so again)
+        for x in self.overlays.iter().filter(|x| !x.is_override_redirect()) {
+            let _ = x.configure(x.last_configure());
+        }
+        // where the pointer is was counted at the old scale
+        self.pointed_early = matches!(self.has_pointer(), Some(state::PtrFocus::X11(..)));
         self.x11_resources(true);
-    }
-
-    /// Is the point over an X11 menu or tooltip (anywhere on its X window, a shadow it draws included)? A click there is the
-    /// menu's, not the window's behind it.
-    pub fn over_overlay(&self, pos: Point<f64, Logical>) -> bool {
-        self.overlays.iter().any(|x| x.last_configure().to_f64().contains(pos))
     }
 
     /// The X11 menu or tooltip under the point: its window, its surface and where that surface's origin is on screen.
@@ -480,10 +583,12 @@ impl App {
             return None;
         }
         // While an X11 program drags, the icon it moves under the pointer (a window like these) is passed over (Smithay's
-        // surface_under), so the window beneath it is where the drag goes. Only while a button or a finger is held: Smithay
-        // can think a drag still goes on after the program gave it up (XdndLeave), and then every menu would let the pointer
+        // surface_under), so the window beneath it is where the drag goes. Only while a button, a finger or the tip is held:
+        // Smithay can think a drag still goes on after the program gave it up (XdndLeave), and then every menu would let the pointer
         // through. (is_grabbed takes the grab's lock: no grab looks up what is under the pointer.)
-        let held = self.pointer.is_grabbed() || self.seat.get_touch().is_some_and(|t| t.is_grabbed());
+        let held = self.pointer.is_grabbed()
+            || self.seat.get_touch().is_some_and(|t| t.is_grabbed())
+            || self.pen.tool.as_ref().is_some_and(|t| t.is_grabbed());
         for x in self.overlays.iter().rev() {
             // the X window's place (its surface starts there, a shadow it draws included)
             let loc = x.last_configure().loc;
@@ -510,22 +615,24 @@ impl App {
     /// Did the compositor give this window its place and size (tiled, maximized, full screen, snapped)? Then it keeps them.
     fn placed_by_layout(&self, w: &Window) -> bool {
         use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as S;
-        let Some(s) = state::surface_of(w) else { return false };
-        state::win_has(w, S::Maximized) || state::win_has(w, S::Fullscreen) || self.x11_snapped_has(&s) || self.is_tiled(w, &s)
+        // (the state first: XWayland may not have made the surface of a window that asks as it is shown)
+        state::win_has(w, S::Maximized)
+            || state::win_has(w, S::Fullscreen)
+            || state::surface_of(w).is_some_and(|s| self.x11_snapped_has(&s) || self.is_tiled(w, &s))
     }
 }
 
 /// With YGGDRASIL_COMPOSITOR_DEBUG set, an X11 window's steps go to the log: a menu that is never drawn (seen in CI only,
 /// YGG-115) then shows which step did not come.
-/// What a press (the pointer's grab) is on, for the debug log: an X11 window's id, a Wayland surface, nothing, or no press.
-fn press_of(start: &Option<GrabStartData<App>>) -> String {
-    match start {
+/// What a press (the pointer's grab, or the pen's) is on, for the debug log: an X11 window's id, a Wayland surface, nothing, or
+/// no press.
+fn press_of(app: &App) -> String {
+    let pen = || app.pen.tool.as_ref().and_then(|t| t.grab_start_data()).map(|s| s.focus);
+    match app.pointer.grab_start_data().map(|s| s.focus).or_else(pen) {
         None => "none".into(),
-        Some(s) => match &s.focus {
-            Some((PtrFocus::X11(x, _), _)) => format!("on X11 window {}", x.window_id()),
-            Some((PtrFocus::Wl(w), _)) => format!("on Wayland surface {w:?}"),
-            None => "on nothing".into(),
-        },
+        Some(Some((PtrFocus::X11(x, _), _))) => format!("on X11 window {}", x.window_id()),
+        Some(Some((PtrFocus::Wl(w), _))) => format!("on Wayland surface {w:?}"),
+        Some(None) => "on nothing".into(),
     }
 }
 
@@ -592,6 +699,7 @@ impl XwmHandler for App {
         }
         // the X window as the program made it (with the shadow it draws, if any)
         let geo = window.last_configure();
+        self.x11_took(&window, geo);
         if helper {
             let _ = window.configure(geo);
             if !self.overlays.iter().any(|x| same(x, &window)) {
@@ -658,6 +766,7 @@ impl XwmHandler for App {
         self.wake();
         if !self.overlays.iter().any(|x| same(x, &window)) {
             self.overlays.push(window);
+            self.overlays_came = true;
         }
     }
 
@@ -739,10 +848,20 @@ impl XwmHandler for App {
         }
     }
 
-    /// Something moved or changed size in the X server. Managed windows are placed by the compositor and already known; menus
-    /// and tooltips are drawn from their own geometry (Smithay's), so only a new frame is needed.
-    fn configure_notify(&mut self, _xwm: XwmId, _window: X11Surface, _geometry: Rectangle<i32, Logical>, _above: Option<u32>) {
+    /// Something moved or changed size in the X server. Managed windows are placed by the compositor and already known (what is
+    /// new is that the X server has them there); menus and tooltips are drawn from their own geometry (Smithay's), so only a new
+    /// frame is needed.
+    fn configure_notify(&mut self, _xwm: XwmId, window: X11Surface, geometry: Rectangle<i32, Logical>, _above: Option<u32>) {
+        debug(|| {
+            let (at, size) = (geometry.loc, geometry.size);
+            format!("window {} is at {},{} {}x{}", window.window_id(), at.x, at.y, size.w, size.h)
+        });
+        self.x11_took(&window, geometry);
         self.wake();
+        if window.scaled_from().is_some() {
+            // (XWayland did not stretch it for a moment: what the pointer was told then is told again, `renew_pointer`)
+            self.pointed_stretch = None;
+        }
     }
 
     fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
@@ -830,22 +949,20 @@ impl XwmHandler for App {
         }
     }
 
-    /// The program's own title bar or edge is dragged (it holds the button down on that window): the same grabs as for Wayland
-    /// windows. Any X11 program may ask this for any window at any time; without a press on the window it is ignored.
+    /// The program's own title bar or edge is dragged (it holds the button or the pen's tip down on that window): the same grabs
+    /// as for Wayland windows. Any X11 program may ask this for any window at any time; without a press on the window it is ignored.
     fn move_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32) {
-        let pointer = self.pointer.clone();
-        debug(|| format!("move asked by {}, the press {}", window.window_id(), press_of(&pointer.grab_start_data())));
-        let (Some(start), Some(w)) = (pointer.grab_start_data().filter(|s| pressed_on(s, &window)), self.x11_window(&window)) else {
+        debug(|| format!("move asked by {}, the press {}", window.window_id(), press_of(self)));
+        let (Some(press), Some(w)) = (pressed_on(self, &window), self.x11_window(&window)) else {
             return;
         };
-        let Some(what) = self.move_of(w, start.location) else { return };
-        pointer.set_grab(self, ByButton { start, what }, SERIAL_COUNTER.next_serial(), Focus::Clear);
+        let Some(what) = self.move_of(w, press.at()) else { return };
+        self.follow_press(press, SERIAL_COUNTER.next_serial(), what);
     }
 
     fn resize_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32, edge: X11Edge) {
-        let pointer = self.pointer.clone();
-        debug(|| format!("resize {edge:?} asked by {}, the press {}", window.window_id(), press_of(&pointer.grab_start_data())));
-        let (Some(start), Some(w)) = (pointer.grab_start_data().filter(|s| pressed_on(s, &window)), self.x11_window(&window)) else {
+        debug(|| format!("resize {edge:?} asked by {}, the press {}", window.window_id(), press_of(self)));
+        let (Some(press), Some(w)) = (pressed_on(self, &window), self.x11_window(&window)) else {
             return;
         };
         let edges = match edge {
@@ -859,7 +976,7 @@ impl XwmHandler for App {
             X11Edge::BottomRight => ResizeEdge::BottomRight,
         };
         let Some(what) = self.resize_of(w, edges) else { return };
-        pointer.set_grab(self, ByButton { start, what }, SERIAL_COUNTER.next_serial(), Focus::Clear);
+        self.follow_press(press, SERIAL_COUNTER.next_serial(), what);
     }
 
     // The clipboard and the middle-click selection between X11 and Wayland programs. An X11 program may read them only while

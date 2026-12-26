@@ -3,7 +3,8 @@
 //!
 //! The lock screen is the lock's own drawing (`yggdrasil-lock --preview`, the design in use, nothing locked); until it is
 //! ready a likeness drawn here stands in. The desktop is drawn here: the wallpaper, the top bar, a window with the accent's
-//! border, and the dock with the first pinned apps in the icon pack. Both are made again only when one of those changes.
+//! border, and the dock with the first pinned apps in the icon pack. Both are made again only when one of those changes. Below
+//! them stands what the picture says of itself, if it has a text file (`yggdrasil_conf::wallfacts`).
 //!
 //! Under it the pictures to choose from (the one in use outlined in the accent with a tick), the folders they come from (the
 //! built-in ones and folders of my own, added with the desktop's file chooser and removed again) and the slideshow: the same
@@ -14,9 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke};
+use yggdrasil_conf::wallfacts::Facts;
 use yggdrasil_ui::theme::Palette;
 
-use crate::{appmgr, sys, ui, App};
+use crate::{appmgr, sys, ui, wallday, App};
 
 /// What the preview is drawn from: when any of it changes, it is made again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,23 +26,9 @@ pub struct Key {
     pub wallpaper: Option<String>,
     pub dark: bool,
     pub accent: Option<[u8; 3]>,
+    pub scheme: &'static str,
     pub icon_theme: String,
     pub design: String,
-}
-
-/// The lock screen design in use (lock.conf, Split when unset).
-pub fn lock_design() -> String {
-    design_in(&std::fs::read_to_string(yggdrasil_conf::dirs::config().join("lock.conf")).unwrap_or_default())
-}
-
-/// lock.conf's `design = NAME`.
-pub fn design_in(text: &str) -> String {
-    text.lines()
-        .filter_map(|l| l.split_once('='))
-        .find(|(k, _)| k.trim() == "design")
-        .map(|(_, v)| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "split".into())
 }
 
 /// The dock's apps (desktop id, icon file), found in the background.
@@ -49,6 +37,8 @@ type DockIcons = Arc<Mutex<Vec<(String, Option<PathBuf>)>>>;
 /// The preview's state: the key it was made for, the lock's picture once drawn, the dock's icons.
 pub struct Preview {
     pub key: Key,
+    /// What the wallpaper says of itself.
+    facts: Facts,
     lock_png: PathBuf,
     lock_ready: Arc<AtomicBool>,
     icons: DockIcons,
@@ -89,16 +79,56 @@ impl Preview {
             ready.store(ok, Ordering::Release);
             c.request_repaint();
         });
-        Preview { key, lock_png, lock_ready, icons, ctx: ctx.clone() }
+        let facts = key.wallpaper.as_deref().map(|w| Facts::of(std::path::Path::new(w))).unwrap_or_default();
+        Preview { key, facts, lock_png, lock_ready, icons, ctx: ctx.clone() }
     }
 }
 
+/// The part of a picture of this size that the preview's desktop shows, counted from 0 to 1 each way.
+fn part(facts: &Facts, size: (usize, usize)) -> Rect {
+    // (the preview has the shape of this screen)
+    let screen = (1920, 1080);
+    let [x, y, w, h] = facts.place(size, screen).part(screen);
+    let (across, down) = (|v: f64| (v / size.0.max(1) as f64) as f32, |v: f64| (v / size.1.max(1) as f64) as f32);
+    Rect::from_min_size(pos2(across(x), down(y)), vec2(across(w), down(h)))
+}
+
+/// What the picture's text file says for a person to read, in lines `w` wide in the middle of the card.
+fn said(ui: &mut egui::Ui, pal: &Palette, facts: &Facts, w: f32) {
+    let maker = Some(&facts.maker).filter(|m| !m.is_empty()).map(|m| format!("Made by {m}")).unwrap_or_default();
+    let text = |t: &str, size, color| egui::RichText::new(t).size(size).color(color);
+    let lines = [
+        text(&facts.title, 14.0, pal.text),
+        text(&facts.place, 12.5, pal.dim),
+        text(&facts.about, 12.5, pal.text),
+        text(&maker, 12.5, pal.dim),
+    ];
+    let lines: Vec<_> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+        ui.vertical(|ui| {
+            ui.set_max_width(w);
+            for line in lines {
+                ui.add(egui::Label::new(line).wrap());
+            }
+        });
+    });
+}
+
 /// The wallpaper filling `r` (cropped to cover it), or the style's background without one.
-fn wallpaper(ui: &egui::Ui, r: Rect, wall: Option<&str>, pal: &Palette) {
+fn wallpaper(ui: &egui::Ui, r: Rect, wall: Option<&str>, facts: &Facts, pal: &Palette) {
     let p = ui.painter_at(r);
     p.rect_filled(r, CornerRadius::same(10), pal.strip);
     if let Some(w) = wall.filter(|w| std::path::Path::new(w).is_file()) {
-        egui::Image::new(format!("file://{w}")).maintain_aspect_ratio(false).fit_to_exact_size(r.size()).corner_radius(10).paint_at(ui, r);
+        let image = egui::Image::new(format!("file://{w}")).maintain_aspect_ratio(false).fit_to_exact_size(r.size()).corner_radius(10);
+        // (as long as it is not loaded nothing of it is shown)
+        if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), r.size()) {
+            image.uv(part(facts, (texture.size.x as usize, texture.size.y as usize))).paint_at(ui, r);
+        }
     }
 }
 
@@ -158,6 +188,12 @@ impl App {
         let mut conf = a.wall_conf.clone();
         let mut changed = false;
         let mut add = false;
+        if let Some(p) = a.wall_current.as_deref().filter(|p| wallday::lives(p)) {
+            if let Some(light) = wallday::row(ui, pal, &mut self.wall_light, p, conf.light(p), a.panel.clock_24h) {
+                conf.set_light(p, light);
+                changed = true;
+            }
+        }
         ui::group(ui, pal, Some("Wallpaper"), |ui| {
             ui.add_space(6.0);
             if a.wallpapers.is_empty() {
@@ -165,34 +201,30 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                for p in &a.wallpapers {
+                for ((p, name), lives) in a.wallpapers.iter().zip(&a.wall_names).zip(&a.wall_lives) {
                     let uri = format!("file://{}", p.display());
                     let img = egui::Image::new(uri)
                         .fit_to_exact_size(vec2(160.0, 90.0))
                         .corner_radius(CornerRadius::same(8))
                         .sense(Sense::click());
-                    let name = p.file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                     let current = a.wall_current.as_deref() == Some(p.as_path());
                     let resp = ui.add(img);
                     resp.widget_info(|| {
+                        let name = if *lives { format!("{name}, goes through the day") } else { name.clone() };
                         egui::WidgetInfo::selected(
                             egui::Role::Button,
                             true,
                             current,
-                            if current { format!("{name}, current") } else { name.clone() },
+                            if current { format!("{name}, current") } else { name },
                         )
                     });
-                    if current {
-                        // the wallpaper now: an outline in the accent just outside it, and a tick in its corner
-                        let r = resp.rect.expand(3.0);
-                        let p = ui.painter();
-                        p.rect_stroke(r, CornerRadius::same(10), Stroke::new(2.5, pal.accent), egui::StrokeKind::Inside);
-                        let c = pos2(resp.rect.right() - 13.0, resp.rect.top() + 13.0);
-                        p.circle_filled(c, 9.0, pal.accent);
-                        let tick = [c + vec2(-4.0, 0.3), c + vec2(-1.2, 3.0), c + vec2(4.0, -2.6)];
-                        p.add(egui::Shape::line(tick.to_vec(), Stroke::new(1.8, pal.on_accent())));
+                    if *lives {
+                        wallday::sign(ui, resp.rect, name);
                     }
-                    if resp.on_hover_text(if current { format!("{name} (in use)") } else { name }).clicked() {
+                    if current {
+                        wallday::in_use(ui.painter(), pal, resp.rect);
+                    }
+                    if resp.on_hover_text(if current { format!("{name} (in use)") } else { name.clone() }).clicked() {
                         chosen = Some(p.display().to_string());
                     }
                 }
@@ -279,8 +311,9 @@ impl App {
             wallpaper: yggdrasil_conf::wallpaper(),
             dark: a.dark,
             accent: a.accent,
+            scheme: a.scheme,
             icon_theme: a.icon_theme.clone(),
-            design: lock_design(),
+            design: yggdrasil_conf::lock::chosen().into(),
         };
         if self.wall_preview.as_ref().is_none_or(|p| p.key != key) {
             self.wall_preview = Some(Preview::start(key.clone(), ctx));
@@ -305,21 +338,20 @@ impl App {
                             .corner_radius(10)
                             .paint_at(ui, r);
                     } else {
-                        wallpaper(ui, r, key.wallpaper.as_deref(), pal);
+                        wallpaper(ui, r, key.wallpaper.as_deref(), &pv.facts, pal);
                         let p = ui.painter_at(r);
                         p.rect_filled(r, CornerRadius::same(10), Color32::from_black_alpha(90));
-                        p.text(
-                            r.center_top() + vec2(0.0, r.height() * 0.32),
-                            Align2::CENTER_CENTER,
-                            &time,
-                            FontId::proportional(w * 0.14),
-                            Color32::WHITE,
-                        );
+                        // (it is a picture: a font with high lines does not make its words larger)
+                        let font = |size: f32| {
+                            let line = ui.fonts_mut(|f| f.row_height(&FontId::proportional(size)));
+                            FontId::proportional(size * (size * 1.2 / line).min(1.0))
+                        };
+                        p.text(r.center_top() + vec2(0.0, r.height() * 0.32), Align2::CENTER_CENTER, &time, font(w * 0.14), Color32::WHITE);
                         p.text(
                             r.center_top() + vec2(0.0, r.height() * 0.46),
                             Align2::CENTER_CENTER,
                             &date,
-                            FontId::proportional(w * 0.04),
+                            font(w * 0.04),
                             Color32::from_white_alpha(220),
                         );
                         let field = Rect::from_center_size(r.center_top() + vec2(0.0, r.height() * 0.68), vec2(w * 0.42, w * 0.06));
@@ -335,7 +367,7 @@ impl App {
                 // the desktop: wallpaper, top bar, a window with the accent's border, the dock
                 ui.vertical(|ui| {
                     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                    wallpaper(ui, r, key.wallpaper.as_deref(), pal);
+                    wallpaper(ui, r, key.wallpaper.as_deref(), &pv.facts, pal);
                     let p = ui.painter_at(r);
                     let bar = Rect::from_min_size(r.min, vec2(r.width(), r.height() * 0.06));
                     p.rect_filled(bar, CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, pal.bg.gamma_multiply(0.85));
@@ -376,9 +408,10 @@ impl App {
                                 egui::Image::new(format!("file://{}", path.display())).fit_to_exact_size(ir.size()).paint_at(ui, ir)
                             }
                             None => {
-                                p.rect_filled(ir, CornerRadius::same(4), accent.gamma_multiply(0.6));
+                                let fill = pal.bg.blend(accent.gamma_multiply(0.6));
+                                p.rect_filled(ir, CornerRadius::same(4), fill);
                                 let l: String = id.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                                p.text(c, Align2::CENTER_CENTER, l, FontId::proportional(cell * 0.55), Color32::WHITE);
+                                p.text(c, Align2::CENTER_CENTER, l, FontId::proportional(cell * 0.55), pal.on(fill));
                             }
                         }
                     }
@@ -388,6 +421,7 @@ impl App {
                     });
                 });
             });
+            said(ui, pal, &pv.facts, 2.0 * w + gap);
             ui.add_space(6.0);
         });
         ui::footnote(
@@ -402,13 +436,161 @@ impl App {
 mod tests {
     use super::*;
 
+    /// The texts a drawing of `facts` gives, top to bottom.
+    fn drawn(facts: &Facts) -> Vec<String> {
+        let pal = yggdrasil_ui::theme::palette(true);
+        let texts = ui::headless::frame(&egui::Context::default(), vec![], |ui| said(ui, &pal, facts, 676.0));
+        texts.into_iter().map(|(t, _)| t).collect()
+    }
+
     #[test]
-    fn the_lock_design_is_read_from_lock_conf() {
-        assert_eq!(design_in(""), "split", "unset: Split");
-        assert_eq!(design_in("# chosen in Settings\ndesign = zen\n"), "zen");
-        assert_eq!(design_in("design =\n"), "split");
-        // a change to any part makes it again
+    fn what_a_picture_says_of_itself_stands_below_the_preview() {
+        let facts = Facts::parse(
+            "title = Himeji\nplace = Himeji, Hyogo Prefecture\nfigure = Osakabe\nabout = A white castle.\nmaker = Somebody\nmiddle = 5",
+        );
+        assert_eq!(drawn(&facts), ["Himeji", "Himeji, Hyogo Prefecture", "A white castle.", "Made by Somebody"]);
+        // what is not said takes no line, and nothing at all is there without a word
+        assert_eq!(drawn(&Facts::parse("about = A white castle.")), ["A white castle."]);
+        assert_eq!(drawn(&Facts::parse("enlarge = whole\nmiddle = 5\nlicense = MPL-2.0")), [""; 0]);
+    }
+
+    #[test]
+    fn the_page_shows_what_the_picture_in_use_says_of_itself() {
+        let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
+        let a = sys::Appearance::default();
+        // (made before, for the same key: nothing is started)
+        app.wall_preview = Some(Preview {
+            key: Key {
+                wallpaper: yggdrasil_conf::wallpaper(),
+                dark: a.dark,
+                accent: a.accent,
+                scheme: a.scheme,
+                icon_theme: a.icon_theme.clone(),
+                design: yggdrasil_conf::lock::chosen().into(),
+            },
+            facts: Facts::parse("title = Himeji\nabout = A white castle."),
+            lock_png: "/nothing/lock.png".into(),
+            lock_ready: Default::default(),
+            icons: Default::default(),
+            ctx: ctx.clone(),
+        });
+        let texts = ui::headless::frame(&ctx, vec![], |ui| {
+            let c = ui.ctx().clone();
+            app.wallpaper_preview(ui, &pal, &c, &a);
+        });
+        for said in ["Himeji", "A white castle."] {
+            assert!(texts.iter().any(|(t, _)| t == said), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn the_previews_desktop_shows_the_part_of_the_picture_a_screen_shows() {
+        let of = |facts: &str, size| {
+            let r = part(&Facts::parse(facts), size);
+            [r.left() * size.0 as f32, r.top() * size.1 as f32, r.width() * size.0 as f32, r.height() * size.1 as f32].map(f32::round)
+        };
+        assert_eq!(of("enlarge = whole\nmiddle = 558\nmiddle_down = 143", (860, 360)), [220.0, 0.0, 640.0, 360.0]);
+        // a photo is cut on both sides alike, and never pressed together
+        assert_eq!(of("", (4000, 3000)), [0.0, 375.0, 4000.0, 2250.0]);
+        assert_eq!(of("", (3440, 1440)), [440.0, 0.0, 2560.0, 1440.0]);
+        assert_eq!(of("", (1600, 900)), [0.0, 0.0, 1600.0, 900.0]);
+        // and that part is what is painted
+        let (ctx, facts) = (egui::Context::default(), Facts::parse("middle = 558"));
+        ctx.add_texture_loader(Arc::new(Painted));
+        let out = ctx.run_ui(Default::default(), |ui| {
+            let pal = yggdrasil_ui::theme::palette(true);
+            wallpaper(
+                ui,
+                Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 180.0)),
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")),
+                &facts,
+                &pal,
+            );
+        });
+        let uv = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) => r.brush.as_ref().map(|b| b.uv),
+            _ => None,
+        });
+        out.drop_without_applying_deltas();
+        assert_eq!(uv, Some(part(&facts, (860, 360))));
+    }
+
+    /// Says of every picture that it is there, 860 x 360 points large.
+    struct Painted;
+
+    impl egui::load::TextureLoader for Painted {
+        fn id(&self) -> &str {
+            "painted"
+        }
+        fn load(&self, _: &egui::Context, _: &str, _: egui::TextureOptions, _: egui::SizeHint) -> egui::load::TextureLoadResult {
+            Ok(egui::load::TexturePoll::Ready { texture: (egui::TextureId::default(), vec2(860.0, 360.0)).into() })
+        }
+        fn forget(&self, _: &str) {}
+        fn forget_all(&self) {}
+        fn byte_size(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn the_pictures_go_by_what_they_are_called() {
+        let a = sys::Appearance {
+            wallpapers: ["/w/himeji.png", "/w/sea.jpg"].map(PathBuf::from).to_vec(),
+            wall_names: ["Himeji Castle", "sea"].map(String::from).to_vec(),
+            wall_lives: vec![true, false],
+            wall_current: Some("/w/himeji.png".into()),
+            ..Default::default()
+        };
+        let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
+        ctx.enable_accesskit();
+        let out = ctx.run_ui(Default::default(), |ui| {
+            let c = ui.ctx().clone();
+            assert_eq!(app.wallpaper_choices(ui, &pal, &c, &a), None);
+        });
+        let labels: Vec<String> =
+            out.platform_output.accesskit_update.iter().flat_map(|u| &u.nodes).filter_map(|(_, n)| n.label().map(str::to_owned)).collect();
+        out.drop_without_applying_deltas();
+        for name in ["Himeji Castle, goes through the day, current", "sea"] {
+            assert!(labels.contains(&name.into()), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_with_a_day_has_its_lights_and_a_sign_and_another_looks_as_before() {
+        let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
+        let packaged = |n: &str| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../wallpapers")).join(n);
+        let mut a = sys::Appearance {
+            wallpapers: ["himeji.png", "tono.png"].map(packaged).to_vec(),
+            wall_names: ["Himeji Castle", "Tono"].map(String::from).to_vec(),
+            wall_lives: vec![true, false],
+            wall_current: Some(packaged("tono.png")),
+            ..Default::default()
+        };
+        let mut words = |a: &sys::Appearance| -> Vec<String> {
+            let texts = ui::headless::frame(&ctx, vec![], |ui| {
+                let c = ui.ctx().clone();
+                assert_eq!(app.wallpaper_choices(ui, &pal, &c, a), None);
+            });
+            texts.into_iter().map(|(t, _)| t).collect()
+        };
+        let before = words(&a);
+        // the title stands on the one that lives
+        assert!(before.contains(&"Himeji Castle".into()) && !before.contains(&"Tono".into()), "{before:?}");
+        assert!(!before.contains(&"Light".into()), "{before:?}");
+        a.wall_current = Some(packaged("himeji.png"));
+        // (its small pictures are made on another thread)
+        while !words(&a).contains(&"Follows the day".into()) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(words(&a)
+            .iter()
+            .any(|w| w.contains("Choose a city in Weather") || w.contains("weather city") || w.contains("in Weather.")));
+    }
+
+    #[test]
+    fn a_change_to_any_part_makes_the_preview_again() {
         let a = Key { design: "zen".into(), ..Default::default() };
         assert_ne!(a, Key { accent: Some([1, 2, 3]), ..a.clone() });
+        assert_ne!(a, Key { scheme: "aizome", ..a.clone() });
     }
 }

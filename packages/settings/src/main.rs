@@ -52,6 +52,9 @@ mod report_ui;
 mod restore;
 mod security;
 mod single;
+// (it lays out made-up systems, which only a debug build reads: a package is tested as a release build)
+#[cfg(all(test, debug_assertions))]
+mod sizes;
 mod spelling;
 mod starkey;
 mod sys;
@@ -61,6 +64,8 @@ mod tune;
 mod ui;
 mod users;
 mod vpn;
+mod wallday;
+mod wallmatch;
 mod wallpaper;
 mod wifi_live;
 mod wifi_ui;
@@ -81,8 +86,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, vec2, CornerRadius, Margin, RichText, Sense};
 use icons::Icon;
 use theme::Palette;
+use yggdrasil_conf::appearance::Part;
 use yggdrasil_conf::nightlight;
-use yggdrasil_ui::{chrome, focus, theme};
+use yggdrasil_conf::scheme::Scheme;
+use yggdrasil_ui::{chrome, focus, theme, winsize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -202,7 +209,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
         "Appearance",
         Icon::Appearance,
         "Personal",
-        "theme dark light accent wallpaper icons font typeface dyslexia dyslexic hyperlegible lexend layout macos windows taskbar dock top bar add-ons plugins notifications lock screen workspaces boot",
+        "theme dark light accent color scheme colour yggdrasil aizome indigo urushi vermilion momiji maple japanese wallpaper icons font typeface dyslexia dyslexic hyperlegible lexend layout macos windows taskbar dock top bar add-ons plugins notifications lock screen workspaces boot",
     ),
     (
         Page::CloudStorage,
@@ -336,7 +343,7 @@ mod accent_tests {
         let pal = yggdrasil_ui::theme::palette(true);
         ui::headless::frame(ctx, events, |ui| {
             let c = ui.ctx().clone();
-            assert_eq!(app.accent_own_row(ui, &pal, &c, Some(now)), None, "nothing comes to rest in a frame or two");
+            assert_eq!(app.accent_own_row(ui, &pal, &c, Some(now), false), None, "nothing comes to rest in a frame or two");
         })
     }
 
@@ -364,6 +371,50 @@ mod accent_tests {
         assert_eq!(app.accent_text, "hsl(120 100% 25%)", "what is typed stays as typed");
         frame(&ctx, &mut app, [224, 60, 70], vec![]);
         assert_eq!(app.accent_pick.map(|p| p.0), Some([0, 128, 0]), "still waiting: the code is being typed");
+    }
+}
+
+#[cfg(test)]
+mod scheme_tests {
+    use super::*;
+
+    fn page(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        let pal = yggdrasil_ui::theme::palette(true);
+        ui::headless::frame(ctx, events, |ui| {
+            let c = ui.ctx().clone();
+            app.page_appearance(ui, &pal, &c);
+        })
+    }
+
+    /// YGG-603: every scheme is there by its name, and picked it is shown at once, with its own accent.
+    #[test]
+    fn a_scheme_is_picked_on_the_appearance_page() {
+        let ctx = egui::Context::default();
+        let mut app = App::bare();
+        (app.page, app.app_sub, app.bar_addons) = (Page::Appearance, AppSub::Main, Some(vec![]));
+        app.data.appearance = Some(sys::Appearance { accent: Some([1, 2, 3]), dark: true, ..Default::default() });
+        let texts = page(&ctx, &mut app, vec![]);
+        for s in &yggdrasil_conf::scheme::SCHEMES {
+            assert!(texts.iter().any(|(t, _)| t == s.name) && texts.iter().any(|(t, _)| t == s.about), "{}", s.name);
+        }
+        assert_eq!(app.accent_text, "#010203");
+        let alone = |ctx: &egui::Context, events, now: &str| {
+            let mut picked = None;
+            let texts = ui::headless::frame(ctx, events, |ui| {
+                picked = scheme_choice(ui, &yggdrasil_ui::theme::palette(true), true, yggdrasil_conf::scheme::of(now));
+            });
+            (texts, picked.map(|s| s.id))
+        };
+        for (now, want) in [("", Some("urushi")), ("urushi", None)] {
+            let ctx = egui::Context::default();
+            let at = ui::headless::at(&alone(&ctx, vec![], now).0, "Shu-urushi");
+            let picks: Vec<_> = ui::headless::click(at).into_iter().filter_map(|e| alone(&ctx, e, now).1).collect();
+            assert_eq!(picks, Vec::from_iter(want), "in use: {now:?}");
+        }
+        // the accent in use is the scheme's own
+        app.data.appearance = Some(sys::Appearance { scheme: "aizome", dark: true, ..Default::default() });
+        page(&ctx, &mut app, vec![]);
+        assert_eq!(app.accent_text, "#00a3af");
     }
 }
 
@@ -416,6 +467,25 @@ mod layout_tests {
         // the right-hand pane is the macOS-style layout's (the notification centre is in its place)
         assert!(has(&page(DesktopLayout::MacOs, AppSub::Notifs), "Notification Center pane"));
         assert!(!has(&page(DesktopLayout::Windows, AppSub::Notifs), "Notification Center pane"));
+    }
+
+    /// The bar's add-ons have a switch each, but for the battery and the signs of what a person must see, which cannot be hidden.
+    #[test]
+    fn a_sign_has_no_switch() {
+        let item = |id: &str, name: &str| {
+            let file = format!("/x/{id}.conf");
+            let text = format!("kind = bar-item\nname = {name}\ntext = 1\n");
+            yggdrasil_conf::integrations::Integration::parse(std::path::Path::new(&file), &text).unwrap()
+        };
+        let all = vec![
+            item("agents", "Agents"),
+            item("screen-sharing", "Screen sharing"),
+            item("yggdrasil-battery", "Battery"),
+            item("weather", "Weather"),
+        ];
+        let hidden = ["screen-sharing", "weather"].map(String::from);
+        let want = [("agents", "Agents", true), ("weather", "Weather", false)].map(|(id, name, on)| (id.to_string(), name.to_string(), on));
+        assert_eq!(bar_addons(all, &hidden), want);
     }
 
     /// YGG-499: after a switch with a GTK program open, a line under the layouts says when such a program follows; without one, none.
@@ -879,6 +949,10 @@ fn accent_settled(pick: Option<([u8; 3], Instant)>, typing: bool, pointer_down: 
 struct App {
     page: Page,
     search: String,
+    /// A narrow window's list of pages is open over the page.
+    pages_open: bool,
+    /// Esc closed that list: the keyboard goes back to its button in the next frame (this one still keeps it to the list).
+    pages_closed: bool,
     data: Data,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -1027,6 +1101,10 @@ struct App {
     mic_meter: Option<media::Meter>,
     /// Appearance > Wallpaper's preview of the lock screen and the desktop (dropped when that page is left).
     wall_preview: Option<wallpaper::Preview>,
+    wall_light: Option<wallday::Row>,
+    wall_accent: wallmatch::Accent,
+    /// The style in force (appearance.conf), also when no page that shows it is open.
+    dark: bool,
     /// Accessibility > Zoom while its slider is dragged (applied when let go).
     zoom_drag: Option<f32>,
     bt_open: Option<String>,
@@ -1122,6 +1200,8 @@ impl App {
         let mut app = App {
             page: start_page(),
             search: String::new(),
+            pages_open: false,
+            pages_closed: false,
             data: Data::default(),
             tx,
             rx,
@@ -1245,6 +1325,9 @@ impl App {
             cam_preview: None,
             mic_meter: None,
             wall_preview: None,
+            wall_light: None,
+            wall_accent: Default::default(),
+            dark: true,
             zoom_drag: None,
             bt_open: None,
             bt_forget: false,
@@ -1601,6 +1684,73 @@ fn app_sub_from(sub: &str) -> AppSub {
     }
 }
 
+/// What was clicked in Appearance's first group.
+#[derive(Default)]
+struct Chosen {
+    style: Option<bool>,
+    scheme: Option<&'static Scheme>,
+    accent: Option<[u8; 3]>,
+    /// What goes with the wallpaper from now on.
+    follows: Option<Part>,
+}
+
+/// The colour schemes: a card for each with a small window in its colours for the style in use, its name and what it is, the one in use
+/// outlined in the accent. Returns the scheme clicked when it is not the one in use. To screen readers each is a radio button.
+fn scheme_choice(ui: &mut egui::Ui, pal: &Palette, dark: bool, current: &'static Scheme) -> Option<&'static Scheme> {
+    let mut out = None;
+    let (width, inner) = (172.0, 172.0 - 24.0);
+    // (as many lines as a wide font needs; the cards are as high as the longest of them)
+    let words = |text: &str, size: f32, colour| {
+        let mut job = egui::text::LayoutJob::simple(text.into(), egui::FontId::proportional(size), colour, inner);
+        job.halign = egui::Align::Center;
+        ui.painter().layout_job(job)
+    };
+    let cards = yggdrasil_conf::scheme::SCHEMES.iter().map(|s| (s, words(s.name, 14.0, pal.text), words(s.about, 12.0, pal.dim)));
+    let cards: Vec<_> = cards.collect();
+    let height = cards.iter().map(|(_, name, about)| 12.0 + 54.0 + 6.0 + name.size().y + 2.0 + about.size().y + 10.0).fold(126.0, f32::max);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+        for (s, name, about) in cards {
+            let on = std::ptr::eq(s, current);
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("{}: {}", s.name, s.about)));
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() && !on { pal.hover } else { pal.field });
+            let edge = if on { egui::Stroke::new(2.0, pal.accent) } else { egui::Stroke::new(1.0, pal.border) };
+            p.rect_stroke(rect, CornerRadius::same(10), edge, egui::StrokeKind::Inside);
+            let r = egui::Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(inner, 54.0));
+            scheme_picture(p, r, &yggdrasil_ui::theme::palette_of(s, dark, None));
+            let below = r.bottom() + 6.0 + name.size().y + 2.0;
+            p.galley(egui::pos2(rect.center().x, r.bottom() + 6.0), name, pal.text);
+            p.galley(egui::pos2(rect.center().x, below), about, pal.dim);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                out = Some(s);
+            }
+        }
+    });
+    ui.add_space(8.0);
+    out
+}
+
+/// A small window in the colours of `c`: its list at the side with a chosen row, text, a field and a button.
+fn scheme_picture(p: &egui::Painter, r: egui::Rect, c: &Palette) {
+    let part = |x: f32, y: f32, w: f32, h: f32| egui::Rect::from_min_size(r.min + vec2(x, y), vec2(w, h));
+    let bar = |rect, colour| p.rect_filled(rect, CornerRadius::same(2), colour);
+    p.rect_filled(r, CornerRadius::same(6), c.bg);
+    p.rect_filled(part(0.0, 0.0, 44.0, r.height()), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, c.sidebar);
+    bar(part(5.0, 8.0, 34.0, 9.0), c.select);
+    for (i, w) in [22.0, 26.0, 18.0].into_iter().enumerate() {
+        bar(part(9.0, 11.0 + 13.0 * i as f32, w, 3.0), if i == 0 { c.text } else { c.dim });
+    }
+    bar(part(54.0, 10.0, 56.0, 4.0), c.text);
+    bar(part(54.0, 19.0, 74.0, 3.0), c.dim);
+    bar(part(54.0, 30.0, 48.0, 14.0), c.field);
+    p.rect_stroke(part(54.0, 30.0, 48.0, 14.0), CornerRadius::same(2), egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
+    p.rect_filled(part(108.0, 30.0, 28.0, 14.0), CornerRadius::same(4), c.accent);
+    bar(part(115.0, 35.5, 14.0, 3.0), c.on_accent());
+    p.rect_stroke(r, CornerRadius::same(6), egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
+}
+
 /// The Tiling switch beside the layout choice (both layouts): on makes tiling the default of every workspace, off makes it
 /// standard; the exceptions for workspaces 1 to 4 stay as they are, and "Ask each time" is chosen on the Workspaces page, which
 /// the card says while it is set. True when the switch was flipped (`c` is then to be written).
@@ -1615,7 +1765,7 @@ fn tiling_card(ui: &mut egui::Ui, pal: &Palette, c: &mut workspaces::Conf) -> bo
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
             ui.vertical(|ui| {
-                ui.set_width(170.0);
+                ui.set_width(ui.available_width().min(170.0));
                 ui.set_min_height(120.0);
                 ui.label(RichText::new("Tiling").size(14.0).color(pal.text));
                 let what =
@@ -1644,6 +1794,20 @@ pub(crate) fn bar_page_title(layout: yggdrasil_conf::DesktopLayout) -> &'static 
         yggdrasil_conf::DesktopLayout::MacOs => "Top bar and dock",
         yggdrasil_conf::DesktopLayout::Windows => "Taskbar",
     }
+}
+
+/// The bar's add-ons that can be hidden: their ids, their names and whether each shows. Not among them are the battery, which has a
+/// place of its own on the bar, and the signs of what a person must see (yggdrasil_conf::signs): hiding one of those does nothing.
+fn bar_addons(all: Vec<yggdrasil_conf::integrations::Integration>, hidden: &[String]) -> Vec<(String, String, bool)> {
+    all.into_iter()
+        .map(|i| (i.id(), i))
+        .filter(|(id, _)| id != "yggdrasil-battery" && yggdrasil_conf::signs::of(id).is_none())
+        .filter(|(_, i)| i.programs_installed(&yggdrasil_conf::integrations::BAR_ITEM_PROGRAMS))
+        .map(|(id, i)| {
+            let shown = !hidden.contains(&id);
+            (id, i.get("name").unwrap_or("Add-on").to_string(), shown)
+        })
+        .collect()
 }
 
 /// The Windows-style layout's Taskbar section: the edge, the alignment (its start called Left on a bottom or top taskbar and Top
@@ -1730,6 +1894,13 @@ fn start_page() -> Page {
     page_from(&std::env::args().nth(1).unwrap_or_default())
 }
 
+/// Under this width there is no sidebar beside the page.
+const NARROW: f32 = 800.0;
+/// The sidebar's width.
+const SIDEBAR: f32 = 250.0;
+/// Room kept free in a narrow window's top line, to move the window by.
+const DRAG: f32 = 40.0;
+
 /// The page an argument names (`displays`, `bluetooth`, `apps:ID`...), as `yggdrasil-settings PAGE` takes it.
 fn page_from(arg: &str) -> Page {
     let arg = arg.to_lowercase();
@@ -1752,8 +1923,21 @@ fn page_from(arg: &str) -> Page {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.pump_dnd(ui.ctx(), frame);
+        SIZES.keep(ui.ctx());
+        self.window(ui);
+    }
+
+    /// The window closed (its button, Super+Q, or SIGTERM: quit.rs): the next Settings starts as the open one.
+    fn on_exit(&mut self) {
+        single::stop();
+    }
+}
+
+impl App {
+    /// Everything in the window, for one frame (what only a real window has, the files dropped on it, comes before).
+    fn window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.pump_dnd(&ctx, frame);
         if self.config_changed.swap(false, std::sync::atomic::Ordering::AcqRel) {
             refresh::apply_accessibility(&ctx);
         }
@@ -1791,6 +1975,7 @@ impl eframe::App for App {
         }
         if !(self.page == Page::Appearance && self.app_sub == AppSub::Wallpaper) {
             self.wall_preview = None;
+            self.wall_light = None;
         }
         if self.page != Page::Vpn && self.vpn_add {
             self.vpn_add = false;
@@ -1871,122 +2056,80 @@ impl eframe::App for App {
         }
         chrome::resize_edges(&ctx);
         let accent = theme::system_accent();
-        // the style as the Appearance page last read it; before that page is opened, as the file said when Settings started
-        static DARK_AT_START: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let dark = self.data.appearance.as_ref().map(|a| a.dark).unwrap_or_else(|| *DARK_AT_START.get_or_init(theme::system_dark));
+        // it changes by itself too (Match wallpaper), whatever page or window is in front. What was just clicked is shown until the
+        // file says it
+        if theme::settings_changed(&ctx, "style") {
+            self.dark = theme::system_dark();
+            if let Some(a) = self.data.appearance.as_mut() {
+                a.dark = self.dark;
+            }
+        }
+        let dark = self.data.appearance.as_ref().map_or(self.dark, |a| a.dark);
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
 
         // No header bar: the search box tops the sidebar and the window buttons sit at the top right
         // of the page; empty space at the top moves the window (like Ghostty's single row).
-        // Sidebar: search, then the pages.
-        egui::Panel::left("pages")
-            .default_size(250.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 10)))
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("Search settings")
-                        .desired_width(f32::INFINITY)
-                        .margin(vec2(8.0, 6.0)),
-                )
-                .accessible_name("Search settings");
-                ui.add_space(8.0);
-                let q = self.search.to_lowercase();
-                let developer_on = yggdrasil_conf::PanelConf::load().developer;
-                let hw = Computer::here();
-                // the list scrolls on its own (the search box stays put), so a short window still reaches every page
-                egui::ScrollArea::vertical().id_salt("pages-list").auto_shrink([false, false]).show(ui, |ui| {
-                    let mut last_group = "";
-                    for (p, name, icon, group, words) in PAGES {
-                        let assistant_name = if p == Page::Assistant {
-                            yggdrasil_conf::integrations::first("assistant").and_then(|i| i.get("name").map(str::to_string))
-                        } else {
-                            None
-                        };
-                        let name: &str = assistant_name.as_deref().unwrap_or(name);
-                        if p == Page::Developer && !developer_on
-                            || p == Page::Assistant && yggdrasil_conf::integrations::first("assistant").is_none()
-                        {
-                            continue;
-                        }
-                        // a page inside another is found by the search; otherwise it is a row on its parent page
-                        if q.is_empty() && parent(p).is_some() || !shown(p, hw) {
-                            continue;
-                        }
-                        if !q.is_empty() && !search_finds(name, words, &q) {
-                            continue;
-                        }
-                        if q.is_empty() && group != last_group {
-                            ui.add_space(if last_group.is_empty() { 2.0 } else { 10.0 });
-                            if !group.is_empty() {
-                                ui.label(RichText::new(group).size(12.0).color(pal.dim));
-                                ui.add_space(2.0);
-                            }
-                        }
-                        last_group = group;
-                        // the open page's row is a filled pill in the accent colour (a page inside it lights its parent's)
-                        let sel = self.page == p || q.is_empty() && parent(self.page) == Some(p);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-                        // to screen readers a button named after the page, selected while its page is open
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, name));
-                        if sel {
-                            ui.painter().rect_filled(rect, CornerRadius::same(10), pal.accent);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(10), pal.hover);
-                        }
-                        let ink = if sel { pal.on_accent() } else { pal.text };
-                        let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 18.0));
-                        // Sarina gets the S of her own icon; another assistant keeps the general one
-                        let icon = if assistant_name.as_deref() == Some("Sarina") { Icon::Constellation } else { icon };
-                        icons::paint(ui.painter(), icon_rect, icon, ink);
-                        ui.painter().text(
-                            egui::pos2(rect.left() + 40.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            name,
-                            egui::FontId::proportional(14.0),
-                            ink,
-                        );
-                        if resp.clicked() {
-                            // the page as it first opens: a click on the open page's row is the way back to its start
-                            self.rewind(p);
-                            self.open_page(p, &ctx);
-                        }
-                    }
-                });
-            });
-
-        if let Some(p) = self.cleanup.as_mut().filter(|_| self.free_up) {
-            p.bar(ui, &pal);
+        // A narrow window has no room for the sidebar beside a page: a button at the top left opens the list over it.
+        let narrow = ui.available_width() < NARROW;
+        if !narrow {
+            self.pages_open = false;
+            // Sidebar: search, then the pages.
+            egui::Panel::left("pages")
+                .default_size(SIDEBAR)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 10)))
+                .show(ui, |ui| self.pages_list(ui, &pal, &ctx, false));
+        } else {
+            // egui counts the parts of a window: what follows stays the same thing, so a list keeps its place and a text box the
+            // keyboard when the window gets narrow
+            ui.skip_ahead_auto_ids(1);
         }
+
+        let left = if narrow { 12 } else { 32 };
+        if let Some(p) = self.cleanup.as_mut().filter(|_| self.free_up) {
+            p.bar(ui, &pal, left);
+        }
+        let mut list = None;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 32, right: 12, top: 6, bottom: 18 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left, right: 12, top: 6, bottom: if narrow { 6 } else { 18 } }))
             .show(ui, |ui| {
+                // the page's path and its Back button, above the scrolling part so they never scroll out of reach
+                let path = self.path();
+                let (mut back, mut named) = (false, true);
                 ui.horizontal(|ui| {
+                    if narrow {
+                        // in one line with the window's buttons: a small window has little height too
+                        ui.set_min_height(32.0);
+                        list = Some(self.pages_button(ui, &pal));
+                        ui.vertical(|ui| {
+                            ui.set_max_width(ui.available_width() - chrome::controls_width() - DRAG);
+                            (back, named) = App::nav_header(ui, &pal, &path);
+                        });
+                    }
                     chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
                     chrome::window_controls(ui, &pal);
                 });
-                // the page's path and its Back button, above the scrolling part so they never scroll out of reach
-                let path = self.path();
-                let back = ui
-                    .scope(|ui| {
+                if !narrow {
+                    ui.scope(|ui| {
                         ui.set_max_width((ui.available_width() - 20.0).min(760.0));
-                        App::nav_header(ui, &pal, &path)
-                    })
-                    .inner;
-                if (back || App::back_pressed(&ctx)) && self.back() {
+                        (back, named) = App::nav_header(ui, &pal, &path);
+                    });
+                } else {
+                    ui.skip_ahead_auto_ids(1);
+                }
+                if (back || !self.pages_open && App::back_pressed(&ctx)) && self.back() {
                     ctx.request_repaint();
                 }
                 ui.add_space(2.0);
                 // each level scrolls on its own: a level just opened starts at its top, and Back finds the one below where it was
                 let went_back = self.last_path.starts_with(&path);
-                let mut area = egui::ScrollArea::vertical().id_salt(("page", path.join("/"))).auto_shrink([false, false]);
+                let mut area =
+                    egui::ScrollArea::vertical().id_salt(("page", path.join("/"))).auto_shrink([false, false]).min_scrolled_height(0.0);
                 if !went_back {
                     area = area.vertical_scroll_offset(0.0);
                 }
-                self.last_path = path;
+                self.last_path = path.clone();
                 if self.demo_scroll > 0 {
                     // the preview for pictures: start scrolled to the bottom
                     self.demo_scroll -= 1;
@@ -1996,6 +2139,11 @@ impl eframe::App for App {
                 area.show(ui, |ui| {
                     // Room for the scroll bar on the right, so cards are never cut off under it.
                     ui.set_max_width((ui.available_width() - 20.0).min(760.0));
+                    if named {
+                        ui.skip_ahead_auto_ids(1);
+                    } else {
+                        App::page_name(ui, &path);
+                    }
                     if !self.status.is_empty() {
                         ui.colored_label(pal.red, &self.status);
                     }
@@ -2042,6 +2190,9 @@ impl eframe::App for App {
                 });
             });
 
+        if let Some(button) = list {
+            self.pages_over(&pal, &ctx, &button);
+        }
         self.wifi_dialog(&ctx, &pal);
         // on top of any page: a display change waits for its answer wherever one goes meanwhile
         displays_ui::prompt(&ctx, &pal, &mut self.displays_ui);
@@ -2049,9 +2200,120 @@ impl eframe::App for App {
         chrome::outline(&ctx, &pal);
     }
 
-    /// The window closed (its button, Super+Q, or SIGTERM: quit.rs): the next Settings starts as the open one.
-    fn on_exit(&mut self) {
-        single::stop();
+    /// The search box and the pages it finds. True when one was chosen. `typing`: the keyboard goes to the box.
+    fn pages_list(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, typing: bool) -> bool {
+        ui.add_space(4.0);
+        let search = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Search settings")
+                    .desired_width(f32::INFINITY)
+                    .margin(vec2(8.0, 6.0)),
+            )
+            .accessible_name("Search settings");
+        if typing {
+            search.request_focus();
+        }
+        let mut chosen = false;
+        ui.add_space(8.0);
+        let q = self.search.to_lowercase();
+        let developer_on = yggdrasil_conf::PanelConf::load().developer;
+        let hw = Computer::here();
+        // the list scrolls on its own (the search box stays put), so a short window still reaches every page
+        egui::ScrollArea::vertical().id_salt("pages-list").auto_shrink([false, false]).min_scrolled_height(0.0).show(ui, |ui| {
+            let mut last_group = "";
+            for (p, name, icon, group, words) in PAGES {
+                let assistant_name = if p == Page::Assistant {
+                    yggdrasil_conf::integrations::first("assistant").and_then(|i| i.get("name").map(str::to_string))
+                } else {
+                    None
+                };
+                let name: &str = assistant_name.as_deref().unwrap_or(name);
+                if p == Page::Developer && !developer_on
+                    || p == Page::Assistant && yggdrasil_conf::integrations::first("assistant").is_none()
+                {
+                    continue;
+                }
+                // a page inside another is found by the search; otherwise it is a row on its parent page
+                if q.is_empty() && parent(p).is_some() || !shown(p, hw) {
+                    continue;
+                }
+                if !q.is_empty() && !search_finds(name, words, &q) {
+                    continue;
+                }
+                if q.is_empty() && group != last_group {
+                    ui.add_space(if last_group.is_empty() { 2.0 } else { 10.0 });
+                    if !group.is_empty() {
+                        ui.label(RichText::new(group).size(12.0).color(pal.dim));
+                        ui.add_space(2.0);
+                    }
+                }
+                last_group = group;
+                // the open page's row is a filled pill in the accent colour (a page inside it lights its parent's)
+                let sel = self.page == p || q.is_empty() && parent(self.page) == Some(p);
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                // to screen readers a button named after the page, selected while its page is open
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, name));
+                if sel {
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), pal.accent);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), pal.hover);
+                }
+                let ink = if sel { pal.on_accent() } else { pal.text };
+                let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 18.0));
+                // Sarina gets the S of her own icon; another assistant keeps the general one
+                let icon = if assistant_name.as_deref() == Some("Sarina") { Icon::Constellation } else { icon };
+                icons::paint(ui.painter(), icon_rect, icon, ink);
+                ui.painter().text(
+                    egui::pos2(rect.left() + 40.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    egui::FontId::proportional(14.0),
+                    ink,
+                );
+                if resp.clicked() {
+                    // the page as it first opens: a click on the open page's row is the way back to its start
+                    self.rewind(p);
+                    self.open_page(p, ctx);
+                    chosen = true;
+                }
+            }
+        });
+        chosen
+    }
+
+    /// A narrow window's button for the list of pages.
+    fn pages_button(&mut self, ui: &mut egui::Ui, pal: &Palette) -> egui::Response {
+        let r = ui::icon_button(ui, pal, Icon::List, "Pages and search", true, false);
+        ui.ctx().accesskit_node_builder(r.id, |node| node.set_expanded(self.pages_open));
+        r
+    }
+
+    /// The list of pages over the page. Choosing one closes it, and so do Esc and a click beside it.
+    fn pages_over(&mut self, pal: &Palette, ctx: &egui::Context, button: &egui::Response) {
+        if std::mem::take(&mut self.pages_closed) {
+            button.request_focus();
+        }
+        let opened = button.clicked();
+        self.pages_open |= opened;
+        if !self.pages_open {
+            return;
+        }
+        let frame = egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 10));
+        let shown = ui::modal(egui::Id::unique("pages-over"), "Pages", frame).at_the_side().show(ctx, |ui| {
+            ui.set_width(230.0);
+            ui.set_height(ui.available_height());
+            self.pages_list(ui, pal, ctx, opened)
+        });
+        // (`should_close` takes the key)
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if !shown.inner && !shown.should_close() {
+            return;
+        }
+        self.pages_open = false;
+        self.search.clear();
+        self.pages_closed = esc;
+        ctx.request_repaint();
     }
 }
 
@@ -2263,14 +2525,17 @@ impl App {
                     }
                 },
             );
-            let preview = format!("/usr/share/plymouth/themes/{anim}/preview.png");
-            if std::path::Path::new(&preview).is_file() {
+            let preview = std::path::Path::new("/usr/share/plymouth/themes").join(&anim).join("preview.png");
+            if preview.is_file() {
                 ui.add_space(6.0);
-                ui.add(egui::Image::new(format!("file://{preview}")).fit_to_exact_size(vec2(320.0, 180.0)).corner_radius(8));
+                let width = ui.available_width().min(320.0);
+                let picture = egui::Image::new(format!("file://{}", preview.display()));
+                ui.add(picture.fit_to_exact_size(vec2(width, width * 9.0 / 16.0)).corner_radius(8));
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui::field(ui, pal, &mut self.boot_pic, "Your picture: /home/you/Pictures/boot.png", 340.0, false);
+            ui::beside(ui, |ui| {
+                ui::field(ui, pal, &mut self.boot_pic, "Your picture: /home/you/Pictures/boot.png", 340.0, false)
+                    .accessible_name("Your picture");
                 let ok = std::path::Path::new(self.boot_pic.trim()).is_file();
                 if ui.add_enabled(ok && !busy, egui::Button::new("Use this picture")).clicked() {
                     pick = Some(3);
@@ -2365,8 +2630,9 @@ impl App {
                 },
             );
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui::field(ui, pal, &mut self.splash_pic, "Your picture: /home/you/Pictures/start.png", 340.0, false);
+            ui::beside(ui, |ui| {
+                ui::field(ui, pal, &mut self.splash_pic, "Your picture: /home/you/Pictures/start.png", 340.0, false)
+                    .accessible_name("Your picture");
                 let ok = std::path::Path::new(self.splash_pic.trim()).is_file();
                 if ui.add_enabled(ok, egui::Button::new("Use this picture")).clicked() {
                     write = Some(("picture", self.splash_pic.trim().to_string()));
@@ -2387,31 +2653,24 @@ impl App {
     }
 
     fn lock_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
-        const DESIGNS: [(&str, &str, &str); 4] = [
-            ("split", "Split", "Wallpaper on the left, a frosted sign-in panel on the right"),
-            ("classic", "Classic", "Clock and password field, centred on a dark background"),
-            ("zen", "Zen", "The wallpaper, a small clock and a quiet password field"),
-            ("poster", "Poster", "A huge stacked clock, the field tucked in the corner"),
-        ];
+        use yggdrasil_conf::lock::{self, Design, DESIGNS};
         let cache = yggdrasil_conf::dirs::cache().join("lock-previews");
-        let conf = yggdrasil_conf::dirs::config().join("lock.conf");
-        let current = std::fs::read_to_string(&conf)
-            .ok()
-            .and_then(|t| {
-                t.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "design").map(|(_, v)| v.trim().to_string())
-            })
-            .unwrap_or_else(|| "split".into());
+        let current = lock::chosen();
         if !self.lock_previews_started {
             self.lock_previews_started = true;
             let (dir, ctx2) = (cache.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let _ = std::fs::create_dir_all(&dir);
-                for (id, _, _) in DESIGNS {
+                for Design { id, .. } in DESIGNS {
                     let out = dir.join(format!("{id}.png"));
                     let _ = std::process::Command::new("yggdrasil-lock")
                         .args(["--preview", id, "--size", "1920x1080", "--typed", "6", "--out"])
                         .arg(&out)
                         .status();
+                    // twice the size it is shown at: drawn from the whole picture, the logo and the thin lines break up
+                    if let Ok(whole) = image::open(&out) {
+                        let _ = whole.resize(448, 252, image::imageops::FilterType::Triangle).save(&out);
+                    }
                     ctx2.forget_image(&format!("file://{}", out.display()));
                 }
                 ctx2.request_repaint();
@@ -2422,11 +2681,12 @@ impl App {
             ui.label(RichText::new("Pick how the lock screen looks (Super+L locks the screen).").color(pal.dim));
             ui.add_space(6.0);
         });
-        for (id, name, about) in DESIGNS {
+        for Design { id, name, about } in DESIGNS {
             ui::group(ui, pal, None, |ui| {
-                ui.horizontal(|ui| {
+                let design = |ui: &mut egui::Ui| {
                     let img = cache.join(format!("{id}.png"));
-                    let (r, _) = ui.allocate_exact_size(vec2(224.0, 126.0), Sense::hover());
+                    let width = ui.available_width().min(224.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::same(8), pal.bg);
                     if img.is_file() {
                         ui.put(r, egui::Image::new(format!("file://{}", img.display())).fit_to_exact_size(r.size()).corner_radius(8));
@@ -2440,13 +2700,16 @@ impl App {
                         if current == id {
                             ui.label(RichText::new("In use").color(pal.accent));
                         } else if ui::action(ui, pal, "Use").clicked() {
-                            if let Some(d) = conf.parent() {
-                                let _ = std::fs::create_dir_all(d);
-                            }
-                            let _ = std::fs::write(&conf, format!("# Which lock screen design yggdrasil-lock draws (set in Settings > Appearance > Lock screen)\ndesign = {id}\n"));
+                            let _ = lock::choose(id);
                         }
                     });
-                });
+                };
+                // the words under the picture where there is no room for them beside it
+                if ui.available_width() < 400.0 {
+                    ui.vertical(design);
+                } else {
+                    ui.horizontal(design);
+                }
             });
         }
     }
@@ -2456,10 +2719,10 @@ impl App {
         ui::group(ui, pal, None, |ui| {
             ui::row(ui, pal, true, "Developer options", Some("On: more technical settings show under Power (limits for each power mode) and Apps (which kind of connection an app may use)"), |ui| {
                 if ui::quiet(ui, pal, "Turn off").clicked() {
-                    let mut c = yggdrasil_conf::PanelConf::load();
-                    c.developer = false;
+                    let was = yggdrasil_conf::PanelConf::load();
+                    let c = yggdrasil_conf::PanelConf { developer: false, ..was };
                     self.page = Page::About;
-                    self.change(ctx, move || c.save());
+                    self.change(ctx, move || c.save(&was));
                 }
             });
         });
@@ -2476,13 +2739,7 @@ impl App {
                 let (rect, r) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::click());
                 ui.painter().circle_filled(rect.center(), 46.0, pal.accent);
                 let initial = a.os.chars().next().unwrap_or('L').to_uppercase().to_string();
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    initial,
-                    egui::FontId::proportional(44.0),
-                    egui::Color32::WHITE,
-                );
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(44.0), pal.on_accent());
                 r
             } else {
                 ui.add(egui::Image::new(format!("file://{}", a.logo)).fit_to_exact_size(vec2(96.0, 96.0)).sense(Sense::click()))
@@ -2508,16 +2765,15 @@ impl App {
             ui.label(RichText::new("Desktop: Yggdrasil").size(13.0).color(pal.dim));
         });
         if self.dev_prompt {
-            egui::Window::new("Turn on Developer options?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-                ui.set_max_width(400.0);
+            ui::dialog("Turn on Developer options?").width(400.0).show(ctx, |ui| {
                 ui.label("They add more technical settings: per-mode CPU and graphics limits under Power, and choosing which kind of connection an app may use under Apps. Nothing changes until you use them.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Turn on").clicked() {
                         self.dev_prompt = false;
-                        let mut c = yggdrasil_conf::PanelConf::load();
-                        c.developer = true;
-                        self.change(ctx, move || c.save());
+                        let was = yggdrasil_conf::PanelConf::load();
+                        let c = yggdrasil_conf::PanelConf { developer: true, ..was };
+                        self.change(ctx, move || c.save(&was));
                     }
                     if ui.button("Not now").clicked() {
                         self.dev_prompt = false;
@@ -2529,9 +2785,9 @@ impl App {
             ui::group(ui, pal, None, |ui| {
                 ui::row(ui, pal, true, "Developer options", Some("On: more technical settings show under Power and Apps"), |ui| {
                     if ui::quiet(ui, pal, "Turn off").clicked() {
-                        let mut c = yggdrasil_conf::PanelConf::load();
-                        c.developer = false;
-                        self.change(ctx, move || c.save());
+                        let was = yggdrasil_conf::PanelConf::load();
+                        let c = yggdrasil_conf::PanelConf { developer: false, ..was };
+                        self.change(ctx, move || c.save(&was));
                     }
                 });
             });
@@ -2771,11 +3027,17 @@ impl App {
             _ => pal.dim,
         };
         ui::group(ui, pal, None, |ui| {
-            ui.horizontal(|ui| {
+            let summary = |ui: &mut egui::Ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 6.0, colour(&r.verdict));
-                ui.label(RichText::new(&r.summary).size(16.0).strong());
-            });
+                ui.add(egui::Label::new(RichText::new(&r.summary).size(16.0).strong()).wrap());
+            };
+            // (the point is beside the first of its lines)
+            if ui::width_of(ui, &r.summary, 16.0) < ui.available_width() - 24.0 {
+                ui.horizontal(summary);
+            } else {
+                ui.horizontal_top(summary);
+            }
             if r.connected {
                 let l = &r.link;
                 ui.label(
@@ -2895,20 +3157,24 @@ impl App {
                         ui.label(RichText::new(shown).color(pal.dim));
                         return;
                     }
-                    egui::ComboBox::from_id_salt(("device-kind", &d.mac)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                        for k in devices::OWNER_KINDS {
-                            if ui.selectable_label(own && d.owner_kind == k, devices::kind_name(k)).clicked() && !(own && d.owner_kind == k)
-                            {
-                                choose = Some(k);
+                    egui::ComboBox::from_id_salt(("device-kind", &d.mac))
+                        .selected_text(shown)
+                        .width(200.0_f32.min(ui.available_width()))
+                        .show_ui(ui, |ui| {
+                            for k in devices::OWNER_KINDS {
+                                if ui.selectable_label(own && d.owner_kind == k, devices::kind_name(k)).clicked()
+                                    && !(own && d.owner_kind == k)
+                                {
+                                    choose = Some(k);
+                                }
                             }
-                        }
-                        if own {
-                            ui.separator();
-                            if ui.selectable_label(false, format!("{}'s guess", l.monitor)).clicked() {
-                                choose = Some("guess");
+                            if own {
+                                ui.separator();
+                                if ui.selectable_label(false, format!("{}'s guess", l.monitor)).clicked() {
+                                    choose = Some("guess");
+                                }
                             }
-                        }
-                    });
+                        });
                 });
             });
             if let Some(k) = choose {
@@ -3169,8 +3435,16 @@ impl App {
     }
 
     /// Appearance's "A color of your own": the same picker as Peripherals > Lighting's, for the accent (`now`: the one
-    /// chosen, None for the system's). The colour to apply, once it has come to rest (`accent_settled`).
-    fn accent_own_row(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, now: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    /// chosen, None for the system's). The colour to apply, once it has come to rest (`accent_settled`); the one in use as well while
+    /// it goes with the wallpaper (`follows`), which it then no longer does.
+    fn accent_own_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        ctx: &egui::Context,
+        now: Option<[u8; 3]>,
+        follows: bool,
+    ) -> Option<[u8; 3]> {
         let now = now.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
         let mut own = self.accent_pick.map_or(now, |p| p.0);
         let mut text = std::mem::take(&mut self.accent_text);
@@ -3190,7 +3464,7 @@ impl App {
         match accent_settled(self.accent_pick, typing, ctx.input(|i| i.pointer.any_down())) {
             Some(c) => {
                 self.accent_pick = None;
-                (c != now).then_some(c)
+                (c != now || follows).then_some(c)
             }
             None => {
                 if self.accent_pick.is_some() {
@@ -3201,63 +3475,108 @@ impl App {
         }
     }
 
+    /// Light or dark, the scheme and the accent. What is clicked is shown at once (the settings are read again once it is applied).
+    fn style_group(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, a: &sys::Appearance) -> Chosen {
+        let Chosen { mut style, mut scheme, mut accent, mut follows } = Chosen::default();
+        ui::group(ui, pal, Some("Style"), |ui| {
+            let picture = a.wall_current.as_deref().filter(|_| a.wall_ours);
+            let (style_follows, accent_follows) = (a.style_follows && picture.is_some(), a.accent_follows && picture.is_some());
+            let line = style_follows.then(|| wallmatch::style_line(a));
+            ui::row(ui, pal, true, "Look", line, |ui| {
+                let looks = ["Light", "Dark", wallmatch::NAME];
+                let looks = if picture.is_some() { &looks[..] } else { &looks[..2] };
+                match ui::segmented(ui, pal, looks, if style_follows { 2 } else { usize::from(a.dark) }) {
+                    Some(2) => follows = Some(Part::Style),
+                    Some(i) => style = Some(i == 1),
+                    None => {}
+                }
+            });
+            ui::row(ui, pal, false, "Color scheme", Some("The panel, the lock screen and the apps"), |_| {});
+            scheme = scheme_choice(ui, pal, a.dark, yggdrasil_conf::scheme::of(a.scheme));
+            let own = yggdrasil_conf::scheme::of(a.scheme).colours(a.dark).accent;
+            // the one in use, unless it is the wallpaper's or the scheme's own, which have places of their own
+            let usual = own.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
+            let picked = a.accent.or_else(|| own.is_none().then_some(usual)).filter(|_| !accent_follows);
+            let found = picture.and_then(|p| self.wall_accent.of(p, ctx));
+            let line = if accent_follows { wallmatch::accent_line(found) } else { "Selections, switches, the active window border" };
+            ui::row(ui, pal, false, "Accent color", Some(line), |ui| {
+                let colour = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
+                // the wallpaper's first, then the scheme's own
+                let first = usize::from(picture.is_some());
+                let before = first + usize::from(own.is_some());
+                ui::spots(ui, before + sys::ACCENTS.len(), wallmatch::SPOT, |ui, i| {
+                    if let Some((name, rgb)) = i.checked_sub(before).map(|i| &sys::ACCENTS[i]) {
+                        if wallmatch::spot(ui, pal, name, colour(*rgb), picked == Some(*rgb), |_, _| {}) {
+                            accent = Some(*rgb);
+                        }
+                    } else if i < first {
+                        if wallmatch::accent_spot(ui, pal, found, usual, accent_follows) {
+                            follows = Some(Part::Accent);
+                        }
+                    } else {
+                        let name = format!("{}'s own", yggdrasil_conf::scheme::of(a.scheme).name);
+                        if wallmatch::spot(ui, pal, &name, colour(usual), a.accent.is_none() && !accent_follows, |_, _| {}) {
+                            scheme = Some(yggdrasil_conf::scheme::of(a.scheme));
+                        }
+                    }
+                });
+            });
+            // (what was clicked goes before a colour of my own that comes to rest with that click)
+            let mine = self.accent_own_row(ui, pal, ctx, a.accent.or(own), accent_follows);
+            if let Some(c) = mine.filter(|_| accent.is_none() && scheme.is_none() && follows.is_none()) {
+                accent = Some(c);
+            }
+        });
+        if let Some(c) = accent {
+            // a preset clicked or a colour of my own come to rest: no pick waits any more, and the page shows the new
+            // accent at once (the settings are read again once it is applied)
+            self.accent_pick = None;
+            if let Some(ap) = self.data.appearance.as_mut() {
+                (ap.accent, ap.accent_follows) = (Some(c), false);
+            }
+        } else if let Some(s) = scheme {
+            // it comes with its own accent
+            self.accent_pick = None;
+            if let Some(ap) = self.data.appearance.as_mut() {
+                (ap.scheme, ap.accent, ap.accent_follows) = (s.id, None, false);
+            }
+        }
+        if let Some(ap) = self.data.appearance.as_mut() {
+            if let Some(dark) = style {
+                (ap.dark, ap.style_follows) = (dark, false);
+            }
+            match follows {
+                Some(Part::Style) => ap.style_follows = true,
+                Some(Part::Accent) => (ap.accent_follows, self.accent_pick) = (true, None),
+                None => {}
+            }
+        }
+        Chosen { style, scheme, accent, follows }
+    }
+
     fn page_appearance(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(a) = self.data.appearance.clone() else { return loading(ui) };
-        let mut style: Option<bool> = None;
-        let mut accent: Option<[u8; 3]> = None;
+        let (mut style, mut scheme, mut accent, mut follows) = (None, None, None, None);
         let mut wallpaper: Option<String> = None;
         let mut icon_use: Option<String> = None;
         let mut icon_remove: Option<String> = None;
         let mut cursor_use: Option<String> = None;
         let mut icon_install: Option<String> = None;
         let mut brand_build = false;
-        let mut conf = a.panel;
+        let was = a.panel;
+        let mut conf = was;
         let mut conf_changed = false;
         let mut layout_changed = false;
         let mut open_access = false;
         if self.app_sub == AppSub::Main {
-            ui::group(ui, pal, Some("Style"), |ui| {
-                ui::row(ui, pal, true, "Look", None, |ui| {
-                    if let Some(i) = ui::segmented(ui, pal, &["Light", "Dark"], if a.dark { 1 } else { 0 }) {
-                        style = Some(i == 1);
-                    }
-                });
-                ui::row(ui, pal, false, "Accent color", Some("Selections, switches, the active window border"), |ui| {
-                    for (name, rgb) in sys::ACCENTS.iter().rev() {
-                        let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                        let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                        ui.painter().circle_filled(rect.center(), 10.0, c);
-                        let current =
-                            a.accent == Some(*rgb) || (a.accent.is_none() && *rgb == yggdrasil_conf::integrations::default_accent());
-                        // one of a set to screen readers: a radio button named after the colour, checked when in use
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, current, *name));
-                        if current {
-                            ui.painter().circle_stroke(rect.center(), 12.5, egui::Stroke::new(2.0, pal.text));
-                        }
-                        if resp.on_hover_text(*name).clicked() {
-                            accent = Some(*rgb);
-                        }
-                    }
-                });
-                if let Some(c) = self.accent_own_row(ui, pal, ctx, a.accent) {
-                    accent = Some(c);
-                }
-            });
-            if let Some(c) = accent {
-                // a preset clicked or a colour of my own come to rest: no pick waits any more, and the page shows the new
-                // accent at once (the settings are read again once it is applied)
-                self.accent_pick = None;
-                if let Some(ap) = self.data.appearance.as_mut() {
-                    ap.accent = Some(c);
-                }
-            }
+            Chosen { style, scheme, accent, follows } = self.style_group(ui, pal, ctx, &a);
         }
         let windows = conf.layout == yggdrasil_conf::DesktopLayout::Windows;
         if self.app_sub == AppSub::Main {
             // the arrangement: the top bar and the dock, or the taskbar (the panel follows panel.conf at once)
             ui::group(ui, pal, Some("Layout"), |ui| {
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                let cards = |ui: &mut egui::Ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     if let Some(l) = yggdrasil_ui::widgets::layout_choice(ui, pal, conf.layout) {
                         conf.layout = l;
@@ -3269,7 +3588,13 @@ impl App {
                         self.ws_conf = ws.clone();
                         self.change(ctx, move || workspaces::save(&ws));
                     }
-                });
+                };
+                // the two pictures and the card are 566 wide in one line
+                if ui.available_width() < 566.0 {
+                    ui.vertical(cards);
+                } else {
+                    ui.horizontal(cards);
+                }
                 ui.add_space(8.0);
             });
             if self.layout_later {
@@ -3384,7 +3709,7 @@ impl App {
                 if ui::action(ui, pal, "Install").clicked() && !self.icon_src.trim().is_empty() {
                     icon_install = Some(self.icon_src.trim().to_string());
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.icon_src).hint_text("~/Downloads/pack.tar.gz, pack.apk or https://...").desired_width((ui.available_width() - 10.0).clamp(160.0, 340.0)));
+                ui.add(egui::TextEdit::singleline(&mut self.icon_src).hint_text("~/Downloads/pack.tar.gz, pack.apk or https://...").desired_width((ui.available_width() - 10.0).clamp(160.0, 340.0))).accessible_name("Icon pack to install");
             });
             });
             ui::group(ui, pal, Some("Pointer"), |ui| {
@@ -3511,18 +3836,9 @@ impl App {
         }
         if self.app_sub == AppSub::Bar {
             // the add-ons in the top bar (installed from Agora's Plugins, say): each can be hidden without removing it
-            let list = self.bar_addons.get_or_insert_with(|| {
-                let hidden = yggdrasil_conf::bar_hidden::load();
-                yggdrasil_conf::integrations::of_kind("bar-item")
-                    .into_iter()
-                    .filter(|i| i.id() != "yggdrasil-battery" && i.programs_installed(&yggdrasil_conf::integrations::BAR_ITEM_PROGRAMS))
-                    .map(|i| {
-                        let id = i.id();
-                        let shown = !hidden.contains(&id);
-                        (id, i.get("name").unwrap_or("Add-on").to_string(), shown)
-                    })
-                    .collect()
-            });
+            let list = self
+                .bar_addons
+                .get_or_insert_with(|| bar_addons(yggdrasil_conf::integrations::of_kind("bar-item"), &yggdrasil_conf::bar_hidden::load()));
             let mut toggled: Option<(String, bool)> = None;
             if !list.is_empty() {
                 // the add-ons sit at the taskbar's far end in the Windows-style layout
@@ -3591,7 +3907,7 @@ impl App {
         }
         if self.app_sub == AppSub::Notifs {
             ui::group(ui, pal, Some("Notifications"), |ui| {
-                ui::row(ui, pal, true, "Pop-ups", Some("A new notification slides in at the bottom right for a few seconds, but not over a full-screen game or video. They are all kept in the Notification Center either way"), |ui| {
+                ui::row(ui, pal, true, "Pop-ups", Some("A new notification slides in at the bottom right for a few seconds, a question until you answer it. Over a full-screen game or video only critical alerts and questions do, for a few seconds. All are kept in the Notification Center"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_toasts).changed() {
                     conf_changed = true;
                 }
@@ -3642,14 +3958,14 @@ impl App {
             self.layout_later = false;
             let (tx, ctx2) = (self.tx.clone(), ctx.clone());
             self.change(ctx, move || {
-                conf.save()?;
+                conf.save(&was)?;
                 let _ = tx.send(Msg::LayoutLater(sys::gtk_window_open()));
                 ctx2.request_repaint();
                 // the window buttons GTK programs draw themselves
                 sys::act("ygg-theme", &["buttons"])
             });
         } else if conf_changed {
-            self.change(ctx, move || conf.save());
+            self.change(ctx, move || conf.save(&was));
         }
         if open_access {
             self.open_page(Page::Accessibility, ctx);
@@ -3660,8 +3976,16 @@ impl App {
                 sys::act("ygg-theme", &["apply", if dark { "--dark" } else { "--light" }])?;
                 // Minos's icon follows: its dark or light version
                 let _ = std::process::Command::new("liki-minos-icon").args(["-", if dark { "dark" } else { "light" }]).status();
+                // and the Liki pack, when the accent is another one now
+                if yggdrasil_conf::appearance::load().accent_follows_style() {
+                    let _ = std::process::Command::new("liki-build").arg("--rebuild").status();
+                }
                 Ok(())
             });
+        }
+        if let Some(part) = follows {
+            // (the panel reads the line and sees to the rest)
+            self.change(ctx, move || yggdrasil_conf::appearance::follow_wallpaper(part).map_err(|e| e.to_string()));
         }
         if let Some([r, g, b]) = accent {
             self.change(ctx, move || {
@@ -3670,6 +3994,15 @@ impl App {
                 sys::act("ygg-theme", &["apply", "--accent", &rgb])?;
                 // Minos's icon takes the new accent (when another pack is in use), and so does the Liki pack
                 let _ = std::process::Command::new("liki-minos-icon").args([format!("{r},{g},{b}"), String::new()]).status();
+                let _ = std::process::Command::new("liki-build").arg("--rebuild").status();
+                Ok(())
+            });
+        }
+        if let (Some(s), None) = (scheme, accent) {
+            self.change(ctx, move || {
+                sys::act("ygg-theme", &["apply", "--scheme", s.id])?;
+                // (the accent is the scheme's now)
+                let _ = std::process::Command::new("liki-minos-icon").status();
                 let _ = std::process::Command::new("liki-build").arg("--rebuild").status();
                 Ok(())
             });
@@ -4075,8 +4408,7 @@ impl App {
         if let Some(backup) = self.unlock_confirm.clone() {
             let hold = p.limits.as_ref().and_then(|l| l.gpu.as_ref()).map(|g| g.default).unwrap_or(0);
             let mut arm = false;
-            egui::Window::new("Add the graphics card unlock to the boot menu?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-                ui.set_max_width(460.0);
+            ui::dialog("Add the graphics card unlock to the boot menu?").width(460.0).show(ctx, |ui| {
                 ui.label("A one-try entry is added to the boot menu. Pick it at a restart: early in that start, before the graphics driver, a small module (turing-unlock) changes one setting inside the graphics card. Any other choice in the menu starts normally, and the entry goes away after its one try.");
                 ui.add_space(6.0);
                 for line in [
@@ -4747,7 +5079,8 @@ impl App {
         let name = yggdrasil_conf::integrations::first("assistant")
             .and_then(|i| i.get("name").map(str::to_string))
             .unwrap_or_else(|| "The assistant".into());
-        let mut conf = yggdrasil_conf::PanelConf::load();
+        let was = yggdrasil_conf::PanelConf::load();
+        let mut conf = was;
         let mut conf_changed = false;
         ui::group(ui, pal, Some("Speaking"), |ui| {
             ui::row(
@@ -4780,7 +5113,7 @@ impl App {
             );
         });
         if conf_changed {
-            self.change(ctx, move || conf.save());
+            self.change(ctx, move || conf.save(&was));
         }
         let Some(states) = self.data.assistant.clone() else { return loading(ui) };
         if states.is_empty() {
@@ -4806,17 +5139,17 @@ impl App {
                         }
                     }
                     controls::Value::Choice { options, current } => {
-                        egui::ComboBox::from_id_salt(("choice", c.id.clone())).selected_text(current.as_str()).width(220.0).show_ui(
-                            ui,
-                            |ui| {
+                        egui::ComboBox::from_id_salt(("choice", c.id.clone()))
+                            .selected_text(current.as_str())
+                            .width(220.0_f32.min(ui.available_width()))
+                            .show_ui(ui, |ui| {
                                 for o in options {
                                     if ui.selectable_label(o == current, o).clicked() {
                                         let (c, o) = (c.clone(), o.clone());
                                         todo = Some(Box::new(move || controls::set_choice(&c, &o)));
                                     }
                                 }
-                            },
-                        );
+                            });
                     }
                     controls::Value::Action => {
                         if ui::quiet(ui, pal, "Run").clicked() {
@@ -4846,16 +5179,19 @@ impl App {
                     }
                 });
                 ui::row(ui, pal, n == 0, k.name, Some(k.what), |ui| {
-                    egui::ComboBox::from_id_salt(("default-app", r.kind)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                        if r.choices.is_empty() {
-                            ui.label("No installed program says it can open these");
-                        }
-                        for c in &r.choices {
-                            if ui.selectable_label(c.id == r.current, &c.name).clicked() {
-                                pick = Some((r.kind, c.id.clone()));
+                    egui::ComboBox::from_id_salt(("default-app", r.kind))
+                        .selected_text(shown)
+                        .width(200.0_f32.min(ui.available_width()))
+                        .show_ui(ui, |ui| {
+                            if r.choices.is_empty() {
+                                ui.label("No installed program says it can open these");
                             }
-                        }
-                    });
+                            for c in &r.choices {
+                                if ui.selectable_label(c.id == r.current, &c.name).clicked() {
+                                    pick = Some((r.kind, c.id.clone()));
+                                }
+                            }
+                        });
                 });
             }
         });
@@ -4970,13 +5306,15 @@ impl App {
             if self.acct_form.open {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Full name").color(pal.dim));
-                let r = ui.add(egui::TextEdit::singleline(&mut self.acct_form.full).desired_width(f32::INFINITY));
+                let r =
+                    ui.add(egui::TextEdit::singleline(&mut self.acct_form.full).desired_width(f32::INFINITY)).accessible_name("Full name");
                 if r.changed() && !self.acct_form.login_touched {
                     self.acct_form.login = users::suggest_login(&self.acct_form.full);
                 }
                 ui.add_space(4.0);
                 ui.label(RichText::new("User name (lowercase letters, digits, - and _)").color(pal.dim));
-                if ui.add(egui::TextEdit::singleline(&mut self.acct_form.login).desired_width(f32::INFINITY)).changed() {
+                let login = ui.add(egui::TextEdit::singleline(&mut self.acct_form.login).desired_width(f32::INFINITY));
+                if login.accessible_name("User name").changed() {
                     self.acct_form.login_touched = true;
                 }
                 let bad_login = !self.acct_form.login.is_empty() && !users::valid_login(&self.acct_form.login);
@@ -4991,7 +5329,8 @@ impl App {
                     ui::switch(ui, pal, &mut self.acct_form.admin);
                 });
                 ui.label(RichText::new("Password").color(pal.dim));
-                ui.add(egui::TextEdit::singleline(&mut self.acct_form.pw).password(true).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut self.acct_form.pw).password(true).desired_width(f32::INFINITY))
+                    .accessible_name("Password");
                 let (word, frac) = users::strength(&self.acct_form.pw);
                 if !word.is_empty() {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(320.0), 6.0), Sense::hover());
@@ -5003,7 +5342,8 @@ impl App {
                 }
                 ui.add_space(4.0);
                 ui.label(RichText::new("Password again").color(pal.dim));
-                ui.add(egui::TextEdit::singleline(&mut self.acct_form.pw2).password(true).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut self.acct_form.pw2).password(true).desired_width(f32::INFINITY))
+                    .accessible_name("Password again");
                 if !self.acct_form.pw2.is_empty() && self.acct_form.pw2 != self.acct_form.pw {
                     ui.label(RichText::new("The two passwords do not match.").small().color(pal.red));
                 }
@@ -5125,10 +5465,12 @@ impl App {
                 if self.pw_open {
                     ui.add_space(6.0);
                     ui.label(RichText::new("Current password").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.pw_cur).password(true).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.pw_cur).password(true).desired_width(f32::INFINITY))
+                        .accessible_name("Current password");
                     ui.add_space(4.0);
                     ui.label(RichText::new("New password").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.pw_new).password(true).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.pw_new).password(true).desired_width(f32::INFINITY))
+                        .accessible_name("New password");
                     let (word, frac) = users::strength(&self.pw_new);
                     if !word.is_empty() {
                         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(320.0), 6.0), Sense::hover());
@@ -5140,7 +5482,8 @@ impl App {
                     }
                     ui.add_space(4.0);
                     ui.label(RichText::new("New password again").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.pw_confirm).password(true).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.pw_confirm).password(true).desired_width(f32::INFINITY))
+                        .accessible_name("New password again");
                     ui.add_space(8.0);
                     let mismatch = !self.pw_confirm.is_empty() && self.pw_confirm != self.pw_new;
                     if mismatch {
@@ -5214,10 +5557,12 @@ impl App {
                 if self.other_pw.0 {
                     ui.add_space(6.0);
                     ui.label(RichText::new("New password").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.other_pw.1).password(true).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.other_pw.1).password(true).desired_width(f32::INFINITY))
+                        .accessible_name("New password");
                     ui.add_space(4.0);
                     ui.label(RichText::new("New password again").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.other_pw.2).password(true).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.other_pw.2).password(true).desired_width(f32::INFINITY))
+                        .accessible_name("New password again");
                     if !self.other_pw.2.is_empty() && self.other_pw.1 != self.other_pw.2 {
                         ui.label(RichText::new("The two passwords do not match.").small().color(pal.red));
                     }
@@ -5338,34 +5683,29 @@ impl App {
             let mut keep = true;
             let mut go = false;
             let mut home = delete_home;
-            egui::Window::new(format!("Remove {login}?"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-                .show(ctx, |ui| {
-                    ui.set_max_width(380.0);
-                    ui.label("They will no longer be able to log in. This cannot be undone.");
-                    ui.add_space(6.0);
-                    ui.checkbox(&mut home, "Also delete their files (home folder)");
-                    ui.label(
-                        RichText::new(if home {
-                            "Their documents, pictures and settings will be erased."
-                        } else {
-                            "Their files stay on the disk, in /home, until you delete them."
-                        })
-                        .small()
-                        .color(pal.dim),
-                    );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                        if ui.button(if home { "Remove and delete files" } else { "Remove account" }).clicked() {
-                            go = true;
-                        }
-                    });
+            ui::dialog(format!("Remove {login}?")).width(380.0).show(ctx, |ui| {
+                ui.label("They will no longer be able to log in. This cannot be undone.");
+                ui.add_space(6.0);
+                ui.checkbox(&mut home, "Also delete their files (home folder)");
+                ui.label(
+                    RichText::new(if home {
+                        "Their documents, pictures and settings will be erased."
+                    } else {
+                        "Their files stay on the disk, in /home, until you delete them."
+                    })
+                    .small()
+                    .color(pal.dim),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        keep = false;
+                    }
+                    if ui.button(if home { "Remove and delete files" } else { "Remove account" }).clicked() {
+                        go = true;
+                    }
                 });
+            });
             self.acct_remove = if keep && !go { Some((login.clone(), home)) } else { None };
             if go {
                 self.acct_busy = true;
@@ -5580,7 +5920,8 @@ impl App {
         let Some(t) = self.data.time.clone() else { return loading(ui) };
         let mut ntp = t.ntp;
         let mut ntp_changed = false;
-        let mut clock = yggdrasil_conf::PanelConf::load();
+        let was = yggdrasil_conf::PanelConf::load();
+        let mut clock = was;
         let mut clock_changed = false;
         let mut zone: Option<String> = None;
         let mut autozone = t.autozone;
@@ -5642,7 +5983,7 @@ impl App {
             self.change(ctx, move || sys::act("timedatectl", &["set-timezone", &z]));
         }
         if clock_changed {
-            self.change(ctx, move || clock.save());
+            self.change(ctx, move || clock.save(&was));
         }
     }
 
@@ -5687,7 +6028,24 @@ fn account_row(ui: &mut egui::Ui, pal: &Palette, first: bool, a: &users::Account
         let r = ui.available_rect_before_wrap();
         ui.painter().hline(r.left()..=r.right(), r.top(), egui::Stroke::new(1.0, pal.border));
     }
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    let name = if a.full_name.is_empty() { a.login.clone() } else { a.full_name.clone() };
+    let mut kind = vec![a.login.clone(), if a.admin { "Administrator".into() } else { "Standard user".into() }];
+    if a.protected {
+        kind.push("kept by the system".into());
+    } else if !a.can_login {
+        kind.push("cannot sign in".into());
+    }
+    const LEFT: f32 = 54.0;
+    let lay = |text: String, size: f32, color| {
+        let room = ui.available_width() - LEFT - 6.0;
+        ui.painter().layout(text, egui::FontId::proportional(size), color, room)
+    };
+    let title = lay(if me { format!("{name}  (you)") } else { name.clone() }, 14.0, pal.text);
+    let about = lay(kind.join(" · "), 12.0, pal.dim);
+    // the middle of the name to the middle of the line under it: more for more lines, or higher ones
+    let apart = ((title.size().y + about.size().y) / 2.0 + 2.0).max(19.0);
+    let height = ((title.size().y + about.size().y) / 2.0 + apart + 14.0).max(52.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
     if selected {
@@ -5695,26 +6053,14 @@ fn account_row(ui: &mut egui::Ui, pal: &Palette, first: bool, a: &users::Account
     } else if resp.hovered() {
         p.rect_filled(rect.shrink2(vec2(0.0, 3.0)), 8.0, pal.hover);
     }
-    let name = if a.full_name.is_empty() { a.login.clone() } else { a.full_name.clone() };
     let c = egui::pos2(rect.left() + 26.0, rect.center().y);
-    p.circle_filled(c, 17.0, if a.protected { pal.dim } else { pal.accent });
+    let disc = if a.protected { pal.dim } else { pal.accent };
+    p.circle_filled(c, 17.0, disc);
     let initial = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-    p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(15.0), egui::Color32::WHITE);
-    let x = rect.left() + 54.0;
-    p.text(
-        egui::pos2(x, rect.center().y - 9.0),
-        egui::Align2::LEFT_CENTER,
-        if me { format!("{name}  (you)") } else { name },
-        egui::FontId::proportional(14.0),
-        pal.text,
-    );
-    let mut kind = vec![a.login.clone(), if a.admin { "Administrator".into() } else { "Standard user".into() }];
-    if a.protected {
-        kind.push("kept by the system".into());
-    } else if !a.can_login {
-        kind.push("cannot sign in".into());
-    }
-    p.text(egui::pos2(x, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, kind.join(" · "), egui::FontId::proportional(12.0), pal.dim);
+    p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(15.0), pal.on(disc));
+    let middle = rect.center().y + 0.5;
+    p.galley(egui::pos2(rect.left() + LEFT, middle - (apart + title.size().y) / 2.0), title, pal.text);
+    p.galley(egui::pos2(rect.left() + LEFT, middle + (apart - about.size().y) / 2.0), about, pal.dim);
     // drawn, not laid out: to screen readers a button named after the account (selected while its page shows), what kind of
     // account it is the description
     let who = if a.full_name.is_empty() { a.login.as_str() } else { a.full_name.as_str() };
@@ -5890,8 +6236,9 @@ fn page_shortcuts(ui: &mut egui::Ui, pal: &Palette) {
         let list = live_shortcuts();
         let qid = egui::Id::unique("shortcut-search");
         let mut query = ui.data_mut(|d| d.get_temp::<String>(qid)).unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search shortcuts").desired_width(320.0));
+        ui::beside(ui, |ui| {
+            let search = egui::TextEdit::singleline(&mut query).hint_text("Search shortcuts").desired_width(320.0);
+            ui.add(search).accessible_name("Search shortcuts");
             ui.label(RichText::new("Win + / shows them all on a card").color(pal.dim));
         });
         ui.data_mut(|d| d.insert_temp(qid, query.clone()));
@@ -6059,6 +6406,8 @@ fn first_scan(l: &devices::List) -> i64 {
     l.devices.iter().filter_map(|d| security::parse_time(&d.first_seen)).min().unwrap_or(0)
 }
 
+const SIZES: winsize::Sizes = winsize::Sizes { usual: [1060.0, 720.0], least: [560.0, 400.0] };
+
 fn main() -> eframe::Result {
     // first, before any thread: SIGTERM, SIGINT and SIGHUP close the window (quit.rs)
     let signals = quit::install().map_err(|e| eprintln!("yggdrasil-settings: the end signals: {e}")).ok();
@@ -6071,9 +6420,8 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1060.0, 720.0])
-            .with_min_inner_size([560.0, 400.0])
+        viewport: SIZES
+            .open(egui::ViewportBuilder::default())
             .with_title("Settings")
             .with_app_id("yggdrasil-settings")
             // Draws its own title bar like Minos (yggdrasil-ui chrome).
@@ -6148,9 +6496,9 @@ fn notify_rules(ui: &mut egui::Ui, pal: &Palette) {
         );
         if rules.quiet {
             ui::row(ui, pal, false, "From and to", Some("24-hour times, e.g. 22:00 to 07:00 (past midnight is fine)"), |ui| {
-                let r2 = ui::field(ui, pal, &mut to, "07:00", 60.0, false);
+                let r2 = ui::field(ui, pal, &mut to, "07:00", 60.0, false).accessible_name("To");
                 ui.label("to");
-                let r1 = ui::field(ui, pal, &mut from, "22:00", 60.0, false);
+                let r1 = ui::field(ui, pal, &mut from, "22:00", 60.0, false).accessible_name("From");
                 if r1.lost_focus() || r2.lost_focus() {
                     if let (Some(f), Some(t)) = (parse_time(&from), parse_time(&to)) {
                         (rules.quiet_from, rules.quiet_to) = (f, t);

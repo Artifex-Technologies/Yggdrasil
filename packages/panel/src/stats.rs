@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 
 use resvg::tiny_skia::Pixmap;
 
+use crate::drawn::Key;
 use crate::fylgja::{fit, over, FAct, FHit};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::Model;
+use crate::tones::{self, WHITE};
 
 pub const CARD_W: f32 = 486.0;
 
@@ -20,21 +22,18 @@ pub const CARD_W: f32 = 486.0;
 const TILE_W: f32 = 96.0;
 const CHIP_FONT: f32 = 8.0;
 
-const WHITE: Rgba = (255, 255, 255, 255);
 /// Dim text (with high contrast `paint::HC_DIM`).
 fn dim() -> Rgba {
-    paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
+    paint::hc_or(tones::night().dim, paint::HC_DIM)
 }
 /// Faint lines and tracks (with high contrast `paint::HC_LINE`, lines at 3:1).
 fn faint() -> Rgba {
-    paint::hc_or((52, 52, 62, 255), paint::HC_LINE)
+    paint::hc_or(tones::night().groove, paint::HC_LINE)
 }
 /// A tile on the black card (with high contrast `paint::HC_TILE`).
 fn tile() -> Rgba {
-    paint::hc_or((26, 26, 32, 255), paint::HC_TILE)
+    paint::hc_or(tones::night().well, paint::HC_TILE)
 }
-const LILAC: Rgba = (206, 150, 232, 255);
-const GREEN: Rgba = (138, 204, 150, 255);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gpu {
@@ -565,7 +564,7 @@ pub fn card_h(m: &Model) -> f32 {
 
 fn chip(pix: &mut Pixmap, s: f32, fonts: &Fonts, x: f32, y: f32, text: &str) {
     let w = chip_w(text);
-    paint::fill_rounded(pix, x * s, y * s, w * s, 16.0 * s, 4.0 * s, (44, 44, 54, 255));
+    paint::fill_rounded(pix, x * s, y * s, w * s, 16.0 * s, 4.0 * s, tones::night().tile_lit);
     let tw = paint::text_width(&fonts.regular, CHIP_FONT * s, text);
     paint::draw_text(pix, &fonts.regular, CHIP_FONT * s, (x + w / 2.0) * s - tw / 2.0, (y + 8.0) * s, WHITE, text);
 }
@@ -594,11 +593,10 @@ fn gauge(
     let t = paint::text_width(&fonts.bold, 13.0 * s, title);
     paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - t / 2.0, (y + 89.0) * s, WHITE, title);
     // the processor or card's name over up to two lines
-    let lines = crate::fylgja::wrap(&fonts.regular, 8.5 * s, sub, (w - 8.0) * s);
-    for (i, l) in lines.iter().take(2).enumerate() {
-        let l = fit(&fonts.regular, 8.5 * s, l, (w - 8.0) * s);
-        let lw = paint::text_width(&fonts.regular, 8.5 * s, &l);
-        paint::draw_text(pix, &fonts.regular, 8.5 * s, cx * s - lw / 2.0, (y + 101.0 + 11.0 * i as f32) * s, dim(), &l);
+    let (lines, _) = crate::fylgja::wrap(&fonts.regular, 8.5 * s, sub, (w - 8.0) * s, 2);
+    for (i, l) in lines.iter().enumerate() {
+        let lw = paint::text_width(&fonts.regular, 8.5 * s, l);
+        paint::draw_text(pix, &fonts.regular, 8.5 * s, cx * s - lw / 2.0, (y + 101.0 + 11.0 * i as f32) * s, dim(), l);
     }
     // the chips side by side, centred, a new row when they would not fit
     for (r, row) in chip_rows(chips).iter().enumerate() {
@@ -632,7 +630,7 @@ fn small_tile(pix: &mut Pixmap, s: f32, fonts: &Fonts, rect: (f32, f32, f32, f32
 
 /// The name to show for a program: the matching app's, else the program's own.
 fn app_name<'a>(m: &'a Model, comm: &'a str) -> (&'a str, Option<&'a str>) {
-    for a in &m.apps {
+    for a in m.apps.iter() {
         let prog = crate::apps::command(&a.exec).first().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).unwrap_or_default();
         let cut: String = prog.chars().take(15).collect();
         if !comm.is_empty() && (cut == comm || (comm.len() >= 6 && cut.starts_with(comm))) {
@@ -640,6 +638,25 @@ fn app_name<'a>(m: &'a Model, comm: &'a str) -> (&'a str, Option<&'a str>) {
         }
     }
     (comm, None)
+}
+
+/// What it is drawn from; `speed`: what the speed test says (`speed_words`).
+pub fn key(k: &mut Key, m: &Model, speed: &str) {
+    k.add((&m.fylgja.stats, m.fylgja.top_ram, &m.apps, speed));
+}
+
+/// What the card says of the speed test at `now`, all of it: another thread writes that.
+pub fn speed_words(m: &Model, now: Instant) -> String {
+    let speed = m.fylgja.speed.lock().map(|g| g.clone()).unwrap_or_default();
+    format!("{} {speed:?}", speed_head(&speed, now))
+}
+
+fn speed_head(speed: &Speed, now: Instant) -> String {
+    match speed {
+        Speed::Done { at, .. } => format!("Internet speed · {}", fmt_ago(now.saturating_duration_since(*at).as_secs())),
+        Speed::Running(phase) => format!("Internet speed · {phase}…"),
+        _ => "Internet speed".to_string(),
+    }
 }
 
 /// Draws the Stats section inside `card` and adds its clickable parts to `hits`.
@@ -650,6 +667,7 @@ pub fn paint(
     m: &Model,
     card: (f32, f32, f32, f32),
     pointer: (f32, f32),
+    now: Instant,
     fonts: &Fonts,
     icons: &mut Icons,
     hits: &mut Vec<FHit>,
@@ -676,7 +694,7 @@ pub fn paint(
         (x0, y0, tw, th),
         st.cpu_percent as f32 / 100.0,
         &format!("{}%", st.cpu_percent),
-        paint::accent(255),
+        paint::night_accent(255),
         "CPU",
         &st.cpu_name,
         &chips[0],
@@ -690,12 +708,12 @@ pub fn paint(
             (x0 + tw + 6.0, y0, tw, th),
             g.percent as f32 / 100.0,
             &format!("{}%", g.percent),
-            LILAC,
+            tones::status().gauge_2,
             "GPU",
             &g.name,
             &chips[1],
         ),
-        None => gauge(pix, s, fonts, (x0 + tw + 6.0, y0, tw, th), 0.0, "–", LILAC, "GPU", "No graphics data", &[]),
+        None => gauge(pix, s, fonts, (x0 + tw + 6.0, y0, tw, th), 0.0, "–", tones::status().gauge_2, "GPU", "No graphics data", &[]),
     }
     // memory
     let pct = if st.mem_total_mb > 0 { st.mem_used_mb as f32 / st.mem_total_mb as f32 } else { 0.0 };
@@ -706,7 +724,7 @@ pub fn paint(
         (x0 + 2.0 * (tw + 6.0), y0, tw, th),
         pct,
         &format!("{}%", (pct * 100.0).round() as u32),
-        GREEN,
+        tones::status().gauge_3,
         "RAM",
         &format!("{} / {}", fmt_mb(st.mem_used_mb), fmt_mb(st.mem_total_mb)),
         &chips[2],
@@ -756,9 +774,9 @@ pub fn paint(
     paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (y0 + 13.0) * s, dim(), "Top apps");
     // CPU | RAM: the one in use is lit, a click on either switches
     let seg = (rx + rw - 12.0 - 70.0, y0 + 4.0, 70.0, 18.0);
-    paint::fill_rounded(pix, seg.0 * s, seg.1 * s, seg.2 * s, seg.3 * s, 9.0 * s, (40, 40, 50, 255));
+    paint::fill_rounded(pix, seg.0 * s, seg.1 * s, seg.2 * s, seg.3 * s, 9.0 * s, tones::night().tile_lit);
     let on_x = if d.top_ram { seg.0 + 35.0 } else { seg.0 };
-    paint::fill_rounded(pix, on_x * s, seg.1 * s, 35.0 * s, seg.3 * s, 9.0 * s, paint::accent(255));
+    paint::fill_rounded(pix, on_x * s, seg.1 * s, 35.0 * s, seg.3 * s, 9.0 * s, paint::night_accent(255));
     for (i, label) in ["CPU", "RAM"].iter().enumerate() {
         let lw = paint::text_width(&fonts.bold, 9.0 * s, label);
         let lit = (i == 1) == d.top_ram;
@@ -768,7 +786,7 @@ pub fn paint(
             9.0 * s,
             (seg.0 + 35.0 * i as f32 + 17.5) * s - lw / 2.0,
             (seg.1 + 9.0) * s,
-            if lit { WHITE } else { dim() },
+            if lit { paint::on_night_accent() } else { dim() },
             label,
         );
     }
@@ -783,7 +801,7 @@ pub fn paint(
             paint::draw_pixmap(pix, ic, (tx * s) as i32, ((ry - 8.0) * s) as i32);
             tx += 20.0;
         } else {
-            paint::fill_rounded(pix, tx * s, (ry - 8.0) * s, 14.0 * s, 14.0 * s, 4.0 * s, (52, 52, 62, 255));
+            paint::fill_rounded(pix, tx * s, (ry - 8.0) * s, 14.0 * s, 14.0 * s, 4.0 * s, tones::night().groove);
             let l: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
             let lw = paint::text_width(&fonts.bold, 8.5 * s, &l);
             paint::draw_text(pix, &fonts.bold, 8.5 * s, (tx + 7.0) * s - lw / 2.0, ry * s - 1.0 * s, WHITE, &l);
@@ -810,7 +828,7 @@ pub fn paint(
             ((rx + rw - 12.0 - tx) * frac).max(2.0) * s,
             2.0 * s,
             1.0 * s,
-            if d.top_ram { GREEN } else { paint::accent(255) },
+            if d.top_ram { tones::status().gauge_3 } else { paint::night_accent(255) },
         );
     }
 
@@ -818,11 +836,7 @@ pub fn paint(
     let sy = y0 + 118.0;
     paint::fill_rounded(pix, rx * s, sy * s, rw * s, (th + 50.0 - 118.0) * s, 14.0 * s, tile());
     let speed = d.speed.lock().map(|g| g.clone()).unwrap_or_default();
-    let head = match &speed {
-        Speed::Done { at, .. } => format!("Internet speed · {}", fmt_ago(at.elapsed().as_secs())),
-        Speed::Running(phase) => format!("Internet speed · {phase}…"),
-        _ => "Internet speed".to_string(),
-    };
+    let head = speed_head(&speed, now);
     paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (sy + 12.0) * s, dim(), &head);
     match &speed {
         Speed::Done { down_mbps, up_mbps, .. } => {
@@ -840,7 +854,7 @@ pub fn paint(
                 9.5 * s,
                 (rx + 12.0) * s,
                 (sy + 33.0) * s,
-                (232, 120, 120, 255),
+                tones::status().red_text,
                 &fit(&fonts.regular, 9.5 * s, why, (rw - 24.0) * s),
             );
         }
@@ -861,16 +875,24 @@ pub fn paint(
         b.3 * s,
         10.0 * s,
         if running {
-            (60, 50, 90, 255)
+            paint::accent_over(tones::night().well, 0.35)
         } else if over(pointer, b) {
-            (150, 110, 232, 255)
+            paint::lighter(paint::night_accent(255), 26)
         } else {
-            paint::accent(255)
+            paint::night_accent(255)
         },
     );
     let label = if running { "Testing…" } else { "Run speed test" };
     let lw = paint::text_width(&fonts.bold, 11.0 * s, label);
-    paint::draw_text(pix, &fonts.bold, 11.0 * s, (b.0 + b.2 / 2.0) * s - lw / 2.0, (b.1 + b.3 / 2.0) * s, WHITE, label);
+    paint::draw_text(
+        pix,
+        &fonts.bold,
+        11.0 * s,
+        (b.0 + b.2 / 2.0) * s - lw / 2.0,
+        (b.1 + b.3 / 2.0) * s,
+        if running { WHITE } else { paint::on_night_accent() },
+        label,
+    );
     if !running {
         hits.push(FHit { rect: b, act: FAct::SpeedTest });
     }

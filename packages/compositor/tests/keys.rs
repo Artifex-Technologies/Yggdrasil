@@ -160,6 +160,24 @@ fn every_key_runs_what_it_runs_in_the_session() {
     runs_nothing(&comp, &log, "super+x");
 }
 
+/// Ctrl held for a press of the mouse or a finger (to pick one more thing) is not a tap of Ctrl on its own. (The pen's:
+/// tests/tablet.rs.)
+#[test]
+fn ctrl_held_for_a_press_is_no_tap_of_ctrl() {
+    let _l = limit(60, "Ctrl and a press");
+    let (comp, log) = with_stand_ins(&["--size", "800x600"]);
+    for (press, release) in [("press", "release"), ("touch-down 0 400 300", "touch-up 0")] {
+        let before = calls(&log).len();
+        comp.must("key-down ctrl");
+        comp.must(press);
+        comp.must(release);
+        comp.must("key-up ctrl");
+        comp.must("key super+n");
+        comp.wait(5, "what Super+N starts", |_| calls(&log)[before..].iter().any(|l| l.ends_with("notifications")));
+        assert_eq!(calls(&log)[before..], ["yggdrasil-panelctl notifications"], "{press}: the next thing started");
+    }
+}
+
 #[test]
 fn taps_and_untaken_keys_still_reach_the_program() {
     let _l = limit(60, "taps reach the program");
@@ -783,7 +801,7 @@ fn the_switcher_draws_only_when_something_changes_and_nothing_once_closed() {
     assert_eq!(frames_drawn(&comp), closed, "nothing drawn once closed");
 }
 
-/// The switcher's dark panel (switcher.rs, `PANEL`): what the hint is drawn in.
+/// The switcher's dark panel (switcher.rs, `Tones::of`): what the hint is drawn in.
 const PANEL: (u8, u8, u8) = (18, 18, 26);
 
 #[test]

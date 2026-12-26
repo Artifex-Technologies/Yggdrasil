@@ -96,7 +96,8 @@ pub fn load() -> State {
 impl App {
     pub(crate) fn page_accessibility(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(st) = self.data.access.clone() else { return loading(ui) };
-        let mut conf = yggdrasil_conf::PanelConf::load();
+        let was = yggdrasil_conf::PanelConf::load();
+        let mut conf = was;
         let mut conf_changed = false;
         // the compositor is to read the file again at once (reduce motion: its window animations; a colour filter)
         let mut reload = false;
@@ -144,15 +145,18 @@ impl App {
             );
             let (title, about) = filter_words(conf.color_filter);
             ui::row(ui, pal, false, "Colour filters", Some(about), |ui| {
-                egui::ComboBox::from_id_salt("colour-filter").selected_text(title).width(220.0).show_ui(ui, |ui| {
-                    for f in ColorFilter::ALL {
-                        if ui.selectable_label(f == conf.color_filter, filter_words(f).0).clicked() && f != conf.color_filter {
-                            conf.color_filter = f;
-                            conf_changed = true;
-                            reload = true;
+                egui::ComboBox::from_id_salt("colour-filter").selected_text(title).width(220.0_f32.min(ui.available_width())).show_ui(
+                    ui,
+                    |ui| {
+                        for f in ColorFilter::ALL {
+                            if ui.selectable_label(f == conf.color_filter, filter_words(f).0).clicked() && f != conf.color_filter {
+                                conf.color_filter = f;
+                                conf_changed = true;
+                                reload = true;
+                            }
                         }
-                    }
-                });
+                    },
+                );
             });
             ui::row(ui, pal, false, "Pointer size", None, |ui| {
                 let labels: Vec<String> = CURSOR_SIZES.iter().map(|s| s.to_string()).collect();
@@ -253,7 +257,7 @@ impl App {
         let reshare = look_changed && st.greeter.is_some() && login_screen.is_none();
         if conf_changed {
             self.change(ctx, move || {
-                conf.save()?;
+                conf.save(&was)?;
                 // the compositor reads the file again now (it would within a tenth of a second by itself)
                 if reload {
                     if let Some(d) = sys::desk() {

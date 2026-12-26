@@ -21,9 +21,9 @@ pub struct ReportUi {
     text: String,
     /// Recent screenshots (Pictures/Screenshots, the last day), each ticked to go in the report or not.
     pictures: Vec<(PathBuf, bool)>,
-    support: Option<Support>,
+    pub(crate) support: Option<Support>,
     making: Option<mpsc::Receiver<Result<Made, String>>>,
-    made: Option<Result<Made, String>>,
+    pub(crate) made: Option<Result<Made, String>>,
     mail: Option<Mail>,
     /// Open a GitHub issue was pressed (and whether the browser opened).
     github: Option<bool>,
@@ -51,24 +51,19 @@ impl ReportUi {
             }
         }
         let mut open = true;
-        egui::Window::new("Report a problem")
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
-                if self.making.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Making the report: a few seconds.");
-                    });
-                } else if let Some(made) = self.made.clone() {
-                    self.result(ui, pal, made);
-                } else {
-                    self.form(ui, pal, ctx);
-                }
-            });
+        ui::dialog("Report a problem").open(&mut open).width(460.0).show(ctx, |ui| {
+            ui.set_width(ui.available_width());
+            if self.making.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Making the report: a few seconds.");
+                });
+            } else if let Some(made) = self.made.clone() {
+                self.result(ui, pal, made);
+            } else {
+                self.form(ui, pal, ctx);
+            }
+        });
         if !open {
             self.open = false;
         }
@@ -76,19 +71,20 @@ impl ReportUi {
 
     fn form(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         ui.label(RichText::new("What is it about?").strong());
-        egui::ComboBox::from_id_salt("report-area").width(300.0).selected_text(AREAS[self.area]).show_ui(ui, |ui| {
+        let area = egui::ComboBox::from_id_salt("report-area").width(300.0_f32.min(ui.available_width())).selected_text(AREAS[self.area]);
+        let area = area.show_ui(ui, |ui| {
             for (i, a) in AREAS.iter().enumerate() {
                 ui.selectable_value(&mut self.area, i, *a);
             }
         });
+        area.response.accessible_name("What is it about?");
         ui.add_space(8.0);
         ui.label(RichText::new("What happened?").strong());
-        let text = ui.add(
-            egui::TextEdit::multiline(&mut self.text)
-                .hint_text("What you did, what happened, and what you expected instead")
-                .desired_rows(5)
-                .desired_width(f32::INFINITY),
-        );
+        let text = egui::TextEdit::multiline(&mut self.text)
+            .hint_text("What you did, what happened, and what you expected instead")
+            .desired_rows(5)
+            .desired_width(f32::INFINITY);
+        let text = ui.add(text).accessible_name("What happened?");
         if std::mem::take(&mut self.focus) {
             text.request_focus();
         }
@@ -114,7 +110,7 @@ impl ReportUi {
         ui.add_space(8.0);
         ui.add(egui::Label::new(RichText::new(WHAT_IT_HOLDS).size(12.0).color(pal.dim)).wrap());
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui::line(ui, |ui| {
             let ready = self.text.trim().chars().count() >= 3;
             if ui.add_enabled_ui(ready, |ui| ui::action(ui, pal, "Create report")).inner.clicked() {
                 let req = Request {
@@ -135,7 +131,7 @@ impl ReportUi {
                 self.open = false;
             }
             if !ready {
-                ui.label(RichText::new("Say what happened first").size(12.0).color(pal.dim));
+                ui::words(ui, RichText::new("Say what happened first").size(12.0).color(pal.dim));
             }
         });
     }
@@ -191,7 +187,8 @@ impl ReportUi {
                     ui.ctx().copy_text(made.message.clone());
                 }
             });
-            ui.add(egui::TextEdit::multiline(&mut made.message.as_str()).desired_rows(4).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::multiline(&mut made.message.as_str()).desired_rows(4).desired_width(f32::INFINITY))
+                .accessible_name("Message");
         } else {
             ui.add(egui::Label::new("Send this file to whoever helps you with this computer.").wrap());
         }
@@ -233,9 +230,9 @@ impl ReportUi {
 
 /// One value to copy: its title, the value (selectable) and a Copy button.
 fn copy_line(ui: &mut egui::Ui, pal: &Palette, title: &str, value: &str) {
-    ui.horizontal(|ui| {
+    ui::line(ui, |ui| {
         ui.add_sized(vec2(60.0, 18.0), egui::Label::new(RichText::new(title).color(pal.dim)));
-        ui.add(egui::TextEdit::singleline(&mut &*value).desired_width(280.0));
+        ui.add(egui::TextEdit::singleline(&mut &*value).desired_width(280.0)).accessible_name(title);
         if ui::quiet(ui, pal, "Copy").clicked() {
             ui.ctx().copy_text(value.to_string());
         }

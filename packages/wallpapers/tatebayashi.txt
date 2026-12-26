@@ -1,0 +1,16 @@
+title = Tatebayashi
+place = Tatebayashi, Gunma Prefecture
+figure = Tanuki, the raccoon dog
+about = The temple Morin-ji beside its marsh, on the night of the harvest moon. Its tale is of a priest whose tea kettle never ran dry, and who turned out to be a tanuki, a raccoon dog.
+maker = Artifex Technologies
+license = MPL-2.0
+source = https://www.city.tatebayashi.gunma.jp/s093/kanko/010/010/01.pdf
+source = https://www.pref.gunma.jp/site/monjyokan/130319.html
+source = https://en.wikipedia.org/wiki/Bunbuku_Chagama
+enlarge = whole
+middle = 515
+middle_down = 185
+tint = #1f1630
+accent = #ffd68c
+strong = #f0944c
+day = tatebayashi.day

@@ -410,15 +410,10 @@ impl App {
                                 None if *system => crate::icons::paint(ui.painter(), r.shrink(2.0), crate::icons::Icon::Gear, pal.dim),
                                 // an app without an icon: a tile with its first letter, as on the Apps page
                                 None => {
-                                    ui.painter().rect_filled(r, CornerRadius::same(5), pal.accent.gamma_multiply(0.55));
+                                    let fill = pal.tint(0.55);
+                                    ui.painter().rect_filled(r, CornerRadius::same(5), fill);
                                     let l: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                                    ui.painter().text(
-                                        r.center(),
-                                        Align2::CENTER_CENTER,
-                                        l,
-                                        FontId::proportional(12.0),
-                                        egui::Color32::WHITE,
-                                    );
+                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, l, FontId::proportional(12.0), pal.on(fill));
                                 }
                             }
                             ui.add_space(4.0);
@@ -498,7 +493,8 @@ fn chart(ui: &mut egui::Ui, pal: &Palette, days: &[Day]) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 150.0), Sense::hover());
     let p = ui.painter_at(rect.expand(2.0));
-    let plot = Rect::from_min_max(rect.min + vec2(34.0, 6.0), rect.max - vec2(0.0, 22.0));
+    let scale = ui::width_of(ui, "100%", 10.5) + 6.0;
+    let plot = Rect::from_min_max(rect.min + vec2(scale.max(34.0), 6.0), rect.max - vec2(0.0, 22.0));
     // the scale: the largest day rounded up to a multiple of 20 (at least 20 %), so its middle line is a round number too
     let top = days.iter().map(|d| d.used).fold(20.0_f64, f64::max).min(100.0);
     let top = (top / 20.0).ceil() * 20.0;
