@@ -584,6 +584,53 @@ fn protected_with(pkg: &str, os_list: &str) -> bool {
         || matches!(pkg, "pipewire" | "wireplumber" | "pacman" | "systemd" | "networkmanager" | "polkit" | "bash")
 }
 
+/// A destination you decided about for an app in "Ask" mode.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decision {
+    pub ip: String,
+    pub name: String,
+    pub allowed: bool,
+}
+
+fn ask_call(request: &str) -> Option<Value> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+    let mut s = UnixStream::connect(rules()?.path("network_ask")?).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+    s.write_all(request.as_bytes()).ok()?;
+    s.write_all(b"\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    serde_json::from_str(&line).ok()
+}
+
+/// The text of what the ask service answers to {"op":"list"}, as one app's decisions: allowed ones first, then by address.
+pub fn parse_decisions(reply: &Value, app: &str) -> Vec<Decision> {
+    let mut out = vec![];
+    let Some(a) = reply["apps"][app].as_object() else { return out };
+    for (key, allowed) in [("allow", true), ("deny", false)] {
+        if let Some(m) = a.get(key).and_then(|m| m.as_object()) {
+            for (ip, name) in m {
+                out.push(Decision { ip: ip.clone(), name: name.as_str().unwrap_or("").to_string(), allowed });
+            }
+        }
+    }
+    out.sort_by(|x, y| y.allowed.cmp(&x.allowed).then(x.ip.cmp(&y.ip)));
+    out
+}
+
+/// Asks the Ask service (a local socket, no password) what you decided for an app. Empty when the service is not running.
+pub fn ask_decisions(app: &str) -> Vec<Decision> {
+    ask_call(r#"{"op":"list"}"#).map(|v| parse_decisions(&v, app)).unwrap_or_default()
+}
+
+/// Forget one decision: that destination is asked about again next time.
+pub fn ask_forget(app: &str, ip: &str) {
+    let req = json!({"op": "forget", "app": app, "ip": ip}).to_string();
+    let _ = ask_call(&req);
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -758,51 +805,4 @@ mod tests {
         );
         assert!(!super::protected_with("labyrinth-ollama-tuning", ""));
     }
-}
-
-/// A destination you decided about for an app in "Ask" mode.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Decision {
-    pub ip: String,
-    pub name: String,
-    pub allowed: bool,
-}
-
-fn ask_call(request: &str) -> Option<Value> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-    let mut s = UnixStream::connect(rules()?.path("network_ask")?).ok()?;
-    s.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
-    s.write_all(request.as_bytes()).ok()?;
-    s.write_all(b"\n").ok()?;
-    let mut line = String::new();
-    BufReader::new(s).read_line(&mut line).ok()?;
-    serde_json::from_str(&line).ok()
-}
-
-/// The text of what the ask service answers to {"op":"list"}, as one app's decisions: allowed ones first, then by address.
-pub fn parse_decisions(reply: &Value, app: &str) -> Vec<Decision> {
-    let mut out = vec![];
-    let Some(a) = reply["apps"][app].as_object() else { return out };
-    for (key, allowed) in [("allow", true), ("deny", false)] {
-        if let Some(m) = a.get(key).and_then(|m| m.as_object()) {
-            for (ip, name) in m {
-                out.push(Decision { ip: ip.clone(), name: name.as_str().unwrap_or("").to_string(), allowed });
-            }
-        }
-    }
-    out.sort_by(|x, y| y.allowed.cmp(&x.allowed).then(x.ip.cmp(&y.ip)));
-    out
-}
-
-/// Asks the Ask service (a local socket, no password) what you decided for an app. Empty when the service is not running.
-pub fn ask_decisions(app: &str) -> Vec<Decision> {
-    ask_call(r#"{"op":"list"}"#).map(|v| parse_decisions(&v, app)).unwrap_or_default()
-}
-
-/// Forget one decision: that destination is asked about again next time.
-pub fn ask_forget(app: &str, ip: &str) {
-    let req = json!({"op": "forget", "app": app, "ip": ip}).to_string();
-    let _ = ask_call(&req);
 }
