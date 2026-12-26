@@ -754,3 +754,39 @@ fn a_virtual_screen_stays_while_no_other_is_there_to_take_the_windows() {
     comp.must("virtual-output remove IPAD");
     assert_eq!(outputs(&comp), ["HEADLESS-1 1280x720 scale=1 at=0,0 logical=1280x720"]);
 }
+
+#[test]
+fn windows_on_a_virtual_screen_are_told_its_scale() {
+    let _l = limit(60, "the scale on a virtual screen");
+    let comp = Compositor::start(&["--size", "1720x720"]);
+    let (mut seen, mut hidden) = (comp.connect(), comp.connect());
+    let window = |c: &mut common::Client, app: &str| {
+        let w = c.window(app, app);
+        let _fs = c.fractional.get_fractional_scale(&w.surface, &c.qh, ());
+        c.draw(&w, (400, 300), BLUE);
+        c.until("its scale", |s| s.preferred_scale == Some(120));
+        w
+    };
+    comp.must("workspace 2");
+    let _h = window(&mut hidden, "test.hidden");
+    comp.must("workspace 1");
+    let _s = window(&mut seen, "test.seen");
+    comp.must("virtual-output add IPAD 2420x1668@2@60 alone");
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut told = |when: &str| {
+        pause();
+        seen.roundtrip();
+        hidden.roundtrip();
+        eprintln!("{when}: seen {:?}, hidden {:?}", seen.state.preferred_scale, hidden.state.preferred_scale);
+        (seen.state.preferred_scale, hidden.state.preferred_scale)
+    };
+    let first = told("added");
+    if std::env::var_os("YGGDRASIL_TEST_AGAIN").is_some() {
+        comp.must("virtual-output add IPAD 2420x1668@2@60 alone");
+        told("added again");
+    }
+    comp.must("workspace 2");
+    let shown = told("the other desktop shown");
+    assert_eq!(first.0, Some(240), "the window on screen draws at the new scale");
+    assert_eq!(shown.1, Some(240), "the one of another desktop, once it is shown");
+}

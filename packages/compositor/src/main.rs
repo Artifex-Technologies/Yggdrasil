@@ -469,7 +469,7 @@ fn run_nested(
             }
             app.latched(&output);
             app.send_frames_on(&output, app.mono_now());
-            app.space.refresh();
+            app.refresh_space();
             app.foreign_refresh();
             app.workspaces_refresh();
             app.popups.cleanup();

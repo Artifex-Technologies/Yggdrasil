@@ -616,7 +616,7 @@ impl Headless {
         if app.animating() {
             app.wake();
         }
-        app.space.refresh();
+        app.refresh_space();
         app.foreign_refresh();
         app.workspaces_refresh();
         app.popups.cleanup();

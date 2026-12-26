@@ -3651,6 +3651,28 @@ impl App {
         self.output.clone()
     }
 
+    /// Settles which screens each window is on (`Space::refresh`). A window that came to a screen of another scale (moved there,
+    /// or its desktop shown there after the screens changed) is told that scale: it would go on drawing for the old one and be
+    /// stretched.
+    pub fn refresh_space(&mut self) {
+        self.space.refresh();
+        let moved = self.space.elements().any(|w| {
+            let o = self.space.outputs_for_element(w).into_iter().next();
+            o.is_some_and(|o| self.told_scale(w, &o))
+        });
+        if moved {
+            self.apply_scale();
+        }
+    }
+
+    /// Notes the scale of `o` as the one window `w` is told; whether it was told another before.
+    fn told_scale(&self, w: &Window, o: &Output) -> bool {
+        struct Told(std::cell::Cell<f64>);
+        let scale = o.current_scale().fractional_scale();
+        let told = w.user_data().get_or_insert(|| Told(std::cell::Cell::new(0.0)));
+        told.0.replace(scale) != scale
+    }
+
     /// Every panel and window is told the scale of its output: the fractional scale (wp-fractional-scale) and the whole-number
     /// buffer scale (wl_surface version 6). Only changes are sent.
     pub fn apply_scale(&self) {
@@ -3668,6 +3690,7 @@ impl App {
         for w in self.space.elements() {
             let o = self.space.outputs_for_element(w).into_iter().next().unwrap_or_else(|| self.output.clone());
             w.with_surfaces(|surface, states| tell(&o, surface, states));
+            self.told_scale(w, &o);
         }
     }
 
