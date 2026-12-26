@@ -1975,7 +1975,7 @@ pub(crate) mod tests {
             &s.0,
             "older",
             &format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *--file*) echo 'usage: heimdall-fileguard extract' >&2; exit 2;; *bad*) echo '{{\"refused\":\"a name leaves the folder (zip slip)\",\"kind\":\"escape\"}}'; exit 1;; esac\nmkdir \"$5\" && mkdir \"$5/docs\" && echo n > \"$5/docs/note.txt\" && echo t > \"$5/top.txt\" && echo one > \"$5/notes\"\necho '{{\"files\":[],\"refused\":null}}'\n",
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *--file*) echo 'usage: heimdall-fileguard extract' >&2; exit 2;; *bad.zip*) echo '{{\"refused\":\"a name leaves the folder (zip slip)\",\"kind\":\"escape\"}}'; exit 1;; esac\nmkdir \"$5\" && mkdir \"$5/docs\" && echo n > \"$5/docs/note.txt\" && echo t > \"$5/top.txt\" && echo one > \"$5/notes\"\necho '{{\"files\":[],\"refused\":null}}'\n",
                 s.0.join("calls").display()
             ),
         );

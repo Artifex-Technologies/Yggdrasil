@@ -1721,7 +1721,8 @@ fn an_x11_menu_over_an_alert_hides_it() {
         conn.create_window(0, menu, root, x as i16, 50, 200, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
         conn.map_window(menu).unwrap();
         conn.flush().unwrap();
-        comp.wait(10, "the menu drawn", |c| c.screenshot("HEADLESS-1").count((x + 10, 150, 80, 80), (255, 0, 0)) == 80 * 80);
+        // (its right half: the menu at 450 lies under the left one of that at 550, in the same red)
+        comp.wait(10, "the menu drawn", |c| c.screenshot("HEADLESS-1").count((x + 110, 150, 80, 80), (255, 0, 0)) == 80 * 80);
         menu
     };
     menu(450);
