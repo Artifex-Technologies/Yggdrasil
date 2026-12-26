@@ -196,6 +196,13 @@ session's `window-places` file), windows opening on a screen set to tile
 (with two PNG snapshots) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`. Settings lists and changes the
 screens through it (packages/compositor/README.md, item 1).
 
+A **virtual screen** is one without a monitor, for a program that streams it (Sunshine to a tablet):
+`yggdrasil-compositor ctl virtual-output add NAME WxH@SCALE@HZ [alone]` and `... virtual-output remove NAME`, on the hardware
+backend too (`src/virtuals.rs`). With `alone` the other screens are off while it is there, so the windows, the bar and the dock
+are on it; removing it, or a key pressed on one of the computer's own keyboards, brings them back. It has a vblank grid of its
+own, so programs on it draw at its rate, and costs no drawing while nobody copies it. The pointer is drawn into copies that go
+into a GPU buffer, which is how Sunshine takes them. Windows made smaller to fit it keep that size afterwards.
+
 ## Frame pacing: each screen at its own rate
 
 A program learns when to draw its next frame from its frame callbacks. Each screen sends them at its own page flips

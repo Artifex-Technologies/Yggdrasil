@@ -55,6 +55,7 @@ mod timing;
 mod toplevels;
 mod touch;
 mod udev;
+mod virtuals;
 mod wmctl;
 mod workspaces;
 mod x11asked;

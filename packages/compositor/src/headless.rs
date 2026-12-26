@@ -268,7 +268,7 @@ pub fn make_output(name: String, s: &OutputSpec) -> Output {
 }
 
 /// A name `add-output` may give a screen: letters, digits and dashes, as connectors are named (at most 32).
-fn output_name_ok(n: &str) -> bool {
+pub fn output_name_ok(n: &str) -> bool {
     !n.is_empty() && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
@@ -364,7 +364,8 @@ pub struct Headless {
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs).
-const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, add-output WxH[@S[@HZ]] [NAME] (S the scale), \
+const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, virtual-output add NAME WxH[@S[@HZ]] [alone], \
+                     virtual-output remove NAME, add-output WxH[@S[@HZ]] [NAME] (S the scale), \
                      remove-output NAME, refuse-mode NAME WxH[@HZ] (HZ the rate), unplug NAME, replug NAME, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, leds, touch-down ID X Y, \
