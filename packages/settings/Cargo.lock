@@ -4560,6 +4560,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yggdrasil-scenes"
+version = "0.1.0"
+
+[[package]]
 name = "yggdrasil-settings"
 version = "0.1.0"
 dependencies = [
@@ -4584,6 +4588,7 @@ dependencies = [
  "yggdrasil-lights",
  "yggdrasil-netjoin",
  "yggdrasil-report",
+ "yggdrasil-scenes",
  "yggdrasil-spell",
  "yggdrasil-tzpicker",
  "yggdrasil-ui",

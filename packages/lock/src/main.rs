@@ -755,7 +755,7 @@ impl App {
         }
         let s = &mut self.surfaces[idx];
         let (Some(f), Some(atlas)) = (&mut s.falling, self.characters.as_ref().and_then(|c| c.atlas.as_ref())) else { return false };
-        let Some((buffer, bytes)) = f.frames.take() else { return false };
+        let Some((buffer, bytes, _)) = f.frames.take() else { return false };
         // (after a dark screen they go on where they were)
         f.rain.fall(((now - f.last).as_secs_f32() / rain::FRAME.as_secs_f32()).round().clamp(1.0, 6.0));
         f.last = now;

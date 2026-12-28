@@ -1369,10 +1369,15 @@ dependencies = [
  "xkbcommon",
  "yggdrasil-conf",
  "yggdrasil-daylight",
+ "yggdrasil-scenes",
  "yggdrasil-wm",
  "zbus",
  "zeroize",
 ]
+
+[[package]]
+name = "yggdrasil-scenes"
+version = "0.1.0"
 
 [[package]]
 name = "yggdrasil-wm"

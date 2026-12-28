@@ -55,11 +55,12 @@ impl Pair {
         self.bufs[k].1 = false;
     }
 
-    /// One to draw into, with its bytes (B, G, R, A), taken for the compositor. None while it still has both.
-    pub fn take(&mut self) -> Option<(&WlBuffer, &mut [u8])> {
+    /// One to draw into, with its bytes (B, G, R, A), taken for the compositor, and which of the two it is: it still holds what was
+    /// drawn there last. None while the compositor has both.
+    pub fn take(&mut self) -> Option<(&WlBuffer, &mut [u8], usize)> {
         let k = self.bufs.iter().position(|b| !b.1)?;
         self.bufs[k].1 = true;
         let one = self.map.len() / 2;
-        Some((&self.bufs[k].0, &mut self.map[k * one..(k + 1) * one]))
+        Some((&self.bufs[k].0, &mut self.map[k * one..(k + 1) * one], k))
     }
 }
