@@ -7691,6 +7691,40 @@ fn the_voice_island_follows_the_screen_and_goes_without_it() {
     assert!(d.p.running(), "the panel is still running: {}", d.p.log());
 }
 
+/// The button in Fylgja's Stats opens Task Manager, by the keyboard and by the mouse, and Fylgja closes.
+#[test]
+fn the_button_in_stats_opens_task_manager() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "the button in Stats");
+    let d = Drawn::start(&["--size", "1600x900"], &panel, |dir| {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let opened = format!("#!/bin/sh\necho opened >> '{}'\n", dir.join("opened").display());
+        write_script(&bin.join("yggdrasil-taskmanager"), &opened);
+    });
+    let opened = || std::fs::read_to_string(d.comp.dir.join("opened")).unwrap_or_default().lines().count();
+    // (the card hangs from the bar)
+    let bar = layer(&d.comp.layers(), "yggdrasil-panel").unwrap().size.1;
+    let click = || {
+        d.comp.must(&format!("pointer 800 {}", bar + 230));
+        d.comp.must("click");
+    };
+    let press = || ["Down", "Return"].iter().for_each(|k| _ = d.comp.must(&format!("key {k}")));
+    for (n, (what, does)) in [("the keyboard", &press as &dyn Fn()), ("the mouse", &click)].into_iter().enumerate() {
+        d.call(&["ShowFylgja", "u", "2"]);
+        d.comp.wait(LONG, "Stats", |_| d.popup());
+        // (the button comes with the first readings)
+        d.comp.wait(LONG, what, |_| {
+            if d.popup() {
+                does();
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            opened() > n && !d.popup()
+        });
+        assert_eq!(opened(), n + 1, "{what} opened it once");
+    }
+}
+
 /// Every kind of surface is taken through what changes on it, for the panel's own net to look at (drawn.rs): in a debug build a surface
 /// that was not drawn again, although it would be another picture, ends the panel, and its log names it.
 #[test]
