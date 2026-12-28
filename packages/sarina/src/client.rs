@@ -9,6 +9,9 @@
 //! window was started by one of Sarina's own runs) is tried again as a missing one. A link that was up for a while and
 //! drops is tried again at once, then as above; one that drops soon after it came up waits as above.
 //!
+//! While the security monitor's lock is there Sarina cannot start, so the window is told that instead of a missing host or a
+//! dropped link, and the link tries again every `CONTAINED_WAIT`: it is up soon after the lock is gone and Sarina runs.
+//!
 //! Before anything is written to the socket, the process at its other end must run as this account (SO_PEERCRED); a
 //! socket served by another account is refused. A write the host does not take within `proto::LINE_TIME` ends the
 //! connection (the host would close it then).
@@ -33,6 +36,8 @@ use crate::proto::{self, Incoming};
 /// Why there is no link.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Down {
+    /// the security monitor has contained Sarina (its lock is there), so no host starts: the lock's reason
+    Contained(String),
     /// no host answers at the socket (no socket, or nothing listening)
     Missing,
     /// the host speaks a protocol this app does not, or what answers is not Sarina's app host: why
@@ -202,21 +207,31 @@ const FIRST_WAIT: Duration = Duration::from_secs(2);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// After a refusal only "Try again" tries again (or a day later).
 const REFUSED_WAIT: Duration = Duration::from_secs(86_400);
+/// While Sarina is contained: a try is a look for the socket and one for the lock.
+const CONTAINED_WAIT: Duration = Duration::from_secs(5);
 /// How long a link must have been up for a drop to be tried again at once.
 const STEADY: Duration = Duration::from_secs(10);
 /// How long the host has for its hello.
 const HELLO_TIME: Duration = Duration::from_secs(10);
 
-/// Starts the link to the socket at `path`; `wake` is called after each thing handed to the window.
-pub fn start(path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Client {
+/// Starts the link to the socket at `path`; `lock` is the security monitor's (`yggdrasil_ui::contained::lock`); `wake` is called after each thing handed to the window.
+pub fn start(path: PathBuf, lock: Option<PathBuf>, wake: Arc<dyn Fn() + Send + Sync>) -> Client {
     let (cmd_tx, cmd_rx) = channel();
     let (to_app, inbox) = outlet();
     let back = cmd_tx.clone();
-    let _ = std::thread::Builder::new().name("sarina-link".into()).spawn(move || link(path, cmd_rx, back, to_app, wake));
+    let _ = std::thread::Builder::new().name("sarina-link".into()).spawn(move || link(path, lock, cmd_rx, back, to_app, wake));
     Client { cmd: cmd_tx, rx: inbox }
 }
 
-fn link(path: PathBuf, cmd: Receiver<Cmd>, back: Sender<Cmd>, to_app: Arc<Outlet>, wake: Arc<dyn Fn() + Send + Sync>) {
+fn link(
+    path: PathBuf,
+    lock: Option<PathBuf>,
+    cmd: Receiver<Cmd>,
+    back: Sender<Cmd>,
+    to_app: Arc<Outlet>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
+    let contained = || lock.as_deref().and_then(yggdrasil_ui::contained::why).map(Down::Contained);
     let hand = |x: Inbound| {
         let ok = to_app.tell(x);
         wake();
@@ -230,7 +245,8 @@ fn link(path: PathBuf, cmd: Receiver<Cmd>, back: Sender<Cmd>, to_app: Arc<Outlet
         // waiting before a try: a command may cut it short
         if wait > Duration::ZERO {
             match cmd.recv_timeout(wait) {
-                Ok(Cmd::Retry) => wait = Duration::ZERO,
+                // (the window shows that it connects: it is told again what comes of it)
+                Ok(Cmd::Retry) => (wait, told) = (Duration::ZERO, None),
                 Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => return,
                 // lines while down are dropped; an old reader's end is old news
                 Ok(Cmd::Send(_)) | Ok(Cmd::Ended(..)) => continue,
@@ -240,13 +256,19 @@ fn link(path: PathBuf, cmd: Receiver<Cmd>, back: Sender<Cmd>, to_app: Arc<Outlet
         let stream = match UnixStream::connect(&path) {
             Ok(s) => s,
             Err(_) => {
-                if told != Some(Down::Missing) {
-                    told = Some(Down::Missing);
-                    if !hand(Inbound::Down(Down::Missing)) {
+                let down = contained().unwrap_or(Down::Missing);
+                wait = match (&down, &told) {
+                    (Down::Contained(_), _) => CONTAINED_WAIT,
+                    // released a moment ago: Sarina is about to start
+                    (_, Some(Down::Contained(_))) => FIRST_WAIT,
+                    _ => next_wait(wait),
+                };
+                if told.as_ref() != Some(&down) {
+                    told = Some(down.clone());
+                    if !hand(Inbound::Down(down)) {
                         return;
                     }
                 }
-                wait = next_wait(wait);
                 continue;
             }
         };
@@ -306,7 +328,13 @@ fn link(path: PathBuf, cmd: Receiver<Cmd>, back: Sender<Cmd>, to_app: Arc<Outlet
         // a write that failed ends the connection while its reader may still wait for room
         to_app.only(0);
         let (why, was_up) = end;
+        // (the monitor lays its lock first, then it stops Sarina)
+        let why = match why {
+            Down::Lost(_) | Down::Turned(_) | Down::Missing => contained().unwrap_or(why),
+            _ => why,
+        };
         wait = match why {
+            Down::Contained(_) => CONTAINED_WAIT,
             Down::Refused(_) | Down::Unsafe(_) => REFUSED_WAIT,
             // the host is there and well; only one line was too long, and the window goes on past it
             Down::Overlong => Duration::from_millis(200),
