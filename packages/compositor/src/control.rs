@@ -7,6 +7,9 @@
 //!                                off (wlr-output-power) and " disabled" for one switched off (Settings, wlr-output-management)
 //!   scale NAME S                 change an output's scale
 //!   power NAME on|off            switch an output on or off (as wlr-output-power does)
+//!   virtual-output add NAME WxH[@S[@HZ]] [alone]   a screen without a monitor, for a program that streams it (Sunshine); one of
+//!                                that name takes the new size. alone: the other screens are off while it is there
+//!   virtual-output remove NAME   it goes; the screens it kept off are on again, its windows on them (outputs.rs)
 //!   shown NAME                   how long an output has shown the session, in milliseconds: 0 while it is off, another terminal's,
 //!                                or covered by the lock screen, another program of ours or something the compositor draws over the
 //!                                panels, the window switcher for one (outputs.rs `note_shown`)
@@ -202,6 +205,16 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
                 v => return Err(format!("{v}: on or off")),
             };
             app.set_output_power(&o, on);
+            Ok(vec![])
+        }
+        ["virtual-output", "add", name, spec, rest @ ..] if rest.is_empty() || rest == ["alone"] => {
+            let s = crate::headless::parse_output(spec);
+            let s = s.ok_or_else(|| format!("{spec}: give WIDTHxHEIGHT, WIDTHxHEIGHT@SCALE or WIDTHxHEIGHT@SCALE@HZ"))?;
+            app.add_virtual(name, &s, !rest.is_empty())?;
+            Ok(vec![])
+        }
+        ["virtual-output", "remove", name] => {
+            app.remove_virtual(name)?;
             Ok(vec![])
         }
         ["shown", name] => {

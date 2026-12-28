@@ -370,6 +370,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     made-up system reads both files from its fixture and changes nothing. The tests run the switch against a stand-in
     pkexec that writes down its command line; pkexec and sudo are never run.
 
+- **Appearance > Match wallpaper** (`src/wallmatch.rs`; [PANEL.md](PANEL.md#the-wallpaper)): beside Light and Dark, and as the first
+  of the accents, in the color that the picture gives now and with a small picture on it. A line below each says what it goes by
+  ("Light while the sun is up, dark after sunset", "From the picture's colors"). A click writes a line into appearance.conf, and
+  the panel does the rest. Both are there only when the panel draws the wallpaper.
 - **Appearance > Color scheme** (`src/main.rs`, `scheme_choice`; [THEME.md](THEME.md#colour-schemes)): a card for each scheme with a
   small window in its colours for the style in use, its name and what it is; the one in use is outlined in the accent. A click runs
   `ygg-theme apply --scheme` and makes the icons again, since a scheme has an accent of its own. That one then stands first in

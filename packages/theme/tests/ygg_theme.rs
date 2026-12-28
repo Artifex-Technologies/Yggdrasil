@@ -158,6 +158,90 @@ fn a_scheme_is_chosen_with_its_own_accent() {
     assert!(h.read(".config/gtk-4.0/gtk.css").contains("window_bg_color rgb(16,17,22)"));
 }
 
+/// What goes with the wallpaper stays so until something is chosen by hand, and the panel's `--wallpaper` changes nothing else.
+#[test]
+fn a_choice_by_hand_ends_what_goes_with_the_wallpaper() {
+    let h = home();
+    h.write(".local/share/icons/Mine/cursors/left_ptr", "x");
+    let conf = ".config/yggdrasil/appearance.conf";
+    let (style, accent) = ("style_from = wallpaper\n", "accent_from = wallpaper\n");
+    let both = format!("style = dark\naccent = 1,2,3\n{style}{accent}icons = Papirus\n");
+    let after = |old: &str, args: &[&str]| {
+        h.write(conf, old);
+        let r = h.run(args, "0");
+        assert_eq!(r.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&r.stderr));
+        h.read(conf)
+    };
+    // by hand: that one's line goes, also when it changes nothing else
+    assert_eq!(after(&both, &["apply", "--light"]), format!("style = light\naccent = 1,2,3\n{accent}icons = Papirus\n"));
+    assert_eq!(after(&both, &["apply", "--dark"]), format!("style = dark\naccent = 1,2,3\n{accent}icons = Papirus\n"));
+    assert_eq!(after(&both, &["apply", "--accent", "1,2,3"]), format!("style = dark\naccent = 1,2,3\n{style}icons = Papirus\n"));
+    let momiji = after(&both, &["apply", "--scheme", "momiji"]);
+    assert!(momiji.contains("scheme = momiji\n") && momiji.contains(style) && !momiji.contains("accent_from"), "{momiji}");
+    // what is no choice of either leaves both
+    for args in [&["apply"][..], &["cursor", "Mine"], &["cursor-size", "48"], &["fonts"], &["buttons"], &["apply", "--accent", "red"]] {
+        let now = after(&both, args);
+        assert!(now.starts_with(both.strip_suffix("icons = Papirus\n").unwrap()), "{args:?}: {now}");
+    }
+    // the panel, while both go with the wallpaper, and with a scheme, whose other colours stay
+    let panel = ["apply", "--wallpaper", "--light", "--accent", "9,8,7"];
+    assert_eq!(after(&both, &panel), format!("style = light\naccent = 9,8,7\n{style}{accent}icons = Papirus\n"));
+    assert!(h.read(".config/gtk-4.0/gtk.css").contains("rgb(9,8,7)"));
+    let ai = format!("scheme = aizome\naccent = 1,2,3\n{accent}");
+    assert_eq!(after(&ai, &panel), format!("style = dark\nscheme = aizome\naccent = 9,8,7\n{accent}"));
+    assert_eq!(
+        after(&ai, &["apply", "--wallpaper", "--accent", "usual"]),
+        format!("style = dark\nscheme = aizome\naccent = 0,163,175\n{accent}")
+    );
+    assert_eq!(after(&both, &["apply", "--wallpaper", "--accent", "usual"]), format!("style = dark\n{style}{accent}icons = Papirus\n"));
+    // neither does any more: not a byte is written, here or for other programs
+    std::fs::remove_dir_all(h.0.join(".config/gtk-4.0")).unwrap();
+    let hand = "# mine\n\nstyle=dark\naccent = 1,2,3";
+    assert_eq!(after(hand, &panel), hand);
+    assert!(!h.0.join(".config/gtk-4.0").exists());
+}
+
+/// The panel's change and a click come at the same moment: whichever is first, the click stands.
+#[test]
+fn a_click_beside_the_panels_change_is_not_lost() {
+    let h = home();
+    let conf = ".config/yggdrasil/appearance.conf";
+    for round in 0..40 {
+        h.write(conf, "style = dark\nstyle_from = wallpaper\n");
+        std::thread::scope(|s| {
+            s.spawn(|| h.run(&["apply", "--wallpaper", "--light"], "0"));
+            s.spawn(|| h.run(&["apply", "--dark"], "0"));
+        });
+        assert_eq!(h.read(conf), "style = dark\n", "round {round}");
+        for ini in [".config/gtk-3.0/settings.ini", ".config/gtk-4.0/settings.ini"] {
+            assert_eq!(section(&h.read(ini), "[Settings]", "gtk-theme-name").as_deref(), Some("Yggdrasil-dark"), "round {round}: {ini}");
+        }
+    }
+}
+
+/// The same with the moments chosen: a program that waits for its turn writes nothing meanwhile, and then what was chosen last.
+#[test]
+fn who_waits_for_its_turn_applies_what_was_chosen_last() {
+    let h = home();
+    let (conf, ini) = (".config/yggdrasil/appearance.conf", ".config/gtk-3.0/settings.ini");
+    h.write(conf, "style = dark\nstyle_from = wallpaper\n");
+    std::thread::scope(|s| {
+        let turn = yggdrasil_conf::conffile::lock(&h.0.join(".config"), std::time::Duration::ZERO).unwrap();
+        let panel = s.spawn(|| h.run(&["apply", "--wallpaper", "--light"], "0"));
+        while !h.read(conf).contains("style = light") {
+            assert!(!panel.is_finished());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!h.0.join(ini).exists(), "it writes although it is not its turn");
+        h.write(conf, "style = dark\n");
+        drop(turn);
+        panel.join().unwrap();
+    });
+    assert_eq!(h.read(conf), "style = dark\n");
+    assert_eq!(section(&h.read(ini), "[Settings]", "gtk-theme-name").as_deref(), Some("Yggdrasil-dark"));
+}
+
 // ---- the pointer
 
 #[test]

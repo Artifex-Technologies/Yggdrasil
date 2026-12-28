@@ -1064,6 +1064,10 @@ pub struct Appearance {
     /// The colour scheme's name in appearance.conf.
     pub scheme: &'static str,
     pub accent: Option<[u8; 3]>,
+    /// Which of the two go with the wallpaper (wallmatch.rs), and whether they can: the panel draws one.
+    pub style_follows: bool,
+    pub accent_follows: bool,
+    pub wall_ours: bool,
     /// The pictures on offer (the built-in folders', then my own folders'), the one in use, and the folders and the slideshow.
     pub wallpapers: Vec<std::path::PathBuf>,
     /// What each of them is called (yggdrasil_conf::wallfacts::name).
@@ -1071,6 +1075,8 @@ pub struct Appearance {
     /// Which of them go through the day (wallday.rs).
     pub wall_lives: Vec<bool>,
     pub wall_current: Option<std::path::PathBuf>,
+    /// The one in use goes through the day.
+    pub wall_day: bool,
     pub wall_conf: yggdrasil_conf::wallpapers::Settings,
     pub panel: yggdrasil_conf::PanelConf,
 }
@@ -1080,6 +1086,8 @@ pub fn appearance() -> Appearance {
     let accent = look.accent;
     let wall_conf = yggdrasil_conf::wallpapers::Settings::load();
     let wallpapers = yggdrasil_conf::wallpapers::pictures(&wall_conf);
+    let wall_current = yggdrasil_conf::wallpaper().map(std::path::PathBuf::from);
+    let panel = yggdrasil_conf::PanelConf::load();
     Appearance {
         icon_packs: icon_packs(),
         icon_theme: current_icon_theme(),
@@ -1088,12 +1096,16 @@ pub fn appearance() -> Appearance {
         dark: look.dark,
         scheme: look.scheme,
         accent,
+        style_follows: look.style_follows,
+        accent_follows: look.accent_follows,
+        wall_ours: panel.own_wallpaper || yggdrasil_conf::own_session(),
         wall_names: wallpapers.iter().map(|p| yggdrasil_conf::wallfacts::name(p)).collect(),
         wall_lives: wallpapers.iter().map(|p| crate::wallday::lives(p)).collect(),
         wallpapers,
-        wall_current: yggdrasil_conf::wallpaper().map(std::path::PathBuf::from),
+        wall_day: wall_current.as_deref().is_some_and(crate::wallday::lives),
+        wall_current,
         wall_conf,
-        panel: yggdrasil_conf::PanelConf::load(),
+        panel,
     }
 }
 

@@ -347,7 +347,10 @@ pub fn appearance_path() -> String {
 /// appearance.conf as key = value (empty when there is none), in the script's two steps: a dict of the lines' keys as
 /// written (a later line takes an earlier one's value, in its place), then the keys stripped (a later entry wins).
 pub fn read_appearance() -> R<Vec<(String, String)>> {
-    let Some(text) = read_text(&appearance_path())? else { return Ok(vec![]) };
+    Ok(read_text(&appearance_path())?.map(|text| values(&text)).unwrap_or_default())
+}
+
+fn values(text: &str) -> Vec<(String, String)> {
     let mut raw: Vec<(String, String)> = vec![];
     for x in text.split_inclusive('\n') {
         let l = pycompat::strip(x.split('#').next().unwrap_or(""));
@@ -359,7 +362,7 @@ pub fn read_appearance() -> R<Vec<(String, String)>> {
     for (k, v) in raw {
         set_kv(&mut out, pycompat::strip(&k), pycompat::strip(&v));
     }
-    Ok(out)
+    out
 }
 
 fn get<'a>(vals: &'a [(String, String)], k: &str) -> &'a str {
@@ -367,18 +370,39 @@ fn get<'a>(vals: &'a [(String, String)], k: &str) -> &'a str {
 }
 
 /// The desktop's own record of the choice (read by the panel, the apps and the portal): the style, the scheme and the accent, the
-/// pointer's theme and size (None keeps the one written; the default ones are not written down). Every other line stays.
-pub fn write_appearance(look: &Appearance, cursor: Option<&str>, size: Option<i32>) -> R<()> {
+/// pointer's theme and size (None keeps the one written; the default ones are not written down). Every other line stays. `edit` makes
+/// the new look from the one that is there: what another program chose a moment ago is never taken back (conffile.rs). Gives the look
+/// before and the one now.
+pub fn write_appearance(cursor: Option<&str>, size: Option<i32>, edit: impl Fn(&mut Appearance)) -> R<(Appearance, Appearance)> {
     let p = appearance_path();
     makedirs(&dirname(&p))?;
-    let old = read_appearance()?;
-    let size = size.or_else(|| get(&old, "cursor_size").parse().ok()).filter(|n| CURSOR_SIZES.contains(n) && *n != CURSOR_SIZE);
-    let cursor = cursor.filter(|c| !c.is_empty()).unwrap_or(get(&old, "cursor")).to_string();
+    read_text(&p)?; // (what is not text stops it here)
+    let looks = std::cell::Cell::new((Appearance::default(), Appearance::default()));
+    let change = |there: &[u8]| {
+        let old = String::from_utf8_lossy(there).replace("\r\n", "\n").replace('\r', "\n");
+        let was = appearance::parse(&old);
+        let mut look = was;
+        edit(&mut look);
+        looks.set((was, look));
+        if was == look && (cursor, size) == (None, None) && !there.is_empty() {
+            return there.to_vec(); // (a person's own way of writing the file too)
+        }
+        written(&look, &old, cursor, size).into_bytes()
+    };
+    yggdrasil_conf::conffile::change(Path::new(&p), change).map_err(|e| Crash(format!("{p}: {e}")))?;
+    Ok(looks.get())
+}
+
+/// The file's new text.
+fn written(look: &Appearance, old: &str, cursor: Option<&str>, size: Option<i32>) -> String {
+    let there = values(old);
+    let size = size.or_else(|| get(&there, "cursor_size").parse().ok()).filter(|n| CURSOR_SIZES.contains(n) && *n != CURSOR_SIZE);
+    let cursor = cursor.filter(|c| !c.is_empty()).unwrap_or(get(&there, "cursor"));
     let pointers = |line: &&str| {
         let key = line.split('#').next().and_then(|l| l.split_once('=')).map(|(k, _)| pycompat::strip(k));
         !matches!(key, Some("cursor" | "cursor_size"))
     };
-    let kept: Vec<String> = read_text(&p)?.unwrap_or_default().lines().filter(pointers).map(String::from).collect();
+    let kept: Vec<&str> = old.lines().filter(pointers).collect();
     let mut text = appearance::render(look, &kept.join("\n"));
     if !cursor.is_empty() && cursor != DEFAULT_CURSOR {
         text += &format!("cursor = {cursor}\n");
@@ -386,9 +410,7 @@ pub fn write_appearance(look: &Appearance, cursor: Option<&str>, size: Option<i3
     if let Some(n) = size {
         text += &format!("cursor_size = {n}\n");
     }
-    let tmp = format!("{p}.tmp");
-    write_text(&tmp, &text)?;
-    fs::rename(&tmp, &p).map_err(|e| Crash(format!("{p}: {e}")))
+    text
 }
 
 fn cursor_dirs() -> Vec<String> {
@@ -562,8 +584,14 @@ fn drop_colors_import(old: &str) -> String {
     regex::Regex::new(&format!(r#"(?m)^@import{s}+['"]colors\.css['"];{s}*$"#)).unwrap().replace_all(old, "").into_owned()
 }
 
+/// One ygg-theme at a time writes the files of GTK and the others, or two of them (the panel's, at sunset, and a click) would write one
+/// file together. One that hangs is not waited for longer than this.
+pub fn turn() -> Option<fs::File> {
+    yggdrasil_conf::conffile::lock(Path::new(&config()), std::time::Duration::from_secs(10))
+}
+
+/// Gives a look to the programs Yggdrasil does not write.
 pub fn apply(look: &Appearance) -> R<()> {
-    write_appearance(look, None, None)?;
     let (dark, accent) = (look.dark, ints(look.accent()));
     let icons = icon_theme()?;
     if kde_programs() {

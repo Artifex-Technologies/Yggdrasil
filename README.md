@@ -33,7 +33,8 @@ real programs on it, and the login screen runs in cage on three screens; the pac
 - [docs/PANEL.md](docs/PANEL.md), [docs/FYLGJA.md](docs/FYLGJA.md), [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md): the top
   bar, dock and taskbar, the notch, notifications
 - [docs/APPS_SETTINGS.md](docs/APPS_SETTINGS.md): Settings, every page with a picture
-- [docs/COMPOSITOR.md](docs/COMPOSITOR.md): the compositor; [docs/SAFE_MODE.md](docs/SAFE_MODE.md): Safe Mode
+- [docs/COMPOSITOR.md](docs/COMPOSITOR.md): the compositor; [docs/REMOTE_DESKTOP.md](docs/REMOTE_DESKTOP.md): the
+  desktop on a tablet; [docs/SAFE_MODE.md](docs/SAFE_MODE.md): Safe Mode
 - [docs/LOCKSCREEN.md](docs/LOCKSCREEN.md), [docs/LOGIN_SCREEN.md](docs/LOGIN_SCREEN.md): the lock and login screens
 - [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md), [docs/THEME.md](docs/THEME.md), [docs/LIKI.md](docs/LIKI.md): accessibility,
   the look of other toolkits' programs, the icon pack

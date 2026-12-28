@@ -1,6 +1,6 @@
 ygg-theme: Yggdrasil's look for the programs Yggdrasil does not write (Qt, KDE and GTK programs) and for the mouse pointer.
 
-  ygg-theme apply [--dark|--light] [--scheme NAME] [--accent R,G,B]
+  ygg-theme apply [--dark|--light] [--scheme NAME] [--accent R,G,B|usual] [--wallpaper]
                                                        write the colours and the GTK settings for this user and switch to them
   ygg-theme scheme dark|light [R,G,B]                  print the colour scheme for programs built on KDE's libraries
   ygg-theme gtk dark|light [R,G,B]                     print the GTK colour definitions
@@ -17,9 +17,13 @@ light or dark style through the desktop portal; the mouse pointer is the Yggdras
 cursor theme was chosen (Settings > Appearance > Icons, Pointer). No other theme package is needed.
 
 NAME is one of Yggdrasil's colour schemes: yggdrasil (the usual colours), aizome, urushi or momiji. A scheme has an accent of its own, which it
-takes when no other is given with it.
+takes when no other is given with it; `--accent usual` is that one, or the operating system's.
 
-The choice itself is kept in ~/.config/yggdrasil/appearance.conf (style, scheme, accent, icons, cursor, cursor_size); the files written for the other programs
+The style and the accent can go with the wallpaper (Settings > Appearance, Match wallpaper: style_from and accent_from in the file below).
+What is given to `apply` is a choice by hand and ends that; with --wallpaper, as the panel runs it, only what still goes with the wallpaper
+is changed.
+
+The choice itself is kept in ~/.config/yggdrasil/appearance.conf (style, scheme, accent, style_from, accent_from, icons, cursor, cursor_size); the files written for the other programs
 are ~/.config/gtk-3.0 and gtk-4.0 (GTK). Only when a program built on KDE's libraries is installed (ghostwriter, Krita: they read KDE's
 settings files and nothing else) are KDE's files written for it too: the colour scheme (~/.config/kdeglobals,
 ~/.local/share/color-schemes) and the pointer (~/.config/kcminputrc). Nothing of KDE's is read.

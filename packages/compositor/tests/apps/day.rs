@@ -5,10 +5,10 @@
 use super::*;
 
 /// 24 October 2026 in Athens: the sun at its highest, half a degree under the horizon in the evening, and ten at night.
-const NOON: i64 = 1_792_836_540;
+pub const NOON: i64 = 1_792_836_540;
 const SUNSET: i64 = 1_792_856_040;
-const NIGHT: i64 = 1_792_868_400;
-const ATHENS: (f64, f64) = (37.98, 23.73);
+pub const NIGHT: i64 = 1_792_868_400;
+pub const ATHENS: (f64, f64) = (37.98, 23.73);
 const PHOENIX: (f64, f64) = (33.45, -112.07);
 
 /// The lights that the sun has then.
@@ -22,7 +22,7 @@ fn colour(light: u8) -> (u8, u8, u8) {
 }
 
 /// Which light a colour is of.
-fn light(at: (u8, u8, u8)) -> Option<u8> {
+pub fn light(at: (u8, u8, u8)) -> Option<u8> {
     (0..12).find(|l| {
         let c = colour(*l);
         [at.0.abs_diff(c.0), at.1.abs_diff(c.1), at.2.abs_diff(c.2)].iter().all(|d| *d <= 3)
@@ -30,7 +30,7 @@ fn light(at: (u8, u8, u8)) -> Option<u8> {
 }
 
 /// A picture of 86 x 36 grey points that has a day, chosen as the wallpaper.
-fn living(comp: &Compositor) -> PathBuf {
+pub fn living(comp: &Compositor) -> PathBuf {
     let picture = comp.dir.join("home/town.png");
     solid_png(&picture, (86, 36), (128, 128, 128));
     std::fs::write(picture.with_extension("txt"), "title = Town\nenlarge = whole\nday = town.day\n").unwrap();
@@ -50,7 +50,7 @@ fn living(comp: &Compositor) -> PathBuf {
 
 /// The time and the place that the programs under test go by. The panel looks when the place is written again, and by itself once a
 /// minute.
-fn now(comp: &Compositor, time: i64, (lat, lon): (f64, f64)) {
+pub fn now(comp: &Compositor, time: i64, (lat, lon): (f64, f64)) {
     let write = |path: PathBuf, text: String| {
         std::fs::write(path.with_extension("tmp"), text).unwrap();
         std::fs::rename(path.with_extension("tmp"), path).unwrap();

@@ -382,7 +382,7 @@ mod tests {
             least("the night's dim text", n.dim, &grounds, STATUS);
             // the accent there is the scheme's dark one, whatever the style
             for dark in [true, false] {
-                let look = yggdrasil_conf::appearance::Appearance { dark, accent: None, scheme: s.id };
+                let look = yggdrasil_conf::appearance::Appearance { dark, scheme: s.id, ..Default::default() };
                 least("the night's accent", solid(look.accent_on(true)), &[BLACK, n.raised, n.well, n.tile, n.groove, n.picked], LINES);
             }
             least("a chosen window's name", n.soft, &[n.picked], TEXT);

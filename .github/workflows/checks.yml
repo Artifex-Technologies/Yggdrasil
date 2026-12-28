@@ -172,7 +172,8 @@ jobs:
           # login screen, which are built with it, too)
           (cd packages/lock && cargo build --locked --features test-auth --target-dir "$GITHUB_WORKSPACE/target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter)
           # Yggdrasil's cursor theme as yggdrasil-theme draws it, for the pointer test
-          (cd packages/theme && cargo build --locked --bin ygg-cursors)
+          # (and ygg-theme, which the panel runs for a look that goes with the wallpaper: tests/apps/follows.rs)
+          (cd packages/theme && cargo build --locked --bin ygg-cursors --bin ygg-theme)
           target/debug/ygg-cursors target/test-cursors/Yggdrasil
           (cd packages/compositor && cargo test --locked --no-run --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold --test dnd)
           (cd packages/idle && cargo test --locked --no-run --test lock_again)
@@ -191,6 +192,7 @@ jobs:
           YGGDRASIL_TEST_IDLE="$GITHUB_WORKSPACE/target/debug/yggdrasil-idle" \
           YGGDRASIL_TEST_POLKIT="$GITHUB_WORKSPACE/target/debug/yggdrasil-polkit" \
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
+          YGGDRASIL_TEST_THEME="$GITHUB_WORKSPACE/target/debug/ygg-theme" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
             cargo test --locked --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold -- --test-threads=2
       - name: Files dragged into and out of Minos and Settings

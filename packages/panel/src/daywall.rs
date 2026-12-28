@@ -110,7 +110,7 @@ impl Lights {
         Lights {
             now: Moment::now,
             game: || slideshow::game().map(|g| g.pid),
-            runs: |pid| slideshow::proc_root().join(pid.to_string()).exists(),
+            runs: slideshow::runs,
             again: None,
             lives: false,
             lived: false,
