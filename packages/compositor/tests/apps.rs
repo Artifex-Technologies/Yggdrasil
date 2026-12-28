@@ -43,7 +43,7 @@ mod day;
 #[path = "apps/follows.rs"]
 mod follows;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -7707,7 +7707,9 @@ fn every_surface_shows_what_is_there_now() {
         let events = format!("#!/bin/sh\n[ \"$1\" = subscribe ] && exec tail -f '{}'\n", dir.join("sound").display());
         write_script(&bin.join("pactl"), &events);
     });
-    // what is done, and the surface that is drawn for it
+    // what is done, and the surface that is drawn for it. A picture that nothing here asked for counts as well, and then this is a
+    // picture ahead of the panel: what is done next must not bring back what was shown before, or the panel, which sees both at
+    // once, rightly draws nothing.
     let draws = |surface: &str, does: &dyn Fn()| {
         let name = format!("{surface} HEADLESS-1");
         let before = d.pictures().get(&name).copied().unwrap_or(0);
@@ -7729,17 +7731,20 @@ fn every_surface_shows_what_is_there_now() {
         let mut sound = std::fs::File::options().append(true).open(d.comp.dir.join("sound")).unwrap();
         writeln!(sound, "Event 'change' on sink #53").unwrap();
     };
-    // a card, drawn anew in other colours and with each thing that happens to it
+    // a card, drawn anew in other colours (each time ones that were not there yet) and with each thing that happens to it
+    let accent = Cell::new(90);
     let card = |surface: &str, opens: &[&str], happens: &[&dyn Fn()]| {
         draws(surface, &|| d.call(opens));
-        for colours in ["style = light\naccent = 9,120,90\n", "style = light\nscheme = aizome\naccent = 9,120,90\n", "style = dark\n"] {
-            draws(surface, &|| set("appearance.conf", colours));
+        for style in ["light", "light\nscheme = aizome", "dark"] {
+            accent.set(accent.get() + 1);
+            draws(surface, &|| set("appearance.conf", &format!("style = {style}\naccent = 9,120,{}\n", accent.get())));
         }
         happens.iter().for_each(|does| draws(surface, does));
         ctl("key Escape");
         d.comp.wait(LONG, "the card closed", |_| !d.popup());
     };
-    let typed: &[&dyn Fn()] = &[&|| ctl("type te"), &|| ctl("key BackSpace"), &|| ctl("key ctrl+a")];
+    let other_end = || ["key BackSpace", "type s"].iter().for_each(|k| ctl(k));
+    let typed: &[&dyn Fn()] = &[&|| ctl("type te"), &other_end, &|| ctl("key ctrl+a")];
     card("start-menu", &["ToggleStart"], typed);
     set("panel.conf", "start_theme = folders\n");
     card("start-menu", &["ToggleStart"], typed);
@@ -7758,24 +7763,36 @@ fn every_surface_shows_what_is_there_now() {
     card("notch", &["ShowFylgja", "u", "3"], &[&|| tell("Four"), &next]);
     // (the button "Folders" under the pictures, and its list)
     let to_folders = || ctl(&format!("pointer 940 {}", layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13));
-    let click = || ctl("click");
-    card("notch", &["ShowFylgja", "u", "4"], &[&|| set("wallpaper", "/no/other.png\n"), &to_folders, &click, &click]);
-
-    // an add-on's card, and its item in the bar
-    let bar = layer(&d.comp.layers(), "yggdrasil-panel").cloned().unwrap();
-    let opened = (900..1500).step_by(25).find(|x| {
-        ctl(&format!("pointer {x} {}", bar.size.1 / 2));
+    // (the list makes the card longer: its last row, left of the dock)
+    let ends = || {
+        let screen = d.comp.screenshot("HEADLESS-1");
+        (0..screen.h).rev().find(|&y| screen.at(600, y) == (0, 0, 0))
+    };
+    let short = Cell::new(None);
+    let opens = || {
+        short.set(ends());
         ctl("click");
-        std::thread::sleep(Duration::from_millis(300));
-        let shows = d.pictures().contains_key("add-on HEADLESS-1");
-        if !shows && d.popup() {
-            ctl("pointer 100 500");
-            ctl("click");
-            d.comp.wait(LONG, "the other card closed", |_| !d.popup());
-        }
-        shows
+        d.comp.wait(LONG, "the list of folders", |_| ends() > short.get());
+    };
+    let closes = || {
+        ctl("click");
+        d.comp.wait(LONG, "the list closed", |_| ends() == short.get());
+    };
+    card("notch", &["ShowFylgja", "u", "4"], &[&|| set("wallpaper", "/no/other.png\n"), &to_folders, &opens, &closes]);
+
+    // an add-on's card, and its item in the bar: the sign of a shared screen, which alone is red
+    let bar = layer(&d.comp.layers(), "yggdrasil-panel").cloned().unwrap();
+    let sign = Cell::new(None);
+    d.comp.wait(LONG, "the sign in the bar", |c| {
+        let screen = c.screenshot("HEADLESS-1");
+        let red = |x: &i32| (0..bar.size.1).any(|y| screen.at(*x as usize, y as usize) == ALERT);
+        sign.set((0..bar.size.0).find(red));
+        sign.get().is_some()
     });
-    assert!(opened.is_some(), "no add-on's card: {}", d.p.log());
+    draws("add-on", &|| {
+        ctl(&format!("pointer {} {}", sign.get().unwrap(), bar.size.1 / 2));
+        ctl("click");
+    });
     let state = d.comp.dir.join("home/.local/state/yggdrasil");
     for part in ["add-on", "bar"] {
         draws(part, &|| {
