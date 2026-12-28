@@ -557,10 +557,15 @@ fn tile_h(rows: usize) -> f32 {
     121.0 + 18.0 * (rows as f32 - 1.0) + 16.0 + 12.0
 }
 
-/// The card's height: the gauge tiles, the row under them, and the space round and between.
+/// The card's height: the gauge tiles, the row under them, the button for Task Manager when that is installed, and the space round
+/// and between.
 pub fn card_h(m: &Model) -> f32 {
-    10.0 + tile_h(chip_row_count(&m.fylgja.stats)) + 6.0 + 44.0 + 10.0
+    let tasks = if m.fylgja.task_manager { 6.0 + TASKS_H } else { 0.0 };
+    10.0 + tile_h(chip_row_count(&m.fylgja.stats)) + 6.0 + 44.0 + tasks + 10.0
 }
+
+/// The button for Task Manager, along the bottom of the card: its height.
+const TASKS_H: f32 = 30.0;
 
 fn chip(pix: &mut Pixmap, s: f32, fonts: &Fonts, x: f32, y: f32, text: &str) {
     let w = chip_w(text);
@@ -640,9 +645,9 @@ fn app_name<'a>(m: &'a Model, comm: &'a str) -> (&'a str, Option<&'a str>) {
     (comm, None)
 }
 
-/// What it is drawn from; `speed`: what the speed test says (`speed_words`).
-pub fn key(k: &mut Key, m: &Model, speed: &str) {
-    k.add((&m.fylgja.stats, m.fylgja.top_ram, &m.apps, speed));
+/// What it is drawn from; `speed`: what the speed test says (`speed_words`); `on_tasks`: the keyboard is on the button for Task Manager.
+pub fn key(k: &mut Key, m: &Model, speed: &str, on_tasks: bool) {
+    k.add((&m.fylgja.stats, m.fylgja.top_ram, &m.apps, speed, (m.fylgja.task_manager, on_tasks)));
 }
 
 /// What the card says of the speed test at `now`, all of it: another thread writes that.
@@ -659,13 +664,14 @@ fn speed_head(speed: &Speed, now: Instant) -> String {
     }
 }
 
-/// Draws the Stats section inside `card` and adds its clickable parts to `hits`.
+/// Draws the Stats section inside `card` and adds its clickable parts to `hits`; `on_tasks` as in `key`.
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
     pix: &mut Pixmap,
     s: f32,
     m: &Model,
     card: (f32, f32, f32, f32),
+    on_tasks: bool,
     pointer: (f32, f32),
     now: Instant,
     fonts: &Fonts,
@@ -895,6 +901,42 @@ pub fn paint(
     );
     if !running {
         hits.push(FHit { rect: b, act: FAct::SpeedTest });
+    }
+
+    // the way to Task Manager, along the bottom
+    if d.task_manager {
+        let b = (x0, by + 44.0 + 6.0, cw - 20.0, TASKS_H);
+        let (x, y, w, h) = (b.0 * s, b.1 * s, b.2 * s, b.3 * s);
+        paint::fill_rounded(
+            pix,
+            x,
+            y,
+            w,
+            h,
+            12.0 * s,
+            if over(pointer, b) { paint::hc_or(tones::night().tile_lit, paint::HC_HOVER) } else { tile() },
+        );
+        // the keyboard's focus, ringed as the bar rings a title
+        if on_tasks {
+            let line = 1.5 * s;
+            paint::stroke_rounded(
+                pix,
+                x + line / 2.0,
+                y + line / 2.0,
+                w - line,
+                h - line,
+                12.0 * s - line / 2.0,
+                line,
+                paint::night_accent(255),
+            );
+        }
+        let label = "Open Task Manager";
+        let (sign, gap) = (18.0, 8.0);
+        let lw = paint::text_width(&fonts.bold, 11.0 * s, label) / s;
+        let lx = b.0 + (b.2 - sign - gap - lw) / 2.0;
+        crate::taskbar::paint_menu_glyph(pix, s, crate::taskbar::GRAPH, None, (lx, b.1 + (b.3 - sign) / 2.0), WHITE);
+        paint::draw_text(pix, &fonts.bold, 11.0 * s, (lx + sign + gap) * s, (b.1 + b.3 / 2.0) * s, WHITE, label);
+        hits.push(FHit { rect: b, act: FAct::TaskManager });
     }
 }
 
