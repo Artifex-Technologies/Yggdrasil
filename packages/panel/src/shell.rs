@@ -628,7 +628,7 @@ pub fn paint_bar(
                     paint::fill_rounded(pix, x, py, wd, ph, r, lk.hover);
                 }
                 let isz = (15.0 * s) as u32;
-                if let Some(ic) = icons.get_svg("logo-solid", include_str!("../assets/logo-solid.svg"), isz, lk.text) {
+                if let Some(ic) = icons.start_mark(isz, lk.text) {
                     paint::draw_pixmap(pix, ic, (x + (wd - isz as f32) / 2.0) as i32, (cy - isz as f32 / 2.0).round() as i32);
                 }
                 hits.push(Hit { rect: (x, 0.0, wd, h), action: Action::Logo });

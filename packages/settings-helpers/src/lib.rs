@@ -29,6 +29,7 @@ pub mod gpurun;
 pub mod gpuunlock;
 pub mod loader;
 pub mod py;
+pub mod startpicture;
 
 #[cfg(test)]
 pub mod testutil;

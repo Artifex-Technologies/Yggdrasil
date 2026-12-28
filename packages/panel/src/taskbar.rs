@@ -397,7 +397,7 @@ pub fn paint(
     let r = piece(edge, start, BTN, thick, BTN);
     button(pix, r, false, lit(&hits));
     let lsz = (22.0 * s) as u32;
-    if let Some(ic) = icons.get_svg("logo-solid", include_str!("../assets/logo-solid.svg"), lsz, lk.text) {
+    if let Some(ic) = icons.start_mark(lsz, lk.text) {
         let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
         paint::draw_pixmap(pix, ic, (cx * s - lsz as f32 / 2.0).round() as i32, (cy * s - lsz as f32 / 2.0).round() as i32);
     }
@@ -700,6 +700,41 @@ mod tests {
             let (br, qr) = (hits[b].rect, hits[q].rect);
             assert!(br.0 >= qr.0 && br.1 >= qr.1 && br.0 + br.2 <= qr.0 + qr.2 + 0.01 && br.1 + br.3 <= qr.1 + qr.3 + 0.01, "{edge:?}");
         }
+    }
+
+    /// YGG-416: a picture of one's own is on the start button in its own colours, on the taskbar and on the top bar, and the logo is back
+    /// once it is gone or is none of ours.
+    #[test]
+    fn the_start_button_shows_a_picture_of_ones_own() {
+        let Some(fonts) = Fonts::load() else { return };
+        let file = std::env::temp_dir().join(format!("ygg-start-picture-{}.png", std::process::id()));
+        let picture = |side: u32| {
+            let mut p = Pixmap::new(side, side).unwrap();
+            p.fill(resvg::tiny_skia::Color::from_rgba8(0, 200, 0, 255));
+            p.encode_png().unwrap()
+        };
+        let mut icons = Icons::new();
+        let green = |icons: &mut Icons| {
+            let m = pills::tests::model(PanelConf::default(), vec![], 0);
+            let count = |pix: &Pixmap| pix.pixels().iter().filter(|p| (p.red(), p.green(), p.blue()) == (0, 200, 0)).count();
+            let (mut under, mut top) = (Pixmap::new(1600, thickness(&m.conf)).unwrap(), Pixmap::new(1600, 40).unwrap());
+            paint(&mut under, 1.0, &m, TaskbarEdge::Bottom, &fonts, icons, None, &mut Plan::default());
+            shell::paint_bar(&mut top, 1.0, false, &m, &fonts, icons, None, &mut Default::default());
+            (count(&under), count(&top))
+        };
+        assert!(!icons.read_start_picture(&file));
+        assert_eq!(green(&mut icons), (0, 0), "the logo");
+        for side in [128, 16] {
+            std::fs::write(&file, picture(side)).unwrap();
+            assert!(icons.read_start_picture(&file) && !icons.read_start_picture(&file), "read again only when it is another one");
+            assert_eq!(green(&mut icons), (22 * 22, 15 * 15), "{side}");
+        }
+        // one that the helper did not write is not shown
+        std::fs::write(&file, picture(200)).unwrap();
+        assert!(icons.read_start_picture(&file));
+        assert_eq!(green(&mut icons), (0, 0));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!icons.read_start_picture(&file));
     }
 
     /// YGG-585: on a crowded taskbar the add-ons were drawn on over the start button and off the screen. Now they give way, and the apps
