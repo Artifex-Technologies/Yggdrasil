@@ -53,6 +53,7 @@ mod restore;
 mod security;
 mod single;
 // (it lays out made-up systems, which only a debug build reads: a package is tested as a release build)
+mod saver;
 #[cfg(all(test, debug_assertions))]
 mod sizes;
 mod spelling;
@@ -4311,6 +4312,10 @@ impl App {
                 }
             });
         });
+        if let Some(scene) = saver::group(ui, pal, p.idle.scene, p.idle.screensaver > 0) {
+            idle.scene = scene;
+            idle_changed = true;
+        }
         // a laptop's lid (yggdrasil-idle's lid.rs): lock, then sleep, then hibernate, counted from closing
         let mut lid_delay: Option<i64> = None;
         if p.battery.is_some() {

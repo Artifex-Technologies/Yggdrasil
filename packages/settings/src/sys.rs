@@ -1422,8 +1422,10 @@ pub fn power() -> Power {
 /// What to do as the user stays away, in minutes (0 = never), and whether this computer can sleep and hibernate.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Idle {
-    /// The falling characters, until you are back (minutes; 0 = never).
+    /// The screensaver, until you are back (minutes; 0 = never).
     pub screensaver: i64,
+    /// Which scene it shows (saver.rs); None: the falling characters.
+    pub scene: Option<yggdrasil_scenes::Kind>,
     pub dim: i64,
     /// How bright the screen is while dimmed, in percent.
     pub dim_level: i64,
@@ -1451,6 +1453,7 @@ impl Default for Idle {
     fn default() -> Self {
         Idle {
             screensaver: 0,
+            scene: None,
             dim: 5,
             dim_level: 30,
             lights_off: true,
@@ -1475,7 +1478,7 @@ pub fn idle_conf_path() -> std::path::PathBuf {
 
 /// The timers from idle.conf (seconds there, minutes here). Without the file the defaults apply: dim after 5 minutes, nothing else.
 pub fn parse_idle(text: &str) -> Idle {
-    let mut i = Idle::default();
+    let mut i = Idle { scene: yggdrasil_scenes::Kind::chosen(text), ..Idle::default() };
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         let Some((k, v)) = line.split_once('=') else { continue };
@@ -1507,8 +1510,9 @@ pub fn parse_idle(text: &str) -> Idle {
 
 pub fn idle_text(i: &Idle) -> String {
     format!(
-        "# Written by Settings > Power (lights_off: Peripherals > Keyboard). yggdrasil-idle acts on these (seconds of inactivity, 0 = never).\nmode = act\nscreensaver = {}\ndim = {}\ndim_level = {}\nlights_off = {}\nblank = {}\ndisplay_off = {}\nlock = {}\nsuspend = {}\nhibernate = {}\n# the lid (a laptop): lock when it closes, sleep after lid_sleep seconds, hibernate lid_hibernate seconds after closing\nlid_lock = {}\nlid_sleep = {}\nlid_hibernate = {}\n",
+        "# Written by Settings > Power (lights_off: Peripherals > Keyboard). yggdrasil-idle acts on these (seconds of inactivity, 0 = never).\nmode = act\nscreensaver = {}\nscene = {}\ndim = {}\ndim_level = {}\nlights_off = {}\nblank = {}\ndisplay_off = {}\nlock = {}\nsuspend = {}\nhibernate = {}\n# the lid (a laptop): lock when it closes, sleep after lid_sleep seconds, hibernate lid_hibernate seconds after closing\nlid_lock = {}\nlid_sleep = {}\nlid_hibernate = {}\n",
         i.screensaver * 60,
+        i.scene.map_or("characters", |k| k.id()),
         i.dim * 60,
         i.dim_level,
         i.lights_off as u8,
@@ -1677,6 +1681,7 @@ mod idle_tests {
     fn round_trip() {
         let i = Idle {
             screensaver: 3,
+            scene: Some(yggdrasil_scenes::Kind::Moon),
             dim: 7,
             dim_level: 40,
             lights_off: false,
@@ -1693,6 +1698,8 @@ mod idle_tests {
             lid_hibernate: 3600,
         };
         assert_eq!(parse_idle(&idle_text(&i)), i);
+        let falling = Idle { scene: None, ..i };
+        assert_eq!(parse_idle(&idle_text(&falling)), falling);
     }
 
     #[test]

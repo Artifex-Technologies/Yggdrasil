@@ -1730,6 +1730,55 @@ fn the_screensaver_ends_after_a_protocol_error() {
     ends_after_a_protocol_error("YGGDRASIL_TEST_SPLASH", "yggdrasil-splash", &["--screensaver"], 0);
 }
 
+/// The screensaver shows the scene chosen in idle.conf, each in its own colours, and it moves; with Reduce motion it stands still.
+#[test]
+fn the_screensaver_shows_the_chosen_scene() {
+    let Some(bin) = program("YGGDRASIL_TEST_SPLASH") else { return };
+    let _l = limit(150, "the screensaver's scenes");
+    let size = std::env::var("YGGDRASIL_TEST_SAVER_SIZE").unwrap_or("1280x720".into());
+    let comp = Compositor::start(&["--size", &size]);
+    let conf = comp.dir.join("home/.config/yggdrasil");
+    std::fs::create_dir_all(&conf).unwrap();
+    let there = |c: &Compositor| layer(&c.layers(), "yggdrasil-splash").is_some_and(|l| l.size.0 > 0);
+    // how much of the picture is sand's colour, how much any other, and how much is grey: in thousandths
+    let colours = |p: &Picture| {
+        let mut sum = [0usize; 3];
+        for (x, y) in (0..p.h).step_by(3).flat_map(|y| (0..p.w).step_by(3).map(move |x| (x, y))) {
+            let (r, g, b) = p.at(x, y);
+            let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+            sum[0] += usize::from(r > b + 10 && r > g);
+            sum[1] += usize::from(r.max(g).max(b) > r.min(g).min(b) + 10 && !(r > b + 10 && r > g));
+            sum[2] += usize::from(r > 60 && (r - g).abs() < 14 && (r - b).abs() < 24);
+        }
+        sum.map(|n| n * 9000 / (p.w * p.h))
+    };
+    for (scene, still) in [("characters", false), ("shore", false), ("moon", false), ("aurora", false), ("moon", true)] {
+        std::fs::write(conf.join("idle.conf"), format!("mode = act\nscreensaver = 60\nscene = {scene}\n")).unwrap();
+        std::fs::write(conf.join("panel.conf"), if still { "reduce_motion = yes\n" } else { "" }).unwrap();
+        let mut p = App::start_with(&comp, &bin, None, &[("YGGDRASIL_SPLASH_STATS", "1")], &["--screensaver"]);
+        wait_for(&comp, &mut p, 60, scene, there);
+        std::thread::sleep(Duration::from_secs(3));
+        let one = comp.screenshot("HEADLESS-1");
+        std::thread::sleep(Duration::from_secs(2));
+        let two = comp.screenshot("HEADLESS-1");
+        keep_shot(&two, &format!("saver-{scene}-{still}"));
+        let [sand, other, grey] = colours(&two);
+        eprintln!("{scene}, still {still}: sand {sand} other {other} grey {grey}");
+        let differs = (0..one.h).any(|y| (0..one.w).any(|x| one.at(x, y) != two.at(x, y)));
+        assert_eq!(differs, !still, "{scene}: it moves, but for Reduce motion");
+        match scene {
+            "shore" => assert!(sand > 5 && other > 5, "sand and sea: {sand} {other}"),
+            "moon" => assert!(sand == 0 && grey > 15 && grey > 2 * other, "black and white: {sand} {other} {grey}"),
+            "aurora" => assert!(other > 30 && other > grey, "lights: {other} {grey}"),
+            _ => assert_eq!(sand, 0, "in the accent"),
+        }
+        comp.must("protocol-error yggdrasil-splash");
+        p.wait_exit(10);
+        eprintln!("{}", p.log());
+        comp.wait(5, "it is gone", |c| !there(c));
+    }
+}
+
 #[test]
 fn the_login_screen_ends_after_a_protocol_error() {
     ends_after_a_protocol_error("YGGDRASIL_TEST_GREETER", "yggdrasil-greeter", &[], 1);

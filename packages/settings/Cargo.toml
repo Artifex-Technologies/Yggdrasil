@@ -19,6 +19,8 @@ yggdrasil-ui = { path = "../yggdrasil-ui" }
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 # the lights of a wallpaper that goes through the day (wallday.rs)
 yggdrasil-daylight = { path = "../daylight" }
+# the small pictures of the screensaver's scenes (Power)
+yggdrasil-scenes = { path = "../scenes" }
 # About > Report a problem: the zip of what went wrong and what the computer is, for the system's support
 yggdrasil-report = { path = "../report" }
 # Software Update: what the repositories can update (Agora's checker, shared)

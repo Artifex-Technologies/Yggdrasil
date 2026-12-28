@@ -9,7 +9,8 @@
 //!
 //! `yggdrasil-splash --screensaver` is the screensaver (the idle watcher starts it after the time set in Settings > Power and
 //! ends it when you are back): the same falling characters, the logo fading away after a few seconds so nothing stands still
-//! on the screen, and the key or click that wakes it goes to it, not to the program underneath.
+//! on the screen, or one of the scenes made of characters (scenes.rs; `scene` in ~/.config/yggdrasil/idle.conf). The key or
+//! click that wakes it goes to it, not to the program underneath.
 //!
 //! `yggdrasil-splash --opening ...` is the lock screen's: how it opens after the right password (opening.rs).
 
@@ -27,6 +28,7 @@ mod pair;
 mod rain;
 #[allow(dead_code)]
 mod readable;
+mod scenes;
 #[allow(dead_code)]
 mod state;
 
@@ -76,6 +78,8 @@ enum Mode {
     Off,
     /// The lock screen opens.
     Opening,
+    /// One of the screensaver's scenes.
+    Scene(yggdrasil_scenes::Kind),
 }
 
 /// ~/.config/yggdrasil/splash.conf, as `key = value` lines.
@@ -106,6 +110,7 @@ struct Screen {
     bufs: Option<Pair>,
     pix: Option<Pixmap>,
     rain: Option<Rain>,
+    scene: Option<scenes::Show>,
     /// The compositor's own see-through setting for this surface (the fade costs nothing with it); None without the protocol.
     alpha: Option<WpAlphaModifierSurfaceV1>,
     /// When the last frame was drawn.
@@ -135,6 +140,8 @@ struct App {
     names: Vec<(WlOutput, String)>,
     /// The screensaver: runs until it is ended, takes the input that wakes it, the logo fades away.
     screensaver: bool,
+    /// A scene stands still, and only another moment of it is shown now and then: Reduce motion is on.
+    still: bool,
     /// Set by a thread of its own once the compositor lists the top bar (asking it never holds up a frame).
     ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     accent: (u8, u8, u8, u8),
@@ -212,6 +219,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for App {
                         s.bufs = None; // each destroyed, with the memory they were in
                         s.pix = None;
                         s.rain = None;
+                        s.scene = None;
                     }
                     s.configured = true;
                 }
@@ -233,7 +241,9 @@ impl App {
         }
         let Some(bufs) = Pair::new(&self.shm, qh, (w, h), |k| (i, k)) else { return };
         let rain = self.atlas.as_ref().map(|a| Rain::new(a, (w, h), rain::seed() ^ i as u64));
+        let scene = if let Mode::Scene(kind) = self.mode { scenes::Show::new(kind, (w, h), rain::seed() ^ i as u64) } else { None };
         let s = &mut self.screens[i];
+        s.scene = scene;
         s.bufs = Some(bufs);
         s.pix = if self.mode == Mode::Messages { Pixmap::new(w, h) } else { None };
         s.rain = rain;
@@ -243,7 +253,11 @@ impl App {
     /// screen, or, when the last one was drawn less than a frame's time ago (a 180 Hz screen asks 180 times a second), ask
     /// again for the refresh after this one. So the picture moves on at a steady pace on every refresh it changes on.
     fn on_frame(&mut self, i: usize, qh: &QueueHandle<App>) {
-        let pace = if self.mode == Mode::Messages { Duration::from_millis(250) } else { FRAME };
+        let pace = match self.mode {
+            Mode::Messages => Duration::from_millis(250),
+            Mode::Scene(_) => scenes::FRAME,
+            _ => FRAME,
+        };
         let Some(s) = self.screens.get_mut(i) else { return };
         if s.last.map(|t| t.elapsed() + SLACK >= pace).unwrap_or(true) {
             self.draw(i);
@@ -280,7 +294,7 @@ impl App {
         if !s.configured || self.opening.is_some() && self.opened.is_none() {
             return;
         }
-        let Some((buffer, bytes)) = s.bufs.as_mut().and_then(Pair::take) else { return }; // both still on screen: wait for one
+        let Some((buffer, bytes, which)) = s.bufs.as_mut().and_then(Pair::take) else { return }; // both still on screen: wait for one
         let (w, h) = s.size;
         let now = Instant::now();
         let dt = s.last.map(|t| (now - t).as_secs_f32()).unwrap_or(0.0).min(0.1);
@@ -293,6 +307,7 @@ impl App {
             eprintln!("yggdrasil-splash: first frame on screen {i} after {} ms", self.started.elapsed().as_millis());
         }
         s.last = Some(now);
+        let mut changed = None;
         match &self.mode {
             Mode::Messages => {
                 // text changes rarely: drawn on a picture of its own, then copied over in the buffer's byte order
@@ -334,6 +349,14 @@ impl App {
                     }
                 }
             }
+            Mode::Scene(_) => {
+                // (without a font there are no characters: a black screen saves it too)
+                let Some(scene) = s.scene.as_mut() else { return clear_black(bytes, &s.surface, buffer, (w, h)) };
+                let t = self.started.elapsed();
+                // Reduce motion: one moment of the scene, a minute later the next
+                let t = if self.still { scenes::STILL * (t.as_secs() / scenes::STILL.as_secs()) as u32 } else { t };
+                changed = Some(scene.draw(which, bytes, (w, h), t));
+            }
             Mode::Opening => {
                 let (Some(o), Some(since)) = (&self.opening, self.opened) else { return };
                 if o.screens[i].size != (w, h) {
@@ -369,8 +392,13 @@ impl App {
             rain::fade(bytes, (shown * 256.0) as u32);
         }
         s.surface.attach(Some(buffer), 0, 0);
-        s.surface.damage_buffer(0, 0, w as i32, h as i32);
-        s.surface.frame(&qh, i);
+        match changed {
+            Some(parts) => parts.iter().for_each(|&(x, y, w, h)| s.surface.damage_buffer(x, y, w, h)),
+            None => s.surface.damage_buffer(0, 0, w as i32, h as i32),
+        }
+        if !self.still {
+            s.surface.frame(&qh, i);
+        }
         s.surface.commit();
         if self.opening.is_some() && !self.told && self.screens.iter().all(|s| s.last.is_some()) {
             self.told = true;
@@ -378,10 +406,26 @@ impl App {
         }
     }
 
+    /// Reduce motion: the scene's next moment, when its time has come.
+    fn next_still(&mut self) {
+        for i in 0..self.screens.len() {
+            if self.screens[i].last.is_some_and(|t| t.elapsed() >= scenes::STILL) {
+                self.draw(i);
+            }
+        }
+    }
+
     /// The desktop is ready once Yggdrasil's top bar is on a screen (the compositor lists its layer, through yggdrasil-wm).
     fn desktop_ready() -> bool {
         yggdrasil_wm::Desk::detect().and_then(|d| d.has_layer("yggdrasil-panel")).unwrap_or(false)
     }
+}
+
+fn clear_black(bytes: &mut [u8], surface: &WlSurface, buffer: &WlBuffer, (w, h): (u32, u32)) {
+    clear(bytes, rain::GROUND);
+    surface.attach(Some(buffer), 0, 0);
+    surface.damage_buffer(0, 0, w as i32, h as i32);
+    surface.commit();
 }
 
 fn main() {
@@ -392,10 +436,14 @@ fn main() {
         let memory = std::io::stdin().as_fd().try_clone_to_owned().map(std::fs::File::from);
         memory.ok().and_then(|m| opening::Shown::read(screens, &m)).unwrap_or_else(|| std::process::exit(2))
     });
-    // the screensaver is always the falling characters (the choice in splash.conf is for after signing in)
+    // the screensaver has a choice of its own (the one in splash.conf is for after signing in)
+    let scene = || {
+        let conf = std::fs::read_to_string(yggdrasil_conf::dirs::config().join("idle.conf")).unwrap_or_default();
+        yggdrasil_scenes::Kind::chosen(&conf).map_or(Mode::Animation, Mode::Scene)
+    };
     let mode = match (&opening, screensaver) {
         (Some(_), _) => Mode::Opening,
-        (None, true) => Mode::Animation,
+        (None, true) => scene(),
         (None, false) => mode(),
     };
     if mode == Mode::Off {
@@ -419,6 +467,7 @@ fn main() {
         eprintln!("yggdrasil-splash: the compositor has no layer shell");
         return;
     };
+    let still = matches!(mode, Mode::Scene(_)) && yggdrasil_conf::PanelConf::load().reduce_motion;
     let alpha_mgr: Option<WpAlphaModifierV1> = globals.bind(&qh, 1..=1, ()).ok();
     let accent = design::accent(None);
     let mut app = App {
@@ -436,7 +485,8 @@ fn main() {
         } else {
             None
         },
-        logo: rain::logo().map(bgra),
+        // (none over a scene)
+        logo: if matches!(mode, Mode::Scene(_)) { None } else { rain::logo().map(bgra) },
         picture: if let Mode::Picture(p) = &mode { design::load_picture(p).map(bgra) } else { None },
         font: if mode == Mode::Messages { draw::Fonts::load() } else { None },
         mode,
@@ -447,6 +497,7 @@ fn main() {
         told: false,
         names: vec![],
         screensaver,
+        still,
         ready: Default::default(),
         accent,
         stats: std::env::var_os("YGGDRASIL_SPLASH_STATS").map(|_| vec![]),
@@ -490,7 +541,18 @@ fn main() {
             region.destroy();
         }
         surface.commit();
-        app.screens.push(Screen { surface, layer, size: (0, 0), configured: false, bufs: None, pix: None, rain: None, alpha, last: None });
+        app.screens.push(Screen {
+            surface,
+            layer,
+            size: (0, 0),
+            configured: false,
+            bufs: None,
+            pix: None,
+            rain: None,
+            scene: None,
+            alpha,
+            last: None,
+        });
     }
     let Ok(mut event_loop) = EventLoop::<App>::try_new() else { return };
     if WaylandSource::new(conn.clone(), queue).insert(event_loop.handle()).is_err() {
@@ -540,8 +602,15 @@ fn main() {
             app.done = true;
         }
         app.done |= app.opening.as_ref().zip(app.opened).is_some_and(|(o, since)| app.told && since.elapsed() >= o.time());
-        // (nothing to do while a password is checked: that can take long)
-        TimeoutAction::ToDuration(if app.opening.is_some() && app.opened.is_none() { FADE } else { Duration::from_millis(20) })
+        if app.still {
+            app.next_still();
+        }
+        // (nothing to do while a password is checked, which can take long, and the screensaver only ever waits to be ended)
+        TimeoutAction::ToDuration(match app.opening.is_some() && app.opened.is_none() {
+            true => FADE,
+            false if app.screensaver => Duration::from_secs(1),
+            false => Duration::from_millis(20),
+        })
     });
     while !app.done {
         if event_loop.dispatch(None, &mut app).is_err() {
