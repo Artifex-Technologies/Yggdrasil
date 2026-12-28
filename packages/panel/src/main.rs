@@ -3118,6 +3118,8 @@ impl State {
         } else if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Confirm) {
             self.confirm_at = Instant::now();
             self.relight(i);
+            // (it sends only what is news: the time left, every ten seconds)
+            self.a11y_sync();
         }
     }
 
@@ -5761,7 +5763,7 @@ impl State {
                 .collect();
             parts.push((a11y::Part::Quick, hits));
         }
-        a.sync(&self.model, &parts, menu.as_ref(), arrow);
+        a.sync(&self.model, &parts, menu.as_ref(), arrow, self.confirm.map(|c| (c.act, c.left(Instant::now()))));
     }
 
     fn click(&mut self, action: Action) {

@@ -62,6 +62,8 @@ const MENU: NodeId = NodeId(8);
 const CENTRE: NodeId = NodeId(9);
 const QUICK: NodeId = NodeId(10);
 const STATS: NodeId = NodeId(11);
+const LEAVING: NodeId = NodeId(12);
+const LEFT: NodeId = NodeId(13);
 /// The kept notifications' own nodes, and those of what can be pressed on them: a question's buttons, the caret of a row in the open
 /// list.
 fn kept_id(id: u32) -> NodeId {
@@ -105,8 +107,6 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             button(crate::fylgja::SECTIONS.get(*i).map(|s| format!("Fylgja, {s}")).unwrap_or_else(|| "Fylgja section".into()))
         }
         Action::Network => button("Network".into()),
-        Action::ConfirmNow => button("Go ahead now".into()),
-        Action::ConfirmCancel => button("Cancel".into()),
         Action::Bluetooth => button("Bluetooth".into()),
         Action::Addon(i) => {
             let a = m.addons.get(*i)?;
@@ -176,9 +176,14 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             let state = if charging { ", charging" } else { "" };
             Some((Role::Button, format!("Battery, {}%{state}", pct.round() as u32), "Opens quick settings".into()))
         }
-        // listed from the model (`wallpaper_list`) and the open menu (`menu_entries`), not from a surface's areas; a slider's
-        // step is only what a reader's Increment or Decrement sends
-        Action::Wallpaper(_) | Action::MenuEntry(..) | Action::SlideBy(..) | Action::SlideTo(..) => None,
+        // listed from the model (`wallpaper_list`), the open menu (`menu_entries`) and the countdown (`say_leaving`), not from a
+        // surface's areas; a slider's step is only what a reader's Increment or Decrement sends
+        Action::ConfirmNow
+        | Action::ConfirmCancel
+        | Action::Wallpaper(_)
+        | Action::MenuEntry(..)
+        | Action::SlideBy(..)
+        | Action::SlideTo(..) => None,
     }
 }
 
@@ -228,6 +233,36 @@ fn say_arrow(update: &mut TreeUpdate, arrow: Arrow) {
     }
     node.set_label(label);
     node.set_toggled(if arrow.open { accesskit::Toggled::True } else { accesskit::Toggled::False });
+}
+
+/// The countdown before a restart, a shutdown or a sign-out: a question over everything else. The time left is told at once and again
+/// as it gets short (`Live`), and the focus is on the button that Enter presses.
+fn say_leaving(update: &mut TreeUpdate, table: &mut HashMap<u64, Action>, act: shell::PowerAct, left: u64) {
+    let (title, about, line, at_once) = crate::confirm::reader_words(act, left);
+    let mut time = Node::new(Role::Label);
+    time.set_value(line); // (a label's text is its value)
+    time.set_live(Live::Assertive);
+    let mut kids = vec![LEFT];
+    update.nodes.push((LEFT, time));
+    for (name, action) in [("Cancel", Action::ConfirmCancel), (at_once, Action::ConfirmNow)] {
+        let mut b = Node::new(Role::Button);
+        b.set_label(name);
+        b.add_action(AkAction::Click);
+        let id = id_of(&action);
+        kids.push(id);
+        update.nodes.push((id, b));
+        table.insert(id.0, action);
+    }
+    let mut card = Node::new(Role::AlertDialog);
+    card.set_label(title);
+    card.set_description(about);
+    card.set_modal();
+    card.set_children(kids);
+    update.nodes.push((LEAVING, card));
+    if let Some((_, root)) = update.nodes.iter_mut().find(|(id, _)| *id == ROOT) {
+        root.push_child(LEAVING);
+    }
+    update.focus = id_of(&Action::ConfirmNow);
 }
 
 /// The open menu's entries for a reader: a plain entry is a menu item, one with a tick a check box (the taskbar's lock), and the
@@ -513,11 +548,21 @@ impl A11y {
         A11y { adapter, latest, table, last_key: String::new(), focused: false }
     }
 
-    /// Send the current tree if it changed since the last call.
-    pub fn sync(&mut self, m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>, arrow: Option<Arrow>) {
-        let (mut update, actions) = tree(m, parts, menu);
+    /// Send the current tree if it changed since the last call. `leaving`: what the countdown leads to and the seconds left.
+    pub fn sync(
+        &mut self,
+        m: &Model,
+        parts: &[(Part, Vec<Hit>)],
+        menu: Option<&MenuView>,
+        arrow: Option<Arrow>,
+        leaving: Option<(shell::PowerAct, u64)>,
+    ) {
+        let (mut update, mut actions) = tree(m, parts, menu);
         if let Some(arrow) = arrow {
             say_arrow(&mut update, arrow);
+        }
+        if let Some((act, left)) = leaving {
+            say_leaving(&mut update, &mut actions, act, left);
         }
         // what a reader can see: names, descriptions, structure and the focus. Skip the update when none of it changed.
         let focused = update.focus != ROOT;
@@ -528,7 +573,7 @@ impl A11y {
                 .nodes
                 .iter()
                 .map(|(i, n)| {
-                    let says = (n.label().map(str::to_owned), n.description().map(str::to_owned));
+                    let says = (n.label().or(n.value()).map(str::to_owned), n.description().map(str::to_owned));
                     (i.0, n.role(), says, n.children().len(), n.toggled(), n.is_expanded())
                 })
                 .collect::<Vec<_>>()
@@ -554,6 +599,25 @@ impl A11y {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The countdown before a restart is told, with the way to stop it, and has the focus where Enter goes (YGG-652).
+    #[test]
+    fn the_countdown_is_told_and_can_be_cancelled() {
+        let mut table = HashMap::new();
+        let root = vec![(ROOT, Node::new(Role::Window))];
+        let mut t = TreeUpdate { nodes: root, tree: None, tree_id: TreeId::ROOT, focus: ROOT };
+        say_leaving(&mut t, &mut table, shell::PowerAct::Restart, 30);
+        let node = |id: NodeId| &t.nodes.iter().find(|(i, _)| *i == id).expect("the node").1;
+        assert!(node(ROOT).children().contains(&LEAVING));
+        let card = node(LEAVING);
+        assert_eq!((card.role(), card.label(), card.is_modal()), (Role::AlertDialog, Some("Restart?"), true));
+        let time = node(LEFT);
+        assert_eq!(time.live(), Some(Live::Assertive));
+        assert_eq!(time.value(), Some("The computer restarts in 30 seconds. Press Escape to cancel, or Enter to restart now."));
+        let buttons: Vec<_> = card.children()[1..].iter().map(|id| (node(*id).label().unwrap(), table[&id.0].clone())).collect();
+        assert_eq!(buttons, [("Cancel", Action::ConfirmCancel), ("Restart now", Action::ConfirmNow)]);
+        assert_eq!(t.focus, card.children()[2]);
+    }
 
     /// The reader's focus follows the keyboard onto the notch's section titles (YGG-215), and stays on the whole when that title
     /// is not in the tree (AccessKit refuses a focus that is not).
