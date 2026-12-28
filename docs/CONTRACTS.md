@@ -25,6 +25,12 @@ by a list. Used by: Labyrinth OS's `installer-extras.json` (its `firmware-update
 controller). An entry may also say `chosen_if_cmdline`, a word on the live system's kernel command line
 (`/proc/cmdline`, whole words) that ticks it in the installer; the installed system's device offers ignore it. An older
 Yggdrasil ticks nothing by it. Used by: Labyrinth OS's `accessibility` entry (`accessibility=on`, its boot entry with speech).
+`chosen_if_language`, a list of language codes, ticks an entry in the installer while the language or the keyboard chosen there is
+one of them; the device offers and an older Yggdrasil ignore it. Used by: Labyrinth OS's `east-asian-fonts` entry.
+
+A component with the id `east-asian-fonts` in the packages integration's `components` file is a font for Japanese, Chinese and
+Korean: Settings > Appearance > Fonts offers it by the name and description it has there, and removes it again. A
+system without that id shows no such line. Used by: Labyrinth OS's `components.json`.
 
 The installer integration may say `boot_files_from_medium`, package names: the files each keeps in /boot that
 the system image lacks (mkarchiso empties its /boot) are copied from the same path on the live medium (archiso's

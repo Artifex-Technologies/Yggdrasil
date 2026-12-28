@@ -165,8 +165,8 @@ pub fn install(ctx: &egui::Context) {
     load(ctx, &mut st);
 }
 
-/// Loads the fonts again when the font settings changed since they were loaded (or were never loaded); cheap otherwise (two
-/// files' metadata). `theme::apply_accessibility` calls it when a font settings folder changed.
+/// Loads the fonts again when the font settings or the installed fonts changed since they were loaded (or were never loaded);
+/// cheap otherwise (the metadata of three paths). `theme::apply_accessibility` calls it when one of their folders changed.
 pub fn refresh(ctx: &egui::Context) {
     let mut st = state();
     if st.seen != Some(yggdrasil_conf::fonts::signature()) {
@@ -369,7 +369,8 @@ fn map(file: &Path, index: u32) -> Option<FontData> {
 
 /// The CJK and Arabic fonts for egui (an `egui::FontProvider`). egui asks it only for a letter that no font it has can draw,
 /// once per family and letter. The first letter of a script looks its font up (`find`) and maps it, kept for every later one
-/// and every reload; a script without a font is not looked up again. egui then shapes the text with it (harfrust), so Arabic
+/// and every reload; a script without a font is looked up again only after a reload (`forget_missing`: its font may have been
+/// installed since). egui then shapes the text with it (harfrust), so Arabic
 /// letters join.
 struct Fallback {
     find: fn(Script) -> Option<(PathBuf, u32)>,
@@ -380,6 +381,13 @@ struct Fallback {
 impl Fallback {
     fn new(find: fn(Script) -> Option<(PathBuf, u32)>) -> Self {
         Fallback { find, fonts: Mutex::new([None, None]) }
+    }
+
+    /// The scripts no font was found for are looked up again at their next letter; true when there was one.
+    fn forget_missing(&self) -> bool {
+        let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
+        let missing = fonts.iter_mut().filter(|f| matches!(f, Some(None)));
+        missing.map(|f| *f = None).count() > 0
     }
 }
 
@@ -398,10 +406,11 @@ static FALLBACK: LazyLock<Arc<Fallback>> = LazyLock::new(|| Arc::new(Fallback::n
 
 /// `ctx` asks `FALLBACK` for a letter none of its fonts has, in place of eframe's stand-in for `system_fonts` (which finds
 /// nothing and says so once in the log). Set once per context: egui keeps its providers through `set_fonts`, and setting
-/// them again would make it build its fonts once more.
+/// them again makes it build its fonts once more. That is wanted only where a script had no font: egui remembers the boxes it
+/// drew, and `set_fonts` with the same fonts as before would keep them.
 fn use_fallback(ctx: &egui::Context) {
     let id = egui::Id::unique("yggdrasil-ui-font-fallback");
-    if !ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+    if FALLBACK.forget_missing() || !ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         ctx.data_mut(|d| d.insert_temp(id, true));
         let fallback: Arc<dyn egui::FontProvider> = FALLBACK.clone();
         ctx.set_font_providers(vec![fallback]);
@@ -618,6 +627,41 @@ mod tests {
         assert_eq!(uv(&glyphs, '报'), uv(&glyphs, '사'), "boxes, as before");
         lay_out("ملاحظات", vec![provider]);
         assert_eq!(ARABIC_ASKED.load(SeqCst), 1);
+    }
+
+    static INSTALLED_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// The fonts are installed while the app runs.
+    fn installed_later(script: Script) -> Option<(PathBuf, u32)> {
+        INSTALLED_NOW.load(std::sync::atomic::Ordering::SeqCst).then(|| fixtures(script)).flatten()
+    }
+
+    /// YGG-678: the boxes of an open window become letters when their font has been installed.
+    #[test]
+    fn a_font_installed_while_the_app_runs_is_used() {
+        let ctx = egui::Context::default();
+        let provider = Arc::new(Fallback::new(installed_later));
+        ctx.set_font_providers(vec![provider.clone()]);
+        let frame = || {
+            let mut drawn = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let font = egui::FontId::proportional(20.0);
+                let galley = ui.painter().layout_no_wrap("报告".into(), font, egui::Color32::WHITE);
+                let glyphs = &galley.rows[0].row.glyphs;
+                drawn = Some(uv(glyphs, '报') != uv(glyphs, '告'));
+            });
+            out.textures_delta.clear();
+            drawn.unwrap()
+        };
+        assert!(!frame() && !frame(), "one and the same box");
+        INSTALLED_NOW.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!frame(), "not looked for at every frame");
+        // what `use_fallback` does at a reload
+        assert!(provider.forget_missing());
+        ctx.set_font_providers(vec![provider.clone()]);
+        frame();
+        assert!(frame(), "letters");
+        assert!(!provider.forget_missing(), "nothing is missing: the fonts need not be built again");
     }
 
     #[test]

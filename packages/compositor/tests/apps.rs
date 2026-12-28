@@ -6379,6 +6379,50 @@ fn pop_ups_go_to_the_main_display_chosen_in_settings() {
     assert!(t.kept("Held"), "it stays in the list");
 }
 
+/// YGG-678: a font for Chinese is installed while a pop-up in Chinese is up: its boxes become letters, without a new sign-in.
+/// fontconfig reads a folder of the test's own; its list in /var is touched as the package manager's `fc-cache` does (CI runs as
+/// root in a container; where that folder cannot be written, the test is skipped).
+#[test]
+fn a_font_installed_now_is_used_by_the_panel_at_once() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let list = std::path::Path::new("/var/cache/fontconfig");
+    let written =
+        || std::fs::write(list.join("test.TMP"), "").and_then(|_| std::fs::rename(list.join("test.TMP"), list.join("test.cache")));
+    if std::fs::create_dir_all(list).and_then(|_| written()).is_err() {
+        eprintln!("skipped: {} cannot be written", list.display());
+        return;
+    }
+    let _l = limit(60, "a font installed while the panel runs");
+    let dir = std::env::temp_dir().join(format!("ygg-new-font-{}", std::process::id()));
+    let fonts = dir.join("fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    let plain = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans-serif"]).output().unwrap();
+    std::fs::copy(String::from_utf8(plain.stdout).unwrap(), fonts.join("plain.ttf")).unwrap();
+    let conf = dir.join("fonts.conf");
+    let text = format!("<fontconfig><dir>{}</dir><cachedir>{}</cachedir></fontconfig>", fonts.display(), dir.join("cache").display());
+    std::fs::write(&conf, format!("<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">{text}")).unwrap();
+    let env = [("YGGDRASIL_PANEL_TOAST_MS", "60000"), ("FONTCONFIG_FILE", conf.to_str().unwrap())];
+    let mut t = Asked::start_on(SMALL_SCREEN, &panel, "", &env, |_| {});
+    t.tell("报告文件", &[]);
+    t.wait(5, "its pop-up", |t| t.shows(&[false]));
+    // (at rest: slid in, and its text the same in two looks)
+    let card = |t: &Asked| {
+        let (top, height) = t.cards()[0];
+        t.eye.look((500, top, 290, height)).rgb
+    };
+    let boxes = std::cell::RefCell::new(vec![]);
+    t.wait(5, "it at rest", |t| {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = card(t);
+        now == boxes.replace(now.clone())
+    });
+    let boxes = boxes.into_inner();
+    std::fs::copy("../yggdrasil-ui/tests/fixtures/noto-sans-cjk-sc-subset.otf", fonts.join("cjk.otf")).unwrap();
+    written().unwrap();
+    t.wait(10, "letters in place of the boxes", |t| card(t) != boxes);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Over a full-screen window the dock comes out on top of everything at its edge. A pop-up is in front of it all the same: its buttons,
 /// which the dock would cover, are seen and take the press.
 #[test]

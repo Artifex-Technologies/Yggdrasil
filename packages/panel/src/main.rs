@@ -2841,6 +2841,23 @@ impl State {
         }
     }
 
+    /// Loads the fonts again when another one was chosen, or a font package was installed or removed, since they were loaded.
+    fn fonts_again(&mut self) {
+        let sig = yggdrasil_conf::fonts::signature();
+        if sig == self.assets.font_sig {
+            return;
+        }
+        if let Some(f) = paint::Fonts::load() {
+            self.assets.fonts = f;
+            // (another font may have the letters of other names)
+            *self.model.apps = apps::load_all(&self.assets.fonts);
+            self.assets.font_sig = sig;
+            self.model.notifs.unmeasure();
+            self.toasts_changed();
+            self.dirty = true;
+        }
+    }
+
     /// Once a second while the countdown runs: draw the seconds left, or go ahead when they ran out.
     /// A file in the settings folder was written, replaced or removed: take up what it holds now.
     fn config_changed(&mut self, name: &str) {
@@ -2905,17 +2922,7 @@ impl State {
                     self.dirty = true;
                 }
                 // the system font (Settings > Appearance > Font)
-                let sig = yggdrasil_conf::fonts::signature();
-                if sig != self.assets.font_sig {
-                    if let Some(f) = paint::Fonts::load() {
-                        self.assets.fonts = f;
-                        // (another font may have the letters of other names)
-                        *self.model.apps = apps::load_all(&self.assets.fonts);
-                        self.assets.font_sig = sig;
-                        self.model.notifs.unmeasure();
-                        self.toasts_changed();
-                    }
-                }
+                self.fonts_again();
                 let dark = system_dark();
                 if dark != self.model.dark {
                     self.model.dark = dark;
@@ -7911,6 +7918,30 @@ fn main() {
                 .expect("config watch");
         }
         Err(e) => eprintln!("yggdrasil-panel: the settings folder cannot be watched ({e}); changes show after a restart"),
+    }
+    // a font installed or removed: names in its script are drawn with it at once. fontconfig writes its list file by file; it is
+    // read half a second after the first of them, and again while more come
+    match watch_dir(yggdrasil_conf::fonts::INSTALLED.as_ref()) {
+        Ok(fd) => {
+            let handle = event_loop.handle();
+            let waits = std::rc::Rc::new(std::cell::Cell::new(false));
+            event_loop
+                .handle()
+                .insert_source(calloop::generic::Generic::new(fd, calloop::Interest::READ, calloop::Mode::Level), move |_, fd, _| {
+                    if !changed_files(&fd).is_empty() && !waits.replace(true) {
+                        let waits = waits.clone();
+                        let settled = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(500));
+                        let _ = handle.insert_source(settled, move |_, _, st| {
+                            waits.set(false);
+                            st.fonts_again();
+                            calloop::timer::TimeoutAction::Drop
+                        });
+                    }
+                    Ok(calloop::PostAction::Continue)
+                })
+                .expect("fonts watch");
+        }
+        Err(e) => eprintln!("yggdrasil-panel: the installed fonts cannot be watched ({e}); a new font shows after a restart"),
     }
     // apps installed or removed, and icon files added or replaced: their folders are watched, and a package's burst of files is
     // taken up once it has settled
