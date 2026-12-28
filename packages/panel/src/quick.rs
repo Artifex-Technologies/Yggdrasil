@@ -1043,6 +1043,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
         FAct::Bt => radio("Bluetooth", &snap.bt, "connected to")?,
         FAct::Night => (format!("Night light, {}", on(snap.night)), String::new()),
         FAct::Dark => (format!("Dark mode, {}", on(m.dark)), String::new()),
+        FAct::TaskManager => ("Open Task Manager".into(), "Closes Fylgja".into()),
         FAct::Mute => {
             let muted = snap.master.is_some_and(|(_, muted)| muted);
             (format!("Mute, {}", on(muted)), String::new())

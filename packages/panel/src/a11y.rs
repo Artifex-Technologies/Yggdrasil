@@ -14,6 +14,7 @@ use accesskit::{
 };
 
 use crate::centre::CAct;
+use crate::fylgja::{self, FAct};
 use crate::notify::{NAct, On};
 use crate::shell::{self, Action, Hit, Model};
 
@@ -60,6 +61,7 @@ const TASKBAR: NodeId = NodeId(7);
 const MENU: NodeId = NodeId(8);
 const CENTRE: NodeId = NodeId(9);
 const QUICK: NodeId = NodeId(10);
+const STATS: NodeId = NodeId(11);
 /// The kept notifications' own nodes, and those of what can be pressed on them: a question's buttons, the caret of a row in the open
 /// list.
 fn kept_id(id: u32) -> NodeId {
@@ -391,6 +393,19 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
         nodes.push((WALLPAPERS, part_node(Role::List, "Fylgja, Wallpaper", ids, false)));
         kids.push(WALLPAPERS);
     }
+    // the button in Fylgja's Stats, whether or not its picture has been drawn yet
+    let tasks = Action::Quick(FAct::TaskManager);
+    if let Some((role, name, desc)) = describe(&tasks, m).filter(|_| fylgja::has_tasks(m, m.notch_tab)) {
+        let mut n = Node::new(role);
+        n.set_label(name);
+        n.set_description(desc);
+        n.add_action(AkAction::Click);
+        let id = id_of(&tasks);
+        nodes.push((id, n));
+        table.insert(id.0, tasks);
+        nodes.push((STATS, part_node(Role::Group, "Fylgja, Stats", vec![id], false)));
+        kids.push(STATS);
+    }
     let mut root = Node::new(Role::Window);
     root.set_label("Desktop");
     root.set_children(kids);
@@ -433,7 +448,10 @@ fn wallpaper_list(m: &Model) -> Vec<(NodeId, Node, Action)> {
 /// section title (`Model::notch_focus`) the keyboard focus is on, when the tree has it; otherwise on the whole (the panel then tells
 /// the reader it does not have the focus, see `A11y::sync`).
 fn focus_of(notch_focus: Option<usize>, in_list: Option<NodeId>, has: impl Fn(NodeId) -> bool) -> NodeId {
-    let title = notch_focus.map(|i| id_of(&Action::NotchSection(i)));
+    let title = notch_focus.map(|i| match i {
+        fylgja::TASKS => id_of(&Action::Quick(FAct::TaskManager)),
+        i => id_of(&Action::NotchSection(i)),
+    });
     in_list.or(title).filter(|id| has(*id)).unwrap_or(ROOT)
 }
 

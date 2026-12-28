@@ -177,6 +177,7 @@ shots() {
     shot events                         desktop app yggdrasil-events --demo
     shot events-security                desktop app yggdrasil-events --demo security
     shot events-setup-light             desktop app yggdrasil-events --demo setup
+    shot events-problems                desktop app yggdrasil-events --demo problems
     shot sarina                         desktop app yggdrasil-sarina --demo
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator

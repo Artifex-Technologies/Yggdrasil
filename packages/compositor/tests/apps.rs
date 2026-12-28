@@ -46,7 +46,7 @@ mod dock;
 #[path = "apps/follows.rs"]
 mod follows;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -5973,6 +5973,45 @@ fn one_press_answers_no_question_that_only_just_came_there() {
     }
 }
 
+/// An arrow key right after an answer goes to the next question, also while the list still shows the one that was answered: with the
+/// pointer on it a list waits for the screen, here one of two pictures a second, before it is drawn again.
+#[test]
+fn a_key_right_after_an_answer_reaches_the_next_question() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "a key right after an answer");
+    for l in [NOTCH, CENTRE, PANE] {
+        let what = l.what;
+        let env = [("YGGDRASIL_PANEL_SEEN_MS", "300"), ("YGGDRASIL_PANEL_TOAST_MS", "300")];
+        let mut t = Asked::start_on(&["--output", "1600x900@1@2"], &panel, l.conf, &env, |_| {});
+        let titles = [7, 6, 5, 4, 3, 2, 1, 0].map(|i| format!("Question {i}"));
+        let mut q = titles.each_ref().map(|q| t.ask(&format!("Asks {q}"), q, &ALLOW_OR_DENY));
+        t.panel_call(l.open);
+        t.wait(20, &format!("{what}: their buttons"), |t| t.lists(l, 3 * l.room));
+        let (allow, all) = (t.buttons(l.area)[0], t.buttons(l.area)[1]);
+        let to = |t: &Asked, at: (i32, i32)| drop(t.comp.must(&format!("pointer {} {}", at.0, at.1)));
+        for i in 0..3 {
+            let (asked, from) = (&titles[7 - 2 * i], Instant::now());
+            while t.kept(asked) {
+                assert!(from.elapsed().as_secs() < LONG, "{what}: a click: never answered\n{}", t.p.log());
+                // another button is lit, so a picture is on its way; the click and the key come before the screen asks for the next
+                to(&t, all);
+                to(&t, allow);
+                std::thread::sleep(Duration::from_millis(30));
+                t.comp.must("click");
+                let clicked = Instant::now();
+                while t.kept(asked) && clicked.elapsed() < Duration::from_millis(100) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            t.comp.must("key Down");
+            t.answer(&mut q[7 - 2 * i], "allow");
+            let enter = |t: &Asked| drop(t.comp.must("key Return"));
+            let (next, title) = (&mut q[6 - 2 * i], &titles[6 - 2 * i]);
+            t.pressed((next, title), Instant::now(), Duration::ZERO, &format!("{what}: Enter on the next one"), &enter);
+        }
+    }
+}
+
 /// A finger that touched a question leaves the mouse where it lies: a click without moving it answers what is under the mouse, not
 /// what was under the finger.
 #[test]
@@ -7698,6 +7737,40 @@ fn the_voice_island_follows_the_screen_and_goes_without_it() {
     assert!(d.p.running(), "the panel is still running: {}", d.p.log());
 }
 
+/// The button in Fylgja's Stats opens Task Manager, by the keyboard and by the mouse, and Fylgja closes.
+#[test]
+fn the_button_in_stats_opens_task_manager() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "the button in Stats");
+    let d = Drawn::start(&["--size", "1600x900"], &panel, |dir| {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let opened = format!("#!/bin/sh\necho opened >> '{}'\n", dir.join("opened").display());
+        write_script(&bin.join("yggdrasil-taskmanager"), &opened);
+    });
+    let opened = || std::fs::read_to_string(d.comp.dir.join("opened")).unwrap_or_default().lines().count();
+    // (the card hangs from the bar)
+    let bar = layer(&d.comp.layers(), "yggdrasil-panel").unwrap().size.1;
+    let click = || {
+        d.comp.must(&format!("pointer 800 {}", bar + 230));
+        d.comp.must("click");
+    };
+    let press = || ["Down", "Return"].iter().for_each(|k| _ = d.comp.must(&format!("key {k}")));
+    for (n, (what, does)) in [("the keyboard", &press as &dyn Fn()), ("the mouse", &click)].into_iter().enumerate() {
+        d.call(&["ShowFylgja", "u", "2"]);
+        d.comp.wait(LONG, "Stats", |_| d.popup());
+        // (the button comes with the first readings)
+        d.comp.wait(LONG, what, |_| {
+            if d.popup() {
+                does();
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            opened() > n && !d.popup()
+        });
+        assert_eq!(opened(), n + 1, "{what} opened it once");
+    }
+}
+
 /// Every kind of surface is taken through what changes on it, for the panel's own net to look at (drawn.rs): in a debug build a surface
 /// that was not drawn again, although it would be another picture, ends the panel, and its log names it.
 #[test]
@@ -7714,7 +7787,9 @@ fn every_surface_shows_what_is_there_now() {
         let events = format!("#!/bin/sh\n[ \"$1\" = subscribe ] && exec tail -f '{}'\n", dir.join("sound").display());
         write_script(&bin.join("pactl"), &events);
     });
-    // what is done, and the surface that is drawn for it
+    // what is done, and the surface that is drawn for it. A picture that nothing here asked for counts as well, and then this is a
+    // picture ahead of the panel: what is done next must not bring back what was shown before, or the panel, which sees both at
+    // once, rightly draws nothing.
     let draws = |surface: &str, does: &dyn Fn()| {
         let name = format!("{surface} HEADLESS-1");
         let before = d.pictures().get(&name).copied().unwrap_or(0);
@@ -7736,17 +7811,20 @@ fn every_surface_shows_what_is_there_now() {
         let mut sound = std::fs::File::options().append(true).open(d.comp.dir.join("sound")).unwrap();
         writeln!(sound, "Event 'change' on sink #53").unwrap();
     };
-    // a card, drawn anew in other colours and with each thing that happens to it
+    // a card, drawn anew in other colours (each time ones that were not there yet) and with each thing that happens to it
+    let accent = Cell::new(90);
     let card = |surface: &str, opens: &[&str], happens: &[&dyn Fn()]| {
         draws(surface, &|| d.call(opens));
-        for colours in ["style = light\naccent = 9,120,90\n", "style = light\nscheme = aizome\naccent = 9,120,90\n", "style = dark\n"] {
-            draws(surface, &|| set("appearance.conf", colours));
+        for style in ["light", "light\nscheme = aizome", "dark"] {
+            accent.set(accent.get() + 1);
+            draws(surface, &|| set("appearance.conf", &format!("style = {style}\naccent = 9,120,{}\n", accent.get())));
         }
         happens.iter().for_each(|does| draws(surface, does));
         ctl("key Escape");
         d.comp.wait(LONG, "the card closed", |_| !d.popup());
     };
-    let typed: &[&dyn Fn()] = &[&|| ctl("type te"), &|| ctl("key BackSpace"), &|| ctl("key ctrl+a")];
+    let other_end = || ["key BackSpace", "type s"].iter().for_each(|k| ctl(k));
+    let typed: &[&dyn Fn()] = &[&|| ctl("type te"), &other_end, &|| ctl("key ctrl+a")];
     card("start-menu", &["ToggleStart"], typed);
     set("panel.conf", "start_theme = folders\n");
     card("start-menu", &["ToggleStart"], typed);
@@ -7765,24 +7843,36 @@ fn every_surface_shows_what_is_there_now() {
     card("notch", &["ShowFylgja", "u", "3"], &[&|| tell("Four"), &next]);
     // (the button "Folders" under the pictures, and its list)
     let to_folders = || ctl(&format!("pointer 940 {}", layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13));
-    let click = || ctl("click");
-    card("notch", &["ShowFylgja", "u", "4"], &[&|| set("wallpaper", "/no/other.png\n"), &to_folders, &click, &click]);
-
-    // an add-on's card, and its item in the bar
-    let bar = layer(&d.comp.layers(), "yggdrasil-panel").cloned().unwrap();
-    let opened = (900..1500).step_by(25).find(|x| {
-        ctl(&format!("pointer {x} {}", bar.size.1 / 2));
+    // (the list makes the card longer: its last row, left of the dock)
+    let ends = || {
+        let screen = d.comp.screenshot("HEADLESS-1");
+        (0..screen.h).rev().find(|&y| screen.at(600, y) == (0, 0, 0))
+    };
+    let short = Cell::new(None);
+    let opens = || {
+        short.set(ends());
         ctl("click");
-        std::thread::sleep(Duration::from_millis(300));
-        let shows = d.pictures().contains_key("add-on HEADLESS-1");
-        if !shows && d.popup() {
-            ctl("pointer 100 500");
-            ctl("click");
-            d.comp.wait(LONG, "the other card closed", |_| !d.popup());
-        }
-        shows
+        d.comp.wait(LONG, "the list of folders", |_| ends() > short.get());
+    };
+    let closes = || {
+        ctl("click");
+        d.comp.wait(LONG, "the list closed", |_| ends() == short.get());
+    };
+    card("notch", &["ShowFylgja", "u", "4"], &[&|| set("wallpaper", "/no/other.png\n"), &to_folders, &opens, &closes]);
+
+    // an add-on's card, and its item in the bar: the sign of a shared screen, which alone is red
+    let bar = layer(&d.comp.layers(), "yggdrasil-panel").cloned().unwrap();
+    let sign = Cell::new(None);
+    d.comp.wait(LONG, "the sign in the bar", |c| {
+        let screen = c.screenshot("HEADLESS-1");
+        let red = |x: &i32| (0..bar.size.1).any(|y| screen.at(*x as usize, y as usize) == ALERT);
+        sign.set((0..bar.size.0).find(red));
+        sign.get().is_some()
     });
-    assert!(opened.is_some(), "no add-on's card: {}", d.p.log());
+    draws("add-on", &|| {
+        ctl(&format!("pointer {} {}", sign.get().unwrap(), bar.size.1 / 2));
+        ctl("click");
+    });
     let state = d.comp.dir.join("home/.local/state/yggdrasil");
     for part in ["add-on", "bar"] {
         draws(part, &|| {
