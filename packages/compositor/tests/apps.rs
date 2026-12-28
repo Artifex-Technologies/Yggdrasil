@@ -5966,6 +5966,45 @@ fn one_press_answers_no_question_that_only_just_came_there() {
     }
 }
 
+/// An arrow key right after an answer goes to the next question, also while the list still shows the one that was answered: with the
+/// pointer on it a list waits for the screen, here one of two pictures a second, before it is drawn again.
+#[test]
+fn a_key_right_after_an_answer_reaches_the_next_question() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "a key right after an answer");
+    for l in [NOTCH, CENTRE, PANE] {
+        let what = l.what;
+        let env = [("YGGDRASIL_PANEL_SEEN_MS", "300"), ("YGGDRASIL_PANEL_TOAST_MS", "300")];
+        let mut t = Asked::start_on(&["--output", "1600x900@1@2"], &panel, l.conf, &env, |_| {});
+        let titles = [7, 6, 5, 4, 3, 2, 1, 0].map(|i| format!("Question {i}"));
+        let mut q = titles.each_ref().map(|q| t.ask(&format!("Asks {q}"), q, &ALLOW_OR_DENY));
+        t.panel_call(l.open);
+        t.wait(20, &format!("{what}: their buttons"), |t| t.lists(l, 3 * l.room));
+        let (allow, all) = (t.buttons(l.area)[0], t.buttons(l.area)[1]);
+        let to = |t: &Asked, at: (i32, i32)| drop(t.comp.must(&format!("pointer {} {}", at.0, at.1)));
+        for i in 0..3 {
+            let (asked, from) = (&titles[7 - 2 * i], Instant::now());
+            while t.kept(asked) {
+                assert!(from.elapsed().as_secs() < LONG, "{what}: a click: never answered\n{}", t.p.log());
+                // another button is lit, so a picture is on its way; the click and the key come before the screen asks for the next
+                to(&t, all);
+                to(&t, allow);
+                std::thread::sleep(Duration::from_millis(30));
+                t.comp.must("click");
+                let clicked = Instant::now();
+                while t.kept(asked) && clicked.elapsed() < Duration::from_millis(100) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            t.comp.must("key Down");
+            t.answer(&mut q[7 - 2 * i], "allow");
+            let enter = |t: &Asked| drop(t.comp.must("key Return"));
+            let (next, title) = (&mut q[6 - 2 * i], &titles[6 - 2 * i]);
+            t.pressed((next, title), Instant::now(), Duration::ZERO, &format!("{what}: Enter on the next one"), &enter);
+        }
+    }
+}
+
 /// A finger that touched a question leaves the mouse where it lies: a click without moving it answers what is under the mouse, not
 /// what was under the finger.
 #[test]
