@@ -15,6 +15,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use eframe::egui;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::backend::WaylandError;
@@ -47,7 +48,7 @@ pub enum DndEvent {
 }
 
 struct St {
-    ctx: eframe::egui::Context,
+    ctx: egui::Context,
     tx: Sender<DndEvent>,
     /// The seat's mouse, while it has one.
     pointer: Option<WlPointer>,
@@ -76,6 +77,7 @@ struct Coming {
 
 /// Belongs in the window's App: eframe drops that before the window and its connection, which nothing here may outlive (`drop`).
 pub struct Dnd {
+    ctx: egui::Context,
     qh: QueueHandle<St>,
     seat: WlSeat,
     manager: WlDataDeviceManager,
@@ -92,13 +94,15 @@ pub struct Dnd {
     icon: Arc<Mutex<Option<(WlSurface, WlBuffer)>>>,
     pub events: Receiver<DndEvent>,
     dragging_out: bool,
+    /// A drag out of the window has begun and egui has not heard yet that the button is let go (`raw_input`).
+    let_go: bool,
     /// An eventfd: written to, it ends the thread.
     end: Arc<File>,
     thread: Option<JoinHandle<()>>,
 }
 
 /// Connect to the window's Wayland connection. `None` when the window is not a Wayland one.
-pub fn init(frame: &eframe::Frame, ctx: &eframe::egui::Context) -> Option<Dnd> {
+pub fn init(frame: &eframe::Frame, ctx: &egui::Context) -> Option<Dnd> {
     let RawDisplayHandle::Wayland(d) = frame.display_handle().ok()?.as_raw() else { return None };
     let RawWindowHandle::Wayland(w) = frame.window_handle().ok()?.as_raw() else { return None };
     // SAFETY: the pointers come from the live window, and the App, which holds what this gives, is dropped before it
@@ -106,7 +110,7 @@ pub fn init(frame: &eframe::Frame, ctx: &eframe::egui::Context) -> Option<Dnd> {
 }
 
 /// `init` for a window's `wl_display` and `wl_surface`, which must outlive what this gives.
-unsafe fn connect(display: *mut c_void, surface: *mut c_void, ctx: &eframe::egui::Context) -> Option<Dnd> {
+unsafe fn connect(display: *mut c_void, surface: *mut c_void, ctx: &egui::Context) -> Option<Dnd> {
     // SAFETY: the caller's; the connection is only borrowed (never closed by us)
     let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
     // SAFETY: the caller's
@@ -149,6 +153,7 @@ unsafe fn connect(display: *mut c_void, surface: *mut c_void, ctx: &eframe::egui
     let work = move || pump(&mut queue, &mut st, &ended, &given);
     let thread = Some(std::thread::Builder::new().name("yggdrasil-dnd".into()).spawn(work).ok()?);
     Some(Dnd {
+        ctx: ctx.clone(),
         qh,
         seat,
         manager,
@@ -164,6 +169,7 @@ unsafe fn connect(display: *mut c_void, surface: *mut c_void, ctx: &eframe::egui
         icon,
         events,
         dragging_out: false,
+        let_go: false,
         end,
         thread,
     })
@@ -270,6 +276,20 @@ impl Dnd {
         let _ = self.conn.flush();
         self.source = Some(source);
         self.dragging_out = true;
+        self.down.store(false, Ordering::Relaxed);
+        self.let_go = true;
+        self.ctx.request_repaint();
+    }
+
+    /// Belongs in the window's `raw_input_hook`. The button's release goes to the compositor's drag and never to the window, so egui
+    /// would hold the button for pressed, and with it what was dragged, until the next click: the drag after this one did not start
+    /// (YGG-653). It hears of the release here as the drag begins.
+    pub fn raw_input(&mut self, raw: &mut egui::RawInput) {
+        if std::mem::take(&mut self.let_go) {
+            let pos = self.ctx.input(|i| i.pointer.latest_pos().or(i.pointer.interact_pos())).unwrap_or_default();
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            raw.events.insert(0, egui::Event::PointerButton { pos, button, pressed: false, modifiers });
+        }
     }
 
     /// A small tile in the accent that travels with the pointer.
@@ -581,7 +601,7 @@ mod tests {
 
     fn state() -> St {
         St {
-            ctx: eframe::egui::Context::default(),
+            ctx: egui::Context::default(),
             tx: channel().0,
             pointer: None,
             serial: Default::default(),
@@ -886,7 +906,17 @@ mod tests {
         fake.say(&[event(fake.newest("wl_seat"), wl_seat::EVT_CAPABILITIES_OPCODE, &words(&[wl_seat::Capability::Pointer.bits()]))]);
         fake.say(&[event(fake.newest("wl_pointer"), wl_pointer::EVT_BUTTON_OPCODE, &words(&[7, 0, 0x110, 1]))]);
         until("the press is known", || dnd.can_start());
+        let mut raw = egui::RawInput::default();
+        dnd.raw_input(&mut raw);
+        assert!(raw.events.is_empty(), "no drag, no release");
         dnd.start_drag(vec!["/tmp/a file".into()]);
+        // the release is the compositor's from here on: egui hears of one, once (YGG-653)
+        assert!(!dnd.can_start());
+        dnd.raw_input(&mut raw);
+        dnd.raw_input(&mut raw);
+        let released =
+            |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. });
+        assert!(raw.events.len() == 1 && released(&raw.events[0]), "{:?}", raw.events);
         let device = fake.newest("wl_data_device");
         fake.told(device, "start_drag");
         // a drag over the window, and one more offer nobody took up
