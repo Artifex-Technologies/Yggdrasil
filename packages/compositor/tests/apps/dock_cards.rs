@@ -43,6 +43,16 @@ fn boxed(pic: &Picture, is: impl Fn(usize, usize) -> bool) -> Option<(i32, i32, 
     r.map(|(a, b, c, d)| (a, b, c - a + 1, d - b + 1))
 }
 
+/// The part of the dock's surface that is `thick` from the screen's edge, all of it without one.
+fn shelf(edge: &str, (x, y, w, h): (i32, i32, i32, i32), thick: Option<i32>) -> (i32, i32, i32, i32) {
+    match (edge, thick) {
+        (_, None) => (x, y, w, h),
+        ("left", Some(t)) => (x, y, t, h),
+        ("right", Some(t)) => (x + w - t, y, t, h),
+        (_, Some(t)) => (x, y + h - t, w, t),
+    }
+}
+
 #[test]
 fn cards_at_every_scale() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
@@ -125,9 +135,12 @@ fn cards_at_every_scale() {
                             t.wait_popup(&what, true);
                             t.sleep(900);
                             let pic = t.d.comp.screenshot(s.name);
-                            // (the dock's own room, and the lit icon in it, left out)
-                            let (l0, l1) = ((lay.at.0 as f64 * k) as i32 - 2, (lay.at.1 as f64 * k) as i32 - 2);
-                            let (l2, l3) = (l0 + (lay.size.0 as f64 * k) as i32 + 4, l1 + (lay.size.1 as f64 * k) as i32 + 4);
+                            // the dock's own room, and the lit icon in it, left out. A dock that comes and goes reserves none: its
+                            // card stands beside the shelf that is drawn, thinner than the surface when the icons got smaller
+                            let icon = (at.2 as f64 / k).round() as i32;
+                            let (x, y, w, h) = shelf(edge, (lay.at.0, lay.at.1, lay.size.0, lay.size.1), hidden.then_some(icon + 24));
+                            let (l0, l1) = ((x as f64 * k) as i32 - 2, (y as f64 * k) as i32 - 2);
+                            let (l2, l3) = (l0 + (w as f64 * k) as i32 + 4, l1 + (h as f64 * k) as i32 + 4);
                             let Some(card) = boxed(&pic, |x, y| {
                                 let (xi, yi) = (x as i32, y as i32);
                                 let on_dock = xi >= l0 && xi < l2 && yi >= l1 && yi < l3;
