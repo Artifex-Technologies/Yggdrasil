@@ -330,6 +330,10 @@ impl Dispatch<ExtSessionLockSurfaceV1, u64> for App {
         if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = e {
             let Some(i) = app.surfaces.iter().position(|s| s.id == *id) else { return };
             ls.ack_configure(serial);
+            // (the size it has: the compositor asks whether the lock screen still answers)
+            if (app.surfaces[i].w, app.surfaces[i].h) == (width, height) {
+                return;
+            }
             (app.surfaces[i].w, app.surfaces[i].h) = (width, height);
             // (what was handed over is for another size)
             app.surfaces[i].falling = None;
