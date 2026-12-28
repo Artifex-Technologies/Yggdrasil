@@ -172,13 +172,9 @@ fn cards_at_every_scale() {
                                 "right" => card.0 as f64,
                                 _ => card.1 as f64 - bar * k,
                             };
-                            eprintln!(
-                                "CARD {what}: {card:?} from {from} want {want:.0} gap {gap} want {:.0} far {far:.0}{}",
-                                4.0 * zoom * k,
-                                if ok { "" } else { " BAD" }
-                            );
                             if !ok {
-                                bad.push(what.clone());
+                                let want = format!("want {want:.0}, gap {gap} want {:.0}, far {far:.0}", 4.0 * zoom * k);
+                                bad.push(format!("{what}: {card:?} from {from} {want}"));
                             }
                             // slowly over the ground between, then onto the card
                             if !menu {

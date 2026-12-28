@@ -6101,11 +6101,16 @@ impl State {
     }
 
     /// The left button came up: a dragged dock app stays where it was let go (the order is saved, and one of the middle part that was let
-    /// go among the pinned ones is pinned there), an undragged one was a click.
+    /// go among the pinned ones is pinned there), an undragged one was a click if it was let go on its icon.
     fn dock_drag_released(&mut self) {
-        let Some((id, _, dragging)) = self.dock_press.take() else { return };
+        let Some((id, start, dragging)) = self.dock_press.take() else { return };
         if !dragging {
-            self.click(Action::Dock(id));
+            // (let go somewhere else, straight up from the dock say, it was not meant; a few pixels off are)
+            let near = (self.pointer_pos.0 - start.0).hypot(self.pointer_pos.1 - start.1) <= 8.0;
+            let on_it = |i| self.dock_app_at(i, self.under_pointer(i)) == Some(&id);
+            if near || self.pointer_surface.is_some_and(on_it) {
+                self.click(Action::Dock(id));
+            }
             return;
         }
         let order = shell::dragged(&self.model).into_owned();

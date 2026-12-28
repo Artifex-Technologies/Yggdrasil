@@ -68,7 +68,6 @@ fn a_drag_ends_when_the_screen_is_locked() {
     t.sleep(300);
     let hot = t.order();
     let after = t.quiet();
-    eprintln!("LOCK: over the dock {hot:?}, then {:?}, same picture {}", t.order(), after == was);
     assert_eq!(hot, [0, 1, 2, 3, 8], "it is dragged with no button down");
     assert!(after == was, "something stays lit");
     assert_eq!(t.list(), list);
@@ -94,7 +93,6 @@ fn a_finger_taken_back_clicks_nothing() {
         t.ctl("touch-down 0", t.at(app));
         t.d.comp.must("touch-cancel");
         t.sleep(700);
-        eprintln!("CANCEL on {app}: focus {}", t.d.comp.focus());
         assert!(t.d.comp.focus().contains(&id(6)), "app {app} was clicked: {}", t.d.comp.focus());
     }
 }
@@ -131,7 +129,6 @@ fn whatever_changes_under_a_drag() {
         let w = t.open(8);
         let _w = t.open(9);
         t.wait_order("the dock", &[0, 1, 2, 3, 8, 9]);
-        let was = t.quiet();
         let list = t.list();
         let app = if ["closed", "closed over the line", "pinned elsewhere"].contains(&case) { 8 } else { 1 };
         let (from, to) = (
@@ -186,23 +183,21 @@ fn whatever_changes_under_a_drag() {
         if ["autohide", "layout"].contains(&case) {
             t.ctl("pointer", AWAY);
             t.sleep(1500);
-            let l: Vec<String> = t.d.comp.layers().iter().map(|l| format!("{} {:?} {:?}", l.namespace, l.at, l.size)).collect();
-            eprintln!("CASE {case}: running {}, list {:?}, layers {l:?}", t.d.p.running(), t.list());
-            if case == "autohide" && l.iter().any(|l| l.starts_with("yggdrasil-dock ")) {
+            if t.d.comp.layers().iter().any(|l| l.namespace == "yggdrasil-dock") {
                 bad.push(format!("{case}: still out"));
             }
-            if t.list() != list {
-                eprintln!("   list changed");
+            if t.list() != list || !t.d.p.running() {
+                bad.push(format!("{case}: running {}, the list {:?}", t.d.p.running(), t.list()));
             }
             continue;
         }
         let now = t.quiet();
         let order = t.order();
-        eprintln!(
-            "CASE {case}: order {order:?}, list {:?}, same picture {}",
-            t.list().replace("ygg-app-", "").replace('\n', " "),
-            now == was
-        );
+        // (an app that is gone keeps its place for when it is installed again)
+        let pinned: Vec<String> = t.list().lines().filter(|l| case != "uninstalled" || *l != id(1)).map(String::from).collect();
+        if order.iter().take(pinned.len()).map(|a| id(*a)).ne(pinned.iter().cloned()) {
+            bad.push(format!("{case}: it shows {order:?} and has saved {pinned:?}"));
+        }
         // the pointer over each icon, then away: no icon stays lit, and a click opens
         let a = t.at(9);
         t.ctl("pointer", a);
@@ -251,12 +246,11 @@ fn the_list_goes_when_the_pointer_goes_to_the_trash() {
         let trash = if edge == "bottom" { (s.at.0 + s.size.0 - 36, at.1) } else { (at.0, s.at.1 + s.size.1 - 36) };
         t.ctl("pointer", trash);
         t.sleep(1500);
-        eprintln!("TRASH {edge}: the list open {}", t.popup());
         assert!(!t.popup(), "{edge}: the list stays while the pointer rests on the Trash");
     }
 }
 
-/// Clicks: a press that moves a little, one that ends on another icon, two quick ones, the other buttons and the wheel; the same for a
+/// Clicks: a press that moves a little, one that ends on another icon or over the desktop, two quick ones, the other buttons and the wheel; the same for a
 /// pinned app and one that is not.
 #[test]
 fn a_click_is_a_click() {
@@ -294,31 +288,40 @@ fn a_click_is_a_click() {
         t.goes("pointer", a, b);
         t.d.comp.must("release");
         t.sleep(300);
-        eprintln!("CLICK {app}->{other}: {} {:?}", t.d.comp.focus(), t.order());
+        if !is(&t, other) || t.order() != [1, 0, 2, 6, 7] {
+            bad.push(format!("{app}: let go on the other: {} {:?}", t.d.comp.focus(), t.order()));
+        }
         // up and away from the dock
         let a = t.at(app);
         let b = t.at(other);
+        // (it has the focus: the click puts its window away, and the focus goes to the app itself)
         click(&mut t, b);
+        let before = t.d.comp.focus();
         t.ctl("pointer", a);
         t.d.comp.must("press");
         t.goes("pointer", a, (a.0, 300));
         t.d.comp.must("release");
         t.sleep(300);
-        eprintln!("CLICK {app} let go over the desktop: {}", t.d.comp.focus());
+        if t.d.comp.focus() != before {
+            bad.push(format!("{app}: let go over the desktop: {} and before {before}", t.d.comp.focus()));
+        }
         // two quick ones
         click(&mut t, b);
         t.ctl("pointer", a);
         t.d.comp.must("click");
         t.d.comp.must("click");
         t.sleep(500);
-        eprintln!("CLICK {app} twice: {} {:?}", t.d.comp.focus(), t.d.comp.window(&id(app)).map(|w| w.has("minimized")));
-        for other in ["middle"] {
-            click(&mut t, b);
-            t.ctl("pointer", a);
-            t.d.comp.must(&format!("click {other}"));
-            t.d.comp.must("wheel 1");
-            t.sleep(300);
-            eprintln!("CLICK {app} {other}: {} popup {}", t.d.comp.focus(), t.popup());
+        if !is(&t, app) || t.d.comp.window(&id(app)).is_none_or(|w| w.has("minimized")) {
+            bad.push(format!("{app}: two quick ones: {}", t.d.comp.focus()));
+        }
+        // the middle button and the wheel
+        click(&mut t, b);
+        t.ctl("pointer", a);
+        t.d.comp.must("click middle");
+        t.d.comp.must("wheel 1");
+        t.sleep(300);
+        if !is(&t, other) || t.popup() {
+            bad.push(format!("{app}: the middle button: {}, a list {}", t.d.comp.focus(), t.popup()));
         }
         t.ctl("pointer", AWAY);
         t.sleep(600);
@@ -330,14 +333,14 @@ fn a_click_is_a_click() {
     }
     t.quiet();
     let (icon, s) = (t.icon(6), t.surface());
-    let mut hit = vec![];
+    let mut hit = std::collections::BTreeSet::new();
     for x in (icon.at.0..icon.at.0 + icon.size.0).step_by(4) {
         t.ctl("pointer", (x, s.at.1 + s.size.1 - 8));
         t.d.comp.must("click");
         t.sleep(200);
-        hit.push(t.d.comp.focus().split('\t').next_back().unwrap_or_default().to_string());
+        hit.insert(t.d.comp.focus().split('\t').next_back().unwrap_or_default().to_string());
     }
-    eprintln!("DOTS {hit:?}");
+    assert!(hit.iter().eq(["A window of 6", "second", "third"]), "the dots lead to {hit:?}");
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
@@ -422,14 +425,14 @@ fn a_drag_that_comes_back_leaves_nothing() {
                 t.d.comp.must("pen-out");
             }
             let now = t.quiet();
-            eprintln!("BACK {app} {how}: on the way {on_way:?}, then {:?}, same picture {}", t.order(), now == was);
             assert_ne!(on_way, [0, 1, 2, 6, 4], "{how}: it was dragged");
             assert!(now == was, "{app} {how}");
         }
     }
 }
 
-/// An app that names itself after its window is there, or gives itself another name, was opened when its window was.
+/// An app that gives itself another name keeps its place; one whose window has no name yet comes when it has one, and all stay where they
+/// are when a window is put away, or goes to another workspace.
 #[test]
 fn an_app_with_a_late_name_keeps_its_place() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
@@ -442,8 +445,7 @@ fn an_app_with_a_late_name_keeps_its_place() {
     first.toplevel.set_app_id(id(9));
     first.surface.commit();
     t.sleep(700);
-    eprintln!("NAME changed: {:?}", t.order());
-    let changed = t.order();
+    assert_eq!(t.order(), [0, 1, 9, 8], "the window was opened first");
     let late = t.c.window("", "no name yet");
     t.c.draw(&late, (200, 120), 0xff202020);
     t.sleep(300);
@@ -451,16 +453,13 @@ fn an_app_with_a_late_name_keeps_its_place() {
     late.toplevel.set_app_id(id(13));
     late.surface.commit();
     t.sleep(700);
-    eprintln!("NAME late: {:?}", t.order());
-    // minimized, restored, on another desktop
-    let base = t.order();
+    let named = [0, 1, 9, 8, 12, 13];
+    assert_eq!(t.order(), named, "a name that came late");
     for cmd in ["key super+Down", "key super+shift+2", "workspace 2", "workspace 1"] {
-        let said = t.d.comp.ctl(cmd);
+        t.d.comp.must(cmd);
         t.sleep(500);
-        eprintln!("NAME after {cmd} ({}): {:?}", said.is_ok(), t.order());
+        assert_eq!(t.order(), named, "{cmd}");
     }
-    let _ = base;
-    assert_eq!(changed, [0, 1, 9, 8], "the window was opened first");
 }
 
 /// On a side dock the list of the first app hangs right under the bar: it goes when the pointer goes from it to the bar.
@@ -485,7 +484,6 @@ fn the_list_goes_when_the_pointer_goes_to_the_bar() {
             t.ctl("pointer", (on.0, y));
         }
         t.sleep(1500);
-        eprintln!("BAR {edge}: card {card:?}, the list open {}", t.popup());
         assert!(!t.popup(), "{edge}: the list stays with the pointer on the bar");
     }
 }

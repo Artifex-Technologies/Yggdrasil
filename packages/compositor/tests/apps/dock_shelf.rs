@@ -58,7 +58,6 @@ fn beside_a_thin_shelf() {
             while !out(&t.d.comp) && Instant::now() < end {
                 t.sleep(30);
             }
-            eprintln!("STRIP {edge} {p:?}: out {}", out(&t.d.comp));
             assert!(out(&t.d.comp), "{edge} {p:?}");
             t.sleep(500);
             assert!(out(&t.d.comp), "{edge} {p:?}: it stays");
@@ -87,8 +86,10 @@ fn many_windows_are_all_there() {
     t.sleep(500);
     assert_eq!(t.order(), [0, 1, 9, 5, 7], "restored");
     assert!(t.d.comp.focus().contains(&id(5)));
-    for c in ["send 2", "key super+shift+2", "workspace 2"] {
-        eprintln!("DESK {c}: {:?}", t.d.comp.ctl(c));
+    let clients = t.d.comp.must("clients");
+    let sent = clients.iter().find(|l| l.contains(&id(9))).and_then(|l| l.split('\t').next()).unwrap();
+    for c in [&format!("send {sent} 2"), "key super+shift+2", "workspace 2"] {
+        t.d.comp.must(c);
         t.sleep(400);
         assert_eq!(t.order(), [0, 1, 9, 5, 7], "{c}");
     }
