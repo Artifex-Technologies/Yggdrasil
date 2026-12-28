@@ -972,6 +972,10 @@ fn run(cmd: &[&str]) {
     );
 }
 
+fn open_task_manager() {
+    run(&["setsid", "-f", taskbar::TASK_MANAGER]);
+}
+
 impl State {
     /// The scale of a surface's buffer: the fractional one the compositor prefers, else its screen's whole-number scale.
     fn buffer_scale_of(&self, s: &Surf) -> f32 {
@@ -1910,6 +1914,7 @@ impl State {
             fylgja::spawn_poller(self.fy_active.clone(), self.fy_shared.clone());
             stats::spawn_poller(self.fy_active.clone(), self.stats_wanted.clone(), self.stats_shared.clone());
             self.start_anim(true);
+            self.model.fylgja.task_manager = taskbar::on_path(taskbar::TASK_MANAGER);
             // the pictures on offer, read again each time (a picture added to a folder shows), on the page of the one in use
             self.list_wallpapers();
             self.model.fylgja.wall_page = fylgja::page_of(&self.model.fylgja.walls, self.model.fylgja.wall_current.as_deref());
@@ -3823,7 +3828,7 @@ impl State {
             self.dirty = true;
         }
         // the Stats readings are taken only while that section is showing
-        self.stats_wanted.store(tab == Some(2), Ordering::Relaxed);
+        self.stats_wanted.store(tab == Some(fylgja::STATS), Ordering::Relaxed);
         if self.model.notch_open != open || self.model.notch_w != w || self.model.notch_tab != tab || self.model.notch_focus != focus {
             self.model.notch_open = open;
             self.model.notch_w = w;
@@ -3871,7 +3876,7 @@ impl State {
     /// remembered in panel.conf, as Settings writes them.
     fn taskbar_menu_choose(&mut self, id: i32) {
         match taskbar::menu_choice(id) {
-            Some(taskbar::MenuChoice::TaskManager) => run(&["setsid", "-f", taskbar::TASK_MANAGER]),
+            Some(taskbar::MenuChoice::TaskManager) => open_task_manager(),
             Some(taskbar::MenuChoice::Settings) => run(&["setsid", "-f", "yggdrasil-settings", "appearance:taskbar"]),
             Some(taskbar::MenuChoice::Edge(e)) => self.change_taskbar(|c| c.taskbar_edge = e),
             Some(taskbar::MenuChoice::Lock) => self.change_taskbar(|c| c.taskbar_locked = !c.taskbar_locked),
@@ -4258,6 +4263,10 @@ impl State {
             FAct::TopToggle => {
                 self.model.fylgja.top_ram = !self.model.fylgja.top_ram;
                 self.dirty = true;
+            }
+            FAct::TaskManager => {
+                self.close_popup();
+                open_task_manager();
             }
             FAct::SpeedTest => {
                 stats::run_speedtest(self.model.fylgja.speed.clone());
@@ -4792,7 +4801,11 @@ impl State {
         }
         // Fylgja: the arrows move the focus along the section titles, Enter or Space opens one, Escape closes (fylgja::key_act)
         if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &self.popup {
-            let act = fylgja::key_act(st, fylgja::titles(st), key, shift);
+            let act = if fylgja::titles(st) && fylgja::has_tasks(&self.model, Some(st.section)) {
+                fylgja::stats_key(st, key, shift)
+            } else {
+                fylgja::key_act(st, fylgja::titles(st), key, shift)
+            };
             let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup else { return };
             match act {
                 fylgja::KeyAct::Focus(i) => {
@@ -4811,6 +4824,11 @@ impl State {
                 }
                 fylgja::KeyAct::Close => {
                     self.close_popup();
+                    return;
+                }
+                fylgja::KeyAct::TaskManager => {
+                    self.close_popup();
+                    open_task_manager();
                     return;
                 }
                 fylgja::KeyAct::Nothing => return,
@@ -8330,7 +8348,7 @@ impl State {
             }
             self.show_song();
             self.dirty |= self.covers.late(&mut self.model.fylgja.art, now);
-            if self.model.notch_tab == Some(2) {
+            if self.model.notch_tab == Some(fylgja::STATS) {
                 let stats = self.stats_shared.lock().map(|g| g.clone()).unwrap_or_default();
                 if stats != self.model.fylgja.stats {
                     self.model.fylgja.stats = stats;

@@ -221,7 +221,8 @@ pub struct Model {
     pub notch_w: f32,
     /// The section Fylgja's full notch is on; its titles are drawn in the bar's black band.
     pub notch_tab: Option<usize>,
-    /// The section title the keyboard focus is on, ringed in the accent (only once a key was used in the notch).
+    /// The section title the keyboard focus is on, ringed in the accent (only once a key was used in the notch), or the button in
+    /// Stats (`fylgja::TASKS`), which the card rings.
     pub notch_focus: Option<usize>,
     /// The notifications kept until opened or cleared, and how the list is opened out.
     pub notifs: Counted<crate::notify::Store>,

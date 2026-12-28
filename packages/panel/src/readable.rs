@@ -128,6 +128,7 @@ fn model(dark: bool) -> Model {
         temp: Some(50),
         ..Default::default()
     };
+    f.task_manager = true;
     f.quick.brightness = Some(50);
     f.quick.networks = quick::parse_networks("*:72:WPA2:Example\n:80:WPA2:Cafe\n:40::Library\n", "Example:802-11-wireless\n");
     f.quick.devices =

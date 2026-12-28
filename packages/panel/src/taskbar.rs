@@ -444,13 +444,15 @@ pub fn paint(
 /// The taskbar's own menu (a right click on its empty part), as the tray pop-up's menus are keyed.
 pub const MENU: &str = "taskbar";
 const M_TASK_MANAGER: i32 = 1;
+/// The activity graph `paint_menu_glyph` draws (also on the button in Fylgja's Stats).
+pub const GRAPH: i32 = M_TASK_MANAGER;
 const M_SETTINGS: i32 = 2;
 /// The gear `paint_menu_glyph` draws (quick settings' way to Settings, where the icon theme has none).
 pub const GEAR: i32 = M_SETTINGS;
 const M_LOCK: i32 = 7;
 /// The menu's edges in its order, with their entries' ids.
 const M_EDGES: [(i32, TaskbarEdge); 4] = [(3, TaskbarEdge::Left), (4, TaskbarEdge::Top), (5, TaskbarEdge::Right), (6, TaskbarEdge::Bottom)];
-/// The program the Task Manager entry starts (as Ctrl+Shift+Esc does).
+/// The program the Task Manager entry and the button in Fylgja's Stats start (as Ctrl+Shift+Esc does).
 pub const TASK_MANAGER: &str = "yggdrasil-taskmanager";
 
 /// What an entry of the taskbar's menu does.
