@@ -6161,17 +6161,18 @@ fn a_press_on_a_screen_that_does_not_show_the_question_answers_nothing() {
         t.comp.must(&format!("pointer {} {}", allow.0, allow.1));
         t.comp.must("click");
     };
-    // pressed while it is not shown, though it has been there for long
+    // pressed while it is not shown, though it has been there for long; when that was
     let unseen = |t: &Asked, q: &mut App, press: &dyn Fn(&Asked), what: &str| {
         std::thread::sleep(MOMENT + SEEN);
+        let at = Instant::now();
         press(t);
         std::thread::sleep(Duration::from_millis(300));
         assert!(t.waits(q), "{what}: {}", q.log());
+        at
     };
+    // (what is pressed on a dark screen lights it, YGG-567)
     t.comp.must("power HEADLESS-1 off");
-    unseen(&t, &mut dark, &click, "a click on the dark screen");
-    let shown = Instant::now();
-    t.comp.must("power HEADLESS-1 on");
+    let shown = unseen(&t, &mut dark, &click, "a click on the dark screen");
     t.pressed((&mut dark, "In the dark"), shown, MOMENT, "a click as the screen is lit", &click);
 
     let mut list = t.ask("Firewall", "In the list", &ALLOW_OR_DENY);
@@ -6180,9 +6181,7 @@ fn a_press_on_a_screen_that_does_not_show_the_question_answers_nothing() {
     t.comp.must("key Down");
     t.comp.must("power HEADLESS-1 off");
     let enter = |t: &Asked| drop(t.comp.must("key Return"));
-    unseen(&t, &mut list, &enter, "Enter on the dark screen");
-    let shown = Instant::now();
-    t.comp.must("power HEADLESS-1 on");
+    let shown = unseen(&t, &mut list, &enter, "Enter on the dark screen");
     t.pressed((&mut list, "In the list"), shown, MOMENT, "Enter as the screen is lit", &enter);
     t.comp.must("key Escape");
 
@@ -7188,8 +7187,8 @@ fn a_still_lock_screen_goes_on_by_itself() {
     assert_eq!(l.wait_exit(20), Some(0), "{}", l.log());
 }
 
-/// What is typed shows in the still middle of the falling characters; on a dark screen it is painted there at once too, one picture a
-/// key at most. In high contrast nothing falls and nothing opens.
+/// What is typed shows in the still middle of the falling characters. On a dark screen nothing is painted, and the key that lights it is
+/// not typed (YGG-567). In high contrast nothing falls and nothing opens.
 #[test]
 fn the_falling_characters_in_the_dark_and_in_high_contrast() {
     let Some(lock) = test_lock() else { return };
@@ -7205,11 +7204,13 @@ fn the_falling_characters_in_the_dark_and_in_high_contrast() {
     comp.must("power HEADLESS-1 off");
     std::thread::sleep(Duration::from_millis(2500));
     let from = l.log().len();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(pictures(&l, from) <= 1, "nothing is painted in the dark");
+    comp.must("key x");
+    comp.wait(5, "the screen is lit", |c| !c.must("outputs").iter().any(|l| l.contains("power=off")));
+    comp.wait(5, "the characters fall again", |_| pictures(&l, from) > 3);
+    assert_eq!(differs(&empty, &comp.screenshot("HEADLESS-1"), field), 0.0, "the key that lit it is not typed");
     comp.must("type correct horse");
-    std::thread::sleep(Duration::from_secs(2));
-    let n = pictures(&l, from);
-    assert!((1..=14).contains(&n), "{n} pictures for 13 keys");
-    comp.must("power HEADLESS-1 on");
     comp.must("key Return");
     assert_eq!(l.wait_exit(20), Some(0), "{}", l.log());
 
