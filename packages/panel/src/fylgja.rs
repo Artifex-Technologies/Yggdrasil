@@ -2130,6 +2130,7 @@ mod tests {
             apps: Default::default(),
             pinned: vec![],
             wins: vec![],
+            dock: Default::default(),
             clock: String::new(),
             clock_secs: String::new(),
             date: String::new(),
