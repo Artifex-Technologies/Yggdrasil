@@ -492,17 +492,36 @@ fn changed_on(watch: Option<&'static Watch>, ctx: &egui::Context, who: &str) -> 
     true
 }
 
-/// The folders watched: Yggdrasil's settings, and the system font's file for this user and for all
-/// (`yggdrasil_conf::fonts`).
+/// The folders watched: Yggdrasil's settings, the system font's file for this user and for all, and the list of the installed
+/// fonts (`yggdrasil_conf::fonts`).
 fn watched() -> Vec<std::path::PathBuf> {
     let mut dirs = vec![yggdrasil_conf::dirs::config()];
     for f in [yggdrasil_conf::fonts::user_path(), std::path::PathBuf::from(yggdrasil_conf::fonts::SYSTEM_PATH)] {
         dirs.extend(f.parent().map(std::path::Path::to_path_buf));
     }
+    dirs.push(yggdrasil_conf::fonts::INSTALLED.into());
     dirs
 }
 
-/// Watches `dirs` (the user's two are made when missing, as writing a setting would; the system's is not touched).
+/// How long the last folder (the list of the installed fonts, made again file by file) is quiet before the windows are woken.
+const SETTLED: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Whether one of the events that were read (`struct inotify_event`s, one behind the other) is from the watch `wd`.
+fn from_watch(mut events: &[u8], wd: i32) -> bool {
+    const HEAD: usize = std::mem::size_of::<libc::inotify_event>();
+    while let Some(head) = events.get(..HEAD) {
+        let number = |at: usize| i32::from_ne_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+        if number(0) == wd {
+            return true;
+        }
+        // (its last field: how long the name is that follows)
+        events = events.get(HEAD + number(12).max(0) as usize..).unwrap_or_default();
+    }
+    false
+}
+
+/// Watches `dirs` (the user's two are made when missing, as writing a setting would; the system's are not touched). The last one
+/// is waited for until it is `SETTLED`.
 fn start_watch(dirs: &[std::path::PathBuf]) -> Option<&'static Watch> {
     // SAFETY: inotify on a descriptor of our own, read into a buffer of our own
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
@@ -511,12 +530,14 @@ fn start_watch(dirs: &[std::path::PathBuf]) -> Option<&'static Watch> {
     }
     let mask = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM;
     let mut any = false;
+    let mut last = -1;
     for (i, dir) in dirs.iter().enumerate() {
         if i < 2 {
             let _ = std::fs::create_dir_all(dir);
         }
         let Ok(path) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())) else { continue };
-        any |= unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) } >= 0;
+        last = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+        any |= last >= 0;
     }
     if !any {
         unsafe { libc::close(fd) };
@@ -527,7 +548,21 @@ fn start_watch(dirs: &[std::path::PathBuf]) -> Option<&'static Watch> {
         .name("settings-watch".into())
         .spawn(move || {
             let mut buf = [0u8; 4096];
+            let mut wait = false;
             loop {
+                if wait {
+                    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                    match unsafe { libc::poll(&mut p, 1, SETTLED.as_millis() as i32) } {
+                        0 => {
+                            wait = false;
+                            wake(w);
+                            continue;
+                        }
+                        // (interrupted)
+                        n if n < 0 => continue,
+                        _ => {}
+                    }
+                }
                 let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
                 if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
@@ -535,14 +570,21 @@ fn start_watch(dirs: &[std::path::PathBuf]) -> Option<&'static Watch> {
                 if n <= 0 {
                     return;
                 }
-                w.changes.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                for c in w.windows.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-                    c.request_repaint();
+                wait |= last >= 0 && from_watch(&buf[..n as usize], last);
+                if !wait {
+                    wake(w);
                 }
             }
         })
         .ok()?;
     Some(w)
+}
+
+fn wake(w: &Watch) {
+    w.changes.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    for c in w.windows.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        c.request_repaint();
+    }
 }
 
 #[cfg(test)]
@@ -732,6 +774,39 @@ mod tests {
             assert!((30.0..=50.0).contains(&high), "dark {dark}: amber's hue is {high:.0}");
             assert!(high - full >= 30.0 && low - high >= 30.0, "dark {dark}: green {low:.0}, amber {high:.0}, red {full:.0}");
         }
+    }
+
+    /// YGG-678: the list of the installed fonts is written file by file; the windows are woken once it is whole. The other
+    /// folders still wake them at once.
+    #[test]
+    fn a_new_font_wakes_the_windows_when_its_list_is_written() {
+        use super::*;
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("ygg-ui-fonts-watch-{}", std::process::id()));
+        let (settings, list) = (dir.join("settings"), dir.join("list"));
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::create_dir_all(&list).unwrap();
+        let watch = start_watch(&[settings.clone(), list.clone()]);
+        let ctx = egui::Context::default();
+        changed_on(watch, &ctx, "fonts");
+        let woken = || {
+            let start = Instant::now();
+            while !changed_on(watch, &ctx, "fonts") {
+                assert!(start.elapsed() < Duration::from_secs(5), "the watch saw nothing");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut last = Instant::now();
+        for i in 0..4 {
+            std::fs::write(list.join(format!("{i}.TMP")), "x").unwrap();
+            last = Instant::now();
+            std::fs::rename(list.join(format!("{i}.TMP")), list.join(format!("{i}.cache"))).unwrap();
+        }
+        woken();
+        assert!(last.elapsed() >= SETTLED - Duration::from_millis(20), "{:?} after the last file", last.elapsed());
+        std::fs::write(settings.join("panel.conf"), "x").unwrap();
+        woken();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

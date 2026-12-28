@@ -538,6 +538,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     font it has can draw comes up; the first letter of each script then makes one fc-match and maps the font file into memory,
     so only the pages drawn are read, and they are the page cache's, shared with other programs. eframe's `system_fonts` would
     scan every installed font at each start instead (16 ms and 12 MB here). Without the fonts the letters stay boxes.
+    A font that is installed while a window is open is used at once (YGG-678): the watch that wakes the apps for a new setting
+    also sees fontconfig's list in `/var/cache/fontconfig`, which the package manager has made again after every font package,
+    and the scripts that had no font are then looked up once more. The panel does the same.
     Cost (measured 2026-12-02, release builds on the headless compositor drawing in software, eight starts each, the first two
     left out): Calculator, which draws none of these letters, shows its window in 72 to 76 ms and holds 37.2 MB of memory of
     its own before and after, with the fonts installed or not. Minos showing Chinese, Japanese, Korean and Arabic file names
@@ -566,6 +569,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     what goes into the fonts folder. Refused (by the guard, or not a font): nothing is installed and the reason is shown. A
     warning: shown, with "Install anyway". A guard without `scan` and `extract` (an older Heimdall): the page says installing
     needs a newer Heimdall privacy package and takes nothing. Without the guard there is no Add fonts at all.
+  - **Letters of other scripts** (YGG-678): where the operating system offers a component `east-asian-fonts`
+    ([INTEGRATIONS.md](INTEGRATIONS.md), kind `packages`), a line under the system font names it, with **Install** or **Remove**:
+    the component command through Agora's password box, its words in `~/.local/state/yggdrasil/fonts.log`. The name and the line
+    under it are the operating system's. Not offered, there is no line.
 
 - **Appearance > Boot screen** (`boot_page` in `src/main.rs`; the helper `/usr/lib/yggdrasil/bootscreen`, `set` through
   pkexec, in `packages/settings-helpers`): what shows while the computer starts and shuts down, through Plymouth: the

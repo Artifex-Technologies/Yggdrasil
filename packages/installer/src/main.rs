@@ -90,10 +90,13 @@ struct Extra {
     /// one will do; see device_offers::wanted; or `chosen_if_cmdline`: a word on the live system's kernel command line, such as
     /// "accessibility=on" from the medium's boot entry with speech).
     chosen: bool,
+    /// The languages (`chosen_if_language`: "ja", "zh") it is chosen for as well, whenever the language or the keyboard is set to
+    /// one of them.
+    languages: Vec<String>,
 }
 
 /// The OS's optional parts: `{"title", "intro", "extras": [{"id", "name", "note", "group", "chosen" | "chosen_if_exists" |
-/// "chosen_if_usb" (+ "usb_kind") | "chosen_if_machine" | "chosen_if_cmdline"}, ...]}`; what else each entry says is the OS's
+/// "chosen_if_usb" (+ "usb_kind") | "chosen_if_machine" | "chosen_if_cmdline" | "chosen_if_language": ["ja", ...]}, ...]}`; what else each entry says is the OS's
 /// business. `exists` answers for paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests);
 /// `cmdline` is the live system's kernel command line (/proc/cmdline, outside tests).
 fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdline: &str) -> (String, String, Vec<Extra>) {
@@ -113,6 +116,10 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdlin
                         note: e["note"].as_str().unwrap_or("").to_string(),
                         group: e["group"].as_str().unwrap_or("").to_string(),
                         chosen,
+                        languages: e["chosen_if_language"]
+                            .as_array()
+                            .map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                            .unwrap_or_default(),
                         id,
                     })
                 })
@@ -1440,6 +1447,27 @@ impl App {
         self.extras_title = title;
         self.extras_intro = intro;
         self.extras = list;
+        self.extras_by_language();
+    }
+
+    /// The optional parts that belong to a language (a font for its letters) start chosen when the language or the keyboard is of
+    /// that language, and only then. Asked when either of them changes, so a part switched by hand afterwards stays as it was put.
+    fn extras_by_language(&mut self) {
+        let spoken = self.locale.split(['_', '.', '@']).next().unwrap_or_default();
+        let typed = match self.keymap.as_str() {
+            "jp" => "ja",
+            "kr" => "ko",
+            "cn" | "tw" => "zh",
+            _ => "",
+        };
+        let change: Vec<String> = self
+            .extras
+            .iter()
+            .filter(|e| !e.languages.is_empty() && !e.chosen)
+            .filter(|e| e.languages.iter().any(|l| l == spoken || l == typed) != self.chosen_extras.contains(&e.id))
+            .map(|e| e.id.clone())
+            .collect();
+        change.iter().for_each(|id| self.toggle_extra(id));
     }
 
     fn toggle_extra(&mut self, id: &str) {
@@ -2863,8 +2891,12 @@ impl App {
 
     fn choose_keyboard(&mut self, c: KbChoice) {
         try_keyboard(&c);
+        let other = self.keymap != c.layout;
         self.keymap = c.layout;
         self.keymap_variant = c.variant;
+        if other {
+            self.extras_by_language();
+        }
     }
 }
 
@@ -3054,7 +3086,10 @@ impl App {
                         ui.label("Language");
                         let mut loc = self.locale.clone();
                         pick_list(ui, &pal, "Language", &self.locales, &mut loc, (body_h - 140.0).max(120.0), Some(&mut self.keyboard), locale_label);
-                        self.locale = loc;
+                        if self.locale != loc {
+                            self.locale = loc;
+                            self.extras_by_language();
+                        }
                     }
                     Page::Appearance => {
                         heading(ui, &pal, "Appearance", "How the desktop is arranged, and the letters it uses. Settings > Appearance changes both later.");
@@ -3832,6 +3867,30 @@ mod tests {
         assert_eq!(app.plan()["extras"], serde_json::json!(["accessibility"]));
         app.toggle_extra("accessibility");
         assert_eq!(app.plan()["extras"], serde_json::json!([]));
+    }
+
+    /// YGG-678: a font for a language's letters starts chosen with that language or keyboard, and can still be switched by hand.
+    #[test]
+    fn a_part_for_a_language_is_chosen_with_the_language_or_its_keyboard() {
+        let text = r#"{"extras":[{"id":"steam","chosen":true},{"id":"letters","chosen_if_language":["ja","ko","zh"]}]}"#;
+        let mut app = App::new();
+        app.set_extras(parse_extras(text, &|_| false, &Hardware::default(), ""));
+        assert_eq!(app.chosen_extras, ["steam"]);
+        for (locale, keymap, letters) in [
+            ("ja_JP.UTF-8", "us", true),
+            ("en_US.UTF-8", "us", false),
+            ("en_US.UTF-8", "jp", true),
+            ("zh_TW.UTF-8", "de", true),
+            ("jam_JM.UTF-8", "de", false),
+            ("en_US.UTF-8", "kr", true),
+        ] {
+            (app.locale, app.keymap) = (locale.into(), keymap.into());
+            app.extras_by_language();
+            assert_eq!(app.chosen_extras.contains(&"letters".to_string()), letters, "{locale} {keymap}");
+            assert!(app.chosen_extras.contains(&"steam".to_string()), "the others stay as they were");
+        }
+        app.toggle_extra("letters");
+        assert_eq!(app.plan()["extras"], serde_json::json!(["steam"]));
     }
 
     #[test]

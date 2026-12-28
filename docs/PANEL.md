@@ -95,7 +95,7 @@ titles.
 - **A letter that is missing comes from another installed font** (`packages/panel/src/letters.rs`). fontconfig names it the first
   time a letter of that script is drawn (about 10 ms), at most 40 times in each weight. The file is mapped into memory, so only
   what is drawn is read. Chinese, Japanese and Korean need a font such as `noto-fonts-cjk`; where none is installed the boxes
-  stay, as they do for colored emoji.
+  stay, as they do for colored emoji. A font installed later is used at once (YGG-678).
 - **Letters that join or stand on each other** (Arabic, Hindi, Thai, an accent by itself) are placed by HarfBuzz' rules
   (harfrust).
 - **Arabic and Hebrew run from right to left**, numbers and Latin names between them do not (Unicode's rules, unicode-bidi). A
