@@ -47,9 +47,78 @@ pub struct Samples {
     tx: Option<mpsc::Sender<(String, PathBuf, u32, f32)>>,
 }
 
+/// The operating system's component (its packages integration, docs/INTEGRATIONS.md) with a font for Japanese, Chinese and Korean.
+pub const LETTERS: &str = "east-asian-fonts";
+
+/// How the operating system adds and lists its components: `command install ID`, and the file that names them.
+#[derive(Clone, Debug)]
+pub struct Os {
+    pub command: Vec<String>,
+    pub components: PathBuf,
+    /// Agora's stand-in for sudo, which shows its password box once for everything (without it the command asks by itself).
+    pub sudo: PathBuf,
+    pub log: PathBuf,
+}
+
+impl Os {
+    fn here() -> Option<Os> {
+        let packages = yggdrasil_conf::integrations::first("packages")?;
+        Some(Os {
+            command: packages.command("component")?,
+            components: packages.path("components")?,
+            sudo: "/usr/lib/agora/sudo".into(),
+            log: yggdrasil_conf::dirs::state().join("fonts.log"),
+        })
+    }
+
+    /// The letters, when the system offers them: their name and description, and whether they are installed.
+    fn letters(&self, installed: &dyn Fn(&str) -> bool) -> Option<crate::sys::Component> {
+        let json = std::fs::read_to_string(&self.components).ok()?;
+        crate::sys::components(&json, installed).into_iter().find(|c| c.id == LETTERS)
+    }
+
+    /// `op`: install or remove.
+    fn change_letters(&self, op: &str) -> bool {
+        let brokered = self.sudo.exists();
+        let mut words: Vec<&std::ffi::OsStr> = vec![];
+        if brokered {
+            words.extend([self.sudo.as_os_str(), "--broker".as_ref(), "--".as_ref()]);
+        }
+        words.extend(self.command.iter().map(std::ffi::OsStr::new));
+        words.extend([op.as_ref(), LETTERS.as_ref()] as [&std::ffi::OsStr; 2]);
+        let mut c = std::process::Command::new(words[0]);
+        c.args(&words[1..]).stdin(std::process::Stdio::null());
+        if brokered {
+            c.env("AGORA_SUDO", &self.sudo);
+        }
+        // (into a file: a window closed meanwhile must not end the installation)
+        let _ = self.log.parent().map(std::fs::create_dir_all);
+        match std::fs::File::create(&self.log).and_then(|l| Ok((l.try_clone()?, l))) {
+            Ok((out, err)) => c.stdout(out).stderr(err),
+            Err(_) => c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()),
+        };
+        c.status().is_ok_and(|s| s.success())
+    }
+}
+
+/// Where installing or removing the letters is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Letters {
+    #[default]
+    Idle,
+    Busy,
+    Done,
+    Failed,
+}
+
 /// The page's state that outlives a frame.
 #[derive(Default)]
 pub struct Library {
+    /// The letters (`LETTERS`), where the system offers them.
+    pub offer: Option<crate::sys::Component>,
+    /// They were installed or removed on this visit.
+    pub changed_now: bool,
+    pub letters: Arc<Mutex<Letters>>,
     pub list: Option<Vec<Family>>,
     pub search: String,
     pub import: Arc<Mutex<Import>>,
@@ -396,6 +465,8 @@ pub struct Tools {
     pub theme: Option<Vec<String>>,
     /// Ghostty's settings folder, when Ghostty is installed (None: no Ghostty row).
     pub ghostty: Option<PathBuf>,
+    /// The operating system's components (None: it has none, or a made-up system).
+    pub os: Option<Os>,
 }
 
 impl Default for Tools {
@@ -409,6 +480,7 @@ impl Default for Tools {
             tell_panel: true,
             theme: crate::fixture::get().is_none().then(|| vec!["ygg-theme".to_string()]),
             ghostty: ghostty_installed().then(crate::ghostty::dir),
+            os: crate::fixture::get().is_none().then(Os::here).flatten(),
         }
     }
 }
@@ -738,6 +810,7 @@ impl App {
                     }
                 });
                 click = self.login_lines(ui, pal, &now).or(click);
+                self.more_letters(ui, pal, ctx);
                 ui.add_space(14.0);
                 self.installed_fonts(ui, pal, ctx);
             }
@@ -919,8 +992,20 @@ impl App {
             lib.guard = Some(fontlib::guard_ready(fontlib::GUARD));
         }
         let changed = std::mem::take(&mut lock(&lib.import).changed);
-        if changed || lib.list.is_none() {
+        let visit = lib.list.is_none();
+        let done = {
+            let mut letters = lock(&lib.letters);
+            let done = *letters == Letters::Done;
+            if done || (visit && *letters == Letters::Failed) {
+                *letters = Letters::Idle;
+            }
+            done
+        };
+        if changed || done || visit {
+            lib.changed_now = done;
             lib.list = Some(fontlib::installed());
+            let here = |p: &str| crate::sys::run("pacman", &["-Q", p]).is_some();
+            lib.offer = lib.tools.os.as_ref().and_then(|os| os.letters(&here));
             if changed {
                 // the choices may have gained or lost a font
                 self.font_found = None;
@@ -930,6 +1015,48 @@ impl App {
         let dropped = std::mem::take(&mut lib.dropped);
         if !dropped.is_empty() && ready {
             start_import(lib.import.clone(), dropped, ctx.clone());
+        }
+    }
+
+    /// The font for Japanese, Chinese and Korean, where the operating system offers it; no line otherwise.
+    fn more_letters(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
+        let state = *lock(&self.font_lib.letters);
+        let (Some(c), Some(os)) = (&self.font_lib.offer, &self.font_lib.tools.os) else { return };
+        ui.add_space(8.0);
+        let mut op = None;
+        ui::group(ui, pal, None, |ui| {
+            let what = if c.installed { "Installed" } else { c.description.as_str() };
+            ui::row(ui, pal, true, &c.name, Some(what), |ui| {
+                if state == Letters::Busy {
+                    ui.spinner();
+                } else if c.installed {
+                    if ui::quiet(ui, pal, "Remove").clicked() {
+                        op = Some("remove");
+                    }
+                } else if ui::action(ui, pal, "Install").clicked() {
+                    op = Some("install");
+                }
+            });
+        });
+        match state {
+            Letters::Busy => ui::footnote(ui, pal, "This can take a few minutes; you can leave this page."),
+            Letters::Failed => {
+                let text = format!("That did not work. What happened is in {}.", os.log.display());
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal.amber)).wrap());
+            }
+            _ if self.font_lib.changed_now && c.installed => {
+                ui::footnote(ui, pal, "Yggdrasil's programs show these letters now, others when they start again.");
+            }
+            _ => {}
+        }
+        if let Some(op) = op {
+            *lock(&self.font_lib.letters) = Letters::Busy;
+            let (os, shared, ctx) = (os.clone(), self.font_lib.letters.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let done = os.change_letters(op);
+                *lock(&shared) = if done { Letters::Done } else { Letters::Failed };
+                ctx.request_repaint();
+            });
         }
     }
 
@@ -1181,6 +1308,7 @@ mod tests {
             tell_panel: false,
             theme: Some(vec!["/bin/sh".into(), theme.display().to_string()]),
             ghostty: None,
+            os: None,
         };
         (dir, tools)
     }
@@ -1326,6 +1454,75 @@ mod tests {
         let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
         let at: Vec<usize> = want.iter().map(|w| names.iter().position(|n| n == w).unwrap_or_else(|| panic!("{w:?} not drawn"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{want:?} not in that order: {names:?}");
+    }
+
+    /// YGG-678: a system that offers `id` as a component; its command writes its words down and answers `code`.
+    fn system(dir: &std::path::Path, id: &str, code: i32) -> Os {
+        let components = dir.join("components.json");
+        let entry = r#"{"components":[{"id":"ID","name":"East Asian letters","description":"A font.","packages":["no-such-package"]}]}"#;
+        std::fs::write(&components, entry.replace("ID", id)).unwrap();
+        let command = dir.join("os-apps");
+        std::fs::write(&command, format!("#!/bin/sh\necho \"$@\" >> '{}'\necho told\nexit {code}\n", dir.join("os.log").display()))
+            .unwrap();
+        Os {
+            command: vec!["/bin/sh".into(), command.display().to_string()],
+            components,
+            sudo: dir.join("none"),
+            log: dir.join("state/fonts.log"),
+        }
+    }
+
+    fn wait_for_letters(p: &Page) {
+        for _ in 0..500 {
+            if *lock(&p.app.font_lib.letters) != Letters::Busy {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the installation did not finish");
+    }
+
+    #[test]
+    fn a_system_without_the_letters_offers_none() {
+        let (dir, mut t) = scratch("letters-none", 0);
+        for os in [None, Some(system(&dir, "steam", 0))] {
+            t.os = os;
+            let mut p = Page::new(t.clone());
+            p.app.font_lib.list = None;
+            let texts = p.frame(vec![]);
+            assert!(!texts.iter().any(|(t, _)| t == "Install" || t == "East Asian letters"), "{texts:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// (No package of the made-up system is installed, whatever its command answers.)
+    #[test]
+    fn the_letters_are_installed_and_removed_with_one_click() {
+        for code in [0, 1] {
+            let (dir, mut t) = scratch(&format!("letters-{code}"), 0);
+            t.os = Some(system(&dir, LETTERS, code));
+            let mut p = Page::new(t);
+            p.app.font_lib.list = None;
+            order(&p.frame(vec![]), &["System font", "East Asian letters", "A font."]);
+            p.click("Install", 0);
+            wait_for_letters(&p);
+            let failed =
+                |texts: &[(String, egui::Rect)]| texts.iter().any(|(t, _)| t.starts_with("That did not work. What happened is in "));
+            assert_eq!(failed(&p.frame(vec![])), code != 0);
+            assert_eq!(p.app.font_lib.changed_now, code == 0, "the lists were read again");
+            // as the package manager has it afterwards
+            p.app.font_lib.offer.as_mut().unwrap().installed = true;
+            order(&p.frame(vec![]), &["East Asian letters", "Installed"]);
+            p.click("Remove", 0);
+            wait_for_letters(&p);
+            p.frame(vec![]);
+            assert_eq!(std::fs::read_to_string(dir.join("os.log")).unwrap(), format!("install {LETTERS}\nremove {LETTERS}\n"));
+            assert_eq!(std::fs::read_to_string(dir.join("state/fonts.log")).unwrap(), "told\n");
+            // another visit: what was said is over
+            p.app.font_lib.list = None;
+            assert!(!failed(&p.frame(vec![])) && !p.app.font_lib.changed_now);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]
