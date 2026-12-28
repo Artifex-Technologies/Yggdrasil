@@ -2861,7 +2861,7 @@ impl State {
     /// Once a second while the countdown runs: draw the seconds left, or go ahead when they ran out.
     /// A file in the settings folder was written, replaced or removed: take up what it holds now.
     fn config_changed(&mut self, name: &str) {
-        if matches!(name, "panel.conf" | "dock") && self.saver.open() {
+        if matches!(name, "panel.conf" | "dock" | yggdrasil_conf::wallpapers::FILE) && self.saver.open() {
             // what was changed here a moment ago is not in it yet: read now, it would be taken back until it is
             if !self.saver.changed.iter().any(|n| n == name) {
                 self.saver.changed.push(name.to_string());
@@ -3016,12 +3016,10 @@ impl State {
     /// Changes wallpapers.conf from the notch: the notch shows it at once, the file is written (Settings follows it), and the
     /// slideshow takes it up.
     fn change_wallpapers(&mut self, f: impl FnOnce(&mut yggdrasil_conf::wallpapers::Settings)) {
-        let mut c = self.model.fylgja.wall_conf.clone();
-        f(&mut c);
-        if let Err(e) = c.save() {
-            eprintln!("yggdrasil-panel: the wallpaper settings were not saved: {e}");
-        }
-        self.model.fylgja.wall_conf = c;
+        let was = self.model.fylgja.wall_conf.clone();
+        f(&mut self.model.fylgja.wall_conf);
+        let now = self.model.fylgja.wall_conf.clone();
+        self.saver.save("the wallpaper settings were", move || now.save(&was));
         self.list_wallpapers();
         self.slideshow_update();
         self.dirty = true;

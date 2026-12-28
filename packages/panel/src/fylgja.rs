@@ -590,9 +590,10 @@ pub fn page_of(walls: &[PathBuf], current: Option<&Path>) -> usize {
 pub fn add_folder() {
     std::thread::spawn(|| match pick_folder() {
         Some(dir) => {
-            let mut c = wallpapers::Settings::load();
+            let was = wallpapers::Settings::load();
+            let mut c = was.clone();
             if c.add_folder(&dir) {
-                if let Err(e) = c.save() {
+                if let Err(e) = c.save(&was) {
                     eprintln!("yggdrasil-panel: the folder of wallpapers was not kept: {e}");
                 }
             }
@@ -2226,12 +2227,10 @@ mod tests {
         let mut c = wallpapers::Settings::default();
         assert!(c.add_folder(&mine), "added");
         c.folders.push(gone.clone()); // added before, and its drive unplugged since
-        let kept = wallpapers::Settings::parse(&c.to_text());
-        assert_eq!(kept.folders, [mine.clone(), gone.clone()], "kept in the file");
-        let pics = wallpapers::pictures(&kept);
+        let pics = wallpapers::pictures(&c);
         assert!(pics.contains(&mine.join("sea.jpg")), "its pictures are offered");
         assert!(!pics.iter().any(|p| p.starts_with(&gone)), "a folder not there is passed over, not an error");
-        m.fylgja.wall_conf = kept.clone();
+        m.fylgja.wall_conf = c.clone();
         let mut st = FyState { wall_menu: Some(WallMenu::Folders), ..open_on_wallpaper() };
         let mut pix = Pixmap::new(1200, 520).unwrap();
         let (card, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
@@ -2253,10 +2252,9 @@ mod tests {
         assert_eq!(times, wallpapers::EVERY);
         assert!(hits.iter().any(|h| h.act == FAct::WallMenuClose));
         assert_eq!(key_act(&st, true, 1, false), KeyAct::CloseDropDown, "Escape closes it first");
-        // removed: gone from the file and its pictures from the offer
-        let mut c = kept;
+        // removed: its pictures are gone from the offer
         c.remove_folder(&mine);
-        assert_eq!(wallpapers::Settings::parse(&c.to_text()).folders, [gone]);
+        assert_eq!(c.folders, [gone]);
         assert!(!wallpapers::pictures(&c).contains(&mine.join("sea.jpg")));
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -10,6 +10,11 @@
 
 use std::path::PathBuf;
 
+use crate::conffile::{self, Setting};
+
+const HEAD: &str = "# Window zones: drag a window to the notch at the top of the screen (or press Super+Shift+Z) and pick where it goes.\n\
+                    # Written by Settings > Displays > Window zones.";
+
 /// One zone: left, top, width and height as fractions (0 to 1) of the free area.
 pub type Zone = (f32, f32, f32, f32);
 
@@ -100,27 +105,21 @@ impl ZonesConf {
     }
 
     pub fn load() -> ZonesConf {
-        std::fs::read_to_string(Self::path()).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::parse(&conffile::text(&Self::path()))
     }
 
-    pub fn to_text(&self) -> String {
-        format!(
-            "# Window zones: drag a window to the notch at the top of the screen (or press Super+Shift+Z) and pick where it goes.\n\
-             # Written by Settings > Displays > Window zones.\nenabled = {}\nlayouts = {}\ngap = {}\n",
-            if self.enabled { "yes" } else { "no" },
-            self.layouts.join(", "),
-            self.gap
-        )
+    fn settings(&self) -> [Setting; 3] {
+        let enabled = if self.enabled { "yes" } else { "no" };
+        [("enabled", enabled.into()), ("layouts", self.layouts.join(", ")), ("gap", self.gap.to_string())]
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        let p = Self::path();
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        let tmp = p.with_extension("conf.tmp");
-        std::fs::write(&tmp, self.to_text())?;
-        std::fs::rename(tmp, p)
+    fn written(&self, was: &ZonesConf, old: &[u8]) -> Vec<u8> {
+        conffile::merge(old, HEAD, &was.settings(), &self.settings(), |_, _| String::new())
+    }
+
+    /// Writes what changed since `was`, the settings as this program read them, into the file as it is now (conffile.rs).
+    pub fn save(&self, was: &ZonesConf) -> std::io::Result<()> {
+        conffile::change(&Self::path(), |old| self.written(was, old))
     }
 
     /// The layouts the sheet shows, in order.
@@ -243,7 +242,19 @@ mod tests {
         assert_eq!(c.layouts, vec!["quarters", "halves"]);
         assert_eq!(c.gap, 64);
         assert_eq!(c.shown()[0].id, "quarters");
-        assert_eq!(ZonesConf::parse(&c.to_text()), c);
         assert_eq!(ZonesConf::parse(""), ZonesConf::default());
+        let new = String::from_utf8(c.written(&ZonesConf::default(), b"")).unwrap();
+        assert_eq!(ZonesConf::parse(&new), c, "{new}");
+        assert!(new.starts_with(HEAD));
+    }
+
+    #[test]
+    fn a_change_leaves_all_other_lines() {
+        let old = "# mine\ngap = 4\ncorner = round\nlayouts = halves, spiral\n";
+        let was = ZonesConf::parse(old);
+        // (another program set the gap meanwhile)
+        let there = old.replace("gap = 4", "gap = 12");
+        let new = ZonesConf { enabled: false, ..was.clone() }.written(&was, there.as_bytes());
+        assert_eq!(String::from_utf8(new).unwrap(), format!("{there}enabled = no\n"));
     }
 }

@@ -13,14 +13,16 @@
 //! The built-in pictures are the folders `integrations::wallpaper_dirs` names. A folder of my own that is not there (a drive that
 //! is not plugged in, a folder moved away) is passed over when the pictures are listed and stays in the file, so its pictures
 //! come back with it; it goes only when it is removed. A hand-edited file cannot break anything: lines that are not understood
-//! are left out, and so are folders that are not absolute paths. Lines with a key that is not known here come from a newer
-//! version: they stay in the file.
+//! are passed over, and so are folders that are not absolute paths. All of them stay in the file, as remarks do.
 //!
 //! The panel runs the slideshow (packages/panel/src/slideshow.rs) and keeps where it is in it in the state folder.
 
 use std::path::{Path, PathBuf};
 
+use crate::conffile::{self, Setting};
+
 pub const FILE: &str = "wallpapers.conf";
+const HEAD: &str = "# The wallpapers on offer and the slideshow, written by Yggdrasil (the notch or Settings). Change them there.";
 
 /// The slideshow's times, in minutes: every 5, 15 or 30 minutes, every hour, once a day.
 pub const EVERY: [u32; 5] = [5, 15, 30, 60, 1440];
@@ -70,21 +72,11 @@ pub struct Settings {
     pub skip_built_in: bool,
     /// The pictures that stay at one hour. One that is gone keeps its line for when it is back.
     pub lights: Vec<(PathBuf, Light)>,
-    /// Lines of a newer version.
-    pub others: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings {
-            folders: vec![],
-            slideshow: false,
-            every: DEFAULT_EVERY,
-            skip: vec![],
-            skip_built_in: false,
-            lights: vec![],
-            others: vec![],
-        }
+        Settings { folders: vec![], slideshow: false, every: DEFAULT_EVERY, skip: vec![], skip_built_in: false, lights: vec![] }
     }
 }
 
@@ -137,8 +129,7 @@ impl Settings {
                         s.set_light(Path::new(picture.trim_start()), light);
                     }
                 }
-                "" => {}
-                k => s.others.push(format!("{k} = {v}")),
+                _ => {}
             }
         }
         // a folder left out of the slideshow is one of mine
@@ -147,24 +138,25 @@ impl Settings {
         s
     }
 
-    pub fn to_text(&self) -> String {
-        let mut t =
-            String::from("# The wallpapers on offer and the slideshow, written by Yggdrasil (the notch or Settings). Change them there.\n");
-        for f in &self.folders {
-            t.push_str(&format!("folder = {}\n", f.display()));
-        }
-        t.push_str(&format!("slideshow = {}\nevery = {}\n", if self.slideshow { "on" } else { "off" }, self.every));
-        for f in &self.skip {
-            t.push_str(&format!("skip = {}\n", f.display()));
-        }
-        if self.skip_built_in {
-            t.push_str("skip_built_in = yes\n");
-        }
-        for (picture, light) in &self.lights {
-            t.push_str(&format!("light = {} {}\n", light.word(), picture.display()));
-        }
-        self.others.iter().for_each(|line| t.push_str(&format!("{line}\n")));
-        t
+    fn settings(&self) -> Vec<Setting> {
+        let on = |on| if on { "on" } else { "off" }.to_string();
+        let mut all: Vec<Setting> = self.folders.iter().map(|f| ("folder", f.display().to_string())).collect();
+        all.extend([("slideshow", on(self.slideshow)), ("every", self.every.to_string())]);
+        all.extend(self.skip.iter().map(|f| ("skip", f.display().to_string())));
+        all.extend(self.skip_built_in.then(|| ("skip_built_in", "yes".to_string())));
+        all.extend(self.lights.iter().map(|(picture, light)| ("light", format!("{} {}", light.word(), picture.display()))));
+        all
+    }
+
+    /// The file's new content, with what was changed since `was`.
+    fn written(&self, was: &Settings, old: &[u8]) -> Vec<u8> {
+        // the folders and the pictures have a line each
+        let entry = |key: &str, value: &str| match key {
+            "folder" | "skip" => value.to_string(),
+            "light" => value.split_once(char::is_whitespace).map_or("", |(_, picture)| picture).trim().to_string(),
+            _ => String::new(),
+        };
+        conffile::merge(old, HEAD, &was.settings(), &self.settings(), entry)
     }
 
     pub fn path() -> PathBuf {
@@ -172,16 +164,12 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        Self::parse(&crate::conffile::text(&Self::path()))
+        Self::parse(&conffile::text(&Self::path()))
     }
 
-    /// Written beside and renamed, so the panel (which watches the folder) never reads half a file.
-    pub fn save(&self) -> Result<(), String> {
-        let p = Self::path();
-        std::fs::create_dir_all(p.parent().ok_or("no config folder")?).map_err(|e| e.to_string())?;
-        let tmp = p.with_extension("conf.tmp");
-        std::fs::write(&tmp, self.to_text()).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    /// Writes what changed since `was`, the settings as this program read them, into the file as it is now (conffile.rs).
+    pub fn save(&self, was: &Settings) -> Result<(), String> {
+        conffile::change(&Self::path(), |old| self.written(was, old)).map_err(|e| e.to_string())
     }
 
     /// Adds a folder of my own: an absolute path to a folder that is there now, not one of the built-in folders and not one
@@ -318,6 +306,17 @@ mod tests {
         d
     }
 
+    fn change(old: &str, f: impl Fn(&mut Settings)) -> String {
+        let was = Settings::parse(old);
+        let mut now = was.clone();
+        f(&mut now);
+        String::from_utf8(now.written(&was, old.as_bytes())).unwrap()
+    }
+
+    fn new_file(s: &Settings) -> String {
+        change("", |now| *now = s.clone())
+    }
+
     #[test]
     fn the_file_round_trips_and_junk_is_left_out() {
         let s = Settings {
@@ -327,9 +326,8 @@ mod tests {
             skip: vec!["/mnt/art".into()],
             skip_built_in: true,
             lights: vec![("/mnt/art/A = b.png".into(), Light::Night), ("/mnt/art/two words.png".into(), Light::Day)],
-            others: vec!["glow = 3".into()],
         };
-        assert_eq!(Settings::parse(&s.to_text()), s);
+        assert_eq!(Settings::parse(&new_file(&s)), s);
         assert_eq!(Settings::parse(""), Settings::default());
         let odd = Settings::parse(
             "folder = relative/walls\nfolder = /a\nfolder = /a\nevery = 17\nslideshow = maybe\nskip = /not-mine\nnonsense\n# folder = /b\n",
@@ -361,7 +359,7 @@ mod tests {
         for name in ["walls/x.png", "/walls/a\nslideshow = on", "/walls/end.png "] {
             s.set_light(Path::new(name), Light::Day);
         }
-        let text = s.to_text();
+        let text = new_file(&s);
         let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("light")).collect();
         assert_eq!(lines, ["light = night /gone/old walls/ine.png", "light = day /walls/himeji.png"]);
         assert_eq!(Settings::parse(&text), s);
@@ -370,15 +368,35 @@ mod tests {
         }
     }
 
+    /// A change writes its own line: remarks, what this version does not know and what is not understood stay, each at its place.
     #[test]
-    fn lines_of_a_newer_version_stay_in_the_file() {
-        let text = "glow = 3\nfolder = /a\n = 4\nnonsense\n# a remark = 1\nlight = purple /a/b.png\n  glow=4 \n";
-        let s = Settings::parse(text);
-        assert_eq!(s.others, ["glow = 3", "glow = 4"]);
-        let written = s.to_text();
-        assert!(written.ends_with("glow = 3\nglow = 4\n") && !written.contains("remark") && !written.contains("purple"), "{written}");
-        // what the panel of before wrote, and reads
-        assert_eq!(Settings { lights: vec![], ..Settings::parse("folder = /a\nslideshow = on\nevery = 5\n") }.to_text().lines().count(), 4);
+    fn a_change_leaves_all_other_lines() {
+        let old = "glow = 3\n# mine\nfolder = /a\nnonsense\nlight = purple /a/b.png\nlight = day /a/c.png\nevery = 17\n";
+        assert_eq!(change(old, |_| {}), old);
+        assert_eq!(change(old, |s| s.slideshow = true), format!("{old}slideshow = on\n"));
+        assert_eq!(change(old, |s| s.every = 60), old.replace("17", "60"));
+        assert_eq!(change(old, |s| s.folders.push("/b".into())), old.replace("folder = /a\n", "folder = /a\nfolder = /b\n"));
+        assert_eq!(change(old, |s| s.remove_folder(Path::new("/a"))), old.replace("folder = /a\n", ""));
+        assert_eq!(change(old, |s| s.set_light(Path::new("/a/c.png"), Light::Night)), old.replace("= day", "= night"));
+        assert_eq!(change(old, |s| s.set_light(Path::new("/a/c.png"), Light::Follows)), old.replace("light = day /a/c.png\n", ""));
+        assert_eq!(change(old, |s| s.set_light(Path::new("/a/b.png"), Light::Day)), old.replace("purple", "day"));
+    }
+
+    /// The panel and Settings each write from what they read a while ago.
+    #[test]
+    fn two_programs_changes_both_count() {
+        let read = Settings::parse("folder = /a\nslideshow = off\n");
+        let (mut panel, mut settings) = (read.clone(), read.clone());
+        panel.folders.push("/b".into());
+        panel.slideshow = true;
+        settings.folders.push("/c".into());
+        settings.set_light(Path::new("/a/x.png"), Light::Night);
+        let first = panel.written(&read, b"folder = /a\nslideshow = off\n");
+        let both = Settings::parse(&String::from_utf8(settings.written(&read, &first)).unwrap());
+        assert_eq!(both.folders, ["/a", "/b", "/c"].map(PathBuf::from));
+        assert!(both.slideshow && both.light(Path::new("/a/x.png")) == Light::Night);
+        // the same change twice is there once
+        assert_eq!(panel.written(&read, &first), first);
     }
 
     #[test]

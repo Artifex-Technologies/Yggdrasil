@@ -20,6 +20,8 @@ default = ["picker"]
 picker = ["dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:memmap2", "dep:rustix", "dep:tiny-skia", "dep:ab_glyph"]
 
 [dependencies]
+# where the settings are, and how tools.conf is changed
+yggdrasil-conf = { path = "../yggdrasil-conf" }
 wayland-client = { version = "0.31", optional = true }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"], optional = true }
 wayland-protocols-wlr = { version = "0.3", features = ["client"], optional = true }
