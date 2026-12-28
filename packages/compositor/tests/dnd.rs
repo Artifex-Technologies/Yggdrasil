@@ -2878,6 +2878,11 @@ mod programs {
 
         /// A file of Minos's list, dragged by hand to the other program, which is offered it.
         fn drag_out(&mut self) -> (u32, WlDataOffer) {
+            self.drag_out_after(LONG)
+        }
+
+        /// The same; a press that starts no drag is tried again for this many seconds (0: the first one counts).
+        fn drag_out_after(&mut self, secs: u64) -> (u32, WlDataOffer) {
             let gone = |a: &App| a.log().matches("dragging 1 item(s) out of the window").count();
             let before = gone(&self.app);
             let start = Instant::now();
@@ -2895,6 +2900,7 @@ mod programs {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 self.comp.must("release");
+                assert!(secs > 0, "the first press started no drag: {}", self.app.log());
             }
             // (it says so just before it asks, and the compositor offers the file to who is under the pointer when that moves)
             let start = Instant::now();
@@ -2986,6 +2992,17 @@ mod programs {
         offer.finish();
         offer.destroy();
         on.other.roundtrip();
+
+        // the next one starts at once, with no click in between (YGG-653), and so does the one after a drag given up over nothing
+        for _ in 0..2 {
+            log(|l| *l = Log::default());
+            let (_, offer) = on.drag_out_after(0);
+            on.comp.must("pointer 1700 900");
+            on.comp.must("release");
+            until_in(LONG, &mut [&mut on.other], "the drag gone", |l| l.left);
+            offer.destroy();
+            on.other.roundtrip();
+        }
         on.rests();
         on.close();
 
