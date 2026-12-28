@@ -65,7 +65,7 @@ fn change_within(p: &Path, wait: Duration, edit: impl Fn(&[u8]) -> Vec<u8>) -> i
 }
 
 /// The lock on `dir`, held until it is dropped; None when it was not free within `wait`, or the file system has no locks.
-fn lock(dir: &Path, wait: Duration) -> Option<File> {
+pub fn lock(dir: &Path, wait: Duration) -> Option<File> {
     let f = File::open(dir).ok()?;
     let until = Instant::now() + wait;
     loop {

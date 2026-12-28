@@ -1100,6 +1100,15 @@ impl<'a> Ctx<'a> {
         Ok(pycompat::strip(&self.capture(&["blkid", "-s", "UUID", "-o", "value", dev], true)?).to_string())
     }
 
+    /// How /etc/fstab names the file system on DEV. The encrypted disk goes by its name once it is opened, which nothing else has: a
+    /// UUID can be given to a USB stick as well, and udev's link of that name then leads to whichever of the two it saw last.
+    fn in_fstab(&mut self, dev: &str) -> R<String> {
+        if self.opened && dev == format!("/dev/mapper/{}", self.os.mapper) {
+            return Ok(dev.to_string());
+        }
+        Ok(format!("UUID={}", self.uuid_of(dev)?))
+    }
+
     /// uses: (device, role, file system to make or None to keep); a role is the mount point, but for the EFI partition's (the
     /// layout's `esp`). Formats, mounts / first and the rest under it. A new btrfs / gets the subvolumes (@home only when /home
     /// has no partition of its own). Returns the fstab lines.
@@ -1128,18 +1137,18 @@ impl<'a> Ctx<'a> {
             }
             self.run(&strings(&["umount", &target]), None, true)?;
             let opts = "compress=zstd:1,noatime";
-            let ru = self.uuid_of(&root_dev)?;
+            let root = self.in_fstab(&root_dev)?;
             for (sub, place) in &subs {
                 let dst = py::join(&target, place);
                 py::makedirs(&dst)?;
                 self.run(&strings(&["mount", "-o", &format!("{opts},subvol={sub}"), &root_dev, &dst]), None, true)?;
-                fstab.push(format!("UUID={ru} /{place} btrfs {opts},subvol=/{sub} 0 0"));
+                fstab.push(format!("{root} /{place} btrfs {opts},subvol=/{sub} 0 0"));
             }
         } else {
             self.run(&strings(&["mount", &root_dev, &target]), None, true)?;
             self.mounted.push(target.clone());
-            let u = self.uuid_of(&root_dev)?;
-            fstab.push(format!("UUID={u} / {} noatime 0 1", root_fs.unwrap_or_default()));
+            let root = self.in_fstab(&root_dev)?;
+            fstab.push(format!("{root} / {} noatime 0 1", root_fs.unwrap_or_default()));
         }
         let layout = self.layout;
         let mut rest: Vec<&Use> = uses.iter().filter(|u| u.1 != "/" && u.1 != "swap").collect();
@@ -1958,8 +1967,8 @@ fi
     /// Whether Secure Boot is set up by this install (`secure_boot::decide`), said in one line; false and silent for an OS that
     /// does not ask for it. Read here, in the new system: its sbctl (the clean-up has run), the keys it must not come with and
     /// the other boot loaders on its EFI partition (before the boot loader is installed there: on systemd-boot an EFI/systemd
-    /// found now is another system's).
-    fn secure_boot_decision(&mut self) -> R<bool> {
+    /// found now is another system's). ENCRYPTED: the file system of an encrypted /.
+    fn secure_boot_decision(&mut self, encrypted: Option<&str>) -> R<bool> {
         if !self.os.secure_boot {
             return Ok(false);
         }
@@ -1977,7 +1986,17 @@ fi
         // sbctl set up another way by the image (a configuration file, or the old /usr/share/secureboot folder): its files are
         // elsewhere
         let configured = secure_boot::SBCTL_CONFIG.iter().any(|p| py::lexists(&self.t(p)));
-        match secure_boot::decide(state, self.os.boot_loader, tpm2, sbctl, keys, configured, &others) {
+        let found = secure_boot::Found {
+            state,
+            loader: self.os.boot_loader,
+            tpm2,
+            sbctl_present: sbctl,
+            keys_in_image: keys,
+            sbctl_configured: configured,
+            others: &others,
+            encrypted,
+        };
+        match secure_boot::decide(&found) {
             Decision::SetUp => {
                 let how = match self.os.boot_loader {
                     Loader::Grub => "GRUB built for it, the boot files signed",
@@ -2320,13 +2339,15 @@ fi
         self.step(7)?;
         // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
         let esp_formatted = plan.iter().find(|u| u.1 == ESP_ROLE).is_some_and(|u| u.2.is_some());
+        let root_fs = plan.iter().find(|u| u.1 == "/").and_then(|u| u.2.clone()).unwrap_or_default();
+        let crypt_fs = encrypted.then_some(root_fs.as_str());
         let secure_boot = match self.os.boot_loader {
             Loader::Grub => {
                 let crypt_uuid = self.uuid_of(&arg(&root_part)?)?;
                 self.uuid_of(&arg(&root)?)?;
                 // Secure Boot (YGG-296): decided here, before GRUB is installed, since GRUB's options depend on it; an OS that
                 // does not ask for it hears nothing and installs as before
-                let secure_boot = self.secure_boot_decision()?;
+                let secure_boot = self.secure_boot_decision(crypt_fs)?;
                 let loader = self.grub_settings(encrypted, &crypt_uuid, esp_formatted, secure_boot)?;
                 self.initramfs(encrypted, loader)?;
                 secure_boot
@@ -2335,7 +2356,7 @@ fi
                 // Secure Boot (YGG-455): decided before systemd-boot reaches the EFI partition, so a loader found there now is
                 // another system's; what it signs waits for the Install click (step 9), after the program is on the EFI
                 // partition and checked
-                let secure_boot = self.secure_boot_decision()?;
+                let secure_boot = self.secure_boot_decision(crypt_fs)?;
                 let ukis = self.uki_presets()?;
                 // only onto an EFI partition made or formatted now; one kept as it is waits for the Install click
                 if esp_formatted {

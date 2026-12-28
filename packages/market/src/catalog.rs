@@ -3,7 +3,7 @@
 //! what is installed. Nothing here installs anything by itself;
 //! `install_script` and `remove_script` build the command that runs in a terminal, where the password prompt and the output are visible.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -79,6 +79,12 @@ fn os_release(key: &str) -> Option<String> {
     text.lines()
         .find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(|v| v.trim().trim_matches('"').to_string()))
         .filter(|v| !v.is_empty())
+}
+
+/// The system's id (ID in /etc/os-release), which its own package repository has for a name.
+pub fn system_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| os_release("ID").unwrap_or_default())
 }
 
 /// Which edition of the OS this is: the integration's `edition`, else ID from /etc/os-release (AGORA_EDITION tries another). Apps a
@@ -429,6 +435,47 @@ pub struct Installed {
     pub own: Vec<(String, String)>,
     /// package names with an update waiting
     pub updates: Vec<String>,
+}
+
+/// Which repository each of `names` comes from, by the package lists on this computer; what they do not have is left out.
+pub fn repositories(names: &HashSet<String>) -> HashMap<String, String> {
+    repositories_in(&run("pacman", &["-Sl"]), names)
+}
+
+/// The same from what `pacman -Sl` prints ("extra vlc 3.0.23-1 [installed]"). Of several repositories that have a package the first
+/// one counts, as for pacman.
+fn repositories_in(lists: &str, names: &HashSet<String>) -> HashMap<String, String> {
+    let mut from = HashMap::new();
+    for line in lists.lines() {
+        let mut words = line.split(' ');
+        if let (Some(repository), Some(name)) = (words.next(), words.next()) {
+            if names.contains(name) && !from.contains_key(name) {
+                from.insert(name.to_string(), repository.to_string());
+            }
+        }
+    }
+    from
+}
+
+/// Where `packages` come from, for an app's page: "Labyrinth OS repository: disktree". `from`: `repositories`; `id` and `name`: the
+/// operating system's own, whose repository has its id for a name. A package that no list has is under "Repositories", so all of
+/// them are while there are no lists.
+pub fn whence(packages: &[String], from: &HashMap<String, String>, id: &str, name: &str) -> String {
+    let owner = |package: &String| match from.get(package).map(String::as_str) {
+        Some(repository) if repository == id => format!("{name} repository"),
+        Some("core" | "extra" | "multilib") => "Arch repositories".into(),
+        Some(repository) => format!("Repository {repository}"),
+        None => "Repositories".into(),
+    };
+    let mut parts: Vec<(String, Vec<&str>)> = vec![];
+    for package in packages {
+        let owner = owner(package);
+        match parts.iter_mut().find(|p| p.0 == owner) {
+            Some(part) => part.1.push(package),
+            None => parts.push((owner, vec![package])),
+        }
+    }
+    parts.iter().map(|(owner, names)| format!("{owner}: {}", names.join(", "))).collect::<Vec<_>>().join("; ")
 }
 
 fn run(cmd: &str, args: &[&str]) -> String {
@@ -1048,6 +1095,26 @@ pub const SAMPLE: &str = include_str!("../test-catalog.json");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_apps_page_names_the_repository_its_packages_come_from() {
+        let lists = "tested extra-of-ours 1-1\nextra vlc 3.0.23-1\nextra vlc-plugins 3.0.23-1 [installed]\nmultilib steam 1.0-1\n\
+                     tested vlc 4.0-1\nlabyrinth disktree 0.9-1 [installed: 0.8-1]\n";
+        let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        let all = names(&["disktree", "vlc", "steam", "extra-of-ours", "nowhere"]);
+        let from = repositories_in(lists, &all.iter().cloned().collect());
+        assert_eq!(from.len(), 4, "only what is asked for: {from:?}");
+        let says = |packages: &[&str]| whence(&names(packages), &from, "labyrinth", "Labyrinth OS");
+        assert_eq!(says(&["disktree"]), "Labyrinth OS repository: disktree");
+        assert_eq!(says(&["vlc", "steam"]), "Arch repositories: vlc, steam", "vlc is in two, and pacman takes the first");
+        assert_eq!(says(&["extra-of-ours"]), "Repository tested: extra-of-ours");
+        assert_eq!(says(&["vlc", "disktree", "steam"]), "Arch repositories: vlc, steam; Labyrinth OS repository: disktree");
+        assert_eq!(says(&["nowhere"]), "Repositories: nowhere");
+        assert_eq!(
+            whence(&all, &repositories_in("", &HashSet::new()), "labyrinth", "Labyrinth OS"),
+            format!("Repositories: {}", all.join(", "))
+        );
+    }
 
     #[test]
     fn a_catalog_parses_and_every_app_has_a_category() {

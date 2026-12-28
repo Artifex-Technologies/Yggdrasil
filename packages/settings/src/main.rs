@@ -65,6 +65,7 @@ mod ui;
 mod users;
 mod vpn;
 mod wallday;
+mod wallmatch;
 mod wallpaper;
 mod wifi_live;
 mod wifi_ui;
@@ -85,6 +86,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, vec2, CornerRadius, Margin, RichText, Sense};
 use icons::Icon;
 use theme::Palette;
+use yggdrasil_conf::appearance::Part;
 use yggdrasil_conf::nightlight;
 use yggdrasil_conf::scheme::Scheme;
 use yggdrasil_ui::{chrome, focus, theme, winsize};
@@ -341,7 +343,7 @@ mod accent_tests {
         let pal = yggdrasil_ui::theme::palette(true);
         ui::headless::frame(ctx, events, |ui| {
             let c = ui.ctx().clone();
-            assert_eq!(app.accent_own_row(ui, &pal, &c, Some(now)), None, "nothing comes to rest in a frame or two");
+            assert_eq!(app.accent_own_row(ui, &pal, &c, Some(now), false), None, "nothing comes to rest in a frame or two");
         })
     }
 
@@ -1100,6 +1102,9 @@ struct App {
     /// Appearance > Wallpaper's preview of the lock screen and the desktop (dropped when that page is left).
     wall_preview: Option<wallpaper::Preview>,
     wall_light: Option<wallday::Row>,
+    wall_accent: wallmatch::Accent,
+    /// The style in force (appearance.conf), also when no page that shows it is open.
+    dark: bool,
     /// Accessibility > Zoom while its slider is dragged (applied when let go).
     zoom_drag: Option<f32>,
     bt_open: Option<String>,
@@ -1321,6 +1326,8 @@ impl App {
             mic_meter: None,
             wall_preview: None,
             wall_light: None,
+            wall_accent: Default::default(),
+            dark: true,
             zoom_drag: None,
             bt_open: None,
             bt_forget: false,
@@ -1675,6 +1682,16 @@ fn app_sub_from(sub: &str) -> AppSub {
         "boot" => AppSub::Boot,
         _ => AppSub::Main,
     }
+}
+
+/// What was clicked in Appearance's first group.
+#[derive(Default)]
+struct Chosen {
+    style: Option<bool>,
+    scheme: Option<&'static Scheme>,
+    accent: Option<[u8; 3]>,
+    /// What goes with the wallpaper from now on.
+    follows: Option<Part>,
 }
 
 /// The colour schemes: a card for each with a small window in its colours for the style in use, its name and what it is, the one in use
@@ -2039,9 +2056,15 @@ impl App {
         }
         chrome::resize_edges(&ctx);
         let accent = theme::system_accent();
-        // the style as the Appearance page last read it; before that page is opened, as the file said when Settings started
-        static DARK_AT_START: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let dark = self.data.appearance.as_ref().map(|a| a.dark).unwrap_or_else(|| *DARK_AT_START.get_or_init(theme::system_dark));
+        // it changes by itself too (Match wallpaper), whatever page or window is in front. What was just clicked is shown until the
+        // file says it
+        if theme::settings_changed(&ctx, "style") {
+            self.dark = theme::system_dark();
+            if let Some(a) = self.data.appearance.as_mut() {
+                a.dark = self.dark;
+            }
+        }
+        let dark = self.data.appearance.as_ref().map_or(self.dark, |a| a.dark);
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
 
@@ -3412,8 +3435,16 @@ impl App {
     }
 
     /// Appearance's "A color of your own": the same picker as Peripherals > Lighting's, for the accent (`now`: the one
-    /// chosen, None for the system's). The colour to apply, once it has come to rest (`accent_settled`).
-    fn accent_own_row(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, now: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    /// chosen, None for the system's). The colour to apply, once it has come to rest (`accent_settled`); the one in use as well while
+    /// it goes with the wallpaper (`follows`), which it then no longer does.
+    fn accent_own_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        ctx: &egui::Context,
+        now: Option<[u8; 3]>,
+        follows: bool,
+    ) -> Option<[u8; 3]> {
         let now = now.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
         let mut own = self.accent_pick.map_or(now, |p| p.0);
         let mut text = std::mem::take(&mut self.accent_text);
@@ -3433,7 +3464,7 @@ impl App {
         match accent_settled(self.accent_pick, typing, ctx.input(|i| i.pointer.any_down())) {
             Some(c) => {
                 self.accent_pick = None;
-                (c != now).then_some(c)
+                (c != now || follows).then_some(c)
             }
             None => {
                 if self.accent_pick.is_some() {
@@ -3444,11 +3475,88 @@ impl App {
         }
     }
 
+    /// Light or dark, the scheme and the accent. What is clicked is shown at once (the settings are read again once it is applied).
+    fn style_group(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, a: &sys::Appearance) -> Chosen {
+        let Chosen { mut style, mut scheme, mut accent, mut follows } = Chosen::default();
+        ui::group(ui, pal, Some("Style"), |ui| {
+            let picture = a.wall_current.as_deref().filter(|_| a.wall_ours);
+            let (style_follows, accent_follows) = (a.style_follows && picture.is_some(), a.accent_follows && picture.is_some());
+            let line = style_follows.then(|| wallmatch::style_line(a));
+            ui::row(ui, pal, true, "Look", line, |ui| {
+                let looks = ["Light", "Dark", wallmatch::NAME];
+                let looks = if picture.is_some() { &looks[..] } else { &looks[..2] };
+                match ui::segmented(ui, pal, looks, if style_follows { 2 } else { usize::from(a.dark) }) {
+                    Some(2) => follows = Some(Part::Style),
+                    Some(i) => style = Some(i == 1),
+                    None => {}
+                }
+            });
+            ui::row(ui, pal, false, "Color scheme", Some("The panel, the lock screen and the apps"), |_| {});
+            scheme = scheme_choice(ui, pal, a.dark, yggdrasil_conf::scheme::of(a.scheme));
+            let own = yggdrasil_conf::scheme::of(a.scheme).colours(a.dark).accent;
+            // the one in use, unless it is the wallpaper's or the scheme's own, which have places of their own
+            let usual = own.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
+            let picked = a.accent.or_else(|| own.is_none().then_some(usual)).filter(|_| !accent_follows);
+            let found = picture.and_then(|p| self.wall_accent.of(p, ctx));
+            let line = if accent_follows { wallmatch::accent_line(found) } else { "Selections, switches, the active window border" };
+            ui::row(ui, pal, false, "Accent color", Some(line), |ui| {
+                let colour = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
+                // the wallpaper's first, then the scheme's own
+                let first = usize::from(picture.is_some());
+                let before = first + usize::from(own.is_some());
+                ui::spots(ui, before + sys::ACCENTS.len(), wallmatch::SPOT, |ui, i| {
+                    if let Some((name, rgb)) = i.checked_sub(before).map(|i| &sys::ACCENTS[i]) {
+                        if wallmatch::spot(ui, pal, name, colour(*rgb), picked == Some(*rgb), |_, _| {}) {
+                            accent = Some(*rgb);
+                        }
+                    } else if i < first {
+                        if wallmatch::accent_spot(ui, pal, found, usual, accent_follows) {
+                            follows = Some(Part::Accent);
+                        }
+                    } else {
+                        let name = format!("{}'s own", yggdrasil_conf::scheme::of(a.scheme).name);
+                        if wallmatch::spot(ui, pal, &name, colour(usual), a.accent.is_none() && !accent_follows, |_, _| {}) {
+                            scheme = Some(yggdrasil_conf::scheme::of(a.scheme));
+                        }
+                    }
+                });
+            });
+            // (what was clicked goes before a colour of my own that comes to rest with that click)
+            let mine = self.accent_own_row(ui, pal, ctx, a.accent.or(own), accent_follows);
+            if let Some(c) = mine.filter(|_| accent.is_none() && scheme.is_none() && follows.is_none()) {
+                accent = Some(c);
+            }
+        });
+        if let Some(c) = accent {
+            // a preset clicked or a colour of my own come to rest: no pick waits any more, and the page shows the new
+            // accent at once (the settings are read again once it is applied)
+            self.accent_pick = None;
+            if let Some(ap) = self.data.appearance.as_mut() {
+                (ap.accent, ap.accent_follows) = (Some(c), false);
+            }
+        } else if let Some(s) = scheme {
+            // it comes with its own accent
+            self.accent_pick = None;
+            if let Some(ap) = self.data.appearance.as_mut() {
+                (ap.scheme, ap.accent, ap.accent_follows) = (s.id, None, false);
+            }
+        }
+        if let Some(ap) = self.data.appearance.as_mut() {
+            if let Some(dark) = style {
+                (ap.dark, ap.style_follows) = (dark, false);
+            }
+            match follows {
+                Some(Part::Style) => ap.style_follows = true,
+                Some(Part::Accent) => (ap.accent_follows, self.accent_pick) = (true, None),
+                None => {}
+            }
+        }
+        Chosen { style, scheme, accent, follows }
+    }
+
     fn page_appearance(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(a) = self.data.appearance.clone() else { return loading(ui) };
-        let mut style: Option<bool> = None;
-        let mut scheme: Option<&'static Scheme> = None;
-        let mut accent: Option<[u8; 3]> = None;
+        let (mut style, mut scheme, mut accent, mut follows) = (None, None, None, None);
         let mut wallpaper: Option<String> = None;
         let mut icon_use: Option<String> = None;
         let mut icon_remove: Option<String> = None;
@@ -3461,73 +3569,7 @@ impl App {
         let mut layout_changed = false;
         let mut open_access = false;
         if self.app_sub == AppSub::Main {
-            ui::group(ui, pal, Some("Style"), |ui| {
-                ui::row(ui, pal, true, "Look", None, |ui| {
-                    if let Some(i) = ui::segmented(ui, pal, &["Light", "Dark"], if a.dark { 1 } else { 0 }) {
-                        style = Some(i == 1);
-                    }
-                });
-                ui::row(ui, pal, false, "Color scheme", Some("The panel, the lock screen and the apps"), |_| {});
-                scheme = scheme_choice(ui, pal, a.dark, yggdrasil_conf::scheme::of(a.scheme));
-                let own = yggdrasil_conf::scheme::of(a.scheme).colours(a.dark).accent;
-                // the one in use, unless it is the scheme's own, which has a place of its own
-                let picked = a.accent.or_else(|| own.is_none().then(yggdrasil_conf::integrations::default_accent));
-                ui::row(ui, pal, false, "Accent color", Some("Selections, switches, the active window border"), |ui| {
-                    for (name, rgb) in sys::ACCENTS.iter().rev() {
-                        let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                        let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                        ui.painter().circle_filled(rect.center(), 10.0, c);
-                        let current = picked == Some(*rgb);
-                        // one of a set to screen readers: a radio button named after the colour, checked when in use
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, current, *name));
-                        if current {
-                            ui.painter().circle_stroke(rect.center(), 12.5, egui::Stroke::new(2.0, pal.text));
-                        }
-                        if resp.has_focus() {
-                            ui.painter().rect_stroke(
-                                rect,
-                                CornerRadius::same(6),
-                                yggdrasil_ui::focus::stroke(pal),
-                                egui::StrokeKind::Outside,
-                            );
-                        }
-                        if resp.on_hover_text(*name).clicked() {
-                            accent = Some(*rgb);
-                        }
-                    }
-                    // a scheme's own accent stands first
-                    if let Some([r, g, b]) = own {
-                        let name = format!("{}'s own", yggdrasil_conf::scheme::of(a.scheme).name);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                        ui.painter().circle_filled(rect.center(), 10.0, egui::Color32::from_rgb(r, g, b));
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, a.accent.is_none(), &name));
-                        if a.accent.is_none() {
-                            ui.painter().circle_stroke(rect.center(), 12.5, egui::Stroke::new(2.0, pal.text));
-                        }
-                        if resp.on_hover_text(name).clicked() {
-                            scheme = Some(yggdrasil_conf::scheme::of(a.scheme));
-                        }
-                    }
-                });
-                // (what was clicked goes before a colour of my own that comes to rest with that click)
-                if let Some(c) = self.accent_own_row(ui, pal, ctx, a.accent.or(own)).filter(|_| accent.is_none() && scheme.is_none()) {
-                    accent = Some(c);
-                }
-            });
-            if let Some(c) = accent {
-                // a preset clicked or a colour of my own come to rest: no pick waits any more, and the page shows the new
-                // accent at once (the settings are read again once it is applied)
-                self.accent_pick = None;
-                if let Some(ap) = self.data.appearance.as_mut() {
-                    ap.accent = Some(c);
-                }
-            } else if let Some(s) = scheme {
-                // it comes with its own accent
-                self.accent_pick = None;
-                if let Some(ap) = self.data.appearance.as_mut() {
-                    (ap.scheme, ap.accent) = (s.id, None);
-                }
-            }
+            Chosen { style, scheme, accent, follows } = self.style_group(ui, pal, ctx, &a);
         }
         let windows = conf.layout == yggdrasil_conf::DesktopLayout::Windows;
         if self.app_sub == AppSub::Main {
@@ -3940,6 +3982,10 @@ impl App {
                 }
                 Ok(())
             });
+        }
+        if let Some(part) = follows {
+            // (the panel reads the line and sees to the rest)
+            self.change(ctx, move || yggdrasil_conf::appearance::follow_wallpaper(part).map_err(|e| e.to_string()));
         }
         if let Some([r, g, b]) = accent {
             self.change(ctx, move || {

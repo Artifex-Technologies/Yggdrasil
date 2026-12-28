@@ -346,8 +346,8 @@ network_rules = /etc/labyrinth/app-network.json    # {"rules": {UID: {ID: mode}}
 network_ask = /run/labyrinth/appnet-ask.sock       # {"op":"list"} and {"op":"forget","app","ip"}, one JSON line each way
 ```
 
-Without one, apps start as their desktop entries say, and Settings > Apps leaves out the network and sandbox sections. `%h` is the
-home folder.
+Without one, or when it exits with anything but 0, an app starts by its desktop entry's own command. Without one, Settings > Apps
+leaves out the network and sandbox sections. `%h` is the home folder.
 
 ### `branding`
 

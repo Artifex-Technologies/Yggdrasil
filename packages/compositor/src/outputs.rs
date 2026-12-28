@@ -165,6 +165,8 @@ pub struct Heads {
     /// wlr-output-management's managers (outputmgmt.rs)
     pub mgmt: crate::outputmgmt::Mgmt,
     leaving: Vec<Leaving>,
+    /// the virtual screens (`virtual-output`), each with the screens it keeps off while it is there alone
+    pub virtuals: Vec<Virtual>,
 }
 
 /// A screen that has no link any more, or that the lid took off, and is still in the list.
@@ -174,6 +176,17 @@ struct Leaving {
     /// or another one is on
     timer: Option<RegistrationToken>,
 }
+
+/// A screen without a monitor, made while the session runs (`virtual-output add` on the control socket): a program streams it
+/// (Sunshine, to a tablet), nothing else shows it. The backend draws copies of it like any other screen's.
+pub struct Virtual {
+    pub name: String,
+    /// the screens switched off for it (`alone`), back on when it goes
+    off: Vec<String>,
+}
+
+/// More virtual screens than anyone streams at once: a script that never removes its own ends here.
+const VIRTUALS_MAX: usize = 4;
 
 /// How long a screen whose link went may stay away and come back as if it had never gone (its windows, panels and wl_output
 /// kept): an HDMI monitor hunting between its inputs bounced three times in 26 s on the laptop (2026-11-19).
@@ -376,6 +389,7 @@ impl App {
         };
         let preferred = new.preferred();
         let mut want = want_from_rules(&self.heads.rules, &name, preferred, &new.output.modes(), default_scale);
+        want.enabled &= !self.kept_off(&name);
         if want.enabled {
             self.stand_ins_off(&mut to_be);
         }
@@ -765,12 +779,117 @@ impl App {
             .list
             .iter()
             .map(|h| {
-                (h.output.name(), want_from_rules(&self.heads.rules, &h.output.name(), h.preferred(), &h.output.modes(), h.default_scale))
+                let name = h.output.name();
+                let mut want = want_from_rules(&self.heads.rules, &name, h.preferred(), &h.output.modes(), h.default_scale);
+                want.enabled &= !self.kept_off(&name);
+                // one that has the session to itself stays at the corner
+                want.at = if self.is_virtual(&name) { h.fixed_at } else { want.at };
+                (name, want)
             })
             .collect();
         if let Err(e) = self.configure_outputs(changes, false) {
             eprintln!("yggdrasil-compositor: monitors.lua: {e}; the screens stay as they are");
         }
+    }
+
+    pub fn is_virtual(&self, name: &str) -> bool {
+        self.heads.virtuals.iter().any(|v| v.name == name)
+    }
+
+    /// Whether a virtual screen that has the session to itself keeps the screen `name` off.
+    fn kept_off(&self, name: &str) -> bool {
+        self.heads.virtuals.iter().any(|v| v.off.iter().any(|n| n == name))
+    }
+
+    /// `virtual-output add NAME WxH@SCALE@HZ [alone]`: a screen without a monitor, to the right of the others; one of that name
+    /// that is there takes the new size. `alone`: every other screen goes off for as long as it is there, so the windows, the
+    /// bar and the dock are on it and the monitors are dark (`remove_virtual` puts them back).
+    pub fn add_virtual(&mut self, name: &str, spec: &crate::headless::OutputSpec, alone: bool) -> Result<(), String> {
+        if !crate::headless::output_name_ok(name) {
+            return Err(format!("{name}: letters, digits and dashes, 32 at most"));
+        }
+        let made = crate::headless::Connector::new(name.to_string(), *spec).output();
+        let mode = made.preferred_mode().ok_or("a screen without a mode")?;
+        check(&Want { enabled: true, mode, scale: spec.scale, at: None, transform: None })?;
+        if self.is_virtual(name) {
+            let h = self.heads.list.iter_mut().find(|h| h.output.name() == name).ok_or_else(|| format!("no output {name}"))?;
+            h.default_scale = spec.scale;
+            let (o, want) = (h.output.clone(), Want { enabled: true, mode, scale: spec.scale, ..h.now() });
+            let olds: Vec<Mode> = [o.current_mode(), o.preferred_mode()].into_iter().flatten().filter(|m| *m != mode).collect();
+            o.set_preferred(mode);
+            // (its own mode exactly, not one within half a hertz of it that goes in a moment)
+            self.configure_outputs(vec![(name.to_string(), want)], false)?;
+            if o.current_mode() == Some(mode) {
+                olds.into_iter().for_each(|m| o.delete_mode(m));
+            }
+        } else if self.head(name).is_some() {
+            return Err(format!("{name} is a real screen"));
+        } else if self.heads.virtuals.len() >= VIRTUALS_MAX {
+            return Err(format!("{VIRTUALS_MAX} virtual screens at most"));
+        } else {
+            self.heads.virtuals.push(Virtual { name: name.to_string(), off: vec![] });
+            self.add_output(made, spec.scale);
+            eprintln!("yggdrasil-compositor: the virtual screen {name} is there ({}x{})", spec.w, spec.h);
+        }
+        if alone {
+            let others: Vec<(String, Want)> = (self.heads.list.iter())
+                .filter(|h| h.enabled && h.output.name() != name)
+                .map(|h| (h.output.name(), Want { enabled: false, ..h.now() }))
+                .collect();
+            let own = self.head(name).ok_or_else(|| format!("no output {name}"))?.now();
+            let names: Vec<String> = others.iter().map(|(n, _)| n.clone()).collect();
+            let mut changes = others;
+            changes.push((name.to_string(), Want { enabled: true, at: Some((0, 0).into()), ..own }));
+            self.configure_outputs(changes, false)?;
+            if let Some(v) = self.heads.virtuals.iter_mut().find(|v| v.name == name) {
+                v.off.extend(names);
+            }
+        }
+        // whoever asks for it is there: lit, although the screens had gone dark
+        if let Some(o) = self.head(name).map(|h| h.output.clone()) {
+            self.set_output_power(&o, true);
+        }
+        Ok(())
+    }
+
+    /// Someone is at the computer: a virtual screen that keeps its monitors off goes.
+    pub fn end_alone(&mut self) {
+        let alone: Vec<String> = self.heads.virtuals.iter().filter(|v| !v.off.is_empty()).map(|v| v.name.clone()).collect();
+        for name in alone {
+            if let Err(e) = self.remove_virtual(&name) {
+                eprintln!("yggdrasil-compositor: {name}: {e}");
+            }
+        }
+    }
+
+    /// `virtual-output remove NAME`: the screens it kept off are back on, where they were, with its windows; then it goes.
+    /// Refused while no other screen is there to take them (the monitor was unplugged meanwhile).
+    pub fn remove_virtual(&mut self, name: &str) -> Result<(), String> {
+        let v = self.heads.virtuals.iter().position(|v| v.name == name).ok_or_else(|| format!("no virtual screen {name}"))?;
+        let (o, own) = self.head(name).map(|h| (h.output.clone(), h.now())).ok_or_else(|| format!("no output {name}"))?;
+        let back: Vec<(String, Want)> = (self.heads.list.iter())
+            .filter(|h| !h.enabled && self.heads.virtuals[v].off.contains(&h.output.name()))
+            .map(|h| (h.output.name(), Want { enabled: true, ..h.now() }))
+            .collect();
+        if back.is_empty() && !self.heads.list.iter().any(|h| h.enabled && h.output.name() != name) {
+            return Err("no other screen is there: it stays".into());
+        }
+        if !back.is_empty() {
+            // first out of the way, to the right of them all, so no two screens lie over each other
+            let right = back.iter().map(|(_, w)| w.at.map_or(0, |p| p.x) + (w.mode.size.w as f64 / w.scale).ceil() as i32).max();
+            let mut changes = back.clone();
+            changes.push((name.to_string(), Want { at: Some((right.unwrap_or(0).clamp(0, 65536), 0).into()), ..own }));
+            self.configure_outputs(changes, false)?;
+        }
+        self.remove_output(&o)?;
+        self.heads.virtuals.remove(v);
+        for (n, _) in &back {
+            if let Some(o) = self.head(n).map(|h| h.output.clone()) {
+                self.set_output_power(&o, true);
+            }
+        }
+        eprintln!("yggdrasil-compositor: the virtual screen {name} is gone");
+        Ok(())
     }
 
     /// The screens' list or settings changed: wlr-output-management's programs are told.

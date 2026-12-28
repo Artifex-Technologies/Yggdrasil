@@ -360,11 +360,44 @@ pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: u
     let widths: Vec<f32> = options.iter().map(width).collect();
     own_line(ui, widths.iter().sum::<f32>() + 6.0);
     let room = ui.available_width() - 6.0;
+    let lines = lines(&widths, room, GAP);
+    let mut draw = |ui: &mut egui::Ui, i: usize| {
+        let o = &options[i];
+        let sel = i == selected;
+        let b = egui::Button::new(RichText::new(*o).color(if sel { pal.on_accent() } else { pal.text }))
+            .fill(if sel { pal.accent } else { Color32::TRANSPARENT })
+            .corner_radius(CornerRadius::same(7))
+            .min_size(vec2(70.0, 26.0));
+        let resp = ui.add(b);
+        // one of a set to screen readers: a radio button, checked when chosen
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, *o));
+        if resp.clicked() && !sel {
+            clicked = Some(i);
+        }
+    };
+    egui::Frame::new().fill(pal.hover).corner_radius(CornerRadius::same(9)).inner_margin(Margin::same(3)).show(ui, |ui| {
+        draw_lines(ui, &lines, GAP, rtl, &mut draw);
+    });
+    clicked
+}
+
+/// Round spots of `side`, as many as `count`, each drawn by `draw` with its number: in one line where there is room for it, and on more
+/// where there is not, in the order given.
+pub fn spots(ui: &mut egui::Ui, count: usize, side: f32, mut draw: impl FnMut(&mut egui::Ui, usize)) {
+    let gap = ui.spacing().item_spacing.x;
+    let widths = vec![side + gap; count];
+    own_line(ui, widths.iter().sum());
+    let (lines, rtl) = (lines(&widths, ui.available_width(), gap), ui.layout().prefer_right_to_left());
+    egui::Frame::new().show(ui, |ui| draw_lines(ui, &lines, gap, rtl, &mut draw));
+}
+
+/// Which of the things of these widths, each with the `gap` after it, go on which line.
+fn lines(widths: &[f32], room: f32, gap: f32) -> Vec<Vec<usize>> {
     let mut lines: Vec<Vec<usize>> = vec![];
     let mut left = 0.0;
-    for (i, w) in widths.into_iter().enumerate() {
+    for (i, w) in widths.iter().enumerate() {
         match lines.last_mut() {
-            Some(line) if w - GAP <= left => line.push(i),
+            Some(line) if w - gap <= left => line.push(i),
             _ => {
                 lines.push(vec![i]);
                 left = room;
@@ -372,38 +405,28 @@ pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: u
         }
         left -= w;
     }
-    let mut draw = |ui: &mut egui::Ui, line: &[usize]| {
+    lines
+}
+
+fn draw_lines(ui: &mut egui::Ui, lines: &[Vec<usize>], gap: f32, rtl: bool, draw: &mut impl FnMut(&mut egui::Ui, usize)) {
+    let mut line_of = |ui: &mut egui::Ui, line: &[usize]| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            // Rows are laid out right to left, which shows the options mirrored; drawing them last to first reads in the
+            ui.spacing_mut().item_spacing.x = gap;
+            // Rows are laid out right to left, which shows the things mirrored; drawing them last to first reads in the
             // order given. Anywhere else (left to right) they are drawn in order.
             let order: Vec<usize> = if rtl { line.iter().rev().copied().collect() } else { line.to_vec() };
-            for i in order {
-                let o = &options[i];
-                let sel = i == selected;
-                let b = egui::Button::new(RichText::new(*o).color(if sel { pal.on_accent() } else { pal.text }))
-                    .fill(if sel { pal.accent } else { Color32::TRANSPARENT })
-                    .corner_radius(CornerRadius::same(7))
-                    .min_size(vec2(70.0, 26.0));
-                let resp = ui.add(b);
-                // one of a set to screen readers: a radio button, checked when chosen
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, *o));
-                if resp.clicked() && !sel {
-                    clicked = Some(i);
-                }
-            }
+            order.into_iter().for_each(|i| draw(ui, i));
         });
     };
-    egui::Frame::new().fill(pal.hover).corner_radius(CornerRadius::same(9)).inner_margin(Margin::same(3)).show(ui, |ui| match &lines[..] {
-        [line] => draw(ui, line),
+    match lines {
+        [line] => line_of(ui, line),
         _ => {
             ui.with_layout(egui::Layout::top_down(if rtl { egui::Align::Max } else { egui::Align::Min }), |ui| {
-                ui.spacing_mut().item_spacing.y = GAP;
-                lines.iter().for_each(|line| draw(ui, line));
+                ui.spacing_mut().item_spacing.y = gap;
+                lines.iter().for_each(|line| line_of(ui, line));
             });
         }
-    });
-    clicked
+    }
 }
 
 /// The inside of whatever is over the page: with its `edges` (a title, margins) it is never higher than Settings' window, and

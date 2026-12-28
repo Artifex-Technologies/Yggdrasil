@@ -16,6 +16,7 @@
 //!                            loginctl and systemctl as its only PATH, so it never locks or stops anything of the real desktop
 //!   YGGDRASIL_TEST_IDLE      target/debug/yggdrasil-idle
 //!   YGGDRASIL_TEST_POLKIT    target/debug/yggdrasil-polkit, for its password box (hold.rs has its other one)
+//!   YGGDRASIL_TEST_THEME     target/debug/ygg-theme (packages/theme), which the panel runs in apps/follows.rs
 //!   YGGDRASIL_TEST_ARGUS_APP, YGGDRASIL_TEST_FLIPPER_FAKE
 //!                            the Argus repository's argus-app and flipper-fake (argus-tools/target/debug); the smoke test of the
 //!                            Argus app runs against the fake Flipper on a Unix socket only. Both are optional even in CI (they come
@@ -42,6 +43,8 @@ mod common;
 mod day;
 #[path = "apps/dock.rs"]
 mod dock;
+#[path = "apps/follows.rs"]
+mod follows;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -7417,6 +7420,41 @@ impl Drawn {
     fn popup(&self) -> bool {
         layer(&self.comp.layers(), "yggdrasil-popup").is_some()
     }
+}
+
+/// The operating system's launcher may take its time (YGG-617): the bar answers meanwhile, and an app the launcher could not start is
+/// started by its own command afterwards.
+#[test]
+fn a_slow_launcher_does_not_hold_the_bar() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "an app started by a launcher that takes its time");
+    let d = Drawn::start(LAPTOP, &panel, |dir| {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let (asked, go, began) = (dir.join("asked"), dir.join("go"), dir.join("began"));
+        let waits = format!("while [ ! -e '{}' ]; do sleep 0.1; done", go.display());
+        write_script(&bin.join("slow-launch"), &format!("#!/bin/sh\necho \"$@\" > '{}'\n{waits}\nexit 1\n", asked.display()));
+        write_script(&bin.join("ygg-test-one"), &format!("#!/bin/sh\necho began > '{}'\n", began.display()));
+        let addons = dir.join("addons");
+        std::fs::create_dir_all(&addons).unwrap();
+        std::fs::write(addons.join("apps.conf"), format!("kind = apps\nlaunch = {}\n", bin.join("slow-launch").display())).unwrap();
+    });
+    let has = |name: &str| d.comp.dir.join(name).exists();
+    d.call(&["ToggleStart"]);
+    d.comp.wait(LONG, "the start menu", |c| c.focus().starts_with("layer\tyggdrasil-popup\t"));
+    for key in ["o", "n", "e", "Return"] {
+        d.comp.must(&format!("key {key}"));
+    }
+    d.comp.wait(LONG, "the launcher asked", |_| has("asked"));
+    d.comp.wait(LONG, "the start menu gone", |_| !d.popup());
+    // the launcher has not answered, and does not before `go` is there
+    d.comp.must("pointer 20 14");
+    d.comp.must("click");
+    d.comp.wait(LONG, "the menu a click on the bar opens", |_| d.popup());
+    assert!(!has("began"), "started twice");
+    std::fs::write(d.comp.dir.join("go"), "").unwrap();
+    d.comp.wait(LONG, "the app, by its own command", |_| has("began"));
+    assert_eq!(std::fs::read_to_string(d.comp.dir.join("asked")).unwrap().trim(), "ygg-test-one");
 }
 
 /// Only what changed is drawn (YGG-588): what the pointer lights, on its own surface and only when it lights something else; at rest

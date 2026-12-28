@@ -93,6 +93,12 @@ fn passwords_only_on_standard_input() {
             }
         }
     }
+    // what is on the opened disk goes by its name, never by a UUID that a USB stick can have too
+    let fstab = live.read("etc/fstab");
+    assert!(fstab.contains("\n/dev/mapper/example-root / btrfs compress=zstd:1,noatime,subvol=/@ 0 0\n"), "{fstab}");
+    assert!(fstab.contains("\n/dev/mapper/example-root /home btrfs compress=zstd:1,noatime,subvol=/@home 0 0\n"), "{fstab}");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /boot/efi vfat umask=0077 0 2\n"), "{fstab}");
+    assert_eq!(fstab.matches("UUID=").count(), 1, "{fstab}");
     // the password only for its own key slot (before the copy, steps 1 to 7 need only the Disk page and those before it),
     // then the account (step 8)
     assert_eq!(seen, ["luksAddKey", "chpasswd"]);
@@ -154,6 +160,30 @@ fn passwords_only_on_standard_input() {
     ));
     assert!(grub.contains("GRUB_ENABLE_CRYPTODISK=y\n"));
     assert!(live.read("etc/mkinitcpio.conf.d/example-encrypt.conf").contains("\"sd-encrypt\" opens it"));
+}
+
+/// LAB-186: with a file system without subvolumes everything is on the opened disk's one line, and that has its name as well.
+#[test]
+fn an_encrypted_disk_goes_by_its_opened_name_with_any_file_system() {
+    for (kind, encrypted, root) in [
+        ("ext4", "true", "/dev/mapper/example-root"),
+        ("xfs", "true", "/dev/mapper/example-root"),
+        ("ext4", "false", "UUID=UUID-OF-_dev_vdz4"),
+    ] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.disks[0] = Disk::windows("/dev/vdz");
+        let using = format!(
+            r#"[{{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}}, {{"part": "new:r", "mount": "/", "format": "{kind}"}}]"#
+        );
+        let password = format!("\"{DISK_PW}\"");
+        let p = manual_plan(&[("use", &using), ("encrypt", encrypted), ("encrypt_password", &password)]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        let fstab = live.read("etc/fstab");
+        assert!(fstab.contains(&format!("\n{root} / {kind} noatime 0 1\n")), "{fstab}");
+        assert!(!fstab.contains(" /home "), "{fstab}");
+        assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /boot/efi vfat umask=0077 0 2\n"), "{fstab}");
+    }
 }
 
 /// An encrypted install that stops (here at formatting) leaves no copy of the disk's key file on the live system.

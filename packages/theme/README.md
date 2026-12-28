@@ -4,7 +4,7 @@
 GTK 3 and GTK 4 themes, and, only when a program built on KDE's libraries is installed, KDE's colour scheme files. It also
 switches the mouse pointer. Settings, the panel (Fylgja) and the package build run it:
 
-    ygg-theme apply [--dark|--light] [--scheme NAME] [--accent R,G,B]
+    ygg-theme apply [--dark|--light] [--scheme NAME] [--accent R,G,B|usual] [--wallpaper]
                                                         write the colours and the GTK settings for this user
     ygg-theme scheme dark|light [R,G,B]                  print the colour scheme for programs built on KDE's libraries
     ygg-theme gtk dark|light [R,G,B]                     print the GTK colour definitions

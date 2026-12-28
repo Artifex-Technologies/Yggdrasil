@@ -139,6 +139,11 @@ pub fn game() -> Option<yggdrasil_gametime::Game> {
     yggdrasil_gametime::find_game(&proc_root(), &names, std::process::id())
 }
 
+/// Whether the program with this number is still there.
+pub fn runs(pid: u32) -> bool {
+    proc_root().join(pid.to_string()).exists()
+}
+
 /// Whether a game runs now.
 pub fn game_running() -> bool {
     game().is_some()
@@ -165,12 +170,11 @@ impl Timer {
         let spec = Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: Timespec { tv_sec: at.max(1), tv_nsec: 0 } };
         let _ = rustix::time::timerfd_settime(&self.fd, TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET, &spec);
     }
+}
 
-    /// Takes the expiry, so the timer is not ready again until it is armed.
-    pub fn read(&self) {
-        let mut buf = [0u8; 8];
-        let _ = rustix::io::read(&self.fd, &mut buf);
-    }
+/// Takes the timer's expiry, so it is not ready again until it is armed.
+pub fn take(timer: &OwnedFd) {
+    let _ = rustix::io::read(timer, &mut [0u8; 8]);
 }
 
 #[cfg(test)]
@@ -257,7 +261,7 @@ mod tests {
         assert!(!ready(&t), "an hour from now: not yet");
         t.arm(now() - 5);
         assert!(ready(&t), "a time already past: at once");
-        t.read();
+        take(&t.fd);
         assert!(!ready(&t), "once");
     }
 }

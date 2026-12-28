@@ -885,6 +885,8 @@ above:
   system's.
 - Step 3, for an encrypted disk: the password's key slot is Argon2id calibrated to 2 s with cryptsetup's own threads and
   memory (`--pbkdf argon2id --iter-time 2000`), since GRUB never reads it ("The encrypted disk's key slots", below).
+- Step 6, fstab: what is on the encrypted disk goes by the name it is opened under, `/dev/mapper/<id>-root`, on every boot loader.
+  By its UUID a file system on any other disk, a stick's for one, could be mounted at `/home` in its place.
 - Step 6, right after fstab: `/etc/kernel/cmdline`, one line (0644): the OS's `kernel_options`, `root=UUID=<uuid>` (on an
   encrypted disk `root=/dev/mapper/<id>-root`, the name the disk is opened under, and no `rd.luks` words),
   `rootflags=subvol=@` on btrfs, and `rw`. It is there before anything can build an image (the OS's `cleanup` may), so no
@@ -1125,7 +1127,9 @@ set up only when all of this holds:
   without case): it is not signed with these keys and may stop starting unless Microsoft signed it (a distribution's shim still starts, since
   Microsoft's keys stay). Other disks cannot be checked. On systemd-boot an `EFI/systemd` or `EFI/Linux` already there counts (another
   system's systemd-boot and images, or an earlier install's), and so does the OS's own folder: it is GRUB's, which systemd-boot never
-  writes, so there it is an earlier install's GRUB, whose system may still be there. Such an EFI partition is shared, without Secure Boot.
+  writes, so there it is an earlier install's GRUB, whose system may still be there. Such an EFI partition is shared, without Secure Boot;
+- on systemd-boot, an encrypted / is btrfs. A signed start-up image must not open another disk that somebody has given the same UUID, and
+  what tells them apart is a secret in a place that btrfs leaves free (Labyrinth's keeper puts it there and into its images).
 
 A firmware that has no Secure Boot, or whose state cannot be read, says so as its reason. One that is on or off but not in setup mode is
 told how to have it set up (clear its Secure Boot keys before installing).
