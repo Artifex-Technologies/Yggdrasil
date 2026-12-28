@@ -53,17 +53,6 @@ pub fn load() -> BTreeMap<String, Rect> {
     std::fs::read_to_string(path()).map(|t| parse(&t)).unwrap_or_default()
 }
 
-/// Write the whole list (a file next to it first, then renamed over it, as the session does).
-pub fn save(places: &BTreeMap<String, Rect>) -> std::io::Result<()> {
-    let p = path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = p.with_file_name("window-places.tmp");
-    std::fs::write(&tmp, format(places))?;
-    std::fs::rename(tmp, p)
-}
-
 /// Big enough to be kept (the session skips anything under 120 x 80).
 pub fn worth_keeping(r: Rect) -> bool {
     r.size.w >= 120 && r.size.h >= 80
