@@ -5,7 +5,7 @@
 //!
 //! `--demo` (debug builds only) reads made-up entries (tests/fixtures) instead, and runs nothing.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,20 +16,24 @@ use jiff::tz::TimeZone;
 use crate::entry::{parse_journal_line, Entry};
 use crate::logs::{Boot, Log, Query, Scope};
 use crate::pacman;
+use crate::problems::{Days, Found, Sorter};
 
 /// Made-up data in place of the journal and pacman's log (`--demo`).
 pub struct Demo {
     pub journal: Vec<Entry>,
     pub pacman: Vec<String>,
+    /// Errors and crashes of the days before `journal`, for Problems.
+    pub problems: Vec<Entry>,
 }
 
 impl Demo {
-    /// The fixtures, built into a debug build only.
-    #[cfg(debug_assertions)]
+    /// The fixtures, built into a debug build (and the tests) only.
+    #[cfg(any(debug_assertions, test))]
     pub fn load() -> Demo {
         let journal = include_str!("../tests/fixtures/journal.jsonl").lines().filter_map(parse_journal_line).collect();
         let pacman = include_str!("../tests/fixtures/pacman.log").lines().map(str::to_string).collect();
-        Demo { journal, pacman }
+        let problems = include_str!("../tests/fixtures/problems.jsonl").lines().filter_map(parse_journal_line).collect();
+        Demo { journal, pacman, problems }
     }
 }
 
@@ -60,8 +64,115 @@ pub fn permission_note(stderr: &str) -> Option<&'static str> {
     .then_some(NO_SYSTEM_ACCESS)
 }
 
-/// A page of the log `q` asks for. Setup reads pacman's log from `file_offset` back; the rest runs journalctl.
-pub fn load(q: &Query, file_offset: Option<u64>, demo: Option<&Demo>, tz: &TimeZone) -> Result<Page, String> {
+/// Runs journalctl and hands over each entry as it is read, until `each` says false or `stop` is set (then journalctl is ended).
+/// What it wrote to its error output, and whether it ended well.
+fn stream(program: &str, args: &[String], stop: &AtomicBool, mut each: impl FnMut(Entry) -> bool) -> Result<(String, bool), String> {
+    let failed = |e: std::io::Error| format!("journalctl could not be started: {e}");
+    let mut child =
+        Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+    let mut err = child.stderr.take();
+    let says = std::thread::spawn(move || {
+        let mut said = vec![];
+        let _ = err.as_mut().map(|e| e.read_to_end(&mut said));
+        String::from_utf8_lossy(&said).into_owned()
+    });
+    let mut wanted = true;
+    if let Some(out) = child.stdout.take() {
+        let (mut out, mut line) = (BufReader::with_capacity(256 * 1024, out), vec![]);
+        while wanted && out.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            let entry = parse_journal_line(&String::from_utf8_lossy(&line));
+            wanted = !stop.load(Ordering::Relaxed) && entry.is_none_or(&mut each);
+            line.clear();
+        }
+    }
+    if !wanted {
+        let _ = child.kill();
+    }
+    let ended = child.wait().is_ok_and(|s| s.success());
+    Ok((says.join().unwrap_or_default(), ended || !wanted))
+}
+
+/// The first line of what journalctl wrote to its error output, when that is why nothing was read (not that there is nothing).
+fn failure(stderr: &str) -> Option<String> {
+    let first = stderr.lines().map(str::trim).find(|l| !l.is_empty())?;
+    (permission_note(stderr).is_none() && !first.contains("No entries")).then(|| format!("journalctl: {first}"))
+}
+
+/// What Problems asks journalctl for: every error since `since_us`, the oldest first, with the fields a problem is made from and no
+/// others (a third of the reading).
+fn problems_args(since_us: i64) -> Vec<String> {
+    const FIELDS: &str = "MESSAGE,MESSAGE_ID,PRIORITY,SYSLOG_IDENTIFIER,_COMM,_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_TRANSPORT,CONTAINER_NAME,\
+                          COREDUMP_EXE,COREDUMP_COMM,COREDUMP_SIGNAL_NAME";
+    let since = format!("--since=@{}", since_us.div_euclid(1_000_000));
+    ["--output=json", "--all", "--no-pager", "--priority=0..3", &since, &format!("--output-fields={FIELDS}")].map(String::from).to_vec()
+}
+
+/// The problems of the last days; None when `stop` was set meanwhile.
+pub fn problems(demo: Option<&Demo>, tz: &TimeZone, stop: &AtomicBool) -> Result<Option<Found>, String> {
+    if let Some(d) = demo {
+        let all = || d.problems.iter().chain(&d.journal);
+        let mut sorter = Sorter::new(Days::until(all().map(|e| e.time_us).max().unwrap_or(0), tz));
+        all().for_each(|e| sorter.add(e));
+        let mut last = pacman::LastUpdate::default();
+        let update = d.pacman.iter().rev().filter_map(|l| pacman::parse_line(l, tz)).find_map(|e| last.line(&e));
+        return Ok(Some(sorter.finish(update, all().map(|e| e.time_us).min(), None)));
+    }
+    problems_from("journalctl", std::path::Path::new(pacman::PATH), jiff::Timestamp::now().as_microsecond(), tz, stop)
+}
+
+fn problems_from(
+    program: &str,
+    packages: &std::path::Path,
+    now_us: i64,
+    tz: &TimeZone,
+    stop: &AtomicBool,
+) -> Result<Option<Found>, String> {
+    let days = Days::until(now_us, tz);
+    let (since, mut oldest) = (days.first_us(), None);
+    let update = pacman::last_update(packages, since, tz);
+    let first = ["--output=json", "--output-fields=MESSAGE", "--no-pager", "--lines=+1"].map(String::from);
+    stream(program, &first, stop, |e| {
+        oldest = Some(e.time_us);
+        false
+    })?;
+    let mut sorter = Sorter::new(days);
+    let (stderr, ended) = stream(program, &problems_args(since), stop, |e| {
+        sorter.add(&e);
+        true
+    })?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let found = sorter.finish(update, oldest, permission_note(&stderr).map(str::to_string));
+    match failure(&stderr) {
+        Some(why) if !ended && found.problems.is_empty() => Err(why),
+        _ => Ok(Some(found)),
+    }
+}
+
+/// The entries of one problem: journalctl finds its program's, and those of the problem are picked as they are read.
+fn problem_page(program: &str, q: &Query, stop: &AtomicBool) -> Result<Page, String> {
+    let mut page = Page::default();
+    let (stderr, ended) = stream(program, &q.args(), stop, |e| {
+        if q.too_old(&e, 0) {
+            return false;
+        }
+        if q.log.matches(&e, &q.extra) {
+            page.entries.push(e);
+        }
+        page.more = page.entries.len() >= q.limit;
+        !page.more
+    })?;
+    page.note = permission_note(&stderr).map(str::to_string);
+    match failure(&stderr) {
+        Some(why) if !ended && page.entries.is_empty() => Err(why),
+        _ => Ok(page),
+    }
+}
+
+/// A page of the log `q` asks for. Setup reads pacman's log from `file_offset` back; the rest runs journalctl. `stop`: it is not
+/// wanted any more.
+pub fn load(q: &Query, file_offset: Option<u64>, demo: Option<&Demo>, tz: &TimeZone, stop: &AtomicBool) -> Result<Page, String> {
     if q.log == Log::Setup {
         let (lines, offset) = match demo {
             Some(d) => {
@@ -89,14 +200,24 @@ pub fn load(q: &Query, file_offset: Option<u64>, demo: Option<&Demo>, tz: &TimeZ
     if let Some(d) = demo {
         return Ok(demo_page(q, d));
     }
+    if !q.log.has_choices() {
+        return problem_page("journalctl", q, stop);
+    }
     let out = Command::new("journalctl")
         .args(q.args())
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("journalctl could not be started: {e}"))?;
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let entries: Vec<Entry> =
+    let mut entries: Vec<Entry> =
         String::from_utf8_lossy(&out.stdout).lines().filter_map(parse_journal_line).filter(|e| q.level_ok(e)).collect();
+    // a full page read: older entries may be there, unless this one goes back to where the time asked for begins
+    let mut more = out.stdout.iter().filter(|&&b| b == b'\n').count() >= q.limit;
+    let now = jiff::Timestamp::now().as_microsecond();
+    if let Some(end) = entries.iter().position(|e| q.too_old(e, now)).filter(|_| q.older_than.is_some()) {
+        entries.truncate(end);
+        more = false;
+    }
     let note = if q.log.needs_system() || q.log.scope() == Scope::All { permission_note(&stderr).map(str::to_string) } else { None };
     if !out.status.success() && entries.is_empty() {
         // journalctl exits with 1 when nothing matched a --grep: an empty page, not an error
@@ -106,8 +227,6 @@ pub fn load(q: &Query, file_offset: Option<u64>, demo: Option<&Demo>, tz: &TimeZ
         }
         return Err(format!("journalctl: {first}"));
     }
-    // a full page read: older entries may be there
-    let more = out.stdout.iter().filter(|&&b| b == b'\n').count() >= q.limit;
     Ok(Page { entries, more, file_offset: None, note })
 }
 
@@ -116,9 +235,11 @@ fn demo_page(q: &Query, d: &Demo) -> Page {
     let grep = q.grep.trim().to_lowercase();
     let newest = d.journal.iter().map(|e| e.time_us).max().unwrap_or(0);
     let since = q.since.seconds().map(|s| newest - s * 1_000_000);
+    let days_before: &[Entry] = if q.log.has_choices() { &[] } else { &d.problems };
     let mut all: Vec<&Entry> = d
         .journal
         .iter()
+        .chain(days_before)
         .filter(|e| q.log.matches(e, &q.extra) && q.level_ok(e) && e.contains(&grep) && since.is_none_or(|s| e.time_us >= s))
         .collect();
     all.sort_by_key(|e| std::cmp::Reverse(e.time_us));
@@ -432,20 +553,20 @@ mod tests {
             older_than: None,
             limit: 10,
         };
-        let p = load(&q, None, Some(&d), &tz).unwrap();
+        let p = load(&q, None, Some(&d), &tz, &AtomicBool::new(false)).unwrap();
         assert_eq!(p.entries.len(), 10);
         assert!(p.more);
         assert!(p.entries.windows(2).all(|w| w[0].time_us >= w[1].time_us), "newest first");
         q.older_than = Some(p.entries[9].cursor.clone());
-        let p2 = load(&q, None, Some(&d), &tz).unwrap();
+        let p2 = load(&q, None, Some(&d), &tz, &AtomicBool::new(false)).unwrap();
         assert!(p2.entries.iter().all(|e| e.time_us <= p.entries[9].time_us) && p2.entries[0].cursor != p.entries[9].cursor);
         q.older_than = None;
         q.limit = PAGE;
         q.log = Log::Security;
-        let sec = load(&q, None, Some(&d), &tz).unwrap();
+        let sec = load(&q, None, Some(&d), &tz, &AtomicBool::new(false)).unwrap();
         assert!(!sec.entries.is_empty() && sec.entries.iter().all(|e| Log::Security.matches(e, &[])));
         q.log = Log::Setup;
-        let setup = load(&q, None, Some(&d), &tz).unwrap();
+        let setup = load(&q, None, Some(&d), &tz, &AtomicBool::new(false)).unwrap();
         assert!(setup.entries.iter().any(|e| e.message.starts_with("upgraded")));
         // every line made up: no real host or account in the fixtures
         for e in &d.journal {
@@ -453,5 +574,113 @@ mod tests {
                 assert_eq!(h, "computer");
             }
         }
+    }
+
+    /// A stand-in for journalctl that writes `file` (its first line alone when it is asked for that) and `error`.
+    fn journal_of(dir: &std::path::Path, file: &std::path::Path, error: &str) -> String {
+        let (f, args) = (file.display(), dir.join("args").display().to_string());
+        let body = format!(
+            "echo \"$@\" >> '{args}'\necho '{error}' >&2\ncase \"$*\" in *--lines=+1*) head -n1 '{f}';; *) cat '{f}';; esac\nexit 0"
+        );
+        stand_in(dir, "journalctl", &body)
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("events-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 2026-11-30 00:53:20 UTC.
+    const NOW: i64 = 1_796_000_000_000_000;
+
+    /// Entry `i` of a journal of `n` errors over 40 days, the last one now.
+    fn error_of(i: i64, n: i64) -> String {
+        let (at, words) = (NOW - (n - 1 - i) * 40 * 86_400_000_000 / n, ["disk", "network", "screen", "sound", "printer"]);
+        let word = words[(i % 5) as usize];
+        format!(
+            r#"{{"__CURSOR":"c{i}","__REALTIME_TIMESTAMP":"{at}","_BOOT_ID":"00000000000000000000000000000001","PRIORITY":"3","SYSLOG_IDENTIFIER":"exampled","_COMM":"exampled","_SYSTEMD_UNIT":"exampled.service","_TRANSPORT":"journal","MESSAGE":"the {word} did not answer request {i} at 0x{i:012x} within {} ms: No such file or directory"}}"#,
+            i % 977
+        ) + "\n"
+    }
+
+    #[test]
+    fn problems_are_read_from_the_journal_and_the_package_log() {
+        let dir = folder("problems");
+        let file = dir.join("journal");
+        std::fs::write(&file, (0..400).map(|i| error_of(i, 400)).collect::<String>()).unwrap();
+        let packages = dir.join("pacman.log");
+        let update = "[2026-11-28T10:00:00+0000] [ALPM] ";
+        std::fs::write(&packages, format!("{update}transaction started\n{update}upgraded a (1 -> 2)\n{update}transaction completed\n"))
+            .unwrap();
+        let hint = "Hint: You are currently not seeing messages from other users and the system.";
+        let program = journal_of(&dir, &file, hint);
+        let go = AtomicBool::new(false);
+        let f = problems_from(&program, &packages, NOW, &TimeZone::UTC, &go).unwrap().unwrap();
+        assert_eq!(f.problems.len(), 5);
+        assert!((290..=300).contains(&f.entries), "of the last 30 days alone: {}", f.entries);
+        assert_eq!(f.problems.iter().map(|p| p.count).sum::<u64>(), f.entries);
+        assert_eq!(f.update_us, Some(1_795_860_000_000_000));
+        assert_eq!(f.note.as_deref(), Some(NO_SYSTEM_ACCESS));
+        let asked = std::fs::read_to_string(dir.join("args")).unwrap();
+        // 2026-11-01 00:00 UTC
+        assert!(asked.lines().nth(1).unwrap().contains("--priority=0..3 --since=@1793491200 --output-fields=MESSAGE,"), "{asked}");
+        // each field that a problem is told by, in one word
+        let of = "MESSAGE_ID,PRIORITY,SYSLOG_IDENTIFIER,_COMM,_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_TRANSPORT,CONTAINER_NAME,";
+        assert!(asked.contains(&format!("=MESSAGE,{of}COREDUMP_EXE,COREDUMP_COMM,COREDUMP_SIGNAL_NAME\n")), "{asked}");
+
+        // its entries: a page of them, then the rest
+        let p = &f.problems[0];
+        let mut q = Query {
+            log: Log::Problem { of: Box::new(p.of.clone()), first_us: p.first_us },
+            extra: vec![],
+            boot: Boot::All,
+            since: Since::Any,
+            levels: [true, true, false, false, false],
+            grep: String::new(),
+            older_than: None,
+            limit: 40,
+        };
+        let newest_first: Vec<String> = (0..400).rev().map(|i| error_of(i, 400)).collect();
+        std::fs::write(&file, newest_first.concat()).unwrap();
+        let page = problem_page(&program, &q, &go).unwrap();
+        assert!(page.more && page.entries.len() == 40 && page.entries.iter().all(|e| crate::problems::Of::entry(e).id == p.of.id));
+        q.limit = PAGE;
+        let page = problem_page(&program, &q, &go).unwrap();
+        assert_eq!((page.entries.len() as u64, page.more), (p.count, false), "and none from before");
+        let asked = std::fs::read_to_string(dir.join("args")).unwrap();
+        let asked = asked.lines().last().unwrap();
+        assert!(
+            asked.contains("--reverse --lines all ") && asked.contains("--priority 0..3") && asked.contains(" + _COMM=exampled + "),
+            "{asked}"
+        );
+
+        // not wanted any more, and a journal that cannot be read
+        assert!(problems_from(&program, &packages, NOW, &TimeZone::UTC, &AtomicBool::new(true)).unwrap().is_none());
+        let broken = stand_in(&dir, "broken", "echo 'Failed to open the journal' >&2; exit 1");
+        assert_eq!(problems_from(&broken, &packages, NOW, &TimeZone::UTC, &go).unwrap_err(), "journalctl: Failed to open the journal");
+        assert!(problems_from("/no/such/journalctl", &packages, NOW, &TimeZone::UTC, &go).unwrap_err().contains("could not be started"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// How long a big journal takes: `cargo test --release a_big_journal -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures; run it by name in a release build"]
+    fn a_big_journal() {
+        let dir = folder("big");
+        let file = dir.join("journal");
+        std::fs::write(&file, (0..300_000).map(|i| error_of(i, 300_000)).collect::<String>()).unwrap();
+        let program = journal_of(&dir, &file, "");
+        let began = Instant::now();
+        let f = problems_from(&program, &dir.join("none"), NOW, &TimeZone::UTC, &AtomicBool::new(false)).unwrap().unwrap();
+        println!(
+            "{} entries, {} problems in {:?}, {} MB",
+            f.entries,
+            f.problems.len(),
+            began.elapsed(),
+            file.metadata().unwrap().len() / 1_000_000
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(f.problems.len(), 5);
     }
 }
