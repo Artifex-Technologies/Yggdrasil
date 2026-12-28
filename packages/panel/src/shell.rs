@@ -355,7 +355,7 @@ fn dock_id(m: &Model, w: &Win) -> String {
 
 /// The apps with a window go into the order of opening, or out of it.
 pub fn note_opened(m: &mut Model) {
-    let now: Vec<String> = m.wins.iter().filter(|w| w.listed()).map(|w| dock_id(m, w)).collect();
+    let now: Vec<_> = m.wins.iter().filter(|w| w.listed()).map(|w| (w.uuid.clone(), dock_id(m, w))).collect();
     m.dock.open(&now);
 }
 

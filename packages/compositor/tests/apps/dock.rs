@@ -511,3 +511,10 @@ fn no_window_moves_when_the_fortieth_app_opens() {
     }
     assert!(t.d.p.running(), "{}", t.d.p.log());
 }
+
+#[path = "dock_drag.rs"]
+mod drag;
+#[path = "dock_cards.rs"]
+mod cards;
+#[path = "dock_shelf.rs"]
+mod shelf;

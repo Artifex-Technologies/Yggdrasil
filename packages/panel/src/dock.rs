@@ -227,26 +227,35 @@ pub struct Held {
 /// What the dock knows beside the list of pinned apps and the windows.
 #[derive(Default)]
 pub struct Memory {
-    /// The open apps, pinned or not, in the order in which they were opened.
-    opened: Vec<String>,
+    /// The open apps, pinned or not, in the order in which they were opened, each with its windows.
+    opened: Vec<(String, Vec<String>)>,
     pub held: Option<Held>,
 }
 
 impl Memory {
-    /// These apps are open now, in the order of their windows. An app keeps its place until its last window closes; one that was not
-    /// open goes to the end.
-    pub fn open(&mut self, now: &[String]) {
-        self.opened.retain(|id| now.contains(id));
-        for id in now {
-            if !self.opened.contains(id) {
-                self.opened.push(id.clone());
+    /// These windows are open now, each with its app. An app keeps its place until its last window closes; one that was not open goes to
+    /// the end, but for a window that gives itself another name (an office program that opens a document in its first window): it stays
+    /// where it was.
+    pub fn open(&mut self, now: &[(String, String)]) {
+        let has = |id: &str| now.iter().any(|(_, app)| app == id);
+        for (window, id) in now {
+            if self.opened.iter().any(|(app, _)| app == id) {
+                continue;
             }
+            match self.opened.iter_mut().find(|(app, windows)| windows.contains(window) && !has(app)) {
+                Some((app, _)) => app.clone_from(id),
+                None => self.opened.push((id.clone(), vec![])),
+            }
+        }
+        self.opened.retain(|(app, _)| has(app));
+        for (app, windows) in &mut self.opened {
+            *windows = now.iter().filter(|(_, id)| id == app).map(|(window, _)| window.clone()).collect();
         }
     }
 
     /// The place of an app in the order of opening; one that it has not heard of yet comes last.
     pub fn since(&self, id: &str) -> usize {
-        self.opened.iter().position(|o| o == id).unwrap_or(self.opened.len())
+        self.opened.iter().position(|(app, _)| app == id).unwrap_or(self.opened.len())
     }
 }
 
@@ -506,14 +515,21 @@ mod tests {
             ids.sort_by_key(|id| m.since(id));
             ids.join(" ")
         };
+        let now = |windows: &[(&str, &str)]| windows.iter().map(|(w, app)| (w.to_string(), app.to_string())).collect::<Vec<_>>();
         let mut m = Memory::default();
-        m.open(&ids(&["steam", "code"]));
+        m.open(&now(&[("1", "steam"), ("2", "code")]));
         // the first window of steam is closed, a newer one stays: the list of windows has it behind code now
-        m.open(&ids(&["code", "steam"]));
+        m.open(&now(&[("2", "code"), ("3", "steam")]));
         assert_eq!(order(&m, &["code", "steam"]), "steam code");
-        m.open(&ids(&["code"]));
-        m.open(&ids(&["code", "agora", "steam"]));
+        m.open(&now(&[("2", "code")]));
+        m.open(&now(&[("2", "code"), ("4", "agora"), ("5", "steam")]));
         assert_eq!(order(&m, &["agora", "steam", "new", "code"]), "code agora steam new", "opened again it goes to the end");
+        // a window that gives itself another name stays where it is, and one of several is a new app
+        m.open(&now(&[("2", "writer"), ("4", "agora"), ("5", "steam")]));
+        assert_eq!(order(&m, &["agora", "steam", "writer"]), "writer agora steam");
+        m.open(&now(&[("2", "writer"), ("4", "agora"), ("5", "steam"), ("6", "writer")]));
+        m.open(&now(&[("2", "calc"), ("4", "agora"), ("5", "steam"), ("6", "writer")]));
+        assert_eq!(order(&m, &["calc", "agora", "steam", "writer"]), "writer agora steam calc");
     }
 
     #[test]

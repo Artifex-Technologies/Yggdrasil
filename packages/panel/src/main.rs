@@ -5944,17 +5944,22 @@ impl State {
         }
     }
 
-    /// Which dock app the pointer is on (its id, and where along the pop-up its menu or window list hangs), if any.
-    fn dock_item_at(&self, i: usize, new: Option<usize>) -> Option<(String, f32)> {
-        let kind = self.surfs[i].kind;
-        if kind != Kind::Dock && kind != Kind::Taskbar {
+    /// Which dock app the pointer is on, if any.
+    fn dock_app_at(&self, i: usize, new: Option<usize>) -> Option<&String> {
+        if !matches!(self.surfs[i].kind, Kind::Dock | Kind::Taskbar) {
             return None;
         }
+        match &self.surfs[i].hits.get(new?)?.action {
+            Action::Dock(id) | Action::DockWin(id, _) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The same, and where along the pop-up its menu or window list hangs: that is work, not for each movement of the pointer.
+    fn dock_item_at(&self, i: usize, new: Option<usize>) -> Option<(String, f32)> {
+        let kind = self.surfs[i].kind;
+        let id = self.dock_app_at(i, new)?.clone();
         let hit = self.surfs[i].hits.get(new?)?;
-        let id = match &hit.action {
-            Action::Dock(id) | Action::DockWin(id, _) => id.clone(),
-            _ => return None,
-        };
         let s = self.scale_of(&self.surfs[i]);
         if kind == Kind::Taskbar {
             // drawn as big as the pop-ups (the text size): its units are theirs, and the card hangs beside it (`hang_for`)
@@ -6085,7 +6090,7 @@ impl State {
         let Some((held, ..)) = &self.dock_hold else { return };
         let Some(i) = self.pointer_surface else { return };
         let under = self.under_pointer(i);
-        if self.dock_item_at(i, under).is_none_or(|(id, _)| &id != held) {
+        if self.dock_app_at(i, under).is_none_or(|id| id != held) {
             self.dock_hold = None;
         }
     }
@@ -6167,8 +6172,9 @@ impl State {
         let Some(i) = self.pointer_surface else { return };
         let new = self.under_pointer(i);
         // resting on a dock app starts the second after which its windows are listed
-        match self.dock_item_at(i, new) {
-            Some((id, along)) if id != shell::TRASH_ID => {
+        match self.dock_app_at(i, new).cloned() {
+            Some(id) if id != shell::TRASH_ID => {
+                let rests = |st: &State| st.dock_item_at(i, new).map(|(id, along)| (id, Instant::now(), along, st.surfs[i].output));
                 let open_for = match &self.popup {
                     Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Windows { app_id }, .. }), .. }) => {
                         Some(app_id.clone())
@@ -6180,12 +6186,12 @@ impl State {
                     Some(open) if open == id => {}
                     Some(_) => {
                         // another app: its list comes after its own second
+                        self.dock_hover = rests(self);
                         self.close_popup();
-                        self.dock_hover = Some((id.clone(), Instant::now(), along, self.surfs[i].output));
                     }
                     None => {
                         if self.dock_hover.as_ref().map(|h| h.0 != id).unwrap_or(true) {
-                            self.dock_hover = Some((id.clone(), Instant::now(), along, self.surfs[i].output));
+                            self.dock_hover = rests(self);
                         }
                     }
                 }
@@ -6194,7 +6200,7 @@ impl State {
             _ => {
                 if matches!(self.surfs[i].kind, Kind::Dock | Kind::Taskbar) {
                     self.dock_hover = None;
-                    // beside the shelf of a dock whose icons got smaller, between an icon and its list: that is no way out of it
+                    // beside the shelf of a dock whose icons got smaller, between an icon and its list: that is no way out of it (the Trash is)
                     let along = if self.model.conf.dock_pos.vertical() { self.pointer_pos.1 } else { self.pointer_pos.0 };
                     let along = (self.dock_layout(self.surfs[i].output).1.start() + along) / paint::zoom(&self.model.conf);
                     let there = match self.model.conf.dock_pos {
@@ -6202,7 +6208,7 @@ impl State {
                         DockPos::Left => (f32::MIN, along),
                         DockPos::Right => (f32::MAX, along),
                     };
-                    if self.surfs[i].kind == Kind::Dock && self.on_the_way(there) {
+                    if self.surfs[i].kind == Kind::Dock && new.is_none() && self.on_the_way(there) {
                         self.preview_close = None;
                     } else if self.preview_close.is_none() && self.windows_popup_open() {
                         self.preview_close = Some(Instant::now() + Duration::from_millis(350));
@@ -6595,6 +6601,9 @@ impl Dispatch<WlTouch, ()> for State {
             wl_touch::Event::Cancel if state.touch_id.take().is_some() => {
                 state.dock_tap = None;
                 state.dock_hold = None;
+                // it let nothing go: what it is on is not clicked, and an app that it dragged goes back
+                (state.dock_press, state.model.dock.held) = (None, None);
+                state.dirty = true;
                 if state.fy_pull.is_some() {
                     state.pull_released();
                     state.touch_lifted();
@@ -6766,12 +6775,19 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
             }
             wl_pointer::Event::Leave { .. } => {
                 state.hold_toast(None);
+                // a button that is down keeps the pointer where it is: it was taken away (the lock screen), and its release is never
+                // heard. The app goes back
+                if !state.finger_down() && state.dock_press.take().is_some() {
+                    state.model.dock.held = None;
+                    state.dirty = true;
+                }
                 if state.popup.is_none() {
                     state.tab_on = false;
                     state.tab_hover = false;
                 }
                 if let Some(i) = state.pointer_surface {
-                    if state.surfs.get(i).is_some_and(|s| matches!(s.kind, Kind::Dock | Kind::Taskbar)) {
+                    // (and off the list itself: beside a side dock it can be right under the bar, with no ground between)
+                    if state.surfs.get(i).is_some_and(|s| matches!(s.kind, Kind::Dock | Kind::Taskbar | Kind::Popup)) {
                         state.dock_hover = None;
                         if state.windows_popup_open() && state.preview_close.is_none() {
                             state.preview_close = Some(Instant::now() + Duration::from_millis(350));
@@ -7042,6 +7058,8 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                                     }
                                     let in_dock = state.surfs[i].kind == Kind::Dock && id != shell::TRASH_ID;
                                     if in_dock || state.model.pinned.contains(id) {
+                                        // (a finger's drag that the mouse's press ends, or the other way round)
+                                        state.dirty |= state.model.dock.held.take().is_some();
                                         state.dock_press = Some((id.clone(), state.pointer_pos, false));
                                         return;
                                     }
