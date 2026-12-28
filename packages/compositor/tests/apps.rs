@@ -5940,7 +5940,7 @@ fn one_press_answers_no_question_that_only_just_came_there() {
         let came = Instant::now();
         t.panel_call(l.open);
         t.wait(10, &format!("{what}: their buttons"), |t| t.lists(l, 3 * l.room));
-        let allow = t.buttons(l.area)[0];
+        let (allow, deny) = (t.buttons(l.area)[0], t.buttons(l.area)[2]);
         t.comp.must(&format!("pointer {} {}", allow.0, allow.1));
         let at = t.pressed((&mut q[5], "Question 0"), came, MOMENT, &format!("{what}: a click"), &click);
         let what_next = format!("{what}: a click where the next one slid in");
@@ -5951,7 +5951,10 @@ fn one_press_answers_no_question_that_only_just_came_there() {
         // one that comes takes the place of the one that is meant
         std::thread::sleep(MOMENT);
         let came = Instant::now();
-        let mut new = t.ask("Asks last", "Question 6", &ALLOW_OR_DENY);
+        let mut new = t.ask("Asks last", "Question 6", &["allow=Allow", "deny=Deny"]);
+        // (it is kept before it is drawn: until then a click is for the one that is still to be seen there, which has a third button)
+        let third = |t: &Asked| t.buttons(l.area).iter().any(|b| (b.0 - deny.0).abs() < 14 && (b.1 - deny.1).abs() < 14);
+        t.wait(10, &format!("{what}: the new one on top"), |t| !third(t));
         t.pressed((&mut new, "Question 6"), came, MOMENT, &format!("{what}: a click as a new one comes"), &click);
         assert!(t.waits(&mut q[2]), "{what}: the one it shifted: {}", q[2].log());
         // a row above it opens out
