@@ -65,7 +65,10 @@ for every graphics card, startup apps, users, details and services: [packages/ta
 ## Event Viewer
 
 The System, Application, Security and Setup logs, the kernel's messages and a log for each desktop program and service, with
-levels, filters, an entry's details, live tail and export: [packages/events](../packages/events/README.md).
+levels, filters, an entry's details, live tail and export; and Problems, each error and crash of the last 30 days once, with what is
+new since the last update: [packages/events](../packages/events/README.md).
+
+![The Event Viewer: Problems (made-up entries)](../assets/screenshots/events-problems.png)
 
 ![The Event Viewer: the System log (made-up entries)](../assets/screenshots/events.png)
 
