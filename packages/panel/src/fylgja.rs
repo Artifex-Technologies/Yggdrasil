@@ -284,7 +284,7 @@ pub fn parse_meminfo(m: &str) -> Option<(u64, u64)> {
 
 /// `text` in lines of at most `max` pixels, `most` of them: broken between words where it can be, a word longer than a line where
 /// the line ends; its own line breaks stay, but for those around it. With more than that "…" ends the last line. Whether there is.
-pub fn wrap(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32, most: usize) -> (Vec<String>, bool) {
+pub fn wrap(font: &paint::Face, size: f32, text: &str, max: f32, most: usize) -> (Vec<String>, bool) {
     let mut lines = vec![];
     let mut rest = text.trim();
     while !rest.is_empty() && lines.len() < most {
@@ -300,7 +300,7 @@ pub fn wrap(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32, most: usi
 }
 
 /// The first line of `text`, and what comes after it.
-fn first_line<'a>(font: &ab_glyph::FontVec, size: f32, text: &'a str, max: f32) -> (&'a str, &'a str) {
+fn first_line<'a>(font: &paint::Face, size: f32, text: &'a str, max: f32) -> (&'a str, &'a str) {
     // where a line may end: at any space but those that hold words together
     let space = |c: char| c != '\n' && c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}');
     let text = text.trim_start_matches(space);
@@ -1020,7 +1020,7 @@ pub fn ease(ms: u128) -> f32 {
 pub const SLIDE_MS: u128 = 170;
 
 /// `text` when it fits in `max` pixels, else as much of it as does with "…" after it.
-pub fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
+pub fn fit(font: &paint::Face, size: f32, text: &str, max: f32) -> String {
     let mut width = paint::Width::new(font, size);
     let mut end = 0;
     for (i, c) in text.char_indices() {
@@ -1846,7 +1846,7 @@ pub fn paint(
     let pad = 20.0;
     let (x0, inner) = (cx + pad, cw - 2.0 * pad);
     let d = &m.fylgja;
-    let centred = |pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, y: f32, c: Rgba, text: &str| {
+    let centred = |pix: &mut Pixmap, font: &paint::Face, size: f32, y: f32, c: Rgba, text: &str| {
         let tw = paint::text_width(font, size * s, text);
         paint::draw_text(pix, font, size * s, (cx + cw / 2.0) * s - tw / 2.0, y * s, c, text);
     };

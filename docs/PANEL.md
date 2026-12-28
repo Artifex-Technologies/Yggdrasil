@@ -82,9 +82,29 @@ The start menu, its folders and its search list the desktop entries of `XDG_DATA
   one takes the app away. A broken file is passed over, and so is an entry without a command.
 - Two apps of one name are listed once when they start the same command. Otherwise both are there, with where each comes from:
   "Files (Flatpak)" and "Files (system)", or the program's name when the source is the same.
-- Names are in the language of the session when the entry has them in it. A name the panel's font has no letters for stays as it
-  is for every language. The search finds an app by both names.
+- Names are in the language of the session when the entry has them in it. A name in letters that no
+  installed font has stays as it is for every language. The search finds an app by both names.
 - An app is started on a thread of its own: a launcher that takes its time holds nothing up.
+
+## Text in every script
+
+The system's font has the letters of a few scripts only: Atkinson Hyperlegible has neither Greek nor Cyrillic, and few fonts have
+Arabic, Hebrew or Chinese. Until YGG-621 the panel drew a box for each letter that was missing, in names, notifications and song
+titles.
+
+- **A letter that is missing comes from another installed font** (`packages/panel/src/letters.rs`). fontconfig names it the first
+  time a letter of that script is drawn (about 10 ms), at most 40 times in each weight. The file is mapped into memory, so only
+  what is drawn is read. Chinese, Japanese and Korean need a font such as `noto-fonts-cjk`; where none is installed the boxes
+  stay, as they do for colored emoji.
+- **Letters that join or stand on each other** (Arabic, Hindi, Thai, an accent by itself) are placed by HarfBuzz' rules
+  (harfrust).
+- **Arabic and Hebrew run from right to left**, numbers and Latin names between them do not (Unicode's rules, unicode-bidi). A
+  name that is too long is cut at its own end, which is on the left there. The signs that only turn text round are passed over,
+  so a file's name cannot seem to end in something else.
+- **Latin text takes the way it always took**, letter by letter, and costs what it did. The last texts of other scripts are kept
+  as they were set, up to 512.
+
+The tests draw with two made-up fonts of plain bars (`packages/panel/tests/letters`), and look for the installed ones too.
 
 ## The wallpaper
 

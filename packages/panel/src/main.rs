@@ -32,6 +32,7 @@ mod folders;
 mod foldlist;
 mod follow;
 mod fylgja;
+mod letters;
 mod lowspace;
 mod media;
 mod notify;

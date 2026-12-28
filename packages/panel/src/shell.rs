@@ -778,7 +778,7 @@ fn block_height(b: &crate::addons::Block, first: bool) -> f32 {
 
 /// A countdown in fixed-width cells, so the digits do not shift as they change. Returns its width.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
-fn draw_clock(pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, cx: f32, cy: f32, c: Rgba, text: &str, s: f32) {
+fn draw_clock(pix: &mut Pixmap, font: &paint::Face, size: f32, cx: f32, cy: f32, c: Rgba, text: &str, s: f32) {
     let cell = "0123456789".chars().map(|d| paint::text_width(font, size * s, &d.to_string())).fold(0.0, f32::max);
     let colon = paint::text_width(font, size * s, ":");
     let total: f32 = text
@@ -1320,20 +1320,17 @@ pub fn pinned_apps(m: &Model) -> Vec<&App> {
     m.pinned.iter().filter_map(|id| m.apps.iter().find(|a| &a.id == id && !a.no_display)).collect()
 }
 
-/// `text` cut with an ellipsis to fit `max` logical pixels.
-fn fit_text(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
-    if paint::text_width(font, size, text) <= max {
-        return text.to_string();
+/// `text` cut with an ellipsis to fit `max` logical pixels, and no space before the ellipsis.
+pub fn fit_text(font: &paint::Face, size: f32, text: &str, max: f32) -> String {
+    let cut = crate::fylgja::fit(font, size, text, max);
+    if cut == text {
+        return cut;
     }
-    let mut t: String = text.to_string();
-    while !t.is_empty() && paint::text_width(font, size, &format!("{t}…")) > max {
-        t.pop();
-    }
-    format!("{}…", t.trim_end())
+    format!("{}…", cut.trim_end_matches('…').trim_end())
 }
 
 /// An app's name, with where it comes from when another has the same: that part stays when the name has to be cut.
-fn fit_name(font: &ab_glyph::FontVec, size: f32, app: &App, max: f32) -> String {
+fn fit_name(font: &paint::Face, size: f32, app: &App, max: f32) -> String {
     if app.from.is_empty() {
         return fit_text(font, size, &app.name, max);
     }
@@ -1431,7 +1428,7 @@ pub fn paint_start(
     rr(pix, cx, cy, cw, ch, 14.0, pal.bg);
     paint::stroke_rounded(pix, (cx + 0.5) * s, (cy + 0.5) * s, (cw - 1.0) * s, (ch - 1.0) * s, 14.0 * s, s, pal.border);
     let mut hits: Vec<StartHit> = vec![];
-    let text = |pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, x: f32, y: f32, c: Rgba, t: &str| {
+    let text = |pix: &mut Pixmap, font: &paint::Face, size: f32, x: f32, y: f32, c: Rgba, t: &str| {
         paint::draw_text(pix, font, size * s, x * s, y * s, c, t);
     };
 
@@ -1684,7 +1681,7 @@ pub fn paint_start_folders(
     };
     let rr =
         |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba| paint::fill_rounded(pix, x * s, y * s, w * s, h * s, r * s, c);
-    let text = |pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, x: f32, y: f32, c: Rgba, t: &str| {
+    let text = |pix: &mut Pixmap, font: &paint::Face, size: f32, x: f32, y: f32, c: Rgba, t: &str| {
         paint::draw_text(pix, font, size * s, x * s, y * s, c, t)
     };
     let card = |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32| {

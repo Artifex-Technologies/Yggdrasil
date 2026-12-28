@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use ab_glyph::{point, Font, FontVec, GlyphId, PxScale, PxScaleFont, ScaleFont, VariableFont};
+use ab_glyph::{Font, PxScale, ScaleFont};
 use resvg::tiny_skia::{self, Color, FillRule, IntRect, Paint, Path as SkPath, PathBuilder, Pixmap, Transform};
 
+pub use crate::letters::{text_width, Face, Width};
 use crate::tones;
 
 pub type Rgba = (u8, u8, u8, u8);
@@ -423,13 +424,13 @@ pub fn fill_polygon(pix: &mut Pixmap, pts: &[(f32, f32)], c: Rgba) {
 // ---------------------------------------------------------------- fonts
 
 pub struct Fonts {
-    pub regular: FontVec,
-    pub bold: FontVec,
+    pub regular: Face,
+    pub bold: Face,
     /// Another one each time they are loaded, for the keys (drawn.rs).
     pub id: u64,
 }
 
-fn fc_match(pattern: &str) -> Option<PathBuf> {
+pub fn fc_match(pattern: &str) -> Option<PathBuf> {
     let out = std::process::Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
     let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
     p.is_file().then_some(p)
@@ -438,99 +439,45 @@ fn fc_match(pattern: &str) -> Option<PathBuf> {
 impl Fonts {
     /// The system's sans-serif font (the chosen one, or Atkinson Hyperlegible by default), regular and bold.
     pub fn load() -> Option<Fonts> {
-        // a variable font (one file for every weight) at the weight asked for; its file's own default need not be regular
-        let load = |pat: &str, weight: f32| -> Option<FontVec> {
-            let mut f = FontVec::try_from_vec(std::fs::read(fc_match(pat)?).ok()?).ok()?;
-            f.set_variation(b"wght", weight);
-            Some(f)
-        };
-        let regular = load("sans-serif", 400.0)?;
-        let bold = load("sans-serif:bold", 700.0).or_else(|| load("sans-serif", 400.0))?;
+        let regular = Face::load("sans-serif", false)?;
+        let bold = Face::load("sans-serif:bold", true).or_else(|| Face::load("sans-serif", false))?;
         Some(Fonts { regular, bold, id: crate::drawn::next() })
     }
 
-    /// Whether the font has every letter of a text (else it draws boxes).
+    /// Whether every letter of a text can be drawn, with this font or another that is installed (else there are boxes).
     pub fn can_draw(&self, text: &str) -> bool {
-        text.chars().all(|c| self.regular.glyph_id(c).0 != 0)
+        self.regular.has(text)
     }
-}
-
-/// The width of a text in pixels as it grows, a character at a time.
-pub struct Width<'a> {
-    font: PxScaleFont<&'a FontVec>,
-    last: Option<GlyphId>,
-    sum: f32,
-}
-
-impl Width<'_> {
-    pub fn new(font: &FontVec, size: f32) -> Width<'_> {
-        Width { font: font.as_scaled(PxScale::from(size)), last: None, sum: 0.0 }
-    }
-
-    /// How wide it is with `c` after it, which is not added.
-    pub fn with(&self, c: char) -> f32 {
-        self.to(self.font.glyph_id(c))
-    }
-
-    /// Adds `c`: how wide it is with it.
-    pub fn push(&mut self, c: char) -> f32 {
-        let g = self.font.glyph_id(c);
-        self.sum = self.to(g);
-        self.last = Some(g);
-        self.sum
-    }
-
-    fn to(&self, g: GlyphId) -> f32 {
-        self.sum + self.last.map_or(0.0, |l| self.font.kern(l, g)) + self.font.h_advance(g)
-    }
-}
-
-pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
-    let mut w = Width::new(font, size);
-    s.chars().fold(0.0, |_, c| w.push(c))
 }
 
 /// Draw `s` with its left edge at `x` and the text vertically centred on `cy`. Returns the width.
-pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c: Rgba, s: &str) -> f32 {
+pub fn draw_text(pix: &mut Pixmap, font: &Face, size: f32, x: f32, cy: f32, c: Rgba, s: &str) -> f32 {
     #[cfg(test)]
     crate::readable::look(pix, (x, cy, text_width(font, size, s), size), c, s);
     let f = font.as_scaled(PxScale::from(size));
     let baseline = cy + (f.ascent() + f.descent()) / 2.0;
-    let mut cursor = x;
-    let mut prev = None;
     let (pw, ph) = (pix.width() as i32, pix.height() as i32);
-    for ch in s.chars() {
-        let mut g = f.scaled_glyph(ch);
-        if let Some(p) = prev {
-            cursor += f.kern(p, g.id);
-        }
-        g.position = point(cursor, baseline);
-        let adv = f.h_advance(g.id);
-        prev = Some(g.id);
-        if let Some(o) = font.outline_glyph(g) {
-            let b = o.px_bounds();
-            let pixels = pix.pixels_mut();
-            o.draw(|gx, gy, cov| {
-                let px = b.min.x as i32 + gx as i32;
-                let py = b.min.y as i32 + gy as i32;
-                if px < 0 || py < 0 || px >= pw || py >= ph || cov <= 0.0 {
-                    return;
-                }
-                let a = cov * c.3 as f32 / 255.0;
-                let idx = (py * pw + px) as usize;
-                let d = pixels[idx];
-                let blend = |src: u8, dst: u8| ((src as f32 * a) + dst as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
-                let na = ((a * 255.0) + d.alpha() as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
-                // The pixmap stores premultiplied colour: premultiply the source by `a` (done in blend).
-                let r = blend(c.0, d.red()).min(na);
-                let g2 = blend(c.1, d.green()).min(na);
-                let bl = blend(c.2, d.blue()).min(na);
-                pixels[idx] = tiny_skia::PremultipliedColorU8::from_rgba(r, g2, bl, na).unwrap_or(d);
-            });
-        }
-        cursor += adv;
-    }
-    cursor - x
+    crate::letters::outlines(font, size, (x, baseline), s, &mut |o| {
+        let b = o.px_bounds();
+        let pixels = pix.pixels_mut();
+        o.draw(|gx, gy, cov| {
+            let px = b.min.x as i32 + gx as i32;
+            let py = b.min.y as i32 + gy as i32;
+            if px < 0 || py < 0 || px >= pw || py >= ph || cov <= 0.0 {
+                return;
+            }
+            let a = cov * c.3 as f32 / 255.0;
+            let idx = (py * pw + px) as usize;
+            let d = pixels[idx];
+            let blend = |src: u8, dst: u8| ((src as f32 * a) + dst as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+            let na = ((a * 255.0) + d.alpha() as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+            // The pixmap stores premultiplied colour: premultiply the source by `a` (done in blend).
+            let r = blend(c.0, d.red()).min(na);
+            let g2 = blend(c.1, d.green()).min(na);
+            let bl = blend(c.2, d.blue()).min(na);
+            pixels[idx] = tiny_skia::PremultipliedColorU8::from_rgba(r, g2, bl, na).unwrap_or(d);
+        });
+    })
 }
 
 // ---------------------------------------------------------------- icons
