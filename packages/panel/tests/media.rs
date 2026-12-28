@@ -567,7 +567,8 @@ fn seeked(us: i64) -> Vec<u8> {
 #[test]
 fn a_file_that_comes_early_is_closed_too() {
     let mut odd = seeked(1);
-    odd[2] |= 0x80;
+    // (no field of the header may have the number 0)
+    odd[16] = 0;
     let (mut kept, sent) = UnixStream::pair().unwrap();
     let heard = hears_at_once(&[odd, seeked(2), seeked(3)], sent);
     for us in [2, 3] {
