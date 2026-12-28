@@ -5989,7 +5989,7 @@ fn one_press_answers_no_question_that_only_just_came_there() {
         let came = Instant::now();
         t.panel_call(l.open);
         t.wait(10, &format!("{what}: their buttons"), |t| t.lists(l, 3 * l.room));
-        let allow = t.buttons(l.area)[0];
+        let (allow, deny) = (t.buttons(l.area)[0], t.buttons(l.area)[2]);
         t.comp.must(&format!("pointer {} {}", allow.0, allow.1));
         let at = t.pressed((&mut q[5], "Question 0"), came, MOMENT, &format!("{what}: a click"), &click);
         let what_next = format!("{what}: a click where the next one slid in");
@@ -6000,7 +6000,10 @@ fn one_press_answers_no_question_that_only_just_came_there() {
         // one that comes takes the place of the one that is meant
         std::thread::sleep(MOMENT);
         let came = Instant::now();
-        let mut new = t.ask("Asks last", "Question 6", &ALLOW_OR_DENY);
+        let mut new = t.ask("Asks last", "Question 6", &["allow=Allow", "deny=Deny"]);
+        // (it is kept before it is drawn: until then a click is for the one that is still to be seen there, which has a third button)
+        let third = |t: &Asked| t.buttons(l.area).iter().any(|b| (b.0 - deny.0).abs() < 14 && (b.1 - deny.1).abs() < 14);
+        t.wait(10, &format!("{what}: the new one on top"), |t| !third(t));
         t.pressed((&mut new, "Question 6"), came, MOMENT, &format!("{what}: a click as a new one comes"), &click);
         assert!(t.waits(&mut q[2]), "{what}: the one it shifted: {}", q[2].log());
         // a row above it opens out
@@ -8017,6 +8020,8 @@ fn what_is_seldom_open_shows_what_is_there_now() {
         std::fs::write(dir.join("home/.config/yggdrasil/wallpapers.conf"), walls).unwrap();
     });
     let count = |d: &Drawn, name: &str| d.pictures().get(&format!("{name} HEADLESS-1")).copied().unwrap_or(0);
+    // (a picture that nothing here asked for counts as well: what is done next brings back nothing that was shown before, as in
+    // `every_surface_shows_what_is_there_now`)
     let draws = |d: &Drawn, surface: &str, does: &dyn Fn()| {
         let before = count(d, surface);
         does();
@@ -8062,6 +8067,7 @@ fn what_is_seldom_open_shows_what_is_there_now() {
     }
     draws(&d, "confirm", &|| {});
     d.comp.must("key Escape");
+    d.comp.wait(LONG, "the question gone", |c| layer(&c.layers(), "yggdrasil-confirm").is_none());
     at(&d, 640, 300);
 
     // the list of an app's windows, while one gets another name
@@ -8084,11 +8090,23 @@ fn what_is_seldom_open_shows_what_is_there_now() {
     // a folder of wallpapers goes while the folders are listed (nothing tells the panel: it looks again each second)
     draws(&d, "notch", &|| d.call(&["ShowFylgja", "u", "4"]));
     d.at_rest();
-    at(&d, 780, layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13);
-    draws(&d, "notch", &|| _ = d.comp.must("click"));
+    let folders = layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13;
+    // what is to be seen under that button
+    let list = |c: &Compositor| {
+        let screen = c.screenshot("HEADLESS-1");
+        let dots = (folders as usize + 20..600).flat_map(|y| (400..880).map(move |x| (x, y)));
+        dots.map(|(x, y)| screen.at(x, y)).collect::<Vec<_>>()
+    };
+    let shut = list(&d.comp);
+    at(&d, 780, folders);
+    d.comp.must("click");
+    d.comp.wait(LONG, "the list of folders", |c| list(c) != shut);
     d.at_rest();
-    draws(&d, "notch", &|| std::fs::remove_dir(home.join("Walls")).unwrap());
-    draws(&d, "notch", &|| std::fs::create_dir(home.join("Walls")).unwrap());
+    let there = list(&d.comp);
+    std::fs::remove_dir(home.join("Walls")).unwrap();
+    d.comp.wait(LONG, "a folder gone in the list", |c| list(c) != there);
+    std::fs::create_dir(home.join("Walls")).unwrap();
+    d.comp.wait(LONG, "the folder back in the list", |c| list(c) == there);
     closed(&d, &["ShowFylgja", "u", "4"]);
 
     // what there is no room for on the bar, listed behind its arrow
@@ -8097,18 +8115,18 @@ fn what_is_seldom_open_shows_what_is_there_now() {
         d.comp.must("click");
         d.comp.wait(LONG, "the card closed", |_| !d.popup());
     };
-    let menus = count(&d, "menu");
-    let arrow = (700..1270).step_by(12).find(|x| {
-        at(&d, *x, 14);
-        d.comp.must("click");
-        d.at_rest();
-        let listed = count(&d, "menu") > menus;
-        if !listed && d.popup() {
-            away(&d);
-        }
-        listed
+    // (it has a dot, the only thing in amber on the bar: one add-on behind it asks for attention)
+    let bar = layer(&d.comp.layers(), "yggdrasil-panel").cloned().unwrap().size;
+    let dot = Cell::new(None);
+    d.comp.wait(LONG, "the arrow's dot", |c| {
+        let screen = c.screenshot("HEADLESS-1");
+        dot.set((0..bar.0).find(|x| (0..bar.1).any(|y| screen.at(*x as usize, y as usize) == WARN)));
+        dot.get().is_some()
     });
-    assert!(arrow.is_some(), "no arrow on the bar: {}", d.p.log());
+    draws(&d, "menu", &|| {
+        at(&d, dot.get().unwrap() - 4, bar.1 / 2);
+        d.comp.must("click");
+    });
     draws(&d, "menu", &|| {
         for id in ["weather", "updates", "trash", "timer", "health", "controllers", "agents"] {
             puts(&format!(".local/state/yggdrasil/{id}.json"), r#"{"text": "another text of it", "state": "ok"}"#);
@@ -8128,7 +8146,7 @@ fn what_is_seldom_open_shows_what_is_there_now() {
         c.focus().starts_with("layer\tyggdrasil-toast\t")
     });
     draws(&d, "toast", &|| _ = d.comp.must("type on"));
-    draws(&d, "toast", &|| _ = d.comp.must("key BackSpace"));
+    draws(&d, "toast", &|| ["key BackSpace", "type s"].iter().for_each(|k| _ = d.comp.must(k)));
     assert!(d.p.running(), "the panel is still running: {}", d.p.log());
 }
 
