@@ -26,6 +26,7 @@ use yggdrasil_conf::wallpapers;
 
 pub const SECTIONS: [&str; 6] = ["Controls", "Today", "Stats", "Notifications", "Wallpaper", "Power"];
 pub const CONTROLS: usize = 0;
+pub const STATS: usize = 2;
 pub const NOTIFS: usize = 3;
 pub const WALLPAPER: usize = 4;
 const POWER: usize = 5;
@@ -77,7 +78,7 @@ pub const DOWN: u32 = 108;
 /// What a key does in the notch (`key_act`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAct {
-    /// The keyboard focus goes to this section's title.
+    /// The keyboard focus goes to this section's title, or to the button in Stats (`TASKS`).
     Focus(usize),
     /// This section opens (its title keeps the focus).
     Open(usize),
@@ -85,7 +86,30 @@ pub enum KeyAct {
     CloseDropDown,
     /// The notch closes.
     Close,
+    /// Task Manager opens, and the notch closes.
+    TaskManager,
     Nothing,
+}
+
+/// The keyboard is on the button in Stats that opens Task Manager: the place after the last title (`FyState::focus`).
+pub const TASKS: usize = SECTIONS.len();
+
+/// Whether Stats shows its button for Task Manager: only when that is installed (and with the readings, as all of Stats).
+pub fn has_tasks(m: &Model, section: Option<usize>) -> bool {
+    section == Some(STATS) && m.fylgja.task_manager && m.fylgja.stats.ready
+}
+
+/// What `key` does in the open notch while Stats shows its button (`has_tasks`): Down goes from the titles to the button, as it goes
+/// into the notifications, Up and Tab go back to the title, Enter or Space presses it. Every other key does what it does on the title
+/// of Stats, and with the keyboard on a title what it always does (`key_act`).
+pub fn stats_key(st: &FyState, key: u32, shift: bool) -> KeyAct {
+    match (st.focus == Some(TASKS), key) {
+        (false, DOWN) => KeyAct::Focus(TASKS),
+        (false, _) => key_act(st, true, key, shift),
+        (true, ENTER | KP_ENTER | SPACE) => KeyAct::TaskManager,
+        (true, UP | TAB) => KeyAct::Focus(STATS),
+        (true, _) => key_act(&FyState { focus: Some(STATS), ..st.clone() }, true, key, shift),
+    }
 }
 
 /// What `key` (an evdev key code, as Wayland sends it) does with the notch in state `st`; `titles` is whether the section
@@ -180,6 +204,8 @@ pub struct FyData {
     /// The Stats section: its readings, which list of apps it shows, and the speed test.
     pub stats: crate::stats::StatsSnap,
     pub top_ram: bool,
+    /// Whether Task Manager is installed (asked as the notch opens).
+    pub task_manager: bool,
     pub speed: Arc<Mutex<crate::stats::Speed>>,
     /// Night Light's settings, as the Controls show them (yggdrasil_conf::nightlight keeps them in nightlight.conf).
     pub night: nightlight::Settings,
@@ -859,6 +885,8 @@ pub enum FAct {
     /// Stats: show the apps using the most RAM instead of CPU, or the other way.
     TopToggle,
     SpeedTest,
+    /// Stats: opens Task Manager and closes the notch.
+    TaskManager,
     /// The Windows-style layout's quick settings (quick.rs).
     Quick(crate::quick::QAct),
 }
@@ -965,7 +993,7 @@ pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
     if st.open {
         return match st.section {
             0 => (440.0, controls_height(m, st)),
-            2 => (crate::stats::CARD_W, crate::stats::card_h(m)),
+            STATS => (crate::stats::CARD_W, crate::stats::card_h(m)),
             NOTIFS => (440.0, NOTIFS_H),
             WALLPAPER => (440.0, wallpaper_height(m, st)),
             _ => (440.0, 192.0),
@@ -1761,7 +1789,7 @@ impl Meanwhile {
                 },
                 ..Default::default()
             },
-            2 if st.open => Meanwhile { speed: crate::stats::speed_words(m, now), ..Default::default() },
+            STATS if st.open => Meanwhile { speed: crate::stats::speed_words(m, now), ..Default::default() },
             _ => Meanwhile::default(),
         }
     }
@@ -1770,8 +1798,8 @@ impl Meanwhile {
 /// What it is drawn from: the section that shows, and nothing of the others.
 pub fn key(k: &mut Key, m: &Model, st: &FyState, slide: f32, now: &Moment, meanwhile: &Meanwhile) {
     let d = &m.fylgja;
-    // (what the keyboard is on is shown by the bar, and nothing shows that it stays)
-    let FyState { section, open, pinned: _, picker, mixer, night, wall_menu, focus: _ } = st;
+    // (which title the keyboard is on is shown by the bar, and nothing shows that it stays)
+    let FyState { section, open, pinned: _, picker, mixer, night, wall_menu, focus } = st;
     k.add(((section, open, picker, mixer, night, wall_menu), slide, &d.media, &d.art));
     if !st.open {
         return;
@@ -1779,7 +1807,7 @@ pub fn key(k: &mut Key, m: &Model, st: &FyState, slide: f32, now: &Moment, meanw
     match st.section {
         0 => _ = k.add((&d.snap, &d.night, &m.status.net)),
         1 => _ = k.add((&m.clock_secs, m.today, m.wins.iter().filter(|w| w.listed()).count())),
-        2 => crate::stats::key(k, m, &meanwhile.speed),
+        STATS => crate::stats::key(k, m, &meanwhile.speed, *focus == Some(TASKS)),
         NOTIFS => crate::notify::list_key(k, &m.notifs, now.secs),
         WALLPAPER => _ = k.add((&d.walls, d.wall_page, &d.wall_current, &d.wall_conf, (&meanwhile.thumbs, &meanwhile.folders))),
         POWER => _ = k.add(m.hibernate),
@@ -1868,7 +1896,7 @@ pub fn paint(
             let open = m.wins.iter().filter(|w| w.listed()).count();
             centred(pix, &fonts.regular, 12.5, top + 108.0, dim(), &format!("{open} window{} open", if open == 1 { "" } else { "s" }));
         }
-        2 => crate::stats::paint(pix, s, m, card, pointer, at.at, fonts, icons, &mut hits),
+        STATS => crate::stats::paint(pix, s, m, card, st.focus == Some(TASKS), pointer, at.at, fonts, icons, &mut hits),
         NOTIFS => {
             let area = (x0, cy + 14.0, inner, list_h);
             let now = at.secs;
@@ -2251,6 +2279,83 @@ mod tests {
         m.notch_tab = Some(1);
         let (update, _) = crate::a11y::tree(&m, &[], None);
         assert!(!update.nodes.iter().any(|(_, n)| n.description() == Some("Wallpaper")));
+    }
+
+    /// YGG-673: Stats has a button for Task Manager when that is installed, and only then: along the bottom, inside the card, over
+    /// nothing else that is clicked, and ringed while the keyboard is on it.
+    #[test]
+    fn stats_has_a_button_for_task_manager_when_that_is_installed() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut m = model();
+        (m.notch_tab, m.fylgja.stats.ready) = (Some(STATS), true);
+        let mut draw = |m: &Model, focus: Option<usize>| {
+            let mut pix = Pixmap::new(800, 500).unwrap();
+            let st = FyState { section: STATS, open: true, focus, ..Default::default() };
+            let (card, hits) = paint(&mut pix, 1.0, m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);
+            (pix, card, hits)
+        };
+        let (_, without, hits) = draw(&m, None);
+        assert!(!hits.iter().any(|h| h.act == FAct::TaskManager), "not installed");
+        m.fylgja.task_manager = true;
+        let (plain, card, hits) = draw(&m, None);
+        let all: Vec<_> = hits.iter().filter(|h| h.act == FAct::TaskManager).map(|h| h.rect).collect();
+        let [(x, y, w, h)] = all[..] else { panic!("one button: {all:?}") };
+        assert!(card.3 > without.3 && x >= card.0 && x + w <= card.0 + card.2 && y + h <= card.1 + card.3, "{all:?} in {card:?}");
+        for o in hits.iter().filter(|h| h.act != FAct::TaskManager) {
+            assert!(o.rect.1 + o.rect.3 <= y, "{o:?} lies over {all:?}");
+        }
+        assert!(plain.data() == draw(&m, Some(STATS)).0.data(), "the title's ring is the bar's");
+        assert!(plain.data() != draw(&m, Some(TASKS)).0.data(), "the keyboard on the button shows");
+        let said = |m: &Model, focus: Option<usize>| {
+            let (mut k, st) = (Key::new(), FyState { section: STATS, open: true, focus, ..Default::default() });
+            key(&mut k, m, &st, 1.0, &Moment::now(), &Meanwhile::default());
+            k.done()
+        };
+        assert!(said(&m, Some(TASKS)) != said(&m, None), "so it is drawn again");
+    }
+
+    /// Down goes from the titles to the button, Up and Tab back, Enter and Space press it; every other key does what it does on the
+    /// title of Stats.
+    #[test]
+    fn the_keys_reach_the_button_in_stats() {
+        let on = |focus: Option<usize>| FyState { section: STATS, open: true, focus, ..Default::default() };
+        for title in [None, Some(STATS), Some(4)] {
+            assert_eq!(stats_key(&on(title), DOWN, false), KeyAct::Focus(TASKS), "from {title:?}");
+            for key in [ESC, TAB, ENTER, SPACE, HOME, END, LEFT, RIGHT, UP] {
+                assert_eq!(stats_key(&on(title), key, false), key_act(&on(title), true, key, false), "{key} from {title:?}");
+            }
+        }
+        for key in [ENTER, KP_ENTER, SPACE] {
+            assert_eq!(stats_key(&on(Some(TASKS)), key, false), KeyAct::TaskManager);
+        }
+        for (key, shift) in [(UP, false), (TAB, false), (TAB, true)] {
+            assert_eq!(stats_key(&on(Some(TASKS)), key, shift), KeyAct::Focus(STATS));
+        }
+        let rest = [(LEFT, KeyAct::Focus(1)), (RIGHT, KeyAct::Focus(3)), (HOME, KeyAct::Focus(0)), (END, KeyAct::Focus(5))];
+        for (key, does) in rest.into_iter().chain([(ESC, KeyAct::Close), (DOWN, KeyAct::Nothing), (30, KeyAct::Nothing)]) {
+            assert_eq!(stats_key(&on(Some(TASKS)), key, false), does, "{key}");
+        }
+    }
+
+    /// A screen reader finds the button while it shows, presses it, and is on it when the keyboard is.
+    #[test]
+    fn a_reader_reaches_the_button_in_stats() {
+        let press = crate::shell::Action::Quick(FAct::TaskManager);
+        let mut m = model();
+        (m.fylgja.stats.ready, m.fylgja.task_manager, m.notch_focus) = (true, true, Some(TASKS));
+        for (tab, installed, there) in
+            [(Some(STATS), true, true), (Some(STATS), false, false), (Some(CONTROLS), true, false), (None, true, false)]
+        {
+            (m.notch_tab, m.fylgja.task_manager) = (tab, installed);
+            let (update, actions) = crate::a11y::tree(&m, &[], None);
+            let button = update.nodes.iter().find(|(_, n)| n.label() == Some("Open Task Manager")).map(|(id, _)| *id);
+            assert_eq!(button.is_some(), there, "{tab:?}, installed {installed}");
+            assert_eq!(button.and_then(|id| actions.get(&id.0)), there.then_some(&press));
+            assert_eq!(button == Some(update.focus), there, "the focus");
+            let listed = |id| update.nodes.iter().any(|(_, n)| n.children().contains(&id));
+            assert!(button.is_none_or(listed), "it hangs in the tree");
+        }
     }
 
     /// YGG-550: a text in lines no wider than their room: broken between words, a word longer than a line where the line ends, the
