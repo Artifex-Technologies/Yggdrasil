@@ -366,6 +366,105 @@ fn a_drag_whose_program_goes_away_ends_with_its_closed_hand() {
     comp.must("release");
 }
 
+/// The window under a drag closes with the mouse or the finger at rest, after it said that it takes the drop, and the button or the
+/// finger is let go there: nothing takes the drop, so the dragging program is told that its drag is cancelled. It heard that the drop
+/// was made and waited for good (YGG-654).
+#[test]
+fn a_drag_let_go_where_a_window_was_is_cancelled() {
+    let _l = limit(60, "a drop where a window was");
+    for finger in [false, true] {
+        log(|l| *l = Default::default());
+        let comp = Compositor::start(&["--size", "1000x600"]);
+        let mut s = comp.connect();
+        let (_sk, _sp) = s.input();
+        let sw = s.window("test.source", "Source");
+        s.draw(&sw, (300, 200), 0xff0000ff);
+        let mut t = comp.connect();
+        let tw = t.window("test.target", "Target");
+        t.draw(&tw, (300, 200), 0xff00ff00);
+        comp.must(&format!("place {} 50 100 300 200", id_of(&comp, "test.source")));
+        comp.must(&format!("place {} 600 100 300 200", id_of(&comp, "test.target")));
+        s.roundtrip();
+        t.roundtrip();
+        let (si, ti) = (comp.window("test.source").unwrap(), comp.window("test.target").unwrap());
+        let _tdev = data_device(&mut t);
+        let mut _touch = None;
+        let (x, y) = (ti.at.0 + 150, ti.at.1 + 100);
+        if finger {
+            let (fx, fy) = (si.at.0 + 100, si.at.1 + 100);
+            // the first touch gives the seat its touch; the program then takes it
+            comp.must(&format!("touch-down 0 {fx} {fy}"));
+            comp.must("touch-up 0");
+            s.until("the seat has touch", |st| st.seat_caps & 4 != 0);
+            _touch = Some(s.seat.get_touch(&s.qh, Finger));
+            s.roundtrip();
+            comp.must(&format!("touch-down 1 {fx} {fy}"));
+            until(&mut [&mut s], "the finger down", |l| l.touched.is_some());
+            start_drag(&mut s, &sw, MIME, log(|l| l.touched.unwrap()), None);
+            comp.must(&format!("touch-move 1 {x} {y}"));
+        } else {
+            drag_from(&comp, &mut s, &sw, si.at, MIME);
+            comp.must(&format!("pointer {x} {y}"));
+        }
+        // the receiver takes it
+        until(&mut [&mut s, &mut t], "the receiver offered the drag", |l| l.entered.is_some() && l.mimes.iter().any(|m| m == MIME));
+        let (serial, offer) = log(|l| l.entered.clone()).unwrap();
+        offer.accept(serial, Some(MIME.into()));
+        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        t.roundtrip();
+        until(&mut [&mut s], "the dragging program told the choice", |l| l.action == Some(DndAction::Copy));
+
+        // its window closes, the program goes on
+        tw.toplevel.destroy();
+        tw.xdg.destroy();
+        tw.surface.destroy();
+        t.roundtrip();
+        comp.wait(5, "the window gone", |c| c.window("test.target").is_none());
+        comp.must(if finger { "touch-up 1" } else { "release" });
+        until(&mut [&mut s, &mut t], "the dragging program told the drag is cancelled", |l| l.cancelled);
+        t.roundtrip();
+        assert!(!log(|l| l.finished || l.dropped), "nothing took the drop (finger: {finger})");
+    }
+}
+
+/// The same with the window of an X11 program that goes on: it said that it takes the drop, and closes that window.
+#[test]
+fn a_drag_let_go_where_an_x11_programs_window_was_is_cancelled() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a drop where an X11 program's window was");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = X11::connect(&display);
+    let win = x.window(b"x11target\0X11target\0", EventMask::NO_EVENT);
+    x.conn.change_property32(PropMode::REPLACE, win, x.aware, AtomEnum::ATOM, &[XDND]).unwrap();
+    x.conn.flush().unwrap();
+    comp.wait(10, "the X11 window managed", |c| c.window("X11target").is_some());
+    place_x11(&comp, "X11target", (600, 100));
+    let mut s = comp.connect();
+    let (_sk, _sp) = s.input();
+    let sw = s.window("test.source", "Source");
+    s.draw(&sw, (300, 200), 0xff0000ff);
+    comp.must(&format!("place {} 50 100 300 200", id_of(&comp, "test.source")));
+    s.roundtrip();
+    let (si, xi) = (comp.window("test.source").unwrap(), comp.window("X11target").unwrap());
+    drag_from(&comp, &mut s, &sw, si.at, URI_MIME);
+    x11_drawn(&comp, xi.at);
+    comp.must(&format!("pointer {} {}", xi.at.0 + 150, xi.at.1 + 100));
+    let source = x.message(&mut [&mut s], x.enter, "XdndEnter")[0];
+    x.message(&mut [&mut s], x.position, "XdndPosition");
+    x.send(source, x.status, [win, 1, 0, 0, x.copy]);
+    until(&mut [&mut s], "the dragging program told the X11 program's choice", |l| l.action == Some(DndAction::Copy));
+
+    x.conn.destroy_window(win).unwrap();
+    x.conn.flush().unwrap();
+    comp.wait(10, "the X11 window gone", |c| c.window("X11target").is_none());
+    comp.must("release");
+    until(&mut [&mut s], "the dragging program told the drag is cancelled", |l| l.cancelled);
+    assert!(!log(|l| l.finished), "not finished: nothing took the drop");
+}
+
 /// A drag made with a finger, which the touchscreen then cancels (libinput's touch cancel: the touch was a palm, or the system
 /// took it for a gesture): the drag ends there. Its icon, drawn under the finger, goes with it, the dragging program is told it
 /// is cancelled, and the pointer is never the drag's closed hand (the mouse is not the drag's).
