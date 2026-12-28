@@ -143,6 +143,9 @@ fails otherwise.
    field (a chat app's notification that takes a typed reply, docs/NOTIFICATIONS.md) is a text field, "Reply to APP", with the
    app's grey text as its description and a "Send reply" button; a reader's click on the field puts typing there (checked by a
    unit test of the tree, not with Orca).
+   The countdown before a restart, a shutdown or a sign-out (YGG-652) is an alert: the reader says at once how long it takes, that
+   Escape cancels and that Enter does it now, says the time left again at 20 and 10 seconds, and has the focus on the button that
+   Enter presses.
    `tests/a11y/panel_a11y.sh` checks it with the panel on Yggdrasil's compositor in its headless mode and an accessibility bus
    of its own (at-spi2-core's launcher and registry, never the desktop's): the tree as a screen reader reads it from the
    registry (the bar's buttons and an add-on of the test's own, the dock, a notification's pop-up and the kept list, the
