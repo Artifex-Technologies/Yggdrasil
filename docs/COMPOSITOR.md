@@ -392,6 +392,10 @@ small window stayed drawn while clicks passed through it into the game. It comes
   `pointer.rs` and `input.rs`). An X11 window that only moved or changed its size under the pointer is told nothing: the X server
   works out the place in it itself. One that comes under a mouse at rest from elsewhere gets the pointer once the X server has taken
   the window's new place (`x11_taken`: its ConfigureNotify is there), after 100 ms at the latest.
+- **What lights a dark screen does nothing else** (YGG-567): with the screens off after the idle time, the first key, click or turn of
+  the wheel turns them on and reaches no program, no shortcut and no password field, and neither does its release; the next one
+  counts. A modifier is passed on, as it may stay held, but what is pressed while it is held is not. The media keys work in the dark
+  as they do on the lock screen (`in_the_dark` in `src/state.rs`, tests `keys.rs` and `lock_input.rs`).
 - **The X server has the same order** (since 2026-12-24, YGG-609; `x11_stack` in `src/xwayland.rs`). XWayland gives the
   pointer, the wheel and a finger to the topmost X11 window of its own order, whichever window the compositor sent them to,
   and X11 programs read that order. One place tells it, by what is drawn and not by what was done: after every pass of the
