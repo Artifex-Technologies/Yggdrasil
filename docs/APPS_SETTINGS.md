@@ -984,7 +984,11 @@ About only when switched on, have no picture.
     whole list, so every add or remove sends all of it (`limbo instance set NAME --network allowlist --allow A,B,...`); the
     last address cannot be removed (No network closes it instead). Choosing Listed addresses asks for the first address and
     sends it with the mode.
-  - **Windows licenses:** add (name, and the key on stdin, never a command line) and remove, through pkexec.
+  - **Windows licenses:** add (name, and the key on stdin, never a command line), through pkexec. The eye beside a key asks for
+    the password and shows it (`pkexec limbo license reveal ID`) until the eye is clicked again or the page is left; it is kept
+    nowhere else. The trash button turns red at the first click and asks at the second; a click anywhere else puts it back.
+    **Use for…** gives the key to one's own Windows guests (`limbo license assign | unassign`, as the person first); it is not
+    there without such a guest.
   - **Save a report…**: `pkexec limbo report --since 7d`, with `--plain` (the timeline in plain words, one sentence an event)
     when this Limbo's `limbo report -h` lists it; kept as Markdown in Documents and opened.
   - Quarantine decisions are not here: they are Heimdall's (Security > the monitor's page).
