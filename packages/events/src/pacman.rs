@@ -58,6 +58,50 @@ fn parse_time(t: &str, tz: &TimeZone) -> Option<i64> {
     Some(dt.to_zoned(tz.clone()).ok()?.timestamp().as_microsecond())
 }
 
+/// Finds when the last update began, in lines from the newest on: a transaction that was completed and changed the version of
+/// something.
+#[derive(Default)]
+pub struct LastUpdate {
+    completed: bool,
+    changed: bool,
+}
+
+impl LastUpdate {
+    /// Its time, once its first line is reached.
+    pub fn line(&mut self, e: &Entry) -> Option<i64> {
+        if e.source != "libalpm" {
+            return None;
+        }
+        match e.message.as_str() {
+            "transaction completed" => *self = LastUpdate { completed: true, changed: false },
+            "transaction started" if self.completed && self.changed => return Some(e.time_us),
+            "transaction started" => *self = LastUpdate::default(),
+            m => self.changed |= m.starts_with("upgraded ") || m.starts_with("downgraded "),
+        }
+        None
+    }
+}
+
+/// When the last update began, if it was after `since_us`.
+pub fn last_update(path: &Path, since_us: i64, tz: &TimeZone) -> Option<i64> {
+    let (mut before, mut last) = (None, LastUpdate::default());
+    loop {
+        let (lines, start) = read_tail(path, before, 2_000).ok()?;
+        for e in lines.iter().filter_map(|l| parse_line(l, tz)) {
+            if e.time_us < since_us {
+                return None;
+            }
+            if let Some(t) = last.line(&e) {
+                return Some(t);
+            }
+        }
+        if start == 0 {
+            return None;
+        }
+        before = Some(start);
+    }
+}
+
 /// The bytes read at a time from the end; doubled until a page of lines is in.
 const CHUNK: u64 = 128 * 1024;
 
@@ -141,5 +185,29 @@ mod tests {
         assert_eq!(page.len(), 2000);
         assert_eq!(page[1999], long[1000]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_last_update_is_the_last_that_changed_a_version() {
+        let line = |at: u32, text: &str| format!("[2026-11-{at:02}T10:00:00+0000] [ALPM] {text}\n");
+        let transaction = |at: u32, what: &[&str], end: &str| -> String {
+            [&["transaction started"][..], what, &[end]].concat().iter().map(|t| line(at, t)).collect()
+        };
+        let update = transaction(10, &["upgraded example (1-1 -> 2-1)", "installed example-libs (1-1)"], "transaction completed");
+        let first = transaction(3, &["upgraded example (0-1 -> 1-1)"], "transaction completed");
+        let later = [
+            transaction(11, &["installed example-tool (1-1)"], "transaction completed"),
+            transaction(12, &["upgraded example (2-1 -> 3-1)"], "transaction failed"),
+            transaction(13, &["removed example-tool (1-1)"], "transaction completed"),
+            line(14, "running 'example.hook'...").repeat(5_000),
+        ]
+        .concat();
+        let file = std::env::temp_dir().join(format!("events-last-update-{}", std::process::id()));
+        std::fs::write(&file, first + &update + &later).unwrap();
+        let at = |day: u32| parse_line(line(day, "").trim_end(), &TimeZone::UTC).unwrap().time_us;
+        assert_eq!(last_update(&file, at(1), &TimeZone::UTC), Some(at(10)));
+        assert_eq!(last_update(&file, at(11), &TimeZone::UTC), None, "that was before the days looked at");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(last_update(&file, 0, &TimeZone::UTC), None, "no log");
     }
 }

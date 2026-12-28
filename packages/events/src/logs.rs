@@ -7,6 +7,7 @@
 //! | Security | sign-ins, sudo, polkit, PAM, faillock, sshd: the auth and authpriv facilities and those programs, and what a security monitor's integration names (`events`) |
 //! | Setup | pacman's log (/var/log/pacman.log), and what a `packages` integration names (`events`) |
 //! | (none) | Kernel: the kernel's messages (`_TRANSPORT=kernel`) |
+//! | (none) | Problems: the errors and crashes of the last 30 days, each once (problems.rs), and the entries of one of them |
 //! | Applications and Services Logs | one per desktop program (its SYSLOG_IDENTIFIER) and one per systemd unit |
 //!
 //! A log's matches are groups of journal fields: an entry belongs to the log when every field of any one group is as given.
@@ -14,6 +15,7 @@
 //! and the tests), so the two never differ.
 
 use crate::entry::{priority_range, Entry};
+use crate::problems::{self, Of};
 
 /// Where in the journal a log looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +44,13 @@ pub enum Log {
     Unit {
         name: String,
         user: bool,
+    },
+    /// Every problem of the last days, once.
+    Problems,
+    /// The entries of one problem; `first_us`: when it first came.
+    Problem {
+        of: Box<Of>,
+        first_us: i64,
     },
 }
 
@@ -98,6 +107,8 @@ impl Log {
             Log::Kernel => "Kernel".into(),
             Log::Program { title, .. } => (*title).into(),
             Log::Unit { name, .. } => name.clone(),
+            Log::Problems => "Problems".into(),
+            Log::Problem { of, .. } => of.source.clone(),
         }
     }
 
@@ -112,7 +123,14 @@ impl Log {
             Log::Program { .. } => "A program of the desktop",
             Log::Unit { user: false, .. } => "A system service",
             Log::Unit { user: true, .. } => "One of your services",
+            Log::Problems => "Errors and crashes of the last 30 days, each once",
+            Log::Problem { .. } => "The entries of one problem, newest first",
         }
+    }
+
+    /// Whether its levels, boot and time can be chosen: a problem's entries are all it has.
+    pub fn has_choices(&self) -> bool {
+        !matches!(self, Log::Problems | Log::Problem { .. })
     }
 
     /// Whether it is read from the journal (Setup is a file).
@@ -148,6 +166,8 @@ impl Log {
             Log::Program { idents, .. } => idents.iter().map(|i| one("SYSLOG_IDENTIFIER", i)).collect(),
             Log::Unit { name, user: false } => vec![one("_SYSTEMD_UNIT", name)],
             Log::Unit { name, user: true } => vec![one("_SYSTEMD_USER_UNIT", name)],
+            Log::Problems => vec![],
+            Log::Problem { of, .. } => of.by.iter().map(|(f, v)| one(f, v)).collect(),
         };
         g.extend(extra.iter().map(|(f, v)| one(f, v)));
         g
@@ -155,6 +175,9 @@ impl Log {
 
     /// Whether an entry belongs to the log (by its groups; the scope by the user-unit fields, as the made-up data has them).
     pub fn matches(&self, e: &Entry, extra: &[(String, String)]) -> bool {
+        if let Log::Problem { of, .. } = self {
+            return problems::counts(e) && Of::entry(e).id == of.id;
+        }
         let users = e.field("_SYSTEMD_USER_UNIT").is_some() || e.field("_SYSTEMD_USER_SLICE").is_some();
         match self.scope() {
             Scope::System if users => return false,
@@ -283,18 +306,20 @@ impl Query {
     /// journalctl's arguments for the page (without the program).
     pub fn args(&self) -> Vec<String> {
         let mut out: Vec<String> = ["--output=json", "--all", "--no-pager", "--reverse", "--lines"].iter().map(|s| s.to_string()).collect();
-        out.push(self.limit.to_string());
+        // (a problem's are picked from what its program wrote: reading ends when there are enough)
+        out.push(if self.log.has_choices() { self.limit.to_string() } else { "all".into() });
         self.common(&mut out);
         match &self.boot {
             Boot::Current => out.extend(["--boot".into(), "0".into()]),
             Boot::Id(id) => out.extend(["--boot".into(), id.clone()]),
             Boot::All => {}
         }
-        if let Some(s) = self.since.arg() {
-            out.push(format!("--since={s}"));
-        }
-        if let Some(c) = &self.older_than {
-            out.push(format!("--after-cursor={c}"));
+        // journalctl takes one of the two: an older page is cut where the time begins as it is read (`too_old`)
+        match (&self.older_than, &self.log, self.since.arg()) {
+            (Some(c), ..) => out.push(format!("--after-cursor={c}")),
+            (None, Log::Problem { first_us, .. }, _) => out.push(format!("--since=@{}", first_us.div_euclid(1_000_000))),
+            (None, _, Some(s)) => out.push(format!("--since={s}")),
+            _ => {}
         }
         out.extend(match_args(&self.log.groups(&self.extra)));
         out
@@ -310,6 +335,15 @@ impl Query {
         self.common(&mut out);
         out.extend(match_args(&self.log.groups(&self.extra)));
         out
+    }
+
+    /// Whether an entry is from before the time that is asked for, at `now_us`.
+    pub fn too_old(&self, e: &Entry, now_us: i64) -> bool {
+        match (&self.log, self.since.seconds()) {
+            (Log::Problem { first_us, .. }, _) => e.time_us < *first_us,
+            (_, Some(s)) => e.time_us < now_us - s * 1_000_000,
+            _ => false,
+        }
     }
 
     /// Whether an entry passes the level ticks (journalctl's `-p` takes a range only: the levels between are dropped here).
@@ -387,19 +421,18 @@ mod tests {
         q.grep = " disk ".into();
         q.older_than = Some("s=1;i=2".into());
         let a = q.args();
-        for want in [
-            "--priority",
-            "0..3",
-            "--grep",
-            "disk",
-            "--case-sensitive=false",
-            "--since=-1d",
-            "--after-cursor=s=1;i=2",
-            "_SYSTEMD_UNIT=example.service",
-        ] {
+        for want in
+            ["--priority", "0..3", "--grep", "disk", "--case-sensitive=false", "--after-cursor=s=1;i=2", "_SYSTEMD_UNIT=example.service"]
+        {
             assert!(a.contains(&want.to_string()), "{want} in {a:?}");
         }
         assert!(!a.contains(&"--boot".to_string()), "every boot");
+        assert!(!a.iter().any(|w| w.starts_with("--since")), "journalctl refuses both: {a:?}");
+        let old = |us: i64| entry(&format!(r#"{{"__REALTIME_TIMESTAMP":"{us}"}}"#));
+        let now = 200_000 * 1_000_000;
+        assert!(q.too_old(&old(now - 86_401 * 1_000_000), now) && !q.too_old(&old(now - 86_399 * 1_000_000), now));
+        q.older_than = None;
+        assert!(q.args().contains(&"--since=-1d".to_string()));
     }
 
     #[test]

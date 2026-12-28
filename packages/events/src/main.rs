@@ -1,8 +1,9 @@
 //! yggdrasil-events: the Event Viewer. Windows' Event Viewer for the Linux journal, in Yggdrasil's look: the System,
 //! Application, Security and Setup logs, the kernel's messages, and a log for each desktop program and each service, with
-//! levels, filters, an entry's details, live tail and export (logs.rs has what each log reads).
+//! levels, filters, an entry's details, live tail and export (logs.rs has what each log reads). Its page Problems shows each error
+//! and crash of the last 30 days once (problems.rs, problems_page.rs).
 //!
-//!     yggdrasil-events [system|application|security|setup|kernel]
+//!     yggdrasil-events [problems|system|application|security|setup|kernel]
 //!
 //! It reads a page at a time (500 entries, Load older for more) and only while it is open; live tail runs journalctl
 //! --follow while it is switched on and the window is drawn. A debug build takes `--demo`: made-up entries
@@ -12,9 +13,12 @@ mod entry;
 mod export;
 mod logs;
 mod pacman;
+mod problems;
+mod problems_page;
 mod reader;
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -39,6 +43,7 @@ struct Row {
 
 enum Msg {
     Page { gen: u64, older: bool, result: Result<Page, String> },
+    Problems { gen: u64, result: Result<Option<problems::Found>, String> },
     Boots(Vec<BootInfo>),
     Services(Vec<(String, bool)>),
     Exported(Result<Option<std::path::PathBuf>, String>),
@@ -65,6 +70,9 @@ struct App {
     file_offset: Option<u64>,
     loading: bool,
     gen: u64,
+    /// Told to what is being read when it is not wanted any more.
+    stop: Arc<AtomicBool>,
+    problems: problems_page::Page,
     note: Option<String>,
     error: Option<String>,
     status: String,
@@ -103,6 +111,8 @@ impl App {
             file_offset: None,
             loading: false,
             gen: 0,
+            stop: Default::default(),
+            problems: Default::default(),
             note: None,
             error: None,
             status: String::new(),
@@ -137,17 +147,29 @@ impl App {
             extra: if self.log == Log::Security { self.security_extra.clone() } else { vec![] },
             boot: self.boot.clone(),
             since: self.since,
-            levels: self.levels,
+            levels: self.levels_asked(),
             grep: self.grep.clone(),
             older_than: None,
             limit: logs::PAGE,
         }
     }
 
-    /// Reads the log again from its newest entry (live tail starts again after it).
-    fn reload(&mut self, ctx: &egui::Context) {
+    /// The levels ticked; a problem's entries are its errors, whatever is ticked for the logs.
+    fn levels_asked(&self) -> [bool; 5] {
+        if self.log.has_choices() {
+            self.levels
+        } else {
+            [true, true, false, false, false]
+        }
+    }
+
+    /// Ends what is being read, and lets go of what was.
+    fn clear(&mut self) {
         self.follow = None;
         self.gen += 1;
+        self.stop.store(true, Ordering::Relaxed);
+        self.stop = Default::default();
+        self.loading = false;
         self.rows.clear();
         self.shown.clear();
         self.selected = None;
@@ -155,7 +177,16 @@ impl App {
         self.file_offset = None;
         self.note = None;
         self.error = None;
-        self.fetch(ctx, self.query(), None, false);
+    }
+
+    /// Reads the log again from its newest entry (live tail starts again after it).
+    fn reload(&mut self, ctx: &egui::Context) {
+        self.clear();
+        if self.log == Log::Problems {
+            self.read_problems(ctx);
+        } else {
+            self.fetch(ctx, self.query(), None, false);
+        }
     }
 
     fn load_older(&mut self, ctx: &egui::Context) {
@@ -170,8 +201,9 @@ impl App {
     fn fetch(&mut self, ctx: &egui::Context, q: Query, offset: Option<u64>, older: bool) {
         self.loading = true;
         let (tx, c, gen, demo, tz) = (self.tx.clone(), ctx.clone(), self.gen, self.demo.clone(), self.tz.clone());
+        let stop = self.stop.clone();
         std::thread::spawn(move || {
-            let result = reader::load(&q, offset, demo.as_deref(), &tz);
+            let result = reader::load(&q, offset, demo.as_deref(), &tz, &stop);
             let _ = tx.send(Msg::Page { gen, older, result });
             c.request_repaint();
         });
@@ -201,7 +233,8 @@ impl App {
                         Err(e) => self.error = Some(e),
                     }
                 }
-                Msg::Page { .. } => {}
+                Msg::Problems { gen, result } if gen == self.gen => self.got_problems(result),
+                Msg::Page { .. } | Msg::Problems { .. } => {}
                 Msg::Boots(b) => self.boots = b,
                 Msg::Services(s) => self.services = Some(s),
                 Msg::Exported(r) => {
@@ -218,16 +251,17 @@ impl App {
 
     /// The rows the levels and the search box let through.
     fn refilter(&mut self) {
-        let needle = self.find.trim().to_lowercase();
+        let (needle, levels) = (self.find.trim().to_lowercase(), self.levels_asked());
         self.shown =
-            self.rows.iter().enumerate().filter(|(_, r)| self.levels[r.e.level.index()] && r.e.contains(&needle)).map(|(i, _)| i).collect();
+            self.rows.iter().enumerate().filter(|(_, r)| levels[r.e.level.index()] && r.e.contains(&needle)).map(|(i, _)| i).collect();
     }
 
     /// Live tail: while switched on, on this boot's journal, journalctl --follow runs and what it reads is put on top. Its
     /// reader stops by itself when the window does not draw what came in (hidden); the next frame drawn starts it again after
     /// the newest entry shown, so nothing is missed.
     fn live_step(&mut self, ctx: &egui::Context) {
-        let can = self.live && self.log.journal() && self.boot == Boot::Current && self.demo.is_none() && !self.loading;
+        let can =
+            self.live && self.log.journal() && self.log.has_choices() && self.boot == Boot::Current && self.demo.is_none() && !self.loading;
         if !can {
             self.follow = None;
             return;
@@ -268,6 +302,9 @@ impl App {
 
     fn open_log(&mut self, log: Log, ctx: &egui::Context) {
         if self.log != log {
+            if log.has_choices() {
+                self.problems.close();
+            }
             self.log = log;
             self.reload(ctx);
         }
@@ -313,6 +350,11 @@ impl App {
         }
         if find {
             self.focus_find = true;
+        }
+        if self.log == Log::Problems {
+            self.problem_keys(ctx, up, down);
+        } else if matches!(self.log, Log::Problem { .. }) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.back_to_problems();
         }
         if (up || down) && !ctx.egui_wants_keyboard_input() && !self.shown.is_empty() {
             let at = self.selected.and_then(|s| self.shown.iter().position(|&i| self.rows[i].seq == s));
@@ -367,6 +409,10 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 18, right: 14, top: 10, bottom: 8 }))
             .show(ui, |ui| {
+                if self.log == Log::Problems {
+                    self.problems_page(ui, &pal, &ctx);
+                    return;
+                }
                 self.header(ui, &pal, &ctx);
                 self.table(ui, &pal, &ctx);
             });
@@ -377,6 +423,15 @@ impl eframe::App for App {
 impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         egui::ScrollArea::vertical().id_salt("logs-list").auto_shrink([false, false]).show(ui, |ui| {
+            let on = matches!(self.log, Log::Problems | Log::Problem { .. });
+            if side_row(ui, pal, "Problems", on).on_hover_text(Log::Problems.about()).clicked() {
+                if matches!(self.log, Log::Problem { .. }) {
+                    self.back_to_problems();
+                } else {
+                    self.open_log(Log::Problems, ctx);
+                }
+            }
+            ui.add_space(8.0);
             heading(ui, pal, "Logs");
             for log in logs::MAIN {
                 let about = log.about();
@@ -435,24 +490,31 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(self.log.title()).size(20.0).strong());
-            ui.add_space(6.0);
-            ui.label(RichText::new(self.log.about()).size(12.5).color(pal.dim));
-        });
+        let choices = self.log.has_choices();
+        if choices {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.log.title()).size(20.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(self.log.about()).size(12.5).color(pal.dim));
+            });
+        } else {
+            self.problem_head(ui, pal);
+        }
         ui.add_space(4.0);
         let mut changed = false;
         let mut reload = false;
         ui.horizontal_wrapped(|ui| {
-            for l in Level::ALL {
+            for l in Level::ALL.into_iter().filter(|_| choices) {
                 let on = self.levels[l.index()];
                 if level_chip(ui, pal, l, on).on_hover_text(format!("Show {} entries", l.name().to_lowercase())).clicked() {
                     self.levels[l.index()] = !on;
                     reload = true;
                 }
             }
-            ui.add_space(8.0);
-            if self.log.journal() {
+            if choices {
+                ui.add_space(8.0);
+            }
+            if choices && self.log.journal() {
                 let label = reader::boot_label(&self.boot, &self.boots, &self.tz);
                 egui::ComboBox::from_id_salt("boot").selected_text(label).width(190.0).show_ui(ui, |ui| {
                     let mut choices = vec![Boot::Current];
@@ -467,14 +529,16 @@ impl App {
                     }
                 });
             }
-            egui::ComboBox::from_id_salt("since").selected_text(self.since.name()).width(130.0).show_ui(ui, |ui| {
-                for s in Since::ALL {
-                    if ui.selectable_label(self.since == s, s.name()).clicked() && self.since != s {
-                        self.since = s;
-                        reload = true;
+            if choices {
+                egui::ComboBox::from_id_salt("since").selected_text(self.since.name()).width(130.0).show_ui(ui, |ui| {
+                    for s in Since::ALL {
+                        if ui.selectable_label(self.since == s, s.name()).clicked() && self.since != s {
+                            self.since = s;
+                            reload = true;
+                        }
                     }
-                }
-            });
+                });
+            }
             let find = ui.add(
                 egui::TextEdit::singleline(&mut self.find)
                     .hint_text("Find (Enter: in the whole log)")
@@ -496,12 +560,14 @@ impl App {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             let live_ok = self.log.journal() && self.boot == Boot::Current && self.demo.is_none();
-            ui.add_enabled_ui(live_ok, |ui| {
-                widgets::switch(ui, pal, &mut self.live).on_hover_text("New entries appear at the top as they are written");
-                ui.label("Live");
-            });
-            if !live_ok {
-                self.live = false;
+            if choices {
+                ui.add_enabled_ui(live_ok, |ui| {
+                    widgets::switch(ui, pal, &mut self.live).on_hover_text("New entries appear at the top as they are written");
+                    ui.label("Live");
+                });
+                if !live_ok {
+                    self.live = false;
+                }
             }
             if ui.button("Refresh").on_hover_text("Read the log again (F5)").clicked() {
                 reload = true;
@@ -800,7 +866,7 @@ fn level_icon(p: &egui::Painter, c: egui::Pos2, l: Level, colour: Color32) {
 
 /// The log an argument names.
 fn log_from(arg: &str) -> Option<Log> {
-    logs::MAIN.into_iter().find(|l| l.title().eq_ignore_ascii_case(arg))
+    logs::MAIN.into_iter().chain([Log::Problems]).find(|l| l.title().eq_ignore_ascii_case(arg))
 }
 
 fn main() -> eframe::Result {
@@ -848,6 +914,7 @@ mod tests {
     fn a_log_is_opened_by_its_name() {
         assert_eq!(log_from("security"), Some(Log::Security));
         assert_eq!(log_from("Setup"), Some(Log::Setup));
+        assert_eq!(log_from("problems"), Some(Log::Problems));
         assert_eq!(log_from("nothing"), None);
     }
 

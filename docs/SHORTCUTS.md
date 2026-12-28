@@ -112,7 +112,7 @@ Each app's main keys; the link has all of them.
 | Screenshot, lock and login screens | screenshot: drag an area, click a window, Enter whole screen; lock: Enter unlocks, Esc clears; login: ↑ ↓ another user, F2 session, Tab the power buttons | [keys/lock-and-login.md](keys/lock-and-login.md) |
 | Authenticator | type to search, ↑ ↓ move, Enter copies the code | [keys/authenticator.md](keys/authenticator.md) |
 | Sarina | Enter sends, Shift + Enter starts a new line | [keys/sarina.md](keys/sarina.md) |
-| Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries | [keys/events.md](keys/events.md) |
+| Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries, Enter and Escape open a problem and go back | [keys/events.md](keys/events.md) |
 | Calculator | type the sum, Enter works it out, Esc clears | [keys/calculator.md](keys/calculator.md) |
 | Notes | Ctrl + N / T new tab, Ctrl + W close tab, Ctrl + Tab next tab, Ctrl + S save, Ctrl + F find, Ctrl + H replace, Ctrl + Alt + Enter replace all, Ctrl + E Markdown formatted / source, Ctrl + Shift + E both views, Ctrl + \ tab to the side, Ctrl + Shift + D draw on a Markdown or .txt page, Ctrl + Z / Ctrl + Shift + Z undo / redo ink on a page, Alt + ← back after a link, Alt + Z word wrap, Ctrl + + / − / 0 text size, Ctrl + Shift + L sidebar | [keys/notes.md](keys/notes.md) |
 | Video player | Space or K play / pause, ← → or J / L step, ↑ ↓ volume, M mute, F full screen, O open | [keys/player.md](keys/player.md) |
