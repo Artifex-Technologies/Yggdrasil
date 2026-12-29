@@ -1243,21 +1243,28 @@ impl<'a> Ctx<'a> {
         let mut last: i128 = -10;
         let hung_up = self.hung_up.clone();
         let look = hung_up.as_ref().map(|_| CLOSED_LOOK_MS);
-        let (code, err) = self.sys.stream(&argv, look, &mut |line| {
-            if is_set(&hung_up) {
-                return stop("stopped while copying the system: the installer was closed before the rest of the choices came");
-            }
-            let line = pycompat::strip(line.unwrap_or(""));
-            if pycompat::isdigit(line) {
-                let n = pycompat::int(line)
-                    .ok_or_else(|| Fail::Crash(format!("invalid literal for int() with base 10: {}", pycompat::repr(line))))?;
-                if n >= last + 10 {
-                    last = n;
-                    return Ok(Some(format!("INFO copied {last}%")));
+        let (code, err) = if self.progress.is_some() {
+            // the second time, in the followed step (updates that broke off, `new_system`): its lines say how far it is, and the
+            // whole plan has come, so nobody closes the window on it
+            let r = self.followed(&argv)?;
+            (r.code, r.stderr)
+        } else {
+            self.sys.stream(&argv, look, &mut |line| {
+                if is_set(&hung_up) {
+                    return stop("stopped while copying the system: the installer was closed before the rest of the choices came");
                 }
-            }
-            Ok(None)
-        })?;
+                let line = pycompat::strip(line.unwrap_or(""));
+                if pycompat::isdigit(line) {
+                    let n = pycompat::int(line)
+                        .ok_or_else(|| Fail::Crash(format!("invalid literal for int() with base 10: {}", pycompat::repr(line))))?;
+                    if n >= last + 10 {
+                        last = n;
+                        return Ok(Some(format!("INFO copied {last}%")));
+                    }
+                }
+                Ok(None)
+            })?
+        };
         if code != 0 {
             let details = tail_chars(pycompat::strip(&err), 400);
             return stop(match self.stick_may_be_damaged() {
