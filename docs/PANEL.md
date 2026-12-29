@@ -420,6 +420,11 @@ and no dock: one taskbar along an edge of the main display (`packages/panel/src/
 colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or top and 64 px wide on a side, bigger with the text
 size.
 
+- **The start button's picture** (YGG-416; both layouts): the operating system's logo, or a picture of one's own in its own colours,
+  chosen in Settings > Appearance > Taskbar (or Top bar and dock) > Start button. `/usr/lib/yggdrasil/start-picture`
+  (packages/settings-helpers) takes a PNG, JPEG, WebP or SVG of up to 32 MB and 50 million pixels, with little memory and time of its
+  own, and keeps it whole in a square of at most 128 pixels as `~/.config/yggdrasil/start-button.png`. The panel follows that file at
+  once and opens no other one; without it, or with one the helper did not write, the logo is there.
 - **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
   middle; at the far end the bar add-ons, the arrow with what there is no room for ([When the bar is full](#when-the-bar-is-full)),
   the tray's icons, the status button (the network's and the sound's icons, and a laptop's battery) and the date and time button:

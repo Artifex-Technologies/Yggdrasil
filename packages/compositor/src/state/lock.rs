@@ -13,6 +13,8 @@
 //! - **A session locked with no locker** cannot be unlocked by anyone. yggdrasil-idle starts its own lock screen again when that
 //!   ends without the password; for any other locker the compositor asks logind to lock the session again, which yggdrasil-idle
 //!   answers with ours (`ask_for_locker`).
+//! - **A locker that hangs** is as good as none. When somebody presses something it is asked for a sign of life (`locker_heard`);
+//!   after `HANGS` without one its connection is ended, and it has gone like any other.
 
 use std::time::Duration;
 
@@ -22,11 +24,14 @@ use smithay::output::Output;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
+use smithay::reexports::wayland_server::backend::protocol::ProtocolError;
 use smithay::reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::{Logical, Size, SERIAL_COUNTER};
+use smithay::utils::{Logical, Serial, Size, SERIAL_COUNTER};
 use smithay::wayland::compositor::with_states;
-use smithay::wayland::session_lock::{LockSurface, LockSurfaceData, SessionLockHandler, SessionLockManagerState, SessionLocker};
+use smithay::wayland::session_lock::{
+    LockSurface, LockSurfaceAttributes, LockSurfaceData, SessionLockHandler, SessionLockManagerState, SessionLocker,
+};
 
 use super::{logical_size, App, KbFocus};
 
@@ -38,6 +43,11 @@ const ANSWER: Duration = Duration::from_secs(1);
 /// before that. Twice as long after each time asked, at most `ASK_AT_MOST`.
 const ASK_AFTER: Duration = Duration::from_secs(3);
 const ASK_AT_MOST: Duration = Duration::from_secs(60);
+
+/// A locker that has not answered for so many looks, `LOOK` apart, hangs: ten seconds, longer than any picture takes to paint. Looks
+/// are counted and not the time, so that seconds in which the compositor itself stood still are not held against the locker.
+const HANGS: u32 = 20;
+const LOOK: Duration = Duration::from_millis(500);
 
 /// How long to wait before asking logind for a lock screen, `asked` times asked already since the session was locked.
 fn ask_pause(asked: u32) -> Duration {
@@ -69,6 +79,46 @@ pub struct Lock {
     /// the timer until logind is asked for a lock screen, and how often it was since the session was locked
     ask_timer: Option<RegistrationToken>,
     asked: u32,
+    /// The locker was asked for a sign of life, and a timer looks for it.
+    questioned: Option<RegistrationToken>,
+}
+
+/// Asks a lock surface's program for a sign of life: it is told the size it has once more, which it must acknowledge. None when it
+/// gave the surface up.
+fn question(l: &LockSurface) -> Option<Serial> {
+    if !l.alive() || given_up(l) {
+        return None;
+    }
+    // Smithay sends no size twice, so what was acknowledged is put aside while it is sent
+    let role = |f: &mut dyn FnMut(&mut LockSurfaceAttributes)| {
+        with_states(l.wl_surface(), |s| f(&mut s.data_map.get::<LockSurfaceData>().unwrap().lock().unwrap()))
+    };
+    let (mut acked, mut serial) = (None, None);
+    role(&mut |r| serial = r.pending_configures.last().map(|c| c.serial));
+    if serial.is_some() {
+        return serial; // (a size it has not answered yet is question enough)
+    }
+    let size = l.with_pending_state(|s| s.size);
+    role(&mut |r| {
+        acked = r.last_acked.take();
+        r.server_pending = None;
+    });
+    l.with_pending_state(|s| s.size = size);
+    l.send_configure();
+    role(&mut |r| {
+        r.last_acked = acked.take();
+        serial = r.pending_configures.last().map(|c| c.serial);
+    });
+    serial
+}
+
+/// Whether the program has not acknowledged the size `serial` yet.
+fn owes(l: &LockSurface, serial: Serial) -> bool {
+    l.alive()
+        && with_states(l.wl_surface(), |s| {
+            let role = s.data_map.get::<LockSurfaceData>().map(|d| d.lock().unwrap());
+            role.is_some_and(|r| r.pending_configures.iter().any(|c| c.serial == serial))
+        })
 }
 
 /// A lock the screens have not all shown yet.
@@ -355,6 +405,45 @@ impl App {
             self.locker_went();
         }
         self.note_shown();
+    }
+
+    /// Somebody pressed something. While locked it is the locker's to answer, so it is asked for a sign of life, once at a time; at
+    /// rest nobody is, and nothing runs. One that gives none, or has put up nothing by then to be asked with, hangs: its connection
+    /// is ended, and yggdrasil-idle, asked for a lock screen, ends the program and starts another.
+    pub fn locker_heard(&mut self) {
+        if !self.locked || self.lock.questioned.is_some() || self.session_paused {
+            return;
+        }
+        let Some(lock) = self.locker().cloned() else { return };
+        if self.space.outputs().next().is_none() {
+            return;
+        }
+        let asked: Vec<(LockSurface, Serial)> = self.lock.surfaces.iter().filter_map(|(_, l)| Some((l.clone(), question(l)?))).collect();
+        let mut looks = 0;
+        let timer = self.loop_handle.insert_source(Timer::from_duration(LOOK), move |_, _, app| {
+            looks += 1;
+            // (its surfaces are answered for one by one, but one answer is a sign of life)
+            let silent = match asked.is_empty() {
+                true => app.lock.surfaces.is_empty(),
+                false => asked.iter().all(|(l, serial)| owes(l, *serial)),
+            };
+            if app.locker() != Some(&lock) || !silent {
+                app.lock.questioned = None;
+                return TimeoutAction::Drop;
+            }
+            if looks < HANGS {
+                return TimeoutAction::ToDuration(LOOK);
+            }
+            app.lock.questioned = None;
+            eprintln!("yggdrasil-compositor: the lock screen has not answered for {} s: it is ended", (LOOK * HANGS).as_secs());
+            if let Some(c) = lock.client() {
+                let interface = lock.id().interface().name.to_string();
+                let message = "the lock screen does not answer".to_string();
+                c.kill(&app.display_handle, ProtocolError { code: 0, object_id: 0, object_interface: interface, message });
+            }
+            TimeoutAction::Drop
+        });
+        self.lock.questioned = timer.ok();
     }
 
     /// The program that held the lock, or waited for its answer, is gone: the session stays locked, all black, and one that

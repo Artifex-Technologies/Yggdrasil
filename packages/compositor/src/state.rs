@@ -557,6 +557,8 @@ pub struct App {
     kb_stamps: [crate::configs::Stamp; 2],
     /// Where programs' windows were when their last one closed (places.rs: the session's window-places).
     places: std::collections::BTreeMap<String, crate::places::Rect>,
+    /// Writes that list and Num Lock's state, on a thread of its own.
+    pub kept: crate::kept::Kept,
     /// Windows that opened on a screen set to tile (they tile there, as the session's `tile-on-SCREEN` rules), and those
     /// screens (~/.config/yggdrasil/tiling, Settings > Displays) with the file's stamp as last seen (configs.rs).
     screen_tiled: Vec<WlSurface>,
@@ -1460,6 +1462,7 @@ impl App {
             kb_layout,
             kb_stamps: crate::keymap::files().map(crate::configs::stamp),
             places: crate::places::load(),
+            kept: Default::default(),
             screen_tiled: vec![],
             tiling_screens: yggdrasil_conf::tiling::outputs(),
             tiling_stamp: crate::configs::stamp(yggdrasil_conf::tiling::path()),
@@ -1855,9 +1858,7 @@ impl App {
             return;
         }
         self.places.insert(class, r);
-        if let Err(e) = crate::places::save(&self.places) {
-            eprintln!("yggdrasil-compositor: keeping a window's place: {e}");
-        }
+        self.kept.write(crate::places::path(), crate::places::format(&self.places));
     }
 
     /// The bar or the dock appeared, went or changed size: floating windows that now reach under them are moved out (and
@@ -3931,6 +3932,7 @@ impl App {
     pub fn input_seen(&mut self) {
         self.wake();
         self.idle_state.notify_activity(&self.seat);
+        self.locker_heard();
     }
 
     /// A key went down or up (an xkb key code: the kernel's code + 8). Shortcuts are taken here; the rest goes to the focus.
@@ -4672,7 +4674,7 @@ impl SeatHandler for App {
             sink(led_state);
         }
         if let (true, Some(on), Some(yggdrasil_wm::input::NumLock::Remember)) = (num_changed, led_state.num, self.input.numlock) {
-            crate::input::remember_numlock(&crate::input::numlock_file(), on);
+            self.kept.write(crate::input::numlock_file(), if on { "on\n" } else { "off\n" }.into());
         }
     }
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {

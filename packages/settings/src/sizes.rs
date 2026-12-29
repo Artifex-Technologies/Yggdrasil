@@ -992,6 +992,9 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             press(r, &["OneDrive details"]);
             r.app.cloud_panel.as_mut().unwrap().begin("OneDrive", "Looking for files that are not in OneDrive yet".into(), false);
         }),
+        ("parts", Page::Security, "Remove a license?", "Remove Windows 11 Pro?", |r| {
+            press(r, &["Limbo", "Remove Windows 11 Pro", "Remove Windows 11 Pro: press again to go on"]);
+        }),
         ("system", Page::Bluetooth, "Forget?", "Forget “Example Headphones”?", |r| press(r, &["Example Headphones details", "Forget"])),
         ("system", Page::Bluetooth, "a new controller", "8BitDo", |r| r.app.pad_add = Some(Some(gamepads::Model::EightBitDo))),
         ("system", Page::Vpn, "OpenVPN", "Import", |r| press(r, &["Add VPN Configuration…", "OpenVPN"])),

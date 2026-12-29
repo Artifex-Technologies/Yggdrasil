@@ -1022,6 +1022,9 @@ The compositor:
   copy took 67 ms from asking for the session to the picture, shown or minimized alike (the panel gives a window 0.7 s).
 - Kept on purpose, one a program rather than a window: the windows' places (`~/.local/state/yggdrasil/window-places`, a line a
   program) and the X11 programs' own icons (a file a window class). They grow with the programs used, not with the windows opened.
+  The places and Num Lock's state are written by a thread of its own (`src/kept.rs`, YGG-464): a busy disk (an update, a big copy)
+  may let a rename wait for a second and more, and the loop that draws and answers the keys never waits for it. At the end of the
+  session what is not written yet gets one more second.
 
 The panel:
 - The window list: one entry a window, gone at its `closed` with its handle; the screens a window is on, each once (a screen
