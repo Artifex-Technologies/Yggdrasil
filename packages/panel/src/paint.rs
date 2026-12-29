@@ -332,12 +332,124 @@ pub fn rounded_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<SkPath> {
     p.finish()
 }
 
+/// A filled rounded rectangle: to the last bit what tiny-skia's `fill_path` draws (a test compares them), which mixes every point of
+/// it by itself. Here only the corners are its work, on a small mask; what is between them are the same rows over and over.
 pub fn fill_rounded(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
-    if let Some(path) = rounded_path(x, y, w, h, r) {
-        let mut paint = Paint::default();
-        paint.set_color(color(c));
-        paint.anti_alias = true;
-        pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    let Some(path) = rounded_path(x, y, w, h, r) else { return };
+    if !fill_in_rows(pix, &path, r.min(w / 2.0).min(h / 2.0).max(0.0), color(c)) {
+        fill_by_points(pix, &path, c);
+    }
+}
+
+fn fill_by_points(pix: &mut Pixmap, path: &SkPath, c: Rgba) {
+    let mut paint = Paint::default();
+    paint.set_color(color(c));
+    paint.anti_alias = true;
+    pix.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+}
+
+/// `fill_rounded` with the middle of the shape taken out of the mask. False for a shape that is not wholly on the picture.
+fn fill_in_rows(pix: &mut Pixmap, path: &SkPath, r: f32, c: Color) -> bool {
+    use tiny_skia::PathSegment;
+    let b = path.bounds();
+    let (left, top, right, bottom) = (b.left().floor(), b.top().floor(), b.right().ceil(), b.bottom().ceil());
+    // (not a number is not on the picture either)
+    if !(left >= 0.0 && top >= 0.0 && right <= pix.width() as f32 && bottom <= pix.height() as f32) {
+        return false;
+    }
+    // the points of a corner; one more is the middle's
+    let cap = r.ceil() as usize + 2;
+    let (left, top, right, bottom) = (left as usize, top as usize, right as usize, bottom as usize);
+    let (wide, high) = (right - left, bottom - top);
+    let (cut_x, cut_y) = (wide.saturating_sub(2 * cap + 1), high.saturating_sub(2 * cap + 1));
+    let (small_w, small_h) = (wide - cut_x, high - cut_y);
+    let Some(mut mask) = tiny_skia::Mask::new(small_w as u32, small_h as u32) else { return false };
+    // whole points are taken off, so every place between two of them stays the same
+    let (mid_x, mid_y) = (f32::midpoint(b.left(), b.right()), f32::midpoint(b.top(), b.bottom()));
+    let near = |v: f32, mid: f32, from: usize, cut: usize| v - (from + if v > mid { cut } else { 0 }) as f32;
+    let at = |p: tiny_skia::Point| (near(p.x, mid_x, left, cut_x), near(p.y, mid_y, top, cut_y));
+    let mut small = PathBuilder::new();
+    for s in path.segments() {
+        match s {
+            PathSegment::MoveTo(p) => small.move_to(at(p).0, at(p).1),
+            PathSegment::LineTo(p) => small.line_to(at(p).0, at(p).1),
+            PathSegment::QuadTo(a, p) => small.quad_to(at(a).0, at(a).1, at(p).0, at(p).1),
+            PathSegment::CubicTo(a, b, p) => small.cubic_to(at(a).0, at(a).1, at(b).0, at(b).1, at(p).0, at(p).1),
+            PathSegment::Close => small.close(),
+        }
+    }
+    let Some(small) = small.finish() else { return false };
+    mask.fill_path(&small, FillRule::Winding, true, Transform::identity());
+
+    let ink = Ink::of(c);
+    let stride = pix.width() as usize;
+    let rows = pix.data_mut().as_chunks_mut::<4>().0.chunks_exact_mut(stride);
+    for (n, row) in rows.skip(top).take(high).enumerate() {
+        let from = if n < cap { n } else { n.saturating_sub(cut_y).max(cap) };
+        let covers = &mask.data()[from * small_w..][..small_w];
+        let row = &mut row[left..right];
+        if cut_x == 0 {
+            ink.points(row, covers);
+            continue;
+        }
+        let (one, rest) = row.split_at_mut(cap);
+        let (middle, two) = rest.split_at_mut(cut_x + 1);
+        ink.points(one, &covers[..cap]);
+        ink.run(middle, covers[cap]);
+        ink.points(two, &covers[cap + 1..]);
+    }
+    true
+}
+
+/// A colour that is laid over points, reckoned as tiny-skia does.
+struct Ink {
+    lanes: u64,
+    alpha: u32,
+}
+
+impl Ink {
+    fn of(c: Color) -> Ink {
+        let c = c.premultiply().to_color_u8();
+        Ink { lanes: lanes::of([c.red(), c.green(), c.blue(), c.alpha()]), alpha: u32::from(c.alpha()) }
+    }
+
+    /// Points that are covered each by its own share, runs of the same share together.
+    fn points(&self, points: &mut [[u8; 4]], covers: &[u8]) {
+        let mut at = 0;
+        for same in covers.chunk_by(|a, b| a == b) {
+            self.run(&mut points[at..at + same.len()], same[0]);
+            at += same.len();
+        }
+    }
+
+    fn run(&self, points: &mut [[u8; 4]], cover: u8) {
+        let share = u32::from(cover);
+        if share == 0 {
+            return;
+        }
+        if self.alpha == 255 {
+            if share == 255 {
+                return points.fill(lanes::pixel(self.lanes));
+            }
+            for p in points {
+                *p = lanes::pixel(lanes::shares(lanes::of(*p), 255 - share, self.lanes, share));
+            }
+            return;
+        }
+        let ink = if share == 255 { self.lanes } else { lanes::shares(self.lanes, share, 0, 0) };
+        let (ink, through) = (lanes::pixel(ink), 255 - (ink >> 48) as u16);
+        let over = |p: u8, i: u8| i + ((u16::from(p) * through + 255) >> 8) as u8;
+        // (four points at a time in lanes of a fixed length: the compiler makes one step of each)
+        let ink4: [u8; 16] = std::array::from_fn(|n| ink[n % 4]);
+        let (fours, rest) = points.as_flattened_mut().as_chunks_mut::<16>();
+        for four in fours {
+            for (p, i) in four.iter_mut().zip(ink4) {
+                *p = over(*p, i);
+            }
+        }
+        for (p, i) in rest.iter_mut().zip(ink4) {
+            *p = over(*p, i);
+        }
     }
 }
 
@@ -950,6 +1062,11 @@ mod lanes {
         ((p | p >> 16) as u32).to_le_bytes()
     }
 
+    /// So many 255ths of each of two, added, rounded as tiny-skia does.
+    pub fn shares(a: u64, of_a: u32, b: u64, of_b: u32) -> u64 {
+        ((a * u64::from(of_a) + b * u64::from(of_b) + BYTES) >> 8) & BYTES
+    }
+
     /// Between two, `near` of 256 toward the second.
     pub fn mix(a: u64, b: u64, near: u32) -> u64 {
         let near = u64::from(near);
@@ -1042,6 +1159,85 @@ pub fn area_resize_rows(sw: u32, sh: u32, dw: u32, dh: u32, mut row: impl FnMut(
 #[cfg(test)]
 mod accent_tests {
     use super::*;
+
+    /// Every shape is the same to the last bit as the one tiny-skia mixes point by point (YGG-623).
+    #[test]
+    fn a_shape_filled_in_rows_is_the_one_filled_by_points() {
+        let ground = |w: u32, h: u32| {
+            let mut p = Pixmap::new(w, h).unwrap();
+            for (n, px) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let a = (n * 7 % 256) as u8;
+                *px = [a / 3, a / 2, a, a];
+            }
+            p
+        };
+        let inks = [(255, 255, 255, 255), (20, 16, 40, 255), (40, 30, 80, 140), (255, 255, 255, 18), (200, 90, 10, 1), (9, 9, 9, 0)];
+        let mut n = 0;
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            for (x, y, w, h) in [
+                (0.0, 0.0, 90.0, 70.0),
+                (7.0, 5.0, 81.0, 36.0),
+                (3.5, 9.25, 20.3, 58.7),
+                (12.0, 12.0, 22.0, 22.0),
+                (70.4, 1.0, 9.0, 3.0),
+                (60.1, 10.6, 1.5, 50.0),
+            ] {
+                for r in [0.0, 1.0, 6.0, 12.5, 18.0, 400.0] {
+                    for c in inks {
+                        let (x, y, w, h, r) = (x * scale, y * scale, w * scale, h * scale, r * scale);
+                        let (wide, high) = ((90.0 * scale).ceil() as u32, (70.0 * scale).ceil() as u32);
+                        let (mut ours, mut theirs) = (ground(wide, high), ground(wide, high));
+                        let path = rounded_path(x, y, w, h, r).unwrap();
+                        assert!(
+                            fill_in_rows(&mut ours, &path, r.min(w / 2.0).min(h / 2.0), color(c)),
+                            "{x} {y} {w} {h} r {r} at {scale}: {:?}",
+                            path.bounds()
+                        );
+                        fill_by_points(&mut theirs, &path, c);
+                        let differ = ours.data().iter().zip(theirs.data()).filter(|(a, b)| a != b).count();
+                        assert_eq!(differ, 0, "{x} {y} {w} {h} r {r} {c:?} at {scale}");
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 4 * 6 * 6 * 6);
+    }
+
+    /// A shape that reaches over the picture's edge is drawn too, and one beside it draws nothing.
+    #[test]
+    fn a_shape_over_the_edge_is_drawn() {
+        let mut p = Pixmap::new(20, 20).unwrap();
+        fill_rounded(&mut p, -5.0, -5.0, 15.0, 15.0, 4.0, (255, 255, 255, 255));
+        assert_eq!((p.pixel(0, 0).unwrap().alpha(), p.pixel(12, 12).unwrap().alpha()), (255, 0));
+        fill_rounded(&mut p, 40.0, 40.0, 15.0, 15.0, 4.0, (255, 255, 255, 255));
+        fill_rounded(&mut p, f32::NAN, 0.0, 15.0, 15.0, 4.0, (255, 255, 255, 255));
+        assert_eq!(p.pixel(19, 19).unwrap().alpha(), 0);
+    }
+
+    /// How long a card takes both ways: `cargo test --release how_long -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_a_card_takes() {
+        for (w, h) in [(640_u32, 720_u32), (1280, 1440), (280, 36)] {
+            let mut p = Pixmap::new(w, h).unwrap();
+            let path = rounded_path(0.0, 0.0, w as f32, h as f32, 18.0).unwrap();
+            let time = |draw: &mut dyn FnMut()| {
+                (0..50)
+                    .map(|_| {
+                        let t = std::time::Instant::now();
+                        draw();
+                        t.elapsed().as_micros()
+                    })
+                    .min()
+                    .unwrap()
+            };
+            let c = (30, 24, 50, 200);
+            let theirs = time(&mut || fill_by_points(&mut p, &path, c));
+            let ours = time(&mut || fill_rounded(&mut p, 0.0, 0.0, w as f32, h as f32, 18.0, c));
+            println!("{w}x{h}: {theirs} us by points, {ours} us in rows");
+        }
+    }
 
     const PURPLE: Rgba = (124, 84, 214, 255);
     /// The accents of Settings that are lightest and darkest, some between, and what somebody may write by hand.
