@@ -18,6 +18,10 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use crate::conffile::{self, Setting};
+
+const HEAD: &str = "# Which notifications pop up. Edited by Settings (Appearance > Notifications).";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotifyRules {
     pub quiet: bool,
@@ -73,26 +77,26 @@ impl NotifyRules {
         r
     }
 
-    pub fn to_text(&self) -> String {
-        format!(
-            "# Which notifications pop up. Edited by Settings (Appearance > Notifications).\nquiet = {}\nquiet_from = {}\nquiet_to = {}\nmuted = {}\n",
-            if self.quiet { "on" } else { "off" },
-            show_time(self.quiet_from),
-            show_time(self.quiet_to),
-            self.muted.iter().cloned().collect::<Vec<_>>().join(", ")
-        )
+    fn settings(&self) -> [Setting; 4] {
+        [
+            ("quiet", if self.quiet { "on" } else { "off" }.into()),
+            ("quiet_from", show_time(self.quiet_from)),
+            ("quiet_to", show_time(self.quiet_to)),
+            ("muted", self.muted.iter().cloned().collect::<Vec<_>>().join(", ")),
+        ]
     }
 
     pub fn load() -> NotifyRules {
-        std::fs::read_to_string(path()).map(|t| NotifyRules::parse(&t)).unwrap_or_default()
+        NotifyRules::parse(&conffile::text(&path()))
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        let p = path();
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(p, self.to_text())
+    fn written(&self, was: &NotifyRules, old: &[u8]) -> Vec<u8> {
+        conffile::merge(old, HEAD, &was.settings(), &self.settings(), |_, _| String::new())
+    }
+
+    /// Writes what changed since `was`, the rules as this program read them, into the file as it is now (conffile.rs).
+    pub fn save(&self, was: &NotifyRules) -> std::io::Result<()> {
+        conffile::change(&path(), |old| self.written(was, old))
     }
 
     /// Whether `minute` (into the day) falls in the quiet hours; a stretch past midnight (22:00 to 07:00) works too.
@@ -198,7 +202,13 @@ mod tests {
             quiet_to: 6 * 60,
             muted: ["discord".to_string(), "spotify".to_string()].into(),
         };
-        assert_eq!(NotifyRules::parse(&r.to_text()), r);
+        let new = String::from_utf8(r.written(&NotifyRules::default(), b"")).unwrap();
+        assert_eq!(NotifyRules::parse(&new), r, "{new}");
+        // a change leaves all other lines, also one that another program changed meanwhile
+        let old = "# mine\nquiet = on\nquiet_from = 23:00\nbell = off\nmuted = spotify\n";
+        let was = NotifyRules::parse(&old.replace("on", "off"));
+        let now = NotifyRules { muted: Default::default(), ..was.clone() }.written(&was, old.as_bytes());
+        assert_eq!(String::from_utf8(now).unwrap(), old.replace("muted = spotify", "muted = "));
         assert_eq!(NotifyRules::parse("quiet_from = 25:00\nquiet_to = x\n"), NotifyRules::default(), "bad times keep the defaults");
         assert_eq!((parse_time("7:05"), parse_time("24:00"), show_time(7 * 60 + 5)), (Some(425), None, "07:05".to_string()));
     }

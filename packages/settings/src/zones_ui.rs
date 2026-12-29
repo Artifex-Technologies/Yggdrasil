@@ -55,6 +55,6 @@ pub fn group(ui: &mut egui::Ui, pal: &Palette) {
         }
     });
     if *c != before {
-        let _ = c.save();
+        let _ = c.save(&before);
     }
 }

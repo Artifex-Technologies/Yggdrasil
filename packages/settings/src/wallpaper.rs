@@ -304,14 +304,16 @@ impl App {
             if let Some(ap) = self.data.appearance.as_mut() {
                 ap.wall_conf = conf.clone(); // shown at once; read again once it is written
             }
-            self.change(ctx, move || conf.save());
+            let was = a.wall_conf.clone();
+            self.change(ctx, move || conf.save(&was));
         }
         if add {
             self.change(ctx, || {
                 let Some(dir) = pick("Add a folder of wallpapers", Pick::Folder)? else { return Ok(()) };
-                let mut c = yggdrasil_conf::wallpapers::Settings::load();
+                let was = yggdrasil_conf::wallpapers::Settings::load();
+                let mut c = was.clone();
                 if c.add_folder(&dir) {
-                    c.save()
+                    c.save(&was)
                 } else {
                     Err(format!("{} is already listed, or is not a folder.", dir.display()))
                 }

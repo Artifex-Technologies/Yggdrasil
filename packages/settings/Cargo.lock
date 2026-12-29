@@ -4491,6 +4491,9 @@ dependencies = [
 [[package]]
 name = "yggdrasil-colorpicker"
 version = "0.1.0"
+dependencies = [
+ "yggdrasil-conf",
+]
 
 [[package]]
 name = "yggdrasil-conf"

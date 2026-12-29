@@ -146,8 +146,8 @@ fn state_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state"))
 }
 
-pub fn tools_conf() -> PathBuf {
-    config_dir().join("yggdrasil/tools.conf")
+fn tools_conf() -> PathBuf {
+    yggdrasil_conf::tools::ToolsConf::path()
 }
 
 /// `color_format` from a tools.conf text, if it names a format.
@@ -166,37 +166,8 @@ pub fn chosen_format() -> Format {
         .unwrap_or(Format::Hex)
 }
 
-/// tools.conf's text with `color_format` set, every other line kept as it was.
-pub fn with_format(text: &str, f: Format) -> String {
-    let mut out = String::new();
-    let mut done = false;
-    for l in text.lines() {
-        let key = l.split('#').next().and_then(|x| x.split_once('=')).map(|(k, _)| k.trim());
-        if key == Some("color_format") {
-            if !done {
-                out.push_str(&format!("color_format = {}\n", f.id()));
-                done = true;
-            }
-        } else {
-            out.push_str(l);
-            out.push('\n');
-        }
-    }
-    if !done {
-        out.push_str(&format!("color_format = {}\n", f.id()));
-    }
-    out
-}
-
 pub fn save_format(f: Format) -> std::io::Result<()> {
-    let p = tools_conf();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let text = with_format(&std::fs::read_to_string(&p).unwrap_or_default(), f);
-    let tmp = p.with_extension("conf.colorpicker.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, p)
+    yggdrasil_conf::tools::set(("color_format", f.id().into()))
 }
 
 // ---------------------------------------------------------------- history
@@ -341,8 +312,6 @@ mod tests {
         assert_eq!(format_in(conf), Some(Format::Rgb));
         assert_eq!(format_in("find_mouse = yes\n"), None);
         assert_eq!(format_in("color_format = nonsense\n"), None);
-        assert_eq!(with_format(conf, Format::Hsl), "# Yggdrasil's tools\nfind_mouse = yes\ncolor_format = hsl\n");
-        assert_eq!(with_format("find_mouse = no\n", Format::Hex), "find_mouse = no\ncolor_format = hex\n");
     }
 
     #[test]

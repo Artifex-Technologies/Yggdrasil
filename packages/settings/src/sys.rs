@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
+use yggdrasil_conf::conffile::{self, Setting};
+
 /// Run a program and return its standard output, or None if it is missing or failed. (A debug build started with a fixture
 /// answers from it and runs nothing: fixture.rs.)
 pub fn run(cmd: &str, args: &[&str]) -> Option<String> {
@@ -1508,23 +1510,37 @@ pub fn parse_idle(text: &str) -> Idle {
     i
 }
 
-pub fn idle_text(i: &Idle) -> String {
-    format!(
-        "# Written by Settings > Power (lights_off: Peripherals > Keyboard). yggdrasil-idle acts on these (seconds of inactivity, 0 = never).\nmode = act\nscreensaver = {}\nscene = {}\ndim = {}\ndim_level = {}\nlights_off = {}\nblank = {}\ndisplay_off = {}\nlock = {}\nsuspend = {}\nhibernate = {}\n# the lid (a laptop): lock when it closes, sleep after lid_sleep seconds, hibernate lid_hibernate seconds after closing\nlid_lock = {}\nlid_sleep = {}\nlid_hibernate = {}\n",
-        i.screensaver * 60,
-        i.scene.map_or("characters", |k| k.id()),
-        i.dim * 60,
-        i.dim_level,
-        i.lights_off as u8,
-        i.blank * 60,
-        i.screen_off * 60,
-        i.lock * 60,
-        i.sleep * 60,
-        i.hibernate * 60,
-        i.lid_lock as u8,
-        i.lid_sleep,
-        i.lid_hibernate
-    )
+const IDLE_HEAD: &str =
+    "# Written by Settings > Power (lights_off: Peripherals > Keyboard; the lid's: a laptop). yggdrasil-idle acts on these \
+                         (seconds of inactivity, 0 = never; the lid's count from when it closes).";
+
+fn idle_settings(i: &Idle) -> Vec<Setting> {
+    vec![
+        ("mode", "act".into()),
+        ("screensaver", (i.screensaver * 60).to_string()),
+        ("scene", i.scene.map_or("characters", |k| k.id()).into()),
+        ("dim", (i.dim * 60).to_string()),
+        ("dim_level", i.dim_level.to_string()),
+        ("lights_off", (i.lights_off as u8).to_string()),
+        ("blank", (i.blank * 60).to_string()),
+        ("display_off", (i.screen_off * 60).to_string()),
+        ("lock", (i.lock * 60).to_string()),
+        ("suspend", (i.sleep * 60).to_string()),
+        ("hibernate", (i.hibernate * 60).to_string()),
+        ("lid_lock", (i.lid_lock as u8).to_string()),
+        ("lid_sleep", i.lid_sleep.to_string()),
+        ("lid_hibernate", i.lid_hibernate.to_string()),
+    ]
+}
+
+/// idle.conf with what was changed since `was`. A timer without a line gets one: Settings showed its own default for it, and
+/// yggdrasil-idle's is "never".
+pub fn idle_written(i: &Idle, was: &Idle, old: &[u8]) -> Vec<u8> {
+    let was = idle_settings(was);
+    let there = String::from_utf8_lossy(old);
+    let has = |key: &str| there.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == key));
+    let write: Vec<Setting> = idle_settings(i).into_iter().filter(|s| s.0 == "mode" || !was.contains(s) || !has(s.0)).collect();
+    conffile::set(old, IDLE_HEAD, &write, |k| k)
 }
 
 fn can(what: &str) -> bool {
@@ -1534,7 +1550,7 @@ fn can(what: &str) -> bool {
 }
 
 pub fn read_idle() -> Idle {
-    let mut i = std::fs::read_to_string(idle_conf_path()).map(|t| parse_idle(&t)).unwrap_or_default();
+    let mut i = parse_idle(&conffile::text(&idle_conf_path()));
     i.can_sleep = can("CanSuspend");
     i.can_hibernate = can("CanHibernate");
     if !i.can_sleep || !i.can_hibernate {
@@ -1551,10 +1567,9 @@ pub fn read_idle() -> Idle {
     i
 }
 
-/// Saves the timers (yggdrasil-idle reads them).
 /// "Keyboard and mouse lights off while dimmed" (Settings > Peripherals > Keyboard): idle.conf's `lights_off`.
 pub fn lights_off() -> bool {
-    std::fs::read_to_string(idle_conf_path()).map(|t| parse_idle(&t).lights_off).unwrap_or(Idle::default().lights_off)
+    parse_idle(&conffile::text(&idle_conf_path())).lights_off
 }
 
 /// Sets `lights_off` alone; the timers in idle.conf stay as they are.
@@ -1562,9 +1577,8 @@ pub fn set_lights_off(on: bool) -> Result<(), String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is changed.".into());
     }
-    let mut i = std::fs::read_to_string(idle_conf_path()).map(|t| parse_idle(&t)).unwrap_or_default();
-    i.lights_off = on;
-    write_idle(&i)
+    let was = parse_idle(&conffile::text(&idle_conf_path()));
+    write_idle(&Idle { lights_off: on, ..was.clone() }, &was)
 }
 
 /// The system's HibernateDelaySec for suspend-then-hibernate, in seconds: Yggdrasil's drop-in in /etc (written by the battery
@@ -1596,13 +1610,9 @@ pub fn lid_delay(i: &Idle) -> Option<i64> {
     (i.lid_sleep > 0 && i.lid_hibernate > i.lid_sleep).then_some(i.lid_hibernate - i.lid_sleep)
 }
 
-pub fn write_idle(i: &Idle) -> Result<(), String> {
-    let p = idle_conf_path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&p, idle_text(i)).map_err(|e| e.to_string())?;
-    Ok(())
+/// Saves the timers (yggdrasil-idle reads them): what changed since `was`, as Settings read them, into the file as it is now.
+pub fn write_idle(i: &Idle, was: &Idle) -> Result<(), String> {
+    conffile::change(&idle_conf_path(), |old| idle_written(i, was, old)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1646,7 +1656,7 @@ mod ini_tests {
         assert_eq!((i.lid_lock, i.lid_sleep, i.lid_hibernate), (false, 60, 0));
         let d = Idle::default();
         assert_eq!((d.lid_lock, d.lid_sleep, d.lid_hibernate), (true, 300, 1800));
-        let back = parse_idle(&idle_text(&d));
+        let back = parse_idle(&String::from_utf8(idle_written(&d, &d, b"")).unwrap());
         assert_eq!((back.lid_lock, back.lid_sleep, back.lid_hibernate), (true, 300, 1800));
         assert_eq!(lid_delay(&d), Some(1500));
         assert_eq!(lid_delay(&Idle { lid_hibernate: 0, ..Idle::default() }), None);
@@ -1697,9 +1707,26 @@ mod idle_tests {
             lid_sleep: 60,
             lid_hibernate: 3600,
         };
-        assert_eq!(parse_idle(&idle_text(&i)), i);
+        let new = |i: &Idle| parse_idle(&String::from_utf8(idle_written(i, &Idle::default(), b"")).unwrap());
+        assert_eq!(new(&i), i);
         let falling = Idle { scene: None, ..i };
-        assert_eq!(parse_idle(&idle_text(&falling)), falling);
+        assert_eq!(new(&falling), falling);
+    }
+
+    /// A change writes its own line: remarks, a time that is no whole minute and what this version does not know stay.
+    #[test]
+    fn a_change_leaves_all_other_lines() {
+        let old: String = idle_settings(&Idle::default()).iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+        let old = format!("# mine\n{}glow = 3\n", old.replace("dim = 300", "dim = 330"));
+        let was = parse_idle(&old);
+        let change = |i: Idle| String::from_utf8(idle_written(&i, &was, old.as_bytes())).unwrap();
+        assert_eq!(change(was.clone()), old);
+        assert_eq!(change(Idle { lock: 10, ..was.clone() }), old.replace("lock = 0\nsuspend", "lock = 600\nsuspend"));
+        // a file by hand: a timer that has no line gets the one Settings showed
+        let by_hand =
+            String::from_utf8(idle_written(&Idle { lock: 10, ..parse_idle("lock = 60\n") }, &parse_idle("lock = 60\n"), b"lock = 60\n"));
+        let by_hand = by_hand.unwrap();
+        assert!(by_hand.starts_with("lock = 600\nmode = act\n") && by_hand.contains("\ndim = 300\n"), "{by_hand}");
     }
 
     #[test]

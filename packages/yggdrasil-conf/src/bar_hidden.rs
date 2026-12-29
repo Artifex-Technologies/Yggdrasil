@@ -4,40 +4,48 @@
 //! The list: `~/.config/yggdrasil/bar-hidden`, one add-on id (its integration file's name without `.conf`) per line, `#` comments.
 //! No file: nothing hidden. The signs (signs.rs) show also when the list names them.
 
+use crate::conffile;
+
 /// The file's name in the config folder (the panel watches that folder and reads the list again when it changes).
 pub const FILE: &str = "bar-hidden";
 
-/// The ids in the file: lines without comments, blanks and spaces.
+const HEAD: &str = "# Top bar add-ons that are hidden (Settings > Appearance > Top bar and dock), one id per line";
+
+/// The id on a line, without its comment.
+fn id_of(line: &str) -> Option<&str> {
+    let id = line.split('#').next().unwrap_or("").trim();
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
+}
+
+/// The ids in the file.
 pub fn parse(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
-        .filter(|l| !l.is_empty() && !l.contains(char::is_whitespace))
-        .collect()
+    text.lines().filter_map(id_of).map(String::from).collect()
 }
 
 /// The hidden add-ons now (one small file read; none when it is missing).
 pub fn load() -> Vec<String> {
-    std::fs::read_to_string(crate::dirs::config().join(FILE)).map(|t| parse(&t)).unwrap_or_default()
+    parse(&conffile::text(&crate::dirs::config().join(FILE)))
 }
 
-/// Shows (`hidden` false) or hides one add-on. Written beside the list and renamed, so the panel never reads half a file.
+/// Shows (`hidden` false) or hides one add-on; all other lines of the file stay (conffile.rs).
 pub fn set(id: &str, hidden: bool) -> Result<(), String> {
-    let mut list = load();
-    list.retain(|x| x != id);
+    conffile::change(&crate::dirs::config().join(FILE), |old| with(old, id, hidden)).map_err(|e| e.to_string())
+}
+
+fn with(old: &[u8], id: &str, hidden: bool) -> Vec<u8> {
+    let is = |line: &[u8]| id_of(&String::from_utf8_lossy(line)) == Some(id);
+    if hidden == conffile::lines(old).any(is) {
+        return old.to_vec();
+    }
+    let (mut out, end) = (vec![], conffile::end_of(old));
+    if old.is_empty() {
+        conffile::add(&mut out, HEAD, end);
+    }
+    conffile::lines(old).filter(|l| !is(l)).for_each(|l| out.extend(l));
     if hidden {
-        list.push(id.to_string());
+        conffile::add(&mut out, id, end);
     }
-    let dir = crate::dirs::config();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let p = dir.join(FILE);
-    let tmp = dir.join(format!(".{FILE}.tmp"));
-    let mut text = String::from("# Top bar add-ons that are hidden (Settings > Appearance > Top bar and dock), one id per line\n");
-    for x in &list {
-        text += x;
-        text.push('\n');
-    }
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    out
 }
 
 #[cfg(test)]
@@ -48,5 +56,12 @@ mod tests {
     fn the_hidden_list() {
         assert_eq!(parse("# hidden\nagents\n  weather  # mine\n\nnot an id\n"), ["agents", "weather"]);
         assert!(parse("").is_empty());
+        let set = |old: &str, id, hidden| String::from_utf8(with(old.as_bytes(), id, hidden)).unwrap();
+        let old = "# mine\nagents\nweather  # too long\nnot an id";
+        assert_eq!(set(old, "agents", false), "# mine\nweather  # too long\nnot an id");
+        assert_eq!(set(old, "tea", true), format!("{old}\ntea\n"));
+        assert_eq!((set(old, "weather", true).as_str(), set(old, "tea", false).as_str()), (old, old), "nothing to change");
+        assert_eq!(set("", "tea", true), format!("{HEAD}\ntea\n"));
+        assert_eq!(set("", "tea", false), "", "no file for nothing");
     }
 }

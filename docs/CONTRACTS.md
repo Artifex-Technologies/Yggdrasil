@@ -251,9 +251,10 @@ design, session and wallpaper, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)), and the powe
 `case-fans.json`, `gpu-fan.json` ([packages/power-helpers](../packages/power-helpers/README.md)).
 Used by: Labyrinth OS (its ISO profile ships defaults), LykanOS (`greeter.conf`, `idle.conf`).
 
-**How `panel.conf`, `display.conf` and `lock.conf` are changed** (since 2026-12-25; `packages/yggdrasil-conf/src/conffile.rs`).
-They are `key = value` lines that several programs write, of two versions while an update is under way. A save sets the keys that
-changed, each on the line it was on, and leaves every other line as it is, to the byte: keys and words that a newer version
+**How these files are changed** (`panel.conf`, `display.conf` and `lock.conf` since 2026-12-25; `appearance.conf`, `wallpapers.conf`,
+`zones.conf`, `notifications.conf`, `workspaces.conf`, `idle.conf`, `tools.conf` and the list `bar-hidden` since 2026-12-28;
+`packages/yggdrasil-conf/src/conffile.rs`). They are `key = value` lines (`bar-hidden`: an id to a line) that several programs
+write, of two versions while an update is under way. A save sets the keys that changed, each on the line it was on, and leaves every other line as it is, to the byte: keys and words that a newer version
 brought, remarks, line ends. A key that is there twice counts by its last line (`lock.conf`: its first), and is there once after
 it was changed. A key that is not there has its default; a file that Yggdrasil makes holds only what was chosen (the installer's
 holds every key). The new file replaces the old one by a rename, with the old one's permissions, so a reader never finds half a
@@ -330,8 +331,8 @@ The folders, the slideshow and the light of each picture, one `key = value` to a
 | `skip`, `skip_built_in` | a folder that the slideshow leaves out, and `yes` when it leaves out the built-in pictures |
 | `light` | `sunrise`, `day`, `sunset` or `night`, a space, and the whole path of a picture that has a day: it stays in that light. Without a line it follows the day. Of two lines for one picture the last one counts |
 
-A line that is not understood is left out. A line with a key that a program does not know stays in the file when it is written; a
-panel or Settings from before `light` drops it. The line of a picture that is gone stays: when the picture is back,
+A line with a key that a program does not know stays in the file when it is written,
+as does a remark or a line that is not understood. The line of a picture that is gone stays: when the picture is back,
 it has its light again. Only another choice of its light changes the line.
 Written by: Settings and the panel (the notch).
 Used by: the panel, the lock screen (`light`) and Settings.

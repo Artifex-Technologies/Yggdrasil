@@ -1,5 +1,5 @@
-//! How the desktop's settings files are changed (panel.conf, display.conf, lock.conf, the dock's list). Several programs write
-//! them, also programs of two versions while an update is under way, so a save is a change to the file as it is now and never the
+//! How the desktop's settings files in ~/.config/yggdrasil are changed (panel.conf, idle.conf, wallpapers.conf, the dock's list and
+//! the others). Several programs write them, also programs of two versions while an update is under way, so a save is a change to the file as it is now and never the
 //! whole file as one program knows it: a line that program does not know stays as it is.
 //!
 //! - The programs take turns: a save holds a lock (flock) on the settings folder itself, so no lock file is left lying about.
@@ -150,35 +150,67 @@ pub(crate) fn add(b: &mut Vec<u8>, line: &str, end: &str) {
     b.extend(end.as_bytes());
 }
 
+/// A setting as its line has it: the key and the value.
+pub type Setting = (&'static str, String);
+
 /// `old` with these keys set (`key = value` lines): each on the line it was on, at the end when it had none. A key that was there
 /// more than once is there once then, so that every reader finds the new value. All other lines stay as they are. `now` gives the
 /// present name of a key an older version named otherwise. A new file starts with the remark `head`.
-pub fn set(old: &[u8], head: &str, keys: &[(&str, String)], now: fn(&str) -> &str) -> Vec<u8> {
-    let which = |line: &[u8]| {
+pub fn set(old: &[u8], head: &str, keys: &[Setting], now: fn(&str) -> &str) -> Vec<u8> {
+    let keys = keys.iter().map(|k| ((k.0.to_string(), String::new()), Some(k))).collect();
+    edit(old, head, keys, |k, _| (now(k).to_string(), String::new()))
+}
+
+/// `old` with what a program changed: `was` are its settings as it read them, `now` as they are to be. Only what differs between
+/// the two is written, so a line it does not know, a remark and what another program changed meanwhile stay. A key that may have
+/// several lines (a list of folders) has `entry` say which entry a value is, "" for all other keys; a new entry comes after the others.
+pub fn merge(old: &[u8], head: &str, was: &[Setting], now: &[Setting], entry: fn(&str, &str) -> String) -> Vec<u8> {
+    let name = |k: &str, v: &str| (k.to_string(), entry(k, v));
+    let changed = now.iter().filter(|s| !was.contains(s)).map(|s| (name(s.0, &s.1), Some(s)));
+    let kept: Vec<Name> = now.iter().map(|s| name(s.0, &s.1)).collect();
+    let gone = was.iter().map(|s| name(s.0, &s.1)).filter(|n| !kept.contains(n)).map(|n| (n, None));
+    edit(old, head, changed.chain(gone).collect(), name)
+}
+
+/// What a line is known by: its key, and which entry it is when the key has several.
+type Name = (String, String);
+
+/// Writes the lines that `changes` names: with a setting the line is that, without one it goes.
+fn edit(old: &[u8], head: &str, mut changes: Vec<(Name, Option<&Setting>)>, name: impl Fn(&str, &str) -> Name) -> Vec<u8> {
+    if changes.iter().all(|(_, new)| new.is_none()) && old.is_empty() || changes.is_empty() {
+        return old.to_vec();
+    }
+    let named = |line: &[u8]| {
         let line = String::from_utf8_lossy(line);
-        let (k, _) = line.trim().split_once('=').filter(|(k, _)| !k.starts_with('#'))?;
-        keys.iter().position(|(key, _)| *key == now(k.trim()))
+        let (k, v) = line.trim().split_once('=').filter(|(k, _)| !k.starts_with('#'))?;
+        Some(name(k.trim(), v.trim()))
     };
-    let (mut out, end) = (vec![], end_of(old));
+    let (mut out, end): (Vec<Vec<u8>>, _) = (vec![], end_of(old));
+    let ended = |text: &str| [text, end].concat().into_bytes();
     if old.is_empty() {
-        add(&mut out, head, end);
+        out.push(ended(head));
     }
-    let mut left: Vec<Option<&(&str, String)>> = keys.iter().map(Some).collect();
-    let mut put = |out: &mut Vec<u8>, i: usize| {
-        if let Some((k, v)) = left[i].take() {
-            add(out, &format!("{k} = {v}"), end);
-        }
-    };
+    // (true: written, and another line of that name goes)
+    let mut done = vec![false; changes.len()];
     for line in lines(old) {
-        match which(line) {
-            Some(i) => put(&mut out, i),
-            None => out.extend(line),
+        match named(line).and_then(|n| changes.iter().position(|(c, _)| *c == n)) {
+            Some(i) => {
+                if let Some((k, v)) = changes[i].1.filter(|_| !std::mem::replace(&mut done[i], true)) {
+                    out.push(ended(&format!("{k} = {v}")));
+                }
+            }
+            None => out.push(line.to_vec()),
         }
     }
-    for i in 0..keys.len() {
-        put(&mut out, i);
+    for (i, (n, new)) in changes.drain(..).enumerate() {
+        let Some((k, v)) = new.filter(|_| !done[i]) else { continue };
+        if let Some(last) = out.last_mut().filter(|l| !l.ends_with(b"\n")) {
+            last.extend(end.as_bytes());
+        }
+        let beside = out.iter().rposition(|l| !n.1.is_empty() && named(l).is_some_and(|(key, _)| key == n.0));
+        out.insert(beside.map_or(out.len(), |at| at + 1), ended(&format!("{k} = {v}")));
     }
-    out
+    out.concat()
 }
 
 #[cfg(test)]

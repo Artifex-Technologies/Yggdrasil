@@ -613,12 +613,14 @@ mod layout_tests {
         assert!(flip(&mut c));
         assert_eq!(c.default, Dflt::Fixed(Profile::Tiling));
         assert_eq!(c.per, [Some(Profile::Standard), None, None, Some(Profile::Tiling)], "the exceptions stay");
-        let text = workspaces::text(&c);
+        let ask = Conf { default: Dflt::Ask, per: [None; 4] };
+        let new = |c: &Conf| String::from_utf8(workspaces::written(c, &ask, b"default = ask\n")).unwrap();
+        let text = new(&c);
         assert!(text.lines().any(|l| l == "default = tiling"), "{text}");
         assert_eq!(workspaces::parse(&text), c);
         assert!(flip(&mut c));
         assert_eq!(c.default, Dflt::Fixed(Profile::Standard));
-        assert!(workspaces::text(&c).lines().any(|l| l == "default = standard"));
+        assert!(new(&c).lines().any(|l| l == "default = standard"));
         // Ask each time: the card says where it is chosen, and turning the switch on makes it tiling
         let mut c = Conf { default: Dflt::Ask, per: [None; 4] };
         let shown = texts(&ctx, vec![], |ui| {
@@ -2479,8 +2481,8 @@ impl App {
                 .color(pal.dim),
         );
         if c != self.ws_conf {
-            self.ws_conf = c.clone();
-            self.change(ctx, move || workspaces::save(&c));
+            let was = std::mem::replace(&mut self.ws_conf, c.clone());
+            self.change(ctx, move || workspaces::save(&c, &was));
         }
     }
 
@@ -3602,8 +3604,8 @@ impl App {
                     }
                     let mut ws = self.ws_conf.clone();
                     if tiling_card(ui, pal, &mut ws) {
-                        self.ws_conf = ws.clone();
-                        self.change(ctx, move || workspaces::save(&ws));
+                        let was = std::mem::replace(&mut self.ws_conf, ws.clone());
+                        self.change(ctx, move || workspaces::save(&ws, &was));
                     }
                 };
                 // the two pictures and the card are 566 wide in one line
@@ -4300,7 +4302,8 @@ impl App {
             (240, "4 hours"),
         ];
         let label = |m: i64| choices.iter().find(|c| c.0 == m).map(|c| c.1.to_string()).unwrap_or(format!("{m} minutes"));
-        let mut idle = p.idle.clone();
+        let idle_was = p.idle.clone();
+        let mut idle = idle_was.clone();
         let mut idle_changed = false;
         ui::group(ui, pal, Some("When idle"), |ui| {
             let rows: [(&str, &str, i64, bool); 7] = [
@@ -4422,7 +4425,7 @@ impl App {
             }
         }
         if idle_changed {
-            self.change(ctx, move || sys::write_idle(&idle));
+            self.change(ctx, move || sys::write_idle(&idle, &idle_was));
         }
         if let Some(d) = lid_delay {
             let arg = d.to_string();
@@ -6578,6 +6581,6 @@ fn notify_rules(ui: &mut egui::Ui, pal: &Palette) {
         }
     });
     if rules != before {
-        let _ = rules.save();
+        let _ = rules.save(&before);
     }
 }

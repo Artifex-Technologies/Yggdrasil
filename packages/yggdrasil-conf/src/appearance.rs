@@ -73,6 +73,8 @@ fn rgb(v: &str) -> Option<[u8; 3]> {
     (parts.len() == 3).then(|| [parts[0], parts[1], parts[2]])
 }
 
+const HEAD: &str = "# The desktop's look (Settings > Appearance)";
+
 /// What a line says that lets a part of the look go with the wallpaper.
 const WALLPAPER: &str = "wallpaper";
 
@@ -122,7 +124,7 @@ fn follow_in(old: &[u8], part: Part) -> Vec<u8> {
         Part::Style => "style_from",
         Part::Accent => "accent_from",
     };
-    crate::conffile::set(old, "# The desktop's look (Settings > Appearance)", &[(key, WALLPAPER.into())], |k| k)
+    crate::conffile::set(old, HEAD, &[(key, WALLPAPER.into())], |k| k)
 }
 
 /// The icon pack chosen in Settings > Appearance > Icons (`icons = NAME`); None when none was chosen (Liki is used then).
@@ -144,48 +146,17 @@ pub fn icon_pack() -> Option<String> {
     parse_icons(&crate::conffile::text(&path()))
 }
 
-/// The file's text with the icon pack set to `id`, every other line kept.
-pub fn render_icons(id: &str, old: &str) -> String {
-    let mut text = String::new();
-    for line in old.lines() {
-        let key = line.split('#').next().unwrap_or("").split_once('=').map(|(k, _)| k.trim());
-        if key != Some("icons") && !line.trim().is_empty() {
-            text.push_str(line);
-            text.push('\n');
-        }
-    }
-    text.push_str(&format!("icons = {id}\n"));
-    text
-}
-
-/// The file's text with `font` and `font_mono` set to these choices' ids, every other line kept.
-pub fn render_fonts(sans: &str, mono: &str, old: &str) -> String {
-    let mut text = String::new();
-    for line in old.lines() {
-        let key = line.split('#').next().unwrap_or("").split_once('=').map(|(k, _)| k.trim());
-        if !matches!(key, Some("font" | "font_mono")) && !line.trim().is_empty() {
-            text.push_str(line);
-            text.push('\n');
-        }
-    }
-    text.push_str(&format!("font = {sans}\nfont_mono = {mono}\n"));
-    text
-}
-
 /// Notes the fonts chosen in Settings > Appearance > Fonts (ids from fonts::SANS and fonts::MONO only), so the panel takes
 /// them up at once.
 pub fn note_fonts(sans: &str, mono: &str) -> std::io::Result<()> {
     if crate::fonts::sans(sans).is_none() || crate::fonts::mono(mono).is_none() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not one of the fonts"));
     }
-    let p = path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let old = std::fs::read_to_string(&p).unwrap_or_default();
-    let tmp = p.with_extension("conf.tmp");
-    std::fs::write(&tmp, render_fonts(sans, mono, &old))?;
-    std::fs::rename(tmp, p)
+    crate::conffile::change(&path(), |old| fonts_in(old, sans, mono))
+}
+
+fn fonts_in(old: &[u8], sans: &str, mono: &str) -> Vec<u8> {
+    crate::conffile::set(old, HEAD, &[("font", sans.into()), ("font_mono", mono.into())], |k| k)
 }
 
 /// Choose the icon pack (Settings > Appearance > Icons).
@@ -193,25 +164,11 @@ pub fn set_icon_pack(id: &str) -> std::io::Result<()> {
     if id.is_empty() || id.contains('/') || id.starts_with('.') || id.contains('\n') {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not an icon pack name"));
     }
-    let p = path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let old = std::fs::read_to_string(&p).unwrap_or_default();
-    let tmp = p.with_extension("conf.tmp");
-    std::fs::write(&tmp, render_icons(id, &old))?;
-    std::fs::rename(tmp, p)
+    crate::conffile::change(&path(), |old| icons_in(old, id))
 }
 
-pub fn save(a: &Appearance) -> std::io::Result<()> {
-    let p = path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let old = std::fs::read_to_string(&p).unwrap_or_default();
-    let tmp = p.with_extension("conf.tmp");
-    std::fs::write(&tmp, render(a, &old))?;
-    std::fs::rename(tmp, p)
+fn icons_in(old: &[u8], id: &str) -> Vec<u8> {
+    crate::conffile::set(old, HEAD, &[("icons", id.into())], |k| k)
 }
 
 /// The file's text for these values: `style`, `scheme`, `accent` and where they come from written anew, every other line of the old
@@ -325,8 +282,8 @@ mod tests {
         assert_eq!(String::from_utf8(follow_in(new.as_bytes(), Part::Accent)).unwrap(), new);
         assert!(parse(&String::from_utf8(follow_in(b"", Part::Style)).unwrap()).style_follows);
         // whoever writes the other lines leaves these
-        for text in [render_icons("Liki", both), render_fonts("lexend", "noto-sans-mono", both)] {
-            assert!(text.starts_with(both), "{text}");
+        for text in [icons_in(both.as_bytes(), "Liki"), fonts_in(both.as_bytes(), "lexend", "noto-sans-mono")] {
+            assert!(text.starts_with(both.as_bytes()), "{text:?}");
         }
     }
 
@@ -335,12 +292,13 @@ mod tests {
         assert_eq!(parse_icons("style = dark\nicons = Papirus-Dark\n").as_deref(), Some("Papirus-Dark"));
         assert_eq!(parse_icons("style = dark\n"), None);
         assert_eq!(parse_icons("icons = ../etc\n"), None, "a name, not a path");
-        assert_eq!(render_icons("Liki", "style = dark\nicons = Old\naccent = 1,2,3\n"), "style = dark\naccent = 1,2,3\nicons = Liki\n");
-        assert_eq!(render_icons("Liki", ""), "icons = Liki\n");
-        assert_eq!(
-            render_fonts("lexend", "noto-sans-mono", "style = dark\nfont = opendyslexic\nicons = Liki\nfont_mono = x\n"),
-            "style = dark\nicons = Liki\nfont = lexend\nfont_mono = noto-sans-mono\n"
-        );
+        // each of them writes its own lines, and leaves all others as they are, also one that is no text
+        let old = b"style = dark\nicons = Old\n\n# mine: caf\xe9\nfont = opendyslexic\naccent = 1,2,3\n";
+        let icons = b"style = dark\nicons = Liki\n\n# mine: caf\xe9\nfont = opendyslexic\naccent = 1,2,3\n";
+        assert_eq!(icons_in(old, "Liki"), icons);
+        let fonts = b"style = dark\nicons = Old\n\n# mine: caf\xe9\nfont = lexend\naccent = 1,2,3\nfont_mono = noto-sans-mono\n";
+        assert_eq!(fonts_in(old, "lexend", "noto-sans-mono"), fonts);
+        assert_eq!(icons_in(b"", "Liki"), format!("{HEAD}\nicons = Liki\n").as_bytes());
         // the style and accent writer keeps the note
         assert!(render(&Appearance::default(), "font = lexend\n").contains("font = lexend\n"));
         let a = Appearance { accent: Some([1, 2, 3]), ..Appearance::default() };
