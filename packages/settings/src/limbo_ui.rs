@@ -30,6 +30,8 @@ pub struct Status {
     /// A new guest's processors and memory (MiB) when its description names none; 0: Limbo's own (YGG-139).
     pub default_cpus: i64,
     pub default_memory_mb: i64,
+    /// libvirt does not say which guests run (Limbo's LIM-65); an older Limbo calls them stopped then.
+    pub libvirt_silent: bool,
     pub total: i64,
     pub images: i64,
     pub guests: i64,
@@ -55,6 +57,13 @@ pub struct Instance {
     pub pending: bool,
     /// What an `allowlist` guest may reach, as it will start (Limbo's effective list; empty in every other mode).
     pub allow: Vec<Allowed>,
+}
+
+impl Instance {
+    /// Nobody knows whether it runs: libvirt does not answer.
+    fn unknown(&self) -> bool {
+        self.state == "unknown"
+    }
 }
 
 /// One address an `allowlist` guest may reach.
@@ -135,6 +144,7 @@ pub fn parse(json: &str) -> Option<Shown> {
         ask_password: s["ask_password"].as_bool().unwrap_or(true),
         default_cpus: s["default_cpus"].as_i64().unwrap_or(0),
         default_memory_mb: s["default_memory_mb"].as_i64().unwrap_or(0),
+        libvirt_silent: s["libvirt_answers"].as_bool() == Some(false),
         total: space["total_bytes"].as_i64().unwrap_or(0),
         images: space["images_bytes"].as_i64().unwrap_or(0),
         guests: space["guests_bytes"].as_i64().unwrap_or(0),
@@ -231,6 +241,8 @@ pub fn describe(i: &Instance) -> String {
         "held".to_string()
     } else if i.running {
         "running".to_string()
+    } else if i.unknown() {
+        "not known whether it runs".to_string()
     } else {
         "stopped".to_string()
     };
@@ -693,18 +705,22 @@ impl Panel {
         let mine: Vec<&Instance> = instances.iter().filter(|i| i.kind == "instance").collect();
         let others: Vec<&Instance> = instances.iter().filter(|i| i.kind != "instance").collect();
         ui::group(ui, pal, Some("Guests"), |ui| {
+            if status.libvirt_silent {
+                let sub = "So nobody knows which guests run, and none can be started or stopped. Check it with: systemctl status libvirtd";
+                ui::row(ui, pal, true, "libvirt does not answer", Some(sub), |_| {});
+            }
             if mine.is_empty() {
                 ui::row(
                     ui,
                     pal,
-                    true,
+                    !status.libvirt_silent,
                     "No guests of your own yet",
                     Some("An administrator adds one with: sudo limbo instance add MANIFEST"),
                     |_| {},
                 );
             }
             for (n, i) in mine.iter().enumerate() {
-                ui::row(ui, pal, n == 0, &i.name, Some(&describe(i)), |ui| {
+                ui::row(ui, pal, n == 0 && !status.libvirt_silent, &i.name, Some(&describe(i)), |ui| {
                     let can = !self.busy && !i.held && (i.mine || i.owner.is_empty());
                     // what the guest may reach: root's choice, with the password every time; from its next start
                     let shown = match i.network.as_str() {
@@ -751,7 +767,7 @@ impl Panel {
                         if ui.add_enabled(can, egui::Button::new("Stop")).clicked() {
                             job = Some((vec!["instance".into(), "stop".into(), i.name.clone()], false, None));
                         }
-                    } else {
+                    } else if !i.unknown() {
                         if ui.add_enabled(can, egui::Button::new("Start")).clicked() {
                             job = Some((vec!["instance".into(), "start".into(), i.name.clone()], false, None));
                         }
@@ -1400,6 +1416,32 @@ mod tests {
         r.until("why", |t| t.iter().any(|(t, _)| t == "Not shown: the password was not given."));
         assert!(!r.has(KEY));
         assert_eq!(r.seen(), "pkexec\n");
+    }
+
+    /// YGG-688: while libvirt does not answer, the page says that, calls no guest stopped, and offers nothing that would be refused. Once
+    /// it answers again, all of it is back.
+    #[test]
+    fn a_guest_nobody_knows_of_is_not_called_stopped() {
+        let mut r = Rig::new("unknown", YES);
+        let buttons = |r: &mut Rig| {
+            r.frame(vec![]);
+            let named = |n: &String| ["Start", "Stop", "Free space…", "Snapshots…"].contains(&n.as_str());
+            r.frame(vec![]).1.into_iter().map(|(n, _)| n).filter(named).collect::<Vec<_>>()
+        };
+        assert!(!r.has("libvirt does not answer") && r.has("· stopped ·"));
+        assert_eq!(buttons(&mut r), ["Start"; 3]);
+        let known = std::fs::read_to_string(r.dir.join("shown")).unwrap();
+        let guest = r#""kind": "instance", "state": "unknown", "running": false, "disk": {"own_bytes": 52428800}"#;
+        let unknown = known.replace(r#""kind": "instance""#, guest).replace(r#""status": {}"#, r#""status": {"libvirt_answers": false}"#);
+        for (shown, silent) in [(&unknown, true), (&known, false)] {
+            std::fs::write(r.dir.join("shown"), shown).unwrap();
+            let programs = r.panel.take().unwrap().programs;
+            r.panel = Some(Panel::with(&r.ctx, programs));
+            r.until("the page again", |t| t.iter().any(|(t, _)| t == "Windows 11 Pro"));
+            assert_eq!(r.has("libvirt does not answer"), silent);
+            assert_eq!((r.has("· not known whether it runs ·"), r.has("· stopped ·")), (silent, !silent));
+            assert_eq!(buttons(&mut r).len(), if silent { 0 } else { 3 });
+        }
     }
 
     /// YGG-582: what Limbo says of a start stands under that guest, a screen reader says it, and the next change takes it away.
