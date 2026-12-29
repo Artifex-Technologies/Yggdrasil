@@ -230,8 +230,8 @@ fn a_game_gets_relative_motion_and_can_lock_or_confine_the_pointer() {
     c.roundtrip();
     assert_eq!((c.state.pointer_at, comp.must("pointer-held")), (told, vec!["locked".to_string()]), "no motion while locked");
     lock.destroy();
-    c.roundtrip();
-    assert_eq!(c.state.pointer_at, (told.0 + 30.0, told.1 + 20.0), "free: where it is now");
+    // (told with the compositor's next look at the pointer, which can come after the answer to a round trip)
+    c.until("free: where it is now", |s| s.pointer_at == (told.0 + 30.0, told.1 + 20.0));
     assert_eq!(comp.must("pointer-held"), ["free"]);
     comp.must("pointer-move 10 0");
     assert!(at(&comp) != moved, "free again");

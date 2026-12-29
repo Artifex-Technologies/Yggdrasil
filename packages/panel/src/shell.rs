@@ -1482,6 +1482,14 @@ fn app_icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, fonts: &Fonts, app: &Ap
     }
 }
 
+/// The icons the start menu shows, with their sizes: they are drawn before it is opened, or a letter would stand in their places
+/// for a moment the first time.
+pub fn start_icons(m: &Model) -> impl Iterator<Item = (&str, f32)> {
+    let folders = m.conf.start_theme == yggdrasil_conf::StartTheme::Folders;
+    let pinned = pinned_apps(m).into_iter().filter(move |_| !folders).map(|a| (a.icon.as_str(), 34.0));
+    pinned.chain(m.apps.iter().filter(|a| !a.no_display).map(|a| (a.icon.as_str(), 22.0)))
+}
+
 /// What both start menus draw from, besides what was typed and chosen in them.
 pub fn start_key(k: &mut Key, m: &Model) {
     k.add((&m.apps, &m.pinned, &m.user, m.hibernate, &m.hang));
@@ -2346,6 +2354,47 @@ mod tests {
         if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
             pix.save_png(std::path::Path::new(&dir).join("pane.png")).unwrap();
         }
+    }
+
+    /// YGG-622: how long the first picture of the start menu keeps the panel's thread, with this computer's own apps and icons:
+    /// each icon drawn there, as it was; by the icons' threads; and asked for ahead, as the panel does. (Printed, not judged: a
+    /// debug build on a busy computer says little. That the thread never waits for a file is in paint.rs's tests.)
+    #[test]
+    fn how_long_the_first_start_menu_takes() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut m = bare_model(PanelConf::default());
+        m.apps = apps::load_all(&fonts).into();
+        m.pinned = m.apps.iter().filter(|a| !a.no_display).take(12).map(|a| a.id.clone()).collect();
+        let first = |icons: &mut Icons| {
+            let mut pix = Pixmap::new(560, 640).unwrap();
+            let from = std::time::Instant::now();
+            paint_start(&mut pix, 1.0, &m, "", false, Default::default(), false, (-1.0, -1.0), &fonts, icons);
+            (from.elapsed(), pix)
+        };
+        let (here, want) = first(&mut Icons::new());
+        let (tell, told) = std::sync::mpsc::channel();
+        let apart = move || {
+            Icons::drawn_apart({
+                let tell = tell.clone();
+                move || _ = tell.send(())
+            })
+        };
+        let settled = |i: &mut Icons| {
+            while told.recv_timeout(std::time::Duration::from_millis(400)).is_ok() {
+                i.arrived();
+            }
+        };
+        let mut icons = apart();
+        icons.started();
+        let (by_threads, _) = first(&mut icons);
+        settled(&mut icons);
+        assert!(first(&mut icons).1.data() == want.data(), "the same picture in the end");
+        let mut icons = apart();
+        icons.started();
+        start_icons(&m).for_each(|(name, size)| icons.ahead(name, size as u32));
+        settled(&mut icons);
+        let (ahead, _) = first(&mut icons);
+        println!("{} apps, the first start menu: {here:?}, icons apart {by_threads:?}, asked for ahead {ahead:?}", m.apps.len());
     }
 
     #[test]
