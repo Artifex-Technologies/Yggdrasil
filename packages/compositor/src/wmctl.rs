@@ -254,10 +254,10 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             }
             let t = smithay::backend::input::InputTime::now();
             for k in keys {
-                app.key((k + 8).into(), smithay::backend::input::KeyState::Pressed, t);
+                app.key_heard((k + 8).into(), smithay::backend::input::KeyState::Pressed, t);
             }
             for k in keys.iter().rev() {
-                app.key(
+                app.key_heard(
                     (k + 8).into(),
                     smithay::backend::input::KeyState::Released,
                     smithay::backend::input::InputTime::from_micros(t.micros() + 1000),

@@ -9,19 +9,20 @@
 //! - Colour filters: greyscale and three for colour blindness (panel.conf's `color_filter`), which the compositor draws every
 //!   screen through as the file is written (its packages/compositor/src/filter.rs: the GPU's own colour matrix where it has
 //!   one, else a shader). Software drawing (Safe Mode) shows none: the page says so.
+//! - Sticky, slow and bounce keys and mouse keys (input.conf's, which the compositor reads as they are changed: its
+//!   packages/compositor/src/accesskeys.rs).
+//! - Mono audio: WirePlumber's own setting for every output (`wpctl settings`), at once and kept by it.
 //! - Links to key repeat (Keyboard) and the on-screen keyboard (tablet mode, Displays).
 //! - "Use these at the login screen too": the login screen cannot read anyone's home folder, so this hands it the text size
 //!   and high contrast (yggdrasil_conf::greeter) through the root helper the panel already uses for the login screen's main
 //!   display (`pkexec /usr/lib/yggdrasil/greeter-display --accessibility SIZE on|off`; polkit: yes without a password for an
 //!   account signed in here), again whenever either changes while it is on; off removes the login screen's copy.
-//!
-//! Left out because nothing can do them yet: sticky, slow and bounce keys, mono audio (PipeWire needs a filter chain set up for
-//! it).
 
 use eframe::egui;
 use yggdrasil_conf::greeter::{self, Access};
 use yggdrasil_conf::ColorFilter;
 use yggdrasil_ui::theme::Palette;
+use yggdrasil_wm::input::{InputConf, Keys, DEFAULT_KEY_WAIT};
 
 use crate::{loading, peripherals, sys, ui, App, Page};
 
@@ -61,6 +62,49 @@ pub struct State {
     pub osk: bool,
     /// The login screen's copy of the text size and high contrast, when someone shared theirs (the latest one wins).
     pub greeter: Option<Access>,
+    pub keys: Keys,
+    /// Both channels in both ears; None where the sound server has no such setting.
+    pub mono: Option<bool>,
+}
+
+/// WirePlumber's setting for mono outputs.
+const MONO: &str = "node.features.audio.mono";
+
+/// Its value from `wpctl settings KEY`: "Value: true (Saved: true)".
+fn mono_from(out: &str) -> Option<bool> {
+    out.lines().find_map(|l| l.trim().strip_prefix("Value:")).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse().ok())
+}
+
+/// Puts the keys' settings into input.conf as it is now, and the compositor reads it again.
+fn set_keys(keys: Keys) -> Result<(), String> {
+    if crate::fixture::get().is_some() {
+        return Err("A made-up system (a fixture): nothing is changed.".into());
+    }
+    InputConf { keys, ..InputConf::load() }.save()?;
+    sys::desk().map_or(Ok(()), |d| d.reload())
+}
+
+/// A switch for a key that waits, and its time in milliseconds while it is on.
+fn wait_row(ui: &mut egui::Ui, pal: &Palette, title: &str, about: &str, wait: &mut Option<u32>) -> bool {
+    let mut changed = false;
+    ui::row(ui, pal, false, title, Some(about), |ui| {
+        let mut on = wait.is_some();
+        if ui::switch(ui, pal, &mut on).changed() {
+            *wait = on.then_some(DEFAULT_KEY_WAIT);
+            changed = true;
+        }
+    });
+    if let Some(ms) = *wait {
+        ui::row(ui, pal, false, &format!("{title}: time"), None, |ui| {
+            let mut v = ms as f32;
+            let r = ui::slider_range(ui, pal, &mut v, 100.0..=1000.0, " ms");
+            if peripherals::released(&r) {
+                *wait = Some(v.round() as u32);
+                changed = true;
+            }
+        });
+    }
+    changed
 }
 
 /// What hands the login screen this account's text size and high contrast (`Some`), or takes them back (`None`): pkexec,
@@ -90,6 +134,8 @@ pub fn load() -> State {
         cursor_size: sys::run("ygg-theme", &["cursor-size"]).and_then(|s| s.trim().parse().ok()).unwrap_or(24),
         osk: std::path::Path::new("/usr/bin/wvkbd-mobintl").exists(),
         greeter: greeter::load(std::path::Path::new(greeter::SYSTEM_PATH), 0),
+        keys: InputConf::load().keys,
+        mono: sys::run("wpctl", &["settings", MONO]).as_deref().and_then(mono_from),
     }
 }
 
@@ -107,6 +153,8 @@ impl App {
         let mut login_screen: Option<bool> = None;
         let mut zoom: Option<f32> = None;
         let mut size: Option<u32> = None;
+        let mut mono: Option<bool> = None;
+        let (mut keys, mut keys_changed) = (st.keys, false);
         ui::group(ui, pal, Some("Vision"), |ui| {
             let sizes = ["100%", "125%", "150%", "200%"];
             let cur = match conf.text_scale {
@@ -225,9 +273,34 @@ impl App {
                 },
             );
         });
+        if let Some(was) = st.mono {
+            ui::group(ui, pal, Some("Hearing"), |ui| {
+                let mut on = was;
+                let about = "Left and right together in both ears, for hearing with one ear or a single earbud";
+                ui::row(ui, pal, true, "Mono audio", Some(about), |ui| {
+                    if ui::switch(ui, pal, &mut on).changed() {
+                        mono = Some(on);
+                    }
+                });
+            });
+        }
         let mut open: Option<Page> = None;
         ui::group(ui, pal, Some("Keyboard"), |ui| {
-            if ui::nav_row(ui, pal, true, "Key repeat", Some("How soon and how fast a held key repeats: under Keyboard"), |_| {}) {
+            let about = "Shift, Ctrl, Alt or Super pressed by itself counts for the next key or click; pressed twice, Shift, Ctrl and \
+                         Alt stay until they are pressed again, and Super opens the start menu";
+            ui::row(ui, pal, true, "Sticky keys", Some(about), |ui| {
+                keys_changed |= ui::switch(ui, pal, &mut keys.sticky).changed();
+            });
+            let about = "A key counts only once it was held for a moment, so one brushed by mistake does nothing";
+            keys_changed |= wait_row(ui, pal, "Slow keys", about, &mut keys.slow);
+            let about = "The same key pressed again right after it was let go is not heard, for hands that tremble";
+            keys_changed |= wait_row(ui, pal, "Bounce keys", about, &mut keys.bounce);
+            let about = "While Num Lock is off, the number pad moves the pointer. 5 clicks, + clicks twice, 0 holds the button and \
+                         the point lets it go; / * and - choose the left, middle or right button";
+            ui::row(ui, pal, false, "Mouse keys", Some(about), |ui| {
+                keys_changed |= ui::switch(ui, pal, &mut keys.mouse).changed();
+            });
+            if ui::nav_row(ui, pal, false, "Key repeat", Some("How soon and how fast a held key repeats: under Keyboard"), |_| {}) {
                 open = Some(Page::Peripherals);
             }
             if st.osk
@@ -250,7 +323,7 @@ impl App {
             pal,
             &format!(
                 "Colour filters need the graphics card's drawing: in Safe Mode, or wherever the desktop draws in software, they \
-                 are not shown. Not here yet: sticky, slow and bounce keys, and mono audio.{reader}"
+                 are not shown.{reader}"
             ),
         );
         // while the login screen uses this account's choice, it follows each change
@@ -277,6 +350,15 @@ impl App {
         if let Some(on) = login_screen {
             let a = Access::of(&conf);
             self.change(ctx, move || share_with_login_screen(on.then_some(&a)));
+        }
+        if keys_changed {
+            if let Some(a) = self.data.access.as_mut() {
+                a.keys = keys;
+            }
+            self.change(ctx, move || set_keys(keys));
+        }
+        if let Some(on) = mono {
+            self.change(ctx, move || sys::act("wpctl", &["settings", "--save", MONO, if on { "true" } else { "false" }]));
         }
         if let Some(n) = size {
             let arg = n.to_string();
@@ -316,6 +398,14 @@ mod tests {
         let mut c = yggdrasil_conf::PanelConf::default();
         (c.text_scale, c.high_contrast) = (200, false);
         assert_eq!(Access::of(&c), Access { text_scale: 200, high_contrast: false });
+    }
+
+    #[test]
+    fn wireplumbers_answers_are_read() {
+        assert_eq!(mono_from("Value: false\n"), Some(false));
+        assert_eq!(mono_from("Value: true (Saved: true)\n"), Some(true));
+        assert_eq!(mono_from("Value: false (Saved: true)\n"), Some(false));
+        assert_eq!(mono_from("Setting 'node.features.audio.mono' not found\n"), None, "an older WirePlumber: no row");
     }
 
     #[test]

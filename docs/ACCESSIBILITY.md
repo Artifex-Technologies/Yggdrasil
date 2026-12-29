@@ -118,8 +118,8 @@ notes has at least 4.5:1 too, on every surface it is written on (`the_light_ambe
 whose colour comes from the accent, it gives way to the text colour where it would not read (`Palette::amber_on_select`).
 Agora's amber-tinted cautions
 are written in the text colour, not the grey (`the_amber_panels_read_in_both_styles`), and Settings > Security says in words how
-serious each alert is, beside its coloured dot (`an_alert_says_its_severity_in_words`). Missing: sticky, slow and bounce keys,
-mono audio (item 7 below).
+serious each alert is, beside its coloured dot (`an_alert_says_its_severity_in_words`). Sticky, slow and bounce keys, mouse keys
+and mono audio are switches there too (item 7 below).
 
 ## What each piece does today
 
@@ -132,7 +132,7 @@ mono audio (item 7 below).
 | Calculator | egui | as above | as above | |
 | Notes | egui (eframe 0.38) | every control by name, and a tab's name says when its text is not saved (its tests check the AccessKit tree; not checked over AT-SPI) | Tab and Shift+Tab reach every control (tested); in the text Tab types a tab and Esc leaves the text | |
 | Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.38) | installer: **Yes** (YGG-269, above): every page by name and state, the step it is on and why Next waits, checked over AT-SPI (`tests/a11y/installer_a11y.sh`); GRUB: none | installer: **Yes** (above): everything with Tab, the arrows, Enter and Space, with a ring around what has the keyboard | Labyrinth's live medium has a boot entry with speech (the console read aloud by espeakup; item 6); Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
-| Compositor features (zoom, high contrast colours, sticky keys) | Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left** |
+| Compositor features (zoom, sticky, slow, bounce and mouse keys) | Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. Sticky, slow, bounce and mouse keys: item 7 |
 
 ## Which property a screen reader sets
 
@@ -199,7 +199,20 @@ fails otherwise.
    boot entry with speech (`accessibility=on` on the kernel command line: the installer's `chosen_if_cmdline`, INSTALLER.md);
    it can be unticked. That boot entry reads the text console aloud (archiso's units with espeakup, on the live medium only);
    it has not been tried by booting an ISO yet. There is no braille support.
-7. **No sticky, slow or bounce keys, no mouse keys and no mono audio:** Yggdrasil's compositor has no setting for them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
+7. **Sticky, slow and bounce keys, mouse keys and mono audio: built 2026-12-29** (Settings > Accessibility, all off by default).
+   The compositor does the keys (`packages/compositor/src/accesskeys.rs`, read from input.conf), so they work for its shortcuts, in
+   every program and on the lock screen:
+   - *Sticky keys:* Shift, Ctrl, Alt, AltGr or Super pressed and let go by itself counts for the next key or click. Pressed
+     twice it stays until it is pressed again; Super pressed twice opens the start menu instead. Held with another key a modifier is an
+     ordinary one.
+   - *Slow keys:* a key counts after it was held for the time set (300 ms, 100 to 1000). *Bounce keys:* the same key is not heard
+     again within the time set after it was let go.
+   - *Mouse keys:* while Num Lock is off, the number pad moves the pointer, faster the longer a key is held; 5 clicks, + clicks twice, 0
+     holds the button, the point lets it go, and / * - choose the left, middle or right button.
+   - *Mono audio:* WirePlumber's own setting for every output of a sound card or a Bluetooth headset.
+
+   Missing: nothing on the screen shows which modifiers are held; mouse keys need a number pad; none of the keys at the login
+   screen; the on-screen keyboard's keys go past them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
    Accessibility); the window switcher's cards, a full screen game drawn opaque and the pointer itself are not magnified.
 8. **On-screen keyboard:** wvkbd (Agora's "On-screen keyboard") shows in tablet mode on a 2-in-1 while no keyboard is plugged in
    ([LAPTOP.md](LAPTOP.md), "Tablet mode and rotation"). The lock and login screens draw their own field, which wvkbd cannot type into, so

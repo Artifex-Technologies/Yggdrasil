@@ -357,3 +357,142 @@ fn a_held_pointers_motion_keeps_the_screen_awake() {
     n.destroy();
     conf.destroy();
 }
+
+/// Accessibility's keys (accesskeys.rs) with a window that has the keyboard.
+fn with_keys(conf: &str) -> (Compositor, Client) {
+    let comp = Compositor::start_with(&["--size", "800x600"], |dir| {
+        InputConf::parse(conf).save_to(&dir.join("home/.config/yggdrasil/input.conf")).unwrap();
+    });
+    let mut c = comp.connect();
+    let (k, p) = c.input();
+    std::mem::forget((k, p));
+    let w = c.window("test.w", "W");
+    c.draw(&w, (400, 300), BLUE);
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    (comp, c)
+}
+
+/// Time for whatever else may come.
+fn settled(c: &mut Client) {
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    c.roundtrip();
+}
+
+/// The keys and depressed modifiers a program was told since `from`, as text: "+30", "-30", "mods 1".
+fn told(c: &Client, from: usize) -> Vec<String> {
+    c.state.kb_log[from..]
+        .iter()
+        .filter_map(|e| match e {
+            KbEvent::Key(_, code, down) => Some(format!("{}{code}", if *down { "+" } else { "-" })),
+            KbEvent::Mods(m) => Some(format!("mods {m}")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn sticky_keys_hold_a_modifier_for_the_next_key_or_click() {
+    let _l = limit(60, "sticky keys");
+    let (comp, mut c) = with_keys("sticky_keys = 1\n");
+    let from = c.state.kb_log.len();
+    comp.must("key shift");
+    comp.must("key a");
+    comp.must("key b");
+    c.until("b let go", |s| s.keys.len() >= 3);
+    settled(&mut c);
+    let got = told(&c, from);
+    let at = |x: &str| got.iter().position(|g| g == x).unwrap_or_else(|| panic!("no {x} in {got:?}"));
+    assert!(at("+42") < at("mods 1") && at("mods 1") < at("+30") && at("-30") < at("-42") && at("-42") < at("+48"), "{got:?}");
+    assert_eq!(got.iter().filter(|g| *g == "-42").count(), 1, "{got:?}");
+
+    // a shortcut of the compositor's one key at a time: Super, Ctrl, 2 goes to the second workspace; and back
+    assert_eq!(comp.must("workspace"), ["1"]);
+    comp.must("key super");
+    comp.must("key ctrl");
+    comp.must("key 2");
+    assert_eq!(comp.must("workspace"), ["2"]);
+    comp.must("key super");
+    comp.must("key ctrl");
+    comp.must("key 1");
+    assert_eq!(comp.must("workspace"), ["1"]);
+
+    // Ctrl for a click; turned off in Settings, a Shift that stays is let go
+    c.until("the keyboard back", |s| s.kb_focus.is_some());
+    let info = comp.window("test.w").unwrap();
+    comp.must(&format!("pointer {} {}", info.at.0 + 100, info.at.1 + 100));
+    settled(&mut c);
+    let from = c.state.kb_log.len();
+    comp.must("key ctrl");
+    comp.must("click left");
+    c.until("the click", |s| s.released.len() == 1);
+    settled(&mut c);
+    let got = told(&c, from);
+    assert_eq!([&got[0], got.last().unwrap()], ["+29", "mods 0"], "{got:?}");
+    assert!(got.contains(&"-29".into()), "{got:?}");
+    let from = c.state.kb_log.len();
+    comp.must("key shift");
+    comp.must("key shift");
+    comp.must("key a");
+    settled(&mut c);
+    assert!(!told(&c, from).contains(&"-42".into()), "pressed twice it stays");
+    InputConf::default().save_to(&comp.dir.join("home/.config/yggdrasil/input.conf")).unwrap();
+    comp.must("reload");
+    settled(&mut c);
+    assert!(told(&c, from).contains(&"-42".into()));
+}
+
+#[test]
+fn slow_and_bounce_keys_leave_out_a_brush_and_a_tremble() {
+    let _l = limit(60, "slow and bounce keys");
+    let (comp, mut c) = with_keys("slow_keys = 400\n");
+    comp.must("key a");
+    comp.must("key-down b");
+    c.until("the key that was held", |s| !s.keys.is_empty());
+    assert_eq!(c.state.keys.iter().map(|k| k.1).collect::<Vec<_>>(), [48], "a was let go too soon");
+    comp.must("key-up b");
+    settled(&mut c);
+    assert_eq!(told(&c, 0).iter().filter(|g| g.ends_with("30") || g.ends_with("48")).collect::<Vec<_>>(), ["+48", "-48"]);
+
+    InputConf::parse("bounce_keys = 2000\n").save_to(&comp.dir.join("home/.config/yggdrasil/input.conf")).unwrap();
+    comp.must("reload");
+    for k in ["a", "a", "b", "a"] {
+        comp.must(&format!("key {k}"));
+    }
+    c.until("both keys", |s| s.keys.len() >= 3);
+    settled(&mut c);
+    assert_eq!(c.state.keys.iter().map(|k| k.1).collect::<Vec<_>>(), [48, 30, 48], "a once, then b");
+}
+
+#[test]
+fn mouse_keys_move_and_click_while_num_lock_is_off() {
+    let _l = limit(60, "mouse keys");
+    let (comp, mut c) = with_keys("mouse_keys = 1\n");
+    let info = comp.window("test.w").unwrap();
+    comp.must(&format!("pointer {} {}", info.at.0 + 100, info.at.1 + 100));
+    let x = || comp.must("cursor")[0].split(' ').next().unwrap().parse::<f64>().unwrap() - f64::from(info.at.0);
+    // Num Lock on: digits
+    comp.must("key kp6");
+    c.until("a digit", |s| s.keys.iter().any(|k| k.1 == 77));
+    assert_eq!(x(), 100.0);
+    comp.must("key numlock");
+    let keys = c.state.keys.len();
+    comp.must("key-down kp6");
+    comp.wait(10, "the pointer on its way", |_| x() > 130.0);
+    comp.must("key-up kp6");
+    let there = x();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(x(), there, "let go, it stays");
+    comp.must("key kp5");
+    comp.must("key kpminus");
+    comp.must("key kpplus");
+    c.until("three clicks", |s| s.released.len() == 3);
+    assert_eq!(c.state.buttons, [LEFT, RIGHT, RIGHT]);
+    // 0 holds the button until .
+    comp.must("key kp0");
+    c.until("the button held", |s| s.buttons.len() == 4);
+    settled(&mut c);
+    assert_eq!(c.state.released.len(), 3);
+    comp.must("key kpdot");
+    c.until("the button let go", |s| s.released.len() == 4);
+    assert!(c.state.keys[keys..].iter().all(|k| k.1 == 69), "the program hears of none of these keys");
+}

@@ -205,7 +205,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
         "Accessibility",
         Icon::Accessibility,
         "Personal",
-        "text size larger zoom magnifier pointer cursor size colour color filters greyscale colour blind reduce motion animations",
+        "text size larger zoom magnifier pointer cursor size colour color filters greyscale colour blind reduce motion animations sticky slow bounce mouse keys mono audio hearing",
     ),
     (
         Page::Appearance,
