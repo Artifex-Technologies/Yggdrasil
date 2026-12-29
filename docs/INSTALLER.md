@@ -227,6 +227,13 @@ refuses to shrink (the reason above the steps) and while Windows' partition has 
 `--demo disk-manual-full` show it (the sample Windows taking all of the disk but 5 GB); tested by
 `too_little_room_beside_windows_says_how_to_make_it_in_windows`.
 
+**Whether Windows is there at all** (YGG-311). The live user sees only the partitions, and an NTFS partition of data beside an EFI
+partition looks like Windows. So the window asks the install program to read such a disk as root (`pkexec COMMAND --probe
+DISK`, below) as soon as it is chosen: without `\EFI\Microsoft\Boot\bootmgfw.efi` on the EFI partition, Install beside Windows
+is not offered and the partition is told as "Data (NTFS 400 GB)". When it was chosen before the answer came, Next waits
+("Checking whether Windows is on this disk"), then says "Windows is not on this disk: choose how to install". An EFI partition
+that cannot be read leaves the choice as the partitions look.
+
 **Windows shrunk to make room** (YGG-309). With too little free space beside an unencrypted Windows, the
 window asks the install program to read the disk as root (`pkexec COMMAND --probe DISK`, on a thread of its own: "Checking
 whether Windows' C: can be shrunk to make room…" with a spinner, Next waiting) as soon as the disk is chosen and Install beside
@@ -234,7 +241,8 @@ Windows is chosen or no way is chosen yet. Windows' C: is its NTFS partition wit
 largest NTFS partition of Windows'). When nothing stands against it, Install beside Windows shrinks C:: the page says what is
 shrunk and why ("There is not enough free space beside Windows, so Windows' C: (/dev/nvme0n1p3, 925 GB, 180 GB of it used) is
 shrunk to make room. Windows keeps its files, and at least 20 GB or a tenth of it free."), and a slider "Space for Labyrinth
-OS" sets the room in whole GB, from what installing beside Windows needs (the OS's `min_size_gb`) to the most Windows can give,
+OS", as wide as the page, and a field beside it to type the size in set the room in whole GB (the arrow keys step 1 GB in both,
+Page Up and Page Down 10), from what installing beside Windows needs (the OS's `min_size_gb`) to the most Windows can give,
 half of that to start with. The new system goes into the room made between C:'s new end and the next partition (Windows'
 recovery partition, usually), laid out as for free space (one / partition, Windows' EFI partition kept). The button's
 description, the slider's description, the line on the page, the question before the disk work and the Summary's first change
@@ -774,11 +782,11 @@ yet.
   has it, without lists (its keyring is made at its first start; `nothing_to_download_leaves_pacman_as_the_image_has_it`).
 - `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "transport",
   "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted", "fs_free",
-  "ntfs"}], "free": [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the
-  partition cannot be read; `ntfs`: below). It runs as the live user (no root needed, so `fs_free` and `ntfs` are null there)
+  "ntfs", "windows_boot"}], "free": [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the
+  partition cannot be read; `ntfs`, `windows_boot`: below). It runs as the live user (no root needed, so these three are null there)
   and never offers the live medium itself.
-- `pkexec COMMAND --probe DISK` prints that one disk the same way, read as root, and changes nothing: `fs_free` read, and for
-  each NTFS partition `"ntfs": {"used", "min", "windows", "refused"}`: the bytes in use (ntfsresize's MB of 1,000,000), the
+- `pkexec COMMAND --probe DISK` prints that one disk the same way, read as root, and changes nothing: `fs_free` read, for an EFI
+  partition `windows_boot`: whether Windows' boot manager is on it (its FAT's folders read, nothing mounted), and for each NTFS partition `"ntfs": {"used", "min", "windows", "refused"}`: the bytes in use (ntfsresize's MB of 1,000,000), the
   smallest size ntfsresize allows, whether a `Windows` folder is at its root, and why it cannot be shrunk now (the reason in
   words, as above) or null. It runs `ntfsresize --info`, reads the first 4 KiB of `hiberfil.sys` and the first 64 KiB of the
   journal (`ntfscat`) and lists the root folder (`ntfsls`). Exit codes: 0, 1 not root, 2 not a disk it could install onto (the

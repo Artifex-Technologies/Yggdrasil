@@ -89,10 +89,29 @@ pub fn read_free(dev: &str) -> Option<i128> {
     free_bytes(&mut f).ok()
 }
 
-/// The free bytes on a FAT12, FAT16 or FAT32 file system: its free clusters, counted in the first FAT, times the cluster's size.
-/// Only the boot sector and that FAT are read. (FAT32's FSInfo sector also holds a free count, but only as a hint that need
-/// not be up to date.) The FAT type follows from the count of clusters, as Microsoft's FAT specification says.
-pub fn free_bytes(dev: &mut (impl Read + Seek)) -> Result<i128, &'static str> {
+/// Whether the file at `path` ("/EFI/...", each name compared without case) is on a device's FAT file system; None as for
+/// `read_free`.
+pub fn read_holds(dev: &str, path: &str) -> Option<bool> {
+    let mut f = std::fs::File::open(dev).ok()?;
+    holds(&mut f, path).ok()
+}
+
+/// How a FAT file system lies on its device, from its boot sector. The FAT type follows from the count of clusters, as
+/// Microsoft's FAT specification says.
+struct Fat {
+    sector: u64,
+    per_cluster: u64,
+    /// Where its first FAT and its clusters begin, in bytes; between them, but for FAT32, its root folder of `root_len` bytes.
+    fat: u64,
+    data: u64,
+    root_len: u64,
+    /// FAT32: the first cluster of its root folder.
+    root: u64,
+    clusters: u64,
+    bits: u64,
+}
+
+fn layout(dev: &mut (impl Read + Seek)) -> Result<Fat, &'static str> {
     let mut b = [0u8; 512];
     dev.seek(SeekFrom::Start(0)).and_then(|_| dev.read_exact(&mut b)).map_err(|_| "its boot sector could not be read")?;
     if b[510..512] != [0x55, 0xaa] {
@@ -125,12 +144,133 @@ pub fn free_bytes(dev: &mut (impl Read + Seek)) -> Result<i128, &'static str> {
         return Err("too many clusters to count");
     }
     // entries 0 and 1 are reserved: cluster n's entry is the nth
-    let entries = clusters + 2;
-    let fat_len = (entries * bits).div_ceil(8);
-    if fat_len > fat_sectors * sector {
+    if ((clusters + 2) * bits).div_ceil(8) > fat_sectors * sector {
         return Err("a FAT shorter than its clusters");
     }
-    dev.seek(SeekFrom::Start(reserved * sector)).map_err(|_| "its FAT could not be read")?;
+    let root = if bits == 32 { u32_at(44) } else { 0 };
+    Ok(Fat { sector, per_cluster, fat: reserved * sector, data: meta * sector, root_len: root_entries * 32, root, clusters, bits })
+}
+
+/// The largest folder read: 65,536 entries of 32 bytes, the most FAT allows.
+const MOST_FOLDER: usize = 1 << 21;
+
+impl Fat {
+    /// The cluster after `n` in its chain, None at the end.
+    fn next(&self, dev: &mut (impl Read + Seek), n: u64) -> Result<Option<u64>, &'static str> {
+        let len = if self.bits == 32 { 4 } else { 2 };
+        let mut e = [0u8; 4];
+        dev.seek(SeekFrom::Start(self.fat + n * self.bits / 8))
+            .and_then(|_| dev.read_exact(&mut e[..len]))
+            .map_err(|_| "its FAT could not be read")?;
+        let e = u64::from(u32::from_le_bytes(e));
+        let (e, last) = match self.bits {
+            12 if n.is_multiple_of(2) => (e & 0x0fff, 0x0ff8),
+            12 => (e >> 4, 0x0ff8),
+            16 => (e, 0xfff8),
+            _ => (e & 0x0fff_ffff, 0x0fff_fff8),
+        };
+        if e >= last {
+            return Ok(None);
+        }
+        if e < 2 || e >= self.clusters + 2 {
+            return Err("a folder whose clusters lead nowhere");
+        }
+        Ok(Some(e))
+    }
+
+    /// A folder's entries as they lie on the disk: the one that starts at cluster `at`, or the root folder (None).
+    fn folder(&self, dev: &mut (impl Read + Seek), at: Option<u64>) -> Result<Vec<u8>, &'static str> {
+        let unread = "a folder could not be read";
+        let mut out = Vec::new();
+        let Some(mut n) = at.or((self.bits == 32).then_some(self.root)) else {
+            out.resize(self.root_len as usize, 0);
+            dev.seek(SeekFrom::Start(self.data - self.root_len.next_multiple_of(self.sector)))
+                .and_then(|_| dev.read_exact(&mut out))
+                .map_err(|_| unread)?;
+            return Ok(out);
+        };
+        let cluster = self.per_cluster * self.sector;
+        loop {
+            if n < 2 || n >= self.clusters + 2 {
+                return Err("a folder whose clusters lead nowhere");
+            }
+            let from = out.len();
+            if from + cluster as usize > MOST_FOLDER {
+                return Err("a folder larger than FAT allows");
+            }
+            out.resize(from + cluster as usize, 0);
+            dev.seek(SeekFrom::Start(self.data + (n - 2) * cluster)).and_then(|_| dev.read_exact(&mut out[from..])).map_err(|_| unread)?;
+            match self.next(dev, n)? {
+                Some(next) => n = next,
+                None => return Ok(out),
+            }
+        }
+    }
+}
+
+/// The entry `name` (compared without case) in a folder's entries: whether it is a folder, and its first cluster. Its long name
+/// counts, which lies in the entries before it, last part first, and its short one.
+fn find(folder: &[u8], name: &str) -> Option<(bool, u64)> {
+    const LONG: u8 = 0x0f;
+    let mut long: Vec<u16> = Vec::new();
+    for e in folder.as_chunks::<32>().0 {
+        match e[0] {
+            0 => return None,
+            0xe5 => {
+                long.clear();
+                continue;
+            }
+            _ => {}
+        }
+        if e[11] & 0x3f == LONG {
+            if e[0] & 0x40 != 0 {
+                long.clear();
+            }
+            let part = [&e[1..11], &e[14..26], &e[28..32]].concat();
+            let part = part.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|c| *c != 0);
+            long.splice(0..0, part);
+            continue;
+        }
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end().to_string();
+        let (stem, ending) = (text(&e[..8]), text(&e[8..11]));
+        let short = if ending.is_empty() { stem } else { format!("{stem}.{ending}") };
+        let long = String::from_utf16_lossy(&std::mem::take(&mut long));
+        // (0x08: the volume's label)
+        if e[11] & 0x08 == 0 && (long.eq_ignore_ascii_case(name) || short.eq_ignore_ascii_case(name)) {
+            let half = |o: usize| u64::from(u16::from_le_bytes([e[o], e[o + 1]]));
+            return Some((e[11] & 0x10 != 0, (half(20) << 16) | half(26)));
+        }
+    }
+    None
+}
+
+/// Whether the file at `path` is on a FAT file system; only the folders on the way to it are read.
+pub fn holds(dev: &mut (impl Read + Seek), path: &str) -> Result<bool, &'static str> {
+    let fat = layout(dev)?;
+    let mut at = None;
+    let mut names = path.split('/').filter(|n| !n.is_empty()).peekable();
+    while let Some(name) = names.next() {
+        let Some((folder, first)) = find(&fat.folder(dev, at)?, name) else { return Ok(false) };
+        if names.peek().is_none() {
+            return Ok(!folder);
+        }
+        if !folder {
+            return Ok(false);
+        }
+        // (FAT12 and FAT16 know no upper half)
+        at = Some(if fat.bits == 32 { first } else { first & 0xffff });
+    }
+    Ok(false)
+}
+
+/// The free bytes on a FAT12, FAT16 or FAT32 file system: its free clusters, counted in the first FAT, times the cluster's size.
+/// Only the boot sector and that FAT are read. (FAT32's FSInfo sector also holds a free count, but only as a hint that need
+/// not be up to date.)
+pub fn free_bytes(dev: &mut (impl Read + Seek)) -> Result<i128, &'static str> {
+    let Fat { sector, per_cluster, fat: start, clusters, bits, .. } = layout(dev)?;
+    let entries = clusters + 2;
+    let fat_len = (entries * bits).div_ceil(8);
+    dev.seek(SeekFrom::Start(start)).map_err(|_| "its FAT could not be read")?;
     let mut free = 0u64;
     if bits == 32 {
         // read in pieces: a 4 GiB partition's FAT is 4 MiB
@@ -300,6 +440,90 @@ pub(crate) mod tests {
         // 4 KiB sectors
         let (big, clusters) = fat_image(300 * mib, 4096, 1, 32, &[mib]);
         assert_eq!(free(&big), Ok(i128::from((clusters - 1 - 256) * 4096)));
+    }
+
+    /// An entry of a folder, its long name's entries before it when it has one.
+    fn entry(name: &str, folder: bool, first: u64) -> Vec<u8> {
+        let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
+        let mut out = Vec::new();
+        let short = if stem.len() > 8 {
+            let units: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let parts: Vec<&[u16]> = units.chunks(13).collect();
+            for (n, part) in parts.iter().enumerate().rev() {
+                let mut part: Vec<u8> = part.iter().flat_map(|c| c.to_le_bytes()).collect();
+                part.resize(26, 0xff);
+                let mut e = vec![(n as u8 + 1) | if n + 1 == parts.len() { 0x40 } else { 0 }];
+                e.extend(&part[..10]);
+                e.extend([0x0f, 0, 0]);
+                e.extend(&part[10..22]);
+                e.extend([0, 0]);
+                e.extend(&part[22..]);
+                out.extend(e);
+            }
+            format!("{}~1", &stem[..6])
+        } else {
+            stem.to_string()
+        };
+        out.extend(format!("{short:<8}{ending:<3}").to_uppercase().bytes());
+        out.push(if folder { 0x10 } else { 0x20 });
+        out.extend([0; 8]);
+        out.extend(((first >> 16) as u16).to_le_bytes());
+        out.extend([0; 4]);
+        out.extend((first as u16).to_le_bytes());
+        out.extend([0; 4]);
+        out
+    }
+
+    /// Windows' boot manager looked for on each kind of FAT: folders with long and short names, one of them longer than a
+    /// cluster, a deleted entry, a label and a folder of the file's name.
+    #[test]
+    fn a_file_is_found_by_its_path() {
+        let mib = MIB as u64;
+        let path = crate::beside::BOOT_MANAGER;
+        for (bytes, sector, per_cluster, bits) in
+            [(100 * mib, 512, 2, 32), (300 * mib, 4096, 1, 32), (32 * mib, 512, 4, 16), (4 * mib, 512, 4, 12)]
+        {
+            let cluster = sector * per_cluster;
+            // the chains: EFI, Microsoft (three clusters long), Boot, the file
+            let (mut img, _) = fat_image(bytes, sector, per_cluster, bits, &[1, 3 * cluster, 1, 5000]);
+            let l = layout(&mut Cursor::new(&img)).unwrap();
+            let first = if bits == 32 { 3 } else { 2 };
+            let [efi, microsoft, boot, file] = [first, first + 1, first + 4, first + 5];
+            let mut put = |at: Option<u64>, entries: &[Vec<u8>]| {
+                let at = at.map_or(l.data - l.root_len, |n| l.data + (n - 2) * cluster) as usize;
+                let entries = entries.concat();
+                img.resize(img.len().max(at + entries.len()).max((l.data + 12 * cluster) as usize), 0);
+                img[at..at + entries.len()].copy_from_slice(&entries);
+            };
+            let mut label = entry("EFI", false, 0);
+            label[11] = 0x08;
+            let mut deleted = entry("EFI", true, 9);
+            deleted[0] = 0xe5;
+            put((bits == 32).then_some(2), &[label, deleted, entry("EFI", true, efi)]);
+            put(Some(efi), &[entry("Boot", true, 9), entry("Microsoft", true, microsoft)]);
+            // (its Boot is in its last cluster)
+            let many = (2 * cluster / 32) as usize;
+            let recovery: Vec<Vec<u8>> = (0..many).map(|n| entry(&format!("F{n}"), true, 9)).collect();
+            put(Some(microsoft), &[recovery.concat(), entry("Boot", true, boot)]);
+            put(Some(boot), &[entry("BCD", false, 9), entry("bootmgfw.efi.mui", false, 9), entry("bootmgfw.efi", false, file)]);
+            let holds = |path: &str| holds(&mut Cursor::new(&img), path);
+            assert_eq!(holds(path), Ok(true), "FAT{bits}");
+            assert_eq!(holds("/efi/MICROSOFT/boot/BOOTMGFW.EFI"), Ok(true));
+            assert_eq!(holds("/EFI/Microsoft/Boot/bootmgfw.efi.mui"), Ok(true), "a long name in two parts");
+            for no in ["/EFI/Microsoft/Boot", "/EFI/Microsoft/bootmgfw.efi", "/EFI/Microsoft/Boot/BCD/x", "/EFI/Linux/x.efi", "/"] {
+                assert_eq!(holds(no), Ok(false), "FAT{bits}: {no}");
+            }
+        }
+        // nothing on it; a root folder that leads in a circle, one that leads nowhere
+        let (mut img, _) = fat_image(100 * mib, 512, 2, 32, &[]);
+        img.resize(2 * mib as usize, 0);
+        assert_eq!(holds(&mut Cursor::new(&img), path), Ok(false));
+        let next = 32 * 512 + 4 * 2;
+        img[next..next + 4].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(holds(&mut Cursor::new(&img), path), Err("a folder larger than FAT allows"));
+        img[next..next + 4].copy_from_slice(&0x0fff_fff0u32.to_le_bytes());
+        assert_eq!(holds(&mut Cursor::new(&img), path), Err("a folder whose clusters lead nowhere"));
+        assert_eq!(read_holds("/nonexistent/esp", path), None);
     }
 
     #[test]

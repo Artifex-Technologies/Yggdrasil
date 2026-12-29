@@ -504,13 +504,16 @@ impl Ctx<'_> {
         Ok(Ntfs { used, min, windows, refused: None })
     }
 
-    /// `--probe DISK`: the disk as `--disks` lists it, read as root: a FAT's free space (esp.rs) and each NTFS partition's
-    /// `ntfs_state`. None when it is not a disk it could install onto.
+    /// `--probe DISK`: the disk as `--disks` lists it, read as root: a FAT's free space and whether Windows' boot manager is
+    /// on the EFI partition (esp.rs), and each NTFS partition's `ntfs_state`. None when it is not a disk it could install onto.
     pub fn probe(&mut self, disk: &str) -> R<Option<Disk>> {
         let Some(mut d) = self.disks()?.into_iter().find(|d| d.path.as_str() == Some(disk)) else {
             return Ok(None);
         };
         for q in d.partitions.iter_mut() {
+            if let (true, Some("vfat"), Some(dev)) = (q.efi, q.fstype.as_str(), q.path.as_str()) {
+                q.windows_boot = self.sys.fat_holds(dev, crate::beside::BOOT_MANAGER);
+            }
             let dev = match (q.fstype.as_str(), q.path.as_str()) {
                 (Some("ntfs"), Some(dev)) => dev.to_string(),
                 _ => continue,
