@@ -986,6 +986,9 @@ About only when switched on, have no picture.
     --json`, as the person). Take a snapshot now is greyed out at Limbo's limit of 8. Each snapshot has Go back… (what
     changed since is deleted; the snapshot stays) and Forget…, and both ask first (`limbo instance snapshot | restore |
     forget-snapshot`, through pkexec when Limbo asks for the password). Not looked at on screen.
+    **Keep snapshots from before each start** (YGG-686: Off, 1, 3 or 5) has Limbo take one by itself and keep the newest ones (`limbo instance set
+    NAME --start-snapshots`); they stand under a title of their own in the list and do not count for the limit. The row is only there with
+    a Limbo that knows it (LIM-56). When none could be taken, the page says why after the start (Limbo's `note`, shown for every change).
   - **Network** of each own guest (root's choice, so always through pkexec; from its next start): No network, Internet only,
     or Listed addresses. A guest on listed addresses shows each one (address, protocol, port, from the effective `allow` list
     Limbo gives) with Remove, and a field to add one (`ADDRESS:tcp|udp:PORT`, IPv6 and `/BITS` too). `--allow` replaces the
