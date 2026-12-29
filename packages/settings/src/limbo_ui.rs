@@ -276,7 +276,8 @@ pub fn wants_password(out: &str) -> bool {
 enum Msg {
     Shown(Option<Shown>),
     Snaps(String, Result<Vec<Snap>, String>),
-    Done(Result<(), String>),
+    /// A change: the guest it was about and what Limbo has to say of it (`note`), or why it was not made.
+    Done(Result<Option<(String, String)>, String>),
     Report(Result<std::path::PathBuf, String>),
     /// A license's key (its id first), or why it is not shown.
     Key(String, Result<String, String>),
@@ -288,6 +289,8 @@ pub struct Panel {
     shown: Option<Shown>,
     busy: bool,
     status: String,
+    /// A guest, and what Limbo said of the last change to it; until the next one.
+    note: Option<(String, String)>,
     loaded: Option<Instant>,
     /// the license being added (name, key) and whether the form is open; the instance whose space is about to be freed
     lic_name: String,
@@ -343,9 +346,15 @@ fn ask(limbo: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Runs `limbo ARGS --json` as the person, and through pkexec when Limbo asks for the password (or `root` says it must).
-pub fn run(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> Result<(), String> {
-    answer(p, args, root, stdin).map(|_| ())
+/// `answer`, and what Limbo said of a change to a guest (`limbo instance VERB NAME`): the guest and its sentence.
+fn change(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> Result<Option<(String, String)>, String> {
+    let out = answer(p, args, root, stdin)?;
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    let note = v["note"].as_str().filter(|n| !n.is_empty());
+    Ok(match (args, note) {
+        ([what, _, name, ..], Some(note)) if what == "instance" => Some((name.clone(), note.to_string())),
+        _ => None,
+    })
 }
 
 const NO_PASSWORD: &str = "Not changed: the password was not given.";
@@ -363,7 +372,8 @@ fn reveal(p: &Programs, id: &str) -> Result<String, String> {
     v["key"].as_str().map(String::from).ok_or("Limbo did not say the key".into())
 }
 
-/// `run`, and what Limbo answered.
+/// Runs `limbo ARGS --json` as the person, and through pkexec when Limbo asks for the password (or `root` says it must). What it
+/// answered.
 fn answer(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> Result<String, String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is changed.".into());
@@ -467,6 +477,7 @@ impl Panel {
             shown: None,
             busy: false,
             status: String::new(),
+            note: None,
             loaded: None,
             lic_name: String::new(),
             lic_key: String::new(),
@@ -515,9 +526,10 @@ impl Panel {
     fn act(&mut self, ctx: &egui::Context, args: Vec<String>, root: bool, stdin: Option<String>) {
         self.busy = true;
         self.status.clear();
+        self.note = None;
         let (tx, ctx, p) = (self.tx.clone(), ctx.clone(), self.programs.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Done(run(&p, &args, root, stdin)));
+            let _ = tx.send(Msg::Done(change(&p, &args, root, stdin)));
             ctx.request_repaint();
         });
     }
@@ -548,8 +560,9 @@ impl Panel {
                 Msg::Done(r) => {
                     self.busy = false;
                     self.defaults = None;
-                    if let Err(e) = r {
-                        self.status = e;
+                    match r {
+                        Ok(note) => self.note = note,
+                        Err(e) => self.status = e,
                     }
                     self.load(ctx);
                     if let Some(name) = self.snaps.as_ref().map(|(n, _)| n.clone()) {
@@ -755,6 +768,12 @@ impl Panel {
                         }
                     }
                 });
+                if let Some((_, note)) = self.note.as_ref().filter(|(name, _)| *name == i.name) {
+                    egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 12, top: 0, bottom: 8 }).show(ui, |ui| {
+                        let said = ui.add(egui::Label::new(RichText::new(note).size(13.0)).wrap());
+                        ui.ctx().accesskit_node_builder(said.id, |n| n.set_live(egui::accesskit::Live::Polite));
+                    });
+                }
                 let listed = i.network == "allowlist";
                 if listed || self.allow_for.as_deref() == Some(i.name.as_str()) {
                     let editable = !self.busy && !i.held;
@@ -1137,9 +1156,9 @@ mod tests {
         };
         let mut list = instances[0].allow.clone();
         list.push(parse_allowed("9.9.9.9:tcp:853").unwrap());
-        run(&p, &allow_args("lab", &list), true, None).unwrap();
+        answer(&p, &allow_args("lab", &list), true, None).unwrap();
         list.remove(0);
-        run(&p, &allow_args("lab", &list), true, None).unwrap();
+        answer(&p, &allow_args("lab", &list), true, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(&seen).unwrap(),
             "pkexec\nlimbo instance set lab --network allowlist --allow 1.1.1.1:udp:53,2606:4700::1111:tcp:443,9.9.9.9:tcp:853 --json\n\
@@ -1177,7 +1196,7 @@ mod tests {
             limbo: script("limbo", format!("#!/bin/sh\necho \"limbo $*\" >> '{}'\necho '{{}}'\n", seen.display())),
             pkexec: script("pkexec", format!("#!/bin/sh\necho pkexec >> '{}'\nexec \"$@\"\n", seen.display())),
         };
-        run(&p, &defaults_args(4, 8192).unwrap(), true, None).unwrap();
+        answer(&p, &defaults_args(4, 8192).unwrap(), true, None).unwrap();
         assert_eq!(std::fs::read_to_string(&seen).unwrap(), "pkexec\nlimbo settings defaults 4 8192 --json\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1200,6 +1219,8 @@ mod tests {
         panel: Option<Panel>,
         dir: std::path::PathBuf,
         pal: Palette,
+        /// what a screen reader says by itself in the last frame
+        announced: Vec<String>,
     }
 
     const KEY: &str = "AAAAA-BBBBB-CCCCC-DDDDD-7K2QF";
@@ -1223,6 +1244,7 @@ mod tests {
             let d = dir.display();
             let limbo = format!(
                 "#!/bin/sh\n[ \"$1\" = settings ] && exec cat '{d}/shown'\necho \"limbo $*\" >> '{d}/seen'\n\
+                 [ \"$2\" = start ] && exec cat '{d}/started'\n\
                  [ \"$2\" = reveal ] && echo '{{\"id\":\"lic-1\",\"key\":\"{KEY}\"}}' || echo '{{}}'\n"
             );
             let programs = Programs {
@@ -1233,7 +1255,7 @@ mod tests {
             ctx.enable_accesskit();
             let panel = Some(Panel::with(&ctx, programs));
             let pal = yggdrasil_ui::theme::palette(true);
-            let mut r = Rig { ctx, panel, dir, pal };
+            let mut r = Rig { ctx, panel, dir, pal, announced: vec![] };
             r.until("the page", |t| t.iter().any(|(t, _)| t == "Windows 11 Pro"));
             r
         }
@@ -1256,6 +1278,8 @@ mod tests {
             out.shapes.iter().for_each(|s| walk(&s.shape, &mut texts));
             let update = out.platform_output.accesskit_update.clone().unwrap();
             out.drop_without_applying_deltas();
+            let live = |n: &egui::accesskit::Node| (n.live() == Some(egui::accesskit::Live::Polite)).then(|| n.value().map(String::from));
+            self.announced = update.nodes.iter().filter_map(|(_, n)| live(n)?).collect();
             let spoken = update.nodes.iter().filter_map(|(_, n)| {
                 let b = n.bounds()?;
                 let rect = egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
@@ -1337,6 +1361,33 @@ mod tests {
         r.until("why", |t| t.iter().any(|(t, _)| t == "Not shown: the password was not given."));
         assert!(!r.has(KEY));
         assert_eq!(r.seen(), "pkexec\n");
+    }
+
+    /// YGG-582: what Limbo says of a start stands under that guest, a screen reader says it, and the next change takes it away.
+    #[test]
+    fn what_limbo_says_of_a_guest_stands_under_it_until_the_next_change() {
+        let mut r = Rig::new("note", YES);
+        let note = "Windows' installation was begun before and the guest's disk is no longer empty, so no key was pressed for the CD: it \
+                    starts from its disk. If the installation was cut off, the guest's space has to be freed before it begins again: limbo \
+                    instance stop scanner; limbo instance free-space scanner";
+        std::fs::write(r.dir.join("started"), serde_json::json!({"name": "scanner", "running": true, "note": note}).to_string()).unwrap();
+        // the topmost Start button is the first guest's
+        r.frame(vec![]);
+        let starts = r.frame(vec![]).1.into_iter().filter(|(n, _)| n == "Start").map(|(_, at)| at.center());
+        let start = starts.min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        r.click_at(start);
+        r.until("the note", |t| t.iter().any(|(t, _)| t == note));
+        assert_eq!(r.seen(), "limbo instance start scanner --json\n");
+        let (texts, _) = r.frame(vec![]);
+        let at = |words: &str| texts.iter().find(|(t, _)| t == words).unwrap_or_else(|| panic!("{words}: {texts:?}")).1;
+        assert!(at("scanner").bottom() < at(note).top() && at(note).bottom() < at("lab").top(), "between its guest and the next");
+        assert!(at(note).right() < 1100.0, "the whole sentence can be read");
+        assert_eq!(r.announced, [note]);
+        std::fs::write(r.dir.join("started"), "{}").unwrap();
+        r.click_at(start);
+        r.until("the answer", |_| true);
+        assert!(!r.has(note));
+        assert_eq!(r.seen().lines().count(), 2);
     }
 
     /// YGG-418: the first click only turns the trash button red, the second asks, and only the answer removes the key.
