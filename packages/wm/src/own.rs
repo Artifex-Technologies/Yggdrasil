@@ -201,6 +201,11 @@ impl Own {
         Some(self.ask("devices").ok()?.iter().filter_map(|l| parse_device(l)).collect())
     }
 
+    /// Whether a touchpad is there (the hardware backend's `input`: name, kind, settings).
+    pub fn has_touchpad(&self) -> bool {
+        self.ask("input").is_ok_and(|l| l.iter().any(|l| l.split('\t').nth(1) == Some("touchpad")))
+    }
+
     pub fn binds(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Bind>> {
         Some(self.ask("binds").ok()?.iter().filter_map(|l| parse_bind(l)).collect())
     }

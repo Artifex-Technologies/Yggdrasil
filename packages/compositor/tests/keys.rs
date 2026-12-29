@@ -149,6 +149,7 @@ fn every_key_runs_what_it_runs_in_the_session() {
         ("XF86MonBrightnessDown", "yggdrasil-mediakey brightness-down"),
         // a modifier on its own: Super is the start menu, either Ctrl a tap of Find my mouse
         ("super", "yggdrasil-panelctl start"),
+        ("rsuper", "yggdrasil-panelctl start"),
         ("ctrl", "yggdrasil-panelctl cursor-tap"),
         ("rctrl", "yggdrasil-panelctl cursor-tap"),
     ] {
@@ -158,6 +159,48 @@ fn every_key_runs_what_it_runs_in_the_session() {
     runs_nothing(&comp, &log, "super+ctrl");
     runs_nothing(&comp, &log, "ctrl+a");
     runs_nothing(&comp, &log, "super+x");
+}
+
+/// YGG-627: a panel that listens hears a tap of either Super key and the lock itself, and no program is started for it. One that
+/// only watches the desktops, as an older panel does, hears neither, and its command is run; so it is once the panel has gone.
+#[test]
+fn a_listening_panel_hears_super_and_the_lock_itself() {
+    use std::io::{BufRead, BufReader, Write};
+    let _l = limit(90, "the panel's connection");
+    let (comp, log) = with_stand_ins(&["--size", "800x600"]);
+    let watch = |command: &str| {
+        let mut s = std::os::unix::net::UnixStream::connect(&comp.ctl).unwrap();
+        s.write_all(command.as_bytes()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        BufReader::new(s)
+    };
+    let next = |r: &mut BufReader<std::os::unix::net::UnixStream>| {
+        let mut line = String::new();
+        r.read_line(&mut line).map(|_| line.trim_end().to_string()).unwrap_or_else(|e| format!("nothing: {e}"))
+    };
+    let mut older = watch("watch\n");
+    assert_eq!(next(&mut older), "desktops");
+    assert_eq!(runs(&comp, &log, "super"), "yggdrasil-panelctl start", "an older panel");
+    let mut panel = watch("watch panel\n");
+    assert_eq!(next(&mut panel), "desktops");
+    for keys in ["super", "rsuper"] {
+        runs_nothing(&comp, &log, keys);
+        assert_eq!(next(&mut panel), "start", "{keys}");
+    }
+    runs_nothing(&comp, &log, "super+x");
+    assert_eq!(runs(&comp, &log, "super+n"), "yggdrasil-panelctl notifications");
+    let mut l = Locker::ask(&comp);
+    assert_eq!(next(&mut panel), "locked", "and nothing for Super with another key");
+    let mut late = watch("watch panel\n");
+    assert_eq!([next(&mut late), next(&mut late)], ["desktops", "locked"], "a panel that starts meanwhile");
+    l.until_told();
+    runs_nothing(&comp, &log, "super");
+    l.unlock(&comp);
+    assert_eq!([next(&mut panel), next(&mut late)], ["unlocked", "unlocked"], "Super opens nothing over the lock");
+    older.get_ref().set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    assert!(next(&mut older).starts_with("nothing"), "only the desktops are for others");
+    drop((panel, late));
+    assert_eq!(runs(&comp, &log, "super"), "yggdrasil-panelctl start", "the panel has gone");
 }
 
 /// Ctrl held for a press of the mouse or a finger (to pick one more thing) is not a tap of Ctrl on its own. (The pen's:

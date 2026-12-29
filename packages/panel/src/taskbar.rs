@@ -116,6 +116,18 @@ impl Hang {
         }
     }
 
+    /// Where a card can lie on a pop-up surface of `area` size: `MARGIN` from the taskbar and from the surface's other edges.
+    pub fn room(&self, (w, h): (f32, f32)) -> Rect {
+        let off = self.inset + MARGIN;
+        let (across, along) = (w - off - MARGIN, h - off - MARGIN);
+        match self.edge {
+            TaskbarEdge::Bottom => (MARGIN, MARGIN, w - 2.0 * MARGIN, along),
+            TaskbarEdge::Top => (MARGIN, off, w - 2.0 * MARGIN, along),
+            TaskbarEdge::Left => (off, MARGIN, across, h - 2.0 * MARGIN),
+            TaskbarEdge::Right => (MARGIN, MARGIN, across, h - 2.0 * MARGIN),
+        }
+    }
+
     /// Whether a pointer at `p` (the pop-up's units) is on the ground between a `card` and the taskbar, where the dock's window
     /// list stays open: the card widened by `pad`, stretched to the taskbar's edge of the pop-up, and along the taskbar as far as
     /// `reach` on both sides of where it was opened, so a slanting move from the button to the card never leaves it.

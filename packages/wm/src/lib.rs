@@ -35,6 +35,29 @@ pub fn window_move(line: &str) -> Option<bool> {
     }
 }
 
+/// What the compositor tells the panel alone (`Desk::panel_events`, YGG-627).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelWord {
+    /// Super was tapped: the start menu opens, or closes.
+    Start,
+    /// Three fingers up on a touchpad: it opens, if it is not open. Down: it closes, if it is.
+    StartOpen,
+    StartClose,
+    Locked,
+    Unlocked,
+}
+
+pub fn panel_word(line: &str) -> Option<PanelWord> {
+    match line.trim() {
+        "start" => Some(PanelWord::Start),
+        "start-open" => Some(PanelWord::StartOpen),
+        "start-close" => Some(PanelWord::StartClose),
+        "locked" => Some(PanelWord::Locked),
+        "unlocked" => Some(PanelWord::Unlocked),
+        _ => None,
+    }
+}
+
 /// A rectangle in logical pixels: x, y, width, height.
 pub type Rect = (i32, i32, i32, i32);
 
@@ -204,9 +227,19 @@ impl Desk {
     /// line "desktops" when they changed, and one at once; `moves_desktops` tells which lines matter). Read it and wait:
     /// nothing comes while nothing happens. None when it cannot be opened.
     pub fn events(&self) -> Option<std::os::unix::net::UnixStream> {
+        self.watch(b"watch\n")
+    }
+
+    /// The same for the panel: it hears `panel_word`'s lines as well, and the compositor no longer runs its command for Super. A
+    /// compositor from before 2026-12-28 answers "error: ..." and closes: then `events`.
+    pub fn panel_events(&self) -> Option<std::os::unix::net::UnixStream> {
+        self.watch(b"watch panel\n")
+    }
+
+    fn watch(&self, command: &[u8]) -> Option<std::os::unix::net::UnixStream> {
         use std::io::Write;
         let mut s = std::os::unix::net::UnixStream::connect(&self.0.ctl).ok()?;
-        s.write_all(b"watch\n").ok()?;
+        s.write_all(command).ok()?;
         Some(s)
     }
 
@@ -328,6 +361,11 @@ impl Desk {
         self.0.has_layer(namespace)
     }
 
+    /// Whether a touchpad is there.
+    pub fn has_touchpad(&self) -> bool {
+        self.0.has_touchpad()
+    }
+
     /// The keyboard layout (and variant) the session types with from now on.
     pub fn set_keyboard(&self, layout: &str, variant: &str) -> bool {
         self.0.set_keyboard(layout, variant)
@@ -446,5 +484,9 @@ mod tests {
         assert_eq!(window_move("moved"), Some(false));
         assert_eq!(window_move("desktops"), None);
         assert_eq!(window_move("mover"), None);
+        assert_eq!(
+            ["start\n", "locked", "unlocked", "desktops"].map(panel_word),
+            [Some(PanelWord::Start), Some(PanelWord::Locked), Some(PanelWord::Unlocked), None]
+        );
     }
 }

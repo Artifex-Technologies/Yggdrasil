@@ -329,6 +329,7 @@ pub struct App {
     pub _output_manager_state: OutputManagerState,
     pub _viewporter_state: ViewporterState,
     /// games' relative motion and pointer locks (constraints.rs)
+    pub _pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState,
     pub _relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState,
     pub _pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState,
     pub lock_state: SessionLockManagerState,
@@ -391,6 +392,10 @@ pub struct App {
     /// A modifier key with a tap binding went down and nothing else was pressed since (its key code and what letting go does):
     /// Super on its own opens the start menu, Ctrl on its own is a tap of Find my mouse.
     pub tap: Option<(u32, Action)>,
+    /// The panel listens on its connection to the control socket (control.rs); the lines it is to be told at the end of this pass
+    /// of the loop.
+    pub panel_hears: bool,
+    pub for_panel: Vec<&'static str>,
     /// The key of a repeating binding held down now (its code and a number of its own: the repeat timer of an older press stops).
     repeating: Option<(u32, u64)>,
     repeat_serial: u64,
@@ -582,6 +587,11 @@ pub struct App {
     pub ctm: crate::ctm::Ctm,
     /// the colour filter every screen is drawn through (panel.conf, Settings > Accessibility; filter.rs)
     pub filter: yggdrasil_conf::ColorFilter,
+    /// Super on its own opens the start menu over a full screen window too (panel.conf's `start_over_fullscreen`).
+    start_over_fullscreen: bool,
+    /// Three fingers up and down on a touchpad open and close it (`start_swipe`), and the swipe going on now (gestures.rs).
+    pub start_swipe: bool,
+    pub swipe: crate::gestures::Swipe,
     pub closing: Vec<crate::look::Closing>,
     /// The backend takes a closing window's last picture from the screen (headless); without that there is no closing animation.
     pub pictures_of_closing: bool,
@@ -695,6 +705,9 @@ impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for App {
         }
     }
 }
+
+/// Opens the start menu, or closes it, for a panel that does not listen to the compositor.
+pub const START: &str = "yggdrasil-panelctl start";
 
 impl App {
     /// The seat takes a virtual keyboard's keymap (the configured one kept); one that sent none types with the configured one.
@@ -1337,6 +1350,7 @@ impl App {
             data_device_state: DataDeviceState::new::<Self>(dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(dh),
             _viewporter_state: ViewporterState::new::<Self>(dh),
+            _pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(dh),
             _relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(dh),
             _pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(dh),
             lock_state: SessionLockManagerState::new::<Self, _>(dh, privileged),
@@ -1378,6 +1392,8 @@ impl App {
                 b
             },
             tap: None,
+            panel_hears: false,
+            for_panel: vec![],
             repeating: None,
             repeat_serial: 0,
             peek: vec![],
@@ -1478,6 +1494,9 @@ impl App {
             clock: Default::default(),
             ctm: Default::default(),
             filter: yggdrasil_conf::ColorFilter::None,
+            start_over_fullscreen: true,
+            start_swipe: true,
+            swipe: Default::default(),
             closing: vec![],
             pictures_of_closing: false,
         }
@@ -2468,7 +2487,11 @@ impl App {
         self.tap = None;
         if shortcuts::is_modifier(sym) {
             // a modifier on its own does its binding when let go (Super: the start menu), and always reaches the program
-            self.tap = shortcuts::find(&self.bindings, Mods::of(mods), sym).map(|b| (code, b.action.clone()));
+            // (over a full screen window Super may be left to its program: a game that is played with it)
+            let rests = !self.start_over_fullscreen && self.focused_window().is_some_and(|w| win_has(&w, xdg_toplevel::State::Fullscreen));
+            self.tap = shortcuts::find(&self.bindings, Mods::of(mods), sym)
+                .filter(|b| !(rests && b.action == Action::ToggleStart))
+                .map(|b| (code, b.action.clone()));
             return FilterResult::Forward;
         }
         match shortcuts::find(&self.bindings, Mods::of(mods), sym) {
@@ -2516,7 +2539,14 @@ impl App {
         }
     }
 
-    fn spawn(&self, cmd: &str) {
+    /// A line for the panel's own connection, said at the end of this pass of the loop (control.rs).
+    pub fn tell_panel(&mut self, line: &'static str) {
+        if self.for_panel.len() < 16 {
+            self.for_panel.push(line);
+        }
+    }
+
+    pub fn spawn(&self, cmd: &str) {
         // /bin/sh by its path: the commands are looked up on the compositor's PATH by the shell (the tests give one of stand-ins)
         let mut c = std::process::Command::new("/bin/sh");
         crate::plain_signals(&mut c);
@@ -2560,7 +2590,9 @@ impl App {
         match action {
             Action::None => {}
             // the panel's own actions through its command (yggdrasil-panelctl), as the session binds them
-            Action::ToggleStart => self.spawn("yggdrasil-panelctl start"),
+            // (a shell and two programs would take their time)
+            Action::ToggleStart if self.panel_hears => self.tell_panel("start"),
+            Action::ToggleStart => self.spawn(START),
             Action::Clipboard => self.spawn("yggdrasil-clipboard"),
             Action::Assistant => self.spawn("yggdrasil-panelctl ask-press"),
             Action::Calendar => self.spawn("yggdrasil-panelctl calendar"),
@@ -2762,7 +2794,9 @@ impl App {
         if look_t != self.look_stamps {
             self.look_stamps = look_t;
             self.pointer_files_changed();
-            let filter = yggdrasil_conf::PanelConf::load().color_filter;
+            let panel = yggdrasil_conf::PanelConf::load();
+            (self.start_over_fullscreen, self.start_swipe) = (panel.start_over_fullscreen, panel.start_swipe);
+            let filter = panel.color_filter;
             if filter != self.filter {
                 eprintln!("yggdrasil-compositor: colour filter: {}", filter.as_str());
                 self.filter = filter;
@@ -3923,6 +3957,9 @@ impl App {
     /// from a real device. `own_settings`: the devices are this compositor's (hardware), so input.conf's scroll factor is applied
     /// here (libinput itself is told the speed, profile, natural scrolling and left-handed buttons); nested, the host applied them.
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>, own_settings: bool) {
+        use smithay::backend::input::{
+            GestureBeginEvent as _, GestureEndEvent as _, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _,
+        };
         // the touchscreen and the pen (touch.rs)
         if self.on_touch(&event, own_settings) {
             return;
@@ -3949,6 +3986,14 @@ impl App {
                     self.wheel(frame);
                 }
             }
+            InputEvent::GestureSwipeBegin { event } => self.swipe_begin(event.fingers(), event.time()),
+            InputEvent::GestureSwipeUpdate { event } => self.swipe_update(event.delta(), event.time()),
+            InputEvent::GestureSwipeEnd { event } => self.swipe_end(event.cancelled(), event.time()),
+            InputEvent::GesturePinchBegin { event } => self.pinch_begin(event.fingers(), event.time()),
+            InputEvent::GesturePinchUpdate { event } => self.pinch_update(event.delta(), event.scale(), event.rotation(), event.time()),
+            InputEvent::GesturePinchEnd { event } => self.pinch_end(event.cancelled(), event.time()),
+            InputEvent::GestureHoldBegin { event } => self.hold_begin(event.fingers(), event.time()),
+            InputEvent::GestureHoldEnd { event } => self.hold_end(event.cancelled(), event.time()),
             _ => {}
         }
     }

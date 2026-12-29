@@ -72,7 +72,7 @@
 //!                                (udev.rs, `vrr_flip`). Then "output NAME passes=N drawn=N flips=N" for each screen: the
 //!                                passes that drew it, the frames with a change, and its (simulated) page flips
 //!   key COMBO...                 press and let go of keys, one combination after another: super+ctrl+2, Return, a,
-//!                                XF86AudioMute, ctrl (the left one; rctrl the right one)
+//!                                XF86AudioMute, ctrl and super (the left ones; rctrl and rsuper the right ones)
 //!   key-down COMBO, key-up COMBO press keys and keep them down (a held key repeats its shortcut), let them go
 //!   type TEXT                    type text (letters, digits, space and common punctuation, US layout)
 //!   pointer X Y                  move the pointer to X,Y (logical, in the space of all outputs)
@@ -92,6 +92,8 @@
 //!   touch-down ID X Y, touch-move ID X Y, touch-up ID
 //!                                a finger (ID 0 to 15) on a touchscreen, at X,Y of the touchscreen's screen (touch.rs)
 //!   touch-cancel                 the touchscreen cancels its fingers, as libinput's touch cancel does
+//!   swipe FINGERS DX DY, pinch FINGERS SCALE, hold FINGERS
+//!                                a whole gesture on a touchpad (gestures.rs)
 //!   pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], pen-down [PRESSURE], pen-up, pen-button 1|2
 //!   press|release, pen-out, pen-unplug
 //!                                a pen (or its eraser end) on the touchscreen's screen, at X,Y of it as a finger is
@@ -450,7 +452,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, away on|off, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], wheel N, input, leds, touch-down ID X Y, \
-                     touch-move ID X Y, touch-up ID, touch-cancel, pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], \
+                     touch-move ID X Y, touch-up ID, touch-cancel, swipe FINGERS DX DY, pinch FINGERS SCALE, hold FINGERS, pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], \
                      pen-down [PRESSURE], pen-up, pen-button 1|2 press|release, pen-out, pen-unplug, protocol-error lock|NAME, cut lock|NAME, \
                      clock [stop|run|+MS], watch, frame-times NAME, quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
@@ -1242,7 +1244,7 @@ pub fn run(
 
 /// The headless backend's own commands (the rest are control.rs's): None for a command that is not one of them.
 fn command(words: &[&str], app: &mut App, h: &mut Headless) -> Option<Result<Vec<String>, String>> {
-    if let Some(r) = touch_command(words, app).or_else(|| pen::command(words, app, h)) {
+    if let Some(r) = touch_command(words, app).or_else(|| gesture_command(words, app)).or_else(|| pen::command(words, app, h)) {
         return Some(r);
     }
     if !words.first().is_some_and(|w| OWN.contains(w)) {
@@ -1298,6 +1300,46 @@ fn touch_command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, St
         _ => return None,
     };
     Some(r)
+}
+
+/// Fingers on a made-up touchpad (gestures.rs), each command a whole gesture: `swipe FINGERS DX DY` in ten steps, `pinch FINGERS
+/// SCALE`, `hold FINGERS`.
+fn gesture_command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, String>> {
+    use smithay::backend::input::InputTime;
+    const STEPS: u32 = 10;
+    let fingers = |n: &str| n.parse::<u32>().ok().filter(|n| (2..=5).contains(n));
+    let number = |v: &str| v.parse::<f64>().ok().filter(|v| v.is_finite());
+    let now = InputTime::now;
+    match *words {
+        ["swipe", n, dx, dy] => {
+            if let (Some(n), Some(dx), Some(dy)) = (fingers(n), number(dx), number(dy)) {
+                app.swipe_begin(n, now());
+                for _ in 0..STEPS {
+                    app.swipe_update((dx / STEPS as f64, dy / STEPS as f64).into(), now());
+                }
+                app.swipe_end(false, now());
+                return Some(Ok(vec![]));
+            }
+        }
+        ["pinch", n, scale] => {
+            if let (Some(n), Some(scale)) = (fingers(n), number(scale)) {
+                app.pinch_begin(n, now());
+                app.pinch_update((0.0, 0.0).into(), scale, 0.0, now());
+                app.pinch_end(false, now());
+                return Some(Ok(vec![]));
+            }
+        }
+        ["hold", n] => {
+            if let Some(n) = fingers(n) {
+                app.hold_begin(n, now());
+                app.hold_end(false, now());
+                return Some(Ok(vec![]));
+            }
+        }
+        ["swipe" | "pinch" | "hold", ..] => {}
+        _ => return None,
+    }
+    Some(Err("swipe FINGERS DX DY, pinch FINGERS SCALE, hold FINGERS (FINGERS 2 to 5)".into()))
 }
 
 fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<String>, String> {
@@ -1650,6 +1692,7 @@ fn key_code(name: &str) -> Option<u32> {
         "super" | "meta" | "logo" | "win" => 125,
         "ctrl" | "control" => 29,
         "rctrl" => 97,
+        "rsuper" => 126,
         "alt" => 56,
         "shift" => KEY_LEFTSHIFT,
         "altgr" => 100,
@@ -1819,7 +1862,10 @@ mod tests {
         let (tools, common) = (arms(include_str!("wmctl.rs")), arms(include_str!("control.rs")));
         assert!(tools.contains(&"clients") && common.contains(&"quit"), "the arms were read: {tools:?} {common:?}");
         let pen = ["pen-in", "pen-move", "pen-down", "pen-up", "pen-button", "pen-out", "pen-unplug"];
-        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch", "frame-times"]).chain(&pen);
+        let own = OWN
+            .iter()
+            .chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "swipe", "pinch", "hold", "watch", "frame-times"])
+            .chain(&pen);
         for c in own.chain(&tools).chain(&common) {
             assert!(named.contains(c), "{c} is not in USAGE");
         }

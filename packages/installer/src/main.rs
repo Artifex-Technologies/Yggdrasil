@@ -75,6 +75,8 @@ struct Browser {
     note: String,
     /// Chosen to start with.
     chosen: bool,
+    /// This medium carries all of its `packages`: it needs no internet.
+    here: bool,
 }
 
 /// An optional part the operating system offers on one page (its installer integration's `extras` file): Labyrinth's AI and
@@ -95,11 +97,37 @@ struct Extra {
     /// The languages (`chosen_if_language`: "ja", "zh") it is chosen for as well, whenever the language or the keyboard is set to
     /// one of them.
     languages: Vec<String>,
+    /// This medium carries it (`chosen_if_exists`): it needs no internet.
+    here: bool,
+}
+
+/// Whether an optional part is for a laptop only: every rule of its `chosen_if_machine` asks for a battery or a tablet switch.
+fn for_laptops(e: &serde_json::Value) -> bool {
+    let rule = &e["chosen_if_machine"];
+    let rules = rule.as_array().map_or(std::slice::from_ref(rule), Vec::as_slice);
+    !rules.is_empty() && rules.iter().all(|r| r["battery"] == true || r["tablet_switch"] == true)
+}
+
+/// What is said of a browser or an optional part: its note, and without a connection that it needs one when it does.
+fn note_of(note: &str, here: bool, online: bool) -> String {
+    let stop = if note.is_empty() || note.ends_with(['.', '!', '?', ')']) { "" } else { "." };
+    if here || online {
+        note.to_string()
+    } else {
+        format!("{note}{stop} Needs the internet: you are offline.").trim_start().to_string()
+    }
+}
+
+/// Whether a package is installed on the live system, and so on this medium, by pacman's records in `db` (`name-version-release`).
+fn installed(db: &std::path::Path) -> impl Fn(&str) -> bool {
+    let name = |f: std::ffi::OsString| Some(f.to_str()?.rsplitn(3, '-').nth(2)?.to_string());
+    let all: HashSet<String> = std::fs::read_dir(db).into_iter().flatten().flatten().filter_map(|e| name(e.file_name())).collect();
+    move |package| all.contains(package)
 }
 
 /// The OS's optional parts: `{"title", "intro", "extras": [{"id", "name", "note", "group", "chosen" | "chosen_if_exists" |
 /// "chosen_if_usb" (+ "usb_kind") | "chosen_if_machine" | "chosen_if_cmdline" | "chosen_if_language": ["ja", ...]}, ...]}`; what else each entry says is the OS's
-/// business. `exists` answers for paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests);
+/// business. A part for laptops is left out on a computer that is none. `exists` answers for paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests);
 /// `cmdline` is the live system's kernel command line (/proc/cmdline, outside tests).
 fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdline: &str) -> (String, String, Vec<Extra>) {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
@@ -107,10 +135,12 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdlin
         .as_array()
         .map(|a| {
             a.iter()
+                .filter(|e| hw.battery || hw.tablet_switch || !for_laptops(e))
                 .filter_map(|e| {
                     let id = e["id"].as_str()?.to_string();
+                    let here = e["chosen_if_exists"].as_str().is_some_and(|p| p.starts_with('/') && exists(p));
                     let chosen = e["chosen"].as_bool().unwrap_or(false)
-                        || e["chosen_if_exists"].as_str().is_some_and(|p| p.starts_with('/') && exists(p))
+                        || here
                         || device_offers::wanted(e, hw, exists)
                         || e["chosen_if_cmdline"].as_str().is_some_and(|w| cmdline.split_whitespace().any(|x| x == w));
                     Some(Extra {
@@ -118,6 +148,7 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdlin
                         note: e["note"].as_str().unwrap_or("").to_string(),
                         group: e["group"].as_str().unwrap_or("").to_string(),
                         chosen,
+                        here,
                         languages: e["chosen_if_language"]
                             .as_array()
                             .map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
@@ -132,8 +163,8 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdlin
 }
 
 /// The browsers in the OS's list: `{"browsers": [{"id", "name", "note", "chosen"}, ...]}` (what else each entry says is the OS's
-/// business: how to install it).
-fn parse_browsers(text: &str) -> Vec<Browser> {
+/// business: how to install it, its `packages` among that). `has`: whether this medium carries a package.
+fn parse_browsers(text: &str, has: &dyn Fn(&str) -> bool) -> Vec<Browser> {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
     v["browsers"]
         .as_array()
@@ -141,7 +172,9 @@ fn parse_browsers(text: &str) -> Vec<Browser> {
             a.iter()
                 .filter_map(|b| {
                     let id = b["id"].as_str()?.to_string();
+                    let packages = b["packages"].as_array().filter(|l| !l.is_empty());
                     Some(Browser {
+                        here: packages.is_some_and(|l| l.iter().all(|p| p.as_str().is_some_and(has))),
                         name: b["name"].as_str().unwrap_or(&id).to_string(),
                         note: b["note"].as_str().unwrap_or("").to_string(),
                         chosen: b["chosen"].as_bool().unwrap_or(false),
@@ -410,13 +443,49 @@ fn stopped_why(status: &std::io::Result<std::process::ExitStatus>, stderr: &[Str
     }
 }
 
-/// The failure and Done pages' "Save the log" once it was clicked: the places it can go and when they were read, a save under
-/// way, and how the last one went.
+/// The failure and Done pages' "Save the log" once it was clicked: the places it can go and when they were read, the drives that
+/// are plugged in and not open (read on a thread of its own: a broken stick can hold lsblk up), a save under way, and how the last
+/// one went.
 struct LogSave {
     places: Vec<install_log::Place>,
     read: std::time::Instant,
-    saving: Option<Receiver<Result<std::path::PathBuf, String>>>,
-    saved: Option<Result<std::path::PathBuf, String>>,
+    drives: Vec<install_log::Place>,
+    reading: Option<Receiver<Vec<install_log::Place>>>,
+    saving: Option<Receiver<Result<install_log::Saved, String>>>,
+    saved: Option<Result<install_log::Saved, String>>,
+}
+
+impl LogSave {
+    fn new(places: Vec<install_log::Place>) -> LogSave {
+        LogSave { places, read: std::time::Instant::now(), drives: vec![], reading: None, saving: None, saved: None }
+    }
+
+    /// Takes in the drives once they are read, and has them read again when `again`. `but`: the disk installed onto.
+    fn read_drives(&mut self, again: bool, but: Option<String>, ctx: &egui::Context) {
+        if let Some(rx) = &self.reading {
+            match rx.try_recv() {
+                Ok(d) => (self.drives, self.reading) = (d, None),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.reading = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            }
+        }
+        if again {
+            let (tx, rx) = channel();
+            self.reading = Some(rx);
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(install_log::drives_here(but.as_deref()));
+                c.request_repaint();
+            });
+        }
+    }
+
+    /// The places as they are listed: the drives (the open ones first), then the home folder.
+    fn listed(&self) -> impl Iterator<Item = &install_log::Place> {
+        let open = |d: &&install_log::Place| !self.places.iter().any(|p| p.device == d.device);
+        let (drives, home) = (self.places.iter().filter(|p| p.removable), self.places.iter().filter(|p| !p.removable));
+        drives.chain(self.drives.iter().filter(open)).chain(home)
+    }
 }
 
 /// The install program's `--probe DISK` under way (YGG-309): the disk read as root through pkexec, on a thread of its own (it
@@ -544,6 +613,7 @@ fn parse_disks(v: &serde_json::Value) -> Vec<Disk> {
         label: text(&p["label"]),
         efi: p["efi"].as_bool().unwrap_or(false),
         mounted: p["mounted"].as_bool().unwrap_or(false),
+        recovery: p["recovery"].as_bool(),
         fs_free: p["fs_free"].as_u64(),
         ntfs: parse_ntfs(&p["ntfs"]),
     };
@@ -929,6 +999,7 @@ fn demo_disks() -> Vec<Disk> {
         efi,
         mounted: false,
         // as the live user sees it: the install program reads a FAT's free space and NTFS only as root
+        recovery: None,
         fs_free: None,
         ntfs: None,
     };
@@ -1060,7 +1131,7 @@ impl App {
             self.set_extras(parse_extras(r#"{"title":"AI and security","intro":"Optional. Both can be added or removed later in Agora.","extras":[{"id":"sarina","name":"Sarina","note":"Your local AI assistant","chosen":true},{"id":"heimdall","name":"Heimdall","note":"Watches this computer for attacks"}]}"#, &|_| false, &Hardware::default(), ""));
         }
         if self.browsers.is_empty() {
-            self.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","name":"Vivaldi","note":"Chromium-based, very customisable","chosen":true},{"id":"firefox","name":"Firefox","note":"Mozilla's browser"},{"id":"librewolf","name":"LibreWolf","note":"Firefox, hardened for privacy"}]}"#));
+            self.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","name":"Vivaldi","note":"Chromium-based, very customisable","chosen":true},{"id":"firefox","name":"Firefox","note":"Mozilla's browser"},{"id":"librewolf","name":"LibreWolf","note":"Firefox, hardened for privacy"}]}"#, &|_| false));
         }
         self.page = match what {
             "browsers" => Page::Browsers,
@@ -1255,7 +1326,11 @@ impl App {
         };
         app.note(format!("yggdrasil-installer {} on {}", env!("CARGO_PKG_VERSION"), app.os));
         let list = yggdrasil_conf::integrations::first("installer").and_then(|i| i.get("browsers").map(str::to_string));
-        app.set_browsers(list.and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse_browsers(&t)).unwrap_or_default());
+        app.set_browsers(
+            list.and_then(|f| std::fs::read_to_string(f).ok())
+                .map(|t| parse_browsers(&t, &installed(std::path::Path::new("/var/lib/pacman/local"))))
+                .unwrap_or_default(),
+        );
         let extras = yggdrasil_conf::integrations::first("installer").and_then(|i| i.get("extras").map(str::to_string));
         if let Some(t) = extras.and_then(|f| std::fs::read_to_string(f).ok()) {
             // the kernel command line: the medium's boot entry with speech says accessibility=on
@@ -2416,26 +2491,30 @@ impl App {
         }
     }
 
-    /// The failure and Done pages' "Save the log": once clicked, the places it can go (mounted removable drives first, read
-    /// again every 2 seconds so a drive opened meanwhile shows up, then the home folder), and how the last save went.
+    /// The failure and Done pages' "Save the log": once clicked, the places it can go (removable drives first, read again every
+    /// 2 seconds so that one plugged in meanwhile shows up, then the home folder), and how the last save went.
     fn save_log_ui(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.add_space(12.0);
+        let onto = self.disk.clone();
         let Some(s) = &mut self.save_log else {
             let hint = "Everything the installer and the install program said, as a file: for a bug report, or to read later";
             let save = ui.button("Save the log").on_hover_text(hint);
             // the first on the page, before Restart now or Back: the key that wakes a dark screen must do neither
             self.keyboard.take(Stop::First, &save);
             if save.clicked() {
-                self.save_log =
-                    Some(LogSave { places: install_log::places_here(), read: std::time::Instant::now(), saving: None, saved: None });
+                let mut s = LogSave::new(install_log::places_here());
+                s.read_drives(!self.demo, onto, ui.ctx());
+                self.save_log = Some(s);
                 self.keyboard.leave(&save, Stop::First);
             }
             return;
         };
-        if s.read.elapsed() >= std::time::Duration::from_secs(2) {
+        let again = s.read.elapsed() >= std::time::Duration::from_secs(2);
+        if again {
             s.places = install_log::places_here();
             s.read = std::time::Instant::now();
         }
+        s.read_drives(again && !self.demo, onto, ui.ctx());
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
         if let Some(r) = s.saving.as_ref().and_then(|rx| rx.try_recv().ok()) {
             s.saved = Some(r);
@@ -2443,29 +2522,24 @@ impl App {
         }
         ui.label("Save the log to:");
         let mut chosen = None;
-        for p in &s.places {
+        for p in s.listed() {
             ui.horizontal(|ui| {
                 // (not greyed out while it saves: that would take the keyboard away from it)
-                let place = steady(ui, &p.dir, |ui| ui.add(egui::Button::new(&p.name).min_size(vec2(140.0, 28.0))));
+                let place = steady(ui, (&p.dir, &p.device), |ui| ui.add(egui::Button::new(&p.name).min_size(vec2(140.0, 28.0))));
                 self.keyboard.take(Stop::First, &place);
                 if place.clicked() && s.saving.is_none() {
-                    chosen = Some(p.dir.clone());
+                    chosen = Some(p.clone());
                 }
-                let where_ = if p.removable {
-                    format!("removable drive, {}", p.dir.display())
-                } else {
-                    format!("{} (on the live system: in memory until the computer restarts)", p.dir.display())
+                let where_ = match &p.dir {
+                    None => format!("removable drive, {}: opened for the log and closed again", size_text(p.size)),
+                    Some(dir) if p.removable => format!("removable drive, {}", dir.display()),
+                    Some(dir) => format!("{} (on the live system: in memory until the computer restarts)", dir.display()),
                 };
                 ui.add(egui::Label::new(RichText::new(where_).color(pal.dim)).wrap());
             });
         }
-        if !s.places.iter().any(|p| p.removable) {
-            ui.label(
-                RichText::new(
-                    "To save it on a USB drive, plug the drive in and click the notification that comes (it opens the drive); it then shows here.",
-                )
-                .color(pal.dim),
-            );
+        if !s.listed().any(|p| p.removable) {
+            ui.label(RichText::new("To save it on a USB drive, plug the drive in: it shows here after a moment.").color(pal.dim));
         }
         if s.saving.is_some() {
             ui.horizontal(|ui| {
@@ -2474,16 +2548,22 @@ impl App {
             });
         }
         match &s.saved {
-            Some(Ok(path)) => {
-                ui.label(RichText::new(format!("Saved as {}", path.display())).color(pal.green));
+            Some(Ok(s)) => {
+                let name = s.path.file_name().unwrap_or_default().display();
+                let said = if s.closed {
+                    format!("Saved on the drive as {name}. You can take the drive out.")
+                } else {
+                    format!("Saved as {}", s.path.display())
+                };
+                ui.label(RichText::new(said).color(pal.green));
             }
             Some(Err(e)) => {
                 ui.label(RichText::new(format!("Could not save it: {e}")).color(pal.red));
             }
             None => {}
         }
-        if let Some(dir) = chosen {
-            self.start_saving(dir, ui.ctx());
+        if let Some(place) = chosen {
+            self.start_saving(place, ui.ctx());
         }
     }
 
@@ -2496,9 +2576,9 @@ impl App {
         }
     }
 
-    /// Saves the log into `dir` on a thread of its own (a USB drive can be slow), `save_log` then says how it went. The install
+    /// Saves the log at `place` on a thread of its own (a USB drive can be slow), `save_log` then says how it went. The install
     /// program writes no password into it; should one be in it all the same, it is taken out here.
-    fn start_saving(&mut self, dir: std::path::PathBuf, ctx: &egui::Context) {
+    fn start_saving(&mut self, place: install_log::Place, ctx: &egui::Context) {
         self.remember_passwords();
         let text = self.install_log.lock().map(|l| l.text()).unwrap_or_default();
         let text = install_log::without(&text, &self.passwords);
@@ -2512,7 +2592,15 @@ impl App {
         s.saved = None;
         let c = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(install_log::save(&dir, &text).map_err(|e| e.to_string()));
+            let saved = match place.dir {
+                Some(dir) => {
+                    install_log::save(&dir, &text).map(|path| install_log::Saved { path, closed: false }).map_err(|e| e.to_string())
+                }
+                None => install_log::save_on_drive(&place.device, &text, &install_log::udisks, &|device| {
+                    install_log::places_here().into_iter().find(|p| p.device == device)?.dir
+                }),
+            };
+            let _ = tx.send(saved);
             c.request_repaint();
         });
     }
@@ -2565,10 +2653,15 @@ impl App {
                 .wrap(),
             );
         }
+        if self.encrypt {
+            ui.label("At every start it asks for the encryption password first, before your account's.");
+        }
         if let Some(line) = self.updates.done_line() {
             ui.label(RichText::new(line).color(pal.dim));
         }
         self.notes(ui, pal);
+        let log = install_system::install::LOG_FILE;
+        ui.label(RichText::new(format!("What was done is written down in {log} on the new system.")).color(pal.dim));
         self.save_log_ui(ui, pal);
     }
 
@@ -3333,7 +3426,9 @@ impl App {
                         heading(ui, &pal, "Browsers", "Choose one or more. The default one opens your links; the others you can get from Agora at any time.");
                         let mut toggle = None;
                         let mut make_default = None;
+                        let online = self.net.online();
                         for b in &self.browsers {
+                            let note = note_of(&b.note, b.here, online);
                             let on = self.chosen_browsers.contains(&b.id);
                             // (steady: the "Default browser" lines come and go with what is chosen)
                             steady(ui, &b.id, |ui| ui.horizontal(|ui| {
@@ -3341,12 +3436,12 @@ impl App {
                                 let r = ui.add(egui::Button::new(label).fill(if on { pal.accent } else { pal.field }).min_size(vec2(170.0, 32.0)));
                                 // any number of them: a check box by the browser's name (not the ✔), its note the description
                                 readers::choice(&r, egui::Role::CheckBox, &b.name, on);
-                                readers::describe(&r, &b.note);
+                                readers::describe(&r, &note);
                                 self.keyboard.take(Stop::First, &r);
                                 if r.clicked() {
                                     toggle = Some(b.id.clone());
                                 }
-                                ui.add(egui::Label::new(RichText::new(&b.note).color(pal.dim)).wrap());
+                                ui.add(egui::Label::new(RichText::new(note).color(pal.dim)).wrap());
                             }));
                             if on && self.chosen_browsers.len() > 1 {
                                 steady(ui, (&b.id, "default"), |ui| ui.horizontal(|ui| {
@@ -3376,7 +3471,9 @@ impl App {
                         heading(ui, &pal, &self.extras_title.clone(), &self.extras_intro.clone());
                         let mut toggle = None;
                         let mut group = "";
+                        let online = self.net.online();
                         for e in &self.extras {
+                            let note = note_of(&e.note, e.here, online);
                             if e.group != group {
                                 group = &e.group;
                                 if !group.is_empty() {
@@ -3390,12 +3487,12 @@ impl App {
                                 let label = RichText::new(format!("{}  {}", if on { "✔" } else { "  " }, e.name)).color(if on { pal.on_accent() } else { pal.text });
                                 let r = ui.add(egui::Button::new(label).fill(if on { pal.accent } else { pal.field }).min_size(vec2(170.0, 32.0)));
                                 readers::choice(&r, egui::Role::CheckBox, &e.name, on);
-                                readers::describe(&r, &e.note);
+                                readers::describe(&r, &note);
                                 self.keyboard.take(Stop::First, &r);
                                 if r.clicked() {
                                     toggle = Some(e.id.clone());
                                 }
-                                ui.add(egui::Label::new(RichText::new(&e.note).color(pal.dim)).wrap());
+                                ui.add(egui::Label::new(RichText::new(note).color(pal.dim)).wrap());
                             });
                             ui.add_space(8.0);
                         }
@@ -3855,12 +3952,63 @@ mod tests {
     }
 
     #[test]
+    fn what_needs_the_internet_says_so_without_one() {
+        let list = r#"{"browsers":[{"id":"a","note":"Fast","packages":["a","a-codecs"]},{"id":"b","note":"Free.","packages":["b","b-codecs"]},{"id":"c"}]}"#;
+        let db = std::env::temp_dir().join(format!("yggdrasil-installer-db-{}", std::process::id()));
+        ["a-8.3-1", "a-codecs-1:2.0-1.1", "b-1-1", "b-codecs"].iter().for_each(|d| std::fs::create_dir_all(db.join(d)).unwrap());
+        let browsers = parse_browsers(list, &installed(&db));
+        std::fs::remove_dir_all(&db).unwrap();
+        assert_eq!(browsers.iter().map(|b| b.here).collect::<Vec<_>>(), [true, false, false], "b lacks a package, c names none");
+        let mut app = App::new();
+        app.set_browsers(browsers);
+        app.set_extras(parse_extras(
+            r#"{"extras":[{"id":"x","note":"On it","chosen_if_exists":"/x"},{"id":"y","note":"Not on it","chosen_if_exists":"/y"}]}"#,
+            &|p| p == "/x",
+            &Hardware::default(),
+            "",
+        ));
+        let says = |app: &mut App, page, what: &str| {
+            app.page = page;
+            window_says(app).iter().any(|t| t == what)
+        };
+        assert!(!app.net.online());
+        assert!(says(&mut app, Page::Browsers, "Fast") && says(&mut app, Page::Browsers, "Free. Needs the internet: you are offline."));
+        assert!(says(&mut app, Page::Extras, "On it") && says(&mut app, Page::Extras, "Not on it. Needs the internet: you are offline."));
+        assert_eq!(note_of("Free.", false, true), "Free.", "online nothing is added");
+        assert_eq!(note_of("", false, false), "Needs the internet: you are offline.");
+    }
+
+    #[test]
+    fn a_desktop_is_offered_nothing_for_laptops() {
+        let text = r#"{"extras":[{"id":"cooling","chosen_if_machine":{"cpu_vendor":"GenuineIntel","battery":true}},{"id":"keyboard","chosen_if_machine":{"tablet_switch":true}},
+            {"id":"firmware","chosen_if_machine":[{"battery":true},{"present":"/dock"}]},{"id":"mouse"},{"id":"any","chosen_if_machine":[]}]}"#;
+        let offered = |hw: &Hardware| parse_extras(text, &|_| false, hw, "").2.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(offered(&Hardware::default()), ["firmware", "mouse", "any"]);
+        let all = ["cooling", "keyboard", "firmware", "mouse", "any"];
+        assert_eq!(offered(&Hardware { battery: true, ..Default::default() }), all);
+        assert_eq!(offered(&Hardware { tablet_switch: true, ..Default::default() }), all);
+    }
+
+    #[test]
+    fn the_last_page_names_the_disk_password_and_the_log() {
+        let mut app = App::new();
+        app.demo("done");
+        for encrypt in [true, false] {
+            app.encrypt = encrypt;
+            let said = window_says(&mut app);
+            assert_eq!(said.iter().any(|t| t.contains("the encryption password first")), encrypt, "{said:?}");
+            assert!(said.iter().any(|t| t.contains("/var/log/installer.log")), "{said:?}");
+        }
+    }
+
+    #[test]
     fn browsers_come_from_the_os_and_the_default_stays_chosen() {
         let list = parse_browsers(
             r#"{"browsers":[{"id":"vivaldi","name":"Vivaldi","note":"n","chosen":true,"packages":["vivaldi"]},{"id":"firefox","name":"Firefox"},{"name":"no id"},{"id":"example","name":"Example Browser","flatpak":"org.example.Browser"}]}"#,
+            &|_| false,
         );
         assert_eq!(list.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["vivaldi", "firefox", "example"]);
-        assert!(parse_browsers("not json").is_empty());
+        assert!(parse_browsers("not json", &|_| false).is_empty());
         let mut app = App::new();
         app.set_browsers(list);
         assert_eq!((app.chosen_browsers.clone(), app.default_browser.as_str()), (vec!["vivaldi".to_string()], "vivaldi"));
@@ -4196,7 +4344,7 @@ mod tests {
     #[test]
     fn getting_ready_follows_the_choices() {
         let mut app = App::new();
-        app.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","chosen":true},{"id":"librewolf"}]}"#));
+        app.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","chosen":true},{"id":"librewolf"}]}"#, &|_| false));
         assert_eq!(app.choices(), r#"{"browsers":["vivaldi"]}"#, "no optional parts offered: none named");
         app.toggle_browser("librewolf");
         app.set_extras(parse_extras(r#"{"extras":[{"id":"razer","chosen":true}]}"#, &|_| false, &Hardware::default(), ""));
@@ -4632,6 +4780,7 @@ mod tests {
                     label: label.to_string(),
                     efi: *efi,
                     mounted: false,
+                    recovery: None,
                     fs_free: None,
                     ntfs: None,
                 };
@@ -4704,6 +4853,16 @@ mod tests {
         let data =
             sample_disk("/dev/sdc", "sata", &[(1, 900 * GIB, "ntfs", "Games", false), (2, 3 * GIB, "ntfs", "Recovery Image", false)]);
         assert_eq!(describe_disk(&data), "/dev/sdc · SATA · Games (NTFS 900 GB), Recovery");
+        // where the type is known it decides: a small unnamed partition and one that is only named so are told in full
+        let mut typed = sample_disk(
+            "/dev/sdc",
+            "sata",
+            &[(1, 100 * GIB, "ntfs", "Recovery photos", false), (2, GIB, "ntfs", "", false), (3, 3 * GIB, "ntfs", "WinRE", false)],
+        );
+        for (p, recovery) in typed.parts.iter_mut().zip([false, false, true]) {
+            p.recovery = Some(recovery);
+        }
+        assert_eq!(describe_disk(&typed), "/dev/sdc · SATA · Recovery photos (NTFS 100 GB), Windows (NTFS 1 GB), Recovery");
         assert_eq!(transport_name("mmc").as_deref(), Some("SD/MMC"));
         assert_eq!(transport_name("fc").as_deref(), Some("FC"), "one not listed: as lsblk says it, in capitals");
         // the demo's erase question names the disk by model and size, and under the title by its description
@@ -4891,6 +5050,7 @@ mod tests {
                     label: py(&p.label),
                     efi: p.efi,
                     mounted: false,
+                    recovery: None,
                     fs_free: p.efi.then_some(200 << 20),
                     ntfs: p.ntfs.clone(),
                 })
@@ -5118,6 +5278,7 @@ mod tests {
             label: String::new(),
             efi: false,
             mounted: false,
+            recovery: None,
             fs_free: None,
             ntfs: None,
         };
@@ -5522,8 +5683,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new();
         app.demo("failed");
-        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
-        app.start_saving(dir.clone(), &egui::Context::default());
+        app.save_log = Some(LogSave::new(vec![]));
+        app.start_saving(folder_place(&dir), &egui::Context::default());
         assert!(app.save_log.as_ref().is_some_and(|s| s.saving.is_none() && matches!(s.saved, Some(Err(_)))));
         // (removes the folder only when nothing was written in it)
         std::fs::remove_dir(&dir).unwrap();
@@ -6202,10 +6363,10 @@ mod tests {
         assert!(app.install_log.lock().unwrap().text().contains("the-disk-9f3k"), "the stand-in printed the plan");
         let dir = std::env::temp_dir().join(format!("yggdrasil-installer-password-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
-        app.start_saving(dir.clone(), &egui::Context::default());
+        app.save_log = Some(LogSave::new(vec![]));
+        app.start_saving(folder_place(&dir), &egui::Context::default());
         let saved = app.save_log.as_mut().and_then(|s| s.saving.take()).unwrap().recv_timeout(std::time::Duration::from_secs(10));
-        let text = std::fs::read_to_string(saved.unwrap().unwrap()).unwrap();
+        let text = std::fs::read_to_string(saved.unwrap().unwrap().path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         for password in &typed {
             let json = serde_json::Value::from(password.as_str()).to_string();
@@ -6213,6 +6374,10 @@ mod tests {
         }
         assert!(text.contains("\"encrypt_password\":\"(password)\""), "{text}");
         assert!(text.contains("\"hostname\""), "the rest of what it said is there: {text}");
+    }
+
+    fn folder_place(dir: &std::path::Path) -> install_log::Place {
+        install_log::Place { name: "Folder".into(), dir: Some(dir.into()), removable: true, device: "/dev/none".into(), size: 0 }
     }
 
     /// The install program panics where nothing catches it (YGG-264): a stand-in for it (a shell reading the plan, saying a
@@ -6260,17 +6425,35 @@ mod tests {
         // saved where the person chose, twice
         let dir = std::env::temp_dir().join(format!("yggdrasil-installer-log-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
+        app.save_log = Some(LogSave::new(vec![]));
         let ctx = egui::Context::default();
         for name in ["installer.log", "installer-2.log"] {
-            app.start_saving(dir.clone(), &ctx);
+            app.start_saving(folder_place(&dir), &ctx);
             let r = app.save_log.as_mut().and_then(|s| s.saving.take()).unwrap().recv_timeout(std::time::Duration::from_secs(10));
-            assert_eq!(r, Ok(Ok(dir.join(name))));
+            assert_eq!(r, Ok(Ok(install_log::Saved { path: dir.join(name), closed: false })));
             assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), text);
             app.save_log.as_mut().unwrap().saved = r.unwrap().into();
         }
         let said = page_says(&mut app, App::installing_page);
         assert!(said.iter().any(|(_, t)| *t == format!("Saved as {}", dir.join("installer-2.log").display())), "{said:?}");
+        // a drive that is plugged in while the list is open is offered before the home folder, until it is open and listed as that
+        let stick =
+            install_log::Place { name: "STICK".into(), dir: None, removable: true, device: "/dev/sdx1".into(), size: 32_000_000_000 };
+        let s = app.save_log.as_mut().unwrap();
+        s.places = vec![install_log::Place { removable: false, name: "Home folder".into(), ..folder_place(&dir) }];
+        let (tx, rx) = channel();
+        s.reading = Some(rx);
+        let hint = |said: &[(Role, String)]| said.iter().any(|(_, t)| t.contains("plug the drive in"));
+        assert!(hint(&page_says(&mut app, App::installing_page)));
+        tx.send(vec![stick.clone()]).unwrap();
+        app.save_log.as_mut().unwrap().saved = Some(Ok(install_log::Saved { path: dir.join("installer.log"), closed: true }));
+        let said = page_says(&mut app, App::installing_page);
+        let at = |name: &str| said.iter().position(|(r, t)| *r == Role::Button && t == name);
+        assert!(at("STICK").is_some() && at("STICK") < at("Home folder") && !hint(&said), "{said:?}");
+        assert!(said.iter().any(|(_, t)| t == "Saved on the drive as installer.log. You can take the drive out."), "{said:?}");
+        let s = app.save_log.as_mut().unwrap();
+        s.places.insert(0, install_log::Place { dir: Some("/run/media/live/STICK".into()), ..stick });
+        assert_eq!(s.listed().map(|p| p.dir.is_some()).collect::<Vec<_>>(), [true, true]);
         std::fs::remove_dir_all(&dir).unwrap();
         // pkexec refusing, and a program that says nothing at all
         let status =

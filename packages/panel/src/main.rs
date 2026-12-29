@@ -177,6 +177,10 @@ impl DebugBus {
 #[derive(Clone, Debug)]
 enum BusMsg {
     ToggleStart,
+    /// Open the start menu if it is not open (true), close it if it is (three fingers on a touchpad).
+    StartMenu(bool),
+    /// The screen was locked (the compositor says so): an open menu closes.
+    Locked,
     ShowClipboard,
     Ask,
     /// The talk key going down (true) or up, as `yggdrasil-panelctl ask-press` and `ask-release` report it.
@@ -328,6 +332,8 @@ struct StartState {
     /// Ctrl+A: the whole query is selected.
     all: bool,
     scroll: i32,
+    /// How many rows of pins are scrolled away (Simple theme).
+    pin_scroll: i32,
     /// Keyboard: where Tab has got to, and the selected row in the list, the folder at the side, and the power choices.
     focus: shell::StartFocus,
     sel: usize,
@@ -530,6 +536,8 @@ struct State {
     /// What can be clicked in the open start menu, and how far its list can scroll.
     start_hits: Vec<shell::StartHit>,
     start_max: i32,
+    /// Where its parts are that scroll by themselves.
+    start_parts: shell::StartParts,
     /// What can be clicked in Fylgja (the notch), and what its poller last read.
     fy_hits: Vec<fylgja::FHit>,
     /// The zones sheet's zones on its surface.
@@ -1836,6 +1844,19 @@ impl State {
 
     fn toggle_start(&mut self) {
         self.toggle_popup(PopupKind::Start(StartState::default()));
+    }
+
+    fn start_menu(&mut self, open: bool) {
+        let is_open = self.popup.as_ref().is_some_and(|p| matches!(p.kind, PopupKind::Start(_)));
+        if open == is_open {
+            return;
+        }
+        if self.popup.is_some() {
+            self.close_popup();
+        }
+        if open {
+            self.toggle_start();
+        }
     }
 
     /// Open a popover on the screen that was clicked, or close it if one is open.
@@ -4155,9 +4176,12 @@ impl State {
                 }
             }
             Some(PopupKind::Start(st)) => {
-                // over the folder's own list, the wheel scrolls that; elsewhere, the main list
-                if st.cat.is_some() && pointer.0 > 316.0 {
+                // over the open folder's own card or the pins, the wheel scrolls those; elsewhere, the main list
+                let on = |r: shell::Rect| quick::over(pointer, r);
+                if self.start_parts.side.is_some_and(on) {
                     st.sub_scroll = (st.sub_scroll + by * 3).clamp(0, 1000);
+                } else if let Some((_, most)) = self.start_parts.pins.filter(|(r, _)| on(*r)) {
+                    st.pin_scroll = (st.pin_scroll + by).clamp(0, most);
                 } else {
                     st.scroll = (st.scroll + by * 3).clamp(0, max);
                 }
@@ -4423,7 +4447,8 @@ impl State {
         let (px, py) = self.pointer_pos;
         let over = shell::start_hit_at(&self.start_hits, px, py).cloned();
         let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut self.popup else { return };
-        let cat = shell::folder_after_hover(over.as_ref(), st.power_open, st.cat, px);
+        let on_side = self.start_parts.side.is_some_and(|r| quick::over((px, py), r));
+        let cat = shell::folder_after_hover(over.as_ref(), st.power_open, st.cat, on_side);
         if cat != st.cat {
             st.cat = cat;
             st.sub_scroll = 0;
@@ -5451,7 +5476,15 @@ impl State {
         let mut k = drawn::Key::new();
         k.add(&self.surfs[i].hits);
         if self.surfs[i].kind == Kind::Popup {
-            k.add((self.popup_card, &self.start_hits, self.start_max, &self.fy_hits, self.centre_list, self.centre_month));
+            k.add((
+                self.popup_card,
+                &self.start_hits,
+                self.start_max,
+                self.start_parts,
+                &self.fy_hits,
+                self.centre_list,
+                self.centre_month,
+            ));
             k.add((&self.centre_hits, &self.tray_hits, &self.zone_hits, self.assist_area, &self.assist_hits));
             k.add((&self.addon_hits, &self.pane_hits, self.pane_top));
         }
@@ -5576,7 +5609,7 @@ impl State {
                                 &self.model,
                                 &st.query,
                                 st.all,
-                                st.scroll,
+                                (st.scroll, st.pin_scroll),
                                 st.power_open,
                                 self.pointer_pos,
                                 &self.assets.fonts,
@@ -5586,6 +5619,7 @@ impl State {
                         self.popup_card = sp.card;
                         self.start_hits = sp.hits;
                         self.start_max = sp.max_scroll;
+                        self.start_parts = sp.parts;
                     }
                     Some(Popup { kind: PopupKind::Fylgja(st), .. }) => {
                         if st.open && st.section == fylgja::NOTIFS {
@@ -7543,6 +7577,7 @@ fn main() {
         preview_close: None,
         start_hits: vec![],
         start_max: 0,
+        start_parts: Default::default(),
         fy_hits: vec![],
         zone_hits: vec![],
         assist_after: None,
@@ -7671,6 +7706,7 @@ fn main() {
     // The D-Bus service runs on its own thread and hands requests to the event loop through a channel.
     let (bus_tx, bus_rx) = calloop::channel::channel::<BusMsg>();
     let pictures = state.pictures.clone();
+    let from_compositor = bus_tx.clone();
     std::thread::spawn(move || {
         let conn = crate::bus::session()
             .and_then(|b| b.name("org.yggdrasil.Panel"))
@@ -7682,13 +7718,13 @@ fn main() {
             .and_then(|b| b.build());
         match conn {
             Ok(_conn) => {
-                // the connection serves org.yggdrasil.Panel for as long as the panel runs (the Super key reaches it as
-                // `yggdrasil-panelctl start`, which the compositor runs)
+                // the connection serves org.yggdrasil.Panel for as long as the panel runs (`yggdrasil-panelctl`; the Super
+                // key's tap comes from the compositor itself, status.rs)
                 loop {
                     std::thread::park();
                 }
             }
-            Err(e) => eprintln!("yggdrasil-panel: no D-Bus service ({e}); the Super key will not open the start menu"),
+            Err(e) => eprintln!("yggdrasil-panel: no D-Bus service ({e}); yggdrasil-panelctl reaches nothing"),
         }
     });
     event_loop
@@ -7698,6 +7734,9 @@ fn main() {
                 st.click_output = None; // the main screen
                 match m {
                     BusMsg::ToggleStart => st.toggle_start(),
+                    BusMsg::StartMenu(open) => st.start_menu(open),
+                    BusMsg::Locked if st.popup.is_some() => st.close_popup(),
+                    BusMsg::Locked => {}
                     BusMsg::ShowClipboard => st.show_clipboard(),
                     BusMsg::Ask => st.ask_key(),
                     BusMsg::AskKey(down) => {
@@ -7933,7 +7972,15 @@ fn main() {
 
     // Desktops, network and Bluetooth are read on a worker thread when they change; it sends what it read
     let (status_tx, status_rx) = calloop::channel::channel::<status::Status>();
-    status::spawn(status_tx);
+    status::spawn(status_tx, move |word| {
+        _ = match word {
+            yggdrasil_wm::PanelWord::Start => from_compositor.send(BusMsg::ToggleStart),
+            yggdrasil_wm::PanelWord::StartOpen => from_compositor.send(BusMsg::StartMenu(true)),
+            yggdrasil_wm::PanelWord::StartClose => from_compositor.send(BusMsg::StartMenu(false)),
+            yggdrasil_wm::PanelWord::Locked => from_compositor.send(BusMsg::Locked),
+            yggdrasil_wm::PanelWord::Unlocked => Ok(()),
+        };
+    });
     event_loop
         .handle()
         .insert_source(status_rx, |event, _, st| {

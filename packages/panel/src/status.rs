@@ -199,13 +199,16 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// reading that differs from the one before. A network that wants a sign-in first (a shop's guest Wi-Fi) gets one notification
 /// with a Sign in button, and is preferred until it is online, so the portal's drop after the terms does not end on another
 /// network.
-pub fn spawn(tx: calloop::channel::Sender<Status>) {
+/// `said`: what the compositor tells the panel alone.
+pub fn spawn(tx: calloop::channel::Sender<Status>, said: impl Fn(yggdrasil_wm::PanelWord) + Send + 'static) {
     let (wake, woken) = mpsc::channel::<Parts>();
     {
         let wake = wake.clone();
         std::thread::spawn(move || watch_system_bus(wake));
     }
-    std::thread::spawn(move || watch_compositor(wake));
+    if let Some(desk) = yggdrasil_wm::Desk::detect() {
+        std::thread::spawn(move || watch_compositor(desk, wake, said));
+    }
     std::thread::spawn(move || {
         let desk = yggdrasil_wm::Desk::detect();
         let mut now = Status::default();
@@ -403,13 +406,13 @@ pub fn signal_parts(path: &str, iface: &str, keys: &[&str], strength: Option<u8>
 
 /// The compositor's events (yggdrasil-wm): the desktops are read again when one can have moved them. Blocks on the connection;
 /// if the compositor restarts, it is waited for and listened to again.
-fn watch_compositor(wake: mpsc::Sender<Parts>) {
+fn watch_compositor(desk: yggdrasil_wm::Desk, wake: mpsc::Sender<Parts>, said: impl Fn(yggdrasil_wm::PanelWord)) {
     use std::io::BufRead;
-    let Some(desk) = yggdrasil_wm::Desk::detect() else { return };
+    let mut old = false;
     loop {
-        if let Some(stream) = desk.events() {
+        if let Some(stream) = if old { desk.events() } else { desk.panel_events() } {
             let mut lines = std::io::BufReader::new(stream);
-            let mut line = String::new();
+            let (mut line, was_old) = (String::new(), old);
             loop {
                 line.clear();
                 // one event per line; a line past 64 KB is not one (and is not kept growing)
@@ -418,6 +421,14 @@ fn watch_compositor(wake: mpsc::Sender<Parts>) {
                     Ok(_) if !line.ends_with('\n') => break,
                     Ok(_) => {
                         let l = line.trim_end();
+                        // the compositor of a session that started before an update: it knows no `watch panel`
+                        if !old && l.starts_with("error") {
+                            old = true;
+                            break;
+                        }
+                        if let Some(word) = yggdrasil_wm::panel_word(l) {
+                            said(word);
+                        }
                         if yggdrasil_wm::moves_desktops(l) && wake.send(Parts { desktops: true, ..Default::default() }).is_err() {
                             return;
                         }
@@ -428,6 +439,9 @@ fn watch_compositor(wake: mpsc::Sender<Parts>) {
                         }
                     }
                 }
+            }
+            if old != was_old {
+                continue;
             }
         }
         // the compositor went away (or is restarting): no window is being moved; try again in a while, and read what it has then
@@ -521,6 +535,50 @@ mod tests {
         assert_eq!(portal_page("https://guest.example.com/terms?x=1\n"), Some("https://guest.example.com/terms?x=1"));
         assert_eq!(portal_page(""), None);
         assert_eq!(portal_page("javascript:alert(1)"), None);
+    }
+
+    /// YGG-627: what the compositor says to the panel alone; and one from before that, which knows only `watch`.
+    #[test]
+    fn the_compositor_is_heard_an_old_one_too() {
+        use std::io::{BufRead, Write};
+        for old in [false, true] {
+            let run = std::env::temp_dir().join(format!("yggdrasil-panel-watch-{}-{old}", std::process::id()));
+            std::fs::create_dir_all(&run).unwrap();
+            let ctl = run.join("yggdrasil-compositor-wayland-7.ctl");
+            let listener = std::os::unix::net::UnixListener::bind(&ctl).unwrap();
+            let from = run.clone();
+            let desk = yggdrasil_wm::Desk::from_env(move |k| match k {
+                "XDG_RUNTIME_DIR" => Some(from.clone().into()),
+                "WAYLAND_DISPLAY" => Some("wayland-7".into()),
+                _ => None,
+            });
+            let (wake, woken) = mpsc::channel();
+            let (say, said) = mpsc::channel();
+            std::thread::spawn(move || watch_compositor(desk.unwrap(), wake, move |w| say.send(w).unwrap()));
+            let asked = |answer: &str| {
+                let mut s = listener.accept().unwrap().0;
+                let mut line = String::new();
+                std::io::BufReader::new(&s).read_line(&mut line).unwrap();
+                s.write_all(answer.as_bytes()).unwrap();
+                (line, s)
+            };
+            let wait = Duration::from_secs(4); // (less than the pause before a compositor that went away is tried again)
+            let _open = if old {
+                assert_eq!(asked("error: unknown command\n").0, "watch panel\n");
+                let (line, s) = asked("desktops\n");
+                assert_eq!(line, "watch\n");
+                s
+            } else {
+                let (line, s) = asked("desktops\nstart\nlocked\n");
+                assert_eq!(line, "watch panel\n");
+                use yggdrasil_wm::PanelWord::{Locked, Start};
+                assert_eq!([said.recv_timeout(wait).unwrap(), said.recv_timeout(wait).unwrap()], [Start, Locked]);
+                s
+            };
+            assert_eq!(woken.recv_timeout(wait), Ok(Parts { desktops: true, ..Default::default() }), "old {old}");
+            assert!(said.try_recv().is_err());
+            std::fs::remove_dir_all(&run).unwrap();
+        }
     }
 
     #[test]

@@ -240,7 +240,7 @@ fn cards(dark: bool, fonts: &Fonts, icons: &mut Icons) -> Vec<(String, Vec<Seen>
     }
     for (query, power) in [("", false), ("", true), ("app", false)] {
         card(format!("the start menu, {query:?} {power}"), &mut |pix| {
-            _ = shell::paint_start(pix, 1.0, &m, query, false, 0, power, away, fonts, icons);
+            _ = shell::paint_start(pix, 1.0, &m, query, false, (0, 0), power, away, fonts, icons);
         });
         for focus in [shell::StartFocus::List, shell::StartFocus::Sub, shell::StartFocus::Power] {
             let v = shell::FoldersView {
