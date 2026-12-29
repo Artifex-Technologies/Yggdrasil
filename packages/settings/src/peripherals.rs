@@ -119,6 +119,8 @@ fn read_offers() -> Vec<DeviceOffer> {
 enum Msg {
     /// The compositor's mice (None: it cannot list them).
     Mice(Option<Vec<String>>),
+    /// Whether there is a touchpad.
+    Touchpad(bool),
     Offers(Vec<DeviceOffer>),
     Razer(Razer),
     Layout(Option<Layout>),
@@ -158,6 +160,7 @@ pub struct State {
     applied: Arc<Mutex<InputConf>>,
     generation: Arc<AtomicU64>,
     mice: Option<Vec<String>>,
+    touchpad: bool,
     comp: Comp,
     razer: Razer,
     razer_read: Instant,
@@ -193,6 +196,7 @@ impl Default for State {
             applied: Arc::default(),
             generation: Arc::default(),
             mice: None,
+            touchpad: false,
             comp: Comp::Other,
             razer: Razer::Loading(Instant::now()),
             razer_read: Instant::now(),
@@ -232,6 +236,7 @@ impl State {
         let (tx, c) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Mice(read_mice()));
+            let _ = tx.send(Msg::Touchpad(read_touchpad()));
             let _ = tx.send(Msg::Layout(read_layout()));
             let _ = tx.send(Msg::Offers(read_offers()));
             c.request_repaint();
@@ -255,6 +260,7 @@ impl State {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Mice(m) => self.mice = m,
+                Msg::Touchpad(there) => self.touchpad = there,
                 Msg::Offers(o) => {
                     self.offers = o;
                     self.offer_busy = None;
@@ -546,6 +552,21 @@ impl State {
         }
         if commit {
             self.apply_input(conf, ctx);
+        }
+        if self.touchpad {
+            let was = yggdrasil_conf::PanelConf::load();
+            let mut panel = was;
+            ui::group(ui, pal, Some("Touchpad"), |ui| {
+                let what = "Swipe up with three fingers to open it, down to close it. Off: the swipe goes to the app";
+                ui::row(ui, pal, true, "Three fingers open the start menu", Some(what), |ui| {
+                    ui::switch(ui, pal, &mut panel.start_swipe);
+                });
+            });
+            if panel != was {
+                if let Err(e) = panel.save(&was) {
+                    self.note = Some((e, true));
+                }
+            }
         }
         let mice: Vec<razer::Device> = self.razer_devices(|d| d.is_mouse_side()).cloned().collect();
         for d in &mice {
@@ -1161,6 +1182,15 @@ fn light_rows(
 }
 
 /// The compositor's mice, one per mouse.
+fn read_touchpad() -> bool {
+    match crate::fixture::get() {
+        Some(f) => {
+            f.answer("yggdrasil-compositor", &["ctl", "input"]).is_some_and(|l| l.lines().any(|l| l.split('\t').nth(1) == Some("touchpad")))
+        }
+        None => sys::desk().is_some_and(|d| d.has_touchpad()),
+    }
+}
+
 fn read_mice() -> Option<Vec<String>> {
     let devices = match crate::fixture::get() {
         // a made-up system (a fixture) answers as the compositor's `devices`
@@ -1263,6 +1293,21 @@ mod tests {
         let mut texts = std::collections::HashMap::new();
         let drawn = ui::headless::frame(&ctx, vec![], |ui| light_rows(ui, &pal, row, l, &mut texts));
         drawn.into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// The swipe for the start menu is offered only where there is a touchpad (YGG-644).
+    #[test]
+    fn a_touchpads_row_needs_a_touchpad() {
+        for touchpad in [false, true] {
+            let mut s = State { touchpad, ..Default::default() };
+            let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+            let drawn = ui::headless::frame(&ctx, vec![], |ui| {
+                let c = ui.ctx().clone();
+                s.mouse_page(ui, &pal, &c)
+            });
+            assert!(drawn.iter().any(|(t, _)| t == "Pointer speed"));
+            assert_eq!(drawn.iter().any(|(t, _)| t == "Three fingers open the start menu"), touchpad);
+        }
     }
 
     /// The made-up keyboard and mouse of the fixture (peripherals.json): what OpenRazer says of them.

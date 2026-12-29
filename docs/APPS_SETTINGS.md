@@ -766,7 +766,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     "Don't ask again". Shown only when there is something; nothing is installed without the click.
   - **Mouse:** pointer speed, mouse acceleration (adaptive, or flat as most games want), scroll speed, natural scrolling and
     which side the main button is on, for every mouse, and under "Each mouse" for one mouse alone (its switch gives it settings
-    of its own, starting from everyone's). Find my mouse moved here from Keyboard.
+    of its own, starting from everyone's). Find my mouse moved here from Keyboard. With a touchpad there is also "Three fingers
+    open the start menu" (panel.conf's `start_swipe`, on at first): three fingers up open it, three down close it.
   - **Keyboard:** repeat delay and rate with a box to try them, **Num Lock at sign-in** (On, the default; Off; Remember, the
     state it was left in; `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
     lock and every keyboard's light, also one plugged in later, and Remember keeps the state in the file `numlock` of the

@@ -176,6 +176,8 @@ impl DebugBus {
 #[derive(Clone, Debug)]
 enum BusMsg {
     ToggleStart,
+    /// Open the start menu if it is not open (true), close it if it is (three fingers on a touchpad).
+    StartMenu(bool),
     /// The screen was locked (the compositor says so): an open menu closes.
     Locked,
     ShowClipboard,
@@ -1820,6 +1822,19 @@ impl State {
 
     fn toggle_start(&mut self) {
         self.toggle_popup(PopupKind::Start(StartState::default()));
+    }
+
+    fn start_menu(&mut self, open: bool) {
+        let is_open = self.popup.as_ref().is_some_and(|p| matches!(p.kind, PopupKind::Start(_)));
+        if open == is_open {
+            return;
+        }
+        if self.popup.is_some() {
+            self.close_popup();
+        }
+        if open {
+            self.toggle_start();
+        }
     }
 
     /// Open a popover on the screen that was clicked, or close it if one is open.
@@ -7681,6 +7696,7 @@ fn main() {
                 st.click_output = None; // the main screen
                 match m {
                     BusMsg::ToggleStart => st.toggle_start(),
+                    BusMsg::StartMenu(open) => st.start_menu(open),
                     BusMsg::Locked if st.popup.is_some() => st.close_popup(),
                     BusMsg::Locked => {}
                     BusMsg::ShowClipboard => st.show_clipboard(),
@@ -7921,6 +7937,8 @@ fn main() {
     status::spawn(status_tx, move |word| {
         _ = match word {
             yggdrasil_wm::PanelWord::Start => from_compositor.send(BusMsg::ToggleStart),
+            yggdrasil_wm::PanelWord::StartOpen => from_compositor.send(BusMsg::StartMenu(true)),
+            yggdrasil_wm::PanelWord::StartClose => from_compositor.send(BusMsg::StartMenu(false)),
             yggdrasil_wm::PanelWord::Locked => from_compositor.send(BusMsg::Locked),
             yggdrasil_wm::PanelWord::Unlocked => Ok(()),
         };

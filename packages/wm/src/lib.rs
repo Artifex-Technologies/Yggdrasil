@@ -40,6 +40,9 @@ pub fn window_move(line: &str) -> Option<bool> {
 pub enum PanelWord {
     /// Super was tapped: the start menu opens, or closes.
     Start,
+    /// Three fingers up on a touchpad: it opens, if it is not open. Down: it closes, if it is.
+    StartOpen,
+    StartClose,
     Locked,
     Unlocked,
 }
@@ -47,6 +50,8 @@ pub enum PanelWord {
 pub fn panel_word(line: &str) -> Option<PanelWord> {
     match line.trim() {
         "start" => Some(PanelWord::Start),
+        "start-open" => Some(PanelWord::StartOpen),
+        "start-close" => Some(PanelWord::StartClose),
         "locked" => Some(PanelWord::Locked),
         "unlocked" => Some(PanelWord::Unlocked),
         _ => None,
@@ -354,6 +359,11 @@ impl Desk {
     /// Whether a panel or background of this namespace is shown (None: the compositor did not answer).
     pub fn has_layer(&self, namespace: &str) -> Option<bool> {
         self.0.has_layer(namespace)
+    }
+
+    /// Whether a touchpad is there.
+    pub fn has_touchpad(&self) -> bool {
+        self.0.has_touchpad()
     }
 
     /// The keyboard layout (and variant) the session types with from now on.

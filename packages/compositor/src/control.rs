@@ -20,7 +20,8 @@
 //!                                of its windows (comma separated), its place and size (empty when out of sight); tab separated
 //!   hint                         the hint's line while one shows (Alt+Tab with no window open, Win+Tab), else nothing
 //!   watch [panel]                the connection stays open and gets "desktops" whenever the desktops change. panel: the panel's
-//!                                own, which also gets "start" for a tap of Super, and "locked" and "unlocked"
+//!                                own, which also gets "start" for a tap of Super, "start-open" and "start-close" for three
+//!                                fingers up and down on a touchpad, and "locked" and "unlocked"
 //!   frame-times NAME             the connection stays open and gets a line for each page flip of the screen NAME, after the
 //!                                header `frame-times NAME refresh_mhz=N` (frametimes.rs has the line); "error: no output
 //!                                NAME" for a screen there is not
@@ -61,8 +62,8 @@ impl Control {
     /// They also hear "move" when a window starts being moved by the pointer or a finger, and "moved" when that ends (YGG-145).
     /// The panel's own hears a tap of Super and the lock too (YGG-627); with no panel that hears it, its command is run.
     pub fn tell_watchers(&mut self, app: &mut App) {
-        for _ in 0..std::mem::take(&mut app.start_asked) {
-            if !self.tell(b"start\n", true) {
+        for line in std::mem::take(&mut app.for_panel) {
+            if !self.tell(format!("{line}\n").as_bytes(), true) && line == "start" {
                 app.spawn(crate::state::START);
             }
         }

@@ -177,6 +177,10 @@ shortcuts list, focusing a pop-out), the game fixes, the pointer theme, the shor
 warm-up, the portal, the screenshot tool and splash and the installer's keyboard try-out; the control socket gained the
 commands for them (window processes, layers, bindings, reload, paste, the pointer theme, the keyboard layout, exit).
 
+**Gestures on a touchpad** (`src/gestures.rs`, YGG-644): swipes, pinches and holds go to the program under the pointer when it asks for
+them (`zwp_pointer_gestures_v1`). Three fingers up open the start menu and three down close it; with the switch in Settings > Mouse
+off they are the program's too. What a gesture is for is settled when it begins, so no program sees half of one.
+
 **The session's shortcut table and window look** (items 2 and 4 of the README's list; details and known limitations in
 [packages/compositor/README.md](../packages/compositor/README.md)). The compositor's built-in table holds the desktop's shortcuts
 ([SHORTCUTS.md](SHORTCUTS.md) is generated from it, and a unit test fails when that file is stale), with their words and command
