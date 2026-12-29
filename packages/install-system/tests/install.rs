@@ -2730,12 +2730,12 @@ fn a_volume_windows_left_in_use_is_refused_before_anything_changes() {
         ),
         (
             "fast start",
-            Box::new(|c| c.ntfs.as_mut().unwrap().journal = fake::journal(70_000, (2, 0), true)),
+            Box::new(|c| c.ntfs.as_mut().unwrap().journal = fake::journal(140_000, (2, 0), true)),
             "Windows kept its disk open for a fast start",
         ),
         (
             "unclean",
-            Box::new(|c| c.ntfs.as_mut().unwrap().journal = fake::journal(70_000, (1, 1), false)),
+            Box::new(|c| c.ntfs.as_mut().unwrap().journal = fake::journal(140_000, (1, 1), false)),
             "Windows was not shut down properly",
         ),
         ("dirty", Box::new(|c| c.ntfs.as_mut().unwrap().dirty = true), "Windows has marked it to be checked"),

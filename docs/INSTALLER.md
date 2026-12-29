@@ -794,7 +794,7 @@ yet.
 - `pkexec COMMAND --probe DISK` prints that one disk the same way, read as root, and changes nothing: `fs_free` read, for an EFI
   partition `windows_boot`: whether Windows' boot manager is on it (its FAT's folders read, nothing mounted), and for each NTFS partition `"ntfs": {"used", "min", "windows", "refused"}`: the bytes in use (ntfsresize's MB of 1,000,000), the
   smallest size ntfsresize allows, whether a `Windows` folder is at its root, and why it cannot be shrunk now (the reason in
-  words, as above) or null. It runs `ntfsresize --info`, reads the first 4 KiB of `hiberfil.sys` and the first 64 KiB of the
+  words, as above) or null. It runs `ntfsresize --info`, reads the first 4 KiB of `hiberfil.sys` and the first 128 KiB of the
   journal (`ntfscat`) and lists the root folder (`ntfsls`). Exit codes: 0, 1 not root, 2 not a disk it could install onto (the
   live medium itself, or no such disk). The window uses it for shrinking Windows; it also gives the window an EFI partition's
   free space before the install's step 1, which the check of a kept EFI partition can use.
