@@ -1,7 +1,8 @@
 #!/bin/bash
 # The panel with a finger (YGG-79, YGG-147): every tap after a popover closed under the finger still counts, a popover goes when
 # it is closed, and a long press on a dock app is its right click: the app's menu opens (without also tapping the app), its
-# entries answer a tap, and its "Show windows" lists the app's windows, which a finger cannot rest on the icon to get.
+# entries answer a tap, and its "Show windows" lists the app's windows, which a finger cannot rest on the icon to get. In the start
+# menu a finger scrolls the list of apps without starting one, and a tap starts the app under it (YGG-619).
 #
 # Found on the laptop (2026-11-19 and 20): a tap outside a popover closes it while the finger is down, the compositor then sends
 # no `up` for the gone surface, and the panel took the finger as still down and ignored the next touch (the dock "ignored
@@ -45,6 +46,11 @@ for a in touch-test touch-keep; do
     printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/bin/true\n' "$a" > "$W/home/.local/share/applications/$a.desktop"
 done
 printf 'touch-test\ntouch-keep\n' > "$W/home/.config/yggdrasil/dock"
+# sixty apps for the start menu's list, whose names come before any other's; each notes that it was started
+for n in $(seq -w 60); do
+    printf '[Desktop Entry]\nType=Application\nName=00 App %s\nExec=touch %s\n' "$n" "$W/started-$n" \
+        > "$W/home/.local/share/applications/touch-list-$n.desktop"
+done
 cat > "$W/bus.conf" <<EOF
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><type>session</type><listen>unix:path=$W/bus</listen>
@@ -110,6 +116,29 @@ pull; expect open "pulling the notch down"
 tap 300 600; expect closed "a tap away"
 tap 960 12; expect open "a tap on the notch"
 tap 300 600; expect closed "a tap away"
+
+# the start menu's list: a tap starts the app under the finger, a finger that moves scrolls the list under it and starts none
+rows() { # rows: starts the app at the list's place with a tap; its number (0: none)
+    local f n=0
+    for _ in $(seq 30); do
+        for f in "$W"/started-*; do [ -e "$f" ] && n=$((10#${f##*-})) && rm "$f"; done
+        [ "$n" != 0 ] && break
+        sleep 0.1
+    done
+    echo "$n"
+}
+lx=200 ly=468
+tap 22 14; expect open "the start menu, for its list"
+tap $lx $ly; before=$(rows); expect closed "a tap on an app"
+[ "$before" -gt 0 ]; check "the tap started the app under the finger (App $before)" $?
+tap 22 14; expect open "the start menu again"
+ctl touch-down 0 $lx $ly > /dev/null
+for d in 20 60 100 140 180; do sleep 0.05; ctl touch-move 0 $lx $((ly - d)) > /dev/null; done
+ctl touch-up 0 > /dev/null; expect open "a finger that moved over the list"
+[ "$(rows)" = 0 ]; check "it started no app" $?
+tap $lx $ly; after=$(rows)
+# 180 px are five rows of 36
+[ "$after" = $((before + 5)) ]; check "the list went along with it: five rows on is App $after" $?
 
 # the test's own first app, pinned and not running: a long press opens its menu (an app with no windows has no window list, so
 # the popover is the menu), and a tap on its last entry, Remove from dock, takes it out of the dock

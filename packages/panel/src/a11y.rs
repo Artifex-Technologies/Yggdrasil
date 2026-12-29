@@ -13,10 +13,12 @@ use accesskit::{
     TreeUpdate,
 };
 
+use crate::apps::App;
 use crate::centre::CAct;
 use crate::fylgja::{self, FAct};
 use crate::notify::{NAct, On};
-use crate::shell::{self, Action, Hit, Model};
+use crate::shell::{self, Action, Hit, Model, StartAct, StartFocus};
+use crate::startmenu::{self, StartState};
 
 /// Which surface a list of hit areas belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,8 @@ const QUICK: NodeId = NodeId(10);
 const STATS: NodeId = NodeId(11);
 const LEAVING: NodeId = NodeId(12);
 const LEFT: NodeId = NodeId(13);
+const START: NodeId = NodeId(14);
+const SEARCH: NodeId = NodeId(15);
 /// The kept notifications' own nodes, and those of what can be pressed on them: a question's buttons, the caret of a row in the open
 /// list.
 fn kept_id(id: u32) -> NodeId {
@@ -82,6 +86,8 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
     let button = |name: String| Some((Role::Button, name, String::new()));
     match a {
         Action::Logo => button("Start menu".into()),
+        // (the open menu is told whole, `say_start`)
+        Action::Start(_) => None,
         // the Windows-style layout's date and time button holds the bell
         Action::Clock if m.conf.layout == yggdrasil_conf::DesktopLayout::Windows => {
             let n = m.notifs.unread_count();
@@ -263,6 +269,119 @@ fn say_leaving(update: &mut TreeUpdate, table: &mut HashMap<u64, Action>, act: s
         root.push_child(LEAVING);
     }
     update.focus = id_of(&Action::ConfirmNow);
+}
+
+/// The open start menu for a reader, whole, also what is scrolled out of sight: the search field with what was typed, the pins and
+/// the apps (or the favourites, the folders and the open folder's apps, or what was found), and the power choices once they are open.
+/// The reader's focus is where the keys are.
+fn say_start(update: &mut TreeUpdate, table: &mut HashMap<u64, Action>, m: &Model, st: &StartState, parts: &shell::StartParts) {
+    struct Said<'a> {
+        nodes: &'a mut Vec<(NodeId, Node)>,
+        table: &'a mut HashMap<u64, Action>,
+        kids: Vec<NodeId>,
+    }
+    impl Said<'_> {
+        fn item(&mut self, id: NodeId, role: Role, name: &str, about: &str, act: StartAct, open: Option<bool>) {
+            let mut n = Node::new(role);
+            n.set_label(name);
+            if !about.is_empty() {
+                n.set_description(about);
+            }
+            if let Some(open) = open {
+                n.set_expanded(open);
+            }
+            n.add_action(AkAction::Click);
+            self.nodes.push((id, n));
+            self.table.insert(id.0, Action::Start(act));
+        }
+        fn list(&mut self, role: Role, name: &str, kids: Vec<NodeId>) {
+            let id = hashed(&format!("start list {name}"));
+            let mut n = Node::new(role);
+            n.set_label(name);
+            n.set_children(kids);
+            self.nodes.push((id, n));
+            self.kids.push(id);
+        }
+        /// The same app can stand in two lists, so its node is told by the list too; one that stands twice in a list (a pin on top of all
+        /// apps) is told once. Gives back a node for each of `apps`.
+        fn apps(&mut self, name: &str, apps: &[&App]) -> Vec<NodeId> {
+            let (mut ids, mut once) = (vec![], vec![]);
+            for a in apps {
+                let id = hashed(&format!("start {name} {}", a.id));
+                if !ids.contains(&id) {
+                    once.push(id);
+                    let from = if a.from.is_empty() { String::new() } else { format!("From {}", a.from) };
+                    self.item(id, Role::ListItem, &a.name, &from, StartAct::Launch(a.id.clone()), None);
+                }
+                ids.push(id);
+            }
+            self.list(Role::List, name, once);
+            ids
+        }
+    }
+    let mut said = Said { nodes: &mut update.nodes, table, kids: vec![SEARCH] };
+    let found = shell::search_apps(&m.apps, &st.query);
+    let mut field = Node::new(Role::SearchInput);
+    field.set_label("Search apps");
+    field.set_value(st.query.clone());
+    if st.searching() {
+        field.set_description(found.get(st.sel).map_or("No apps match".into(), |a| format!("Enter opens {}", a.name)));
+    }
+    said.nodes.push((SEARCH, field));
+    let mut focus = Some(SEARCH);
+    let mut at = |here: StartFocus, ids: &[NodeId], i: usize| {
+        if st.focus == here {
+            focus = ids.get(i).copied();
+        }
+    };
+    if st.searching() {
+        let ids = said.apps("Results", &found);
+        // the first is told with the field, while it is typed in
+        if st.sel > 0 {
+            at(StartFocus::Search, &ids, st.sel);
+        }
+    } else if m.conf.start_theme != yggdrasil_conf::StartTheme::Folders {
+        if parts.pin_cols > 0 {
+            at(StartFocus::Pins, &said.apps("Pinned", &shell::pinned_apps(m)), st.pin_sel);
+        }
+        at(StartFocus::List, &said.apps("All apps", &startmenu::listed(m, parts)), st.sel);
+    } else {
+        let mut ids = said.apps("Favorites", &shell::pinned_apps(m));
+        let folders = crate::apps::folders(&m.apps);
+        let first = ids.len();
+        for (i, (name, list)) in folders.iter().enumerate() {
+            let id = hashed(&format!("start folder {name}"));
+            let holds = if list.len() == 1 { "1 app".into() } else { format!("{} apps", list.len()) };
+            said.item(id, Role::ListItem, name, &holds, StartAct::Folder(i), Some(st.cat == Some(i)));
+            ids.push(id);
+        }
+        said.list(Role::List, "Folders", ids[first..].to_vec());
+        at(StartFocus::List, &ids, st.sel);
+        if let Some((name, list)) = st.cat.and_then(|c| folders.get(c)) {
+            at(StartFocus::Sub, &said.apps(name, list), st.sub_sel);
+        }
+    }
+    let power = hashed("start power");
+    said.item(power, Role::Button, "Power", "Lock, sleep, log out, restart, or shut down", StartAct::TogglePower, Some(st.power_open));
+    said.kids.push(power);
+    if st.power_open {
+        let mut ids = vec![];
+        for (name, act) in shell::power_items(m) {
+            let id = hashed(&format!("start power {name}"));
+            said.item(id, Role::MenuItem, name, "", StartAct::Power(act), None);
+            ids.push(id);
+        }
+        at(StartFocus::Power, &ids, st.power_sel);
+        said.list(Role::Menu, "Power choices", ids);
+    }
+    let mut dialog = Node::new(Role::Dialog);
+    dialog.set_label("Start menu");
+    dialog.set_children(said.kids);
+    update.nodes.push((START, dialog));
+    if let Some((_, root)) = update.nodes.iter_mut().find(|(id, _)| *id == ROOT) {
+        root.push_child(START);
+    }
+    update.focus = focus.unwrap_or(START);
 }
 
 /// The open menu's entries for a reader: a plain entry is a menu item, one with a tick a check box (the taskbar's lock), and the
@@ -556,10 +675,14 @@ impl A11y {
         menu: Option<&MenuView>,
         arrow: Option<Arrow>,
         leaving: Option<(shell::PowerAct, u64)>,
+        start: Option<(&StartState, &shell::StartParts)>,
     ) {
         let (mut update, mut actions) = tree(m, parts, menu);
         if let Some(arrow) = arrow {
             say_arrow(&mut update, arrow);
+        }
+        if let Some((st, parts)) = start {
+            say_start(&mut update, &mut actions, m, st, parts);
         }
         if let Some((act, left)) = leaving {
             say_leaving(&mut update, &mut actions, act, left);
@@ -573,7 +696,7 @@ impl A11y {
                 .nodes
                 .iter()
                 .map(|(i, n)| {
-                    let says = (n.label().or(n.value()).map(str::to_owned), n.description().map(str::to_owned));
+                    let says = [n.label(), n.value(), n.description()].map(|t| t.map(str::to_owned));
                     (i.0, n.role(), says, n.children().len(), n.toggled(), n.is_expanded())
                 })
                 .collect::<Vec<_>>()
@@ -681,6 +804,62 @@ mod tests {
 
     /// YGG-550: in the open list the caret of a long text is a button of its notification that says whether the whole text shows, and the
     /// reader's focus follows the keyboard onto it. The whole text is what the notification says in any case, and its pop-up too.
+    /// What the tree says of the open start menu: names under each of its lists, and what has the reader's focus.
+    fn start_says(m: &Model, st: &StartState, parts: &shell::StartParts) -> (HashMap<String, Vec<String>>, String, HashMap<u64, Action>) {
+        let (mut update, mut table) = tree(m, &[], None);
+        say_start(&mut update, &mut table, m, st, parts);
+        let node = |id: &NodeId| &update.nodes.iter().find(|(i, _)| i == id).expect("every child is there").1;
+        let name = |id: &NodeId| node(id).label().unwrap_or_default().to_string();
+        let mut lists = HashMap::new();
+        for id in node(&START).children() {
+            lists.insert(name(id), node(id).children().iter().map(name).collect());
+        }
+        let mut ids: Vec<u64> = update.nodes.iter().map(|(i, _)| i.0).collect();
+        ids.sort_unstable();
+        assert!(ids.windows(2).all(|w| w[0] != w[1]), "no node twice");
+        (lists, name(&update.focus), table)
+    }
+
+    /// Both start menus say every pin, app, folder and power choice, also those that are scrolled out of sight, a click on each does
+    /// what it does with the mouse, and the focus is where the keys are.
+    #[test]
+    fn the_start_menu_is_told_whole() {
+        for simple in [true, false] {
+            let m = crate::startmenu::tests::menu_model(simple);
+            let parts = shell::StartParts { pin_cols: 6, ..Default::default() };
+            let (lists, focus, table) = start_says(&m, &StartState::default(), &parts);
+            assert_eq!(focus, "Search apps");
+            assert_eq!(lists[if simple { "Pinned" } else { "Favorites" }].len(), 20);
+            if simple {
+                assert_eq!(lists["All apps"].len(), 40);
+            } else {
+                assert!(!lists["Folders"].is_empty());
+            }
+            assert!(lists.contains_key("Power") && !lists.contains_key("Power choices"));
+            assert!(table.values().any(|a| *a == Action::Start(StartAct::Launch("a19".into()))));
+
+            let st = StartState { focus: StartFocus::Power, power_open: true, power_sel: 1, ..Default::default() };
+            let (lists, focus, table) = start_says(&m, &st, &parts);
+            assert_eq!(focus, "Sleep");
+            assert_eq!(lists["Power choices"], ["Lock", "Sleep", "Hibernate", "Log out", "Restart", "Shut down"]);
+            assert!(table.values().any(|a| *a == Action::Start(StartAct::Power(shell::PowerAct::Restart))));
+
+            let st = StartState { query: "app 3".into(), sel: 2, ..Default::default() };
+            let (lists, focus, _) = start_says(&m, &st, &parts);
+            assert_eq!((lists["Results"].len(), focus.as_str()), (10, "App 32"));
+            let st = StartState { focus: StartFocus::List, sel: 3, ..Default::default() };
+            assert_eq!(start_says(&m, &st, &parts).1, "App 03");
+        }
+        let m = crate::startmenu::tests::menu_model(false);
+        let st = StartState { focus: StartFocus::Sub, cat: Some(0), sub_sel: 30, sel: 20, ..Default::default() };
+        let (_, focus, _) = start_says(&m, &st, &Default::default());
+        assert_eq!(focus, "App 30", "in the open folder");
+        // where the pins have no place of their own they are the first of the list, told once each
+        let m = crate::startmenu::tests::menu_model(true);
+        let (lists, _, _) = start_says(&m, &StartState::default(), &Default::default());
+        assert!(!lists.contains_key("Pinned") && lists["All apps"].len() == 40);
+    }
+
     #[test]
     fn a_rows_caret_is_a_button_of_its_notification() {
         let Some(fonts) = crate::paint::Fonts::load() else { return };

@@ -13,6 +13,7 @@ use crate::dock::{self, Held, Layout, Part};
 use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::pills;
+use crate::startmenu::StartState;
 use crate::tones;
 use yggdrasil_conf::{ColorMode, PanelConf, TaskbarEdge};
 
@@ -295,6 +296,8 @@ pub enum Action {
     Centre(crate::centre::CAct),
     /// Something in quick settings (quick.rs), for a screen reader: a tile, an arrow, a slider, a row of a page behind.
     Quick(crate::fylgja::FAct),
+    /// Something in the open start menu, for a screen reader.
+    Start(StartAct),
     /// One of quick settings' dots: the page of tiles, and whether it is the one shown.
     QuickPage(usize, bool),
     /// A screen reader moved one of quick settings' sliders up or down by this many percent, or set it to a level.
@@ -1356,6 +1359,7 @@ pub struct StartPaint {
     /// The scroll actually used, after keeping the keyboard selection in view.
     pub scroll: i32,
     pub sub_scroll: i32,
+    pub pin_scroll: i32,
     pub parts: StartParts,
 }
 
@@ -1366,6 +1370,16 @@ pub struct StartParts {
     pub pins: Option<(Rect, i32)>,
     /// The card of the open folder (Folders).
     pub side: Option<Rect>,
+    /// How many pins are in a row (Simple); 0 where they have no place of their own and are the first rows of the list.
+    pub pin_cols: usize,
+    /// How high a row of the pins and one of the lists is, for a finger that scrolls them.
+    pub pin_row: f32,
+    pub list_row: f32,
+}
+
+/// `scroll`, changed as little as brings row `at` among the `shown` ones.
+fn in_view(at: i32, scroll: i32, shown: i32) -> i32 {
+    scroll.max(at + 1 - shown).min(at)
 }
 
 impl StartPaint {
@@ -1374,7 +1388,14 @@ impl StartPaint {
         let to = |r: Rect| (r.0 * fit, r.1 * fit, r.2 * fit, r.3 * fit);
         self.card = to(self.card);
         self.hits.iter_mut().for_each(|h| h.rect = to(h.rect));
-        self.parts = StartParts { pins: self.parts.pins.map(|(r, n)| (to(r), n)), side: self.parts.side.map(to) };
+        let p = self.parts;
+        self.parts = StartParts {
+            pins: p.pins.map(|(r, n)| (to(r), n)),
+            side: p.side.map(to),
+            pin_row: p.pin_row * fit,
+            list_row: p.list_row * fit,
+            ..p
+        };
         self
     }
 }
@@ -1488,22 +1509,20 @@ pub fn start_key(k: &mut Key, m: &Model) {
 }
 
 /// The start menu: search, the pinned apps, every app A to Z, your name and the power buttons; the wheel scrolls the pins
-/// (`pin_scroll`, in rows) or the list. Where there is no room for a row of each, the pins are the first rows of the list.
+/// (in rows) or the list. Where there is no room for a row of each, the pins are the first rows of the list.
 /// `pointer` lights the row under it.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint_start(
     pix: &mut Pixmap,
     s: f32,
     m: &Model,
-    query: &str,
-    select_all: bool,
-    (scroll, pin_scroll): (i32, i32),
-    power_open: bool,
+    v: &StartState,
     pointer: (f32, f32),
     fonts: &Fonts,
     icons: &mut Icons,
 ) -> StartPaint {
     pix.fill(paint::color((0, 0, 0, 0)));
+    let query = v.query.as_str();
     let pal = start_pal(m.dark);
     let Lie { fit, card: (cx, cy, cw, ch), .. } =
         lie((pix.width() as f32 / s, pix.height() as f32 / s), m.hang.as_ref(), (500.0, 600.0), (300.0, 172.0));
@@ -1529,13 +1548,13 @@ pub fn paint_start(
         39.0 * s,
         10.0 * s,
         s,
-        if query.is_empty() { pal.border } else { paint::accent(255) },
+        if query.is_empty() && !(v.by_key && v.focus == StartFocus::Search) { pal.border } else { paint::accent(255) },
     );
     if query.is_empty() {
         text(pix, &fonts.regular, 14.0, fx + 14.0, cy + 36.0, pal.dim, "Search apps");
     } else {
         let qw = paint::text_width(&fonts.regular, 14.0 * s, query) / s;
-        if select_all {
+        if v.all {
             rr(pix, fx + 12.0, cy + 25.0, qw + 4.0, 22.0, 4.0, paint::accent(120));
             // everything typed is selected
         }
@@ -1551,32 +1570,37 @@ pub fn paint_start(
     let name = fit_text(&fonts.regular, 13.5 * s, &m.user, 220.0_f32.min(cw - 100.0) * s);
     let nw = paint::text_width(&fonts.regular, 13.5 * s, &name) / s;
     let ubtn = (cx + cw - 12.0 - (nw + 60.0), my - 19.0, nw + 60.0, 38.0);
-    let cover = power_open.then(|| power_box(ubtn, power_items(m).len(), 180.0, (cx, cy, cw, ch)));
+    let cover = v.power_open.then(|| power_box(ubtn, power_items(m).len(), 180.0, (cx, cy, cw, ch)));
     let inside = |r: (f32, f32, f32, f32)| hovered(pointer, r, cover);
     let mut max_scroll = 0;
-    let mut parts = StartParts::default();
+    let mut parts = StartParts { pin_row: 84.0, list_row: 36.0, ..Default::default() };
+    let (mut scroll, mut pin_scroll) = (v.scroll, v.pin_scroll);
     if query.trim().is_empty() {
         let pinned = pinned_apps(m);
-        let mut apps = apps::listed(&m.apps);
         // two rows of pins, one, or none where there is no room for one above the list
         let pin_rows = if ch >= 392.0 { 2 } else { (ch >= 308.0) as i32 };
         let cols = ((cw - 32.0) / 76.0).clamp(1.0, 6.0) as usize;
         let rows = pinned.len().div_ceil(cols) as i32;
         let pin_rows = pin_rows.min(rows.max(1));
-        let pin_scroll = pin_scroll.clamp(0, (rows - pin_rows).max(0));
+        if v.focus == StartFocus::Pins && v.by_key && pin_rows > 0 {
+            pin_scroll = in_view((v.pin_sel / cols) as i32, pin_scroll, pin_rows);
+        }
+        pin_scroll = pin_scroll.clamp(0, (rows - pin_rows).max(0));
         if pin_rows > 0 {
+            parts.pin_cols = cols;
             text(pix, &fonts.bold, 13.0, cx + 20.0, cy + 76.0, pal.text, "Pinned");
             let area = (cx, cy + 90.0, cw, pin_rows as f32 * 84.0);
             parts.pins = Some((area, rows - pin_rows)).filter(|(_, more)| *more > 0);
             scroll_bar(pix, s, (cx + cw - 9.0, area.1, area.3 - 4.0), (pin_scroll, pin_rows, rows), pal.dim);
-        } else {
-            apps.splice(..0, pinned.iter().copied());
         }
+        let apps = crate::startmenu::listed(m, &parts);
         let cell_w = (cw - 32.0) / cols as f32;
         for (i, a) in pinned.iter().skip(pin_scroll as usize * cols).take(pin_rows as usize * cols).enumerate() {
             let (col, row) = ((i % cols) as f32, (i / cols) as f32);
             let r = (fx + col * cell_w, cy + 90.0 + row * 84.0, cell_w, 80.0);
-            if inside(r) {
+            if v.focus == StartFocus::Pins && pin_scroll as usize * cols + i == v.pin_sel {
+                rr(pix, r.0, r.1, r.2, r.3, 10.0, pal.select);
+            } else if inside(r) {
                 rr(pix, r.0, r.1, r.2, r.3, 10.0, pal.hover);
             }
             app_icon(pix, s, icons, fonts, a, r.0 + (cell_w - 34.0) / 2.0, r.1 + 10.0, 34.0);
@@ -1594,10 +1618,15 @@ pub fn paint_start(
         }
         let visible = (((bottom - 6.0) - top) / row_h).floor().max(1.0) as i32;
         max_scroll = (apps.len() as i32 - visible).max(0);
-        let scroll = scroll.clamp(0, max_scroll);
+        if v.focus == StartFocus::List && v.by_key {
+            scroll = in_view(v.sel as i32, scroll, visible);
+        }
+        scroll = scroll.clamp(0, max_scroll);
         for (n, a) in apps.iter().skip(scroll as usize).take(visible as usize).enumerate() {
             let r = (fx, top + n as f32 * row_h, fw, row_h);
-            if inside(r) {
+            if v.focus == StartFocus::List && scroll as usize + n == v.sel {
+                rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.select);
+            } else if inside(r) {
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.hover);
             }
             app_icon(pix, s, icons, fonts, a, r.0 + 10.0, r.1 + 6.0, 22.0);
@@ -1614,9 +1643,10 @@ pub fn paint_start(
         }
         let (row_h, top) = (42.0, cy + 70.0);
         let visible = (((bottom - 6.0) - top) / row_h).floor().max(1.0) as usize;
-        for (n, a) in found.iter().take(visible).enumerate() {
-            let r = (fx, top + n as f32 * row_h, fw, row_h);
-            if n == 0 {
+        let first = (v.sel + 1).saturating_sub(visible);
+        for (n, a) in found.iter().enumerate().skip(first).take(visible) {
+            let r = (fx, top + (n - first) as f32 * row_h, fw, row_h);
+            if n == v.sel {
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.select); // Enter opens this one
             } else if inside(r) {
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.hover);
@@ -1637,7 +1667,7 @@ pub fn paint_start(
         ubtn.2,
         ubtn.3,
         10.0,
-        if power_open {
+        if v.power_open {
             pal.select
         } else if inside(ubtn) {
             pal.hover
@@ -1645,6 +1675,10 @@ pub fn paint_start(
             (0, 0, 0, 0)
         },
     );
+    if v.focus == StartFocus::Power {
+        let (w, h) = ((ubtn.2 - 1.0) * s, (ubtn.3 - 1.0) * s);
+        paint::stroke_rounded(pix, (ubtn.0 + 0.5) * s, (ubtn.1 + 0.5) * s, w, h, 10.0 * s, s * 1.5, paint::accent(255));
+    }
     let (ax, tx) = (ubtn.0 + 22.0, ubtn.0 + 44.0);
     paint::fill_circle(pix, ax * s, my * s, 15.0 * s, paint::accent(255));
     let initial: String = m.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
@@ -1659,15 +1693,15 @@ pub fn paint_start(
         // the choices are on top of the apps: their click areas go last, and the last drawn wins; the whole box first, so its
         // edges do not let the pointer through to what is behind
         hits.push(StartHit { rect: (px, py, pw, ph), act: StartAct::Cover });
-        for ((label, act), r) in items.iter().zip(power_rows((px, py, pw, ph), items.len())) {
-            if within(pointer, r) {
+        for (n, ((label, act), r)) in items.iter().zip(power_rows((px, py, pw, ph), items.len())).enumerate() {
+            if within(pointer, r) || (v.focus == StartFocus::Power && n == v.power_sel) {
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.select);
             }
             text(pix, &fonts.regular, 13.5, r.0 + 12.0, r.1 + r.3 / 2.0, pal.text, label);
             hits.push(StartHit { rect: r, act: StartAct::Power(*act) });
         }
     }
-    StartPaint { card: (cx, cy, cw, ch), hits, max_scroll, scroll, sub_scroll: 0, parts }.on_surface(fit)
+    StartPaint { card: (cx, cy, cw, ch), hits, max_scroll, scroll, sub_scroll: 0, pin_scroll, parts }.on_surface(fit)
 }
 
 // ---------------------------------------------------------------- the start menu, "Folders" theme
@@ -1705,12 +1739,14 @@ fn folder_glyph(pix: &mut Pixmap, s: f32, x: f32, y: f32, ground: Rgba) {
     paint::fill_rounded(pix, x * s, (y + 3.0) * s, 18.0 * s, 13.0 * s, 3.0 * s, c);
 }
 
-/// Where the keyboard is in the Folders start menu: Tab goes round Search, the list, and the power choices.
+/// Where the keyboard is in a start menu: Tab goes round these (startmenu.rs).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum StartFocus {
     #[default]
     Search,
-    /// Favourites and folders (Up / Down; Right or Enter on a folder opens it).
+    /// The pins in their rows (Simple).
+    Pins,
+    /// All apps (Simple), or favourites and folders (Right or Enter on a folder opens it).
     List,
     /// The apps in the folder that is open at the side (Left goes back).
     Sub,
@@ -1730,34 +1766,13 @@ pub fn power_items(m: &Model) -> Vec<(&'static str, PowerAct)> {
     items
 }
 
-/// How many favourites are listed, and how many folders (the keyboard selection runs over both).
-pub fn folders_counts(m: &Model) -> (usize, usize) {
-    (pinned_apps(m).len(), crate::apps::folders(&m.apps).len())
-}
-
-pub struct FoldersView<'a> {
-    pub query: &'a str,
-    /// Ctrl+A was pressed: the whole query is selected (the next key replaces it).
-    pub select_all: bool,
-    pub scroll: i32,
-    pub focus: StartFocus,
-    /// The selected row: a search result, or a favourite / folder (favourites first).
-    pub sel: usize,
-    pub sub_sel: usize,
-    pub power_sel: usize,
-    /// The folder whose apps are showing to the side.
-    pub cat: Option<usize>,
-    pub sub_scroll: i32,
-    pub power_open: bool,
-}
-
 /// The "Folders" start menu: narrow, favourites on top, then your apps in folders by kind (a folder opens
 /// to the side while the pointer is on it), and a power button that opens the power choices.
 pub fn paint_start_folders(
     pix: &mut Pixmap,
     s: f32,
     m: &Model,
-    v: &FoldersView,
+    v: &StartState,
     pointer: (f32, f32),
     fonts: &Fonts,
     icons: &mut Icons,
@@ -1780,7 +1795,7 @@ pub fn paint_start_folders(
     card(pix, cx, cy, cw, ch);
     let mut hits: Vec<StartHit> = vec![];
     let mut union = (cx, cy, cw, ch);
-    let mut parts = StartParts::default();
+    let mut parts = StartParts { list_row: 32.0, ..Default::default() };
 
     // search
     let (fx, fw) = (cx + 12.0, cw - 24.0);
@@ -1798,12 +1813,12 @@ pub fn paint_start_folders(
     if v.query.is_empty() {
         text(pix, &fonts.regular, 13.5, fx + 12.0, cy + 30.0, pal.dim, "Search apps");
     } else {
-        let qw = paint::text_width(&fonts.regular, 13.5 * s, v.query) / s;
-        if v.select_all {
+        let qw = paint::text_width(&fonts.regular, 13.5 * s, &v.query) / s;
+        if v.all {
             rr(pix, fx + 10.0, cy + 19.0, qw + 4.0, 21.0, 4.0, paint::accent(120));
             // everything typed is selected
         }
-        text(pix, &fonts.regular, 13.5, fx + 12.0, cy + 30.0, pal.text, v.query);
+        text(pix, &fonts.regular, 13.5, fx + 12.0, cy + 30.0, pal.text, &v.query);
         rr(pix, fx + 12.0 + qw + 1.0, cy + 21.0, 1.5, 18.0, 0.5, paint::accent(255));
     }
 
@@ -1823,14 +1838,15 @@ pub fn paint_start_folders(
     let folders = apps::folders(&m.apps);
 
     if !v.query.trim().is_empty() {
-        let found = search_apps(&m.apps, v.query);
+        let found = search_apps(&m.apps, &v.query);
         if found.is_empty() {
             text(pix, &fonts.regular, 13.0, cx + 18.0, top + 16.0, pal.dim, "No apps match");
         }
         let visible = ((bottom - top) / 38.0).floor().max(1.0) as usize;
-        for (n, a) in found.iter().take(visible).enumerate() {
-            let r = (fx, top + n as f32 * 38.0, fw, 38.0);
-            if n == v.sel.min(visible.saturating_sub(1)).min(found.len().saturating_sub(1)) {
+        let first = (v.sel + 1).saturating_sub(visible);
+        for (n, a) in found.iter().enumerate().skip(first).take(visible) {
+            let r = (fx, top + (n - first) as f32 * 38.0, fw, 38.0);
+            if n == v.sel {
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.select);
             } else if inside(r) {
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.hover);
@@ -1870,7 +1886,7 @@ pub fn paint_start_folders(
         // the keyboard selection is a favourite (0..n_fav) or a folder (after them); keep its line in view
         let n_fav = favs.len();
         let sel_line = if v.sel < n_fav { 1 + v.sel } else { 2 + n_fav + (v.sel - n_fav) } as i32;
-        if v.focus == StartFocus::List {
+        if v.focus == StartFocus::List && v.by_key {
             if sel_line - 1 < scroll {
                 scroll = (sel_line - 1).max(0); // show the heading above it too
             } else if sel_line >= scroll + visible {
@@ -1986,14 +2002,8 @@ pub fn paint_start_folders(
             text(pix, &fonts.bold, 12.0, sx + 16.0, sy + 24.0, pal.dim, name);
             let max_sub = list.len().saturating_sub(shown) as i32;
             let mut sub = v.sub_scroll.clamp(0, max_sub);
-            if v.focus == StartFocus::Sub {
-                let k = v.sub_sel.min(list.len().saturating_sub(1)) as i32;
-                if k < sub {
-                    sub = k;
-                } else if k >= sub + shown as i32 {
-                    sub = k + 1 - shown as i32;
-                }
-                sub = sub.clamp(0, max_sub);
+            if v.focus == StartFocus::Sub && v.by_key {
+                sub = in_view(v.sub_sel as i32, sub, shown as i32).clamp(0, max_sub);
             }
             eff_sub_scroll = sub;
             for (n, a) in list.iter().skip(sub as usize).take(shown).enumerate() {
@@ -2029,7 +2039,7 @@ pub fn paint_start_folders(
             hits.push(StartHit { rect: r, act: StartAct::Power(*act) });
         }
     }
-    StartPaint { card: union, hits, max_scroll, scroll: eff_scroll, sub_scroll: eff_sub_scroll, parts }.on_surface(fit)
+    StartPaint { card: union, hits, max_scroll, scroll: eff_scroll, sub_scroll: eff_sub_scroll, pin_scroll: 0, parts }.on_surface(fit)
 }
 
 /// One dot (or the merged oval at the end) of a dock item's window indicator: where it lies along
@@ -2171,7 +2181,7 @@ pub fn paint_dock(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn the_battery_pill_shows_only_once_the_battery_said_its_level() {
         let a = |out: Option<&str>| match out {
@@ -2411,7 +2421,7 @@ mod tests {
     }
 
     /// Forty apps, twenty of them pinned.
-    fn full_model(dark: bool, hang: Option<crate::taskbar::Hang>) -> Model {
+    pub(crate) fn full_model(dark: bool, hang: Option<crate::taskbar::Hang>) -> Model {
         let apps: Vec<App> =
             (0..40).map(|i| App { categories: vec!["Utility".into()], ..app(&format!("a{i:02}"), &format!("App {i:02}")) }).collect();
         Model {
@@ -2438,20 +2448,11 @@ mod tests {
         thread_local!(static FONTS: Fonts = Fonts::load().expect("fonts"));
         let sp = FONTS.with(|fonts| {
             if simple {
-                paint_start(&mut pix, zoom, m, "", false, scrolls, power, away, fonts, &mut icons)
+                let v = StartState { scroll: scrolls.0, pin_scroll: scrolls.1, power_open: power, ..Default::default() };
+                paint_start(&mut pix, zoom, m, &v, away, fonts, &mut icons)
             } else {
-                let v = FoldersView {
-                    query: "",
-                    select_all: false,
-                    scroll: scrolls.0,
-                    focus: StartFocus::Search,
-                    sel: 0,
-                    sub_sel: 0,
-                    power_sel: 0,
-                    cat: side.then_some(0),
-                    sub_scroll: scrolls.1,
-                    power_open: power,
-                };
+                let cat = side.then_some(0);
+                let v = StartState { scroll: scrolls.0, cat, sub_scroll: scrolls.1, power_open: power, ..Default::default() };
                 paint_start_folders(&mut pix, zoom, m, &v, away, fonts, &mut icons)
             }
         });
@@ -2490,7 +2491,7 @@ mod tests {
                 assert!(m.pinned.iter().all(|id| seen.contains(id)), "simple {simple}, {size:?}: {seen:?}");
             }
         }
-        assert_eq!(folders_counts(&m).0, 20, "the keys reach every favorite too");
+        assert_eq!(pinned_apps(&m).len(), 20, "the keys reach every favorite too");
     }
 
     #[test]

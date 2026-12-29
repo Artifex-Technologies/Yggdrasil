@@ -116,7 +116,7 @@ mono audio (item 7 below).
 | Piece | Toolkit | Screen reader (AT-SPI) | Keyboard only | Notes |
 | --- | --- | --- | --- | --- |
 | Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.38 | **Yes** (YGG-229, YGG-234, above): the window by its title, egui's own widgets and what Settings and Minos draw by hand (rows that open a page, the on/off switches, Minos's files) by name and state | Tab and arrows work in egui widgets; Tab reaches the hand-drawn rows, switches and files too; in Settings, as in the installer, an open drop-down closes when Tab goes on from it | Settings and Minos checked over AT-SPI (`tests/a11y/settings_a11y.sh`); not with Orca |
-| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, the list behind its arrow, dock, pop-ups and kept notifications: yes (item 1); start menu, calendar, add-ons' cards and Fylgja's cards: no | Start menu: Super, typing, Tab/arrows/Enter/Escape. A question's buttons (Allow / Deny) and the carets of long texts in the notification list: Super+N, Down, arrows, Enter. The list behind the bar's arrow, once it is open: arrows, Tab, Home, End, Enter, Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
+| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, the list behind its arrow, dock, start menu, pop-ups and kept notifications: yes (item 1); calendar, add-ons' cards and Fylgja's cards: no | Start menu, both styles: Super, typing, Tab and Shift+Tab, arrows, Enter, Escape ([keys](keys/panel.md)); a finger scrolls its lists. A question's buttons (Allow / Deny) and the carets of long texts in the notification list: Super+N, Down, arrows, Enter. The list behind the bar's arrow, once it is open: arrows, Tab, Home, End, Enter, Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
 | Lock screen | custom (`yggdrasil-lock`) | **Yes**: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys | Password typing and Enter only | the account's own text size and high contrast; an on-screen keyboard of its own (item 8) |
 | Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes**: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92), the box that says what stands in the way of a restart as an alert with all of its words (YGG-558), and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
 | Calculator | egui | as above | as above | |
@@ -133,9 +133,12 @@ fails otherwise.
 
 ## Known limitations
 
-1. **Screen readers and the panel:** the bar, dock, pop-ups and kept notifications are described to screen readers
+1. **Screen readers and the panel:** the bar, dock, start menu, pop-ups and kept notifications are described to screen readers
    (`packages/panel/src/a11y.rs`, AccessKit over AT-SPI), Fylgja's section titles too (bar buttons; the arrow keys move the
-   reader's focus along them, YGG-215); the start menu, calendar, the add-ons' cards and Fylgja's cards are not. The arrow of a
+   reader's focus along them, YGG-215); the calendar, the add-ons' cards and Fylgja's cards are not. The start menu is a dialog
+   (YGG-619): the search field, which says which app Enter opens, the pins and all apps as lists (in the Folders style the
+   favorites, the folders and the open folder's apps), also what is scrolled out of sight, and the power button with its choices.
+   The reader's focus is where the keys are, and a reader's click opens what it is on. The arrow of a
    bar that has no room for everything ([PANEL.md](PANEL.md#when-the-bar-is-full)) is one toggle button, "5 more items, 1 needs
    attention", pressed while its list is open. The list is a menu, "More items", whose rows have the names their buttons have on the
    bar; it takes the keyboard, and the reader follows the arrow keys along the rows. Where there is room for one desktop alone,
@@ -149,7 +152,8 @@ fails otherwise.
    `tests/a11y/panel_a11y.sh` checks it with the panel on Yggdrasil's compositor in its headless mode and an accessibility bus
    of its own (at-spi2-core's launcher and registry, never the desktop's): the tree as a screen reader reads it from the
    registry (the bar's buttons and an add-on of the test's own, the dock, a notification's pop-up and the kept list, the
-   "click" action on every button), a reader's click on the start button opening the start menu, the reader's focus
+   "click" action on every button), a reader's click on the start button opening the start menu, the menu's search, pins, apps
+   and power choices by role and name in both styles, worked by the keys and by a reader's click, the reader's focus
    following the arrow keys onto a Fylgja section title, a waiting question's buttons in the kept list, answered by a
    reader's click on the list's own button (at once, where a mouse waits half a second) and by the keyboard with the reader's
    focus following, and the caret of a text longer than its row, pressed the same two ways, whose name says whether the whole text
@@ -213,7 +217,7 @@ fails otherwise.
 ## Already fine
 
 - Status is not shown by colour alone: Minos's Proton Drive marks differ in shape (cloud, check, arrows, cross), the sync badges likewise.
-- The start menu is fully keyboard operable and opens with the Super key.
+- The start menu opens with the Super key, and the keyboard reaches everything in it, in both of its styles.
 - Critical notifications and questions that wait for an answer show through Do not disturb and over a full-screen window
   ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Full screen, and what always shows"). A question does not run out while I look for it: it
   stays on screen, or in the list with its buttons, for as long as its program waits.
