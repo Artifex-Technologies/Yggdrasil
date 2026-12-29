@@ -43,6 +43,7 @@ ROLES = {
     44: "radio button",
     48: "scroll bar",
     51: "slider",
+    52: "spin button",
     62: "toggle button",
     63: "tool bar",
     67: "unknown",

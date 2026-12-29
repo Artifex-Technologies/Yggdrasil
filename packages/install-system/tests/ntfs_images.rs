@@ -95,6 +95,9 @@ impl System for Files {
     fn fat_free(&mut self, _: &str) -> Option<i128> {
         None
     }
+    fn fat_holds(&mut self, _: &str, _: &str) -> Option<bool> {
+        None
+    }
     fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head> {
         guard(&self.dir, argv);
         Real.first_bytes(argv, n)

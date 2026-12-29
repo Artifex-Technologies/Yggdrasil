@@ -136,7 +136,7 @@ lacks() { ! grep -qxE "$2" "$1"; }
 # click without one (a scroll bar's name is empty everywhere), or a node of no known role ("unknown": egui was not told what
 # it is, or "role N": a role walk_atspi.py does not know)
 unnamed() {
-    ! grep -E '^ *(entry|password text|combo box|dialog|slider) ""' "$1" | grep -q . &&
+    ! grep -E '^ *(entry|password text|combo box|dialog|slider|spin button) ""' "$1" | grep -q . &&
         ! grep -E '^ *[a-z ]+ ""( - .*)?( \[[a-z,]+\])?( value=[^ ]+ range=[^ ]+)? actions=' "$1" | grep -v '^ *scroll bar ' | grep -q . &&
         ! grep -qE '^ *(unknown|role [0-9]+) ' "$1"
 }
@@ -328,6 +328,8 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
         disk-beside-shrink)
             check "$page: the way to install chosen, checked, Windows shrunk its description" \
                 has "$t" " +radio button \"Install beside Windows\" - Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start \\[checked\\] actions=click"
+            check "$page: the same in a field beside it" \
+                has "$t" " +spin button \"Space for [^\"]+\" - Windows' C: shrinks from 925 GB to 600 GB, .* value=325 range=30\\.\\.725( actions=.*)?"
             check "$page: the room for the new system, a slider named, its value and range, what it does its description" \
                 has "$t" " +slider \"Space for [^\"]+\" - Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start value=325 range=30\\.\\.725( actions=.*)?"
             check "$page: what is shrunk and why, said on the page" \

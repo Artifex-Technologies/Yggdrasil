@@ -2800,6 +2800,8 @@ fn the_probe_reads_windows_partition_and_changes_nothing() {
     let parts = d.at("partitions").as_list().unwrap();
     assert_eq!(parts[0].at("fs_free").whole(), Some(270 * fake::MIB), "the EFI partition's free space, read as root");
     assert_eq!(*parts[0].at("ntfs"), install_system::pyjson::Py::None);
+    assert_eq!(*parts[0].at("windows_boot"), install_system::pyjson::Py::Bool(true), "Windows' boot manager on it (YGG-311)");
+    assert_eq!(*parts[2].at("windows_boot"), install_system::pyjson::Py::None);
     let n = parts[2].at("ntfs");
     assert_eq!(n.at("used").whole(), Some((150 * fake::GB + 999_999) / 1_000_000 * 1_000_000));
     assert_eq!(n.at("min").whole(), Some(140 * fake::GB));
@@ -2809,6 +2811,16 @@ fn the_probe_reads_windows_partition_and_changes_nothing() {
     for (a, _) in &f.calls {
         assert!(matches!(a[0].as_str(), "lsblk" | "findmnt" | "ntfsresize" | "ntfscat" | "ntfsls"), "{a:?}");
         assert!(a[0] != "ntfsresize" || a[1..] == ["--info", "--no-progress-bar", "/dev/vdz3"], "{a:?}");
+    }
+    // an EFI partition without Windows' boot manager, and one that cannot be read
+    for (free, said) in [(Some(270 * fake::MIB), install_system::pyjson::Py::Bool(false)), (None, install_system::pyjson::Py::None)] {
+        let mut f = live.fake();
+        f.disks[0] = Disk::windows("/dev/vdz");
+        f.disks[0].parts[0].files.retain(|(at, _)| !at.contains("Microsoft"));
+        f.disks[0].parts[0].fat_free = free;
+        assert_eq!(live.run(&mut f, &["--probe", "/dev/vdz"], ""), 0, "{:?}", f.out);
+        let d = install_system::pyjson::loads(&f.out[0], 20).unwrap();
+        assert_eq!(*d.at("partitions").as_list().unwrap()[0].at("windows_boot"), said);
     }
     // a hibernated Windows: the reason, in words
     let mut f = live.fake();
