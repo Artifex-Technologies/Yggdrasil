@@ -136,7 +136,7 @@ integration file and
 | `min_size_gb` | the smallest disk | 30 |
 | `browsers`, `extras` | the lists for the Browsers and optional-parts pages (below; the window reads them too) | no such page |
 | `prefetch` | `yes`: the window runs `COMMAND --prefetch` (with pkexec) while the person chooses, once online (below) | nothing is fetched beforehand |
-| `updates` | `yes`: while the install goes on, the updates since the medium was made are fetched onto the new disk (below). They are not installed: what was fetched is deleted before step 8 | no updates are fetched |
+| `updates` | `yes`: while the install goes on, the updates since the medium was made are fetched onto the new disk (below) and installed after the Install click when all of them are in | no updates are fetched |
 | `check_medium` | `yes`: the window runs `COMMAND --check-medium` (with pkexec) as it opens: the medium's image is read and checked while the person chooses (below) | the medium is not checked |
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
@@ -669,7 +669,8 @@ yet.
   systems are mounted at the end of step 4, and ended before step 8 or before a stopped install unmounts the disk. It fetches
   what `pacman -Su` and the chosen packages would take, with fresh lists, under `nice -n 19 ionice -c 3`, into the new
   system's `/var/cache/yggdrasil-install-updates`, with a private database and pacman.conf beside the packages and a private
-  copy of the live system's keyring in `/run/yggdrasil-install/updates`. The install deletes both folders when it ends it.
+  copy of the live system's keyring in `/run/yggdrasil-install/updates`. What is not complete by the Install click
+  is deleted.
   - Its standard input has the choices on the first line, as for `--prefetch`, and a second line once step 6 is done: from then
     on the list is worked out against the new system's own package database, without what step 6 removed. When its standard
     input closes, it ends at once.
@@ -683,6 +684,20 @@ yet.
     is tried three times, ten seconds apart.
   - It says `UPDATES n total bytes total_bytes` (packages and bytes that are in; also every two seconds while pacman loads),
     then `UPDATES READY` or `UPDATES OFF why`. The window does not show these lines.
+  - After `UPDATES READY` the updates go into the new system as the first thing of step 8. What was not chosen is removed, then
+    one `pacman -Su` runs in the new system with the chosen browsers, the fetched lists and the private keyring, in an empty
+    network namespace: all of the updates or none. The packages of chosen optional parts, which are installed at the first
+    login, stay in pacman's cache; the rest is deleted.
+  - Afterwards every kernel's start-up image is checked: its kernel copy is the installed kernel, the image was made after the
+    update, and a unified kernel image names that kernel's version (`.uname`). So is systemd-boot on an EFI partition made by
+    this install, or GRUB's modules. pacman ends with 0 when one of its hooks fails, so its exit code says nothing about them.
+    What does not fit is made once more as in step 7.
+  - When pacman stops before its first change, the install goes on with the system as it is on the medium. When it breaks off
+    after that, or the start-up files still do not fit, the new system is unmounted and steps 4 to 7 run again without the
+    updates, with the partitions, the open encryption and the Secure Boot decision of the first time; an EFI partition that is
+    kept stays as it is. Either way one `WARN` line says that the updates are left for after the first start, and the window's
+    progress stays in step 8. If something still has the disk mounted, or the medium cannot be read any more, the install stops
+    with that reason before it formats anything.
 - `COMMAND --check-medium` (as root, when the integration says `check_medium = yes`; the window starts it as it opens and
   closes its standard input when it closes, which stops it; what it writes on standard output and standard error goes into
   the installer's log as `check-medium: ...` and `check-medium stderr: ...`, and when it fails the Summary says why in a quiet

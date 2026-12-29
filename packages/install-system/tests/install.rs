@@ -3,7 +3,7 @@
 
 mod fake;
 
-use fake::{manual_plan, plain, plan, plan_with, Disk, Live, ACCOUNT_PW, DISK_PW};
+use fake::{manual_plan, plain, plan, plan_with, sd_beside_windows, Disk, Live, ACCOUNT_PW, DISK_PW};
 
 const DISK_TOOLS: [&str; 11] =
     ["wipefs", "sfdisk", "blkdiscard", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount", "ntfsresize"];
@@ -3132,23 +3132,6 @@ fn only_an_entry_on_our_efi_partition_is_left_as_it_is() {
     assert!(f.nvram_writes().is_empty());
     assert_eq!(f.nvram, before);
     assert!(f.out.contains(&format!("INFO the firmware already has a boot entry for {SD_ENTRY}: left as it is")), "{:?}", f.out);
-}
-
-/// The plan the window makes beside Windows for an OS on systemd-boot: Windows' EFI partition kept, a new 1 GiB boot partition
-/// and / after it, in the free space.
-fn sd_beside_windows() -> String {
-    manual_plan(&[
-        (
-            "create",
-            r#"[{"id": "1", "start": 322122547200, "size": 1073741824, "kind": "xbootldr"},
-                {"id": "2", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#,
-        ),
-        (
-            "use",
-            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:1", "mount": "/boot", "format": "vfat"},
-                {"part": "new:2", "mount": "/", "format": "btrfs"}]"#,
-        ),
-    ])
 }
 
 /// Beside Windows: the boot partition (XBOOTLDR) and / are the only partitions made; Windows' EFI partition is /efi and gets

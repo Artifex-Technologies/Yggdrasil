@@ -1466,3 +1466,20 @@ pub fn manual_plan(extra: &[(&str, &str)]) -> String {
     changes.extend_from_slice(extra);
     plan_with(&changes)
 }
+
+/// The plan the window makes beside Windows for an OS on systemd-boot: Windows' EFI partition kept, a new 1 GiB boot partition
+/// and / after it, in the free space.
+pub fn sd_beside_windows() -> String {
+    manual_plan(&[
+        (
+            "create",
+            r#"[{"id": "1", "start": 322122547200, "size": 1073741824, "kind": "xbootldr"},
+                {"id": "2", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#,
+        ),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:1", "mount": "/boot", "format": "vfat"},
+                {"part": "new:2", "mount": "/", "format": "btrfs"}]"#,
+        ),
+    ])
+}

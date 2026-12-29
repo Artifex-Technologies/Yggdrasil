@@ -3,7 +3,7 @@
 
 mod fake;
 
-use fake::{plan_with, Fake, Live, GB};
+use fake::{manual_plan, plan_with, sd_beside_windows, Disk, Fake, Live, GB};
 use std::sync::mpsc;
 
 const CHOICES: &str = r#"{"browsers": ["vivaldi"], "extras": ["monitor"]}"#;
@@ -202,4 +202,337 @@ fn an_os_that_does_not_ask_gets_none() {
     let mut f = live.fake();
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0);
     assert!(!beside(&f).iter().any(|e| e.starts_with("unshare")));
+}
+
+// ------------------------------------------------ after the Install click: the updates into the new system
+
+const FOLDER: &str = "var/cache/yggdrasil-install-updates";
+const SU: [&str; 5] = ["unshare", "--net", "--pid", "--fork", "pacman"];
+const UKI: &str = "boot/EFI/Linux/example-linux.efi";
+
+fn argv(a: &[&str]) -> Vec<String> {
+    a.iter().map(|x| x.to_string()).collect()
+}
+
+/// An install whose updates are all in and checked when the person clicks Install, on systemd-boot or GRUB.
+fn ready(systemd_boot: bool) -> (Live, Fake) {
+    let live = Live::new();
+    wants_updates(&live);
+    let mut f = live.fake();
+    if systemd_boot {
+        let path = "share/integrations/example-installer.conf";
+        let conf = std::fs::read_to_string(live.dir.path(path)).unwrap();
+        live.dir.write(path, &(conf + "boot_loader = systemd-boot\n"));
+        f.uki_presets("example");
+    }
+    f.live_keyring = true;
+    live.dir.write(&format!("target/{FOLDER}/ready"), "firefox\nmonitor-git\n");
+    live.dir.write(&format!("target/{FOLDER}/db/sync/core.db"), "today's core list");
+    live.dir.write(&format!("target/{FOLDER}/pkg/a.pkg.tar.zst"), "package");
+    live.dir.write("updates/gnupg/pubring.gpg", "the live keys and a new one");
+    (live, f)
+}
+
+fn write(target: &str, rest: &str, text: &str) {
+    let p = std::path::Path::new(target).join(rest);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// pacman's first change: after this line there is no simple way back.
+fn started(target: &str) {
+    write(target, "var/log/pacman.log", "[ALPM] running 'x.hook'...\n[ALPM] transaction started\n");
+}
+
+/// A new kernel is installed; its image is still the old one.
+fn new_kernel(target: &str) {
+    started(target);
+    std::fs::remove_dir_all(format!("{target}/usr/lib/modules/6.99-1-example")).unwrap();
+    write(target, "usr/lib/modules/7.0-1-example/pkgbase", "linux\n");
+    write(target, "usr/lib/modules/7.0-1-example/vmlinuz", "the new kernel\n");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    for image in [UKI, "boot/initramfs-linux.img"] {
+        if std::path::Path::new(target).join(image).exists() {
+            fake::set_time(&format!("{target}/{image}"), old);
+        }
+    }
+}
+
+/// The same with its hooks' work done.
+fn new_kernel_and_image(target: &str) {
+    new_kernel(target);
+    write(target, "boot/vmlinuz-linux", "the new kernel\n");
+    write(target, UKI, "MZ the new image\n");
+    write(target, "boot/initramfs-linux.img", "a new image\n");
+}
+
+/// How often a program ran.
+fn count(f: &Fake, name: &str) -> usize {
+    f.program_calls(name).len()
+}
+
+fn said<'a>(f: &'a Fake, start: &str) -> Vec<&'a String> {
+    f.out.iter().filter(|l| l.starts_with(start)).collect()
+}
+
+fn there(live: &Live, rest: &str) -> bool {
+    std::path::Path::new(&live.target()).join(rest).exists()
+}
+
+#[test]
+fn the_updates_are_one_transaction_without_a_network_after_what_was_not_chosen_is_gone() {
+    let (live, mut f) = ready(true);
+    f.installed.retain(|x| x != "firefox");
+    f.during.push((argv(&SU), new_kernel_and_image));
+    f.answers.push((argv(&SU), "Packages (19) a-1 b-1\n".into()));
+    f.watch.push(("unshare".into(), "etc/pacman.d/gnupg/pubring.gpg".into()));
+    f.watch.push(("unshare".into(), "var/lib/pacman/sync/core.db".into()));
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\"")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let inside: Vec<String> = f.calls.iter().filter(|(a, _)| a[0] == "chroot").map(|(a, _)| a[4..].join(" ")).collect();
+    let at = |start: &str| inside.iter().position(|l| l.starts_with(start)).unwrap_or_else(|| panic!("{start}: {inside:?}"));
+    let update = at("unshare");
+    assert_eq!(inside[update], format!("{} -Su --noconfirm --cachedir /{FOLDER}/pkg firefox", SU.join(" ")));
+    assert!(at("pacman -Rns --noconfirm vivaldi") < update && update < at("useradd"));
+    let seen: Vec<Option<&str>> = f.seen.iter().map(|(_, s)| s.as_deref()).collect();
+    assert_eq!(seen, [Some("the live keys and a new one"), Some("today's core list")]);
+    assert!(f.out.contains(&"INFO the updates are installed (19 packages)".to_string()), "{:?}", f.out);
+    assert_eq!((count(&f, "mkfs.btrfs"), f.program_calls("mkinitcpio").len()), (1, 2), "made once, in step 7");
+    assert_eq!(live.read("var/lib/pacman/sync/core.db"), "today's core list", "the system is as new as its lists");
+    assert!(!there(&live, FOLDER) && !std::path::Path::new(&live.dir.path("updates")).exists());
+    assert!(said(&f, "WARN").is_empty(), "{:?}", f.out);
+}
+
+#[test]
+fn an_optional_part_s_packages_wait_for_the_first_login() {
+    let (live, mut f) = ready(true);
+    f.during.push((argv(&SU), new_kernel_and_image));
+    live.dir.write(&format!("target/{FOLDER}/pkg/monitor-git-2-1-any.pkg.tar.zst"), "the monitor");
+    live.dir.write(&format!("target/{FOLDER}/pkg/monitor-git-2-1-any.pkg.tar.zst.sig"), "its signature");
+    f.answers.push((argv(&["pacman", "-Sp", "--print-format", "%f", "monitor-git"]), "monitor-git-2-1-any.pkg.tar.zst\n".into()));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[("extras", r#"["monitor"]"#)])), 0, "{:?}", f.out);
+    let kept = "var/cache/pacman/pkg/monitor-git-2-1-any.pkg.tar.zst";
+    assert_eq!((live.read(kept), live.read(&format!("{kept}.sig"))), ("the monitor".into(), "its signature".into()));
+    assert!(!there(&live, "var/cache/pacman/pkg/a.pkg.tar.zst") && !there(&live, FOLDER));
+}
+
+/// pacman ends with 0 when a hook fails: the old image is still there.
+#[test]
+fn a_hook_that_failed_leaves_an_old_image_which_the_install_makes_again() {
+    for systemd_boot in [true, false] {
+        let (live, mut f) = ready(systemd_boot);
+        f.during.push((argv(&SU), new_kernel));
+        if !systemd_boot {
+            // mkinitcpio's images, as it makes them
+            f.during.push((argv(&["mkinitcpio"]), |target| write(target, "boot/initramfs-linux.img", "a new image\n")));
+        }
+        assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+        let again = said(&f, "INFO making the start-up files again: ");
+        assert_eq!(again.len(), 1, "{:?}", f.out);
+        assert_eq!(count(&f, "mkinitcpio"), 4, "both presets, twice");
+        assert_eq!((count(&f, "mkfs.btrfs"), said(&f, "WARN").len()), (1, 0), "{:?}", f.out);
+        assert_eq!(live.read("boot/vmlinuz-linux"), "the new kernel\n");
+    }
+}
+
+/// An old image by its time alone, everything else right.
+#[test]
+fn an_image_from_before_the_update_is_noticed() {
+    let (live, mut f) = ready(true);
+    f.during.push((argv(&SU), |target| {
+        new_kernel(target);
+        write(target, "boot/vmlinuz-linux", "the new kernel\n");
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+    assert_eq!(
+        said(&f, "INFO making the start-up files again: "),
+        [&format!("INFO making the start-up files again: /{UKI} was not made after the update")]
+    );
+}
+
+#[test]
+fn an_image_for_another_kernel_is_noticed() {
+    let (live, mut f) = ready(true);
+    f.during.push((argv(&SU), |target| {
+        new_kernel_and_image(target);
+        std::fs::write(format!("{target}/{UKI}"), uki("6.99-1-example")).unwrap();
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+    assert_eq!(
+        said(&f, "INFO making the start-up files again: "),
+        [&format!("INFO making the start-up files again: /{UKI} is not for the kernel 7.0-1-example")]
+    );
+    let (live, mut f) = ready(true);
+    f.during.push((argv(&SU), |target| {
+        new_kernel_and_image(target);
+        std::fs::write(format!("{target}/{UKI}"), uki("7.0-1-example")).unwrap();
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+    assert!(said(&f, "INFO making the start-up files again").is_empty());
+}
+
+/// The headers of a UKI with the one section that names its kernel, padded as in a real file.
+fn uki(version: &str) -> Vec<u8> {
+    let mut b = vec![0; 1024];
+    b[..2].copy_from_slice(b"MZ");
+    b[0x3c] = 0x80;
+    b[0x80..0x84].copy_from_slice(b"PE\0\0");
+    (b[0x86], b[0x94]) = (1, 0xf0);
+    let s = 0x80 + 24 + 0xf0;
+    b[s..s + 6].copy_from_slice(b".uname");
+    b[s + 8] = version.len() as u8;
+    b[s + 17] = 2;
+    b[s + 21] = 2;
+    b[512..512 + version.len()].copy_from_slice(version.as_bytes());
+    b
+}
+
+#[test]
+fn systemd_boot_s_older_program_is_replaced() {
+    let (live, mut f) = ready(true);
+    f.during.push((argv(&SU), |target| {
+        new_kernel_and_image(target);
+        write(target, fake::SYSTEMD_BOOT, "MZ a newer systemd-boot\n");
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+    assert_eq!(live.read("boot/EFI/systemd/systemd-bootx64.efi"), "MZ a newer systemd-boot\n");
+    assert_eq!((count(&f, "bootctl"), count(&f, "mkfs.btrfs")), (2, 1));
+}
+
+#[test]
+fn a_pacman_that_changed_nothing_leaves_the_system_as_it_is() {
+    let (live, mut f) = ready(true);
+    live.dir.write("target/var/lib/pacman/db.lck", "");
+    f.fail_saying.push((argv(&SU), "", "error: failed to prepare transaction (could not satisfy dependencies)\n"));
+    // right after it: today's lists would make the next `pacman -S` a partial upgrade
+    f.watch.push(("useradd".into(), "var/lib/pacman/sync/core.db".into()));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+    assert_eq!((count(&f, "mkfs.btrfs"), count(&f, "unsquashfs"), count(&f, "mkinitcpio")), (1, 1, 2));
+    let warned = said(&f, "WARN the updates could not be installed: ");
+    assert!(
+        warned.len() == 1 && warned[0].ends_with("; the system is as on the install medium, update it after the first start"),
+        "{:?}",
+        f.out
+    );
+    assert_eq!(f.seen, [("useradd".to_string(), None)]);
+    assert!(!there(&live, "var/lib/pacman/db.lck") && !there(&live, FOLDER));
+}
+
+/// The browsers that were not chosen are removed right before the updates, and pacman's log says that too.
+#[test]
+fn a_removal_before_the_updates_is_not_their_first_change() {
+    let (live, mut f) = ready(true);
+    let removal = argv(&["pacman", "-Rns", "--noconfirm", "vivaldi"]);
+    f.during.push((removal.clone(), started));
+    f.fail_saying.push((argv(&SU), "", "error: failed to commit transaction (invalid or corrupted package)\n"));
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\"")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    assert!(f.calls.iter().any(|(a, _)| a.ends_with(&removal)), "{:?}", f.calls);
+    assert!(live.read("var/log/pacman.log").contains("transaction started"));
+    assert_eq!((count(&f, "mkfs.btrfs"), count(&f, "unsquashfs")), (1, 1), "the system is not made again");
+    assert_eq!(said(&f, "WARN the updates could not be installed: ").len(), 1, "{:?}", f.out);
+}
+
+/// The second time is the first time's plan: the same partitions, the encryption still open, a kept EFI partition kept, nothing
+/// in the firmware twice, and the window's steps go on.
+#[test]
+fn a_pacman_that_broke_off_has_the_system_made_again_without_the_updates() {
+    let password = "\"a made-up disk password\"";
+    let encrypted = [("encrypt", "true"), ("encrypt_password", password)];
+    for (systemd_boot, windows, plan) in [
+        (true, false, plan_with(&[])),
+        (true, false, plan_with(&encrypted)),
+        (false, false, plan_with(&encrypted)),
+        (true, true, sd_beside_windows()),
+        (false, true, manual_plan(&encrypted)),
+    ] {
+        let once = {
+            let (live, mut f) = ready(systemd_boot);
+            if windows {
+                f.disks[0] = Disk::windows("/dev/vdz");
+            }
+            f.during.push((argv(&SU), new_kernel_and_image));
+            assert_eq!(live.run(&mut f, &[], &plan), 0, "{:?}", f.out);
+            f
+        };
+        let (live, mut f) = ready(systemd_boot);
+        if windows {
+            f.disks[0] = Disk::windows("/dev/vdz");
+        }
+        f.during.push((argv(&SU), started));
+        // root reads the key file whatever its mode is; who runs this test does not
+        f.during.push((argv(&SU), |target| {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(format!("{target}/crypto_keyfile.bin"), std::fs::Permissions::from_mode(0o600));
+        }));
+        f.fail_saying.push((argv(&SU), "", "error: could not extract /usr/lib/x (Input/output error)\n"));
+        assert_eq!(live.run(&mut f, &[], &plan), 0, "{:?}", f.out);
+        let what = format!("systemd-boot {systemd_boot}, Windows {windows}: {:?}", f.out);
+        // without the folder made up for this run
+        let calls = |f: &Fake, name: &str| {
+            let own = f.target.trim_end_matches("target");
+            f.program_calls(name).into_iter().map(|(a, _)| a.join(" ").replace(own, "")).collect::<Vec<_>>()
+        };
+        for name in ["mkfs.btrfs", "mkfs.vfat", "unsquashfs"] {
+            let first = calls(&once, name);
+            assert_eq!(calls(&f, name), [first.clone(), first].concat(), "{name}, {what}");
+        }
+        for name in ["sfdisk", "wipefs", "efibootmgr", "blkdiscard", "cryptsetup"] {
+            assert_eq!(calls(&f, name), calls(&once, name), "{name}, {what}");
+        }
+        assert_eq!(f.nvram.len(), once.nvram.len(), "{what}");
+        if windows {
+            assert!(!calls(&f, "mkfs.vfat").iter().any(|a| a.contains("/dev/vdz1")), "{what}");
+        }
+        // the steps' numbers, without the times beside them
+        let steps = |f: &Fake| said(f, "STEP").iter().map(|l| l.split(' ').nth(1).unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(steps(&f), steps(&once), "{what}");
+        // everything is off the disk between the update and the second formatting
+        let at = |name: &str, from: usize| from + f.calls[from..].iter().position(|(a, _)| a.iter().any(|x| x == name)).unwrap();
+        let update = at("unshare", f.calls.iter().position(|(a, _)| a[0] == "chroot" && a[4] == "unshare").unwrap());
+        assert!(at("umount", update) < at("mkfs.btrfs", update), "{what}");
+        assert_eq!(said(&f, "WARN the updates could not be installed: ").len(), 1, "{what}");
+        assert!(!std::path::Path::new(&live.dir.path("keys")).exists(), "{what}");
+        assert!(f.out.iter().any(|l| l.contains("the updates could not be installed; setting up the system without them")), "{what}");
+    }
+}
+
+/// The images are wrong even after the install made them itself: the way back, too.
+#[test]
+fn start_up_files_that_stay_wrong_have_the_system_made_again() {
+    let (live, mut f) = ready(true);
+    f.during.push((argv(&SU), |target| {
+        new_kernel(target);
+        write(target, "etc/mkinitcpio.d/linux.preset", "PRESETS=()\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n");
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+    assert_eq!((count(&f, "mkfs.btrfs"), said(&f, "WARN the updates could not be installed: ").len()), (2, 1), "{:?}", f.out);
+}
+
+#[test]
+fn a_disk_still_in_use_is_never_formatted() {
+    // umount refuses; one mount is left; what is mounted cannot be told
+    for (fails, mounted) in [(Some("umount"), "/dev/sdy1\n"), (None, "/dev/vdz2[/@log]\n"), (Some("findmnt"), "")] {
+        let (live, mut f) = ready(true);
+        f.during.push((argv(&SU), started));
+        f.fail_saying.push((argv(&SU), "", "error: x\n"));
+        f.fail.extend(fails.map(|p| argv(&[p, if p == "umount" { "-R" } else { "-rno" }])));
+        f.answers.push((argv(&["findmnt", "-rno"]), mounted.into()));
+        assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 1);
+        assert_eq!(count(&f, "mkfs.btrfs"), 1);
+        assert!(f.out.iter().any(|l| l.contains("the unfinished system is still in use")), "{:?}", f.out);
+    }
+}
+
+#[test]
+fn a_medium_that_is_gone_is_said_before_the_disk_is_formatted() {
+    let (live, mut f) = ready(true);
+    f.during.push((argv(&SU), |target| {
+        started(target);
+        std::fs::remove_file(format!("{target}/../medium/airootfs.sfs")).unwrap();
+    }));
+    f.fail_saying.push((argv(&SU), "", "error: x\n"));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 1);
+    assert_eq!(count(&f, "mkfs.btrfs"), 1);
+    assert!(f.out.iter().any(|l| l.contains("the install medium can no longer be read")), "{:?}", f.out);
 }

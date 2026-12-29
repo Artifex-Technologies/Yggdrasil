@@ -1,6 +1,6 @@
 //! `--updates`: the updates since the medium was made, fetched onto the new disk while the install goes on (Labyrinth LAB-230).
-//! An OS asks for it with `updates = yes` in its installer integration. Nothing uses what it fetches yet: the install ends it
-//! when the rest of the choices has come and deletes its folder.
+//! An OS asks for it with `updates = yes` in its installer integration. The install ends it when the rest of the choices has
+//! come; what is not complete by then is deleted.
 //!
 //! The install starts it beside itself once the new system's file systems are mounted (`Ctx::start_updates`), in a process
 //! namespace of its own: pacman's downloader and gpg-agent outlive a pacman that is ended, and either would keep the new
@@ -18,11 +18,22 @@
 //!
 //! Lines: `UPDATES n total bytes total_bytes` (packages and bytes that are in), then `UPDATES READY` (all are in and checked)
 //! or `UPDATES OFF why`.
+//!
+//! When all are in and checked, they go into the new system as the first thing of step 8 (`Ctx::install_updates`): what was not
+//! chosen is removed, then one `pacman -Su` with the chosen browsers, without a network and in a process namespace. pacman
+//! checks everything before its first change; when it stops there, the system is as on the medium and the install goes on. It
+//! ends with 0 when one of its hooks fails, so each kernel's start-up image and the boot loader are looked at afterwards, and
+//! made once more by step 7's own code when they do not fit. When pacman breaks off in the middle, or they still do not fit,
+//! the new system is taken off the disk and steps 4 to 7 run a second time without the updates: nothing of the person's is on
+//! it yet, and the same code makes the partitions as the first time. The firmware's boot entry, the Secure Boot keys and the
+//! start-up key come in steps 9 and 10, so there is only ever one of each.
 
 use std::collections::HashSet;
 use std::sync::mpsc::Receiver;
 
-use crate::install::{copy_keyring, Ctx};
+use crate::conf::Loader;
+use crate::failure;
+use crate::install::{copy_keyring, stop, Ctx, Work};
 use crate::prefetch::wanted;
 use crate::py::{self, Fail, R};
 use crate::pyjson::{dict, Py};
@@ -124,6 +135,13 @@ fn count(items: &[Item], coming: i128) -> String {
 
 /// Why nothing more is fetched, for the `UPDATES OFF` line; None: the updates are ready, or the install has ended.
 type Off = Option<&'static str>;
+
+/// In FOLDER, once everything is in and checked: the chosen packages among them, one a line.
+const READY: &str = "ready";
+/// Until where the updates go in the followed step.
+const UPDATED: f64 = 0.5;
+/// When they broke off: until where steps 4 to 7 go the second time, by the time each took in a VM.
+const AGAIN: [f64; 4] = [0.51, 0.65, 0.74, 0.8];
 
 const NO_PACKAGE: &str = "a package could not be downloaded or checked";
 
@@ -304,6 +322,7 @@ impl Ctx<'_> {
                     if self.sys.run(&self.updates_pacman(dir, &args), None)?.code != 0 {
                         return Ok(Some(NO_PACKAGE));
                     }
+                    py::write_text(&py::join(dir, READY), &names.iter().map(|n| format!("{n}\n")).collect::<String>())?;
                     self.say("UPDATES", "READY")?;
                     return Ok(None);
                 }
@@ -361,15 +380,240 @@ impl Ctx<'_> {
         }
     }
 
-    /// Ends `--updates`, waits until everything it started is gone, and deletes what it fetched.
+    /// Ends `--updates` and waits until everything it started is gone.
     pub(crate) fn end_updates(&mut self) {
         if let Some(mut running) = self.fetching.take() {
             running.end();
-            let _ = std::fs::remove_dir_all(format!("{}{FOLDER}", self.os.target));
+            if !py::isfile(&self.t(&py::join(FOLDER, READY))) {
+                self.drop_updates();
+            }
+        }
+    }
+
+    /// Deletes what was fetched.
+    pub(crate) fn drop_updates(&mut self) {
+        if self.os.updates {
+            let _ = std::fs::remove_dir_all(self.t(FOLDER));
             let _ = std::fs::remove_dir_all(&self.host.updates);
         }
     }
+
+    /// The updates into the new system, all of them or none, when all are in and checked: as the first thing after the rest of
+    /// the choices came, while nothing of the person's is on the disk. pacman breaking off in the middle of its changes leaves a
+    /// mixture; then the system is made a second time, without them (`Ctx::new_system`). `secure_boot`: what step 7 decided.
+    pub(crate) fn install_updates(&mut self, p: &Py, work: &Work, secure_boot: bool) -> R<()> {
+        let Ok(ready) = py::read_text(&self.t(&py::join(FOLDER, READY))) else {
+            return Ok(());
+        };
+        self.stretch(UPDATED, "installing the updates")?;
+        let from = std::time::SystemTime::now();
+        // how long pacman's log is when the updates' own pacman starts (the removals before it write there too)
+        let mut before = None;
+        let took = match self.timed("updates (pacman -Su)", |me| me.updates_transaction(p, &ready, &mut before)) {
+            Ok(packages) => Took::All(packages),
+            // pacman writes this line after its checks, right before the first change
+            Err(Fail::Stop(why) | Fail::Crash(why)) => {
+                let started = before.is_some_and(|before| {
+                    let log = std::fs::read(self.t(PACMAN_LOG)).unwrap_or_default();
+                    String::from_utf8_lossy(log.get(before..).unwrap_or(&log)).contains("transaction started")
+                });
+                if started {
+                    Took::Some(why)
+                } else {
+                    Took::None(why)
+                }
+            }
+        };
+        let broke_off = match took {
+            Took::All(packages) => match self.after_updates(work, secure_boot, from) {
+                Ok(()) => {
+                    self.synced = true;
+                    self.keep_for_later(p)?;
+                    self.say("INFO", &format!("the updates are installed ({packages} packages)"))?;
+                    None
+                }
+                Err(Fail::Stop(m) | Fail::Crash(m)) => Some(m),
+            },
+            Took::None(why) => {
+                self.forget_update_lists();
+                let _ = std::fs::remove_file(self.t("/var/lib/pacman/db.lck"));
+                self.not_updated(&why)?;
+                None
+            }
+            Took::Some(why) => Some(why),
+        };
+        self.updates_share = UPDATED;
+        if let Some(why) = broke_off {
+            self.updates_share = 0.0;
+            self.timed("the system again, without the updates", |me| me.updates_broke_off(p, work, secure_boot))?;
+            self.updates_share = AGAIN[3];
+            self.not_updated(&why)?;
+        }
+        self.drop_updates();
+        Ok(())
+    }
+
+    fn not_updated(&mut self, why: &str) -> R<()> {
+        self.say(
+            "WARN",
+            &format!("the updates could not be installed: {why}; the system is as on the install medium, update it after the first start"),
+        )
+    }
+
+    /// The one transaction: what was not chosen goes first, then `pacman -Su` with the packages on the disk and no network.
+    /// How many packages it installed, or why it failed. `log`: how long pacman's log was right before it.
+    fn updates_transaction(&mut self, p: &Py, ready: &str, log: &mut Option<usize>) -> R<usize> {
+        let browsers = self.remove_what_was_not_chosen(p)?;
+        let have = self.installed_of(&browsers, true)?;
+        let names = browsers.into_iter().filter(|b| !have.contains(b) && ready.lines().any(|r| r == b));
+        // the fetched lists, and the keyring with the new keys
+        let (from, to) = (self.t(&format!("{FOLDER}/db/sync")), self.t("/var/lib/pacman/sync"));
+        py::makedirs(&to)?;
+        for f in py::listdir(&from)?.into_iter().filter(|f| f.ends_with(".db") || f.ends_with(".db.sig")) {
+            let list = py::join(&to, &f);
+            yggdrasil_updates::copy_list(py::join(&from, &f), &list).map_err(|e| py::oserror(&e, &f))?;
+            self.copied_lists.push(list);
+        }
+        self.place_keyring(&py::join(&self.host.updates, "gnupg"))?;
+        // without a network namespace's connections it can load nothing; whatever it or a hook leaves running ends with it
+        let pkg = format!("{FOLDER}/pkg");
+        let mut argv: Vec<String> =
+            ["unshare", "--net", "--pid", "--fork", "pacman", "-Su", "--noconfirm", "--cachedir", &pkg].map(String::from).to_vec();
+        argv.extend(names);
+        *log = Some(file_length(&self.t(PACMAN_LOG)).unwrap_or(0) as usize);
+        let r = self.inside(&argv, None, false)?;
+        if r.code == 0 {
+            // a hook that fails is no failure of pacman's
+            if r.stderr.contains(HOOK_FAILED) {
+                self.log_failure("a program that pacman runs", &r)?;
+            }
+            let packages = r.stdout.lines().find_map(|l| l.strip_prefix("Package")?.split_once('(')?.1.split_once(')')?.0.parse().ok());
+            return Ok(packages.unwrap_or(0));
+        }
+        self.log_failure("pacman -Su", &r)?;
+        stop(failure::pacman(&r.stderr).sentence("pacman"))
+    }
+
+    /// pacman's hooks have made the start-up images, as in every later update, unless one failed. Any that is not of this
+    /// update is made by the install itself, once.
+    fn after_updates(&mut self, work: &Work, secure_boot: bool, from: std::time::SystemTime) -> R<()> {
+        let Some(why) = self.boot_files_wrong(work, from) else { return Ok(()) };
+        self.say("INFO", &format!("making the start-up files again: {why}"))?;
+        self.boot_files(work, Some(secure_boot))?;
+        match self.boot_files_wrong(work, from) {
+            Some(why) => stop(format!("the start-up files are not right after them: {why}")),
+            None => Ok(()),
+        }
+    }
+
+    /// What of the start-up files does not fit the packages installed now, if anything: each kernel's copy, its image (made
+    /// after `from`, and for this kernel's version), and systemd-boot's program on an EFI partition that already has it.
+    fn boot_files_wrong(&mut self, work: &Work, from: std::time::SystemTime) -> Option<String> {
+        let systemd_boot = self.os.boot_loader == Loader::SystemdBoot;
+        // FAT keeps even seconds only
+        let from = from - std::time::Duration::from_secs(2);
+        let modules = self.t("/usr/lib/modules");
+        let mut kernels = 0;
+        for version in py::listdir(&modules).unwrap_or_default() {
+            let dir = py::join(&modules, &version);
+            let (Ok(base), Ok(kernel)) = (py::read_text(&py::join(&dir, "pkgbase")), std::fs::read(py::join(&dir, "vmlinuz"))) else {
+                continue;
+            };
+            let base = base.trim();
+            kernels += 1;
+            let copy = if systemd_boot { self.kernel_copy(base) } else { format!("/boot/vmlinuz-{base}") };
+            if std::fs::read(self.t(&copy)).map_or(true, |have| have != kernel) {
+                return Some(format!("{copy} is not the kernel {version}"));
+            }
+            let image = self.image_of(base);
+            let path = self.t(&image);
+            if std::fs::metadata(&path).and_then(|m| m.modified()).map_or(true, |made| made < from) {
+                return Some(format!("{image} was not made after the update"));
+            }
+            let made_for = crate::systemd_boot::uname_of(std::path::Path::new(&path));
+            if systemd_boot && made_for.as_ref().is_some_and(|v| *v != version) {
+                return Some(format!("{image} is not for the kernel {version}"));
+            }
+        }
+        if kernels == 0 {
+            return Some("no kernel is installed".into());
+        }
+        let modules = ["/usr/lib/grub", "/boot/grub"].map(|d| std::fs::read(self.t(&format!("{d}/x86_64-efi/normal.mod"))).ok());
+        if !systemd_boot && modules[0] != modules[1] {
+            return Some("GRUB on the EFI partition is not the installed one".into());
+        }
+        if systemd_boot && work.esp_formatted() && !self.loader_is_the_packages() {
+            return Some("systemd-boot on the EFI partition is not the installed one".into());
+        }
+        None
+    }
+
+    /// The chosen optional parts are installed at the first login: their packages stay in pacman's cache.
+    fn keep_for_later(&mut self, p: &Py) -> R<()> {
+        let mut asked = vec![];
+        wanted(p, &self.os, &mut |x: &str| {
+            asked.push(x.to_string());
+            false
+        });
+        let have = self.installed_of(&asked, true)?;
+        let names = wanted(p, &self.os, &mut |x: &str| have.contains(x));
+        if names.is_empty() {
+            return Ok(());
+        }
+        let mut argv: Vec<String> = ["pacman", "-Sp", "--print-format", "%f"].map(String::from).to_vec();
+        argv.extend(names);
+        let r = self.inside(&argv, None, false)?;
+        let (from, to) = (self.t(&format!("{FOLDER}/pkg")), self.t("/var/cache/pacman/pkg"));
+        py::makedirs(&to)?;
+        for f in r.stdout.lines().map(str::trim).filter(|f| f.contains(".pkg.tar.") && !f.contains('/')) {
+            for f in [f.to_string(), format!("{f}.sig")] {
+                let _ = std::fs::rename(py::join(&from, &f), py::join(&to, &f));
+            }
+        }
+        Ok(())
+    }
+
+    /// The fetched lists out of the new system again: with them `pacman -S` would be a partial upgrade.
+    fn forget_update_lists(&mut self) {
+        for list in std::mem::take(&mut self.copied_lists) {
+            let _ = std::fs::remove_file(list);
+        }
+    }
+
+    /// Step `n` (4 to 7) begins a second time: a stretch of the step the window is in.
+    pub(crate) fn again(&mut self, n: usize) -> R<()> {
+        self.stretch(AGAIN[n - 4], "the updates could not be installed; setting up the system without them")
+    }
+
+    /// The way back: steps 4 to 7 once more, as the first time.
+    fn updates_broke_off(&mut self, p: &Py, work: &Work, secure_boot: bool) -> R<()> {
+        self.copied_lists.clear();
+        if std::fs::File::open(&self.os.sfs).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut [0; 4])).is_err() {
+            return stop(
+                "the updates broke off, and the install medium can no longer be read to set the system up again without them: \
+                 put it back in, restart the computer from it and install again",
+            );
+        }
+        self.take_off(work)?;
+        match self.new_system(p, work, Some(secure_boot)) {
+            Ok(_) => Ok(()),
+            Err(Fail::Stop(m) | Fail::Crash(m)) => {
+                stop(format!("the updates broke off, and the system could not be set up again without them: {m}"))
+            }
+        }
+    }
 }
+
+/// How the transaction ended: all of it done (so many packages); nothing changed; or broken off in the middle.
+enum Took {
+    All(usize),
+    None(String),
+    Some(String),
+}
+
+const PACMAN_LOG: &str = "/var/log/pacman.log";
+/// What pacman says of a hook or a package's script that failed; its exit code is 0 all the same.
+const HOOK_FAILED: &str = "command failed to execute correctly";
 
 #[cfg(test)]
 mod tests {
