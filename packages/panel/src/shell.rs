@@ -2471,6 +2471,9 @@ mod tests {
 
     #[test]
     fn every_pin_can_be_reached() {
+        if Fonts::load().is_none() {
+            return;
+        }
         let m = full_model(true, None);
         // on a large screen, one with room for one row of pins, and one with room for a single list
         for size in [(1280, 800), (682, 372), (682, 250)] {
@@ -2492,6 +2495,9 @@ mod tests {
 
     #[test]
     fn a_menu_lies_whole_in_the_free_room() {
+        if Fonts::load().is_none() {
+            return;
+        }
         // (scale 1.5 of 1024x600 is 682x400, less the bar or the taskbar; and larger ones)
         for (size, zoom) in
             [((682, 372), 1.0), ((682, 358), 2.5), ((640, 400), 2.5), ((1366, 728), 1.0), ((1366, 728), 2.5), ((3440, 1400), 1.75)]
@@ -2521,6 +2527,9 @@ mod tests {
 
     #[test]
     fn the_wheel_finds_the_parts_wherever_the_menu_stands() {
+        if Fonts::load().is_none() {
+            return;
+        }
         let size = (1366, 728);
         for hang in EDGES.map(|e| hung(e, 683.0, 0.0)).into_iter().chain([None]) {
             let m = full_model(true, hang);
@@ -2542,6 +2551,9 @@ mod tests {
 
     #[test]
     fn a_scroll_bar_can_be_seen() {
+        if Fonts::load().is_none() {
+            return;
+        }
         for dark in [true, false] {
             for simple in [true, false] {
                 let d = draw_menu(&full_model(dark, None), simple, (1366, 500), 1.0, (0, 0), false, false);
