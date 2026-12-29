@@ -769,6 +769,10 @@ impl TabView {
         self.search = None;
         self.results = None;
         self.recursive = root == Path::new("/") || yggdrasil_conf::PanelConf::load().search_subfolders;
+        self.walk_from(ctx, hidden, root);
+    }
+
+    fn walk_from(&mut self, ctx: &egui::Context, hidden: bool, root: PathBuf) {
         if self.recursive && !self.query.trim().is_empty() {
             let ctx = ctx.clone();
             self.results = Some(vec![]);
@@ -2877,6 +2881,21 @@ impl App {
             let (sort, hidden) = (self.panes[0].sort, self.st.show_hidden);
             self.panes[0].tabs.push(TabView::new(folder, false, sort, hidden));
         }
+    }
+
+    /// A window for one search (`--search`): `home` with `text` in the search box and its folders looked through, whatever the
+    /// Settings choice about them. Like a torn-off tab's window it does not keep its tabs for next time.
+    fn show_search(&mut self, ctx: &egui::Context, home: PathBuf, text: String) {
+        let (sort, hidden) = (self.panes[0].sort, self.st.show_hidden);
+        let mut tab = TabView::new(home.clone(), false, sort, hidden);
+        tab.query = text;
+        (tab.search_open, tab.search_focus) = (true, true);
+        tab.recursive = true;
+        tab.walk_from(ctx, hidden, home);
+        self.panes[0].tabs = vec![tab];
+        self.panes[0].active = 0;
+        self.st.split = false;
+        self.detached = true;
     }
 
     /// Shows the disk this window was started for where it is mounted, else This PC, from where the first frame opens it.
@@ -5846,6 +5865,36 @@ mod out_of_archive_tests {
     }
 
     #[test]
+    fn a_search_can_be_given_as_the_window_starts() {
+        let words = |a: &[&str]| search_arg(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(words(&["--search", "holiday plan"]), Ok(Some("holiday plan".into())));
+        assert_eq!(words(&["--search", "--empty-trash"]), Ok(Some("--empty-trash".into())), "a text, not an option");
+        assert_eq!(words(&["--search", "the \"big\" one's $HOME"]), Ok(Some("the \"big\" one's $HOME".into())));
+        assert!(words(&["--search"]).is_err() && words(&["--search", " "]).is_err() && words(&["--search", "a", "b"]).is_err());
+        assert_eq!(words(&[]), Ok(None));
+        assert_eq!(words(&["/home/example", "--search"]), Ok(None));
+
+        let d = std::env::temp_dir().join(format!("minos-search-{}", std::process::id()));
+        let deep = d.join("Documents/2026");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("--big \"one\".txt"), "").unwrap();
+        std::fs::write(d.join("other.txt"), "").unwrap();
+        let mut app = App::new();
+        app.show_search(&egui::Context::default(), d.clone(), "--BIG \"one".into());
+        assert!(app.detached && app.panes[0].tabs.len() == 1);
+        let t = app.panes[0].cur();
+        assert_eq!((t.dir(), t.query.as_str(), t.search_open), (d.clone(), "--BIG \"one", true));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !t.search.as_ref().unwrap().finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        t.poll_search();
+        let found: Vec<&str> = t.results.as_ref().unwrap().iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(found, ["Documents/2026/--big \"one\".txt"]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn what_is_taken_out_of_an_archive_lands_where_it_belongs() {
         let Some((d, mut app)) = window("lands", &["quick.7z"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
         let quick_7z = d.join("quick.7z");
@@ -6225,6 +6274,16 @@ fn window_arg(argv: &[String]) -> Option<PathBuf> {
     argv.get(i + 1).map(PathBuf::from).filter(|p| places::folder(p))
 }
 
+/// `--search TEXT`: what to look for in the home folder. Only as the first word, and what follows it is the text as it is, so one
+/// that begins with a dash or reads like another option is searched for too.
+fn search_arg(argv: &[String]) -> Result<Option<String>, &'static str> {
+    match argv {
+        [first, text] if first == "--search" && !text.trim().is_empty() => Ok(Some(text.clone())),
+        [first, ..] if first == "--search" => Err("usage: minos --search TEXT"),
+        _ => Ok(None),
+    }
+}
+
 /// `--open-disk /dev/sdb1`, from the panel's notification about a new drive: that disk's name in /dev.
 fn disk_arg(argv: &[String]) -> Result<Option<String>, &'static str> {
     let Some(i) = argv.iter().position(|a| a == "--open-disk") else { return Ok(None) };
@@ -6235,15 +6294,21 @@ fn disk_arg(argv: &[String]) -> Result<Option<String>, &'static str> {
 
 fn main() -> eframe::Result {
     STARTED.get_or_init(Instant::now);
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    let refuse = |usage| {
+        eprintln!("{usage}");
+        std::process::exit(2)
+    };
+    let mut search = search_arg(&argv).unwrap_or_else(refuse);
+    if search.is_some() {
+        // the text is no option, whatever it reads like
+        argv.clear();
+    }
     // the dock's Empty Trash: only the small ask, no Minos window
     if argv.iter().any(|a| a == "--empty-trash") {
         return trashask::run(yggdrasil_conf::PanelConf::load().layout);
     }
-    let disk = disk_arg(&argv).unwrap_or_else(|usage| {
-        eprintln!("{usage}");
-        std::process::exit(2)
-    });
+    let disk = disk_arg(&argv).unwrap_or_else(refuse);
     let pick = Picker::from_args(&argv);
     let title = pick.as_ref().map(|p| p.2.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Minos".into());
     let picking = pick.is_some();
@@ -6291,6 +6356,8 @@ fn main() -> eframe::Result {
                 app.st_path = None;
                 pick_by(&[]);
                 app.picker = Some(pk);
+            } else if let Some(text) = search.take() {
+                app.show_search(&cc.egui_ctx, dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")), text);
             } else if let Some(p) = window_arg(&argv) {
                 // a tab torn off another window: only that folder, and this window does not keep its tabs for next time
                 let (sort, hidden) = (app.panes[0].sort, app.st.show_hidden);
