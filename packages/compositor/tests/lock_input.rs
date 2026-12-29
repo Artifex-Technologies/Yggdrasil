@@ -183,6 +183,22 @@ fn a_click_counts_on_a_lock_surface_that_came_under_a_mouse_at_rest() {
     l.unlock(&comp);
 }
 
+/// The key that lights the dark screens is no part of the password, as nobody saw the field; the next one is typed.
+#[test]
+fn the_key_that_lights_the_lock_screen_is_not_typed() {
+    let _l = limit(60, "a key on a dark lock screen");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let mut l = locked(&comp);
+    comp.must("power HEADLESS-1 off");
+    comp.must("key a");
+    assert!(!comp.must("outputs").iter().any(|l| l.contains("power=off")), "the screen is on");
+    comp.must("key b");
+    l.c.until("the next key", |s| !s.keys.is_empty());
+    let keys: Vec<u32> = l.c.state.keys.iter().map(|k| k.1).collect();
+    assert_eq!(keys, [48], "only B, in the kernel's numbers");
+    l.unlock(&comp);
+}
+
 /// A button pressed on the lock screen and still held as it unlocks: the window under it hears the pointer come, and neither the
 /// press nor its release, which it would take for a click's.
 #[test]

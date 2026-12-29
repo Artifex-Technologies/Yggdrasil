@@ -24,7 +24,7 @@ use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager, Space, Window, WindowSurfaceType};
 use smithay::input::dnd::{DnDGrab, DndFocus, DndGrabHandler, DndTarget, GrabType, OfferData, Source};
-use smithay::input::keyboard::{keysyms, FilterResult, KeyboardHandle};
+use smithay::input::keyboard::{keysyms, FilterResult, KeyboardHandle, Keysym};
 use smithay::input::pointer::Focus;
 use smithay::input::pointer::{
     AxisFrame, ButtonEvent, CursorImageStatus, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
@@ -398,6 +398,8 @@ pub struct App {
     peek: Vec<WlSurface>,
     /// Keys whose press was taken by a shortcut: their release is not passed on either.
     taken: Vec<u32>,
+    /// The modifiers that were pressed while the screens were off and are still held (`in_the_dark`).
+    dark_mods: Vec<u32>,
     /// What the shortcuts asked for while the keyboard handler was busy.
     queued: Vec<Action>,
     /// The Wayland socket programs started by shortcuts connect to.
@@ -1380,6 +1382,7 @@ impl App {
             repeat_serial: 0,
             peek: vec![],
             taken: vec![],
+            dark_mods: vec![],
             queued: vec![],
             socket: String::new(),
             fonts: Fonts::load(),
@@ -2351,8 +2354,39 @@ impl App {
         }
     }
 
+    /// Whether a key is pressed in the dark: it lights the screens and does nothing else, since nobody saw what it would do (YGG-567). A
+    /// modifier is known to the programs all the same, as it may be held for later keys, but what is pressed while it is held belongs
+    /// to it, and it is no tap of Super. The media keys work in the dark as they do on the lock screen.
+    fn in_the_dark(&mut self, code: u32, state: KeyState, mods: &ModifiersState, sym: u32, modifier: bool) -> bool {
+        if state == KeyState::Released {
+            self.dark_mods.retain(|c| *c != code);
+            return false;
+        }
+        let dark = self.screens_dark();
+        if !dark && self.dark_mods.is_empty() || shortcuts::find(&self.bindings, Mods::of(mods), sym).is_some_and(shortcuts::works_locked) {
+            return false;
+        }
+        if dark {
+            self.light_screens();
+        }
+        if modifier {
+            self.dark_mods.push(code);
+        }
+        true
+    }
+
     /// Decides what a key does: a shortcut (taken, not passed to the focused program) or nothing special.
     fn key_filter(&mut self, code: u32, state: KeyState, mods: &ModifiersState, sym: u32) -> FilterResult<Action> {
+        // (AltGr and the lock keys too, which are no modifiers of a shortcut)
+        let modifier = Keysym::from(sym).is_modifier_key();
+        if self.in_the_dark(code, state, mods, sym, modifier) {
+            (self.tap, self.repeating) = (None, None);
+            if modifier {
+                return FilterResult::Forward;
+            }
+            self.taken.push(code);
+            return FilterResult::Intercept(Action::None);
+        }
         if self.locked {
             // only the media keys' programs run on the lock screen (volume and brightness repeating); every other key goes to the lock
             self.tap = None;
@@ -4236,6 +4270,9 @@ impl App {
             return self.later(move |app| app.wheel(frame));
         }
         self.input_seen();
+        if self.pointer_in_the_dark() {
+            return self.light_screens();
+        }
         self.pen.gives_way();
         self.renew_pointer(true);
         let pointer = self.pointer.clone();
@@ -4256,6 +4293,13 @@ impl App {
         self.input_seen();
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             eprintln!("button at {:?}, over {:?}", self.pointer_location, self.surface_under(self.pointer_location).map(|x| x.0.id()));
+        }
+        // it lights the screens, and nobody saw what it would press (YGG-567): neither it nor its release goes further
+        if state == ButtonState::Pressed && self.pointer_in_the_dark() {
+            self.tap = None;
+            self.buttons.retain(|b| b.0 != button);
+            self.buttons.push((button, true));
+            return self.light_screens();
         }
         // (a pen that is the pointer comes here itself)
         if self.pen.is_pen() {

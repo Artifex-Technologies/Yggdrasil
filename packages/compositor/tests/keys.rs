@@ -178,6 +178,52 @@ fn ctrl_held_for_a_press_is_no_tap_of_ctrl() {
     }
 }
 
+/// The key, click or turn of the wheel that lights dark screens does nothing else, and its release is not heard either; the next one
+/// counts. The window knows of a modifier, but what is pressed with it belongs to the same moment. Media keys work in the dark. (The
+/// touchscreen's two taps: tests/laptop.rs.)
+#[test]
+fn what_lights_a_dark_screen_does_nothing_else() {
+    let _l = limit(60, "input on a dark screen");
+    let (comp, log) = with_stand_ins(&["--size", "800x600"]);
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (400, 300), BLUE);
+    let at = comp.window("test.w").unwrap().at;
+    comp.must(&format!("pointer {} {}", at.0 + 30, at.1 + 40));
+    comp.must("click");
+    c.until("a click in the light", |s| !s.buttons.is_empty());
+    let lit = |comp: &Compositor| !comp.must("outputs").iter().any(|l| l.contains("power=off"));
+    // (without Ctrl and Super, in the kernel's numbers)
+    let heard = |s: &State| (s.keys.iter().filter(|k| ![29, 125].contains(&k.1)).count(), s.buttons.len(), s.axis.len());
+    for (does, next) in [("click", "click"), ("wheel 1", "wheel 1"), ("key b", "key b"), ("key ctrl+b", "key b"), ("key super+n", "key b")]
+    {
+        comp.must("power HEADLESS-1 off");
+        c.roundtrip();
+        c.state.keys.clear();
+        c.state.buttons.clear();
+        c.state.axis.clear();
+        comp.must(does);
+        assert!(lit(&comp), "{does}: the screen is on");
+        c.roundtrip();
+        assert_eq!(heard(&c.state), (0, 0, 0), "{does}: heard in the dark");
+        comp.must(next);
+        c.until(&format!("{next} after {does}"), |s| heard(s) != (0, 0, 0));
+    }
+    for alone in ["super", "ctrl"] {
+        comp.must("power HEADLESS-1 off");
+        comp.must(&format!("key {alone}"));
+        assert!(lit(&comp), "{alone} lights it");
+    }
+    comp.must("power HEADLESS-1 off");
+    // (the first program that starts at all: no shortcut and no tap before it)
+    assert_eq!(runs(&comp, &log, "XF86AudioMute"), "yggdrasil-mediakey mute");
+    assert_eq!(calls(&log).len(), 1, "{:?}", calls(&log));
+    comp.must("power HEADLESS-1 on");
+    assert_eq!(runs(&comp, &log, "super+n"), "yggdrasil-panelctl notifications");
+    assert_eq!(runs(&comp, &log, "super"), "yggdrasil-panelctl start");
+}
+
 #[test]
 fn taps_and_untaken_keys_still_reach_the_program() {
     let _l = limit(60, "taps reach the program");

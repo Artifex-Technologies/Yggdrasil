@@ -148,14 +148,8 @@ impl App {
             return;
         }
         self.touch_wake_at = None;
-        let off: Vec<Output> = self.space.outputs().filter(|o| !self.power.is_on(o)).cloned().collect();
-        for o in &off {
-            self.set_output_power(o, true);
-        }
+        self.light_screens();
         self.idle_state.notify_activity(&self.seat);
-        if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
-            eprintln!("two taps on a dark screen: {} screen(s) on", off.len());
-        }
     }
 
     /// The end of a group of touch changes (libinput says when; the headless commands after each one).

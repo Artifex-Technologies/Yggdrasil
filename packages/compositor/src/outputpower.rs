@@ -1,6 +1,9 @@
 //! wlr-output-power-management: yggdrasil-idle turns the screens off after the idle time and on again at the first input
 //! (`packages/idle/src/power.rs`). Smithay does not ship it, so it is written here.
 //!
+//! The key, click or turn of the wheel that comes while the screens are off lights them, and no program hears it: nobody saw what it
+//! would do. The next one is heard. A single touch lights nothing (touch.rs).
+//!
 //! Headless, an output that is off is drawn black and says so in the control socket's `outputs`; the hardware backend switches
 //! its CRTC off (udev.rs).
 
@@ -32,6 +35,28 @@ pub fn create_global(dh: &DisplayHandle) {
 }
 
 impl App {
+    /// Whether every screen is off, as yggdrasil-idle leaves them.
+    pub fn screens_dark(&self) -> bool {
+        let mut screens = self.space.outputs().peekable();
+        screens.peek().is_some() && screens.all(|o| !self.power.is_on(o))
+    }
+
+    /// Whether the screen that the pointer is on is off.
+    pub fn pointer_in_the_dark(&self) -> bool {
+        self.space.output_under(self.pointer_location).next().is_some_and(|o| !self.power.is_on(o))
+    }
+
+    /// Turns every screen that is off on again, for input that came in the dark.
+    pub fn light_screens(&mut self) {
+        let off: Vec<Output> = self.space.outputs().filter(|o| !self.power.is_on(o)).cloned().collect();
+        for o in &off {
+            self.set_output_power(o, true);
+        }
+        if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
+            eprintln!("input on a dark screen: {} screen(s) on", off.len());
+        }
+    }
+
     /// Turn an output on or off and tell every program that holds a control for it.
     pub fn set_output_power(&mut self, o: &Output, on: bool) {
         let name = o.name();
