@@ -177,8 +177,8 @@ Each disk's row has its model and size and, under them, what tells it from anoth
 is connected (lsblk's transport: NVMe, SATA, USB, ...), "removable" when it is, and what is on it, the biggest first and the small
 system partitions after them: `/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI`. A partition is named by its label,
 else by what its file system says (NTFS or BitLocker: Windows; ext4, btrfs, XFS and the like: Linux; LUKS: Encrypted; APFS:
-macOS; FAT and exFAT: Data), with the file system and size; an NTFS partition labelled "recovery" or an unlabelled one under
-2 GB is Recovery; the EFI partition and swap are named alone; a partition without a file system under 1 GB (the reserved
+macOS; FAT and exFAT: Data), with the file system and size; a recovery partition is told by its type (Windows' on GPT, 0x27 on MBR), and
+where the type is not known an NTFS partition labelled "recovery" or an unlabelled one under 2 GB is one; the EFI partition and swap are named alone; a partition without a file system under 1 GB (the reserved
 partition Windows makes) is left out, a bigger one is "unknown data". A disk with nothing on it is "empty".
 
 How to install is chosen for the person only on an empty disk (Erase). When the disk holds anything (Windows, BitLocker,

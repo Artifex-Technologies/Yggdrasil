@@ -544,6 +544,7 @@ fn parse_disks(v: &serde_json::Value) -> Vec<Disk> {
         label: text(&p["label"]),
         efi: p["efi"].as_bool().unwrap_or(false),
         mounted: p["mounted"].as_bool().unwrap_or(false),
+        recovery: p["recovery"].as_bool(),
         fs_free: p["fs_free"].as_u64(),
         ntfs: parse_ntfs(&p["ntfs"]),
     };
@@ -929,6 +930,7 @@ fn demo_disks() -> Vec<Disk> {
         efi,
         mounted: false,
         // as the live user sees it: the install program reads a FAT's free space and NTFS only as root
+        recovery: None,
         fs_free: None,
         ntfs: None,
     };
@@ -4632,6 +4634,7 @@ mod tests {
                     label: label.to_string(),
                     efi: *efi,
                     mounted: false,
+                    recovery: None,
                     fs_free: None,
                     ntfs: None,
                 };
@@ -4704,6 +4707,20 @@ mod tests {
         let data =
             sample_disk("/dev/sdc", "sata", &[(1, 900 * GIB, "ntfs", "Games", false), (2, 3 * GIB, "ntfs", "Recovery Image", false)]);
         assert_eq!(describe_disk(&data), "/dev/sdc · SATA · Games (NTFS 900 GB), Recovery");
+        // where the type is known it decides: a small unnamed partition and one that is only named so are told in full
+        let mut typed = sample_disk(
+            "/dev/sdc",
+            "sata",
+            &[
+                (1, 100 * GIB, "ntfs", "Recovery photos", false),
+                (2, GIB, "ntfs", "", false),
+                (3, 3 * GIB, "ntfs", "WinRE", false),
+            ],
+        );
+        for (p, recovery) in typed.parts.iter_mut().zip([false, false, true]) {
+            p.recovery = Some(recovery);
+        }
+        assert_eq!(describe_disk(&typed), "/dev/sdc · SATA · Recovery photos (NTFS 100 GB), Windows (NTFS 1 GB), Recovery");
         assert_eq!(transport_name("mmc").as_deref(), Some("SD/MMC"));
         assert_eq!(transport_name("fc").as_deref(), Some("FC"), "one not listed: as lsblk says it, in capitals");
         // the demo's erase question names the disk by model and size, and under the title by its description
@@ -4891,6 +4908,7 @@ mod tests {
                     label: py(&p.label),
                     efi: p.efi,
                     mounted: false,
+                    recovery: None,
                     fs_free: p.efi.then_some(200 << 20),
                     ntfs: p.ntfs.clone(),
                 })
@@ -5118,6 +5136,7 @@ mod tests {
             label: String::new(),
             efi: false,
             mounted: false,
+            recovery: None,
             fs_free: None,
             ntfs: None,
         };
