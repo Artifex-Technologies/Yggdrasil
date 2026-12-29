@@ -3,7 +3,7 @@
 
 mod fake;
 
-use fake::{manual_plan, plain, plan, plan_with, sd_beside_windows, Disk, Live, ACCOUNT_PW, DISK_PW};
+use fake::{first_part, manual_plan, plain, plan, plan_with, sd_beside_windows, Disk, Live, ACCOUNT_PW, DISK_PW};
 
 const DISK_TOOLS: [&str; 11] =
     ["wipefs", "sfdisk", "blkdiscard", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount", "ntfsresize"];
@@ -619,19 +619,6 @@ fn step_one_says_secure_boots_state_and_installs_the_same_either_way() {
         runs.push(f.calls.iter().map(|(a, _)| a.join(" ").replace(&live.dir.path(""), "LIVE/")).collect::<Vec<_>>());
     }
     assert!(runs.windows(2).all(|w| w[0] == w[1]), "the same install whatever Secure Boot's state");
-}
-
-/// D1 of the faster install: the Disk page's confirmation sends the first part, steps 1 to 7 run while the person answers the
-/// rest, and Install sends the whole plan.
-fn first_part(full: &str) -> String {
-    use install_system::pyjson::{Dict, Py};
-    let p = install_system::pyjson::loads(full, 20).unwrap();
-    let mut first = Dict::default();
-    for (k, v) in p.as_dict().unwrap().iter().filter(|(k, _)| *k != "user" && *k != "hostname") {
-        first.insert(k.clone(), v.clone());
-    }
-    first.insert("stage".into(), Py::Str("disk".into()));
-    Py::Dict(first).dumps()
 }
 
 #[test]

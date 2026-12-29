@@ -13,6 +13,7 @@ use install_system::install::Host;
 use install_system::py::R;
 use install_system::pyjson::{dict, int, s, Py};
 use install_system::sys::{Clock, Job, Output, System};
+use install_system::updates::News;
 use install_system::Env;
 
 pub const GB: i128 = 1024 * 1024 * 1024;
@@ -298,8 +299,8 @@ pub struct Fake {
     pub mirror: Mirror,
     /// the made-up clock (milliseconds): each program takes TICK, the copy COPY_MS
     pub clock: Arc<AtomicU64>,
-    /// told when the program says this line
-    pub on_line: Option<(String, std::sync::mpsc::Sender<()>)>,
+    /// what `--updates` is told when it says this line, one after the other
+    pub on_line: Vec<(String, std::sync::mpsc::Sender<News>, Vec<News>)>,
     /// told when the program says READY (a test's stand-in for the window, sending the rest of the plan)
     pub on_ready: Option<std::sync::mpsc::Sender<()>>,
     /// the window's end of standard input, closed when this program runs (a test's stand-in for the window closing then)
@@ -452,7 +453,7 @@ impl Fake {
             beside: Default::default(),
             mirror: Mirror { offline: false, medium_old: false, synced: false, avail: 8 * GB },
             clock: Arc::new(AtomicU64::new(1_000_000)),
-            on_line: None,
+            on_line: vec![],
             on_ready: None,
             hang_up: None,
             output_closes_with_hang_up: false,
@@ -1270,8 +1271,9 @@ impl System for Fake {
             self.beside.lock().unwrap().push(line.split(' ').take(2).collect::<Vec<_>>().join(" "));
         }
         self.out_at.push(self.clock.load(Ordering::SeqCst));
-        if let Some((_, tx)) = self.on_line.take_if(|(l, _)| l == line) {
-            let _ = tx.send(());
+        if self.on_line.first().is_some_and(|(l, ..)| l == line) {
+            let (_, tx, news) = self.on_line.remove(0);
+            news.into_iter().for_each(|n| tx.send(n).unwrap());
         }
         if line == "READY" {
             self.at_ready = Some((self.calls.len(), self.nvram.clone()));
@@ -1482,4 +1484,17 @@ pub fn sd_beside_windows() -> String {
                 {"part": "new:2", "mount": "/", "format": "btrfs"}]"#,
         ),
     ])
+}
+
+/// D1 of the faster install: the Disk page's confirmation sends the first part, steps 1 to 7 run while the person answers the
+/// rest, and Install sends the whole plan.
+pub fn first_part(full: &str) -> String {
+    use install_system::pyjson::{Dict, Py};
+    let p = install_system::pyjson::loads(full, 20).unwrap();
+    let mut first = Dict::default();
+    for (k, v) in p.as_dict().unwrap().iter().filter(|(k, _)| *k != "user" && *k != "hostname") {
+        first.insert(k.clone(), v.clone());
+    }
+    first.insert("stage".into(), Py::Str("disk".into()));
+    Py::Dict(first).dumps()
 }

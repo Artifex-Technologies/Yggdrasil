@@ -208,6 +208,8 @@ shots() {
     shot installer-summary-battery      desktop app yggdrasil-installer --demo summary-battery
     shot installer-summary-battery-light desktop app yggdrasil-installer --demo summary-battery
     shot installer-summary-started      desktop app yggdrasil-installer --demo summary-started
+    shot installer-summary-updates      desktop app yggdrasil-installer --demo summary-updates
+    shot installer-summary-updates-waiting desktop app yggdrasil-installer --demo summary-updates-waiting
     shot installer-installing           desktop app yggdrasil-installer --demo installing
     shot installer-done                 desktop app yggdrasil-installer --demo done
     shot installer-failed               desktop app yggdrasil-installer --demo failed

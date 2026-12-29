@@ -5,8 +5,10 @@
 //! The install starts it beside itself once the new system's file systems are mounted (`Ctx::start_updates`), in a process
 //! namespace of its own: pacman's downloader and gpg-agent outlive a pacman that is ended, and either would keep the new
 //! system mounted and its encryption open. In that namespace this program is the first process, so all of them end with it.
-//! On its standard input come the choices (one line of JSON, as for `--prefetch`), then one line once the new system's own
-//! package database is whole (the end of step 6). When that input closes, it ends at once, whatever it is doing; so it also
+//! On its standard input come the choices (one line of JSON, as for `--prefetch`), then `whole` once the new system's own
+//! package database is whole (the end of step 6), and the choices again whenever the person changed them on a page: the
+//! install program passes them on (`told`). Then what they need more is fetched, too; until that is in, what was ready stays
+//! ready. When that input closes, it ends at once, whatever it is doing; so it also
 //! ends when the install is killed.
 //!
 //! What is fetched is what `pacman -Su` and the chosen packages would take, with fresh lists, in a private database in the new
@@ -17,7 +19,7 @@
 //! than the medium would fail. They go into a private copy of the live system's keyring.
 //!
 //! Lines: `UPDATES n total bytes total_bytes` (packages and bytes that are in), then `UPDATES READY` (all are in and checked)
-//! or `UPDATES OFF why`.
+//! or `UPDATES OFF why`; and from the install itself `UPDATES INSTALLED` once they are in the new system.
 //!
 //! When all are in and checked, they go into the new system as the first thing of step 8 (`Ctx::install_updates`): what was not
 //! chosen is removed, then one `pacman -Su` with the chosen browsers, without a network and in a process namespace. pacman
@@ -37,6 +39,7 @@ use crate::install::{copy_keyring, stop, Ctx, Work};
 use crate::prefetch::wanted;
 use crate::py::{self, Fail, R};
 use crate::pyjson::{dict, Py};
+use crate::sys::Beside;
 
 /// In the new system: the private database, its pacman.conf and the packages.
 pub const FOLDER: &str = "/var/cache/yggdrasil-install-updates";
@@ -143,7 +146,61 @@ const UPDATED: f64 = 0.5;
 /// When they broke off: until where steps 4 to 7 go the second time, by the time each took in a VM.
 const AGAIN: [f64; 4] = [0.51, 0.65, 0.74, 0.8];
 
+/// What the install tells `--updates` while it runs.
+#[derive(Debug, PartialEq)]
+pub enum News {
+    /// The new system's own package database is whole.
+    Whole,
+    /// The choices as they are now, a line of JSON.
+    Choices(String),
+}
+
+impl News {
+    pub fn of(line: &str) -> News {
+        if line == "whole" {
+            News::Whole
+        } else {
+            News::Choices(line.into())
+        }
+    }
+}
+
+enum Fetched {
+    All,
+    Not,
+    News(News),
+}
+
+/// The running `--updates`, for the install and for the thread that reads the window's lines.
+pub(crate) type Fetching = std::sync::Arc<std::sync::Mutex<Option<Box<dyn Beside>>>>;
+
+fn lock(fetching: &Fetching) -> std::sync::MutexGuard<'_, Option<Box<dyn Beside>>> {
+    fetching.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A line of the window's that only has new choices (`"stage": "choices"`) is passed on to `--updates`; whether it was one.
+pub(crate) fn told(fetching: &Fetching, line: &str) -> bool {
+    let Ok(plan) = crate::read_plan(line.trim().as_bytes()) else { return false };
+    if plan.at("stage").as_str() != Some("choices") {
+        return false;
+    }
+    if let Some(running) = lock(fetching).as_mut() {
+        running.tell(&choices_of(&plan));
+    }
+    true
+}
+
+/// Only what decides the packages: never a password.
+fn choices_of(plan: &Py) -> String {
+    dict(["browsers", "extras"].into_iter().filter_map(|k| Some((k, plan.get(k)?.clone()))).collect()).dumps()
+}
+
 const NO_PACKAGE: &str = "a package could not be downloaded or checked";
+
+/// How much the files in `dir` are together.
+fn bytes_of(dir: &str) -> i128 {
+    py::listdir(dir).unwrap_or_default().iter().filter_map(|f| file_length(&py::join(dir, f))).sum()
+}
 
 impl Ctx<'_> {
     fn updates_pacman(&self, dir: &str, args: &[&str]) -> Vec<String> {
@@ -224,13 +281,13 @@ impl Ctx<'_> {
         Ok(wanted(choices, &self.os, &mut |x: &str| have.contains(x)))
     }
 
-    /// Room for what is missing; `copying`: the new system is not whole yet, and what its copy still takes counts as taken.
-    fn updates_room(&mut self, dir: &str, items: &[Item], copying: bool) -> R<bool> {
+    /// Room for so many `bytes` more; `copying`: the new system is not whole yet, and what its copy still takes counts as taken.
+    fn updates_room(&mut self, dir: &str, bytes: i128, copying: bool) -> R<bool> {
         let r = self.sys.run(&["df", "--output=avail,used", "-B1", dir].map(String::from), None)?;
         let numbers: Vec<i128> = r.stdout.lines().nth(1).unwrap_or("").split_whitespace().filter_map(|w| w.parse().ok()).collect();
         let [avail, used] = numbers[..] else { return Ok(false) };
         let copy = if copying { (installed_size(&py::join(&self.host.pacman_db, "local")) - used).max(0) } else { 0 };
-        Ok(items.iter().filter(|i| !i.have).map(|i| i.size).sum::<i128>() + copy + MARGIN <= avail)
+        Ok(bytes + copy + MARGIN <= avail)
     }
 
     /// One batch, whole and checked, or not.
@@ -254,8 +311,8 @@ impl Ctx<'_> {
         Ok(code == 0)
     }
 
-    /// Everything on the list; `Ok(None)`: the new system became whole meanwhile (`system`), and the list has to be made anew.
-    fn updates_fetch(&mut self, dir: &str, mut items: Vec<Item>, new_keys: &mut bool, system: Option<&Receiver<()>>) -> R<Option<bool>> {
+    /// Everything on the list, unless `news` comes between two batches.
+    fn updates_fetch(&mut self, dir: &str, mut items: Vec<Item>, new_keys: &mut bool, news: &Receiver<News>) -> R<Fetched> {
         self.say("UPDATES", &count(&items, 0))?;
         let (first, rest): (Vec<Item>, Vec<Item>) = items.iter().cloned().partition(is_keyring);
         let first = batches(&first);
@@ -264,21 +321,21 @@ impl Ctx<'_> {
             if n == keyrings && std::mem::take(new_keys) {
                 self.new_keys(dir, &items)?;
             }
-            if system.is_some_and(|s| s.try_recv().is_ok()) {
-                return Ok(None);
+            if let Ok(news) = news.try_recv() {
+                return Ok(Fetched::News(news));
             }
             if !self.tries(&mut |me| me.updates_batch(dir, &items, &batch))? {
-                return Ok(Some(false));
+                return Ok(Fetched::Not);
             }
             for item in items.iter_mut().filter(|i| batch.iter().any(|b| b.name == i.name)) {
                 item.have = true;
             }
             self.say("UPDATES", &count(&items, 0))?;
         }
-        Ok(Some(true))
+        Ok(Fetched::All)
     }
 
-    fn updates_run(&mut self, choices: &Py, dir: &str, system: &Receiver<()>) -> R<Off> {
+    fn updates_run(&mut self, mut choices: Py, dir: &str, news_in: &Receiver<News>) -> R<Off> {
         if self.sys.euid() != 0 {
             return Ok(Some("it needs root"));
         }
@@ -291,57 +348,85 @@ impl Ctx<'_> {
         if !self.tries(&mut |me| Ok(me.sys.run(&sync, None)?.code == 0))? {
             return Ok(Some("the package mirrors could not be reached"));
         }
-        let mut copying = true;
+        // what was fetched while the person was still on the first pages. Once only: the install can begin with what is ready
+        // while a later list is worked through, and a package being written again would be cut off
+        let prefetched = bytes_of(&py::join(&self.host.prefetch, "pkg"));
+        if self.updates_room(dir, prefetched, true)? {
+            self.copy_prefetched(&py::join(dir, "pkg"))?;
+        }
+        let mut whole = false;
         let mut new_keys = true;
         loop {
-            let mut names = self.updates_chosen(dir, choices)?;
+            let names = self.updates_chosen(dir, &choices)?;
+            let mut asked = names.clone();
             let r = loop {
                 let mut args = vec!["-Sup", "--print-format", FORMAT];
-                args.extend(names.iter().map(String::as_str));
+                args.extend(asked.iter().map(String::as_str));
                 let r = self.sys.run(&self.updates_pacman(dir, &args), None)?;
                 // a chosen package the mirrors do not have: the updates alone
-                if r.code == 0 || names.is_empty() {
+                if r.code == 0 || asked.is_empty() {
                     break r;
                 }
-                names.clear();
+                asked.clear();
             };
             if r.code != 0 {
                 return Ok(Some("the updates could not be worked out"));
             }
             let pkg = py::join(dir, "pkg");
             let items = listed(&r.stdout, &|file| file_length(&py::join(&pkg, file)));
-            if !self.updates_room(dir, &items, copying)? {
+            let missing = items.iter().filter(|i| !i.have).map(|i| i.size).sum();
+            if !self.updates_room(dir, missing, !whole)? {
                 return Ok(Some("there is not enough room on the disk"));
             }
-            match self.updates_fetch(dir, items, &mut new_keys, copying.then_some(system))? {
-                Some(false) => return Ok(Some(NO_PACKAGE)),
-                Some(true) if !copying => {
+            let news = match self.updates_fetch(dir, items, &mut new_keys, news_in)? {
+                Fetched::Not => return Ok(Some(NO_PACKAGE)),
+                Fetched::News(news) => Some(news),
+                Fetched::All if whole => {
                     // all of them once more as one update: every signature and checksum
                     let mut args = vec!["-Suw"];
-                    args.extend(names.iter().map(String::as_str));
+                    args.extend(asked.iter().map(String::as_str));
                     if self.sys.run(&self.updates_pacman(dir, &args), None)?.code != 0 {
                         return Ok(Some(NO_PACKAGE));
                     }
-                    py::write_text(&py::join(dir, READY), &names.iter().map(|n| format!("{n}\n")).collect::<String>())?;
+                    let (ready, part) = (py::join(dir, READY), py::join(dir, "ready.part"));
+                    py::write_text(&part, &asked.iter().map(|n| format!("{n}\n")).collect::<String>())?;
+                    std::fs::rename(&part, &ready).map_err(|e| py::oserror(&e, &ready))?;
                     self.say("UPDATES", "READY")?;
-                    return Ok(None);
+                    None
                 }
                 // the first list is in; the second needs the new system's own database
-                Some(true) if system.recv().is_err() => return Ok(None),
-                _ => {}
+                Fetched::All => None,
+            };
+            // with all of it in, only what changes the list makes it anew
+            let complete = news.is_none();
+            let mut next = news;
+            loop {
+                match next.take().or_else(|| news_in.recv().ok()) {
+                    None => return Ok(None),
+                    Some(News::Whole) => {
+                        whole = true;
+                        let local = py::join(&py::join(dir, "db"), "local");
+                        std::fs::remove_file(&local).map_err(|e| py::oserror(&e, &local))?;
+                        py::symlink(&format!("{}/var/lib/pacman/local", self.os.target), &local)?;
+                        break;
+                    }
+                    Some(News::Choices(line)) => {
+                        if let Ok(new) = crate::read_plan(line.as_bytes()) {
+                            choices = new;
+                        }
+                        if !complete || self.updates_chosen(dir, &choices)? != names {
+                            break;
+                        }
+                    }
+                }
             }
-            copying = false;
-            let local = py::join(&py::join(dir, "db"), "local");
-            std::fs::remove_file(&local).map_err(|e| py::oserror(&e, &local))?;
-            py::symlink(&format!("{}/var/lib/pacman/local", self.os.target), &local)?;
         }
     }
 
-    /// The whole --updates run (see the module's text); `system` gets one message once the new system's database is whole. The
-    /// exit code.
-    pub fn updates(&mut self, choices: &Py, system: &Receiver<()>) -> R<i32> {
+    /// The whole --updates run (see the module's text); `news`: what comes on standard input later. The exit code.
+    pub fn updates(&mut self, choices: Py, news: &Receiver<News>) -> R<i32> {
         let dir = format!("{}{FOLDER}", self.os.target);
-        let why = match self.updates_run(choices, &dir, system) {
+        let why = match self.updates_run(choices, &dir, news) {
             Ok(None) => return Ok(0),
             Ok(Some(why)) => why.to_string(),
             Err(Fail::Stop(m) | Fail::Crash(m)) => format!("unexpected: {m}"),
@@ -359,15 +444,14 @@ impl Ctx<'_> {
         if !self.live_keyring_ready()? {
             return self.say("UPDATES", "OFF the live system's package keyring is not made yet");
         }
-        // only what decides the packages: never a password
-        let choices = ["browsers", "extras"].into_iter().filter_map(|k| Some((k, plan.get(k)?.clone()))).collect();
         let program = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let argv = ["unshare", "--pid", "--fork", "--mount-proc", &program, "--updates"].map(String::from);
         match self.sys.beside(&argv) {
             Ok(mut running) => {
-                running.tell(&dict(choices).dumps());
-                self.fetching = Some(running);
-                Ok(())
+                running.tell(&choices_of(plan));
+                *lock(&self.fetching) = Some(running);
+                // the window may tell of new choices from now on
+                self.say("UPDATES", "0 0 0 0")
             }
             Err(Fail::Stop(m) | Fail::Crash(m)) => self.say("INFO", &format!("the updates are not fetched: {m}")),
         }
@@ -375,14 +459,15 @@ impl Ctx<'_> {
 
     /// The new system's own package database is whole (the end of step 6).
     pub(crate) fn updates_system_whole(&mut self) {
-        if let Some(running) = &mut self.fetching {
+        if let Some(running) = lock(&self.fetching).as_mut() {
             running.tell("whole");
         }
     }
 
     /// Ends `--updates` and waits until everything it started is gone.
     pub(crate) fn end_updates(&mut self) {
-        if let Some(mut running) = self.fetching.take() {
+        let running = lock(&self.fetching).take();
+        if let Some(mut running) = running {
             running.end();
             if !py::isfile(&self.t(&py::join(FOLDER, READY))) {
                 self.drop_updates();
@@ -409,27 +494,25 @@ impl Ctx<'_> {
         let from = std::time::SystemTime::now();
         // how long pacman's log is when the updates' own pacman starts (the removals before it write there too)
         let mut before = None;
-        let took = match self.timed("updates (pacman -Su)", |me| me.updates_transaction(p, &ready, &mut before)) {
+        let took = self.timed("updates (pacman -Su)", |me| me.updates_transaction(p, &ready, &mut before));
+        // pacman writes this line after its checks, right before the first change
+        let started = before.is_some_and(|before| {
+            let log = std::fs::read(self.t(PACMAN_LOG)).unwrap_or_default();
+            String::from_utf8_lossy(log.get(before..).unwrap_or(&log)).contains("transaction started")
+        });
+        let took = match took {
             Ok(packages) => Took::All(packages),
-            // pacman writes this line after its checks, right before the first change
-            Err(Fail::Stop(why) | Fail::Crash(why)) => {
-                let started = before.is_some_and(|before| {
-                    let log = std::fs::read(self.t(PACMAN_LOG)).unwrap_or_default();
-                    String::from_utf8_lossy(log.get(before..).unwrap_or(&log)).contains("transaction started")
-                });
-                if started {
-                    Took::Some(why)
-                } else {
-                    Took::None(why)
-                }
-            }
+            Err(Fail::Stop(why) | Fail::Crash(why)) if started => Took::Some(why),
+            Err(Fail::Stop(why) | Fail::Crash(why)) => Took::None(why),
         };
         let broke_off = match took {
-            Took::All(packages) => match self.after_updates(work, secure_boot, from) {
+            // a medium with nothing newer to be had has nothing to check
+            Took::All(packages) => match if started { self.after_updates(work, secure_boot, from) } else { Ok(()) } {
                 Ok(()) => {
                     self.synced = true;
                     self.keep_for_later(p)?;
                     self.say("INFO", &format!("the updates are installed ({packages} packages)"))?;
+                    self.say("UPDATES", "INSTALLED")?;
                     None
                 }
                 Err(Fail::Stop(m) | Fail::Crash(m)) => Some(m),

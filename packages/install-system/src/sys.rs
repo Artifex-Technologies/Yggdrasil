@@ -36,7 +36,7 @@ pub struct Output {
 }
 
 /// A program running beside this one (`System::beside`).
-pub trait Beside {
+pub trait Beside: Send {
     /// A line on its standard input. Nothing happens when it has ended.
     fn tell(&mut self, line: &str);
     /// Closes its standard input and waits until it has ended.

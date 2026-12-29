@@ -234,30 +234,38 @@ impl Ctx<'_> {
     /// Before the install's own pacman: the packages fetched beforehand go into the new system's package cache, where pacman
     /// takes them (checking each one's signature) instead of downloading them again.
     pub fn use_prefetched(&mut self) -> R<()> {
-        let from = py::join(&self.host.prefetch, "pkg");
-        if !py::isdir(&from) {
+        let n = self.copy_prefetched(&format!("{}/var/cache/pacman/pkg", self.os.target))?;
+        if n == 0 {
             return Ok(());
-        }
-        let to = format!("{}/var/cache/pacman/pkg", self.os.target);
-        let files: Vec<String> = py::listdir(&from)?.into_iter().filter(|f| f.contains(".pkg.tar.") && !f.ends_with(".part")).collect();
-        if files.is_empty() {
-            return Ok(());
-        }
-        py::makedirs(&to)?;
-        let mut n = 0;
-        for f in &files {
-            let src = py::join(&from, f);
-            // plain files only: never a link out of the folder
-            if std::fs::symlink_metadata(&src).is_ok_and(|m| m.file_type().is_file()) {
-                std::fs::copy(&src, py::join(&to, f)).map_err(|e| py::oserror(&e, f))?;
-                n += usize::from(!f.ends_with(".sig"));
-            }
-            self.still_working()?;
         }
         self.say(
             "INFO",
             &if n == 1 { "1 package was fetched beforehand".to_string() } else { format!("{n} packages were fetched beforehand") },
         )
+    }
+
+    /// The packages fetched beforehand into the folder `to`; how many.
+    pub(crate) fn copy_prefetched(&mut self, to: &str) -> R<usize> {
+        let from = py::join(&self.host.prefetch, "pkg");
+        if !py::isdir(&from) {
+            return Ok(0);
+        }
+        let files: Vec<String> = py::listdir(&from)?.into_iter().filter(|f| f.contains(".pkg.tar.") && !f.ends_with(".part")).collect();
+        if files.is_empty() {
+            return Ok(0);
+        }
+        py::makedirs(to)?;
+        let mut n = 0;
+        for f in &files {
+            let src = py::join(&from, f);
+            // plain files only: never a link out of the folder
+            if std::fs::symlink_metadata(&src).is_ok_and(|m| m.file_type().is_file()) {
+                std::fs::copy(&src, py::join(to, f)).map_err(|e| py::oserror(&e, f))?;
+                n += usize::from(!f.ends_with(".sig"));
+            }
+            self.still_working()?;
+        }
+        Ok(n)
     }
 }
 

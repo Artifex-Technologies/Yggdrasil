@@ -95,6 +95,10 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
 
     ![The Summary page while the system is still copied](../assets/screenshots/installer-summary-started.png)
 
+    ![The Install click while updates are still on their way](../assets/screenshots/installer-summary-updates.png)
+
+    ![Waiting for the updates](../assets/screenshots/installer-summary-updates-waiting.png)
+
     ![The Installing page](../assets/screenshots/installer-installing.png)
 
     ![The Done page](../assets/screenshots/installer-done.png)
@@ -673,7 +677,11 @@ yet.
   is deleted.
   - Its standard input has the choices on the first line, as for `--prefetch`, and a second line once step 6 is done: from then
     on the list is worked out against the new system's own package database, without what step 6 removed. When its standard
-    input closes, it ends at once.
+    input closes, it ends at once. A later line may have the choices again: the browsers and optional parts are chosen after the
+    Disk page. The window sends them to the install as `{"stage": "choices", "browsers": [...], "extras": [...]}` before the
+    whole plan, but only once the install has said an `UPDATES` line, so an older install program never gets a line it does not
+    know. What they need more is fetched, too; meanwhile the updates that were ready stay ready. What `--prefetch` had already
+    fetched is used, and the window does not run it while the updates are fetched.
   - It runs in a process namespace of its own (`unshare --pid`). pacman's downloader and gpg-agent go on after a pacman that is
     ended, and would keep the new disk busy; in the namespace they end with it.
   - The keyring packages come first, and their keys go into the private keyring: a package signed with a key newer than the
@@ -683,7 +691,14 @@ yet.
     with 2 GB to spare; until the end of step 6 the installed size of the live system counts as taken. A download that fails
     is tried three times, ten seconds apart.
   - It says `UPDATES n total bytes total_bytes` (packages and bytes that are in; also every two seconds while pacman loads),
-    then `UPDATES READY` or `UPDATES OFF why`. The window does not show these lines.
+    then `UPDATES READY` or `UPDATES OFF why`. The install says `UPDATES 0 0 0 0` when it starts it, and `UPDATES INSTALLED`
+    once they are in the new system. The window shows how far they are on the Summary. When some are still missing at the
+    Install click, it asks: how much is left and about how long that takes at the speed of the last half minute, and **Wait for
+    the updates** or **Install now, update after the first start**. While it waits, that second way stays open; the install begins
+    by itself when they are ready or cannot be had. The install program notices nothing of it: it gets the whole plan later. The
+    Done page says in one line whether they are in. `--demo summary-updates` and `summary-updates-waiting` show the question.
+    Tests: `the_install_click_waits_for_updates_only_when_it_is_asked_to`, `enter_never_skips_the_updates`,
+    `choices_made_later_are_fetched_too`.
   - After `UPDATES READY` the updates go into the new system as the first thing of step 8. What was not chosen is removed, then
     one `pacman -Su` runs in the new system with the chosen browsers, the fetched lists and the private keyring, in an empty
     network namespace: all of the updates or none. The packages of chosen optional parts, which are installed at the first

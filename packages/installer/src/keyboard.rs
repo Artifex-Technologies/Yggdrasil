@@ -4,7 +4,7 @@
 
 use eframe::egui::{self, Id, Key, Response, UiBuilder};
 
-use super::{App, CloseAsk, Field, Page};
+use super::{updates, App, CloseAsk, Field, Page};
 
 /// What the keyboard is meant for.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -72,6 +72,7 @@ pub struct View {
     failed: bool,
     erase: bool,
     close: Option<CloseAsk>,
+    updates: Option<updates::Ask>,
     checking: bool,
 }
 
@@ -84,6 +85,7 @@ impl App {
             failed: self.failed.is_some(),
             erase: self.confirm_erase,
             close: self.close_ask,
+            updates: self.updates.ask,
             checking: self.disk_check.is_some(),
         };
         let was = self.view.replace(now).unwrap_or(View { failed: !now.failed, ..now });
@@ -91,7 +93,7 @@ impl App {
             return;
         }
         let held = ctx.memory(|m| m.focused());
-        let asks = |v: &View| v.erase || v.close.is_some();
+        let asks = |v: &View| v.erase || v.close.is_some() || v.updates.is_some();
         let stop = if asks(&now) {
             if !asks(&was) {
                 self.before_question = held;
@@ -99,7 +101,7 @@ impl App {
             Stop::Answer
         } else if (was.page, was.failed) != (now.page, now.failed) {
             Stop::First
-        } else if let Some(id) = self.before_question.take().filter(|_| was.close.is_some()) {
+        } else if let Some(id) = self.before_question.take().filter(|_| was.close.is_some() || was.updates.is_some()) {
             Stop::Before(id)
         } else if was.erase {
             Stop::Next
@@ -399,7 +401,11 @@ mod tests {
         Browsers: [("browsers", "Vivaldi", &["Back", "Next"])],
         Extras: [("extras", "Sarina", &["Back", "Next"])],
         // never Install, and never Restart now
-        Summary: [("summary", "Back", &["Back", "Install"])],
+        Summary: [
+            ("summary", "Back", &["Back", "Install"]),
+            ("summary-updates", "Wait for the updates", &["Wait for the updates", "Install now, update after the first start"]),
+            ("summary-updates-waiting", "Back to the Summary", &["Back to the Summary", "Install now, update after the first start"]),
+        ],
         Installing: [("installing", "", &[]), ("failed", "Save the log", &["Back"])],
         Done: [("done", "Save the log", &["Restart now"])],
     }
@@ -492,7 +498,7 @@ mod tests {
             w.press(Key::Enter);
         }
         let mut stops = w.walk(&mut wrong);
-        if w.app.confirm_erase || w.app.close_ask.is_some() {
+        if w.app.confirm_erase || w.app.close_ask.is_some() || w.app.updates.ask.is_some() {
             if stops != foot {
                 wrong.push(format!("Tab goes {stops:?}, not only {foot:?}"));
             }
@@ -603,6 +609,31 @@ mod tests {
         w.app.disk_problem = Some("the medium is damaged".into());
         w.settle();
         assert_eq!(w.at(), "Sample NVMe 1TB, 1.0 TB");
+    }
+
+    /// The question about missing updates: the keyboard is at the answer that skips nothing, before and while it is waited for;
+    /// Escape and Back return to the Summary, and only "Install now" installs without them.
+    #[test]
+    fn enter_never_skips_the_updates() {
+        let now = "Install now, update after the first start";
+        let mut w = Window::page("summary-updates");
+        assert_eq!(w.at(), "Wait for the updates");
+        w.press(Key::Enter);
+        assert_eq!((w.app.updates.ask, w.at().as_str()), (Some(updates::Ask::Waiting), "Back to the Summary"));
+        w.press(Key::Enter);
+        assert_eq!(w.app.updates.ask, None);
+        for page in ["summary-updates", "summary-updates-waiting"] {
+            let mut w = Window::page(page);
+            w.press(Key::Escape);
+            assert_eq!((w.app.updates.ask, w.app.updates.left_out), (None, false));
+            let mut w = Window::page(page);
+            // (nothing is sent to: the page says so)
+            w.app.demo = false;
+            w.go_to(now);
+            w.press(Key::Enter);
+            assert_eq!((w.app.updates.ask, w.app.updates.left_out, w.app.page == Page::Installing), (None, true, true));
+            assert!(w.app.updates.done_line().is_some_and(|l| l.contains("not installed")));
+        }
     }
 
     /// Enter held down is pressed once: held on Next it opens the next page and no more, and the Summary opens at Back, so

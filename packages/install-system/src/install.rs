@@ -12,7 +12,7 @@ use crate::progress::{Progress, QUIET_MS};
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
 use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
 use crate::secure_boot::{self, Decision};
-use crate::sys::{Beside, Job, Output, System};
+use crate::sys::{Job, Output, System};
 use crate::timing::{self, Timing};
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
@@ -202,7 +202,7 @@ pub struct Ctx<'a> {
     /// thread that reads the rest, and the install stops before its next step instead of going on unseen until READY.
     pub hung_up: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// `--updates`, running beside the install (updates.rs).
-    pub(crate) fetching: Option<Box<dyn Beside>>,
+    pub(crate) fetching: crate::updates::Fetching,
     /// The share of the followed step that the updates took: every later stretch lies behind it.
     pub(crate) updates_share: f64,
     /// Where ready_pacman copied package lists into the new system: forget_copied_lists takes them out again.
@@ -544,7 +544,7 @@ impl<'a> Ctx<'a> {
             progress: None,
             said: Default::default(),
             hung_up: None,
-            fetching: None,
+            fetching: Default::default(),
             updates_share: 0.0,
             copied_lists: vec![],
             synced: false,

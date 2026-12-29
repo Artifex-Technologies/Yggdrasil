@@ -170,23 +170,25 @@ pub fn prefetch_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, st
     }
 }
 
-/// `--updates`: the choices on the first line of `stdin`; a later line says that the new system's package database is whole. The
-/// end of `stdin` ends this program at once, and with it everything it started (it is its process namespace's first process).
+/// `--updates`: the choices on the first line of `stdin`; later lines say that the new system's package database is whole
+/// (`whole`), or have the choices anew. The end of `stdin` ends this program at once, and with it everything it started (it is its process namespace's first process).
 pub fn updates_main(mut stdin: Box<dyn std::io::BufRead + Send>, env: &Env, host: Host, sys: &mut dyn System) -> i32 {
     let mut line = String::new();
     let _ = stdin.read_line(&mut line);
-    let (tell, system) = std::sync::mpsc::channel();
+    let (tell, news) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        while stdin.read_line(&mut String::new()).is_ok_and(|n| n > 0) {
-            let _ = tell.send(());
+        let mut line = String::new();
+        while stdin.read_line(&mut line).is_ok_and(|n| n > 0) {
+            let _ = tell.send(updates::News::of(line.trim()));
+            line.clear();
         }
         std::process::exit(0);
     });
-    updates_with(&line, env, host, sys, &system)
+    updates_with(&line, env, host, sys, &news)
 }
 
-/// `--updates` with the choices' line in hand; `system` gets a message once the new system's package database is whole.
-pub fn updates_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, system: &std::sync::mpsc::Receiver<()>) -> i32 {
+/// `--updates` with the choices' line in hand; what comes later is in `news`.
+pub fn updates_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, news: &std::sync::mpsc::Receiver<updates::News>) -> i32 {
     let conf = conf::installer_integration(&host.integration_dirs.iter().map(String::as_str).collect::<Vec<_>>());
     let release = conf::os_release(&host.os_release);
     let os = match conf::configure(&conf, &release, env.sfs.as_deref(), env.target.as_deref()) {
@@ -195,7 +197,7 @@ pub fn updates_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, sys
     };
     let mut ctx = Ctx::new(os, host, sys);
     let code = match read_plan(line.trim().as_bytes()) {
-        Ok(choices) => ctx.updates(&choices, system),
+        Ok(choices) => ctx.updates(choices, news),
         Err(_) => ctx.say("UPDATES", "OFF the choices are not JSON").map(|()| 2),
     };
     code.unwrap_or_else(|e| traceback(ctx.sys, e))
@@ -368,11 +370,17 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
         // standard input closing without the rest (the window closed): the install stops before its next step (YGG-268)
         let hung_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         ctx.hung_up = Some(hung_up.clone());
+        let fetching = ctx.fetching.clone();
         // this thread only reads: it starts before the install's own mount namespace (own_mounts() moves the thread that
         // calls it, and what that thread starts later), so whatever it mounted or started would reach the live system
         std::thread::spawn(move || {
             let mut line = String::new();
             let _ = std::io::BufRead::read_line(&mut input, &mut line);
+            // choices changed on the pages meanwhile, for the updates' download (a pipe, written to here)
+            while updates::told(&fetching, &line) {
+                line.clear();
+                let _ = std::io::BufRead::read_line(&mut input, &mut line);
+            }
             if line.trim().is_empty() {
                 hung_up.store(true, std::sync::atomic::Ordering::SeqCst);
             }

@@ -3,7 +3,8 @@
 
 mod fake;
 
-use fake::{manual_plan, plan_with, sd_beside_windows, Disk, Fake, Live, GB};
+use fake::{first_part, manual_plan, plan_with, sd_beside_windows, Disk, Fake, Live, GB};
+use install_system::updates::News;
 use std::sync::mpsc;
 
 const CHOICES: &str = r#"{"browsers": ["vivaldi"], "extras": ["monitor"]}"#;
@@ -12,7 +13,7 @@ const CHOICES: &str = r#"{"browsers": ["vivaldi"], "extras": ["monitor"]}"#;
 fn updates(live: &Live, f: &mut Fake, whole: Option<&str>) -> i32 {
     std::fs::create_dir_all(format!("{}/var/lib/pacman/local", live.target())).unwrap();
     let (tell, system) = mpsc::channel();
-    f.on_line = whole.map(|line| (line.to_string(), tell));
+    f.on_line = whole.map(|line| (line.to_string(), tell, vec![News::Whole])).into_iter().collect();
     install_system::updates_with(CHOICES, &live.env, live.host.clone(), f, &system)
 }
 
@@ -104,6 +105,90 @@ fn why_nothing_is_fetched() {
     assert_eq!((why.as_str(), fetched(&f)), ("UPDATES OFF there is not enough room on the disk", false));
     let (why, f) = off(&|f| f.euid = 1000);
     assert_eq!((why.as_str(), f.calls.len()), ("UPDATES OFF it needs root", 0));
+}
+
+/// The browsers and optional parts are chosen after the Disk page, so after the download began: what they need more is fetched
+/// when they change, and only that; what was fetched while the first pages were answered is not fetched again.
+#[test]
+fn choices_made_later_are_fetched_too() {
+    let choices = |extras: &str| News::Choices(format!(r#"{{"browsers": ["vivaldi"], "extras": [{extras}]}}"#));
+    for prefetched in [false, true] {
+        let live = Live::new();
+        if prefetched {
+            let package = live.dir.path("prefetch/pkg/monitor-git-1-1-x86_64.pkg.tar.zst");
+            live.dir.write("prefetch/pkg/monitor-git-1-1-x86_64.pkg.tar.zst", "package");
+            live.dir.write("prefetch/pkg/half-1-1-x86_64.pkg.tar.zst.part", "pack");
+            // its copy is read-only, too: written a second time (the install may begin meanwhile) it would fail
+            let mut only_read = std::fs::metadata(&package).unwrap().permissions();
+            only_read.set_readonly(true);
+            std::fs::set_permissions(&package, only_read).unwrap();
+        }
+        std::fs::create_dir_all(format!("{}/var/lib/pacman/local", live.target())).unwrap();
+        let mut f = live.fake();
+        f.mirror.avail = 100 * GB;
+        let (tell, news) = mpsc::channel();
+        f.on_line.push(("UPDATES 4 4 416000000 416000000".into(), tell.clone(), vec![News::Whole]));
+        // the same choices again change nothing; then a part more, and a line that is no choices
+        f.on_line.push(("UPDATES READY".into(), tell, vec![choices(""), choices(r#""monitor""#), News::of("nonsense")]));
+        assert_eq!(install_system::updates_with("{}", &live.env, live.host.clone(), &mut f, &news), 0, "{:?}", f.out);
+        let asked = asked(&f);
+        let ready = asked.iter().position(|a| a == "-Suw").expect("the updates alone are ready first");
+        let fetched: Vec<&String> = asked[ready..].iter().filter(|a| a.starts_with("-Swdd")).collect();
+        assert_eq!(fetched, if prefetched { vec![] } else { vec!["-Swdd extra/monitor-git"] }, "{asked:?}");
+        let last = asked.iter().rfind(|a| a.starts_with("-S")).unwrap();
+        assert_eq!(last, "-Suw monitor-git", "all of them checked once more: {asked:?}");
+        assert_eq!(f.out.iter().filter(|l| *l == "UPDATES READY").count(), 2);
+        assert_eq!(live.read(&format!("{FOLDER}/ready")), "monitor-git\n");
+        assert!(
+            there(&live, &format!("{FOLDER}/pkg/monitor-git-1-1-x86_64.pkg.tar.zst"))
+                && !there(&live, &format!("{FOLDER}/pkg/half-1-1-x86_64.pkg.tar.zst.part"))
+        );
+    }
+}
+
+/// The copy of the system comes first: what was fetched beforehand waits in memory when the disk has no room for it, too.
+#[test]
+fn what_was_fetched_beforehand_does_not_fill_the_disk() {
+    for (avail, there_too) in [(3, false), (5, true)] {
+        let live = Live::new();
+        live.dir.write("prefetch/pkg/something-1-1-x86_64.pkg.tar.zst", "");
+        let package = live.dir.path("prefetch/pkg/something-1-1-x86_64.pkg.tar.zst");
+        std::fs::File::options().write(true).open(package).unwrap().set_len(2 * GB as u64).unwrap();
+        let mut f = live.fake();
+        f.mirror.avail = avail * GB;
+        updates(&live, &mut f, None);
+        assert_eq!(there(&live, &format!("{FOLDER}/pkg/something-1-1-x86_64.pkg.tar.zst")), there_too, "{avail} GB: {:?}", f.out);
+    }
+}
+
+/// The window's lines before the Install click: new choices go to the download, the whole plan to the install; without a
+/// download such a line is no reason to stop.
+#[test]
+fn the_window_s_choices_reach_the_download() {
+    use std::io::Write;
+    for keyring in [true, false] {
+        let live = Live::new();
+        wants_updates(&live);
+        let mut f = live.fake();
+        f.live_keyring = keyring;
+        let (ready_tx, ready_rx) = mpsc::channel();
+        f.on_ready = Some(ready_tx);
+        let full = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\"")]);
+        let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+        window.write_all(format!("{}\n", first_part(&full)).as_bytes()).unwrap();
+        let person = std::thread::spawn(move || {
+            ready_rx.recv().unwrap();
+            for line in [r#"{"stage": "choices", "browsers": ["vivaldi"], "password": "x"}"#, &full] {
+                window.write_all(format!("{line}\n").as_bytes()).unwrap();
+            }
+            window
+        });
+        assert_eq!(live.run_from(&mut f, Box::new(ours)), 0, "{:?}", f.out);
+        drop(person.join().unwrap());
+        let told: Vec<String> = beside(&f).into_iter().filter(|e| e.starts_with("told")).collect();
+        let expected = [r#"told {"browsers": ["firefox"]}"#, "told whole", r#"told {"browsers": ["vivaldi"]}"#];
+        assert_eq!(told, if keyring { expected.to_vec() } else { vec![] });
+    }
 }
 
 /// The live system's packages, as pacman lists them, take more room than is free: the copy is still going to take it.
@@ -301,6 +386,19 @@ fn the_updates_are_one_transaction_without_a_network_after_what_was_not_chosen_i
     assert_eq!(live.read("var/lib/pacman/sync/core.db"), "today's core list", "the system is as new as its lists");
     assert!(!there(&live, FOLDER) && !std::path::Path::new(&live.dir.path("updates")).exists());
     assert!(said(&f, "WARN").is_empty(), "{:?}", f.out);
+}
+
+/// pacman had nothing to do: no start-up image is made again for it.
+#[test]
+fn a_medium_without_anything_newer_is_left_alone() {
+    let (live, mut f) = ready(true);
+    f.answers.push((argv(&SU), " there is nothing to do\n".into()));
+    f.during.push((argv(&SU), |target| {
+        fake::set_time(&format!("{target}/{UKI}"), std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+    assert_eq!((count(&f, "mkinitcpio"), said(&f, "WARN").len()), (2, 0), "{:?}", f.out);
+    assert!(f.out.contains(&"UPDATES INSTALLED".to_string()));
 }
 
 #[test]

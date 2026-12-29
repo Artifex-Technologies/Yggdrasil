@@ -203,6 +203,14 @@ pub fn demo_snapshot() -> Snapshot {
         private_wifi: true,
     }
 }
+
+/// The same computer with its first network joined (`--demo summary-updates`).
+pub fn demo_joined() -> Snapshot {
+    let mut s = demo_snapshot();
+    s.devices.iter_mut().filter(|d| d.kind == "wifi").for_each(|d| d.state = "connected".into());
+    s.networks[0].in_use = true;
+    s
+}
 fn demo_rescan() {
     std::thread::sleep(Duration::from_millis(600));
 }
