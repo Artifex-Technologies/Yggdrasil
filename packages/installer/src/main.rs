@@ -75,6 +75,8 @@ struct Browser {
     note: String,
     /// Chosen to start with.
     chosen: bool,
+    /// This medium carries all of its `packages`: it needs no internet.
+    here: bool,
 }
 
 /// An optional part the operating system offers on one page (its installer integration's `extras` file): Labyrinth's AI and
@@ -95,11 +97,37 @@ struct Extra {
     /// The languages (`chosen_if_language`: "ja", "zh") it is chosen for as well, whenever the language or the keyboard is set to
     /// one of them.
     languages: Vec<String>,
+    /// This medium carries it (`chosen_if_exists`): it needs no internet.
+    here: bool,
+}
+
+/// Whether an optional part is for a laptop only: every rule of its `chosen_if_machine` asks for a battery or a tablet switch.
+fn for_laptops(e: &serde_json::Value) -> bool {
+    let rule = &e["chosen_if_machine"];
+    let rules = rule.as_array().map_or(std::slice::from_ref(rule), Vec::as_slice);
+    !rules.is_empty() && rules.iter().all(|r| r["battery"] == true || r["tablet_switch"] == true)
+}
+
+/// What is said of a browser or an optional part: its note, and without a connection that it needs one when it does.
+fn note_of(note: &str, here: bool, online: bool) -> String {
+    let stop = if note.is_empty() || note.ends_with(['.', '!', '?', ')']) { "" } else { "." };
+    if here || online {
+        note.to_string()
+    } else {
+        format!("{note}{stop} Needs the internet: you are offline.").trim_start().to_string()
+    }
+}
+
+/// Whether a package is installed on the live system, and so on this medium, by pacman's records in `db` (`name-version-release`).
+fn installed(db: &std::path::Path) -> impl Fn(&str) -> bool {
+    let name = |f: std::ffi::OsString| Some(f.to_str()?.rsplitn(3, '-').nth(2)?.to_string());
+    let all: HashSet<String> = std::fs::read_dir(db).into_iter().flatten().flatten().filter_map(|e| name(e.file_name())).collect();
+    move |package| all.contains(package)
 }
 
 /// The OS's optional parts: `{"title", "intro", "extras": [{"id", "name", "note", "group", "chosen" | "chosen_if_exists" |
 /// "chosen_if_usb" (+ "usb_kind") | "chosen_if_machine" | "chosen_if_cmdline" | "chosen_if_language": ["ja", ...]}, ...]}`; what else each entry says is the OS's
-/// business. `exists` answers for paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests);
+/// business. A part for laptops is left out on a computer that is none. `exists` answers for paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests);
 /// `cmdline` is the live system's kernel command line (/proc/cmdline, outside tests).
 fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdline: &str) -> (String, String, Vec<Extra>) {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
@@ -107,10 +135,12 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdlin
         .as_array()
         .map(|a| {
             a.iter()
+                .filter(|e| hw.battery || hw.tablet_switch || !for_laptops(e))
                 .filter_map(|e| {
                     let id = e["id"].as_str()?.to_string();
+                    let here = e["chosen_if_exists"].as_str().is_some_and(|p| p.starts_with('/') && exists(p));
                     let chosen = e["chosen"].as_bool().unwrap_or(false)
-                        || e["chosen_if_exists"].as_str().is_some_and(|p| p.starts_with('/') && exists(p))
+                        || here
                         || device_offers::wanted(e, hw, exists)
                         || e["chosen_if_cmdline"].as_str().is_some_and(|w| cmdline.split_whitespace().any(|x| x == w));
                     Some(Extra {
@@ -118,6 +148,7 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdlin
                         note: e["note"].as_str().unwrap_or("").to_string(),
                         group: e["group"].as_str().unwrap_or("").to_string(),
                         chosen,
+                        here,
                         languages: e["chosen_if_language"]
                             .as_array()
                             .map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
@@ -132,8 +163,8 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdlin
 }
 
 /// The browsers in the OS's list: `{"browsers": [{"id", "name", "note", "chosen"}, ...]}` (what else each entry says is the OS's
-/// business: how to install it).
-fn parse_browsers(text: &str) -> Vec<Browser> {
+/// business: how to install it, its `packages` among that). `has`: whether this medium carries a package.
+fn parse_browsers(text: &str, has: &dyn Fn(&str) -> bool) -> Vec<Browser> {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
     v["browsers"]
         .as_array()
@@ -141,7 +172,9 @@ fn parse_browsers(text: &str) -> Vec<Browser> {
             a.iter()
                 .filter_map(|b| {
                     let id = b["id"].as_str()?.to_string();
+                    let packages = b["packages"].as_array().filter(|l| !l.is_empty());
                     Some(Browser {
+                        here: packages.is_some_and(|l| l.iter().all(|p| p.as_str().is_some_and(has))),
                         name: b["name"].as_str().unwrap_or(&id).to_string(),
                         note: b["note"].as_str().unwrap_or("").to_string(),
                         chosen: b["chosen"].as_bool().unwrap_or(false),
@@ -1060,7 +1093,7 @@ impl App {
             self.set_extras(parse_extras(r#"{"title":"AI and security","intro":"Optional. Both can be added or removed later in Agora.","extras":[{"id":"sarina","name":"Sarina","note":"Your local AI assistant","chosen":true},{"id":"heimdall","name":"Heimdall","note":"Watches this computer for attacks"}]}"#, &|_| false, &Hardware::default(), ""));
         }
         if self.browsers.is_empty() {
-            self.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","name":"Vivaldi","note":"Chromium-based, very customisable","chosen":true},{"id":"firefox","name":"Firefox","note":"Mozilla's browser"},{"id":"librewolf","name":"LibreWolf","note":"Firefox, hardened for privacy"}]}"#));
+            self.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","name":"Vivaldi","note":"Chromium-based, very customisable","chosen":true},{"id":"firefox","name":"Firefox","note":"Mozilla's browser"},{"id":"librewolf","name":"LibreWolf","note":"Firefox, hardened for privacy"}]}"#, &|_| false));
         }
         self.page = match what {
             "browsers" => Page::Browsers,
@@ -1255,7 +1288,11 @@ impl App {
         };
         app.note(format!("yggdrasil-installer {} on {}", env!("CARGO_PKG_VERSION"), app.os));
         let list = yggdrasil_conf::integrations::first("installer").and_then(|i| i.get("browsers").map(str::to_string));
-        app.set_browsers(list.and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse_browsers(&t)).unwrap_or_default());
+        app.set_browsers(
+            list.and_then(|f| std::fs::read_to_string(f).ok())
+                .map(|t| parse_browsers(&t, &installed(std::path::Path::new("/var/lib/pacman/local"))))
+                .unwrap_or_default(),
+        );
         let extras = yggdrasil_conf::integrations::first("installer").and_then(|i| i.get("extras").map(str::to_string));
         if let Some(t) = extras.and_then(|f| std::fs::read_to_string(f).ok()) {
             // the kernel command line: the medium's boot entry with speech says accessibility=on
@@ -2565,10 +2602,15 @@ impl App {
                 .wrap(),
             );
         }
+        if self.encrypt {
+            ui.label("At every start it asks for the encryption password first, before your account's.");
+        }
         if let Some(line) = self.updates.done_line() {
             ui.label(RichText::new(line).color(pal.dim));
         }
         self.notes(ui, pal);
+        let log = install_system::install::LOG_FILE;
+        ui.label(RichText::new(format!("What was done is written down in {log} on the new system.")).color(pal.dim));
         self.save_log_ui(ui, pal);
     }
 
@@ -3333,7 +3375,9 @@ impl App {
                         heading(ui, &pal, "Browsers", "Choose one or more. The default one opens your links; the others you can get from Agora at any time.");
                         let mut toggle = None;
                         let mut make_default = None;
+                        let online = self.net.online();
                         for b in &self.browsers {
+                            let note = note_of(&b.note, b.here, online);
                             let on = self.chosen_browsers.contains(&b.id);
                             // (steady: the "Default browser" lines come and go with what is chosen)
                             steady(ui, &b.id, |ui| ui.horizontal(|ui| {
@@ -3341,12 +3385,12 @@ impl App {
                                 let r = ui.add(egui::Button::new(label).fill(if on { pal.accent } else { pal.field }).min_size(vec2(170.0, 32.0)));
                                 // any number of them: a check box by the browser's name (not the ✔), its note the description
                                 readers::choice(&r, egui::Role::CheckBox, &b.name, on);
-                                readers::describe(&r, &b.note);
+                                readers::describe(&r, &note);
                                 self.keyboard.take(Stop::First, &r);
                                 if r.clicked() {
                                     toggle = Some(b.id.clone());
                                 }
-                                ui.add(egui::Label::new(RichText::new(&b.note).color(pal.dim)).wrap());
+                                ui.add(egui::Label::new(RichText::new(note).color(pal.dim)).wrap());
                             }));
                             if on && self.chosen_browsers.len() > 1 {
                                 steady(ui, (&b.id, "default"), |ui| ui.horizontal(|ui| {
@@ -3376,7 +3420,9 @@ impl App {
                         heading(ui, &pal, &self.extras_title.clone(), &self.extras_intro.clone());
                         let mut toggle = None;
                         let mut group = "";
+                        let online = self.net.online();
                         for e in &self.extras {
+                            let note = note_of(&e.note, e.here, online);
                             if e.group != group {
                                 group = &e.group;
                                 if !group.is_empty() {
@@ -3390,12 +3436,12 @@ impl App {
                                 let label = RichText::new(format!("{}  {}", if on { "✔" } else { "  " }, e.name)).color(if on { pal.on_accent() } else { pal.text });
                                 let r = ui.add(egui::Button::new(label).fill(if on { pal.accent } else { pal.field }).min_size(vec2(170.0, 32.0)));
                                 readers::choice(&r, egui::Role::CheckBox, &e.name, on);
-                                readers::describe(&r, &e.note);
+                                readers::describe(&r, &note);
                                 self.keyboard.take(Stop::First, &r);
                                 if r.clicked() {
                                     toggle = Some(e.id.clone());
                                 }
-                                ui.add(egui::Label::new(RichText::new(&e.note).color(pal.dim)).wrap());
+                                ui.add(egui::Label::new(RichText::new(note).color(pal.dim)).wrap());
                             });
                             ui.add_space(8.0);
                         }
@@ -3855,12 +3901,63 @@ mod tests {
     }
 
     #[test]
+    fn what_needs_the_internet_says_so_without_one() {
+        let list = r#"{"browsers":[{"id":"a","note":"Fast","packages":["a","a-codecs"]},{"id":"b","note":"Free.","packages":["b","b-codecs"]},{"id":"c"}]}"#;
+        let db = std::env::temp_dir().join(format!("yggdrasil-installer-db-{}", std::process::id()));
+        ["a-8.3-1", "a-codecs-1:2.0-1.1", "b-1-1", "b-codecs"].iter().for_each(|d| std::fs::create_dir_all(db.join(d)).unwrap());
+        let browsers = parse_browsers(list, &installed(&db));
+        std::fs::remove_dir_all(&db).unwrap();
+        assert_eq!(browsers.iter().map(|b| b.here).collect::<Vec<_>>(), [true, false, false], "b lacks a package, c names none");
+        let mut app = App::new();
+        app.set_browsers(browsers);
+        app.set_extras(parse_extras(
+            r#"{"extras":[{"id":"x","note":"On it","chosen_if_exists":"/x"},{"id":"y","note":"Not on it","chosen_if_exists":"/y"}]}"#,
+            &|p| p == "/x",
+            &Hardware::default(),
+            "",
+        ));
+        let says = |app: &mut App, page, what: &str| {
+            app.page = page;
+            window_says(app).iter().any(|t| t == what)
+        };
+        assert!(!app.net.online());
+        assert!(says(&mut app, Page::Browsers, "Fast") && says(&mut app, Page::Browsers, "Free. Needs the internet: you are offline."));
+        assert!(says(&mut app, Page::Extras, "On it") && says(&mut app, Page::Extras, "Not on it. Needs the internet: you are offline."));
+        assert_eq!(note_of("Free.", false, true), "Free.", "online nothing is added");
+        assert_eq!(note_of("", false, false), "Needs the internet: you are offline.");
+    }
+
+    #[test]
+    fn a_desktop_is_offered_nothing_for_laptops() {
+        let text = r#"{"extras":[{"id":"cooling","chosen_if_machine":{"cpu_vendor":"GenuineIntel","battery":true}},{"id":"keyboard","chosen_if_machine":{"tablet_switch":true}},
+            {"id":"firmware","chosen_if_machine":[{"battery":true},{"present":"/dock"}]},{"id":"mouse"},{"id":"any","chosen_if_machine":[]}]}"#;
+        let offered = |hw: &Hardware| parse_extras(text, &|_| false, hw, "").2.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(offered(&Hardware::default()), ["firmware", "mouse", "any"]);
+        let all = ["cooling", "keyboard", "firmware", "mouse", "any"];
+        assert_eq!(offered(&Hardware { battery: true, ..Default::default() }), all);
+        assert_eq!(offered(&Hardware { tablet_switch: true, ..Default::default() }), all);
+    }
+
+    #[test]
+    fn the_last_page_names_the_disk_password_and_the_log() {
+        let mut app = App::new();
+        app.demo("done");
+        for encrypt in [true, false] {
+            app.encrypt = encrypt;
+            let said = window_says(&mut app);
+            assert_eq!(said.iter().any(|t| t.contains("the encryption password first")), encrypt, "{said:?}");
+            assert!(said.iter().any(|t| t.contains("/var/log/installer.log")), "{said:?}");
+        }
+    }
+
+    #[test]
     fn browsers_come_from_the_os_and_the_default_stays_chosen() {
         let list = parse_browsers(
             r#"{"browsers":[{"id":"vivaldi","name":"Vivaldi","note":"n","chosen":true,"packages":["vivaldi"]},{"id":"firefox","name":"Firefox"},{"name":"no id"},{"id":"example","name":"Example Browser","flatpak":"org.example.Browser"}]}"#,
+            &|_| false,
         );
         assert_eq!(list.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["vivaldi", "firefox", "example"]);
-        assert!(parse_browsers("not json").is_empty());
+        assert!(parse_browsers("not json", &|_| false).is_empty());
         let mut app = App::new();
         app.set_browsers(list);
         assert_eq!((app.chosen_browsers.clone(), app.default_browser.as_str()), (vec!["vivaldi".to_string()], "vivaldi"));
@@ -4196,7 +4293,7 @@ mod tests {
     #[test]
     fn getting_ready_follows_the_choices() {
         let mut app = App::new();
-        app.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","chosen":true},{"id":"librewolf"}]}"#));
+        app.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","chosen":true},{"id":"librewolf"}]}"#, &|_| false));
         assert_eq!(app.choices(), r#"{"browsers":["vivaldi"]}"#, "no optional parts offered: none named");
         app.toggle_browser("librewolf");
         app.set_extras(parse_extras(r#"{"extras":[{"id":"razer","chosen":true}]}"#, &|_| false, &Hardware::default(), ""));
