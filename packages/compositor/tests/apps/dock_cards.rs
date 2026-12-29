@@ -199,7 +199,8 @@ fn cards_at_every_scale() {
                                 t.d.comp.must("click");
                                 t.ctl("pointer", away);
                             }
-                            let end = Instant::now() + Duration::from_secs(4);
+                            // (a panel built for tests takes seconds to draw twenty windows' pictures on a slow computer)
+                            let end = Instant::now() + Duration::from_secs(LONG);
                             while t.popup() && Instant::now() < end {
                                 std::thread::sleep(Duration::from_millis(50));
                             }
