@@ -382,8 +382,8 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: no control without a name after it" unnamed "$W/browsers2.tree"
             ;;
         extras)
-            check "$page: the part chosen, a check box, checked" has "$t" ' +check box "Sarina" - Your local AI assistant \[checked\] actions=click'
-            check "$page: one not chosen" has "$t" ' +check box "Heimdall" - Watches this computer for attacks actions=click'
+            check "$page: the part chosen, a check box, checked" has "$t" ' +check box "Sarina" - Your local AI assistant\. Needs the internet: you are offline\. \[checked\] actions=click'
+            check "$page: one not chosen" has "$t" ' +check box "Heimdall" - Watches this computer for attacks\. Needs the internet: you are offline\. actions=click'
             ;;
         summary)
             check "$page: the heading says which rows are set" has "$t" ' +label ".*the rows marked set were fixed then.*"'

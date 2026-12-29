@@ -860,7 +860,8 @@ yet.
   line, and what the program writes on standard error, as the install's log (above).
 - `COMMAND --check` (with the plan on stdin) checks the plan without changing anything.
 - Browsers: the installer integration may name a list, `browsers = /usr/share/OS/installer-browsers.json`, holding
-  `{"browsers": [{"id", "name", "note", "chosen"}, ...]}` (anything else in an entry, how to install it, is the OS's business).
+  `{"browsers": [{"id", "name", "note", "chosen"}, ...]}` (anything else in an entry, how to install it, is the OS's business; its `packages`, when it names them, tell the window
+  whether the medium has the browser: all of them in the live system's /var/lib/pacman/local).
   With a list, the plan also carries `"browsers": [ids chosen]` and `"default_browser": id`; without one there is no Browsers page
   and the plan says nothing about browsers.
 - Optional parts (Labyrinth: "Optional software", with the groups "AI and security" (Sarina, Heimdall), "Devices" (Logitech,
@@ -881,7 +882,9 @@ yet.
   of device, read from the device's USB interfaces: `keyboard`, `mouse`, `input` (either: the HID boot interfaces every keyboard,
   mouse and wireless receiver has), `printer` (USB printer class) or `gamepad` (an Xbox controller's own interface); a Corsair fan
   controller is then no Corsair keyboard. That matching is packages/device-offers' library, which the installed system uses again to
-  offer the same software later (once online, or when such a device is plugged in). The plan carries `"extras": [ids chosen]`; with
+  offer the same software later (once online, or when such a device is plugged in). An entry whose `chosen_if_machine` rules all
+  ask for a `battery` or a `tablet_switch` is for laptops, and is not shown on a computer with neither. Offline, each part and
+  browser that the medium does not carry says that it needs the internet. The plan carries `"extras": [ids chosen]`; with
   no file there is no page and no key. (Labyrinth installs what the medium does not carry at the first login, online.) A part
   left off takes its component's packages from the new system, except those a chosen part needs and those in `base_packages`.
 
@@ -1399,7 +1402,7 @@ new system. Tests: `a_closed_standard_output_is_not_fatal` and `a_followed_progr
 from the middle of step 4: the new system unmounted, its encryption closed, nothing copied) and
 `a_closed_standard_output_is_not_an_error` (the program itself, its standard output closed).
 
-**The log.** Right after the timing record, the program writes `/var/log/installer.log` into the new system (0644, root's):
+**The log.** The Done page names it, and that the encryption password is asked for at every start. Right after the timing record, the program writes `/var/log/installer.log` into the new system (0644, root's):
 every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`) and step 8's (`PROGRESS`),
 the last 5000 at most. No password is in it: the plan's passwords only go to chpasswd's and cryptsetup's standard input, and the program
 never says them. When it cannot be written, a `WARN` line says so and the install goes on. Tested on the made-up computer
