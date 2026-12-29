@@ -24,6 +24,7 @@ VALUE = "org.a11y.atspi.Value"
 DESKTOP = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
 # libatspi's names for the roles of the panel's, the lock's and the egui apps' nodes; over D-Bus a role is only its number
 ROLES = {
+    2: "alert",
     7: "check box",
     11: "combo box",
     16: "dialog",

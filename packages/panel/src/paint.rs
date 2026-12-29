@@ -520,6 +520,8 @@ pub struct Icons {
     fp: u64,
     /// Another one each time the icons are looked for anew, for the keys (drawn.rs).
     pub id: u64,
+    /// The person's own picture for the start button (`read_start_picture`).
+    start: Option<Pixmap>,
 }
 
 impl Icons {
@@ -531,6 +533,7 @@ impl Icons {
             themes: Self::chain(selected_icon_theme().as_deref()),
             fp: 0,
             id: crate::drawn::next(),
+            start: None,
         };
         i.fp = i.fingerprint();
         i
@@ -657,26 +660,11 @@ impl Icons {
     fn render(&self, name: &str, size: u32) -> Option<Pixmap> {
         let path = self.find(name, size)?;
         let data = std::fs::read(&path).ok()?;
-        let mut pm = Pixmap::new(size, size)?;
         if path.extension().map(|e| e == "png").unwrap_or(false) {
             let src = Pixmap::decode_png(&data).ok()?;
-            let scale = (size as f32 / src.width() as f32).min(size as f32 / src.height() as f32);
-            if scale < 1.0 {
-                // Shrinking a big picture (the pack's app icons are 1024 px) straight to a few dozen pixels
-                // samples it too sparsely and looks jagged: average it down instead, then place it as it is.
-                let (tw, th) =
-                    (((src.width() as f32 * scale).round() as u32).max(1), ((src.height() as f32 * scale).round() as u32).max(1));
-                let small = area_resize(&src, tw, th)?;
-                let (tx, ty) = ((size - tw) / 2, (size - th) / 2);
-                pm.draw_pixmap(tx as i32, ty as i32, small.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
-                return Some(pm);
-            }
-            let tx = (size as f32 - src.width() as f32 * scale) / 2.0;
-            let ty = (size as f32 - src.height() as f32 * scale) / 2.0;
-            let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-            pm.draw_pixmap(0, 0, src.as_ref(), &paint, Transform::from_scale(scale, scale).post_translate(tx, ty), None);
-            return Some(pm);
+            return fitted(&src, size);
         }
+        let mut pm = Pixmap::new(size, size)?;
         let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
         let sz = tree.size();
         let scale = (size as f32 / sz.width()).min(size as f32 / sz.height());
@@ -735,6 +723,30 @@ impl Icons {
     pub fn get_own(&mut self, path: &Path, time: std::time::SystemTime, size: u32) -> Option<&Pixmap> {
         let path = path.display().to_string();
         self.cached((format!("{path}{OWN}{time:?}"), size), |_| crate::fylgja::load_image(&path, size, size, 0.0))
+    }
+
+    /// The start button's mark: the person's own picture in its own colours, else the operating system's logo in `ink`.
+    pub fn start_mark(&mut self, size: u32, ink: Rgba) -> Option<&Pixmap> {
+        if self.start.is_some() {
+            return self.cached(("start-button".into(), size), |i| fitted(i.start.as_ref()?, size));
+        }
+        self.get_svg("logo-solid", include_str!("../assets/logo-solid.svg"), size, ink)
+    }
+
+    /// Reads the start button's own picture, now and when its file changes. Whether there is another one now.
+    pub fn read_start_picture(&mut self, file: &Path) -> bool {
+        let data = file.is_file().then(|| std::fs::File::open(file).ok()).flatten().and_then(|f| {
+            let mut data = vec![];
+            std::io::Read::read_to_end(&mut std::io::Read::take(f, 1 << 20), &mut data).ok()?;
+            Some(data)
+        });
+        let now = data.filter(|d| yggdrasil_conf::start_picture::is_ours(d)).and_then(|d| Pixmap::decode_png(&d).ok());
+        let other = now.as_ref().map(|p| p.data()) != self.start.as_ref().map(|p| p.data());
+        if other {
+            self.start = now;
+            self.clear();
+        }
+        other
     }
 
     /// The app they were read for is gone, or has others: these files' pictures go.
@@ -826,6 +838,26 @@ pub fn beside(pix: &mut Pixmap, r: (f32, f32, f32, f32), (left, right): (f32, f3
 
 pub fn draw_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32) {
     dst.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+}
+
+/// A picture whole in a square of `size`, in its middle.
+fn fitted(src: &Pixmap, size: u32) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(size, size)?;
+    let scale = (size as f32 / src.width() as f32).min(size as f32 / src.height() as f32);
+    if scale < 1.0 {
+        // Shrinking a big picture (the pack's app icons are 1024 px) straight to a few dozen pixels
+        // samples it too sparsely and looks jagged: average it down instead, then place it as it is.
+        let (tw, th) = (((src.width() as f32 * scale).round() as u32).max(1), ((src.height() as f32 * scale).round() as u32).max(1));
+        let small = area_resize(src, tw, th)?;
+        let (tx, ty) = ((size - tw) / 2, (size - th) / 2);
+        pm.draw_pixmap(tx as i32, ty as i32, small.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+        return Some(pm);
+    }
+    let tx = (size as f32 - src.width() as f32 * scale) / 2.0;
+    let ty = (size as f32 - src.height() as f32 * scale) / 2.0;
+    let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+    pm.draw_pixmap(0, 0, src.as_ref(), &paint, Transform::from_scale(scale, scale).post_translate(tx, ty), None);
+    Some(pm)
 }
 
 /// `src` shrunk to `dw` x `dh` by averaging every source pixel under each new one (a box filter with
@@ -1169,7 +1201,7 @@ mod icon_cache_tests {
 
     #[test]
     fn the_icons_drawn_stay_under_their_weight_and_the_ones_in_use_stay() {
-        let mut icons = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: vec![], fp: 0, id: 0 };
+        let mut icons = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: vec![], fp: 0, id: 0, start: None };
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><path d='M0 0h10v10H0z'/></svg>";
         // 256 px icons (256 kB each) in 200 colours: 50 MB drawn, one of them used all along
         for c in 0..200u32 {

@@ -489,6 +489,45 @@ fn a_session_found_locked_without_a_lock_screen_gets_one_at_once() {
     w.unlock();
 }
 
+/// A lock screen that hangs (stopped here, as one stuck for good) is replaced once somebody presses something and gets no answer:
+/// the session is locked all the while, and the new one takes the password. At rest a lock screen paints nothing, and one that
+/// works is left alone however much is pressed.
+#[test]
+fn a_lock_screen_that_hangs_is_replaced() {
+    let Some(w) = World::start("hangs") else { return };
+    w.ctl("key super+l");
+    wait("locked by Super+L", 20, || w.lock_screen());
+    // at rest: the clock's next minute is the one thing that may come
+    std::thread::sleep(Duration::from_secs(3));
+    let drawn = || w.ctl("frames")[0].strip_prefix("drawn ").unwrap().parse::<u64>().unwrap();
+    let before = drawn();
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(drawn() - before <= 2, "it paints at rest: {} pictures in 5 s", drawn() - before);
+    // pressed for longer than one that hangs is given
+    for _ in 0..24 {
+        w.ctl("key shift");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!((w.asked(), w.lockers().len(), w.lock_screen()), (1, 1, true), "it works, and stays");
+
+    let first = w.lockers()[0];
+    // SAFETY: only signals the process, one that this test's own yggdrasil-idle started
+    unsafe { libc::kill(first, libc::SIGSTOP) };
+    // nobody is there: it is not asked for anything
+    std::thread::sleep(Duration::from_secs(3));
+    let from = Instant::now();
+    w.ctl("key a");
+    while w.lockers().len() == 1 || !w.lock_screen() {
+        assert!(from.elapsed() < Duration::from_secs(40), "no new lock screen: {:?}, {}", w.ctl("lock"), w.log());
+        assert_eq!(w.ctl("lock")[0], "locked");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(from.elapsed() > Duration::from_secs(9), "it had its time to answer: {:?}", from.elapsed());
+    assert!(!lives(first), "the old one is ended");
+    assert_eq!((w.asked(), w.lockers().len()), (2, 2), "asked for once, started once");
+    w.unlock();
+}
+
 /// What yggdrasil-idle switched off or covered for somebody who is away does not stay so without it: the screensaver, which
 /// takes all input, ends with it, however that ends, and the next one switches the screens on.
 #[test]

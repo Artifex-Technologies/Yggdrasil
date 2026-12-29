@@ -1233,6 +1233,7 @@ pub fn run(
     // the loop's sources hold handles to the loop itself, so they are never dropped and the Wayland socket would stay behind
     // (and the X11 display's files)
     crate::xwayland::remove_display_files(&app);
+    app.kept.finish(std::time::Duration::from_secs(1));
     let _ = std::fs::remove_file(&ctl);
     let _ = std::fs::remove_file(runtime.join(&app.socket));
     let _ = std::fs::remove_file(runtime.join(format!("{}.lock", app.socket)));
