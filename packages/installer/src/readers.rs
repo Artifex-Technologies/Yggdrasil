@@ -28,6 +28,23 @@ pub fn list(ui: &egui::Ui, name: &str) {
     });
 }
 
+/// The place `ui` lays out is a group of choices of one (radio buttons) to screen readers, named `name`.
+pub fn choices(ui: &egui::Ui, name: &str) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(egui::Role::RadioGroup);
+        node.set_label(name);
+    });
+}
+
+/// `r` is a picture to screen readers, named `name`, with what it shows in words.
+pub fn picture(r: &egui::Response, name: &str, shows: &str) {
+    r.ctx.accesskit_node_builder(r.id, |node| {
+        node.set_role(egui::Role::Image);
+        node.set_label(name);
+        node.set_description(shows);
+    });
+}
+
 /// `r` is an item of a list (`list`) to screen readers, named `name`, selected when it is the one chosen.
 pub fn item(r: &egui::Response, name: &str, selected: bool) {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, r.enabled(), name));

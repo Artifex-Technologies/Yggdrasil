@@ -13,6 +13,7 @@
 mod install_log;
 mod instance;
 mod keyboard;
+mod languages;
 mod network;
 mod partitions;
 mod prefetch;
@@ -575,8 +576,9 @@ fn disk_name(d: &Disk) -> String {
     format!("{}, {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))
 }
 
-/// Why a disk cannot be chosen.
-const TOO_SMALL: &str = "Too small: at least 30 GB are needed";
+/// A password shorter than this gets a hint on the Account page (`SHORT_PASSWORD`).
+const GOOD_LENGTH: usize = 8;
+const SHORT_PASSWORD: &str = "This password is short and easy to guess: 8 characters or more are safer";
 
 /// What tells one disk from another on the Disk page and in the erase question: its device, how it is connected, whether it
 /// is removable and what is on it ("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"). Two disks of the same model
@@ -597,48 +599,6 @@ fn run_lines(cmd: &str, args: &[&str]) -> Vec<String> {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect())
         .unwrap_or_default()
-}
-
-/// Readable names for the common languages (the rest show their code).
-const COMMON: [(&str, &str); 16] = [
-    ("en_US.UTF-8", "English (United States)"),
-    ("en_GB.UTF-8", "English (United Kingdom)"),
-    ("en_CA.UTF-8", "English (Canada)"),
-    ("en_AU.UTF-8", "English (Australia)"),
-    ("de_DE.UTF-8", "Deutsch"),
-    ("fr_FR.UTF-8", "Français"),
-    ("es_ES.UTF-8", "Español (España)"),
-    ("es_MX.UTF-8", "Español (México)"),
-    ("it_IT.UTF-8", "Italiano"),
-    ("nl_NL.UTF-8", "Nederlands"),
-    ("pt_BR.UTF-8", "Português (Brasil)"),
-    ("pt_PT.UTF-8", "Português (Portugal)"),
-    ("sv_SE.UTF-8", "Svenska"),
-    ("pl_PL.UTF-8", "Polski"),
-    ("ja_JP.UTF-8", "日本語"),
-    ("zh_CN.UTF-8", "中文 (简体)"),
-];
-
-/// How a language shows in the list: its name for the common ones, else its code.
-fn locale_label(code: &str) -> String {
-    COMMON.iter().find(|(c, _)| *c == code).map(|(_, n)| format!("{n}   ({code})")).unwrap_or_else(|| code.to_string())
-}
-
-/// UTF-8 languages the system can set up (glibc's list), the common ones first.
-fn locales() -> Vec<String> {
-    let mut all: Vec<String> = std::fs::read_to_string("/usr/share/i18n/SUPPORTED")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .filter(|l| l.ends_with(".UTF-8"))
-        .map(str::to_string)
-        .collect();
-    if all.is_empty() {
-        all = vec!["en_US.UTF-8".into()];
-    }
-    let mut out: Vec<String> = COMMON.iter().map(|(c, _)| c.to_string()).filter(|c| all.contains(c)).collect();
-    out.extend(all.into_iter().filter(|c| !COMMON.iter().any(|(k, _)| k == c)));
-    out
 }
 
 /// The warning for an encrypted disk with a keyboard that is not plain US: the boot menu (GRUB) reads the password with the US
@@ -827,7 +787,9 @@ struct App {
     font_mono: &'static str,
     command: Option<Vec<String>>,
     os: String,
-    locales: Vec<String>,
+    languages: languages::Languages,
+    /// What is typed in the search over the languages.
+    language_search: String,
     locale: String,
     kb_choices: Vec<KbChoice>,
     kb_type: KbType,
@@ -910,6 +872,8 @@ struct App {
     /// (Back after a failure keeps it), bounded; and the failure and Done pages' "Save the log" once it was clicked.
     install_log: Arc<Mutex<install_log::Log>>,
     save_log: Option<LogSave>,
+    /// The passwords the install program was given, which a saved log does not have in it (`remember_passwords`).
+    passwords: Vec<String>,
     /// The Network step: what NetworkManager sees, a join under way, whether the step is skipped (online by cable).
     net: network::Net,
     /// Where the Network step returns to after a join, when it was opened from a later page (a USB Wi-Fi adapter plugged in).
@@ -1204,7 +1168,8 @@ impl App {
                 .filter(|c| c.is_ascii_alphanumeric())
                 .collect(),
             os,
-            locales: locales(),
+            languages: languages::Languages::system(),
+            language_search: String::new(),
             locale: "en_US.UTF-8".into(),
             kb_choices: keyboard_choices(&std::fs::read_to_string("/usr/share/X11/xkb/rules/base.lst").unwrap_or_default(), &keymaps()),
             kb_type: KbType::Qwerty,
@@ -1259,6 +1224,7 @@ impl App {
             failed: None,
             install_log: install_log.clone(),
             save_log: None,
+            passwords: vec![],
             net: network::Net::new(network::SYSTEM),
             return_to: None,
             updates: updates::Updates::default(),
@@ -1781,6 +1747,38 @@ impl App {
         wrong.is_some()
     }
 
+    /// The Welcome page's languages, `height` tall, and the search over them (YGG-287): by a language's own name, its English name,
+    /// its country or its code. Enter in the search picks the first one found and goes to it in the list, as on the Time zone page.
+    fn language_ui(&mut self, ui: &mut egui::Ui, pal: &Palette, height: f32) {
+        ui.label("Language");
+        let search = field(ui, "language-search", &mut self.language_search, "Search: a language or a country", false)
+            .accessible_name("Search languages");
+        self.keyboard.take(Stop::First, &search);
+        let found = self.languages.found(&self.language_search);
+        let mut chosen = self.locale.clone();
+        if entered(&search) {
+            if let Some(first) = found.first().filter(|_| !self.language_search.trim().is_empty()) {
+                chosen = first.clone();
+            }
+            if found.contains(&chosen) {
+                self.keyboard.to(Stop::Line);
+            } else {
+                search.request_focus();
+            }
+        }
+        ui.add_space(6.0);
+        if found.is_empty() {
+            ui.label(RichText::new("No language is called that").color(pal.dim));
+        } else {
+            let label = |code: &str| self.languages.label(code);
+            pick_list(ui, pal, "Language", &found, &mut chosen, height, Some(&mut self.keyboard), search.changed(), label);
+        }
+        if self.locale != chosen {
+            self.locale = chosen;
+            self.extras_by_language();
+        }
+    }
+
     /// The Account page: the fields, each with what is wrong with it under it (the same text as beside Next). To screen
     /// readers each field is named after the label above it, and what is wrong with it is its description. Enter in the last one
     /// is Next, which goes on when the page is complete.
@@ -1797,6 +1795,8 @@ impl App {
         let r = field(ui, Field::Login, &mut self.login, "e.g. ada", false).labelled_by(label.id);
         if r.changed() {
             self.login_touched = true;
+            // account names have small letters only: "Ada" typed is "ada"
+            self.login.make_ascii_lowercase();
         }
         self.after_field(ui, pal, &r, Field::Login);
         let label = ui.label("Computer's name");
@@ -1806,6 +1806,11 @@ impl App {
         let label = ui.label("Password");
         let r = field(ui, Field::Password, &mut self.pw, "Password", true).labelled_by(label.id);
         self.after_field(ui, pal, &r, Field::Password);
+        // only a hint: such a password is taken
+        if (1..GOOD_LENGTH).contains(&self.pw.chars().count()) && self.field_note(Field::Password).is_none() {
+            readers::describe(&r, SHORT_PASSWORD);
+            ui.add(egui::Label::new(RichText::new(SHORT_PASSWORD).color(pal.dim)).wrap());
+        }
         let r = field(ui, Field::PasswordAgain, &mut self.pw2, "The same again", true).accessible_name("Password, the same again");
         self.after_field(ui, pal, &r, Field::PasswordAgain);
         if entered(&r) && !self.show_faults(&ACCOUNT_FIELDS) {
@@ -1827,6 +1832,8 @@ impl App {
             ui.add(egui::Label::new(RichText::new(format!("The install cannot start: {problem}")).color(pal.red)).wrap());
             ui.add_space(8.0);
         }
+        // why a disk cannot be chosen: the OS's own least size (its integration's `min_size_gb`), as the install program says it
+        let too_small = format!("Too small: at least {} GB are needed", self.min_bytes.div_ceil(1 << 30));
         // the disk chosen has the keyboard first, or the first one that can be
         let first = self.disk.clone().or_else(|| self.disks.iter().find(|d| d.big_enough).map(|d| d.path.clone()));
         for d in self.disks.clone() {
@@ -1849,14 +1856,14 @@ impl App {
             );
             let b =
                 egui::Button::new(job).fill(if on { pal.accent } else { pal.field }).min_size(vec2(ui.available_width().min(460.0), 46.0));
-            let r = steady(ui, &d.path, |ui| ui.add_enabled(d.big_enough, b)).on_disabled_hover_text(TOO_SMALL);
+            let r = steady(ui, &d.path, |ui| ui.add_enabled(d.big_enough, b)).on_disabled_hover_text(&too_small);
             if d.big_enough && first.as_deref() == Some(d.path.as_str()) {
                 self.keyboard.take(Stop::First, &r);
             }
             // to screen readers one of the disks to choose from, by its model and size, the line under them its description
             readers::choice(&r, egui::Role::RadioButton, &disk_name(&d), on);
             let what = describe_disk(&d);
-            readers::describe(&r, &if d.big_enough { what } else { format!("{what}. {TOO_SMALL}") });
+            readers::describe(&r, &if d.big_enough { what } else { format!("{what}. {too_small}") });
             if r.clicked() {
                 self.choose_disk(&d.path);
             }
@@ -2147,6 +2154,7 @@ impl App {
             return;
         }
         let first = self.first_part();
+        self.remember_passwords();
         self.started = true;
         self.ready = false;
         self.rest_to = Some(self.spawn_install(ctx, format!("{first}\n")));
@@ -2351,6 +2359,7 @@ impl App {
         // the install takes over: getting ready stops (what it fetched is used)
         self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec, self.install_log.clone());
         let plan = self.plan().to_string();
+        self.remember_passwords();
         self.page = Page::Installing;
         // the Summary comes only after the Disk page started the disk part (start_disk_phase): the rest of the plan goes to
         // that program, and its standard input closes
@@ -2478,9 +2487,21 @@ impl App {
         }
     }
 
-    /// Saves the log into `dir` on a thread of its own (a USB drive can be slow), `save_log` then says how it went.
+    /// Keeps the passwords typed now for `start_saving`: another can be typed after a failure and Back, and the log goes on.
+    fn remember_passwords(&mut self) {
+        for typed in [&self.pw, &self.pw2, &self.crypt_pw, &self.crypt_pw2] {
+            if !typed.is_empty() && !self.passwords.contains(typed) {
+                self.passwords.push(typed.clone());
+            }
+        }
+    }
+
+    /// Saves the log into `dir` on a thread of its own (a USB drive can be slow), `save_log` then says how it went. The install
+    /// program writes no password into it; should one be in it all the same, it is taken out here.
     fn start_saving(&mut self, dir: std::path::PathBuf, ctx: &egui::Context) {
+        self.remember_passwords();
         let text = self.install_log.lock().map(|l| l.text()).unwrap_or_default();
+        let text = install_log::without(&text, &self.passwords);
         let Some(s) = &mut self.save_log else { return };
         if self.demo {
             s.saved = Some(Err("this is a demo, nothing is saved".into()));
@@ -2894,7 +2915,7 @@ fn layout_summary(layout: yggdrasil_conf::DesktopLayout) -> &'static str {
 
 /// The Appearance page's two lists of fonts (the fonts the medium has; none when it has only the defaults), each with a line of
 /// text in it; the new choice when one was clicked. To screen readers each card is a radio button named after its font, its
-/// line about it the description, the one chosen checked (the card's own text is not read again).
+/// line about it the description, the one chosen checked (the card's own text is not read again), and each list a group of them.
 fn font_page(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -2911,36 +2932,44 @@ fn font_page(
     {
         ui.add_space(6.0);
         ui.label(RichText::new(title).color(pal.dim));
-        for c in list.iter().filter(|c| found.iter().any(|f| f.choice == *c && f.file.is_some())) {
-            let on = c.id == chosen;
-            let fill = if on { pal.select } else { pal.field };
-            let r =
-                egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                    ui.set_width(ui.available_width().min(620.0));
-                    let name =
-                        ui.label(RichText::new(c.name).family(yggdrasil_ui::fonts::bold()).color(if on { pal.accent } else { pal.text }));
-                    readers::hide(&name);
-                    let fam = yggdrasil_ui::fonts::preview_name(c.id);
-                    if yggdrasil_ui::fonts::has_family(ui.ctx(), &fam) {
-                        let sample = if is_mono {
-                            "let total = items.len() + 10; // Il1 O0"
+        ui.scope_builder(egui::UiBuilder::new().id_salt(title), |ui| {
+            readers::choices(ui, title);
+            for c in list.iter().filter(|c| found.iter().any(|f| f.choice == *c && f.file.is_some())) {
+                let on = c.id == chosen;
+                let fill = if on { pal.select } else { pal.field };
+                let r = egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(
+                    ui,
+                    |ui| {
+                        ui.set_width(ui.available_width().min(620.0));
+                        let name = ui.label(RichText::new(c.name).family(yggdrasil_ui::fonts::bold()).color(if on {
+                            pal.accent
                         } else {
-                            "Reading is easier when Il1 and O0 look different."
-                        };
-                        readers::hide(&ui.label(RichText::new(sample).size(18.0).family(egui::FontFamily::Name(fam.into()))));
-                    }
-                    readers::hide(&ui.add(egui::Label::new(RichText::new(c.note).size(12.5).color(pal.dim)).wrap()));
-                });
-            // (an id of its own: egui takes the keyboard from the frame's, which only the pointer can go to)
-            let r = ui.interact(r.response.rect, ui.scope_id().with(("font", c.id)), egui::Sense::click());
-            let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-            readers::choice(&r, egui::Role::RadioButton, c.name, on);
-            readers::describe(&r, c.note);
-            if r.clicked() && !on {
-                out = Some(if is_mono { (sans, c.id) } else { (c.id, mono) });
+                            pal.text
+                        }));
+                        readers::hide(&name);
+                        let fam = yggdrasil_ui::fonts::preview_name(c.id);
+                        if yggdrasil_ui::fonts::has_family(ui.ctx(), &fam) {
+                            let sample = if is_mono {
+                                "let total = items.len() + 10; // Il1 O0"
+                            } else {
+                                "Reading is easier when Il1 and O0 look different."
+                            };
+                            readers::hide(&ui.label(RichText::new(sample).size(18.0).family(egui::FontFamily::Name(fam.into()))));
+                        }
+                        readers::hide(&ui.add(egui::Label::new(RichText::new(c.note).size(12.5).color(pal.dim)).wrap()));
+                    },
+                );
+                // (an id of its own: egui takes the keyboard from the frame's, which only the pointer can go to)
+                let r = ui.interact(r.response.rect, ui.scope_id().with(("font", c.id)), egui::Sense::click());
+                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                readers::choice(&r, egui::Role::RadioButton, c.name, on);
+                readers::describe(&r, c.note);
+                if r.clicked() && !on {
+                    out = Some(if is_mono { (sans, c.id) } else { (c.id, mono) });
+                }
+                ui.add_space(4.0);
             }
-            ui.add_space(4.0);
-        }
+        });
     }
     out
 }
@@ -3023,7 +3052,8 @@ impl App {
 
 /// A list to pick one line from (shown through `label`), the chosen one highlighted and scrolled into view when the list opens.
 /// For Tab it is one stop, the chosen line: the arrow keys, Page Up and Down, Home and End go through it (`focus::line`), Enter
-/// or Space picks the line they are on. With `first` it is the page's first control. To screen readers a list named `name` (also
+/// or Space picks the line they are on. With `goes_to` the chosen line has the keyboard when that is sent to it (`Stop::Line`),
+/// and with `again` the list shows the chosen line as when it opens. To screen readers a list named `name` (also
 /// what tells it from another list), its lines the items, the chosen one selected.
 #[allow(clippy::too_many_arguments)]
 fn pick_list(
@@ -3033,11 +3063,12 @@ fn pick_list(
     items: &[String],
     chosen: &mut String,
     height: f32,
-    first: Option<&mut Keyboard>,
+    goes_to: Option<&mut Keyboard>,
+    again: bool,
     label: impl Fn(&str) -> String,
 ) {
     let seen = egui::Id::unique(("pick-list-shown", name));
-    let opening = !ui.ctx().data(|d| d.get_temp::<bool>(seen).unwrap_or(false));
+    let opening = again || !ui.ctx().data(|d| d.get_temp::<bool>(seen).unwrap_or(false));
     // the line that has the keyboard: which it is, and its id
     let line = egui::Id::unique(("pick-list-line", name));
     let held = ui.memory(|m| m.focused());
@@ -3070,8 +3101,8 @@ fn pick_list(
                 }
             }
             if let Some(stop) = &stop {
-                if let Some(keyboard) = first {
-                    keyboard.take(Stop::First, stop);
+                if let Some(keyboard) = goes_to {
+                    keyboard.take(Stop::Line, stop);
                 }
                 let to = focus::line(stop, at, ids.len());
                 if let Some(to) = to {
@@ -3209,13 +3240,7 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(sentence(problem)).color(pal.red)).wrap());
                             ui.add_space(8.0);
                         }
-                        ui.label("Language");
-                        let mut loc = self.locale.clone();
-                        pick_list(ui, &pal, "Language", &self.locales, &mut loc, (body_h - 140.0).max(120.0), Some(&mut self.keyboard), locale_label);
-                        if self.locale != loc {
-                            self.locale = loc;
-                            self.extras_by_language();
-                        }
+                        self.language_ui(ui, &pal, (body_h - 190.0).max(120.0));
                     }
                     Page::Appearance => {
                         heading(ui, &pal, "Appearance", "How the desktop is arranged, and the letters it uses. Settings > Appearance changes both later.");
@@ -3279,7 +3304,7 @@ impl App {
                         let shown: Vec<KbChoice> = self.kb_choices.iter().filter(|c| c.kind == self.kb_type).cloned().collect();
                         let keys: Vec<String> = shown.iter().map(KbChoice::key).collect();
                         let mut km = format!("{}|{}", self.keymap, self.keymap_variant);
-                        pick_list(ui, &pal, "Keyboard layout", &keys, &mut km, (body_h - 190.0).max(120.0), None, |k| shown.iter().find(|c| c.key() == k).map(KbChoice::label).unwrap_or_else(|| k.to_string()));
+                        pick_list(ui, &pal, "Keyboard layout", &keys, &mut km, (body_h - 190.0).max(120.0), None, false, |k| shown.iter().find(|c| c.key() == k).map(KbChoice::label).unwrap_or_else(|| k.to_string()));
                         if km != format!("{}|{}", self.keymap, self.keymap_variant) {
                             if let Some(c) = shown.iter().find(|c| c.key() == km).cloned() {
                                 self.choose_keyboard(c);
@@ -3392,11 +3417,11 @@ impl App {
                         let net_state = self.net.state();
                         let disk = self.chosen_disk();
                         let rows = [
-                            ("Language", locale_label(&self.locale)),
+                            ("Language", self.languages.label(&self.locale)),
                             ("Keyboard", self.kb_chosen().map(KbChoice::label).unwrap_or_else(|| self.keymap.clone())),
                             ("Time zone", self.zones.catalog().label(&self.zone)),
                             ("Network", net_state.summary()),
-                            ("Disk", disk.map(|d| format!("{} ({}, {}), {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size), d.path, match self.way { Way::Erase => "erased", Way::Beside => "beside Windows, below", Way::Manual => "partitions chosen below" })).unwrap_or_default()),
+                            ("Disk", disk.map(|d| format!("{} ({}): {}", disk_name(d), match self.way { Way::Erase => "erased", Way::Beside => "beside Windows, below", Way::Manual => "partitions chosen below" }, describe_disk(d))).unwrap_or_default()),
                             ("Encryption", if self.encrypt { "on".to_string() } else { "off".to_string() }),
                             ("Account", format!("{} ({})", self.name.trim(), self.login)),
                             ("Computer's name", self.hostname.clone()),
@@ -5185,7 +5210,7 @@ mod tests {
         let mut app = App::new();
         app.demo("summary-beside");
         let said = window_says(&mut app);
-        assert!(said.iter().any(|t| t == "Sample NVMe 1TB (1.0 TB, /dev/nvme0n1), beside Windows, below"), "{said:?}");
+        assert!(said.iter().any(|t| t == "Sample NVMe 1TB, 1.0 TB (beside Windows, below): /dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), "{said:?}");
         let bullets: Vec<&String> = said.iter().filter(|t| t.starts_with("•")).collect();
         assert_eq!(
             bullets,
@@ -5718,6 +5743,81 @@ mod tests {
         }
     }
 
+    /// An account name typed with capitals gets small letters, and a short password a hint under it, which is no fault (YGG-288):
+    /// Next goes on with it.
+    #[test]
+    fn a_login_gets_small_letters_and_a_short_password_a_hint() {
+        let mut app = App::new();
+        app.account_exists = |_| false;
+        app.demo("account");
+        (app.login, app.pw, app.pw2) = (String::new(), "x".into(), "x".into());
+        let ctx = egui::Context::default();
+        app.keyboard.to(Stop::Field(Field::Login));
+        draw(&ctx, &mut app, App::account_page, vec![]);
+        let page = draw(&ctx, &mut app, App::account_page, vec![egui::Event::Text("Ada".into())]);
+        assert_eq!((app.login.as_str(), app.login_touched), ("ada", true));
+        assert!(page.texts.iter().any(|(t, _, _)| t == SHORT_PASSWORD));
+        assert_eq!(app.missing(Page::Account), None);
+        app.pw = "a longer one".into();
+        app.pw2 = app.pw.clone();
+        let page = draw(&ctx, &mut app, App::account_page, vec![]);
+        assert!(!page.texts.iter().any(|(t, _, _)| t == SHORT_PASSWORD));
+    }
+
+    /// The least size a disk needs is the OS's (YGG-286), and the Summary names the disk as the Disk page does (YGG-291).
+    #[test]
+    fn the_disk_is_described_alike_everywhere() {
+        use crate::readers::tests::tree_after;
+        let said = |page: &str, min_gb: u64| {
+            let mut app = App::new();
+            app.demo(page);
+            app.min_bytes = min_gb << 30;
+            app.disks[1].big_enough = false;
+            let mut frame = eframe::Frame::_new_kittest();
+            let nodes = tree_after(3, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            nodes.iter().flat_map(|(_, n)| [n.value(), n.description()]).flatten().map(str::to_string).collect::<Vec<_>>()
+        };
+        let small = said("disk", 45);
+        assert!(small.iter().any(|t| t.ends_with(". Too small: at least 45 GB are needed")), "{small:?}");
+        let line = describe_disk(&demo_disks()[0]);
+        assert!(said("disk", 30).contains(&line));
+        let summary = said("summary", 30);
+        assert!(summary.contains(&format!("Sample NVMe 1TB, 1.0 TB (partitions chosen below): {line}")), "{summary:?}");
+    }
+
+    /// The Appearance page's two lists of fonts are two groups to screen readers (YGG-305), each with one card checked.
+    #[test]
+    fn each_list_of_fonts_is_a_group_of_its_own() {
+        use crate::readers::tests::tree;
+        use egui::accesskit::{NodeId, Role, Toggled};
+        use yggdrasil_conf::fonts::{MONO, SANS};
+        let found: Vec<_> = [&SANS[0], &SANS[1], &MONO[0], &MONO[1]]
+            .map(|choice| yggdrasil_ui::fonts::Found { choice, file: Some("/nonexistent/x.ttf".into()) })
+            .into();
+        let nodes = tree(|ui| {
+            font_page(ui, &theme::palette(true), &found, SANS[1].id, MONO[0].id);
+        });
+        let node = |id: &NodeId| nodes.iter().find(|(n, _)| n == id).map(|(_, n)| n).expect("a node");
+        let groups: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::RadioGroup)
+            .map(|(_, g)| {
+                let cards = g.children().iter().map(node).filter(|n| n.role() == Role::RadioButton);
+                (
+                    g.label().unwrap_or_default(),
+                    cards.map(|n| (n.label().unwrap_or_default(), n.toggled() == Some(Toggled::True))).collect(),
+                )
+            })
+            .collect::<Vec<(&str, Vec<(&str, bool)>)>>();
+        assert_eq!(
+            groups,
+            [
+                ("Text", vec![(SANS[0].name, false), (SANS[1].name, true)]),
+                ("Code and terminals", vec![(MONO[0].name, true), (MONO[1].name, false)])
+            ]
+        );
+    }
+
     /// The message of a field is under it in the warning colour, the field outlined in the same and described by it (YGG-279):
     /// `--demo error-account-passwords-differ`, then every message the Account page and the disk's encryption can give. Two
     /// fields' faults both show; a page just opened marks nothing, and a field left empty is marked once it was left.
@@ -6078,6 +6178,41 @@ mod tests {
                 assert!(!said.iter().any(|(_, t)| t.contains("Nothing on the disk was changed")), "{said:?}");
             }
         }
+    }
+
+    /// An install program that prints the plan it was given, passwords and all (YGG-295): none of them is in the saved log, nor one
+    /// of an earlier try.
+    #[test]
+    fn no_password_of_the_plan_is_in_a_saved_log() {
+        let argv: Vec<String> = ["sh", "-c", "tee /dev/stderr"].iter().map(|s| s.to_string()).collect();
+        let mut app = App::new();
+        app.demo("summary");
+        app.demo = false;
+        let first = "an \"earlier\" disk password".to_string();
+        app.encrypt = true;
+        let mut typed = vec![];
+        for disk in [first, "the-disk-9f3k".to_string()] {
+            app.crypt_pw = disk.clone();
+            app.pw = format!("ключ for {disk}");
+            typed.extend([app.pw.clone(), disk]);
+            app.remember_passwords();
+            let (tx, _rx) = channel();
+            run_install(&argv, &format!("{}\n", app.plan()), None, &tx, &app.install_log, &|| {});
+        }
+        assert!(app.install_log.lock().unwrap().text().contains("the-disk-9f3k"), "the stand-in printed the plan");
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-password-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
+        app.start_saving(dir.clone(), &egui::Context::default());
+        let saved = app.save_log.as_mut().and_then(|s| s.saving.take()).unwrap().recv_timeout(std::time::Duration::from_secs(10));
+        let text = std::fs::read_to_string(saved.unwrap().unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for password in &typed {
+            let json = serde_json::Value::from(password.as_str()).to_string();
+            assert!(!text.contains(password) && !text.contains(json.trim_matches('"')), "{password} in {text}");
+        }
+        assert!(text.contains("\"encrypt_password\":\"(password)\""), "{text}");
+        assert!(text.contains("\"hostname\""), "the rest of what it said is there: {text}");
     }
 
     /// The install program panics where nothing catches it (YGG-264): a stand-in for it (a shell reading the plan, saying a

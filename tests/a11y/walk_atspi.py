@@ -29,6 +29,7 @@ ROLES = {
     11: "combo box",
     16: "dialog",
     23: "frame",
+    27: "image",
     29: "label",
     31: "list",
     32: "list item",
