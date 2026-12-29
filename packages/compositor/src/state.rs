@@ -3932,6 +3932,7 @@ impl App {
     pub fn input_seen(&mut self) {
         self.wake();
         self.idle_state.notify_activity(&self.seat);
+        self.locker_heard();
     }
 
     /// A key went down or up (an xkb key code: the kernel's code + 8). Shortcuts are taken here; the rest goes to the focus.
