@@ -1037,7 +1037,7 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|error-network-password-refused|error-network-password-short|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-erase-battery|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|summary-started|installing|done|failed|close`:
+    /// `--demo welcome|network|network-hidden|error-network-password-refused|error-network-password-short|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-manual-shrink|disk-erase|disk-erase-battery|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|summary-started|installing|done|failed|close`:
     /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `disk-none`: no disk found; `-full`:
     /// Windows takes all of the sample disk but 5 GB, too little to install beside it; `-shrink`: the same disk, its Windows read
     /// as root (180 GB used) and shrunk to give 325 GB, `-ask` with the question before the disk work; `-refused`: the same,
@@ -1121,8 +1121,15 @@ impl App {
             let free = (d.size - end - (1 << 20)) / (1 << 20) * (1 << 20);
             self.manual = partitions::Manual::beside(&d.parts, end, free, self.boot_loader);
         }
+        if what == "disk-manual-shrink" {
+            // Windows' C: chosen among the partitions and shrunk to 600 GB, nothing made in the room yet
+            if let Some(partitions::Beside::Shrink { windows, to, .. }) = self.beside() {
+                self.manual.shrink = Some((windows.clone(), to));
+                self.manual.selected = Some(windows);
+            }
+        }
         self.way = match what {
-            "disk-manual" | "disk-manual-full" | "summary" => Way::Manual,
+            "disk-manual" | "disk-manual-full" | "disk-manual-shrink" | "summary" => Way::Manual,
             "disk-beside" | "disk-beside-full" | "summary-beside" => Way::Beside,
             "disk-beside-shrink" | "disk-beside-shrink-ask" | "disk-beside-refused" | "summary-beside-shrink" => Way::Beside,
             _ => Way::Erase,
@@ -1152,6 +1159,7 @@ impl App {
             | "disk-beside-refused"
             | "disk-manual"
             | "disk-manual-full"
+            | "disk-manual-shrink"
             | "disk-erase"
             | "disk-erase-battery"
             | "disk-bitlocker"
@@ -1594,6 +1602,7 @@ impl App {
             (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => {
                 lines.push(partitions::shrink_line(&self.os, from, to, size))
             }
+            (Way::Manual, _) => lines.extend(layout.shrunk(&d.parts).map(|(c, to)| partitions::shrink_alone(c.size, to))),
             _ => {}
         }
         lines.extend(layout.describe(d.size, &d.parts));
@@ -1707,16 +1716,18 @@ impl App {
     }
 
     /// The disk to read as root now (`probe_if_needed`): the chosen one, when it holds Windows by its partitions and its EFI
-    /// partition was not read yet, or there is too little free space and its NTFS partition was not; no read of it failed, and
-    /// installing beside Windows is chosen or no way yet.
+    /// partition was not read yet, or its NTFS partition was not and may have to be shrunk (too little free space, or the partitions
+    /// are chosen by hand); no read of it failed, and it is not to be erased.
     fn probe_wanted(&self) -> Option<String> {
         let d = self.chosen_disk()?;
         let c_unread = partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none());
         let boot_unread = self.windows_on_disk() && d.parts.iter().any(|p| p.efi && p.windows_boot.is_none());
         let failed = self.probe_failed.as_ref().is_some_and(|(disk, _)| *disk == d.path);
-        let wanted = !self.mode_chosen || self.way == Way::Beside;
+        let by_hand = self.mode_chosen && self.way == Way::Manual;
+        let wanted = !self.mode_chosen || self.way != Way::Erase;
         let short = matches!(self.beside(), Some(partitions::Beside::TooSmall { .. }));
-        ((boot_unread || c_unread && short) && !failed && wanted && self.probe.is_none()).then(|| d.path.clone())
+        ((boot_unread || c_unread && (short || by_hand && self.windows_on_disk())) && !failed && wanted && self.probe.is_none())
+            .then(|| d.path.clone())
     }
 
     /// The disk's partitions as the plan describes them: the layout chosen by hand, or the one beside Windows (None: erased,
@@ -2078,7 +2089,12 @@ impl App {
             }
             if self.way == Way::Manual && self.mode_chosen {
                 ui.add_space(8.0);
-                partitions::ui(ui, pal, &mut self.manual, d.size, &d.parts, &d.table);
+                let failed = self.probe_failed.as_ref().filter(|(disk, _)| *disk == d.path);
+                let unread = match failed {
+                    Some((_, why)) => Some(format!("Windows' C: could not be checked, so it cannot be shrunk ({why})")),
+                    None => self.probing().then(|| "Checking whether Windows' C: can be shrunk…".into()),
+                };
+                partitions::ui(ui, pal, &mut self.manual, (d.size, &d.parts, &d.table), unread.as_deref());
             }
         }
         ui.add_space(16.0);
@@ -2142,23 +2158,7 @@ impl App {
         ui.label(&name);
         let (mut gib, range) = (size / GIB, least / GIB..=most / GIB);
         let before = gib;
-        // the page's width for the slider, and beside it a field that sets the same (YGG-317)
-        let both = ui.horizontal(|ui| {
-            const FIELD: f32 = 90.0;
-            ui.spacing_mut().slider_width = (ui.available_width() - FIELD - 2.0 * ui.spacing().item_spacing.x).max(100.0);
-            let slider = ui.add(egui::Slider::new(&mut gib, range.clone()).show_value(false).step_by(1.0));
-            let field = egui::DragValue::new(&mut gib).range(range.clone()).speed(1.0).suffix(" GB");
-            [slider, ui.add_sized([FIELD, ui.spacing().interact_size.y], field)]
-        });
-        for r in &both.inner {
-            r.ctx.accesskit_node_builder(r.id, |node| node.set_label(name.as_str()));
-            readers::describe(r, &line);
-        }
-        // the arrow keys step 1 GB in both; Page Up and Page Down 10
-        if both.inner.iter().any(|r| r.has_focus()) {
-            let pages = |key| ui.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, key)) as u64 * 10;
-            gib = (gib + pages(egui::Key::PageUp)).saturating_sub(pages(egui::Key::PageDown)).clamp(*range.start(), *range.end());
-        }
+        partitions::gb_slider(ui, &name, &line, &mut gib, range);
         if gib != before {
             self.shrink_to = Some(gib * GIB);
         }
@@ -2295,6 +2295,14 @@ impl App {
                 "the new partitions",
             ),
         };
+        // Windows shrunk by hand (YGG-314)
+        let shrink = match self.chosen_disk().and_then(|d| self.manual.shrunk(&d.parts)) {
+            Some((c, to)) => format!(
+                "{}. Its partition is checked again and shrunk first (if ntfsresize finds a problem, nothing on the disk changes). ",
+                partitions::shrink_alone(c.size, to)
+            ),
+            None => String::new(),
+        };
         let (title, body) = match (self.way, self.beside()) {
             (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => (
                 format!("Shrink Windows and install beside it on {disk}?"),
@@ -2306,7 +2314,7 @@ impl App {
             ),
             (Way::Manual, _) => (
                 "Change the disk and start copying?".to_string(),
-                format!("The changes to {disk} are made now: deleted and formatted partitions lose what is on them. {} is copied onto it while you answer the remaining questions. Closing the installer after this leaves the disk changed.", self.os),
+                format!("{shrink}The changes to {disk} are made now: deleted and formatted partitions lose what is on them. {} is copied onto it while you answer the remaining questions. Closing the installer after this leaves the disk changed.", self.os),
             ),
             _ => (
                 format!("Erase {disk} and start copying?"),
@@ -2672,8 +2680,8 @@ impl App {
     /// The Done page: the notes, and "Save the log".
     fn done_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "All done", &format!("{} is installed. Take out the USB stick and restart.", self.os));
-        // Windows was shrunk (YGG-309): ntfsresize marked its disk to be checked
-        if self.way == Way::Beside && self.layout().is_some_and(|m| m.shrink.is_some()) {
+        // Windows was shrunk (YGG-309, YGG-314): ntfsresize marked its disk to be checked
+        if self.layout().is_some_and(|m| m.shrink.is_some()) {
             ui.add(
                 egui::Label::new(
                     RichText::new(
@@ -5236,6 +5244,55 @@ mod tests {
         assert_eq!(app.plan()["mode"], "none");
     }
 
+    /// YGG-314: Windows' C: is shrunk among the partitions too, by the same reading as root and the same rules: the install program
+    /// takes the plan with a partition made in the room, and the question, the Summary and the Done page say what happens to it.
+    #[test]
+    fn windows_is_shrunk_among_the_partitions_chosen_by_hand() {
+        let says = |app: &mut App, words: &str| page_says(app, App::disk_page).iter().any(|(_, t)| t.contains(words));
+        let mut app = App::new();
+        app.demo("disk-manual-shrink");
+        let line = "Windows' C: shrinks from 925 GB to 600 GB; Windows checks its disk at its next start";
+        assert!(says(&mut app, line));
+        let d = app.chosen_disk().unwrap().clone();
+        let c = d.parts[2].clone();
+        let (_, to) = app.manual.shrunk(&d.parts).unwrap();
+        let shrink = app.manual.shrink.clone();
+        app.manual = partitions::Manual::beside(&d.parts, c.start + to, 325 * GIB, app.boot_loader);
+        app.manual.shrink = shrink;
+        assert_eq!(app.missing(Page::Disk), None);
+        let read = checked_plan(&app);
+        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d), Loader::Grub).unwrap(), None);
+        assert_eq!(app.disk_changes()[0], line);
+        app.confirm_erase = true;
+        let asked = window_says(&mut app);
+        assert!(asked.iter().any(|t| t.starts_with(&format!("{line}. Its partition is checked again and shrunk first"))), "{asked:?}");
+        assert!(page_says(&mut app, App::done_page).iter().any(|(_, t)| t.starts_with("Windows checks its disk")));
+
+        // read as root once the partitions are chosen by hand, though there is room beside Windows; what stands against it is said
+        let mut app = App::new();
+        app.demo("disk-manual");
+        app.demo = false;
+        app.manual.selected = Some("/dev/nvme0n1p3".into());
+        assert_eq!(app.probe_wanted().as_deref(), Some("/dev/nvme0n1"));
+        assert!(!says(&mut app, "Shrink Windows"));
+        app.probe_failed = Some(("/dev/nvme0n1".into(), "the administrator's permission was not given".into()));
+        assert_eq!(app.probe_wanted(), None);
+        assert!(says(&mut app, "could not be checked, so it cannot be shrunk (the administrator's permission was not given)"));
+        let hibernated = install_system::ntfs::Refusal::Hibernated.words();
+        let mut ntfs = install_system::ntfs::Ntfs { used: 100 << 30, min: 0, windows: true, refused: Some(hibernated.clone()) };
+        app.disks[0].parts[2].ntfs = Some(ntfs.clone());
+        assert!(says(&mut app, &format!("Windows' C: cannot be shrunk now: {hibernated}")) && !says(&mut app, "Shrink Windows"));
+        ntfs.refused = None;
+        app.disks[0].parts[2].ntfs = Some(ntfs);
+        assert!(says(&mut app, "Shrink Windows"));
+        // not a partition of data, nor one with BitLocker
+        app.disks[0].parts[0].windows_boot = Some(false);
+        assert!(!says(&mut app, "Shrink Windows"));
+        app.disks[0].parts[0].windows_boot = None;
+        app.disks[0].parts[2].fstype = "BitLocker".into();
+        assert!(!says(&mut app, "Shrink Windows"));
+    }
+
     /// YGG-311: a disk with an EFI partition and an NTFS partition of data looks like one with Windows until root read the EFI
     /// partition; without Windows' boot manager there it is not offered.
     #[test]
@@ -5720,7 +5777,7 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 26] = [
+        let chosen: [(&str, usize, Option<Chosen>); 27] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
@@ -5735,6 +5792,7 @@ mod tests {
             ("disk-beside", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-beside-full", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-manual-full", 6, Some((Role::RadioButton, "Choose partitions", checked))),
+            ("disk-manual-shrink", 6, Some((Role::ListBoxOption, "/dev/nvme0n1p3, 600 GB", selected))),
             ("disk-none", 6, None),
             ("account", 7, None),
             ("error-account-passwords-differ", 7, None),

@@ -384,6 +384,7 @@ mod tests {
             ("disk-manual, 3 partitions", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
             ("disk-manual, 10 partitions", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
             ("disk-manual-full", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-manual-shrink", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
             ("disk-erase", "Cancel", &["Cancel", "Erase and start copying"]),
             ("disk-erase-battery", "Cancel", &["Cancel", "Erase and start copying"]),
             ("disk-erase, partitions chosen", "Cancel", &["Cancel", "Change and start copying"]),
@@ -855,6 +856,21 @@ mod tests {
         w.go_to("Add this partition");
         w.press(Key::Enter);
         assert!(w.at().starts_with("New partition, "), "{}", w.at());
+
+        // Windows shrunk, and as large again (YGG-314)
+        let mut w = Window::page("disk-manual-shrink");
+        let windows = |w: &Window| w.at().starts_with("/dev/nvme0n1p3, ");
+        w.go_to("Leave Windows as large as it is");
+        w.press(Key::Enter);
+        assert!(windows(&w) && w.app.manual.shrink.is_none(), "{}", w.at());
+        w.go_to("Shrink Windows");
+        w.press(Key::Enter);
+        assert!(windows(&w) && w.app.manual.shrink.is_some(), "{}", w.at());
+        w.go_to("Size of Windows");
+        let size = |w: &Window| w.app.manual.shrink.as_ref().map(|(_, to)| to >> 30).unwrap();
+        let before = size(&w);
+        w.press(Key::PageDown);
+        assert_eq!((size(&w), w.at().as_str()), (before - 10, "Size of Windows"));
 
         let mut w = Window::page("browsers");
         w.go_to("Firefox");

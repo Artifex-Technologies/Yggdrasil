@@ -120,7 +120,8 @@ pub struct Manual {
     /// By key (device or "new:id").
     pub uses: Vec<(String, Use)>,
     pub selected: Option<String>,
-    /// Windows' partition shrunk first, and its new size (YGG-309): only "Install beside Windows" sets it (`beside`).
+    /// Windows' partition shrunk first, and its new size: by "Install beside Windows" (`beside`, YGG-309) or here (YGG-314). Read
+    /// it through `shrunk`.
     pub shrink: Option<(String, u64)>,
     /// The OS's boot loader: with systemd-boot a boot partition (/boot) can be chosen, and its start-up files need room.
     pub loader: Loader,
@@ -152,14 +153,47 @@ impl Manual {
         }
     }
 
+    /// Windows' partition as it is now, and the size it is shrunk to. None once it is deleted, or as small as that already (an
+    /// installation that stopped after the shrink).
+    pub fn shrunk<'a>(&self, parts: &'a [Part]) -> Option<(&'a Part, u64)> {
+        let (path, to) = self.shrink.as_ref().filter(|_| !self.new_table)?;
+        let p = parts.iter().find(|p| p.path == *path && !self.delete.contains(&p.number))?;
+        (*to < p.size).then_some((p, *to))
+    }
+
+    /// The sizes Windows' partition can be shrunk to, in whole GB: what it uses and has to keep free at the least, and at the most
+    /// what ends before the first partition made in the room it gave. None: it has nothing to give.
+    fn shrink_range(&self, c: &Part, smallest: u64) -> Option<std::ops::RangeInclusive<u64>> {
+        let made = self.create.iter().map(|n| n.start).filter(|s| (c.start..c.start + c.size).contains(s)).min();
+        let most = made.map_or(c.size.saturating_sub(MIB), |s| s - c.start) / GB;
+        let least = smallest.div_ceil(GB);
+        (least <= most).then_some(least..=most)
+    }
+
+    /// Windows' partition shrunk to about `gib` GB: to end on a whole MiB, as the install program wants it.
+    fn shrink_to(&mut self, c: &Part, gib: u64) {
+        self.shrink = Some((c.path.clone(), (c.start + gib * GB).div_ceil(MIB) * MIB - c.start));
+    }
+
+    /// The new partitions that lie where a partition is again (its deletion or its shrink undone) go.
+    fn drop_covered(&mut self, parts: &[Part]) {
+        let shrunk = self.shrunk(parts).map(|(p, to)| (p.path.clone(), to));
+        let end = |p: &Part| p.start + shrunk.as_ref().filter(|(path, _)| *path == p.path).map_or(p.size, |(_, to)| *to);
+        let kept: Vec<(u64, u64)> = parts.iter().filter(|p| !self.delete.contains(&p.number)).map(|p| (p.start, end(p))).collect();
+        self.create.retain(|n| !kept.iter().any(|(start, end)| n.start < *end && *start < n.start + n.size));
+        let ids: Vec<String> = self.create.iter().map(|n| format!("new:{}", n.id)).collect();
+        self.uses.retain(|(k, _)| !k.starts_with("new:") || ids.contains(k));
+    }
+
     /// The disk as it will be: what is kept, what is new, and the free space in between.
     pub fn segments(&self, disk_size: u64, parts: &[Part]) -> Vec<Seg> {
         let mut used: Vec<Seg> = vec![];
+        let shrunk = self.shrunk(parts);
         if !self.new_table {
             used.extend(parts.iter().filter(|p| !self.delete.contains(&p.number)).cloned().map(|mut p| {
                 // Windows' partition at its size once shrunk
-                if let Some((_, size)) = self.shrink.as_ref().filter(|(path, _)| *path == p.path) {
-                    p.size = *size;
+                if let Some((_, size)) = shrunk.filter(|(c, _)| c.path == p.path) {
+                    p.size = size;
                 }
                 Seg::Existing(p)
             }));
@@ -197,8 +231,8 @@ impl Manual {
             "create": self.create.iter().map(|n| serde_json::json!({"id": n.id, "start": n.start, "size": n.size, "kind": kind(&format!("new:{}", n.id))})).collect::<Vec<_>>(),
             "use": self.uses.iter().filter(|(k, u)| !u.mount.is_empty() && alive(k)).map(|(k, u)| serde_json::json!({"part": k, "mount": u.mount, "format": u.format})).collect::<Vec<_>>(),
         });
-        if let (Some((part, size)), Some(obj)) = (&self.shrink, plan.as_object_mut()) {
-            obj.insert("shrink".into(), serde_json::json!({"part": part, "size": size}));
+        if let (Some((p, size)), Some(obj)) = (self.shrunk(parts), plan.as_object_mut()) {
+            obj.insert("shrink".into(), serde_json::json!({"part": p.path, "size": size}));
         }
         plan
     }
@@ -207,6 +241,14 @@ impl Manual {
     pub fn problem(&self, disk_size: u64, parts: &[Part], table: &str) -> Option<String> {
         if !self.new_table && table.is_empty() {
             return Some("The disk has no partition table yet: make a new one".into());
+        }
+        // (the disk may have been read again since the shrink was chosen)
+        if let Some(why) = self.shrunk(parts).and_then(|(p, to)| {
+            let n = p.ntfs.as_ref()?;
+            let small = (i128::from(to) < n.smallest()).then(|| "it uses more than before".to_string());
+            n.refused.clone().or(small)
+        }) {
+            return Some(format!("Windows' C: cannot be shrunk now: {why}"));
         }
         let segs = self.segments(disk_size, parts);
         let size_of = |key: &str| segs.iter().find(|s| s.key() == key).map(Seg::size);
@@ -419,12 +461,94 @@ fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Opti
 /// Summary use ("Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk at
 /// its next start").
 pub fn shrink_line(os: &str, from: u64, to: u64, size: u64) -> String {
-    format!(
-        "Windows' C: shrinks from {} to {}, {os} goes into the {} made; Windows checks its disk at its next start",
-        size_text(from),
-        size_text(to),
-        size_text(size)
-    )
+    format!("{}, {os} goes into the {} made; {CHECKS_ITS_DISK}", shrinks(from, to), size_text(size))
+}
+
+const CHECKS_ITS_DISK: &str = "Windows checks its disk at its next start";
+
+fn shrinks(from: u64, to: u64) -> String {
+    format!("Windows' C: shrinks from {} to {}", size_text(from), size_text(to))
+}
+
+/// The same for a shrink chosen among the partitions (YGG-314), where what goes into the room made is chosen too.
+pub fn shrink_alone(from: u64, to: u64) -> String {
+    format!("{}; {CHECKS_ITS_DISK}", shrinks(from, to))
+}
+
+/// A size in whole GB on a slider as wide as the page, and in a field beside it that sets the same (YGG-317). To screen readers both
+/// have this name, their value and range, and `says` as their description. The arrow keys step 1 GB in both, Page Up and Page
+/// Down 10.
+pub fn gb_slider(ui: &mut egui::Ui, name: &str, says: &str, gib: &mut u64, range: std::ops::RangeInclusive<u64>) {
+    const FIELD: f32 = 90.0;
+    let both = ui.horizontal(|ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - FIELD - 2.0 * ui.spacing().item_spacing.x).max(100.0);
+        let slider = ui.add(egui::Slider::new(gib, range.clone()).show_value(false).step_by(1.0));
+        let field = egui::DragValue::new(gib).range(range.clone()).speed(1.0).suffix(" GB");
+        [slider, ui.add_sized([FIELD, ui.spacing().interact_size.y], field)]
+    });
+    for r in &both.inner {
+        r.ctx.accesskit_node_builder(r.id, |node| node.set_label(name));
+        crate::readers::describe(r, says);
+    }
+    if both.inner.iter().any(|r| r.has_focus()) {
+        let pages = |key| ui.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, key)) as u64 * 10;
+        *gib = (*gib + pages(egui::Key::PageUp)).saturating_sub(pages(egui::Key::PageDown)).clamp(*range.start(), *range.end());
+    }
+}
+
+/// For Windows' partition `c` among the partitions (YGG-314): "Shrink Windows", then how large it is to be, and the way back. Until
+/// root read it, `unread` says so; what stands against it is said instead. True: a button that goes away was clicked.
+fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: &[Part], unread: Option<&str>) -> bool {
+    let Some(n) = &c.ntfs else {
+        if let Some(unread) = unread {
+            ui.add(egui::Label::new(RichText::new(unread).color(pal.dim)).wrap());
+        }
+        return false;
+    };
+    let uses = size_text(n.used.max(0) as u64);
+    let range = match (&n.refused, m.shrink_range(c, n.smallest().max(0) as u64)) {
+        (None, Some(range)) => range,
+        (refused, _) => {
+            let why = refused.clone().unwrap_or_else(|| format!("it uses {uses} and keeps 20 GB or a tenth of it free"));
+            ui.add(egui::Label::new(RichText::new(format!("Windows' C: cannot be shrunk now: {why}")).color(pal.dim)).wrap());
+            return false;
+        }
+    };
+    let Some((_, to)) = m.shrunk(parts) else {
+        let shrink = ui.button("Shrink Windows");
+        let says = format!("Makes room after it. Windows keeps its files: it uses {uses}");
+        crate::readers::describe(&shrink, &says);
+        ui.label(RichText::new(says).color(pal.dim));
+        // half of what it can give at first
+        if shrink.clicked() {
+            m.shrink_to(c, range.start() + (range.end() - range.start()) / 2);
+            return true;
+        }
+        return false;
+    };
+    let line = shrink_alone(c.size, to);
+    ui.label("Size of Windows");
+    let before = to / GB;
+    let mut gib = before;
+    gb_slider(ui, "Size of Windows", &line, &mut gib, range.clone());
+    if gib != before {
+        m.shrink_to(c, gib);
+    }
+    ui.label(
+        RichText::new(format!(
+            "From {} to {}. It uses {uses}, and keeps 20 GB or a tenth of it free.",
+            size_text(range.start() * GB),
+            size_text(range.end() * GB)
+        ))
+        .color(pal.dim),
+    );
+    ui.add(egui::Label::new(line).wrap());
+    if ui.button("Leave Windows as large as it is").clicked() {
+        m.shrink = None;
+        m.drop_covered(parts);
+        return true;
+    }
+    false
 }
 
 /// What "Install beside Windows" does, in the words the Disk page, the question before the disk work and the Summary use
@@ -642,8 +766,9 @@ pub fn kept_esp_note(p: &Part, loader: Loader) -> String {
 }
 
 /// The manual partitioning editor for one disk. What is still missing (`Manual::problem`) shows right under the list of the
-/// disk's pieces, in amber, and is the list's description to screen readers (YGG-279).
-pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, parts: &[Part], table: &str) {
+/// disk's pieces, in amber, and is the list's description to screen readers (YGG-279). `unread`: why Windows' partition was not
+/// read as root (yet), when that is so.
+pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, (disk_size, parts, table): (u64, &[Part], &str), unread: Option<&str>) {
     let loader = m.loader;
     let segs = m.segments(disk_size, parts);
     if m.selected.as_ref().map(|k| !segs.iter().any(|s| &s.key() == k)).unwrap_or(false) {
@@ -651,6 +776,7 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
     }
 
     let problem = m.problem(disk_size, parts, table);
+    let shrunk = m.shrunk(parts);
 
     // the disk as a bar: each piece as wide as its share
     let w = ui.available_width().min(620.0);
@@ -701,7 +827,14 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
         for s in &segs {
             let key = s.key();
             let (what, size, sub) = match s {
-                Seg::Existing(p) => (p.path.clone(), p.size, content(p) + if p.mounted { " · in use" } else { "" }),
+                Seg::Existing(p) => {
+                    let more = match shrunk.filter(|(c, _)| c.path == p.path) {
+                        Some((c, _)) => format!(" · shrunk from {}", size_text(c.size)),
+                        None if p.mounted => " · in use".into(),
+                        None => String::new(),
+                    };
+                    (p.path.clone(), p.size, content(p) + &more)
+                }
                 Seg::New(n) => ("New partition".to_string(), n.size, "made when installing".to_string()),
                 Seg::Free { size, .. } => ("Free space".to_string(), *size, "select to make a partition here".to_string()),
             };
@@ -817,7 +950,17 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 let cur = m.use_of(&p.path).cloned().unwrap_or(Use { mount: String::new(), format: None });
                 let (mut mount, mut fs) = (cur.mount.clone(), cur.format.clone().unwrap_or_default());
                 let mut format = cur.format.is_some();
-                use_choice(ui, &format!("use-{}", p.path), &mut mount, &mut fs, false, loader);
+                // Windows' own partition as it is now (`p` has its new size): shrunk, it cannot be used for the new system as well
+                let windows = windows_ntfs(parts).filter(|c| c.path == p.path && holds_windows(parts, table));
+                if let Some(c) = windows.filter(|_| mount.is_empty()) {
+                    if shrink_ui(ui, pal, m, c, parts, unread) {
+                        gone = Some(p.start);
+                    }
+                    ui.add_space(6.0);
+                }
+                if m.shrunk(parts).is_none_or(|(c, _)| c.path != p.path) {
+                    use_choice(ui, &format!("use-{}", p.path), &mut mount, &mut fs, false, loader);
+                }
                 if !mount.is_empty() {
                     // / and a boot partition are always made new; the EFI partition and /home may be kept as they are (Windows' EFI
                     // partition, your files)
@@ -840,6 +983,9 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 if ui.button(RichText::new("Delete this partition").color(pal.red)).clicked() {
                     m.delete.push(p.number);
                     m.set_use(&p.path, None);
+                    if m.shrink.as_ref().is_some_and(|(path, _)| *path == p.path) {
+                        m.shrink = None;
+                    }
                     m.selected = None;
                     gone = Some(p.start);
                 }
@@ -860,12 +1006,14 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 m.delete.clear();
                 m.create.clear();
                 m.uses.clear();
+                m.shrink = None;
                 m.selected = None;
             }
             let deleted: Vec<String> =
                 m.delete.iter().filter_map(|n| parts.iter().find(|p| p.number == *n).map(|p| p.path.clone())).collect();
             if !deleted.is_empty() && ui.button(format!("Undo deleting {}", deleted.join(", "))).clicked() {
                 m.delete.clear();
+                m.drop_covered(parts);
                 gone = Some(0);
             }
         })
@@ -1204,6 +1352,60 @@ mod tests {
         assert_eq!(m.problem(size, &parts, "gpt").as_deref(), Some("An EFI partition formatted for the install needs at least 260 MB"));
     }
 
+    /// YGG-314: Windows shrunk among the partitions: never below what it needs, never over a partition made in the room it gave; its
+    /// undoing, and that of a deletion, takes the new partitions with it that lay there.
+    #[test]
+    fn a_shrink_by_hand_keeps_its_limits_and_its_undoing_leaves_no_overlap() {
+        let (size, mut parts) = windows_disk();
+        let read = |used: u64| install_system::ntfs::Ntfs { used: (used * GB).into(), min: 0, windows: true, refused: None };
+        parts[1].ntfs = Some(read(100));
+        let c = parts[1].clone();
+        let smallest = |c: &Part| c.ntfs.as_ref().unwrap().smallest() as u64;
+        let mut m = Manual::new(Loader::Grub);
+        assert_eq!(m.shrink_range(&c, smallest(&c)), Some(120..=298));
+        m.shrink_to(&c, 200);
+        let (_, to) = m.shrunk(&parts).expect("shrunk");
+        assert_eq!((to, (c.start + to) % MIB), (200 * GB, 0));
+        let free = |m: &Manual| {
+            let segs = m.segments(size, &parts);
+            segs.iter().filter(|s| matches!(s, Seg::Free { .. })).map(|s| (s.start(), s.size() / GB)).collect::<Vec<_>>()
+        };
+        assert_eq!(free(&m), [(c.start + to, 299)]);
+        assert_eq!(m.plan(&parts)["shrink"], serde_json::json!({"part": "/dev/vda2", "size": to}));
+        // a partition in the room made is the limit now
+        let made = |id: &str, start: u64| NewPart { id: id.into(), start, size: 40 * GB };
+        m.create = vec![made("p1", c.start + 210 * GB), made("p2", c.start + 300 * GB)];
+        m.set_use("new:p1", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
+        m.set_use("new:p2", Some(Use { mount: "/home".into(), format: Some("btrfs".into()) }));
+        assert_eq!(m.shrink_range(&c, smallest(&c)), Some(120..=210));
+        // undone: that one goes, the one in the space that was free before stays
+        m.shrink = None;
+        m.drop_covered(&parts);
+        assert_eq!(m.create, [made("p2", c.start + 300 * GB)]);
+        assert!(m.use_of("new:p1").is_none() && m.use_of("new:p2").is_some());
+        // a deletion undone does the same
+        m.delete = vec![2];
+        m.create.push(made("p3", c.start));
+        m.delete.clear();
+        m.drop_covered(&parts);
+        assert_eq!(m.create.len(), 1);
+        // the disk read again: Windows is that small already, uses more, or was hibernated
+        m.shrink_to(&c, 200);
+        let mut now = parts.clone();
+        now[1].size = 200 * GB;
+        assert!(m.shrunk(&now).is_none() && m.plan(&now).get("shrink").is_none());
+        for (n, why) in [
+            (read(190), "it uses more than before"),
+            (install_system::ntfs::Ntfs { refused: Some("it is hibernated".into()), ..read(100) }, "it is hibernated"),
+        ] {
+            now = parts.clone();
+            now[1].ntfs = Some(n);
+            assert_eq!(m.problem(size, &now, "gpt"), Some(format!("Windows' C: cannot be shrunk now: {why}")));
+        }
+        // full: nothing to give
+        assert_eq!(m.shrink_range(&c, 299 * GB), None);
+    }
+
     /// The partitions to screen readers (YGG-269): a list "Partitions" whose items are named after the device (or "New
     /// partition", "Free space") and size, what is on each and its use the description, the one chosen selected; the "Use as"
     /// and file system drop-downs are combo boxes by name, and a new partition's size field is named after its label.
@@ -1215,7 +1417,7 @@ mod tests {
         let pal = yggdrasil_ui::theme::palette(true);
         let end = parts.iter().map(|p| p.start + p.size).max().unwrap();
         let mut m = Manual::beside(&parts, end, size - end - MIB, Loader::Grub);
-        let nodes = tree(|u| ui(u, &pal, &mut m, size, &parts, "gpt"));
+        let nodes = tree(|u| ui(u, &pal, &mut m, (size, &parts, "gpt"), None));
         let list = nodes.iter().find(|(_, n)| n.role() == Role::ListBox).expect("a list");
         assert_eq!(list.1.label(), Some("Partitions"));
         let items: Vec<_> = nodes
@@ -1243,7 +1445,7 @@ mod tests {
         // free space chosen: the size field is named after its label
         m.create.clear();
         m.selected = m.segments(size, &parts).last().map(Seg::key);
-        let nodes = tree(|u| ui(u, &pal, &mut m, size, &parts, "gpt"));
+        let nodes = tree(|u| ui(u, &pal, &mut m, (size, &parts, "gpt"), None));
         assert_eq!(pictures(&nodes)[0][1], format!("{before}; free space, 201 GB"));
         let sized = nodes.iter().find(|(_, n)| n.role() == Role::SpinButton).map(|(_, n)| name(&nodes, n));
         assert_eq!(sized, Some(s("Size")));
@@ -1259,7 +1461,7 @@ mod tests {
         let pal = yggdrasil_ui::theme::palette(true);
         let mut m = Manual::new(Loader::Grub);
         let said = |m: &mut Manual| {
-            let nodes = tree(|u| ui(u, &pal, m, size, &parts, "gpt"));
+            let nodes = tree(|u| ui(u, &pal, m, (size, &parts, "gpt"), None));
             let list = nodes.iter().find(|(_, n)| n.role() == Role::ListBox).expect("a list");
             let after = nodes.iter().skip_while(|(_, n)| n.role() != Role::ListBoxOption);
             let after = after.skip_while(|(_, n)| n.role() == Role::ListBoxOption).find(|(_, n)| n.role() == Role::Label);
@@ -1292,7 +1494,7 @@ mod tests {
         let mut m = Manual::new(sd);
         m.set_use("/dev/vda2", Some(Use { mount: BOOT_ROLE.into(), format: None }));
         m.selected = Some("/dev/vda2".into());
-        crate::readers::tests::tree(|u| ui(u, &pal, &mut m, size, &parts, "gpt"));
+        crate::readers::tests::tree(|u| ui(u, &pal, &mut m, (size, &parts, "gpt"), None));
         assert_eq!(m.use_of("/dev/vda2"), Some(&Use { mount: BOOT_ROLE.into(), format: Some("vfat".into()) }));
         let Beside::Fits { manual, size: free, .. } = beside(size, &parts, 30 << 30, None, sd) else { panic!() };
         assert_eq!(manual.loader, sd);
