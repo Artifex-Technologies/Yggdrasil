@@ -13,6 +13,7 @@
 //! is (way.rs). The second looks at what is in a folder before it is emptied (`beside_a_cache`).
 
 mod apps;
+pub mod map;
 mod running;
 mod way;
 
@@ -341,6 +342,32 @@ struct Running {
 impl Computer<'_> {
     fn game(&self) -> bool {
         yggdrasil_gametime::find_game(self.proc, self.games, std::process::id()).is_some()
+    }
+
+    /// Asked again and again by a count: false once it is stopped. It waits here while a game runs, and says so (`waits`).
+    fn patient<'a>(&'a self, stop: &'a Stop, waits: impl Fn(bool) + 'a) -> impl FnMut() -> bool + 'a {
+        let mut looked: Option<Instant> = None;
+        move || {
+            if stop.asked() {
+                return false;
+            }
+            if looked.is_none_or(|t| t.elapsed() >= GAME_LOOK) {
+                let mut waited = false;
+                while self.game() {
+                    if !std::mem::replace(&mut waited, true) {
+                        waits(true);
+                    }
+                    if stop.wait(GAME_LOOK) {
+                        return false;
+                    }
+                }
+                if waited {
+                    waits(false);
+                }
+                looked = Some(Instant::now());
+            }
+            true
+        }
     }
 
     fn look(&self) -> Running {
@@ -764,28 +791,7 @@ pub fn count(at: &Places, pc: &Computer, stop: &Stop, tell: &dyn Fn(Told)) {
             return tell(Told::Found(Found { kind: Kind::Caches, items: Vec::new(), refused: vec![line] }));
         }
     };
-    let mut looked: Option<Instant> = None;
-    let mut go = || {
-        if stop.asked() {
-            return false;
-        }
-        if looked.is_none_or(|t| t.elapsed() >= GAME_LOOK) {
-            let mut waited = false;
-            while pc.game() {
-                if !std::mem::replace(&mut waited, true) {
-                    tell(Told::Waits(true));
-                }
-                if stop.wait(GAME_LOOK) {
-                    return false;
-                }
-            }
-            if waited {
-                tell(Told::Waits(false));
-            }
-            looked = Some(Instant::now());
-        }
-        true
-    };
+    let mut go = pc.patient(stop, |w| tell(Told::Waits(w)));
     if !go() {
         return;
     }
