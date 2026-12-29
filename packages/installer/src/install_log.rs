@@ -41,6 +41,42 @@ impl Log {
     }
 }
 
+/// `text` with "(password)" in place of each of `passwords`, as it is and as JSON writes it (the plan is JSON). One of fewer than
+/// 8 characters only where it stands alone: as a part of other words it would say what it is by what is missing from them.
+pub fn without(text: &str, passwords: &[String]) -> String {
+    let mut forms: Vec<String> = vec![];
+    for p in passwords.iter().filter(|p| !p.is_empty()) {
+        let json = serde_json::Value::from(p.as_str()).to_string();
+        forms.extend([p.clone(), json[1..json.len() - 1].to_string()]);
+    }
+    // the longest first: one can be a part of another
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    let mut out = String::with_capacity(text.len());
+    let (mut rest, mut before) = (text, None);
+    while let Some(c) = rest.chars().next() {
+        let here = forms.iter().find(|f| {
+            let Some(after) = rest.strip_prefix(f.as_str()) else { return false };
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let joined = word(f.chars().next()) && word(before) || word(f.chars().last()) && word(after.chars().next());
+            f.chars().count() >= 8 || !joined
+        });
+        match here {
+            Some(f) => {
+                out.push_str("(password)");
+                before = f.chars().last();
+                rest = &rest[f.len()..];
+            }
+            None => {
+                out.push(c);
+                before = Some(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
 /// Each line `from` gives until it ends: at most MAX_LINE bytes of it (the rest of a longer line is skipped), what is not UTF-8
 /// read as well as it can be.
 pub fn each_line(from: impl Read, mut f: impl FnMut(String)) {
@@ -233,6 +269,22 @@ mod tests {
         assert!(text.len() <= MAX_BYTES + 100, "{}", text.len());
         assert!(text.starts_with("(50 earlier lines left out)\n"), "{}", &text[..60]);
         assert!(text.ends_with(&format!("{:099}\n", MAX_BYTES / 100 + 49)));
+    }
+
+    /// A password is taken out of the log wherever it stands, as JSON writes it too; a short one only where it is not a part of
+    /// a word.
+    #[test]
+    fn a_password_is_not_in_the_text() {
+        let known = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let text = "plan {\"password\":\"horse \\\"battery\\\" staple\"}\nxhorse \"battery\" staplex\n";
+        assert_eq!(without(text, &known(&["horse \"battery\" staple"])), "plan {\"password\":\"(password)\"}\nx(password)x\n");
+        assert_eq!(
+            without("disk: password=is, this disk is it\n", &known(&["is"])),
+            "disk: password=(password), this disk (password) it\n"
+        );
+        assert_eq!(without("sample-pass-phrase sample-pass\n", &known(&["sample-pass", "sample-pass-phrase"])), "(password) (password)\n");
+        assert_eq!(without("ключ-от-замка é\n", &known(&["ключ-от-замка", ""])), "(password) é\n");
+        assert_eq!(without("nothing\n", &[]), "nothing\n");
     }
 
     /// Removable drives mounted for writing come first, by their folder's name; the medium the system started from (read-only),

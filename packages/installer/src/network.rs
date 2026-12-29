@@ -616,7 +616,10 @@ fn wifi_said(w: &Wifi) -> String {
 fn address_line(ui: &mut egui::Ui, pal: &Palette, text: &str, mac: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("{text} {mac}")).color(pal.dim));
-        if ui.small_button("Copy").on_hover_text("Copy the address").clicked() {
+        let copy = ui.small_button("Copy").on_hover_text("Copy the address");
+        // (a page can have several: to screen readers each is named with its address)
+        crate::readers::button(&copy, &format!("Copy {mac}"));
+        if copy.clicked() {
             ui.ctx().copy_text(mac.to_string());
         }
     });
@@ -1218,6 +1221,13 @@ mod tests {
         );
         let security: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == Role::RadioButton).map(|(_, n)| (n.label(), n.toggled())).collect();
         assert_eq!(security, [(Some("None"), Some(Toggled::False)), (Some("WPA/WPA2/WPA3 Personal"), Some(Toggled::True))]);
+        // two addresses, two Copy buttons told apart
+        let nodes = tree(|ui| {
+            address_line(ui, &pal, "Wired address (MAC):", "02:00:00:00:00:01");
+            address_line(ui, &pal, "Wi-Fi address (MAC):", "02:00:00:00:00:02");
+        });
+        let copy = |mac: &str| (Role::Button, Some(format!("Copy {mac}")));
+        assert_eq!(named(&nodes, &[Role::Button]), [copy("02:00:00:00:00:01"), copy("02:00:00:00:00:02")]);
         // a network this computer is on says so
         let on = Wifi { in_use: true, ssid: "Example-5G".into(), signal: 40, secured: false, bssids: vec![] };
         assert_eq!(wifi_said(&on), "Connected, open, 2 of 4 bars");

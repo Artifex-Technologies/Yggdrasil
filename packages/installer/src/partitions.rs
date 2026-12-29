@@ -633,7 +633,16 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
 
     // the disk as a bar: each piece as wide as its share
     let w = ui.available_width().min(620.0);
-    let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let (bar, drawn) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let pieces: Vec<String> = segs
+        .iter()
+        .map(|s| match s {
+            Seg::Existing(p) => format!("{}, {}, {}", p.path, content(p), size_text(p.size)),
+            Seg::New(n) => format!("new partition, {}", size_text(n.size)),
+            Seg::Free { size, .. } => format!("free space, {}", size_text(*size)),
+        })
+        .collect();
+    crate::readers::picture(&drawn, "The disk from start to end", &pieces.join("; "));
     let total = disk_size.max(1) as f32;
     let mut x = bar.left();
     for s in &segs {
@@ -1197,12 +1206,20 @@ mod tests {
                 ("New partition, 201 GB", "made when installing, as /, formatted", true),
             ]
         );
+        // the bar over the list is a picture, its pieces in words
+        let pictures = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)]| {
+            let found = nodes.iter().filter(|(_, n)| n.role() == Role::Image);
+            found.map(|(_, n)| [n.label(), n.description()].map(|t| t.unwrap_or_default().to_string())).collect::<Vec<_>>()
+        };
+        let before = "/dev/vda1, EFI system partition (FAT32), 300 MB; /dev/vda2, NTFS, 299 GB";
+        assert_eq!(pictures(&nodes), [["The disk from start to end".to_string(), format!("{before}; new partition, 201 GB")]]);
         let s = |t: &str| Some(t.to_string());
         assert_eq!(named(&nodes, &[Role::ComboBox]), [(Role::ComboBox, s("Use as")), (Role::ComboBox, s("File system"))]);
         // free space chosen: the size field is named after its label
         m.create.clear();
         m.selected = m.segments(size, &parts).last().map(Seg::key);
         let nodes = tree(|u| ui(u, &pal, &mut m, size, &parts, "gpt"));
+        assert_eq!(pictures(&nodes)[0][1], format!("{before}; free space, 201 GB"));
         let sized = nodes.iter().find(|(_, n)| n.role() == Role::SpinButton).map(|(_, n)| name(&nodes, n));
         assert_eq!(sized, Some(s("Size")));
     }

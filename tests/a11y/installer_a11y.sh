@@ -200,6 +200,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
     check "$page: a greyed-out Next says why" next_says_why "$t"
     case $page in
         welcome)
+            check "$page: the search over the languages, named" has "$t" ' +entry "Search languages" actions=.*'
             check "$page: the languages, a list" has "$t" ' +list box "Language"'
             check "$page: the language chosen, selected" has "$t" ' +list item "English \(United States\)   \(en_US\.UTF-8\)" \[selected\] actions=click'
             ;;
@@ -293,6 +294,8 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: a partition, named, what is on it the description" \
                 has "$t" ' +list item "/dev/nvme0n1p3, 400 GB" - Windows \(NTFS\) actions=click'
             check "$page: the partition chosen, selected" has "$t" ' +list item "New partition, [0-9]+ GB" - made when installing, as /, formatted \[selected\] actions=click'
+            check "$page: the bar over the list, a picture with its pieces in words" \
+                has "$t" ' +image "The disk from start to end" - /dev/nvme0n1p1, .*; /dev/nvme0n1p3, Windows \(NTFS\), 400 GB; .*new partition, [0-9]+ GB.*'
             check "$page: its use, a combo box named after its label" has "$t" ' +combo box "Use as"( - .*)? actions=.*'
             check "$page: its file system, a combo box" has "$t" ' +combo box "File system"( - .*)? actions=.*'
             ;;
@@ -393,7 +396,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: Install does not wait on it" has "$t" ' +button "Install" actions=click'
             ;;
         summary-beside)
-            check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB \(1\.0 TB, /dev/nvme0n1\), beside Windows, below"'
+            check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB, 1\.0 TB \(beside Windows, below\): /dev/nvme0n1 · NVMe · Windows .*"'
             check "$page: what happens to the disk, first" \
                 has "$t" ' +label "•  .* goes into the 530 GB of free space after Windows; Windows and its files are kept"'
             ;;

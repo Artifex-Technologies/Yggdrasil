@@ -13,6 +13,8 @@ pub enum Stop {
     First,
     Field(Field),
     Next,
+    /// The chosen line of the page's list (Enter in the search over it).
+    Line,
     /// Next, which is pressed too (Enter in the Account page's last field).
     PressNext,
     /// A question's answer that changes nothing.
@@ -357,7 +359,7 @@ mod tests {
     }
 
     samples! {
-        Welcome: [("welcome", "English (United States)   (en_US.UTF-8)", &["Next"])],
+        Welcome: [("welcome", "Search languages", &["Next"])],
         Appearance: [("appearance", "macOS-style", &["Back", "Next"])],
         Network: [
             ("network", "Example-5G", &["Back", "Skip"]),
@@ -768,7 +770,7 @@ mod tests {
     #[test]
     fn the_arrow_keys_go_through_a_list_and_enter_picks() {
         let mut w = Window::page("welcome");
-        w.app.locales = (0..60).map(|n| format!("sample-{n}")).collect();
+        w.app.languages = languages::Languages::sample((0..60).map(|n| format!("sample-{n}")).collect());
         w.app.locale = "sample-3".into();
         w.settle();
         w.press(Key::Tab);
@@ -785,6 +787,20 @@ mod tests {
         assert_eq!((w.at().as_str(), w.app.locale.as_str()), ("sample-58", "sample-58"));
         w.press(Key::Tab);
         assert_eq!(w.at(), "Next");
+        // the search over the languages: the first one found, by the arrow keys the next; what no language is called picks nothing
+        let mut w = Window::page("welcome");
+        w.app.languages = languages::Languages::sample((0..60).map(|n| format!("sample-{n}")).collect());
+        w.settle();
+        assert_eq!(w.at(), "Search languages");
+        w.write("ple-4");
+        w.press(Key::Enter);
+        assert_eq!((w.at().as_str(), w.app.locale.as_str()), ("sample-4", "sample-4"));
+        w.press(Key::ArrowDown);
+        assert_eq!((w.at().as_str(), w.app.locale.as_str()), ("sample-40", "sample-4"));
+        w.press_with(Modifiers::SHIFT, Key::Tab);
+        w.write("x");
+        w.press(Key::Enter);
+        assert_eq!((w.at().as_str(), w.app.locale.as_str()), ("Search languages", "sample-4"));
 
         let mut w = Window::page("timezone");
         w.write("tokyo");
