@@ -72,7 +72,7 @@
 //!                                (udev.rs, `vrr_flip`). Then "output NAME passes=N drawn=N flips=N" for each screen: the
 //!                                passes that drew it, the frames with a change, and its (simulated) page flips
 //!   key COMBO...                 press and let go of keys, one combination after another: super+ctrl+2, Return, a,
-//!                                XF86AudioMute, ctrl (the left one; rctrl the right one)
+//!                                XF86AudioMute, ctrl and super (the left ones; rctrl and rsuper the right ones)
 //!   key-down COMBO, key-up COMBO press keys and keep them down (a held key repeats its shortcut), let them go
 //!   type TEXT                    type text (letters, digits, space and common punctuation, US layout)
 //!   pointer X Y                  move the pointer to X,Y (logical, in the space of all outputs)
@@ -1650,6 +1650,7 @@ fn key_code(name: &str) -> Option<u32> {
         "super" | "meta" | "logo" | "win" => 125,
         "ctrl" | "control" => 29,
         "rctrl" => 97,
+        "rsuper" => 126,
         "alt" => 56,
         "shift" => KEY_LEFTSHIFT,
         "altgr" => 100,

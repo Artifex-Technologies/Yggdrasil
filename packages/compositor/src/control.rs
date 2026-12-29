@@ -19,7 +19,8 @@
 //!   switcher                     the window switcher while it is open: one line per card, "*" (chosen) or "-", the app ids
 //!                                of its windows (comma separated), its place and size (empty when out of sight); tab separated
 //!   hint                         the hint's line while one shows (Alt+Tab with no window open, Win+Tab), else nothing
-//!   watch                        the connection stays open and gets "desktops" whenever the desktops change (the panel)
+//!   watch [panel]                the connection stays open and gets "desktops" whenever the desktops change. panel: the panel's
+//!                                own, which also gets "start" for a tap of Super, and "locked" and "unlocked"
 //!   frame-times NAME             the connection stays open and gets a line for each page flip of the screen NAME, after the
 //!                                header `frame-times NAME refresh_mhz=N` (frametimes.rs has the line); "error: no output
 //!                                NAME" for a screen there is not
@@ -41,31 +42,65 @@ pub type Extra<'a> = &'a mut dyn FnMut(&[&str], &mut App) -> Option<Result<Vec<S
 /// The connections that `watch` the desktops (the panel), and the desktops they were last told of.
 #[derive(Default)]
 pub struct Control {
-    watchers: Vec<UnixStream>,
+    watchers: Vec<Watcher>,
     desktops_seen: Option<(usize, usize, [usize; crate::state::WORKSPACES])>,
     /// Whether the watchers were last told a window is being moved ("move") or not ("moved").
     moving_told: bool,
+    locked_told: bool,
+}
+
+struct Watcher {
+    to: UnixStream,
+    /// `watch panel`.
+    panel: bool,
 }
 
 impl Control {
     /// After every pass of the loop: the watchers hear "desktops" when the desktops changed (the one shown, or how many windows
     /// one holds). Nothing is written while they stay as they were; a watcher that has gone (or stopped reading) is dropped.
     /// They also hear "move" when a window starts being moved by the pointer or a finger, and "moved" when that ends (YGG-145).
-    pub fn tell_watchers(&mut self, app: &App) {
+    /// The panel's own hears a tap of Super and the lock too (YGG-627); with no panel that hears it, its command is run.
+    pub fn tell_watchers(&mut self, app: &mut App) {
+        for _ in 0..std::mem::take(&mut app.start_asked) {
+            if !self.tell(b"start\n", true) {
+                app.spawn(crate::state::START);
+            }
+        }
+        if app.locked != self.locked_told {
+            self.locked_told = app.locked;
+            self.tell(if app.locked { b"locked\n" } else { b"unlocked\n" }, true);
+        }
+        self.tell_all(app);
+        app.panel_hears = self.watchers.iter().any(|w| w.panel);
+    }
+
+    /// Whether anybody heard it. A watcher that has gone (or stopped reading) is dropped.
+    fn tell(&mut self, line: &[u8], panel_only: bool) -> bool {
+        let mut heard = false;
+        self.watchers.retain_mut(|w| {
+            let mine = w.panel || !panel_only;
+            let ok = !mine || w.to.write_all(line).is_ok();
+            heard |= mine && ok;
+            ok
+        });
+        heard
+    }
+
+    fn tell_all(&mut self, app: &App) {
         if self.watchers.is_empty() {
             return;
         }
         if app.moving != self.moving_told {
             self.moving_told = app.moving;
             let line: &[u8] = if app.moving { b"move\n" } else { b"moved\n" };
-            self.watchers.retain(|mut w| w.write_all(line).is_ok());
+            self.tell(line, false);
         }
         let now = app.desktops_key();
         if self.desktops_seen == Some(now) {
             return;
         }
         self.desktops_seen = Some(now);
-        self.watchers.retain(|mut w| w.write_all(b"desktops\n").is_ok());
+        self.tell(b"desktops\n", false);
     }
 
     /// One command from the control socket, answered on it: the backend's own (`extra`) first, then the common ones.
@@ -93,13 +128,16 @@ impl Control {
             return;
         }
         // the connection stays open, and gets a line "desktops" now and whenever they change (the panel's desktops wait on it)
-        if words == ["watch"] {
+        if let ["watch"] | ["watch", "panel"] = words[..] {
+            let panel = words.len() == 2;
+            let first: &[u8] = if panel && app.locked { b"desktops\nlocked\n" } else { b"desktops\n" };
             let mut s = &stream;
-            if stream.set_nonblocking(true).is_ok() && s.write_all(b"desktops\n").is_ok() {
+            if stream.set_nonblocking(true).is_ok() && s.write_all(first).is_ok() {
                 if self.watchers.is_empty() {
                     self.desktops_seen = Some(app.desktops_key());
                 }
-                self.watchers.push(stream);
+                self.watchers.push(Watcher { to: stream, panel });
+                app.panel_hears |= panel;
             }
             return;
         }

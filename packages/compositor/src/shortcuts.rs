@@ -231,6 +231,7 @@ pub fn defaults() -> Vec<Binding> {
     const FIND: &str = "Find my mouse (press Ctrl twice)";
     let mut v = vec![
         b("Super+Super_L", Action::ToggleStart, "Start menu"),
+        b("Super+Super_R", Action::ToggleStart, "Start menu"),
         b("Super+S", Action::Assistant, ASK),
         b("Ctrl+Alt+S", Action::Assistant, ASK),
         b("Super+V", Action::Clipboard, "Clipboard history and snippets"),
@@ -496,7 +497,7 @@ mod tests {
     /// The table's size, and the keys that go on while held: the magnifier's two and the volume and brightness keys.
     #[test]
     fn the_table_has_its_size_and_the_keys_that_repeat() {
-        assert_eq!(as_listed().len(), 75);
+        assert_eq!(as_listed().len(), 76);
         let mut repeating: Vec<(u32, String)> = defaults().iter().filter(|b| b.repeat).map(listed).map(|(m, k, _, _)| (m, k)).collect();
         repeating.sort();
         let want: Vec<(u32, String)> = [
@@ -517,15 +518,14 @@ mod tests {
     fn taps_are_the_bindings_on_a_modifier_key() {
         let d = defaults();
         let taps: Vec<String> = d.iter().filter(|b| b.tap()).map(|b| listed(b).1).collect();
-        assert_eq!(taps, ["Super_L", "Control_L", "Control_R"]);
+        assert_eq!(taps, ["Super_L", "Super_R", "Control_L", "Control_R"]);
         let (m, s) = parse_combo("Super+Super_L").unwrap();
         assert!(m.logo && is_modifier(s));
         let mute = d.iter().find(|b| listed(b).1 == "XF86AudioMute").unwrap();
         assert_eq!(listed(mute).3, "locked");
         let up = d.iter().find(|b| listed(b).1 == "XF86AudioRaiseVolume").unwrap();
         assert_eq!(listed(up).3, "repeat,locked");
-        assert_eq!(listed(&d[0]).3, "release");
-        assert_eq!(listed(&d[1]).3, "-");
+        assert_eq!([&d[0], &d[1], &d[2]].map(|b| listed(b).3), ["release", "release", "-"]);
     }
 
     #[test]

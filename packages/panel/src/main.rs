@@ -176,6 +176,8 @@ impl DebugBus {
 #[derive(Clone, Debug)]
 enum BusMsg {
     ToggleStart,
+    /// The screen was locked (the compositor says so): an open menu closes.
+    Locked,
     ShowClipboard,
     Ask,
     /// The talk key going down (true) or up, as `yggdrasil-panelctl ask-press` and `ask-release` report it.
@@ -7651,6 +7653,7 @@ fn main() {
     // The D-Bus service runs on its own thread and hands requests to the event loop through a channel.
     let (bus_tx, bus_rx) = calloop::channel::channel::<BusMsg>();
     let pictures = state.pictures.clone();
+    let from_compositor = bus_tx.clone();
     std::thread::spawn(move || {
         let conn = crate::bus::session()
             .and_then(|b| b.name("org.yggdrasil.Panel"))
@@ -7662,13 +7665,13 @@ fn main() {
             .and_then(|b| b.build());
         match conn {
             Ok(_conn) => {
-                // the connection serves org.yggdrasil.Panel for as long as the panel runs (the Super key reaches it as
-                // `yggdrasil-panelctl start`, which the compositor runs)
+                // the connection serves org.yggdrasil.Panel for as long as the panel runs (`yggdrasil-panelctl`; the Super
+                // key's tap comes from the compositor itself, status.rs)
                 loop {
                     std::thread::park();
                 }
             }
-            Err(e) => eprintln!("yggdrasil-panel: no D-Bus service ({e}); the Super key will not open the start menu"),
+            Err(e) => eprintln!("yggdrasil-panel: no D-Bus service ({e}); yggdrasil-panelctl reaches nothing"),
         }
     });
     event_loop
@@ -7678,6 +7681,8 @@ fn main() {
                 st.click_output = None; // the main screen
                 match m {
                     BusMsg::ToggleStart => st.toggle_start(),
+                    BusMsg::Locked if st.popup.is_some() => st.close_popup(),
+                    BusMsg::Locked => {}
                     BusMsg::ShowClipboard => st.show_clipboard(),
                     BusMsg::Ask => st.ask_key(),
                     BusMsg::AskKey(down) => {
@@ -7913,7 +7918,13 @@ fn main() {
 
     // Desktops, network and Bluetooth are read on a worker thread when they change; it sends what it read
     let (status_tx, status_rx) = calloop::channel::channel::<status::Status>();
-    status::spawn(status_tx);
+    status::spawn(status_tx, move |word| {
+        _ = match word {
+            yggdrasil_wm::PanelWord::Start => from_compositor.send(BusMsg::ToggleStart),
+            yggdrasil_wm::PanelWord::Locked => from_compositor.send(BusMsg::Locked),
+            yggdrasil_wm::PanelWord::Unlocked => Ok(()),
+        };
+    });
     event_loop
         .handle()
         .insert_source(status_rx, |event, _, st| {
