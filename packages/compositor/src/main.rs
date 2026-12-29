@@ -228,6 +228,44 @@ fn split_args(args: &[String]) -> (Vec<String>, Vec<Vec<String>>) {
     (opts, run)
 }
 
+/// What `--help` prints.
+const USAGE: &str = "\
+yggdrasil-compositor: Yggdrasil's Wayland compositor
+
+  yggdrasil-compositor [--run COMMAND ARGS...]...
+      in a window on the running desktop, to try it
+  yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run ...]
+      without a window or a GPU, for tests
+  yggdrasil-compositor --drm [--run ...]
+      on the computer's screens, from a text console (yggdrasil-compositor-session starts the desktop so)
+  yggdrasil-compositor ctl [--socket PATH] COMMAND...
+      sends a command to a compositor that runs
+
+--run starts a program inside it; the options go before the first one. More is in docs/COMPOSITOR.md.
+";
+
+/// Whether help is asked for (YGG-290: any word opened a window before), or what is wrong with the options. What a value of theirs
+/// may be the backend says that reads it.
+fn check_options(opts: &[String]) -> Result<bool, String> {
+    let mut left = opts.iter().map(String::as_str);
+    while let Some(o) = left.next() {
+        let backend = match o {
+            "--help" | "-h" => return Ok(true),
+            "--headless" | "--drm" => continue,
+            "--outputs" | "--size" | "--scale" | "--output" => {
+                left.next();
+                continue;
+            }
+            "--backend" => left.next().ok_or("--backend needs a value")?,
+            _ => o.strip_prefix("--backend=").ok_or_else(|| format!("no option is called {o}"))?,
+        };
+        if !["headless", "drm", "udev", "winit"].contains(&backend) {
+            return Err(format!("no backend is called {backend}"));
+        }
+    }
+    Ok(false)
+}
+
 /// What both backends share: the clients' display, the socket they connect to (printed as WAYLAND_DISPLAY=...), XWayland, the
 /// --run programs and the watch on the config files.
 fn serve(
@@ -293,6 +331,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(control::ctl(&args[1..]));
     }
     let (opts, run) = split_args(&args);
+    match check_options(&opts) {
+        Ok(false) => {}
+        Ok(true) => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("yggdrasil-compositor: {e} (yggdrasil-compositor --help lists the options)");
+            std::process::exit(2);
+        }
+    }
     if headless::wanted(&opts) {
         return run_headless(&opts, run);
     }
@@ -496,7 +545,33 @@ fn run_nested(
 
 #[cfg(test)]
 mod tests {
-    use super::{split_args, switched_on};
+    use super::{check_options, split_args, switched_on};
+
+    /// Help is asked for, or an option nobody knows is told, before anything opens (YGG-290); what a --run program is given is its
+    /// own.
+    #[test]
+    fn options_are_known_or_told() {
+        let check = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            check_options(&split_args(&args).0)
+        };
+        for known in [
+            "",
+            "--drm --run yggdrasil-panel",
+            "--headless --outputs 2 --size 1600x900 --scale 1.5 --output 800x600@2@30",
+            "--backend headless",
+            "--backend=drm",
+            "--run foot --help",
+        ] {
+            assert_eq!(check(known), Ok(false), "{known}");
+        }
+        assert_eq!(check("--help"), Ok(true));
+        assert_eq!(check("--headless -h --run foot"), Ok(true));
+        assert_eq!(check("--hepl"), Err("no option is called --hepl".into()));
+        assert_eq!(check("foot"), Err("no option is called foot".into()));
+        assert_eq!(check("--backend"), Err("--backend needs a value".into()));
+        assert_eq!(check("--backend=x11"), Err("no backend is called x11".into()));
+    }
 
     #[test]
     fn a_switch_is_on_unless_it_says_off() {
