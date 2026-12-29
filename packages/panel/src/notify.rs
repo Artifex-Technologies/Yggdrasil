@@ -1888,6 +1888,7 @@ pub fn draw_app_icon(
     ink: Rgba,
 ) {
     let px = (size * s) as u32;
+    icons.waiting = false;
     // the picture the notification came with, in the icon's place
     if image.starts_with('/') {
         if let Some(ic) = icons.get(image, px) {
@@ -1895,8 +1896,12 @@ pub fn draw_app_icon(
             return;
         }
     }
-    let candidates = [icon.to_string(), name.to_lowercase(), name.to_lowercase().replace(' ', "-")];
+    let candidates = [icon.to_string(), name.to_lowercase(), name.to_lowercase().replace(' ', "-"), "application-default-icon".into()];
     for c in candidates.iter().filter(|c| !c.is_empty() && !c.contains('/')) {
+        // (what is on its way has the letter in its place, not the next best)
+        if icons.waiting {
+            break;
+        }
         if c.ends_with("-symbolic") {
             if let Some(ic) = icons.get_tinted(c, px, ink) {
                 paint::draw_pixmap(pix, ic, (x * s) as i32, (y * s) as i32);
@@ -1907,10 +1912,6 @@ pub fn draw_app_icon(
             paint::draw_pixmap(pix, ic, (x * s) as i32, (y * s) as i32);
             return;
         }
-    }
-    if let Some(ic) = icons.get("application-default-icon", px) {
-        paint::draw_pixmap(pix, ic, (x * s) as i32, (y * s) as i32);
-        return;
     }
     let (col, ink) = if urgent { (tones::status().red, WHITE) } else { (paint::accent(255), paint::on_accent()) };
     paint::fill_circle(pix, (x + size / 2.0) * s, (y + size / 2.0) * s, size / 2.0 * s, col);

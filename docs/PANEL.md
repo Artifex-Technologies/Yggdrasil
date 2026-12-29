@@ -73,6 +73,14 @@ the folders of the icon packs in use (inotify), and takes up a package's burst o
 Folders that are not there yet (Flatpak before its first app) are waited for. Past the inotify watch limit the panel says so
 once in its log and looks every 4 s instead.
 
+The icons' files are looked up in one index of the packs' folders and drawn by up to two threads of their own
+(`src/iconwork.rs`), never by the one that draws the panel: it waits at most 8 ms in a tenth of a second for icons that are
+about to come (400 ms while the panel starts), draws a letter where one is still missing, and draws again, only what lacked it, when it is there. When
+the folders change, each icon stands until its new one has come. The start menu's icons are drawn before it is opened. The threads
+end after 5 s without work. A file that does not come (a home on a network drive that is away) keeps one of the two busy, and the
+other goes on. On a computer with 100 apps the first start menu took 29 ms before this and takes 1.6 ms now (YGG-622, 2026-12-28;
+`how_long_the_first_start_menu_takes` prints it).
+
 ## Which apps are listed
 
 The start menu, its folders and its search list the desktop entries of `XDG_DATA_DIRS`, Flatpak and the person's own folder
