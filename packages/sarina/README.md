@@ -54,6 +54,10 @@ takes what is there. So a host that sends faster than the window draws, or a win
 than that and the one line the reader has in hand (counted as sent; read in, lines made of very many small values take more memory). Sarina's host lets a client go that takes no line for 10 seconds; the
 window then connects again as after any dropped connection and follows the events after the last one it showed.
 
+While the security monitor has contained Sarina (the lock its integration names, `contained`: Heimdall's `/etc/heimdall/contained`),
+Sarina cannot start. The window then says so with the lock's reason instead of a lost connection, and its button opens Settings >
+Security, where the release is. It looks again every 5 seconds without drawing anything, so it is connected soon after the release.
+
 When Sarina is not running, the window says so calmly and connects once Sarina is there: it tries again after 2 seconds, then
 waits twice as long each time up to a minute, without drawing anything, and at once on Try again. A host that speaks another major
 version of the interface is not used; the window says why. A host that turns the window away before its hello (too many windows

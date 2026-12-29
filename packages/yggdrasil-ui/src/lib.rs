@@ -9,6 +9,7 @@
 //! that follows it (`focus`).
 
 pub mod chrome;
+pub mod contained;
 pub mod dnd;
 pub mod focus;
 pub mod fonts;

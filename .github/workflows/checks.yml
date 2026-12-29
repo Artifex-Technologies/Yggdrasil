@@ -195,7 +195,21 @@ jobs:
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
           YGGDRASIL_TEST_THEME="$GITHUB_WORKSPACE/target/debug/ygg-theme" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
-            cargo test --locked --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold -- --test-threads=2
+            cargo test --locked --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input -- --test-threads=2
+      - name: What holds back a restart (the log-out box, updates, a silent logind)
+        # (these tests mostly wait, so more of them at a time: 6 minutes with two)
+        timeout-minutes: 15
+        run: |
+          cd packages/compositor
+          YGGDRASIL_TEST_PANEL="$GITHUB_WORKSPACE/target/debug/yggdrasil-panel" \
+          YGGDRASIL_TEST_LOCK="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-lock" \
+          YGGDRASIL_TEST_SNAP="$GITHUB_WORKSPACE/target/debug/yggdrasil-snap" \
+          YGGDRASIL_TEST_CLOSE="$GITHUB_WORKSPACE/target/debug/yggdrasil-close" \
+          YGGDRASIL_TEST_LOGOUT="$GITHUB_WORKSPACE/target/debug/yggdrasil-logout" \
+          YGGDRASIL_TEST_IDLE="$GITHUB_WORKSPACE/target/debug/yggdrasil-idle" \
+          YGGDRASIL_TEST_POLKIT="$GITHUB_WORKSPACE/target/debug/yggdrasil-polkit" \
+          YGGDRASIL_TEST_APPS_REQUIRED=1 \
+            cargo test --locked --test hold -- --test-threads=6
       - name: Files dragged into and out of Minos and Settings
         timeout-minutes: 10
         run: |

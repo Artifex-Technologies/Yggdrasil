@@ -51,6 +51,8 @@ enum Act {
     Search,
     Review(String, bool),
     Retry,
+    /// Settings, at its Security page: where Sarina is released
+    Security,
 }
 
 struct App {
@@ -86,7 +88,7 @@ impl App {
         let client = match socket {
             Ok(path) => {
                 let waker = ctx.clone();
-                Some(client::start(path, Arc::new(move || waker.request_repaint())))
+                Some(client::start(path, yggdrasil_ui::contained::lock(), Arc::new(move || waker.request_repaint())))
             }
             Err(why) => {
                 model.link = Link::Down(Down::Unsafe(why));
@@ -166,6 +168,13 @@ impl App {
                 if let Some(c) = &self.client {
                     self.model.link = Link::Connecting;
                     c.retry();
+                }
+            }
+            Act::Security => {
+                let started = std::process::Command::new("yggdrasil-settings").arg("security").stdin(std::process::Stdio::null()).spawn();
+                // (waited for, so that none is left behind when it ends)
+                if let Ok(mut settings) = started {
+                    std::thread::spawn(move || settings.wait());
                 }
             }
         }
@@ -571,9 +580,18 @@ impl App {
 
 /// The calm page while there is no Sarina to talk to.
 fn down(ui: &mut egui::Ui, pal: &Palette, why: &Down, acts: &mut Vec<Act>) {
+    let contained = format!("{} has contained Sarina", vis(yggdrasil_ui::contained::monitor()));
     ui.add_space(70.0);
     ui.vertical_centered(|ui| {
         let (head, more) = match why {
+            Down::Contained(r) => (
+                contained.as_str(),
+                format!(
+                    "Why: {}.\nSarina stays stopped, also after a restart, until you release it in Settings > Security.\n\
+                     This window connects when Sarina is back.",
+                    vis(r)
+                ),
+            ),
             Down::Missing => {
                 ("Sarina isn't running", "This window connects when Sarina starts. Your conversations are kept by Sarina.".to_owned())
             }
@@ -590,8 +608,12 @@ fn down(ui: &mut egui::Ui, pal: &Palette, why: &Down, acts: &mut Vec<Act>) {
         ui.add_space(6.0);
         ui.label(RichText::new(more).color(pal.dim));
         ui.add_space(12.0);
-        if ui.add(framed(pal, "Try again").min_size(vec2(110.0, 34.0))).clicked() {
-            acts.push(Act::Retry);
+        let (name, act) = match why {
+            Down::Contained(_) => ("Open Settings > Security", Act::Security),
+            _ => ("Try again", Act::Retry),
+        };
+        if ui.add(framed(pal, name).min_size(vec2(110.0, 34.0))).clicked() {
+            acts.push(act);
         }
     });
 }
@@ -1543,9 +1565,14 @@ mod tests {
         app.confirm_delete = Some("s-old".into());
         check(&mut app, "the delete dialog", vec![]);
         app.confirm_delete = None;
-        for down in
-            [Down::Refused(h("refused")), Down::Turned(h("turned")), Down::Unsafe(h("unsafe")), Down::Lost(h("lost")), Down::Overlong]
-        {
+        for down in [
+            Down::Contained(h("contained")),
+            Down::Refused(h("refused")),
+            Down::Turned(h("turned")),
+            Down::Unsafe(h("unsafe")),
+            Down::Lost(h("lost")),
+            Down::Overlong,
+        ] {
             app.model.link = Link::Down(down.clone());
             check(&mut app, &format!("{down:?}"), vec![]);
         }
@@ -1566,6 +1593,18 @@ mod tests {
         assert_eq!(card_head(&c("other", false)), "Sarina wants to use fetch:");
         assert_eq!(card_head(&c("read", true)), "Sarina proposes a plan:");
         assert_eq!(answer_words("allow_task").0, "Allow for the rest of this task");
+    }
+
+    /// While Sarina is contained the window says who did it and why, and leads to where I release it: trying again would not help.
+    #[test]
+    fn a_contained_sarina_is_said_with_the_way_out() {
+        let ctx = context();
+        let mut app = App::new(&ctx, Err("no link in this test".into()));
+        app.model.link = Link::Down(Down::Contained("It read a key it was not asked to read".into()));
+        let got = names(&ctx, &mut app);
+        assert!(got.iter().any(|n| n.ends_with("has contained Sarina")), "{got:?}");
+        assert!(got.iter().any(|n| n.starts_with("Why: It read a key it was not asked to read.")), "{got:?}");
+        assert!(got.contains("Open Settings > Security") && !got.contains("Try again"), "{got:?}");
     }
 
     /// Without the runtime folder there is no link: the window says why and tries nothing.

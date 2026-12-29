@@ -155,17 +155,6 @@ pub fn held_act(confirm: bool, id: &str) -> Result<(), String> {
     crate::sys::act("pkexec", &args)
 }
 
-/// The `contained` file: JSON with an optional "reason" (and "level": "emergency" after the last resort); any content counts.
-pub fn parse_contained(text: &str) -> String {
-    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    let reason = v["reason"].as_str().unwrap_or("no reason given").to_string();
-    if v["level"].as_str() == Some("emergency") {
-        format!("{reason} (the emergency step ran)")
-    } else {
-        reason
-    }
-}
-
 /// Puts the approved files back and lifts the lock: the `release` command, through pkexec (it asks for the password).
 pub fn release() -> Result<(), String> {
     let i = security().ok_or("there is no security monitor")?;
@@ -317,7 +306,7 @@ pub fn overview() -> Overview {
     let controls = crate::controls::load(i.controls());
     let has_held = i.command("held_release").is_some();
     let held = if running && has_held { get("/v1/quarantine", "5").map(|b| parse_held(&b)).unwrap_or_default() } else { vec![] };
-    let contained = i.get("contained").and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_contained(&t));
+    let contained = i.path("contained").and_then(|p| yggdrasil_ui::contained::why(&p));
     Overview {
         name: monitor_name(i),
         running,
@@ -488,13 +477,6 @@ mod tests {
         assert_eq!(h.len(), 2);
         assert_eq!(h[0].original, "/home/u/.local/bin/tool");
         assert!(h[0].seen_before && !h[1].seen_before);
-    }
-
-    #[test]
-    fn contained_reason() {
-        assert_eq!(parse_contained(r#"{"reason":"planted skill","level":"contained"}"#), "planted skill");
-        assert_eq!(parse_contained(r#"{"reason":"x","level":"emergency"}"#), "x (the emergency step ran)");
-        assert_eq!(parse_contained("garbage"), "no reason given");
     }
 
     #[test]

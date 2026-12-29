@@ -4730,7 +4730,9 @@ impl Asked {
     fn toasts(&self) -> Vec<Card> {
         let Some(toast) = layer(&self.comp.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).cloned() else { return vec![] };
         let ((x, y), (w, h)) = (toast.at, toast.size);
+        // (right after the screen has become smaller the surface can still reach beyond it: the picture ends where the screen does)
         let pic = self.eye.look((x, y, w, h));
+        let (w, h) = (pic.w as i32, pic.h as i32);
         let all: Vec<_> = buttons_in(&pic, (50, 0, w - 60, h)).into_iter().map(|b| (b.0 + x, b.1 + y)).collect();
         let of = |(top, h): (i32, i32)| all.iter().copied().filter(|b| (top..top + h).contains(&b.1)).collect();
         cards_in(&pic).into_iter().map(|(top, h)| ((top + y, h), of((top + y, h)))).collect()
@@ -7532,7 +7534,9 @@ impl Drawn {
         self.at_rest();
         let mut drawn = self.since(&before);
         if minute() != began {
-            drawn.iter_mut().filter(|(name, _)| name.starts_with("bar ")).for_each(|(_, n)| *n -= 1);
+            // (the minute and what was waited for can be in one picture)
+            let least = |name: &str| u64::from(first == Some(name));
+            drawn.iter_mut().filter(|(name, _)| name.starts_with("bar ")).for_each(|(name, n)| *n = (*n - 1).max(least(name)));
             drawn.retain(|_, n| *n > 0);
         }
         eprintln!("{what}: {drawn:?}");

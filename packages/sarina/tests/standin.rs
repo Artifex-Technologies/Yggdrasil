@@ -31,6 +31,10 @@ impl Runtime {
     fn socket(&self) -> PathBuf {
         proto::socket_in(&self.0)
     }
+    /// Where the security monitor's lock would be.
+    fn lock(&self) -> PathBuf {
+        self.0.join("contained")
+    }
 }
 
 impl Drop for Runtime {
@@ -55,6 +59,7 @@ impl App {
         let w = wakes.clone();
         let client = client::start(
             rt.socket(),
+            Some(rt.lock()),
             Arc::new(move || {
                 w.fetch_add(1, Ordering::Relaxed);
             }),
@@ -258,6 +263,36 @@ fn stop_ends_the_run() {
     assert!(app.model.items.contains(&Item::Note(NoteKind::Info, "Stopped.".into())));
 }
 
+/// While the security monitor's lock is there the window says that and why, whether Sarina was never there or was just stopped. It
+/// is not woken while nothing changes, and it connects by itself soon after the lock is gone and Sarina runs.
+#[test]
+fn a_contained_sarina_is_said_and_picked_up_after_the_release() {
+    let rt = Runtime::new("contained");
+    let host = StandIn::start(&rt.socket(), Options::default()).unwrap();
+    let mut app = App::new(&rt);
+    app.up();
+    std::fs::write(rt.lock(), r#"{"since": "2026-11-10T19:30:00Z", "reason": "planted skill", "level": "contained"}"#).unwrap();
+    assert_eq!(app.model.link, Link::Up, "a lock beside a Sarina that still answers says nothing");
+    drop(host);
+    let planted = Link::Down(Down::Contained("planted skill".into()));
+    app.until("contained", |m| m.link == planted);
+    assert_eq!(app.downs, [Down::Contained("planted skill".into())], "never a lost connection");
+    let woken = app.wakes_so_far();
+    std::thread::sleep(Duration::from_millis(5500));
+    assert_eq!(app.wakes.load(Ordering::Relaxed), woken, "the window was woken while nothing changed");
+    // released: Sarina takes a while to start
+    std::fs::remove_file(rt.lock()).unwrap();
+    app.until("no lock, no Sarina yet", |m| m.link == Link::Down(Down::Missing));
+    let _host = StandIn::start(&rt.socket(), Options::default()).unwrap();
+    app.up();
+
+    // a window opened while the lock is there
+    drop((app, _host));
+    std::fs::write(rt.lock(), "").unwrap();
+    let mut app = App::new(&rt);
+    app.until("contained", |m| m.link == Link::Down(Down::Contained("no reason given".into())));
+}
+
 /// No host: a calm "not running", no busy retries (the window is told once), and the link comes up once the host is
 /// there and "Try again" is pressed.
 #[test]
@@ -269,6 +304,10 @@ fn a_missing_host_is_said_calmly_and_picked_up_later() {
     std::thread::sleep(Duration::from_millis(2500));
     // a failed try every few seconds wakes nothing
     assert_eq!(app.wakes.load(Ordering::Relaxed), woken, "the window was woken while nothing changed");
+    // asked for, a try that fails again is answered
+    app.model.link = Link::Connecting;
+    app.client.retry();
+    app.until("still missing", |m| m.link == Link::Down(Down::Missing));
     assert!(!app.model.send("hello"));
     let _host = StandIn::start(&rt.socket(), Options::default()).unwrap();
     app.client.retry();
@@ -568,7 +607,7 @@ const MOST_SENT: usize = client::MAX_UNREAD_BYTES + (2 << 20) + (1 << 20);
 fn a_host_faster_than_the_window_waits() {
     let rt = Runtime::new("flood");
     let host = Flood::start(&rt, |_| big_events(1, 64));
-    let client = client::start(rt.socket(), Arc::new(|| {}));
+    let client = client::start(rt.socket(), None, Arc::new(|| {}));
     let sent = host.stuck_at();
     assert!(sent <= MOST_SENT, "{sent} bytes were taken from the host with none read by the window");
     assert!(sent > client::MAX_UNREAD_BYTES - (2 << 20), "the bound is used: {sent}");
@@ -589,7 +628,7 @@ fn a_host_faster_than_the_window_waits() {
 fn a_window_that_closes_lets_a_waiting_reader_go() {
     let rt = Runtime::new("flood-close");
     let host = Flood::start(&rt, |_| big_events(1, 64));
-    let client = client::start(rt.socket(), Arc::new(|| {}));
+    let client = client::start(rt.socket(), None, Arc::new(|| {}));
     let sent = host.stuck_at();
     drop(client);
     let end = Instant::now() + Duration::from_secs(5);
@@ -606,7 +645,7 @@ fn a_window_that_closes_lets_a_waiting_reader_go() {
 fn a_link_that_drops_while_the_reader_waits_is_made_again() {
     let rt = Runtime::new("flood-drop");
     let host = Flood::start(&rt, |n| if n == 0 { big_events(1, 64) } else { big_events(1001, 2) });
-    let client = client::start(rt.socket(), Arc::new(|| {}));
+    let client = client::start(rt.socket(), None, Arc::new(|| {}));
     host.stuck_at();
     host.cut(0);
     client.send("{\"id\":1,\"op\":\"state\"}".into());

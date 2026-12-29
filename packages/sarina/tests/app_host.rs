@@ -71,7 +71,7 @@ fn the_app_against_sarinas_own_host() {
         .unwrap();
     let host = Host { child, top };
     let socket = proto::socket_in(&host.top.join("run"));
-    let link = client::start(socket, Arc::new(|| {}));
+    let link = client::start(socket, None, Arc::new(|| {}));
     let mut model = Model::new();
     let until = |model: &mut Model, what: &str, done: &dyn Fn(&Model) -> bool| {
         let end = Instant::now() + Duration::from_secs(20);
