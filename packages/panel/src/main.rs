@@ -33,6 +33,7 @@ mod folders;
 mod foldlist;
 mod follow;
 mod fylgja;
+mod iconwork;
 mod letters;
 mod lowspace;
 mod media;
@@ -507,6 +508,8 @@ struct State {
     next_key: u32,
     /// Something happened: every surface is to be looked at again (`redraw`), and drawn if its picture is another one (drawn.rs).
     dirty: bool,
+    /// For what the start menu's icons were asked for ahead (`icons_ahead`).
+    icons_for: u128,
     /// The moment the look now is for.
     now: drawn::Moment,
     /// The moment the power confirmation's bar shows: it moves with each second, not with whatever else is drawn.
@@ -2921,6 +2924,19 @@ impl State {
         }
     }
 
+    /// Has the start menu's icons drawn before it is opened: once the panel stands, and again when the apps, the menu or its size
+    /// are others.
+    fn icons_ahead(&mut self) {
+        let Some(scale) = self.surfs.iter().find(|s| s.drawn.shown.is_some()).map(|s| self.scale_of(s)) else { return };
+        let m = &self.model;
+        let key = drawn::Key::new().add((&m.apps, &m.pinned, m.conf.start_theme, scale)).done();
+        if std::mem::replace(&mut self.icons_for, key) != key {
+            for (name, size) in shell::start_icons(m) {
+                self.assets.icons.ahead(name, (size * scale) as u32);
+            }
+        }
+    }
+
     /// Loads the fonts again when another one was chosen, or a font package was installed or removed, since they were loaded.
     fn fonts_again(&mut self) {
         let sig = yggdrasil_conf::fonts::signature();
@@ -5267,8 +5283,10 @@ impl State {
                 return false;
             };
             let Some(mut pix) = Pixmap::new(pw, ph) else { return false };
+            self.assets.icons.missed.clear();
             let (hits, asked) = paint::asking(|| self.paint_surface(i, &mut pix, bs, s));
             self.surfs[i].hits = hits;
+            self.surfs[i].drawn.missed = std::mem::take(&mut self.assets.icons.missed);
             self.untold |= self.readers_see(kind);
             // (again: the painters keep what they worked out, where a list starts for one)
             let key = self.key(i, (pw, ph), (bs, s), &meanwhile);
@@ -5401,7 +5419,7 @@ impl State {
         let k = &mut key;
         k.add((surf.kind, size, scales, surf.w, surf.h, m.dark, tones::in_use()));
         // (high contrast and reduce motion are among the settings)
-        k.add((paint::accent(255), paint::night_accent(255), self.assets.fonts.id, self.assets.icons.id, &m.conf));
+        k.add((paint::accent(255), paint::night_accent(255), self.assets.fonts.id, self.assets.icons.id, surf.drawn.icons, &m.conf));
         k.add(self.under(surf));
         match surf.kind {
             Kind::Confirm => _ = k.add((self.confirm, self.confirm_at, surf.hover)),
@@ -7501,7 +7519,8 @@ fn main() {
     hand_main_display_to_login_screen(main_choice.as_ref());
     let shown_at = clock::now();
     let shown = clock::Shown::at(shown_at, PanelConf::load().clock_24h);
-    let mut icons = paint::Icons::new();
+    let (icons_come, icons_came) = calloop::ping::make_ping().expect("an eventfd for the icons");
+    let mut icons = paint::Icons::drawn_apart(move || icons_come.ping());
     icons.read_start_picture(&yggdrasil_conf::start_picture::path());
     let mut state = State {
         qh: qh.clone(),
@@ -7561,6 +7580,7 @@ fn main() {
         seat: None,
         next_key: 0,
         dirty: false,
+        icons_for: 0,
         now: drawn::Moment::now(),
         confirm_at: Instant::now(),
         pictures: std::env::var_os("YGGDRASIL_PANEL_DEBUG").map(|_| Pictures::default()),
@@ -8140,6 +8160,14 @@ fn main() {
     state.appwatch =
         appwatch::start(&event_loop.handle(), places, |st: &mut State, c| st.apps_or_icons_changed(c), move |e| look_every_4s(&h, e));
 
+    // icons that their threads drew since a picture was drawn without them
+    let come = |(): (), _: &mut (), st: &mut State| {
+        let came = st.assets.icons.arrived();
+        for s in &mut st.surfs {
+            st.dirty |= s.drawn.icons_came(&came);
+        }
+    };
+    event_loop.handle().insert_source(icons_came, come).expect("icons");
     state.handle = Some(event_loop.handle());
     state.slideshow_update();
     state.look_goes_by(false);
@@ -8186,6 +8214,7 @@ fn main() {
             st.redraw();
             st.arm_timers();
         }
+        st.icons_ahead();
         // what was drawn on its own, once the screen was ready for it or as its surface came
         if st.untold {
             st.a11y_sync();

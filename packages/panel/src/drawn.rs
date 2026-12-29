@@ -179,6 +179,10 @@ pub struct Surface {
     held: bool,
     /// The screen is ready for its next picture, and there may be one.
     due: bool,
+    /// The icons it was drawn without, for they were on their way (`Icons::missed`), and for its key another number each time one of
+    /// them has come: a late icon in one card has no other surface drawn again.
+    pub missed: Vec<(String, u32)>,
+    pub icons: u64,
 }
 
 impl Surface {
@@ -187,6 +191,15 @@ impl Surface {
         self.held = moves && self.asked && !self.is_late(now);
         self.due &= self.held;
         self.held
+    }
+
+    /// These icons have come. Whether it was drawn without one of them.
+    pub fn icons_came(&mut self, came: &[(String, u32)]) -> bool {
+        let lacked = self.missed.iter().any(|m| came.contains(m));
+        if lacked {
+            self.icons = next();
+        }
+        lacked
     }
 
     /// Something else is to be seen on it: it is looked at now, or when the picture on its way has arrived.
@@ -251,6 +264,19 @@ pub fn net() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An icon that comes late has only what was drawn without it drawn again.
+    #[test]
+    fn a_late_icon_is_for_the_surfaces_that_lacked_it() {
+        let icon = |name: &str| (name.to_string(), 22);
+        let mut notch = Surface { missed: vec![icon("play"), icon("next")], ..Default::default() };
+        let mut dock = Surface { missed: vec![icon("files")], ..Default::default() };
+        let came = [icon("next"), icon("mail")];
+        assert!(notch.icons_came(&came) && !dock.icons_came(&came));
+        assert_eq!(dock.icons, 0);
+        let first = notch.icons;
+        assert!(notch.icons_came(&[icon("play")]) && notch.icons != first, "the next one makes another picture again");
+    }
 
     #[test]
     fn a_key_tells_its_parts_apart() {
