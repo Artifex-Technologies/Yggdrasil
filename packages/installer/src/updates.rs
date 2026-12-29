@@ -160,7 +160,8 @@ fn megabytes(bytes: u64) -> String {
 
 /// How long `left` bytes take when `got` came in `over`; None before that can be told.
 fn time_left(over: Duration, got: u64, left: u64) -> Option<String> {
-    if over < Duration::from_secs(3) {
+    // (that nothing comes in is only said once it has been so for all of that time)
+    if over < if got == 0 { LOOK_BACK } else { Duration::from_secs(3) } {
         return None;
     }
     if got == 0 {
@@ -211,6 +212,9 @@ mod tests {
         }
         assert_eq!(u.left(at(45)), "404 MB of 744 MB are still to be downloaded, about 7 minutes at the speed of the last half minute.");
         assert_eq!(u.left(at(80)), "404 MB of 744 MB are still to be downloaded, and nothing has come in for half a minute.");
+        let mut slow = Updates::default();
+        slow.heard(fetching(0, 0), at(0));
+        assert!(!slow.left(at(29)).contains("nothing has come in") && slow.left(at(31)).contains("nothing has come in for half a minute"));
         // a new list begins anew
         u.heard(fetching(2, 5_000_000), at(81));
         assert_eq!(u.left(at(82)), "739 MB of 744 MB are still to be downloaded.");
