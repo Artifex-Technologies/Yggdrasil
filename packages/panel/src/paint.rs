@@ -1,6 +1,7 @@
 //! Drawing: rounded shapes, text and icons into a tiny-skia pixmap. Everything is done on the CPU:
 //! the bar and dock are mostly still, so there is no GPU context to keep alive and no wgpu memory.
 
+use crate::iconwork::{Done, From, Index, Job, Work};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -656,6 +657,21 @@ const OWN: char = '\0';
 struct Drawn {
     pix: Option<Pixmap>,
     used: u64,
+    state: Stand,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stand {
+    /// It is what it is: drawn, or found missing.
+    Here,
+    /// The panel's own picture, not from a file.
+    Own,
+    /// From before the folders changed: it stands until it is asked for, and then until the new one comes.
+    Old,
+    /// Asked for ahead of its being needed.
+    Ahead,
+    /// A picture was drawn without it (`new`), or with the one from before.
+    Late { new: bool },
 }
 
 impl Drawn {
@@ -677,9 +693,99 @@ pub struct Icons {
     pub id: u64,
     /// The person's own picture for the start button (`read_start_picture`).
     start: Option<Pixmap>,
+    /// The threads that draw the icons (iconwork.rs). Without them (`new`) each is drawn when it is asked for.
+    work: Option<Work>,
+    /// Without them: the icon files.
+    index: std::cell::OnceCell<Index>,
+    /// Icons that came while another was waited for: taken up by `arrived`, between two pictures.
+    late: Vec<Done>,
+    patience: Patience,
+    /// The icon asked for last is on its way, so nothing is known of it yet: no other one takes its place.
+    pub waiting: bool,
+    /// The icons on their way that were asked for since this was emptied: what a surface was drawn without (`drawn::Surface`).
+    pub missed: Vec<(String, u32)>,
+}
+
+/// How long the thread that draws may wait for icons: a few usually come at once.
+struct Patience {
+    since: std::time::Instant,
+    left: std::time::Duration,
+}
+
+impl Patience {
+    const EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+    const EACH: std::time::Duration = std::time::Duration::from_millis(8);
+
+    /// While the panel starts there is nothing on the screen yet that would stand still: its first picture is a whole one.
+    fn at_start() -> Patience {
+        Patience { since: std::time::Instant::now() + std::time::Duration::from_secs(1), left: std::time::Duration::from_millis(400) }
+    }
+
+    fn left(&mut self) -> std::time::Duration {
+        let now = std::time::Instant::now();
+        if now > self.since + Self::EVERY {
+            *self = Patience { since: now, left: Self::EACH };
+        }
+        self.left
+    }
+}
+
+/// Draws an icon from its file.
+pub fn icon_from_file(index: &Index, job: &Job) -> Option<Pixmap> {
+    let size = job.key.1;
+    match &job.from {
+        From::Pack(name, None) => render(&icon_file(index, name, size)?, size),
+        From::Pack(name, Some(color)) => render_tinted(&icon_file(index, name, size)?, size, *color),
+        From::File(path) => crate::fylgja::load_image(&path.display().to_string(), size, size, 0.0),
+    }
+}
+
+/// The file for an icon name (or an absolute path), best match for `size`.
+fn icon_file(index: &Index, name: &str, size: u32) -> Option<PathBuf> {
+    if name.starts_with('/') {
+        return Path::new(name).is_file().then(|| PathBuf::from(name));
+    }
+    let loose = || ["svg", "svgz", "png"].iter().map(|e| Path::new(LOOSE_ICONS).join(format!("{name}.{e}"))).find(|p| p.is_file());
+    // an X11 program's own icon, kept by Yggdrasil's compositor for its window class (a window no desktop entry matches
+    // is drawn with its class as the icon name)
+    let own = || yggdrasil_conf::dirs::window_icons().zip(yggdrasil_conf::dirs::window_icon_file(name)).map(|(d, f)| d.join(f));
+    index.find(name, size).or_else(loose).or_else(|| own().filter(|p| p.is_file()))
+}
+
+fn render(path: &Path, size: u32) -> Option<Pixmap> {
+    let data = std::fs::read(path).ok()?;
+    if path.extension().map(|e| e == "png").unwrap_or(false) {
+        let src = Pixmap::decode_png(&data).ok()?;
+        return fitted(&src, size);
+    }
+    svg_fitted(&data, size)
+}
+
+/// An icon drawn in one colour (`color`, like the text beside it), whatever colours its file names.
+fn render_tinted(path: &Path, size: u32, color: Rgba) -> Option<Pixmap> {
+    let svg = std::fs::read_to_string(path).ok()?;
+    // line icons draw in currentColor; solid ones take the colour as their fill
+    svg_fitted(recolor(&svg, &format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2)).as_bytes(), size)
+}
+
+fn svg_fitted(data: &[u8], size: u32) -> Option<Pixmap> {
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+    let sz = tree.size();
+    let mut pm = Pixmap::new(size, size)?;
+    let scale = (size as f32 / sz.width()).min(size as f32 / sz.height());
+    let tx = (size as f32 - sz.width() * scale) / 2.0;
+    let ty = (size as f32 - sz.height() * scale) / 2.0;
+    resvg::render(&tree, Transform::from_scale(scale, scale).post_translate(tx, ty), &mut pm.as_mut());
+    Some(pm)
 }
 
 impl Icons {
+    /// With threads of its own that draw the icons; `tell` is called when some have come, and then `arrived` is to be.
+    pub fn drawn_apart(tell: impl Fn() + Send + Sync + 'static) -> Icons {
+        let i = Icons::new();
+        Icons { work: Some(Work::new(i.theme_dirs(), icon_from_file, tell)), ..i }
+    }
+
     pub fn new() -> Icons {
         let mut i = Icons {
             cache: HashMap::new(),
@@ -689,9 +795,29 @@ impl Icons {
             fp: 0,
             id: crate::drawn::next(),
             start: None,
+            work: None,
+            index: Default::default(),
+            late: vec![],
+            patience: Patience::at_start(),
+            waiting: false,
+            missed: vec![],
         };
         i.fp = i.fingerprint();
         i
+    }
+
+    /// With threads that draw with `draw` instead, and a panel that has started.
+    #[cfg(test)]
+    pub fn drawn_by(draw: crate::iconwork::Draw) -> Icons {
+        let mut i = Icons { work: Some(Work::new(vec![], draw, || {})), ..Icons::none() };
+        i.started();
+        i
+    }
+
+    /// As in a panel that has started.
+    #[cfg(test)]
+    pub fn started(&mut self) {
+        self.patience = Patience { since: std::time::Instant::now(), left: Patience::EACH };
     }
 
     /// Without any pack: what the panel draws where an icon is missing.
@@ -776,86 +902,10 @@ impl Icons {
         v
     }
 
-    /// The file for an icon name (or an absolute path), best match for `size`.
-    pub fn find(&self, name: &str, size: u32) -> Option<PathBuf> {
-        if name.starts_with('/') {
-            return Path::new(name).is_file().then(|| PathBuf::from(name));
-        }
-        let exts = ["svg", "svgz", "png"];
-        for root in Self::roots() {
-            for theme in &self.themes {
-                let t = root.join(theme);
-                let mut dirs: Vec<PathBuf> = vec![];
-                for ctx in ICON_CONTEXTS {
-                    dirs.push(t.join(format!("{ctx}/scalable")));
-                    dirs.push(t.join(format!("scalable/{ctx}")));
-                    dirs.push(t.join(format!("{ctx}/symbolic")));
-                    dirs.push(t.join(format!("symbolic/{ctx}")));
-                    for s in [size, 512, 384, 256, 192, 144, 128, 96, 72, 64, 48, 36, 32, 24, 22, 16] {
-                        dirs.push(t.join(format!("{ctx}/{s}")));
-                        dirs.push(t.join(format!("{s}x{s}/{ctx}")));
-                    }
-                }
-                for d in dirs {
-                    for e in exts {
-                        let p = d.join(format!("{name}.{e}"));
-                        if p.is_file() {
-                            return Some(p);
-                        }
-                    }
-                }
-            }
-        }
-        for e in exts {
-            let p = Path::new(LOOSE_ICONS).join(format!("{name}.{e}"));
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        // an X11 program's own icon, kept by Yggdrasil's compositor for its window class (a window no desktop entry matches
-        // is drawn with its class as the icon name)
-        let own = yggdrasil_conf::dirs::window_icons().zip(yggdrasil_conf::dirs::window_icon_file(name)).map(|(d, f)| d.join(f));
-        own.filter(|p| p.is_file())
-    }
-
-    fn render(&self, name: &str, size: u32) -> Option<Pixmap> {
-        let path = self.find(name, size)?;
-        let data = std::fs::read(&path).ok()?;
-        if path.extension().map(|e| e == "png").unwrap_or(false) {
-            let src = Pixmap::decode_png(&data).ok()?;
-            return fitted(&src, size);
-        }
-        let mut pm = Pixmap::new(size, size)?;
-        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
-        let sz = tree.size();
-        let scale = (size as f32 / sz.width()).min(size as f32 / sz.height());
-        let tx = (size as f32 - sz.width() * scale) / 2.0;
-        let ty = (size as f32 - sz.height() * scale) / 2.0;
-        resvg::render(&tree, Transform::from_scale(scale, scale).post_translate(tx, ty), &mut pm.as_mut());
-        Some(pm)
-    }
-
-    /// A symbolic (single-colour) icon painted in `color`: these have no colour of their own and
-    /// would be black on a dark bar.
-    /// An icon drawn in one colour (`color`, like the text beside it), whatever colours its file names.
+    /// A symbolic (single-colour) icon painted in `color`: these have no colour of their own and would be black on a dark bar.
     pub fn get_tinted(&mut self, name: &str, size: u32, color: Rgba) -> Option<&Pixmap> {
         let key = (format!("{name}#{:02x}{:02x}{:02x}", color.0, color.1, color.2), size);
-        self.cached(key, |i| {
-            i.find(name, size).and_then(|path| {
-                let svg = std::fs::read_to_string(&path).ok()?;
-                let hex = format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2);
-                // line icons draw in currentColor; solid ones take the colour as their fill
-                let tinted = recolor(&svg, &hex);
-                let tree = resvg::usvg::Tree::from_data(tinted.as_bytes(), &resvg::usvg::Options::default()).ok()?;
-                let sz = tree.size();
-                let mut pm = Pixmap::new(size, size)?;
-                let scale = (size as f32 / sz.width()).min(size as f32 / sz.height());
-                let tx = (size as f32 - sz.width() * scale) / 2.0;
-                let ty = (size as f32 - sz.height() * scale) / 2.0;
-                resvg::render(&tree, Transform::from_scale(scale, scale).post_translate(tx, ty), &mut pm.as_mut());
-                Some(pm)
-            })
-        })
+        self.of_file(key, From::Pack(name.into(), Some(color)))
     }
 
     /// An SVG that ships inside the program, drawn in one colour (for a solid mark).
@@ -874,16 +924,122 @@ impl Icons {
     }
 
     /// Forget every icon drawn so far (an icon file changed on disk, like Minos's when the accent colour changes).
+    /// With the threads each stands as it was until it is drawn anew, so nothing on the screen goes for a moment.
     pub fn clear(&mut self) {
-        self.cache.clear();
-        self.weight = 0;
         self.id = crate::drawn::next();
+        self.index = Default::default();
+        self.late.clear();
+        let dirs = self.theme_dirs();
+        match &self.work {
+            None => self.cache.clear(),
+            Some(w) => {
+                w.again(dirs);
+                self.cache.retain(|_, d| !matches!(d.state, Stand::Own | Stand::Ahead | Stand::Late { new: true }));
+                self.cache.values_mut().for_each(|d| d.state = Stand::Old);
+            }
+        }
+        self.weight = self.cache.iter().map(|(k, d)| d.weight(k)).sum();
+    }
+
+    /// Takes up the icons that came since. Those with which something that is shown looks different.
+    pub fn arrived(&mut self) -> Vec<(String, u32)> {
+        let Some(work) = &self.work else { return vec![] };
+        let round = work.round();
+        self.late.extend(work.done.try_iter());
+        let mut other = vec![];
+        for d in std::mem::take(&mut self.late).into_iter().filter(|d| d.round == round) {
+            let was = self.cache.get(&d.key);
+            let looks_different = was.is_some_and(|was| match was.state {
+                Stand::Late { new } => new || was.pix.as_ref().map(|p| p.data()) != d.pix.as_ref().map(|p| p.data()),
+                _ => false,
+            });
+            let used = was.map_or(0, |was| was.used);
+            if looks_different {
+                other.push(d.key.clone());
+            }
+            self.keep(d.key, Drawn { pix: d.pix, used, state: Stand::Here });
+        }
+        other
+    }
+
+    /// Has an app's icon drawn before it is needed.
+    pub fn ahead(&mut self, name: &str, size: u32) {
+        let key = (name.to_string(), size);
+        let Some(work) = self.work.as_ref().filter(|_| !self.cache.contains_key(&key)) else { return };
+        work.ask(Job { key: key.clone(), from: From::Pack(name.into(), None) }, true);
+        self.keep(key, Drawn { pix: None, used: self.uses, state: Stand::Ahead });
+    }
+
+    /// An icon that is drawn from a file. None: there is none, or it is still on its way (`waiting`).
+    fn of_file(&mut self, key: (String, u32), from: From) -> Option<&Pixmap> {
+        let job = Job { key, from };
+        if self.work.is_none() {
+            let draw = |i: &Self| icon_from_file(i.index.get_or_init(|| Index::read(&i.theme_dirs())), &job);
+            return self.cached(job.key.clone(), draw);
+        }
+        self.uses += 1;
+        let used = self.uses;
+        let state = self.cache.get_mut(&job.key).map(|d| {
+            d.used = used;
+            d.state
+        });
+        self.waiting = false;
+        match state {
+            Some(Stand::Here | Stand::Own) => {}
+            Some(Stand::Late { new }) => self.waiting = new,
+            // the one from before stands in for it
+            Some(Stand::Old) => {
+                self.ask(&job);
+                self.cache.get_mut(&job.key)?.state = Stand::Late { new: false };
+            }
+            None | Some(Stand::Ahead) => {
+                let come = self.wait_for(&job);
+                self.waiting = come.is_none();
+                let state = if self.waiting { Stand::Late { new: true } } else { Stand::Here };
+                self.keep(job.key.clone(), Drawn { pix: come.flatten(), used, state });
+            }
+        }
+        let there = self.cache.get(&job.key)?;
+        if matches!(there.state, Stand::Late { .. }) && !self.missed.contains(&job.key) {
+            self.missed.push(job.key);
+        }
+        there.pix.as_ref()
+    }
+
+    fn ask(&self, job: &Job) {
+        if let Some(w) = &self.work {
+            w.ask(job.clone(), false);
+        }
+    }
+
+    /// The icon, if it comes while there is patience left. (The others that come meanwhile wait for `arrived`: what is being drawn
+    /// has been drawn without them.)
+    fn wait_for(&mut self, job: &Job) -> Option<Option<Pixmap>> {
+        let work = self.work.as_ref()?;
+        let round = work.round();
+        let mine = |d: &Done| d.key == job.key && d.round == round;
+        self.late.extend(work.done.try_iter());
+        if let Some(at) = self.late.iter().position(mine) {
+            return Some(self.late.swap_remove(at).pix);
+        }
+        work.ask(job.clone(), false);
+        let (from, left) = (std::time::Instant::now(), self.patience.left());
+        let mut come = None;
+        while let Some(d) = left.checked_sub(from.elapsed()).and_then(|t| work.done.recv_timeout(t).ok()) {
+            if mine(&d) {
+                come = Some(d.pix);
+                break;
+            }
+            self.late.push(d);
+        }
+        self.patience.left = left.saturating_sub(from.elapsed());
+        come
     }
 
     /// A picture from a file that is not of the pack, as it was at `time` (a tray icon from its app's own folder, `tray::Own`).
     pub fn get_own(&mut self, path: &Path, time: std::time::SystemTime, size: u32) -> Option<&Pixmap> {
         let path = path.display().to_string();
-        self.cached((format!("{path}{OWN}{time:?}"), size), |_| crate::fylgja::load_image(&path, size, size, 0.0))
+        self.of_file((format!("{path}{OWN}{time:?}"), size), From::File(path.into()))
     }
 
     /// The start button's mark: the person's own picture in its own colours, else the operating system's logo in `ink`.
@@ -929,20 +1085,33 @@ impl Icons {
         if let Some(d) = self.cache.get_mut(&key) {
             d.used = now;
         } else {
-            let d = Drawn { pix: draw(self), used: now };
-            self.weight += d.weight(&key);
-            self.cache.insert(key.clone(), d);
-            if self.weight > ICONS_KEPT_BYTES {
-                self.shed(ICONS_KEPT_BYTES / 4 * 3, now);
-            }
+            let d = Drawn { pix: draw(self), used: now, state: Stand::Own };
+            self.keep(key.clone(), d);
         }
         self.cache.get(&key).and_then(|d| d.pix.as_ref())
     }
 
-    /// Lets the least recently used icons go until the cache weighs at most `to`; never the one used at `now`.
+    fn keep(&mut self, key: (String, u32), d: Drawn) {
+        let now = d.used;
+        self.weight += d.weight(&key);
+        if let Some(was) = self.cache.get(&key) {
+            self.weight -= was.weight(&key);
+        }
+        self.cache.insert(key, d);
+        if self.weight > ICONS_KEPT_BYTES {
+            self.shed(ICONS_KEPT_BYTES / 4 * 3, now);
+        }
+    }
+
+    /// Lets the least recently used icons go until the cache weighs at most `to`; never the one used at `now`, nor one that is on its
+    /// way (`arrived` is to know that a picture waits for it).
     fn shed(&mut self, to: usize, now: u64) {
-        let mut by_use: Vec<(u64, (String, u32))> =
-            self.cache.iter().filter(|(_, d)| d.used != now).map(|(k, d)| (d.used, k.clone())).collect();
+        let mut by_use: Vec<(u64, (String, u32))> = self
+            .cache
+            .iter()
+            .filter(|(_, d)| d.used != now && !matches!(d.state, Stand::Late { .. }))
+            .map(|(k, d)| (d.used, k.clone()))
+            .collect();
         by_use.sort_unstable_by_key(|(used, _)| *used);
         for (_, k) in by_use {
             if self.weight <= to {
@@ -956,14 +1125,15 @@ impl Icons {
 
     /// An app's icon; an app that no pack has an icon for gets the default app icon.
     pub fn get_app(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
-        if self.get(name, size).is_some() {
+        // (one on its way has a letter in its place, as in `waiting`, and not another icon)
+        if self.get(name, size).is_some() || self.waiting {
             return self.get(name, size);
         }
         self.get("application-default-icon", size)
     }
 
     pub fn get(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
-        self.cached((name.to_string(), size), |i| i.render(name, size))
+        self.of_file((name.to_string(), size), From::Pack(name.into(), None))
     }
 }
 
@@ -1565,7 +1735,7 @@ mod icon_cache_tests {
 
     #[test]
     fn the_icons_drawn_stay_under_their_weight_and_the_ones_in_use_stay() {
-        let mut icons = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: vec![], fp: 0, id: 0, start: None };
+        let mut icons = Icons::none();
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><path d='M0 0h10v10H0z'/></svg>";
         // 256 px icons (256 kB each) in 200 colours: 50 MB drawn, one of them used all along
         for c in 0..200u32 {
@@ -1582,5 +1752,85 @@ mod icon_cache_tests {
         assert!(icons.cache.len() <= kept + 1);
         icons.clear();
         assert_eq!((icons.weight, icons.cache.len()), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod late_icon_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// "slow..." takes a while, "never..." five seconds; a name with "none" is missing; the rest are there at once, in the colour of
+    /// the size.
+    fn stand_in(_: &Index, job: &Job) -> Option<Pixmap> {
+        let name = &job.key.0;
+        std::thread::sleep(Duration::from_millis(if name.starts_with("never") { 5000 } else { 150 * name.starts_with("slow") as u64 }));
+        let mut p = Pixmap::new(job.key.1, job.key.1)?;
+        p.fill(color((job.key.1 as u8, 0, 0, 255)));
+        (!name.contains("none")).then_some(p)
+    }
+
+    fn until_arrived(i: &mut Icons) -> bool {
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(4) {
+            if !i.arrived().is_empty() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn a_late_icon_has_a_letter_until_it_comes() {
+        let mut i = Icons::drawn_by(stand_in);
+        i.patience.left = Duration::from_secs(2);
+        assert!(i.get("a", 8).is_some() && !i.waiting, "one that comes at once is there at once");
+        i.patience = Patience { since: Instant::now(), left: Duration::ZERO };
+        assert!(i.missed.is_empty());
+        assert!(i.get_app("slow", 8).is_none() && i.waiting, "a letter, not the icon for apps without one");
+        assert!(i.get_app("slow-none", 8).is_none() && i.waiting);
+        assert_eq!(i.missed, ["slow", "slow-none"].map(|n| (n.to_string(), 8)), "what the picture was drawn without");
+        assert!(until_arrived(&mut i), "it is drawn again");
+        while i.get("slow-none", 8).is_none() && i.waiting {
+            until_arrived(&mut i);
+        }
+        assert!(i.get_app("slow", 8).is_some() && !i.waiting);
+        i.patience = Patience { since: Instant::now(), left: Duration::from_secs(2) };
+        assert!(i.get_app("slow-none", 8).is_some(), "known to be missing: the icon for apps without one");
+    }
+
+    #[test]
+    fn icons_stand_while_their_folders_are_read_again() {
+        let mut i = Icons::drawn_by(stand_in);
+        i.patience.left = Duration::from_secs(2);
+        assert!(i.get("a", 8).is_some());
+        i.clear();
+        i.patience = Patience { since: Instant::now(), left: Duration::ZERO };
+        let id = i.id;
+        assert!(i.get("a", 8).is_some() && !i.waiting, "the one from before");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(i.arrived().is_empty() && i.id == id, "the same picture: nothing is drawn again");
+        assert_eq!(i.cache[&("a".to_string(), 8)].state, Stand::Here);
+        assert_eq!(i.weight, i.cache.iter().map(|(k, d)| d.weight(k)).sum::<usize>());
+    }
+
+    #[test]
+    fn icons_asked_for_ahead_are_there_and_draw_nothing_again() {
+        let mut i = Icons::drawn_by(stand_in);
+        (1..60).for_each(|n| i.ahead(&format!("app{n}"), 8));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(i.arrived().is_empty());
+        i.patience = Patience { since: Instant::now(), left: Duration::ZERO };
+        assert!((1..60).all(|n| i.get(&format!("app{n}"), 8).is_some()));
+    }
+
+    /// Files that do not come hold up nothing: a menu's worth of them, and the panel's thread waits for its few milliseconds.
+    #[test]
+    fn files_that_never_come_hold_up_nothing() {
+        let mut i = Icons::drawn_by(stand_in);
+        let from = Instant::now();
+        assert!((0..90).all(|n| i.get_app(&format!("never{n}"), 8).is_none()));
+        assert!(from.elapsed() < Duration::from_millis(500), "{:?}", from.elapsed());
     }
 }
