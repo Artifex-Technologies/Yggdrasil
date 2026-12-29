@@ -84,8 +84,9 @@ check() { # check WHAT STATUS: 0 passed
 }
 # a layer surface's place and size (`ctl layers`: tab-separated output, namespace, layer, X,Y, WxH, keyboard): "X Y W H"
 layer() { ctl layers | awk -F'\t' -v n="$1" '$2 == n { split($4, p, ","); split($5, s, "x"); print p[1], p[2], s[1], s[2]; exit }'; }
-# the centre of the dock's Nth icon (0: the first): the dock's padding (14 px at the side, 9 above), 44 px icons 10 px apart
-icon() { local x y; read -r x y _ < <(layer yggdrasil-dock); echo $((x + 14 + $1 * 54 + 22)) $((y + 9 + 22)); }
+# the centre of the dock's Nth icon (0: the first): what is kept free for icons that grow under the pointer (41 px at the side, 17
+# above), the dock's padding (14 px at the side, 9 above), 44 px icons 10 px apart
+icon() { local x y; read -r x y _ < <(layer yggdrasil-dock); echo $((x + 41 + 14 + $1 * 54 + 22)) $((y + 17 + 9 + 22)); }
 # the lower edge of the open popover: the dock's menus and the window list hang 4 px above it
 popup_bottom() { local y h; read -r _ y _ h < <(layer yggdrasil-popup); echo $((y + h)); }
 # the window of app id $app is minimized (`ctl clients`: tab-separated id, app id, title, place, size, desktop, states, ...)
