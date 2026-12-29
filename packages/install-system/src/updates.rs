@@ -21,6 +21,9 @@
 //! Lines: `UPDATES n total bytes total_bytes` (packages and bytes that are in), then `UPDATES READY` (all are in and checked)
 //! or `UPDATES OFF why`; and from the install itself `UPDATES INSTALLED` once they are in the new system.
 //!
+//! The window asks the person at the Install click whether to wait for them. A plan in one piece (`--unattended`) waits by itself,
+//! for at most WAIT_MS. It may say `"updates": false` (none are fetched) or `true` (also on a metered connection).
+//!
 //! When all are in and checked, they go into the new system as the first thing of step 8 (`Ctx::install_updates`): what was not
 //! chosen is removed, then one `pacman -Su` with the chosen browsers, without a network and in a process namespace. pacman
 //! checks everything before its first change; when it stops there, the system is as on the medium and the install goes on. It
@@ -55,6 +58,9 @@ const COUNT_MS: u64 = 2000;
 /// A download is tried this many times, this far apart.
 const TRIES: usize = 3;
 const APART_MS: u64 = 10_000;
+/// An install with nobody at the window waits this long for them, and looks this often.
+const WAIT_MS: u64 = 30 * 60 * 1000;
+const LOOK_MS: u64 = 1000;
 
 /// A package to fetch.
 #[derive(Clone, Debug, PartialEq)]
@@ -190,9 +196,9 @@ pub(crate) fn told(fetching: &Fetching, line: &str) -> bool {
     true
 }
 
-/// Only what decides the packages: never a password.
+/// Only what decides the packages, and whether they are wanted on a metered connection, too: never a password.
 fn choices_of(plan: &Py) -> String {
-    dict(["browsers", "extras"].into_iter().filter_map(|k| Some((k, plan.get(k)?.clone()))).collect()).dumps()
+    dict(["browsers", "extras", "updates"].into_iter().filter_map(|k| Some((k, plan.get(k)?.clone()))).collect()).dumps()
 }
 
 const NO_PACKAGE: &str = "a package could not be downloaded or checked";
@@ -339,7 +345,7 @@ impl Ctx<'_> {
         if self.sys.euid() != 0 {
             return Ok(Some("it needs root"));
         }
-        if self.metered()? {
+        if choices.at("updates") != &Py::Bool(true) && self.metered()? {
             return Ok(Some("the connection is metered"));
         }
         self.updates_keyring()?;
@@ -436,9 +442,14 @@ impl Ctx<'_> {
     }
 
     /// The install's side: `--updates` started beside it, when the OS asks for it. Never a reason to stop.
-    pub(crate) fn start_updates(&mut self, plan: &Py) -> R<()> {
+    pub(crate) fn start_updates(&mut self, p: &Py) -> R<()> {
+        let asked = p.at("updates");
         if !self.os.updates {
-            return Ok(());
+            // only a plan that names them hears of it
+            return if asked == &Py::Bool(true) { self.say("UPDATES", "OFF this medium's installer does not fetch any") } else { Ok(()) };
+        }
+        if asked == &Py::Bool(false) {
+            return self.say("UPDATES", "OFF the plan leaves them out");
         }
         // asked here: in a process namespace of its own systemctl gets no answer from systemd
         if !self.live_keyring_ready()? {
@@ -448,7 +459,7 @@ impl Ctx<'_> {
         let argv = ["unshare", "--pid", "--fork", "--mount-proc", &program, "--updates"].map(String::from);
         match self.sys.beside(&argv) {
             Ok(mut running) => {
-                running.tell(&choices_of(plan));
+                running.tell(&choices_of(p));
                 *lock(&self.fetching) = Some(running);
                 // the window may tell of new choices from now on
                 self.say("UPDATES", "0 0 0 0")
@@ -462,6 +473,27 @@ impl Ctx<'_> {
         if let Some(running) = lock(&self.fetching).as_mut() {
             running.tell("whole");
         }
+    }
+
+    /// Nobody is there to click Install: waits until the updates are ready or cannot be had, for at most WAIT_MS.
+    pub(crate) fn wait_for_updates(&mut self) -> R<()> {
+        let ready = self.t(&py::join(FOLDER, READY));
+        let waits = |me: &Self| !py::isfile(&ready) && lock(&me.fetching).as_mut().is_some_and(|running| running.runs());
+        if !waits(self) {
+            return Ok(());
+        }
+        let minutes = WAIT_MS / 60_000;
+        self.say("INFO", &format!("waiting for the updates, for at most {minutes} minutes"))?;
+        self.timed("waiting for the updates", |me| {
+            let from = me.timing.now();
+            while waits(me) {
+                if me.timing.now().saturating_sub(from) >= WAIT_MS {
+                    return me.say("UPDATES", &format!("OFF they were not ready after {minutes} minutes"));
+                }
+                me.sys.sleep_ms(LOOK_MS);
+            }
+            Ok(())
+        })
     }
 
     /// Ends `--updates` and waits until everything it started is gone.

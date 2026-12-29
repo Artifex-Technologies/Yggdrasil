@@ -1421,7 +1421,11 @@ for a test on real hardware.
 
 For timing and testing the install in a virtual machine only. `yggdrasil-install-system --unattended` reads a whole plan (the
 same JSON the window sends, without `"stage"`) from a drive of its own and gives it to the same program as if it had come on
-standard input: the same checks, steps, programs and files, no second install path. It refuses, with one `ERROR` line and
+standard input: the same checks, steps, programs and files, no second install path. When the OS asks for updates (`updates =
+yes`, above), nobody is there to answer the window's question, so the install waits for them by itself, for at most 30 minutes,
+and goes on without them after that. The plan may say `"updates": false` (none are fetched) or `"updates": true` (they are
+fetched on a metered connection, too); it cannot turn them on for an OS that does not ask for them. Tests:
+`an_unattended_install_waits_for_the_updates_but_not_forever`, `a_plan_says_whether_an_unattended_install_gets_updates`. It refuses, with one `ERROR` line and
 nothing run, unless all of these hold:
 
 - the kernel command line has the word `yggdrasil.install=unattended`;

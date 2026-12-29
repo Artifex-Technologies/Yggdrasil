@@ -39,6 +39,8 @@ pub struct Output {
 pub trait Beside: Send {
     /// A line on its standard input. Nothing happens when it has ended.
     fn tell(&mut self, line: &str);
+    /// Whether it still runs.
+    fn runs(&mut self) -> bool;
     /// Closes its standard input and waits until it has ended.
     fn end(&mut self);
 }
@@ -188,6 +190,10 @@ impl Beside for Running {
         if let Some(input) = &mut self.input {
             let _ = writeln!(input, "{line}");
         }
+    }
+
+    fn runs(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 
     fn end(&mut self) {
@@ -418,6 +424,20 @@ impl System for Real {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whether_a_program_beside_this_one_still_runs() {
+        let mut cat = Real.beside(&["cat".to_string()]).unwrap();
+        assert!(cat.runs());
+        cat.end();
+        assert!(!cat.runs());
+        // one that ends by itself, its input still open
+        let mut short = Real.beside(&["true".to_string()]).unwrap();
+        while short.runs() {
+            Real.sleep_ms(5);
+        }
+        short.end();
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

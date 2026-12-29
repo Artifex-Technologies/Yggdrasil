@@ -3,7 +3,7 @@
 
 mod fake;
 
-use fake::{first_part, manual_plan, plan_with, sd_beside_windows, Disk, Fake, Live, GB};
+use fake::{first_part, manual_plan, plain, plan_with, sd_beside_windows, Disk, Fake, Live, GB};
 use install_system::updates::News;
 use std::sync::mpsc;
 
@@ -189,6 +189,92 @@ fn the_window_s_choices_reach_the_download() {
         let expected = [r#"told {"browsers": ["firefox"]}"#, "told whole", r#"told {"browsers": ["vivaldi"]}"#];
         assert_eq!(told, if keyring { expected.to_vec() } else { vec![] });
     }
+}
+
+/// "updates": true in a plan is a word for a metered connection, too; it reaches `--updates` with the choices.
+#[test]
+fn a_plan_that_asks_for_them_gets_them_on_a_metered_connection() {
+    for (choices, code) in [(r#"{"updates": true}"#, 0), (r#"{"browsers": []}"#, 3)] {
+        let live = Live::new();
+        std::fs::create_dir_all(format!("{}/var/lib/pacman/local", live.target())).unwrap();
+        let mut f = live.fake();
+        f.mirror.avail = 100 * GB;
+        f.answers.push((vec!["busctl".into()], "u 1\n".into()));
+        let (_, closed) = mpsc::channel();
+        assert_eq!(install_system::updates_with(choices, &live.env, live.host.clone(), &mut f, &closed), code, "{choices}: {:?}", f.out);
+    }
+}
+
+/// Nobody clicks Install in an unattended install: it waits until the updates are ready or cannot be had, and no longer than
+/// 30 minutes. A plan without them has none fetched. A two-part plan never waits here: the window asks.
+#[test]
+fn an_unattended_install_waits_for_the_updates_but_not_forever() {
+    const HOUR: u64 = 3_600_000;
+    let late = "UPDATES OFF they were not ready after 30 minutes";
+    // when what happens: ready, or `--updates` ends without them
+    for (after, ready, slept, installed) in
+        [(0, true, 0, true), (300_000, true, 300_000, true), (300_000, false, 300_000, false), (HOUR, true, 1_800_000, false)]
+    {
+        let (live, mut f) = self::ready(false);
+        f.beside_runs.store(true, std::sync::atomic::Ordering::SeqCst);
+        let file = format!("{}/{FOLDER}/ready", live.target());
+        std::fs::rename(&file, format!("{file}.later")).unwrap();
+        let then = move |runs: &std::sync::Arc<std::sync::atomic::AtomicBool>| {
+            if ready {
+                std::fs::rename(format!("{file}.later"), &file).unwrap();
+            } else {
+                runs.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        };
+        if after == 0 {
+            then(&f.beside_runs);
+        } else {
+            f.after_sleep = Some((after, Box::new(then)));
+        }
+        let what = format!("{after} {ready}");
+        assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{what}: {:?}", f.out);
+        assert_eq!(f.slept_ms, slept, "{what}");
+        assert_eq!(said(&f, "INFO waiting for the updates").len(), usize::from(slept > 0), "{what}");
+        assert_eq!(f.out.contains(&"UPDATES INSTALLED".to_string()), installed, "{what}: {:?}", f.out);
+        assert_eq!(f.out.contains(&late.to_string()), after == HOUR, "{what}");
+        assert_eq!(live.read("var/log/yggdrasil-install-timing.json").contains("waiting for the updates"), slept > 0, "{what}");
+        assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+        assert!(!there(&live, FOLDER), "{what}: nothing of it is left");
+    }
+    let (live, mut f) = self::ready(false);
+    std::fs::remove_file(format!("{}/{FOLDER}/ready", live.target())).unwrap();
+    f.beside_runs.store(true, std::sync::atomic::Ordering::SeqCst);
+    let full = plan_with(&[]);
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
+    assert_eq!((f.slept_ms, said(&f, "INFO waiting").len()), (0, 0), "the window asked already");
+}
+
+#[test]
+fn a_plan_says_whether_an_unattended_install_gets_updates() {
+    let off = |why: &str| format!("UPDATES OFF {why}");
+    for (os_wants, value, started, line) in [
+        (true, "false", false, Some(off("the plan leaves them out"))),
+        (true, "true", true, None),
+        (false, "true", false, Some(off("this medium's installer does not fetch any"))),
+        (false, "false", false, None),
+    ] {
+        let live = Live::new();
+        if os_wants {
+            wants_updates(&live);
+        }
+        let mut f = live.fake();
+        f.live_keyring = true;
+        assert_eq!(live.run(&mut f, &[], &plan_with(&[("updates", value)])), 0, "{:?}", f.out);
+        let events = beside(&f);
+        assert_eq!(events.iter().any(|e| e.starts_with("unshare")), started, "{os_wants} {value}: {events:?}");
+        assert_eq!(events.iter().any(|e| e.starts_with("told") && e.contains(r#""updates": true"#)), started, "{events:?}");
+        let got: Vec<String> = said(&f, "UPDATES OFF").into_iter().cloned().collect();
+        assert_eq!(got, line.into_iter().collect::<Vec<_>>(), "{os_wants} {value}");
+    }
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[("updates", "\"yes\"")])), 2);
+    assert_eq!(f.out, ["ERROR the updates are neither chosen nor left out (true or false)"]);
 }
 
 /// The live system's packages, as pacman lists them, take more room than is free: the copy is still going to take it.

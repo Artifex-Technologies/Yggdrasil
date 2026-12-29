@@ -391,7 +391,11 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     let mut rest = |ctx: &mut Ctx| -> R<Py> {
         match &came {
             Some(rx) => rest_of_plan(ctx, &first, rx),
-            None => Ok(first.clone()),
+            // nobody at a window (`--unattended`)
+            None => {
+                ctx.wait_for_updates()?;
+                Ok(first.clone())
+            }
         }
     };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.install(&plan, &mut rest)));

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use install_system::install::Host;
@@ -295,6 +295,9 @@ pub struct Fake {
     pub failed: Vec<bool>,
     /// the program started beside the install, what it was told, and between them the steps and programs of the install
     pub beside: Arc<Mutex<Vec<String>>>,
+    /// whether that program still runs, and what happens once the install has slept that long (milliseconds)
+    pub beside_runs: Arc<AtomicBool>,
+    pub after_sleep: Option<(u64, Then)>,
     /// the package mirrors, for --prefetch
     pub mirror: Mirror,
     /// the made-up clock (milliseconds): each program takes TICK, the copy COPY_MS
@@ -451,6 +454,8 @@ impl Fake {
             fail_at: None,
             failed: vec![],
             beside: Default::default(),
+            beside_runs: Default::default(),
+            after_sleep: None,
             mirror: Mirror { offline: false, medium_old: false, synced: false, avail: 8 * GB },
             clock: Arc::new(AtomicU64::new(1_000_000)),
             on_line: vec![],
@@ -988,12 +993,19 @@ impl Fake {
     }
 }
 
+/// What happens to a program beside the install after a while: it is given whether that one runs.
+pub type Then = Box<dyn FnOnce(&Arc<AtomicBool>)>;
+
 /// The stand-in for a program beside the install: what it was told, in the order of the install's own programs.
-struct Told(Arc<Mutex<Vec<String>>>);
+struct Told(Arc<Mutex<Vec<String>>>, Arc<AtomicBool>);
 
 impl install_system::sys::Beside for Told {
     fn tell(&mut self, line: &str) {
         self.0.lock().unwrap().push(format!("told {line}"));
+    }
+
+    fn runs(&mut self) -> bool {
+        self.1.load(Ordering::SeqCst)
     }
 
     fn end(&mut self) {
@@ -1005,7 +1017,7 @@ impl System for Fake {
     fn beside(&mut self, argv: &[String]) -> R<Box<dyn install_system::sys::Beside>> {
         let argv: Vec<&str> = argv.iter().map(|a| a.rsplit('/').next().unwrap()).collect();
         self.beside.lock().unwrap().push(argv.join(" "));
-        Ok(Box::new(Told(self.beside.clone())))
+        Ok(Box::new(Told(self.beside.clone(), self.beside_runs.clone())))
     }
 
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output> {
@@ -1198,6 +1210,9 @@ impl System for Fake {
     fn sleep_ms(&mut self, ms: u64) {
         self.slept_ms += ms;
         self.clock.fetch_add(ms, Ordering::SeqCst);
+        if let Some((_, then)) = self.after_sleep.take_if(|(at, _)| self.slept_ms >= *at) {
+            then(&self.beside_runs);
+        }
     }
 
     fn lower_priority(&mut self) {
