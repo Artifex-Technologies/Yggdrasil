@@ -275,7 +275,7 @@ pub fn wants_password(out: &str) -> bool {
 
 enum Msg {
     Shown(Option<Shown>),
-    Snaps(String, Result<Vec<Snap>, String>),
+    Snaps(String, SnapList),
     /// A change: the guest it was about and what Limbo has to say of it (`note`), or why it was not made.
     Done(Result<Option<(String, String)>, String>),
     Report(Result<std::path::PathBuf, String>),
@@ -956,7 +956,7 @@ impl Panel {
         if let Some(name) = open_snaps {
             self.load_snaps(ctx, name);
         }
-        if let Some(a) = self.snapshots_window(ctx) {
+        if let Some(a) = self.snapshots_window(ctx, pal) {
             job = Some((a, false, None));
         }
         if let Some((args, root, stdin)) = job {
@@ -966,7 +966,7 @@ impl Panel {
 
     /// The snapshots window: the list, oldest first, each with Go back and Forget (both asked first), and Take a snapshot
     /// now. The command to run, if one was chosen.
-    fn snapshots_window(&mut self, ctx: &egui::Context) -> Option<Vec<String>> {
+    fn snapshots_window(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<Vec<String>> {
         let (name, list) = self.snaps.clone()?;
         let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<String>>();
         let mut run = None;
@@ -982,22 +982,42 @@ impl Panel {
                     ui.label(e);
                 }
                 Some(Ok(l)) => {
-                    if l.is_empty() {
+                    if let Some(kept) = l.before_start {
+                        let now = KEPT.iter().position(|(_, n)| *n == kept);
+                        ui.label("Keep snapshots from before each start");
+                        // (a number set on the command line that is not among these: none is lit)
+                        let names = KEPT.map(|(name, _)| name);
+                        let picked = ui.add_enabled_ui(!self.busy, |ui| ui::segmented(ui, pal, &names, now.unwrap_or(KEPT.len()))).inner;
+                        if let Some(i) = picked.filter(|i| Some(*i) != now) {
+                            let n = if i == 0 { "off".to_string() } else { KEPT[i].1.to_string() };
+                            run = Some(s(&["instance", "set", &name, "--start-snapshots", &n]));
+                        }
+                        ui.label("The newest ones stay, as many as chosen. Those you take yourself are never removed.");
+                        ui.add_space(6.0);
+                    }
+                    if l.list.is_empty() {
                         ui.label("No snapshots yet.");
                     }
-                    for sn in l {
-                        ui::line(ui, |ui| {
-                            ui.label(taken_text(&sn.taken));
-                            if ui.add_enabled(!self.busy, egui::Button::new("Go back…")).clicked() {
-                                self.snap_confirm = Some((name.clone(), sn.id.clone(), true));
-                            }
-                            if ui.add_enabled(!self.busy, egui::Button::new("Forget…")).clicked() {
-                                self.snap_confirm = Some((name.clone(), sn.id.clone(), false));
-                            }
-                        });
+                    let (auto, own): (Vec<&Snap>, Vec<&Snap>) = l.list.iter().partition(|sn| sn.before_start);
+                    let titled = !auto.is_empty();
+                    for (title, group) in [("Taken by you", &own), ("From before a start", &auto)] {
+                        if titled && !group.is_empty() {
+                            ui.strong(title);
+                        }
+                        for sn in group {
+                            ui::line(ui, |ui| {
+                                ui.label(taken_text(&sn.taken));
+                                if ui.add_enabled(!self.busy, egui::Button::new("Go back…")).clicked() {
+                                    self.snap_confirm = Some((name.clone(), sn.id.clone(), true));
+                                }
+                                if ui.add_enabled(!self.busy, egui::Button::new("Forget…")).clicked() {
+                                    self.snap_confirm = Some((name.clone(), sn.id.clone(), false));
+                                }
+                            });
+                        }
                     }
                     ui.add_space(6.0);
-                    let full = l.len() >= MAX_SNAPSHOTS;
+                    let full = own.len() >= MAX_SNAPSHOTS;
                     ui::line(ui, |ui| {
                         let take = ui.add_enabled(!self.busy && !full, egui::Button::new("Take a snapshot now"));
                         let take = if full { take.on_disabled_hover_text("It keeps 8 at most: forget one first") } else { take };
@@ -1061,26 +1081,40 @@ fn trash_button(ui: &mut egui::Ui, pal: &Palette, name: &str, enabled: bool, arm
 }
 
 /// A guest's snapshots as read, or why they could not be.
-type SnapList = Result<Vec<Snap>, String>;
+type SnapList = Result<Snaps, String>;
 
-/// The most snapshots a guest keeps (Limbo's own limit).
+/// The most snapshots taken by hand that a guest keeps (Limbo's own limit).
 const MAX_SNAPSHOTS: usize = 8;
 
-/// One snapshot of a guest's disk, as `limbo instance snapshots NAME --json` lists it.
+/// The numbers of snapshots taken before a start that can be chosen here (Limbo allows 0 to 5).
+const KEPT: [(&str, i64); 4] = [("Off", 0), ("1", 1), ("3", 3), ("5", 5)];
+
+/// What `limbo instance snapshots NAME --json` answers: a guest's snapshots, and how many are kept of those that Limbo takes by itself
+/// before each start (LIM-56; None: this Limbo does not take any).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snaps {
+    pub list: Vec<Snap>,
+    pub before_start: Option<i64>,
+}
+
+/// One snapshot of a guest's disk.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snap {
     pub id: String,
     pub taken: String,
+    pub before_start: bool,
 }
 
-/// `{"snapshots": [{"id": ..., "taken": ...}]}`; None for anything else (an error, an older Limbo).
-pub fn parse_snaps(text: &str) -> Option<Vec<Snap>> {
+/// `{"snapshots": [{"id": ..., "taken": ..., "before_start": true}], "start_snapshots": 3}`; None for anything else (an error, an older
+/// Limbo).
+pub fn parse_snaps(text: &str) -> Option<Snaps> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    v["snapshots"]
-        .as_array()?
-        .iter()
-        .map(|s| Some(Snap { id: s["id"].as_str()?.to_string(), taken: s["taken"].as_str()?.to_string() }))
-        .collect()
+    let snap = |s: &serde_json::Value| {
+        let before_start = s["before_start"].as_bool() == Some(true);
+        Some(Snap { id: s["id"].as_str()?.to_string(), taken: s["taken"].as_str()?.to_string(), before_start })
+    };
+    let list = v["snapshots"].as_array()?.iter().map(snap).collect::<Option<_>>()?;
+    Some(Snaps { list, before_start: v["start_snapshots"].as_i64() })
 }
 
 /// "2026-12-01T12:00:00Z" as "2026-12-01 12:00 UTC" (what is shown; anything else as it came).
@@ -1099,8 +1133,13 @@ mod tests {
     #[test]
     fn a_guests_snapshots_are_read_and_their_times_shown() {
         let l = parse_snaps(r#"{"snapshots":[{"id":"limbo-20261201T120000Z","taken":"2026-12-01T12:00:00Z"}]}"#).unwrap();
-        assert_eq!(l, [Snap { id: "limbo-20261201T120000Z".into(), taken: "2026-12-01T12:00:00Z".into() }]);
-        assert_eq!(parse_snaps(r#"{"snapshots":[]}"#), Some(vec![]));
+        let one = Snap { id: "limbo-20261201T120000Z".into(), taken: "2026-12-01T12:00:00Z".into(), before_start: false };
+        assert_eq!(l, Snaps { list: vec![one], before_start: None }, "a Limbo without LIM-56");
+        let l = parse_snaps(
+            r#"{"snapshots":[{"id":"limbo-start-20261201T120000Z","taken":"2026-12-01T12:00:00Z","before_start":true}],"start_snapshots":3}"#,
+        );
+        assert!(l.is_some_and(|l| l.list[0].before_start && l.before_start == Some(3)));
+        assert_eq!(parse_snaps(r#"{"snapshots":[],"start_snapshots":0}"#), Some(Snaps { list: vec![], before_start: Some(0) }));
         assert_eq!(parse_snaps(r#"{"code":"not_found"}"#), None);
         assert_eq!(parse_snaps(r#"{"snapshots":[{"id":5}]}"#), None);
         assert_eq!(taken_text("2026-12-01T12:00:00Z"), "2026-12-01 12:00 UTC");
