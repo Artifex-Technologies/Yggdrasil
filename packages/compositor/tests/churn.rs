@@ -1014,8 +1014,9 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
         0
     } else {
         wait_for(&comp, &mut p, 20, "the residents in the dock", |c| {
-            // nothing pinned: one icon per resident, then the trash
-            layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + (resident_count as i32 + 1) * (d.size.1 - 24 + 10) - 10)
+            // nothing pinned: one icon per resident, then the line (11 px with the gap after it) and the trash
+            let width = |icon: i32| 28 + (resident_count as i32 + 1) * (icon + 10) - 10 + 11;
+            layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == width(d.size.1 - 24))
         });
         layer(&comp.layers(), "yggdrasil-dock").unwrap().size.0
     };

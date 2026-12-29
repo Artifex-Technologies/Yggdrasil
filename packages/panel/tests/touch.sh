@@ -123,8 +123,9 @@ if [ -n "${TOUCH_APP:-}" ]; then
     "$TOUCH_APP" > /dev/null 2>&1 &
     pids+=($!)
     sleep 3
-    # after the pinned app left in the dock: its second icon
+    # after the pinned app left in the dock and the line (11 px with the gap after it): its second icon
     read -r x y < <(icon 1)
+    x=$((x + 11))
     x=${TOUCH_APP_X:-$x} y=${TOUCH_APP_Y:-$y}
     app=$(ctl clients | awk -F'\t' 'NR == 1 { print $2 }')
     win=$(ctl clients | awk -F'\t' 'NR == 1 { print $1 }')
