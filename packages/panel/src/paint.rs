@@ -1792,8 +1792,11 @@ mod late_icon_tests {
         assert!(i.get_app("slow-none", 8).is_none() && i.waiting);
         assert_eq!(i.missed, ["slow", "slow-none"].map(|n| (n.to_string(), 8)), "what the picture was drawn without");
         assert!(until_arrived(&mut i), "it is drawn again");
-        while i.get("slow-none", 8).is_none() && i.waiting {
-            until_arrived(&mut i);
+        // (each on a thread of its own: either can be the first)
+        for name in ["slow", "slow-none"] {
+            while i.get(name, 8).is_none() && i.waiting {
+                assert!(until_arrived(&mut i), "{name} comes");
+            }
         }
         assert!(i.get_app("slow", 8).is_some() && !i.waiting);
         i.patience = Patience { since: Instant::now(), left: Duration::from_secs(2) };
