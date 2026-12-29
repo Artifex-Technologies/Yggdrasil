@@ -9,9 +9,16 @@ use crate::pyjson::{dict, int, loads, s, Int, Py, CLAMP, OTHER_NESTING};
 
 /// The EFI system partition's GPT type (and its MBR type), as lsblk gives them.
 const ESP_TYPES: [&str; 2] = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef"];
+/// The type of a partition with a vendor's or Windows' recovery system: Windows' on GPT, and the hidden NTFS of MBR.
+const RECOVERY_TYPES: [&str; 2] = ["de94bba4-06d1-4d40-a16a-bfd50179d6ac", "0x27"];
 /// A boot partition's GPT type (XBOOTLDR, the Discoverable Partitions Specification's "Extended Boot Loader Partition"): a
 /// /boot beside the EFI partition, which systemd-boot and bootctl find by this type (systemd_boot.rs).
 pub const XBOOTLDR: &str = "BC13C2FF-59E6-4262-A352-B275FD6F7172";
+
+/// Whether `t`, a partition's type as lsblk gives it, is that of an EFI system partition.
+pub fn is_esp(t: &str) -> bool {
+    ESP_TYPES.contains(&t.to_lowercase().as_str())
+}
 
 /// A partition as the installer is told of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +30,8 @@ pub struct Part {
     pub fstype: Py,
     pub label: Py,
     pub efi: bool,
+    /// Whether its type is that of a recovery partition; None when lsblk gives no type.
+    pub recovery: Option<bool>,
     pub mounted: bool,
     /// The free bytes on its FAT file system (an EFI partition kept as it is needs room: esp.rs); None for another file
     /// system, or when it cannot be read (`--disks` runs as the live user, who cannot read disks).
@@ -71,6 +80,7 @@ impl Disk {
                                 ("fstype", q.fstype.clone()),
                                 ("label", q.label.clone()),
                                 ("efi", Py::Bool(q.efi)),
+                                ("recovery", q.recovery.map_or(Py::None, Py::Bool)),
                                 ("mounted", Py::Bool(q.mounted)),
                                 ("fs_free", q.fs_free.map_or(Py::None, int)),
                                 ("ntfs", q.ntfs.as_ref().map_or(Py::None, crate::ntfs::Ntfs::to_py)),
@@ -310,8 +320,8 @@ impl Ctx<'_> {
                 l => l.clone(),
             };
             let parttype = get_or(x, "parttype", &empty)?;
-            let efi = match parttype {
-                Py::Str(t) => ESP_TYPES.contains(&t.to_lowercase().as_str()),
+            let (efi, recovery) = match parttype {
+                Py::Str(t) => (is_esp(t), (!t.is_empty()).then(|| RECOVERY_TYPES.contains(&t.to_lowercase().as_str()))),
                 other => return crash(format!("'{}' object has no attribute 'lower'", other.type_name())),
             };
             let mut mounted = false;
@@ -326,7 +336,7 @@ impl Ctx<'_> {
                 (Py::Str(t), Py::Str(p)) if t == "vfat" => self.sys.fat_free(p),
                 _ => None,
             };
-            parts.push(Part { path, number, start, size, fstype, label, efi, mounted, fs_free, ntfs: None });
+            parts.push(Part { path, number, start, size, fstype, label, efi, recovery, mounted, fs_free, ntfs: None });
         }
         parts.sort_by_key(|q| q.start.value);
         let used: Vec<(i128, i128)> = parts.iter().map(|q| (q.start.value, q.size.value)).collect();

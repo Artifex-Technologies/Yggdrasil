@@ -515,6 +515,33 @@ fn preflight_finds_what_step_1_finds_and_changes_nothing() {
     assert_eq!(live.run(&mut f, &["--preflight"], &first_part(&plan().dumps())), 0, "{:?}", f.out);
 }
 
+/// A recovery partition is told by its type, on GPT and on MBR; nothing is said of a partition whose type lsblk does not give.
+#[test]
+fn a_recovery_partition_is_told_by_its_type() {
+    use install_system::pyjson::Py;
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks.push(Disk::windows("/dev/vdx"));
+    let mut told = |types: [&str; 3]| -> Vec<(Py, Py)> {
+        f.types = (1..).map(|n| format!("/dev/vdx{n}")).zip(types.map(str::to_string)).collect();
+        f.out.clear();
+        assert_eq!(live.run(&mut f, &["--disks"], ""), 0);
+        let v = install_system::pyjson::loads(&f.out[0], 20).unwrap();
+        v.as_list().unwrap()[1]
+            .at("partitions")
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|q| (q.at("efi").clone(), q.at("recovery").clone()))
+            .collect()
+    };
+    let (yes, no) = (Py::Bool(true), Py::Bool(false));
+    let gpt = ["C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC"];
+    assert_eq!(told(gpt), [(yes.clone(), no.clone()), (no.clone(), no.clone()), (no.clone(), yes.clone())]);
+    assert_eq!(told(["0xef", "0x7", "0x27"]), [(yes, no.clone()), (no.clone(), no.clone()), (no.clone(), Py::Bool(true))]);
+    assert_eq!(told(["", "", ""]), [(no.clone(), Py::None), (no.clone(), Py::None), (no, Py::None)]);
+}
+
 #[test]
 fn the_disks_it_offers() {
     let live = Live::new();

@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::sync::OnceLock;
 
+use yggdrasil_conf::contrast;
 use yggdrasil_conf::scheme::{self, mix, Rgb, Scheme, SCHEMES};
 
 use crate::paint::Rgba;
@@ -16,8 +17,6 @@ pub struct Tones {
     pub shelf_plain: Rgba,
     pub shelf_text: Rgba,
     pub shelf_dim: Rgba,
-    /// The line between two parts of the dock, seen through a little so it goes with the shelf over any wallpaper.
-    pub shelf_line: Rgba,
     /// The start menu.
     pub start: Rgba,
     pub start_line: Rgba,
@@ -53,7 +52,6 @@ const DARK: Tones = Tones {
     shelf_plain: (22, 22, 26, 255),
     shelf_text: (236, 230, 248, 255),
     shelf_dim: (178, 168, 200, 255),
-    shelf_line: (178, 168, 200, 110),
     start: (14, 15, 20, 255),
     start_line: (38, 39, 53, 255),
     start_field: (27, 28, 37, 255),
@@ -67,7 +65,7 @@ const DARK: Tones = Tones {
     dim_note: (150, 150, 166, 255),
     dim_month: (160, 160, 176, 255),
     dim_tray: (140, 140, 156, 255),
-    faint: (96, 96, 110, 255),
+    faint: (128, 128, 144, 255),
     highlight: (255, 140, 50, 255),
     warn: (232, 176, 72, 255),
     alert: (240, 96, 96, 255),
@@ -79,7 +77,6 @@ const LIGHT: Tones = Tones {
     shelf_plain: (246, 246, 249, 255),
     shelf_text: (28, 22, 44, 255),
     shelf_dim: (96, 88, 120, 255),
-    shelf_line: (96, 88, 120, 110),
     start: (248, 248, 251, 255),
     start_line: (214, 214, 224, 255),
     start_field: (234, 234, 242, 255),
@@ -89,11 +86,11 @@ const LIGHT: Tones = Tones {
     foot: (240, 240, 244, 255),
     pane: (250, 250, 252, 255),
     text: (24, 24, 32, 255),
-    dim: (110, 110, 126, 255),
+    dim: (104, 104, 120, 255),
     dim_note: (100, 100, 115, 255),
     dim_month: (96, 96, 112, 255),
-    dim_tray: (130, 130, 146, 255),
-    faint: (170, 170, 182, 255),
+    dim_tray: (108, 108, 124, 255),
+    faint: (112, 112, 126, 255),
     highlight: (234, 108, 16, 255),
     warn: (144, 86, 0, 255),
     alert: (190, 50, 60, 255),
@@ -115,7 +112,6 @@ impl Tones {
             shelf_plain: solid(c.strip),
             shelf_text: text,
             shelf_dim: dim,
-            shelf_line: at(dim, 110),
             start: solid(c.side),
             start_line: solid(c.border),
             start_field: solid(c.field),
@@ -129,7 +125,7 @@ impl Tones {
             dim_note: dim,
             dim_month: dim,
             dim_tray: dim,
-            faint: solid(mix(card, c.dim, 0.5)),
+            faint: solid(contrast::toward(mix(card, c.dim, 0.5), &[c.page, card], contrast::STATUS)),
             highlight: c.highlight.map_or(usual.highlight, solid),
             // the dark style's say it in every scheme; on a light ground they are the scheme's, which read there
             warn: if dark { usual.warn } else { solid(c.amber) },
@@ -267,7 +263,7 @@ pub struct Status {
 }
 
 const STATUS: Status = Status {
-    red: (232, 84, 84, 255),
+    red: (206, 54, 54, 255),
     red_text: (232, 120, 120, 255),
     bolt: (20, 20, 24, 255),
     bolt_light: WHITE,
@@ -285,6 +281,8 @@ pub const WAVE_SIRI: [Rgba; 3] = [(32, 133, 252, 255), (94, 252, 169, 255), (253
 
 pub const WHITE: Rgba = (255, 255, 255, 255);
 pub const BLACK: Rgba = (0, 0, 0, 255);
+/// The compositor's own ground, where there is no wallpaper (its udev.rs, `BACKGROUND`).
+pub const NO_WALLPAPER: Rgba = (13, 13, 20, 255);
 
 /// `c` at opacity `a`.
 pub const fn at(c: Rgba, a: u8) -> Rgba {
@@ -310,7 +308,7 @@ mod tests {
     use super::*;
     use yggdrasil_conf::contrast::{ratio, LINES, STATUS, TEXT};
 
-    /// Every text of the table can be read on every ground it is written on: words at 4.5:1 or more, dim ones at 3.6:1.
+    /// Every text of the table can be read on every ground it is written on: at 4.5:1 or more.
     #[test]
     fn every_text_reads_on_its_grounds() {
         let reads = |text: Rgba, ground: Rgba, least: f32| {
@@ -330,8 +328,10 @@ mod tests {
                 reads(t.text, ground, 4.5);
             }
             for (dim, ground) in [(t.dim, t.card), (t.dim, t.foot), (t.dim_note, t.card), (t.dim_month, t.pane), (t.dim_tray, t.pane)] {
-                reads(dim, ground, 3.6);
+                reads(dim, ground, 4.5);
             }
+            reads(t.faint, t.pane, 4.5);
+            reads(t.faint, t.card, 4.5);
         }
         let n = night();
         for ground in [BLACK, n.raised, n.well, n.tile, n.menu] {
@@ -377,7 +377,7 @@ mod tests {
                 for dim in [t.dim, t.dim_note, t.dim_month, t.dim_tray] {
                     least("dim text", dim, &cards, STATUS);
                 }
-                least("the days of other months", t.faint, &[t.pane], 1.8);
+                least("the days of other months", t.faint, &[t.pane, t.card], STATUS);
             }
             let n = night();
             let grounds = [BLACK, n.raised, n.well, n.tile, n.tile_lit, n.menu];

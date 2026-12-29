@@ -21,7 +21,7 @@ thread_local! {
 
 /// The accent of this test alone, 1 for `night_accent`: the panel's own is one for all threads.
 pub fn accent(which: usize) -> Option<u32> {
-    let [r, g, b] = ACCENT.get()?[which];
+    let [r, g, b] = paint::with_text(ACCENT.get()?[which]);
     Some(u32::from_be_bytes([0, r, g, b]))
 }
 
@@ -289,18 +289,8 @@ fn accents() -> Vec<(String, [u8; 3])> {
     all
 }
 
-/// How little a text may stand out: WCAG's 4.5:1 but for what is not to catch the eye, or was so before there were other accents.
-fn least(card: &str, text: &str) -> f32 {
-    match (card.split(',').next().unwrap(), text) {
-        // the weekdays' letters and the days of the months beside this one
-        ("the calendar", _) => 2.2,
-        // a choice that cannot be made, and white on the red of an app that asks for attention
-        ("an app's menu", "Off") | ("Fylgja", "2") => 3.6,
-        // the small words under a name
-        ("quick settings", "Connected" | "In use") => 4.3,
-        _ => 4.5,
-    }
-}
+/// How little a text may stand out: WCAG's level AA.
+const LEAST: f32 = 4.5;
 
 /// The accents that are the lightest and the darkest, and one that takes dark text.
 #[test]
@@ -317,7 +307,7 @@ fn every_text_on_every_card_can_be_read_in_every_accent() {
                 for (text, ratio, ink, ground) in texts {
                     // (these two lie on the volume, partly on its fill: `what_stands_on_the_accent_is_in_its_ink`)
                     let on_the_volume = card == "Fylgja, section 0" && ["Master", "60%"].contains(&text.as_str());
-                    if ratio + 0.01 < least(&card, &text) && !on_the_volume {
+                    if ratio + 0.01 < LEAST && !on_the_volume {
                         low.insert(format!(
                             "{ratio:.1}:1 for {text:?} on {card} ({accent}, dark {dark}, high contrast {high_contrast}): {ink:?} on {ground:?}"
                         ));
@@ -329,8 +319,7 @@ fn every_text_on_every_card_can_be_read_in_every_accent() {
     assert!(low.is_empty(), "{low:#?}");
 }
 
-/// What a button and what is chosen say, in each of Settings' accents, at rest and under the pointer. White on Red has a little less than
-/// the rest.
+/// What a button and what is chosen say, in each of Settings' accents, at rest and under the pointer.
 #[test]
 fn the_words_on_a_button_and_on_what_is_chosen_read_in_every_accent() {
     for high_contrast in [false, true] {
@@ -338,7 +327,6 @@ fn the_words_on_a_button_and_on_what_is_chosen_read_in_every_accent() {
         for (name, rgb) in accents() {
             ACCENT.set(Some([rgb; 2]));
             let ink = paint::on_accent();
-            let least = if name == "Red" && !high_contrast { 4.2 } else { 4.5 };
             for (what, ground) in
                 [("button", paint::button as fn(bool) -> Rgba), ("night button", paint::night_button), ("chosen", paint::chosen)]
             {
@@ -350,7 +338,7 @@ fn the_words_on_a_button_and_on_what_is_chosen_read_in_every_accent() {
                         let g = [over(g.0, under[0]), over(g.1, under[1]), over(g.2, under[2])];
                         let ratio = yggdrasil_conf::contrast::ratio([ink.0, ink.1, ink.2], g);
                         assert!(
-                            ratio >= least,
+                            ratio >= LEAST,
                             "{ratio:.1}:1 on what is a {what} in {name}, hot {hot}, high contrast {high_contrast}, {under:?}"
                         );
                     }
@@ -393,10 +381,7 @@ fn what_is_under_the_pointer_in_fylgja_can_still_be_read() {
         for (text, ratio, ink, ground) in written(|| _ = fylgja::paint(&mut pix, 1.0, &m, &st, 1.0, at, &Moment::now(), &fonts, &mut icons))
         {
             let on_the_volume = ["Master", "60%"].contains(&text.as_str());
-            assert!(
-                ratio + 0.01 >= least("Fylgja", &text) || on_the_volume,
-                "{ratio:.1}:1 for {text:?} with the pointer at {at:?}: {ink:?} on {ground:?}"
-            );
+            assert!(ratio + 0.01 >= LEAST || on_the_volume, "{ratio:.1}:1 for {text:?} with the pointer at {at:?}: {ink:?} on {ground:?}");
         }
     }
 }

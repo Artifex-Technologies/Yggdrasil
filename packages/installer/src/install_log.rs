@@ -1,11 +1,12 @@
 //! What the install program said, kept for the person (YGG-264): every line it wrote on standard output and standard error and
 //! the window's own lines about it, across tries and bounded in memory; a panic's message out of its standard error; and the
-//! failure and Done pages' "Save the log": where it can go (mounted removable drives first, then the home folder) and the
-//! saving.
+//! failure and Done pages' "Save the log": where it can go (removable drives first, then the home folder) and the saving;
+//! a drive nothing has opened yet is opened for it and closed again (YGG-293).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// At most this much of the log is kept (the oldest lines go first), and at most this much of one line.
 const MAX_BYTES: usize = 1 << 20;
@@ -142,8 +143,12 @@ pub fn panic_message(stderr: &[String]) -> Option<String> {
 pub struct Place {
     /// What the button says: the drive's name (its folder's, which the system names after its label), or "Home folder".
     pub name: String,
-    pub dir: PathBuf,
+    /// Its folder; None for a drive that is not open (mounted) yet.
+    pub dir: Option<PathBuf>,
     pub removable: bool,
+    /// A drive's device ("/dev/sdc1"), and its size where lsblk was asked.
+    pub device: String,
+    pub size: u64,
 }
 
 /// mountinfo writes a space, tab, newline and backslash in a path as \040, \011, \012 and \134.
@@ -179,13 +184,13 @@ pub fn places(mountinfo: &str, removable: &dyn Fn(&str) -> bool, home: Option<Pa
             continue;
         }
         let dir = PathBuf::from(unescape(dir));
-        if out.iter().any(|p| p.dir == dir) {
+        if out.iter().any(|p| p.dir.as_ref() == Some(&dir)) {
             continue;
         }
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
-        out.push(Place { name, dir, removable: true });
+        out.push(Place { name, dir: Some(dir), removable: true, device: unescape(source), size: 0 });
     }
-    out.extend(home.map(|dir| Place { name: "Home folder".into(), dir, removable: false }));
+    out.extend(home.map(|dir| Place { name: "Home folder".into(), dir: Some(dir), removable: false, device: String::new(), size: 0 }));
     out
 }
 
@@ -204,6 +209,97 @@ pub fn places_here() -> Vec<Place> {
         &removable_block,
         std::env::var_os("HOME").map(PathBuf::from),
     )
+}
+
+/// The removable drives in lsblk's JSON that are plugged in and not open: what every system can write (FAT, exFAT, NTFS), and not
+/// an EFI partition. Nothing is offered of the disk that is installed onto (`but`), of the medium the system started from (it has
+/// an ISO's file system, also where it runs from memory), and of a disk with a partition open somewhere else than where drives are
+/// opened for the person.
+pub fn drives(lsblk: &str, removable: &dyn Fn(&str) -> bool, but: Option<&str>) -> Vec<Place> {
+    use serde_json::Value;
+    fn all<'a>(x: &'a Value, out: &mut Vec<&'a Value>) {
+        out.push(x);
+        x["children"].as_array().into_iter().flatten().for_each(|c| all(c, out));
+    }
+    let text = |x: &'_ Value| x.as_str().unwrap_or_default().to_string();
+    let open_at =
+        |x: &Value| -> Vec<String> { x["mountpoints"].as_array().into_iter().flatten().map(text).filter(|m| !m.is_empty()).collect() };
+    let v: Value = serde_json::from_str(lsblk).unwrap_or_default();
+    let mut out = vec![];
+    for disk in v["blockdevices"].as_array().into_iter().flatten() {
+        let mut on_it = vec![];
+        all(disk, &mut on_it);
+        let elsewhere = |m: &String| !m.starts_with("/run/media/") && !m.starts_with("/media/");
+        if disk["path"].as_str() == but || on_it.iter().any(|x| x["fstype"] == "iso9660" || open_at(x).iter().any(elsewhere)) {
+            continue;
+        }
+        for x in on_it {
+            let fs = matches!(x["fstype"].as_str(), Some("vfat" | "exfat" | "ntfs"));
+            let efi = x["parttype"].as_str().is_some_and(install_system::disks::is_esp);
+            let ro = x["ro"].as_bool().unwrap_or(false);
+            if !fs || efi || ro || !open_at(x).is_empty() || x["children"].is_array() || !removable(&text(&x["maj:min"])) {
+                continue;
+            }
+            let label = text(&x["label"]);
+            let name = if label.trim().is_empty() { "Drive".into() } else { label.trim().to_string() };
+            out.push(Place { name, dir: None, removable: true, device: text(&x["path"]), size: x["size"].as_u64().unwrap_or(0) });
+        }
+    }
+    out
+}
+
+/// The drives of this computer that are not open now (lsblk needs no root).
+pub fn drives_here(but: Option<&str>) -> Vec<Place> {
+    let out = Command::new("lsblk")
+        .args(["-J", "-b", "-o", "PATH,MAJ:MIN,FSTYPE,LABEL,PARTTYPE,SIZE,RO,MOUNTPOINTS"])
+        .stdin(Stdio::null())
+        .output();
+    out.map(|o| drives(&String::from_utf8_lossy(&o.stdout), &removable_block, but)).unwrap_or_default()
+}
+
+/// udisks2 as the live user: `verb` is mount or unmount. What it said, or why not.
+pub fn udisks(verb: &str, device: &str) -> Result<String, String> {
+    let out = Command::new("udisksctl")
+        .args([verb, "--no-user-interaction", "-b", device])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("udisksctl: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    Err(said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("udisksctl gave no reason").to_string())
+}
+
+/// A log that was saved: the file, and whether its drive was opened for it and is closed again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub path: PathBuf,
+    pub closed: bool,
+}
+
+/// The log onto a drive that was not open: opened, saved, closed again. When somebody opened it meanwhile (`open_at` finds it) it
+/// stays open.
+pub fn save_on_drive(
+    device: &str,
+    text: &str,
+    udisks: &dyn Fn(&str, &str) -> Result<String, String>,
+    open_at: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<Saved, String> {
+    let (dir, ours) = match udisks("mount", device) {
+        Ok(said) => (folder(&said).ok_or_else(|| format!("the drive's folder was not found: {}", said.trim()))?, true),
+        Err(why) => (open_at(device).ok_or(why)?, false),
+    };
+    let saved = save(&dir, text).map_err(|e| e.to_string());
+    let closed = ours && udisks("unmount", device).is_ok();
+    saved.map(|path| Saved { path, closed })
+}
+
+/// The folder in "Mounted /dev/sda1 at /run/media/me/STICK", which an older udisksctl ends with a full stop.
+fn folder(said: &str) -> Option<PathBuf> {
+    let (_, at) = said.trim_end_matches('\n').strip_prefix("Mounted ")?.split_once(" at ")?;
+    Some(at.strip_suffix('.').filter(|_| !Path::new(at).is_dir()).unwrap_or(at).into())
 }
 
 /// The log into `dir` as installer.log (installer-2.log and so on when there is one: none is overwritten and no link is
@@ -301,7 +397,7 @@ mod tests {
 ";
         let removable = |dev: &str| ["7:0", "8:33", "8:49", "179:1"].contains(&dev);
         let found = places(mountinfo, &removable, Some("/home/live".into()));
-        let names: Vec<(&str, &Path, bool)> = found.iter().map(|p| (p.name.as_str(), p.dir.as_path(), p.removable)).collect();
+        let names: Vec<(&str, &Path, bool)> = found.iter().map(|p| (p.name.as_str(), p.dir.as_deref().unwrap(), p.removable)).collect();
         assert_eq!(
             names,
             [
@@ -310,6 +406,77 @@ mod tests {
                 ("Home folder", Path::new("/home/live"), false),
             ]
         );
+        assert_eq!(found.iter().map(|p| p.device.as_str()).collect::<Vec<_>>(), ["/dev/sdc1", "/dev/mmcblk0p1", ""]);
         assert_eq!(places("", &removable, None), []);
+    }
+
+    /// Of all that lsblk lists only a stick and a card nobody has opened are offered: not the disk inside the computer, the medium
+    /// (open, or running from memory), an open drive, an EFI partition, a Linux file system, a read-only card, or the disk that is
+    /// installed onto.
+    #[test]
+    fn drives_that_are_not_open_are_offered() {
+        let part = |path: &str, fs: &str, label: &str, more: &str| {
+            format!(
+                r#"{{"path":"/dev/{path}","maj:min":"{path}","fstype":"{fs}","label":{label},"size":32000000000,"ro":false,"mountpoints":[null]{more}}}"#
+            )
+        };
+        let disk = |path: &str, parts: &[String]| {
+            format!(r#"{{"path":"/dev/{path}","maj:min":"{path}","fstype":null,"mountpoints":[null],"children":[{}]}}"#, parts.join(","))
+        };
+        let iso = r#","mountpoints":["/run/archiso/bootmnt"]"#;
+        let esp = r#","parttype":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B""#;
+        let list = [
+            disk("nvme0n1", &[part("nvme0n1p1", "ntfs", r#""Games""#, "")]),
+            disk("sda", &[part("sda1", "exfat", r#""Ventoy""#, iso), part("sda2", "vfat", r#""VTOYEFI""#, "")]),
+            disk("sdb", &[part("sdb1", "iso9660", "null", ""), part("sdb2", "vfat", r#""ARCHISO_EFI""#, "")]),
+            disk("sdc", &[part("sdc1", "vfat", r#""MY STICK""#, ""), part("sdc2", "ext4", "null", ""), part("sdc3", "vfat", "null", esp)]),
+            disk(
+                "sdd",
+                &[part("sdd1", "vfat", r#""OPEN""#, r#","mountpoints":["/run/media/live/OPEN"]"#), part("sdd2", "ntfs", "null", "")],
+            ),
+            part("sde", "exfat", r#""CARD""#, r#","ro":true"#),
+            disk("sdf", &[part("sdf1", "vfat", r#""BOOT""#, "")]),
+            part("sdg", "vfat", r#""WHOLE""#, ""),
+        ];
+        let list = format!(r#"{{"blockdevices":[{}]}}"#, list.join(","));
+        let found = drives(&list, &|dev| dev.starts_with("sd"), Some("/dev/sdf"));
+        let names: Vec<(&str, &str)> = found.iter().map(|p| (p.name.as_str(), p.device.as_str())).collect();
+        assert_eq!(names, [("MY STICK", "/dev/sdc1"), ("Drive", "/dev/sdd2"), ("WHOLE", "/dev/sdg")]);
+        assert!(found.iter().all(|p| p.dir.is_none() && p.removable && p.size == 32_000_000_000));
+        assert_eq!(drives("", &|_| true, None), []);
+        assert_eq!(drives("not JSON", &|_| true, None), []);
+    }
+
+    /// A drive that was not open is opened, written to and closed again; one somebody opened meanwhile stays open; one that cannot
+    /// be opened says why; one that cannot be written to is closed all the same.
+    #[test]
+    fn a_drive_is_opened_for_the_log_and_closed_again() {
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-drive-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let asked = std::cell::RefCell::new(vec![]);
+        let to = |at: Result<PathBuf, &str>| {
+            let at = at.map_err(str::to_string);
+            let asked = &asked;
+            move |verb: &str, device: &str| {
+                asked.borrow_mut().push(format!("{verb} {device}"));
+                at.clone().map(|at| format!("Mounted {device} at {}\n", at.display()))
+            }
+        };
+        let nowhere = |_: &str| None;
+        let path = dir.join("installer.log");
+        assert_eq!(save_on_drive("/dev/sdc1", "text\n", &to(Ok(dir.clone())), &nowhere), Ok(Saved { path: path.clone(), closed: true }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "text\n");
+        assert_eq!(asked.take(), ["mount /dev/sdc1", "unmount /dev/sdc1"]);
+        let there = |_: &str| Some(dir.clone());
+        let second = save_on_drive("/dev/sdc1", "text\n", &to(Err("already mounted")), &there);
+        assert_eq!(second, Ok(Saved { path: dir.join("installer-2.log"), closed: false }));
+        assert_eq!(asked.take(), ["mount /dev/sdc1"]);
+        assert_eq!(save_on_drive("/dev/sdc1", "", &to(Err("no medium")), &nowhere), Err("no medium".into()));
+        asked.take();
+        assert!(save_on_drive("/dev/sdc1", "", &to(Ok(dir.join("gone"))), &nowhere).is_err());
+        assert_eq!(asked.take(), ["mount /dev/sdc1", "unmount /dev/sdc1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(folder("Mounted /dev/sda1 at /run/media/me/A.B.\n"), Some("/run/media/me/A.B".into()), "an older udisksctl");
+        assert_eq!(folder("something else"), None);
     }
 }

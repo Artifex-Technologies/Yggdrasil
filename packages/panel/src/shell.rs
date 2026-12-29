@@ -57,15 +57,48 @@ pub fn look(mode: ColorMode, opacity: u32, dark: bool) -> Look {
         ColorMode::Neutral => t.shelf_plain,
     };
     let alpha = (opacity.min(100) as f32 * 2.55).round() as u8;
+    let (text, dim, alpha, on_dark) = read_over(crate::under::get(), ground, alpha, dark);
     // The edge line fades with the shelf, and is gone when the shelf is.
     let edge = alpha.min(40) / 2 + if alpha > 0 { 6 } else { 0 };
     Look {
         bg: tones::at(ground, alpha),
-        border: tones::veil(dark, edge, edge),
-        text: t.shelf_text,
-        dim: t.shelf_dim,
-        hover: tones::veil(dark, 34, 30),
-        line: t.shelf_line,
+        border: tones::veil(on_dark, edge, edge),
+        text,
+        dim,
+        hover: tones::veil(on_dark, 34, 30),
+        line: tones::at(dim, 110),
+    }
+}
+
+/// The text and the dim text of a shelf in the colour `ground` over a picture as dark and as bright as `under`, how much of the picture
+/// the shelf hides (`alpha`, 0 to 255), and whether the text is the one for a dark ground. Both are to have 4.5:1 on the darkest and on
+/// the brightest. First the style's own text gets as much lighter (darker in the light style) as that takes; then it is the other
+/// style's; and only when neither gets there, over a picture with both in it, the shelf lets less through. One that is off (0) stays
+/// off: its text takes the better of the two.
+fn read_over(under: crate::under::Under, ground: Rgba, alpha: u8, dark: bool) -> (Rgba, Rgba, u8, bool) {
+    use yggdrasil_conf::contrast::{luminance, mixed_to, ratio, STATUS};
+    let light = |c: Rgba| luminance([c.0, c.1, c.2]);
+    let mut a = alpha;
+    loop {
+        let backs = under.behind(tones::at(ground, a));
+        let way = |on_dark: bool| {
+            let (t, to) = (tones::of(on_dark), if on_dark { tones::WHITE } else { tones::BLACK });
+            let read = |c: Rgba| mixed_to([c.0, c.1, c.2], [to.0, to.1, to.2], &backs, STATUS).map(|[r, g, b]| (r, g, b, 255));
+            let (text, dim) = (read(t.shelf_text)?, read(t.shelf_dim)?);
+            // (the dim one, moved further, can come out as the stronger of the two)
+            let past = (light(dim) > light(text)) == on_dark;
+            Some((text, if past { text } else { dim }, a, on_dark))
+        };
+        if let Some(found) = way(dark).or_else(|| way(!dark)) {
+            return found;
+        }
+        if a == 0 || a == 255 {
+            let least = |c: Rgba| backs.iter().map(|b| ratio([c.0, c.1, c.2], *b)).fold(f32::MAX, f32::min);
+            let on_dark = least(tones::WHITE) > least(tones::BLACK);
+            let best = if on_dark { tones::WHITE } else { tones::BLACK };
+            return (best, best, a, on_dark);
+        }
+        a = a.saturating_add(4);
     }
 }
 
@@ -1503,6 +1536,14 @@ fn app_icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, fonts: &Fonts, app: &Ap
     }
 }
 
+/// The icons the start menu shows, with their sizes: they are drawn before it is opened, or a letter would stand in their places
+/// for a moment the first time.
+pub fn start_icons(m: &Model) -> impl Iterator<Item = (&str, f32)> {
+    let folders = m.conf.start_theme == yggdrasil_conf::StartTheme::Folders;
+    let pinned = pinned_apps(m).into_iter().filter(move |_| !folders).map(|a| (a.icon.as_str(), 34.0));
+    pinned.chain(m.apps.iter().filter(|a| !a.no_display).map(|a| (a.icon.as_str(), 22.0)))
+}
+
 /// What both start menus draw from, besides what was typed and chosen in them.
 pub fn start_key(k: &mut Key, m: &Model) {
     k.add((&m.apps, &m.pinned, &m.user, m.hibernate, &m.hang));
@@ -2261,6 +2302,7 @@ pub(crate) mod tests {
     }
 
     use super::*;
+    use crate::under::Under;
 
     #[test]
     fn dots_fit_then_merge() {
@@ -2356,6 +2398,47 @@ pub(crate) mod tests {
         if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
             pix.save_png(std::path::Path::new(&dir).join("pane.png")).unwrap();
         }
+    }
+
+    /// YGG-622: how long the first picture of the start menu keeps the panel's thread, with this computer's own apps and icons:
+    /// each icon drawn there, as it was; by the icons' threads; and asked for ahead, as the panel does. (Printed, not judged: a
+    /// debug build on a busy computer says little. That the thread never waits for a file is in paint.rs's tests.)
+    #[test]
+    fn how_long_the_first_start_menu_takes() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut m = bare_model(PanelConf::default());
+        m.apps = apps::load_all(&fonts).into();
+        m.pinned = m.apps.iter().filter(|a| !a.no_display).take(12).map(|a| a.id.clone()).collect();
+        let first = |icons: &mut Icons| {
+            let mut pix = Pixmap::new(560, 640).unwrap();
+            let from = std::time::Instant::now();
+            paint_start(&mut pix, 1.0, &m, &Default::default(), (-1.0, -1.0), &fonts, icons);
+            (from.elapsed(), pix)
+        };
+        let (here, want) = first(&mut Icons::new());
+        let (tell, told) = std::sync::mpsc::channel();
+        let apart = move || {
+            Icons::drawn_apart({
+                let tell = tell.clone();
+                move || _ = tell.send(())
+            })
+        };
+        let settled = |i: &mut Icons| {
+            while told.recv_timeout(std::time::Duration::from_millis(400)).is_ok() {
+                i.arrived();
+            }
+        };
+        let mut icons = apart();
+        icons.started();
+        let (by_threads, _) = first(&mut icons);
+        settled(&mut icons);
+        assert!(first(&mut icons).1.data() == want.data(), "the same picture in the end");
+        let mut icons = apart();
+        icons.started();
+        start_icons(&m).for_each(|(name, size)| icons.ahead(name, size as u32));
+        settled(&mut icons);
+        let (ahead, _) = first(&mut icons);
+        println!("{} apps, the first start menu: {here:?}, icons apart {by_threads:?}, asked for ahead {ahead:?}", m.apps.len());
     }
 
     #[test]
@@ -2851,8 +2934,9 @@ pub(crate) mod tests {
             for (dark, mode) in
                 [(true, ColorMode::Theme), (true, ColorMode::Neutral), (false, ColorMode::Theme), (false, ColorMode::Neutral)]
             {
-                let lk = look(mode, PanelConf::default().dock_opacity, dark);
                 for wall in [[0; 3], [255; 3], [128; 3], [200, 40, 40], [40, 90, 200]] {
+                    crate::under::set(Under { dark: wall, bright: wall });
+                    let lk = look(mode, PanelConf::default().dock_opacity, dark);
                     let ground = over(lk.bg, wall);
                     let [line, edge] = [lk.line, lk.border].map(|c| yggdrasil_conf::contrast::ratio(over(c, ground), ground));
                     assert!(line >= 1.4 && line >= edge, "{}, dark {dark}, on {wall:?}: {line:.2}:1, the edge {edge:.2}:1", s.id);
@@ -2860,6 +2944,55 @@ pub(crate) mod tests {
             }
         }
         tones::set_scheme("");
+    }
+
+    /// Text and dim text on the bar and the dock, over a dark, a bright and a striped picture and one of each accent's kind, in every
+    /// scheme and style, with and without the tint, at every opacity: 4.5:1 on the darkest and on the brightest of it.
+    #[test]
+    fn the_text_on_a_shelf_reads_over_every_wallpaper() {
+        use yggdrasil_conf::contrast::{ratio, STATUS};
+        let one = |c| Under { dark: c, bright: c };
+        let walls = [one([0; 3]), one([255; 3]), one([118; 3]), one([200, 40, 40]), one([250, 210, 80]), Under::NOTHING, Under::ANYTHING];
+        let rgb = |c: Rgba| [c.0, c.1, c.2];
+        for s in &yggdrasil_conf::scheme::SCHEMES {
+            tones::set_scheme(s.id);
+            for (dark, mode) in
+                [(true, ColorMode::Theme), (true, ColorMode::Neutral), (false, ColorMode::Theme), (false, ColorMode::Neutral)]
+            {
+                for (under, opacity) in walls.iter().flat_map(|u| (0..=100).map(move |o| (*u, o))) {
+                    crate::under::set(under);
+                    let lk = look(mode, opacity, dark);
+                    let asked = (opacity as f32 * 2.55).round() as u8;
+                    let what = format!("{}, dark {dark}, {opacity} % over {under:?}: {lk:?}", s.id);
+                    assert!(lk.bg.3 >= asked, "{what}");
+                    // what the person chose stands where one text reads on all of it, and a shelf that is off stays off
+                    assert!(lk.bg.3 == asked || opacity > 0 && under == Under::ANYTHING, "{what}");
+                    if (opacity, under) == (0, Under::ANYTHING) {
+                        continue;
+                    }
+                    for back in under.behind(lk.bg) {
+                        assert!(ratio(rgb(lk.text), back) >= STATUS && ratio(rgb(lk.dim), back) >= STATUS, "{what} on {back:?}");
+                    }
+                    // the dim text is on the same side as the text, and never the stronger one
+                    let light = |c: Rgba| yggdrasil_conf::contrast::luminance(rgb(c));
+                    let back = light((under.behind(lk.bg)[0][0], under.behind(lk.bg)[0][1], under.behind(lk.bg)[0][2], 255));
+                    assert_eq!(light(lk.text) > back, light(lk.dim) > back, "{what}");
+                    assert!((light(lk.text) - back).abs() + 0.001 >= (light(lk.dim) - back).abs(), "{what}");
+                }
+            }
+        }
+        // the usual look stays as it was where it can be read, and as it comes the shelf is never denser than it was chosen
+        tones::set_scheme("");
+        crate::under::set(Under::NOTHING);
+        assert_eq!((look(ColorMode::Theme, 69, true).text, look(ColorMode::Theme, 69, true).dim), {
+            let t = tones::of(true);
+            (t.shelf_text, t.shelf_dim)
+        });
+        crate::under::set(Under::ANYTHING);
+        for dark in [true, false] {
+            assert_eq!(look(ColorMode::Theme, PanelConf::default().bar_opacity, dark).bg.3, 176, "dark {dark}");
+        }
+        crate::under::set(Under::NOTHING);
     }
 
     /// With high contrast every colour pair the bar, dock, start menu, calendar and pop-ups draw meets the levels the egui apps'
