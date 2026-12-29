@@ -327,6 +327,8 @@ struct StartState {
     /// Ctrl+A: the whole query is selected.
     all: bool,
     scroll: i32,
+    /// How many rows of pins are scrolled away (Simple theme).
+    pin_scroll: i32,
     /// Keyboard: where Tab has got to, and the selected row in the list, the folder at the side, and the power choices.
     focus: shell::StartFocus,
     sel: usize,
@@ -529,6 +531,8 @@ struct State {
     /// What can be clicked in the open start menu, and how far its list can scroll.
     start_hits: Vec<shell::StartHit>,
     start_max: i32,
+    /// Where its parts are that scroll by themselves.
+    start_parts: shell::StartParts,
     /// What can be clicked in Fylgja (the notch), and what its poller last read.
     fy_hits: Vec<fylgja::FHit>,
     /// The zones sheet's zones on its surface.
@@ -4137,9 +4141,12 @@ impl State {
                 }
             }
             Some(PopupKind::Start(st)) => {
-                // over the folder's own list, the wheel scrolls that; elsewhere, the main list
-                if st.cat.is_some() && pointer.0 > 316.0 {
+                // over the open folder's own card or the pins, the wheel scrolls those; elsewhere, the main list
+                let on = |r: shell::Rect| quick::over(pointer, r);
+                if self.start_parts.side.is_some_and(on) {
                     st.sub_scroll = (st.sub_scroll + by * 3).clamp(0, 1000);
+                } else if let Some((_, most)) = self.start_parts.pins.filter(|(r, _)| on(*r)) {
+                    st.pin_scroll = (st.pin_scroll + by).clamp(0, most);
                 } else {
                     st.scroll = (st.scroll + by * 3).clamp(0, max);
                 }
@@ -4405,7 +4412,8 @@ impl State {
         let (px, py) = self.pointer_pos;
         let over = shell::start_hit_at(&self.start_hits, px, py).cloned();
         let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut self.popup else { return };
-        let cat = shell::folder_after_hover(over.as_ref(), st.power_open, st.cat, px);
+        let on_side = self.start_parts.side.is_some_and(|r| quick::over((px, py), r));
+        let cat = shell::folder_after_hover(over.as_ref(), st.power_open, st.cat, on_side);
         if cat != st.cat {
             st.cat = cat;
             st.sub_scroll = 0;
@@ -5432,7 +5440,15 @@ impl State {
         let mut k = drawn::Key::new();
         k.add(&self.surfs[i].hits);
         if self.surfs[i].kind == Kind::Popup {
-            k.add((self.popup_card, &self.start_hits, self.start_max, &self.fy_hits, self.centre_list, self.centre_month));
+            k.add((
+                self.popup_card,
+                &self.start_hits,
+                self.start_max,
+                self.start_parts,
+                &self.fy_hits,
+                self.centre_list,
+                self.centre_month,
+            ));
             k.add((&self.centre_hits, &self.tray_hits, &self.zone_hits, self.assist_area, &self.assist_hits));
             k.add((&self.addon_hits, &self.pane_hits, self.pane_top));
         }
@@ -5556,7 +5572,7 @@ impl State {
                                 &self.model,
                                 &st.query,
                                 st.all,
-                                st.scroll,
+                                (st.scroll, st.pin_scroll),
                                 st.power_open,
                                 self.pointer_pos,
                                 &self.assets.fonts,
@@ -5566,6 +5582,7 @@ impl State {
                         self.popup_card = sp.card;
                         self.start_hits = sp.hits;
                         self.start_max = sp.max_scroll;
+                        self.start_parts = sp.parts;
                     }
                     Some(Popup { kind: PopupKind::Fylgja(st), .. }) => {
                         if st.open && st.section == fylgja::NOTIFS {
@@ -7523,6 +7540,7 @@ fn main() {
         preview_close: None,
         start_hits: vec![],
         start_max: 0,
+        start_parts: Default::default(),
         fy_hits: vec![],
         zone_hits: vec![],
         assist_after: None,
