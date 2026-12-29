@@ -12,7 +12,7 @@ use crate::progress::{Progress, QUIET_MS};
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
 use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
 use crate::secure_boot::{self, Decision};
-use crate::sys::{Job, Output, System};
+use crate::sys::{Beside, Job, Output, System};
 use crate::timing::{self, Timing};
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
@@ -66,6 +66,8 @@ pub struct Host {
     pub nm_connections: String,
     /// where --prefetch keeps what it fetched (prefetch::DIR)
     pub prefetch: String,
+    /// where --updates keeps its keyring (updates::KEYS)
+    pub updates: String,
     /// the live system's pacman database (/var/lib/pacman) and pacman.conf, which --prefetch reads
     pub pacman_db: String,
     pub pacman_conf: String,
@@ -107,6 +109,7 @@ impl Host {
             resolv_conf: "/etc/resolv.conf".into(),
             nm_connections: NM_CONNECTIONS.into(),
             prefetch: crate::prefetch::DIR.into(),
+            updates: crate::updates::KEYS.into(),
             pacman_db: "/var/lib/pacman".into(),
             pacman_conf: "/etc/pacman.conf".into(),
             copytoram: "/run/archiso/copytoram".into(),
@@ -182,6 +185,8 @@ pub struct Ctx<'a> {
     /// A two-part plan's standard input closed before the rest of the plan came (the window was closed, YGG-268): set by the
     /// thread that reads the rest, and the install stops before its next step instead of going on unseen until READY.
     pub hung_up: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// `--updates`, running beside the install (updates.rs).
+    pub(crate) fetching: Option<Box<dyn Beside>>,
     /// Where ready_pacman copied package lists into the new system: forget_copied_lists takes them out again.
     copied_lists: Vec<String>,
     /// The new system's own `pacman -Syu` (set_up_browsers' fallback) worked: its package lists are its own, and its packages
@@ -521,6 +526,7 @@ impl<'a> Ctx<'a> {
             progress: None,
             said: Default::default(),
             hung_up: None,
+            fetching: None,
             copied_lists: vec![],
             synced: false,
         }
@@ -786,9 +792,7 @@ impl<'a> Ctx<'a> {
             return Ok(());
         }
         let live = self.host.pacman_gnupg.clone();
-        let ready = py::isfile(&py::join(&live, "trustdb.gpg"))
-            && pycompat::strip(&self.capture(&["systemctl", "is-active", "pacman-init.service"], false)?) == "active";
-        if ready {
+        if self.live_keyring_ready()? {
             let part = format!("{gnupg}.part");
             let _ = std::fs::remove_dir_all(&part);
             py::makedirs(&py::dirname(&gnupg))?;
@@ -803,6 +807,12 @@ impl<'a> Ctx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the live system's keyring is made (archiso's pacman-init.service at each start).
+    pub(crate) fn live_keyring_ready(&mut self) -> R<bool> {
+        Ok(py::isfile(&py::join(&self.host.pacman_gnupg, "trustdb.gpg"))
+            && pycompat::strip(&self.capture(&["systemctl", "is-active", "pacman-init.service"], false)?) == "active")
     }
 
     /// The package lists ready_pacman copied in, out of the new system again once the install's own pacman is done with them
@@ -2249,8 +2259,10 @@ fi
     /// umount -R can never reach the live system's own mounts whatever happened to the bind (a second guard: in the install's
     /// own mount namespace nothing is shared); when that cannot be done nothing is unmounted here, and the new system's mounts
     /// go when the install ends, its mount namespace with them. Returns what stays behind until a restart, for a WARN line: an
-    /// encryption it opened and could not close. An install key still in memory (an install that stopped) is forgotten first.
+    /// encryption it opened and could not close. First of all `--updates`, which works on the new disk, is ended, and an install
+    /// key still in memory (an install that stopped) is forgotten.
     pub fn unmount_all(&mut self) -> R<Option<String>> {
+        self.end_updates();
         self.forget_key_file();
         // an install that stopped in the followed step is no longer getting anywhere
         self.progress = None;
@@ -2322,6 +2334,7 @@ fi
         }
         self.step(4)?;
         let fstab = self.format_and_mount(&plan)?;
+        self.start_updates(p)?;
         self.step(5)?;
         self.copy_system()?;
         self.step(6)?;
@@ -2336,6 +2349,7 @@ fi
         if encrypted {
             self.encryption_setup(&arg(&root_part)?)?;
         }
+        self.updates_system_whole();
         self.step(7)?;
         // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
         let esp_formatted = plan.iter().find(|u| u.1 == ESP_ROLE).is_some_and(|u| u.2.is_some());
@@ -2370,6 +2384,7 @@ fi
         };
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
         let p = &rest(self)?;
+        self.end_updates();
         self.step(FOLLOWED_STEP)?;
         self.stretch(ACCOUNT_DONE, "setting up your account")?;
         self.timed("account", |me| me.set_up_account(p))?;
@@ -2624,7 +2639,7 @@ fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d:
 
 /// A keyring folder copied with its modes (gnupg's private-keys-v1.d is 700, its keys 600): folders and files only, never the
 /// agent's sockets or a link.
-fn copy_keyring(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn copy_keyring(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir(dst)?;
     for e in std::fs::read_dir(src)? {

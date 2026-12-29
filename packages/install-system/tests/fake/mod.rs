@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use install_system::install::Host;
 use install_system::py::R;
@@ -292,10 +292,14 @@ pub struct Fake {
     pub fail_at: Option<usize>,
     /// for each call, whether it failed
     pub failed: Vec<bool>,
+    /// the program started beside the install, what it was told, and between them the steps and programs of the install
+    pub beside: Arc<Mutex<Vec<String>>>,
     /// the package mirrors, for --prefetch
     pub mirror: Mirror,
     /// the made-up clock (milliseconds): each program takes TICK, the copy COPY_MS
     pub clock: Arc<AtomicU64>,
+    /// told when the program says this line
+    pub on_line: Option<(String, std::sync::mpsc::Sender<()>)>,
     /// told when the program says READY (a test's stand-in for the window, sending the rest of the plan)
     pub on_ready: Option<std::sync::mpsc::Sender<()>>,
     /// the window's end of standard input, closed when this program runs (a test's stand-in for the window closing then)
@@ -445,8 +449,10 @@ impl Fake {
             random_calls: 0,
             fail_at: None,
             failed: vec![],
+            beside: Default::default(),
             mirror: Mirror { offline: false, medium_old: false, synced: false, avail: 8 * GB },
             clock: Arc::new(AtomicU64::new(1_000_000)),
+            on_line: None,
             on_ready: None,
             hang_up: None,
             output_closes_with_hang_up: false,
@@ -519,7 +525,10 @@ impl Fake {
     fn mirror_pacman(&mut self, a: &[String]) -> Output {
         let opt = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned().unwrap_or_default();
         let op = a.iter().find(|x| x.starts_with("-S")).cloned().unwrap_or_default();
-        let names: Vec<String> = a.iter().skip_while(|x| *x != "%r/%n %s").skip(1).cloned().collect();
+        let names: Vec<String> = a.iter().skip_while(|x| !x.starts_with("%r/%n %s")).skip(1).cloned().collect();
+        // --updates' own calls name the file too, and its database is the new system's once that one is whole
+        let files = a.iter().any(|x| x.ends_with(" %f"));
+        let new_system = std::fs::read_link(format!("{}/local", opt("--dbpath"))).is_ok_and(|l| l.starts_with(&self.target));
         match op.as_str() {
             "-Sp" | "-Sup" => {
                 if op == "-Sup" && !self.mirror.synced {
@@ -529,6 +538,16 @@ impl Fake {
                 l.push("core/libexample 2000000".into());
                 if op == "-Sup" {
                     l.push("core/systemd-update 9000000".into());
+                }
+                if files {
+                    l.push("core/example-keyring 5000000".into());
+                    if !new_system {
+                        l.push("core/other-driver 400000000".into());
+                    }
+                    for line in &mut l {
+                        let name = line.split([' ', '/']).nth(1).unwrap().to_string();
+                        line.push_str(&format!(" {name}-1-1-x86_64.pkg.tar.zst"));
+                    }
                 }
                 out(0, &(l.join("\n") + "\n"), "")
             }
@@ -547,11 +566,17 @@ impl Fake {
                 if self.mirror.offline || (self.mirror.medium_old && !self.mirror.synced) {
                     return out(1, "", "error: failed retrieving file (404)\n");
                 }
-                let name = a.last().unwrap().rsplit('/').next().unwrap().to_string();
                 let dir = opt("--cachedir");
                 std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(format!("{dir}/{name}-1-1-x86_64.pkg.tar.zst"), "package").unwrap();
+                for name in a.iter().skip_while(|x| *x != "-Swdd").skip(1) {
+                    let name = name.rsplit('/').next().unwrap();
+                    std::fs::write(format!("{dir}/{name}-1-1-x86_64.pkg.tar.zst"), "package").unwrap();
+                }
                 out(0, "", "")
+            }
+            "-Suw" => out(0, "", ""),
+            "" if a.contains(&"-Q".to_string()) => {
+                self.inside(&["pacman".to_string()].into_iter().chain(a.iter().skip_while(|x| *x != "-Q").cloned()).collect::<Vec<_>>())
             }
             _ => out(1, "", "pacman: unexpected\n"),
         }
@@ -962,10 +987,30 @@ impl Fake {
     }
 }
 
+/// The stand-in for a program beside the install: what it was told, in the order of the install's own programs.
+struct Told(Arc<Mutex<Vec<String>>>);
+
+impl install_system::sys::Beside for Told {
+    fn tell(&mut self, line: &str) {
+        self.0.lock().unwrap().push(format!("told {line}"));
+    }
+
+    fn end(&mut self) {
+        self.0.lock().unwrap().push("ended".into());
+    }
+}
+
 impl System for Fake {
+    fn beside(&mut self, argv: &[String]) -> R<Box<dyn install_system::sys::Beside>> {
+        let argv: Vec<&str> = argv.iter().map(|a| a.rsplit('/').next().unwrap()).collect();
+        self.beside.lock().unwrap().push(argv.join(" "));
+        Ok(Box::new(Told(self.beside.clone())))
+    }
+
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output> {
         self.clock.fetch_add(TICK, Ordering::SeqCst);
         self.calls.push((argv.to_vec(), stdin.map(str::to_string)));
+        self.beside.lock().unwrap().push(argv[0].clone());
         let failing = self.fail_at == Some(self.calls.len() - 1);
         self.failed.push(failing);
         let own = if argv[0] == "chroot" { &argv[4..] } else { argv };
@@ -1074,6 +1119,14 @@ impl System for Fake {
             // --prefetch: pacman -Q on the live system itself, its pacman (low priority), and the room left
             "pacman" => self.inside(argv),
             "nice" => self.mirror_pacman(argv),
+            "df" if rest[0] == "--output=avail,used" => out(0, &format!("Avail Used\n{} 0\n", self.mirror.avail), ""),
+            // the keyring package has keys in it
+            "bsdtar" if argv[2].contains("example-keyring") => {
+                let keys = format!("{}/{}", argv[4], argv[5]);
+                std::fs::create_dir_all(&keys).unwrap();
+                std::fs::write(format!("{keys}/example.gpg"), "keys").unwrap();
+                out(0, "", "")
+            }
             "df" => out(0, &format!("Avail\n{}\n", self.mirror.avail), ""),
             _ => out(0, "", ""),
         })
@@ -1213,7 +1266,13 @@ impl System for Fake {
             return Err(install_system::py::Fail::Crash("[Errno 32] Broken pipe".into()));
         }
         self.out.push(line.to_string());
+        if line.starts_with("STEP ") {
+            self.beside.lock().unwrap().push(line.split(' ').take(2).collect::<Vec<_>>().join(" "));
+        }
         self.out_at.push(self.clock.load(Ordering::SeqCst));
+        if let Some((_, tx)) = self.on_line.take_if(|(l, _)| l == line) {
+            let _ = tx.send(());
+        }
         if line == "READY" {
             self.at_ready = Some((self.calls.len(), self.nvram.clone()));
             if let Some(tx) = &self.on_ready {
@@ -1297,6 +1356,7 @@ impl Live {
             resolv_conf: dir.path("resolv.conf"),
             nm_connections: dir.path("nm/system-connections"),
             prefetch: dir.path("prefetch"),
+            updates: dir.path("updates"),
             pacman_db: dir.path("pacman"),
             pacman_conf: dir.path("pacman.conf"),
             copytoram: dir.path("copytoram"),

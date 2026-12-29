@@ -9,6 +9,14 @@ fn main() {
             &mut install_system::sys::Real,
         ));
     }
+    if args.first().map(String::as_str) == Some("--updates") {
+        std::process::exit(install_system::updates_main(
+            Box::new(std::io::BufReader::new(std::io::stdin())),
+            &install_system::Env::from_process(),
+            install_system::install::Host::real(),
+            &mut install_system::sys::Real,
+        ));
+    }
     if args.first().map(String::as_str) == Some("--check-medium") {
         std::process::exit(install_system::medium_main(
             Box::new(std::io::stdin()),

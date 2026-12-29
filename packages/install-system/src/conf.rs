@@ -149,6 +149,8 @@ pub struct Os {
     pub secure_boot: bool,
     /// `boot_loader = systemd-boot`: systemd-boot instead of GRUB.
     pub boot_loader: Loader,
+    /// `updates = yes`: the updates since the medium was made are fetched while the install goes on (updates.rs).
+    pub updates: bool,
 }
 
 impl Default for Os {
@@ -187,6 +189,7 @@ impl Default for Os {
             .collect(),
             secure_boot: false,
             boot_loader: Loader::Grub,
+            updates: false,
         }
     }
 }
@@ -251,6 +254,7 @@ pub fn configure(conf: &Conf, release: &Conf, env_sfs: Option<&str>, env_target:
         .collect();
     os.grub_defaults.push(("GRUB_DISTRIBUTOR".into(), os.name.clone()));
     os.secure_boot = conf.get("secure_boot") == Some("yes");
+    os.updates = conf.get("updates") == Some("yes");
     if conf.get("boot_loader") == Some("systemd-boot") {
         os.boot_loader = Loader::SystemdBoot;
     }
