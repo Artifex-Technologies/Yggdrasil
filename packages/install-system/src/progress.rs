@@ -104,6 +104,8 @@ enum Program {
     Pacman(Pacman),
     /// The parts of an app begun so far (its runtime's parts first, then the app).
     Flatpak(usize),
+    /// The second copy of the system, when its updates broke off.
+    Unsquashfs,
 }
 
 impl Program {
@@ -112,6 +114,7 @@ impl Program {
             (Some("pacman"), Some(op)) if op.starts_with("-S") => Program::Pacman(Pacman::default()),
             (Some("pacman"), Some(op)) if op.starts_with("-R") => Program::Pacman(Pacman { removal: true, ..Default::default() }),
             (Some("flatpak"), Some("install")) => Program::Flatpak(0),
+            (Some("unsquashfs"), _) => Program::Unsquashfs,
             _ => Program::Other,
         }
     }
@@ -119,6 +122,12 @@ impl Program {
     fn heard(&mut self, line: &str) -> Option<News> {
         match self {
             Program::Other => None,
+            // with -percentage, a number a line
+            Program::Unsquashfs => {
+                let n: u32 = line.parse().ok().filter(|n| *n <= 100 && *n % 5 == 0)?;
+                let at = |n: u32| f64::from(n.min(100)) / 100.0;
+                Some((at(n), at(n + 5), format!("setting up the system without the updates ({n} % copied)")))
+            }
             Program::Pacman(p) => p.heard(line),
             Program::Flatpak(begun) => {
                 // "Installing runtime/org.example.Platform/x86_64/1", or Updating
@@ -364,6 +373,13 @@ installing firefox...
         assert!(said[0].0 < said[1].0 && said[1].0 < 100.0);
         // a program that says nothing about how far it is, whatever it prints
         assert_eq!(lines("pacman -Q app", "installing app...\n"), []);
+    }
+
+    #[test]
+    fn a_second_copy_of_the_system() {
+        let said = lines("unsquashfs -f -percentage -d /mnt /airootfs.sfs", "0\n3\n50\nParallel unsquashfs: 8 processors\n100\n");
+        assert_eq!(said.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [0.0, 50.0, 100.0]);
+        assert_eq!(said[1].1, "setting up the system without the updates (50 % copied)");
     }
 
     /// Eight packages removed one at a time, one of them kept (its program fails at once): each moves the bar by about as much,

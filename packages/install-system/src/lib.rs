@@ -39,6 +39,8 @@
 //!                                                    (src/ntfs.rs); reads only
 //! yggdrasil-install-system --prefetch < choices      fetch beforehand what the install will download (src/prefetch.rs):
 //!                                                    {"browsers": [...], "extras": [...]} on one line; stops when stdin closes
+//! yggdrasil-install-system --updates                started by the install itself (src/updates.rs): fetches the updates since
+//!                                                    the medium was made onto the new disk; ends when stdin closes
 //! yggdrasil-install-system --secure-boot-enroll    on an installed system, run once by its unit after the first start: enrolls
 //!                                                    the Secure Boot keys the install made (src/secure_boot.rs); exit 0 enrolled
 //!                                                    or nothing to do, 1 not enrolled (it says why); never asks, never installs
@@ -52,6 +54,7 @@
 //! after the program did), `PROGRESS n P text` (P percent of step n is done, and what it is doing: src/progress.rs),
 //! `INFO text` (something worth knowing), `WARN text` (something went wrong but the install goes on), `SAID program: line` (for
 //! the log only: the last lines of a program that failed in step 8, src/failure.rs),
+//! `UPDATES ...` (the updates being fetched, from a program beside the install: src/updates.rs),
 //! `ERROR text` (the install stopped; nothing after this), `READY` (a two-part plan's first part is done), `TIMING {...}` (the
 //! timing record it also writes into the new system, src/timing.rs), `DONE ms` (finished: the computer can restart into the
 //! new system; `--check` says `DONE` alone). Exit codes: 0 done, 2 a plan that is refused (nothing was done), 1 the install
@@ -82,6 +85,7 @@ pub mod sys;
 pub mod systemd_boot;
 pub mod timing;
 pub mod unattended;
+pub mod updates;
 
 use std::io::Read;
 
@@ -164,6 +168,39 @@ pub fn prefetch_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, st
         Ok(code) => code,
         Err(e) => traceback(ctx.sys, e),
     }
+}
+
+/// `--updates`: the choices on the first line of `stdin`; later lines say that the new system's package database is whole
+/// (`whole`), or have the choices anew. The end of `stdin` ends this program at once, and with it everything it started (it is its process namespace's first process).
+pub fn updates_main(mut stdin: Box<dyn std::io::BufRead + Send>, env: &Env, host: Host, sys: &mut dyn System) -> i32 {
+    let mut line = String::new();
+    let _ = stdin.read_line(&mut line);
+    let (tell, news) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        while stdin.read_line(&mut line).is_ok_and(|n| n > 0) {
+            let _ = tell.send(updates::News::of(line.trim()));
+            line.clear();
+        }
+        std::process::exit(0);
+    });
+    updates_with(&line, env, host, sys, &news)
+}
+
+/// `--updates` with the choices' line in hand; what comes later is in `news`.
+pub fn updates_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, news: &std::sync::mpsc::Receiver<updates::News>) -> i32 {
+    let conf = conf::installer_integration(&host.integration_dirs.iter().map(String::as_str).collect::<Vec<_>>());
+    let release = conf::os_release(&host.os_release);
+    let os = match conf::configure(&conf, &release, env.sfs.as_deref(), env.target.as_deref()) {
+        Ok(os) => os,
+        Err(e) => return traceback(sys, e),
+    };
+    let mut ctx = Ctx::new(os, host, sys);
+    let code = match read_plan(line.trim().as_bytes()) {
+        Ok(choices) => ctx.updates(choices, news),
+        Err(_) => ctx.say("UPDATES", "OFF the choices are not JSON").map(|()| 2),
+    };
+    code.unwrap_or_else(|e| traceback(ctx.sys, e))
 }
 
 /// `--check-medium`: stdin is watched on a thread of its own, and its end (the window closing it, or going away) stops the
@@ -333,11 +370,17 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
         // standard input closing without the rest (the window closed): the install stops before its next step (YGG-268)
         let hung_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         ctx.hung_up = Some(hung_up.clone());
+        let fetching = ctx.fetching.clone();
         // this thread only reads: it starts before the install's own mount namespace (own_mounts() moves the thread that
         // calls it, and what that thread starts later), so whatever it mounted or started would reach the live system
         std::thread::spawn(move || {
             let mut line = String::new();
             let _ = std::io::BufRead::read_line(&mut input, &mut line);
+            // choices changed on the pages meanwhile, for the updates' download (a pipe, written to here)
+            while updates::told(&fetching, &line) {
+                line.clear();
+                let _ = std::io::BufRead::read_line(&mut input, &mut line);
+            }
             if line.trim().is_empty() {
                 hung_up.store(true, std::sync::atomic::Ordering::SeqCst);
             }
@@ -348,7 +391,11 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     let mut rest = |ctx: &mut Ctx| -> R<Py> {
         match &came {
             Some(rx) => rest_of_plan(ctx, &first, rx),
-            None => Ok(first.clone()),
+            // nobody at a window (`--unattended`)
+            None => {
+                ctx.wait_for_updates()?;
+                Ok(first.clone())
+            }
         }
     };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.install(&plan, &mut rest)));

@@ -17,6 +17,7 @@ mod network;
 mod partitions;
 mod prefetch;
 mod readers;
+mod updates;
 
 // The computer as the live system shows it (/sys, /proc), for the `chosen_if_usb`, `usb_kind` and `chosen_if_machine` rules: the
 // same code that offers the software later on the installed system (packages/device-offers).
@@ -203,6 +204,8 @@ enum Report {
     Error(String),
     /// Steps 1 to 7 of a two-part plan are done: the rest of the plan may come.
     Ready,
+    /// How far the download of the updates is.
+    Updates(updates::State),
     Done,
     /// The install program has ended (the window's own report, after its last line).
     Exited,
@@ -238,6 +241,7 @@ fn parse_report(line: &str) -> Option<Report> {
         "ERROR" => Some(Report::Error(rest.to_string())),
         "DONE" => Some(Report::Done),
         "READY" => Some(Report::Ready),
+        "UPDATES" => updates::parse(rest).map(Report::Updates),
         _ => None,
     }
 }
@@ -912,6 +916,8 @@ struct App {
     return_to: Option<Page>,
     /// Getting the install's downloads ready while the person chooses (the install program's --prefetch).
     prefetch: prefetch::Prefetch,
+    /// The updates that the install program fetches meanwhile, and the question at the Install click when some are missing.
+    updates: updates::Updates,
     /// The install program's check of the medium (`--check-medium`, started as the window opens when the OS asks for it): its
     /// standard input, held while the window is open; closing the window stops the check.
     medium_check: Option<std::process::ChildStdin>,
@@ -1006,7 +1012,11 @@ impl App {
         self.on_battery = matches!(what, "disk-erase-battery" | "summary-battery");
         self.net = network::Net::new(network::DEMO);
         self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec, self.install_log.clone());
-        self.net.snap = Some(network::demo_snapshot());
+        if what.starts_with("summary-updates") {
+            // updates are only fetched with a network
+            self.net.backend.adapters = network::demo_joined;
+        }
+        self.net.snap = Some((self.net.backend.adapters)());
         if what == "network-hidden" {
             // the hidden network's form, filled in, with this computer's real address chosen (made-up names and addresses)
             self.net.form = Some(yggdrasil_netjoin::join::Request {
@@ -1110,6 +1120,7 @@ impl App {
             | "disk-none" => Page::Disk,
             "account" | "error-account-passwords-differ" => Page::Account,
             "summary" | "summary-beside" | "summary-beside-shrink" | "summary-battery" | "summary-started" => Page::Summary,
+            "summary-updates" | "summary-updates-waiting" => Page::Summary,
             // `done` and `failed` leave it as an install does, by what is reported
             "installing" | "done" | "failed" => Page::Installing,
             _ => Page::Welcome,
@@ -1138,6 +1149,8 @@ impl App {
         let (last, more): (usize, &[&str]) = match what {
             // during the copy, as the last questions are answered
             "summary-started" => (5, &["INFO copied 40%"]),
+            // Install was clicked before all updates were there, and the person waits for them
+            "summary-updates" | "summary-updates-waiting" => (7, &["READY", "UPDATES 46 80 310000000 744000000"]),
             // Install was clicked, and a browser is fetched
             "installing" => (8, &["INFO installing vivaldi (from the internet)"]),
             "done" => (10, &["DONE 0"]),
@@ -1162,6 +1175,11 @@ impl App {
         }
         self.reports = Some(rx);
         self.poll();
+        self.updates.ask = match what {
+            "summary-updates" => Some(updates::Ask::Ask),
+            "summary-updates-waiting" => Some(updates::Ask::Waiting),
+            _ => None,
+        };
     }
 
     fn new() -> App {
@@ -1243,6 +1261,7 @@ impl App {
             save_log: None,
             net: network::Net::new(network::SYSTEM),
             return_to: None,
+            updates: updates::Updates::default(),
             // only when the OS asks for it (`prefetch = yes` in its installer integration): it runs the install program as root
             prefetch: prefetch::Prefetch::new(
                 yggdrasil_conf::integrations::first("installer")
@@ -2231,6 +2250,100 @@ impl App {
         }
     }
 
+    /// The browsers and optional parts as chosen now, for the download of the updates that runs in the install program.
+    fn tell_choices(&self, choices: &str) {
+        let Ok(serde_json::Value::Object(mut line)) = serde_json::from_str(choices) else { return };
+        line.insert("stage".into(), serde_json::json!("choices"));
+        if let Some(Ok(mut to)) = self.rest_to.as_ref().map(|to| to.lock()) {
+            if let Some(to) = to.as_mut() {
+                let _ = writeln!(to, "{}", serde_json::Value::Object(line));
+            }
+        }
+    }
+
+    /// The Install click: asked first when updates are still on their way.
+    fn install_clicked(&mut self) {
+        if self.updates.missing() {
+            self.updates.ask = Some(updates::Ask::Ask);
+        } else {
+            self.start_install();
+        }
+    }
+
+    /// Updates are missing at the Install click: how much and about how long, and the choice between waiting and an install
+    /// without them. Waiting shows how far they are and keeps that way open; the install begins by itself once they are ready, or
+    /// cannot be had (the network went away). Back and Escape return to the Summary. A dialog named after its question for a screen reader.
+    fn updates_question(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(ask) = self.updates.ask else { return };
+        if self.close_ask.is_some() {
+            return;
+        }
+        // the install stopped meanwhile: its page says why
+        if self.page != Page::Summary {
+            self.updates.ask = None;
+            return;
+        }
+        // they came in, or cannot be had, while the question was read or waited on: Install was clicked, so it begins
+        if !self.updates.missing() {
+            self.updates.ask = None;
+            self.start_install();
+            return;
+        }
+        let waiting = ask == updates::Ask::Waiting;
+        let title = if waiting { "Waiting for the updates" } else { "Wait for the updates?" };
+        let left = self.updates.left(std::time::Instant::now());
+        let (mut wait, mut now, mut back) = (false, false, false);
+        let id = egui::Id::unique("updates-question");
+        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title));
+        let shown = modal.show(ctx, |ui| {
+            question_text(ui, 460.0, |ui| {
+                ui.label(RichText::new(title).size(18.0).strong());
+                ui.add_space(8.0);
+                if waiting {
+                    // the part still missing shows on the question's own dark ground, too
+                    ui.visuals_mut().extreme_bg_color = pal.border;
+                    ui.add(egui::ProgressBar::new(self.updates.share()).fill(pal.accent)).accessible_name("Updates");
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(&left).wrap());
+                    ui.add(egui::Label::new(RichText::new("The install goes on by itself when they are there.").color(pal.dim)).wrap());
+                } else {
+                    let text = format!(
+                        "The updates that came out since this medium was made are still on their way. {left} Without them {} is \
+                         installed as it is on the medium, and you update it after the first start.",
+                        self.os
+                    );
+                    ui.add(egui::Label::new(text).wrap());
+                }
+            });
+            // one below the other: the second one's text is long, and the window can be narrow
+            let answer = |ui: &mut egui::Ui, button: egui::Button| {
+                let r = ui.add_sized(vec2(ui.available_width(), 34.0), button);
+                ui.add_space(6.0);
+                r
+            };
+            // the keyboard is at the answer that skips nothing
+            let first = if waiting {
+                egui::Button::new("Back to the Summary")
+            } else {
+                egui::Button::new(RichText::new("Wait for the updates").color(pal.on_accent())).fill(pal.accent)
+            };
+            let first = answer(ui, first);
+            self.keyboard.take(Stop::Answer, &first);
+            (wait, back) = (first.clicked() && !waiting, first.clicked() && waiting);
+            now = answer(ui, egui::Button::new("Install now, update after the first start")).clicked();
+        });
+        if wait {
+            self.updates.ask = Some(updates::Ask::Waiting);
+        } else if now {
+            self.updates.ask = None;
+            self.updates.left_out = true;
+            self.start_install();
+        } else if back || shown.should_close() {
+            self.updates.ask = None;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
     fn start_install(&mut self) {
         if self.demo {
             return;
@@ -2282,6 +2395,7 @@ impl App {
         self.page = Page::Disk;
         self.started = false;
         self.ready = false;
+        self.updates = updates::Updates::default();
         self.rest_to = None;
         self.load_disks();
     }
@@ -2429,6 +2543,9 @@ impl App {
                 )
                 .wrap(),
             );
+        }
+        if let Some(line) = self.updates.done_line() {
+            ui.label(RichText::new(line).color(pal.dim));
         }
         self.notes(ui, pal);
         self.save_log_ui(ui, pal);
@@ -2642,6 +2759,10 @@ impl App {
                     self.page = Page::Installing;
                 }
                 Report::Ready => self.ready = true,
+                Report::Updates(state) => {
+                    self.updates.heard(state.clone(), std::time::Instant::now());
+                    continue;
+                }
                 Report::Done => self.page = Page::Done,
                 Report::Exited => {
                     self.running = false;
@@ -3016,7 +3137,12 @@ impl App {
             go = self.return_to.take().or(go);
         }
         if !matches!(self.page, Page::Installing | Page::Done) {
-            self.prefetch.tick(self.net.online(), &self.choices(), std::time::Instant::now());
+            let (choices, now) = (self.choices(), std::time::Instant::now());
+            if self.updates.tell_now(&choices, self.page == Page::Summary, now) {
+                self.tell_choices(&choices);
+            }
+            // what is chosen comes with the updates, when these are fetched
+            self.prefetch.tick(self.net.online() && !self.updates.fetches(), &choices, now);
             if self.prefetch.running.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
@@ -3327,10 +3453,9 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(medium_problem_line(&why)).color(pal.dim)).wrap());
                         }
                         // getting the downloads ready (quietly; nothing waits on it)
-                        let ready = self.prefetch.status.line();
-                        if !ready.is_empty() {
+                        for line in [self.prefetch.status.line(), self.updates.line()].iter().filter(|l| !l.is_empty()) {
                             ui.add_space(6.0);
-                            ui.label(RichText::new(ready).color(pal.dim));
+                            ui.label(RichText::new(line).color(pal.dim));
                         }
                     }
                     Page::Installing => self.installing_page(ui, &pal),
@@ -3453,7 +3578,10 @@ impl App {
             self.page = p;
         }
         if install {
-            self.start_install();
+            self.install_clicked();
+        }
+        if self.updates.ask.is_some() {
+            self.updates_question(&ctx, &pal);
         }
         if self.confirm_erase {
             self.erase_question(&ctx, &pal);
@@ -6382,6 +6510,106 @@ mod tests {
         drop(held);
         assert_eq!(install_system::lock::holder(&path), None);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The Summary with a stand-in for the install program that writes what it gets into `file`, and what it says.
+    fn summary_with_a_program(file: &std::path::Path) -> (App, Sender<Report>, std::process::Child) {
+        let mut app = App::new();
+        app.demo("summary");
+        app.demo = false;
+        let out = std::fs::File::create(file).unwrap();
+        let mut program = Command::new("cat").stdin(Stdio::piped()).stdout(out).spawn().unwrap();
+        app.rest_to = Some(Arc::new(Mutex::new(program.stdin.take())));
+        let (tx, rx) = channel();
+        app.reports = Some(rx);
+        (app, tx, program)
+    }
+
+    /// LAB-230: with updates still on their way the Install click asks. Waiting holds the rest of the plan back until they are
+    /// ready or cannot be had; a failure leaves nothing sent (the two other answers: keyboard.rs). With nothing missing (they
+    /// are ready, there are none, an OS that does not ask for them) it installs at once.
+    #[test]
+    fn the_install_click_waits_for_updates_only_when_it_is_asked_to() {
+        let file = std::env::temp_dir().join(format!("yggdrasil-installer-updates-test-{}", std::process::id()));
+        let missing = "UPDATES 46 80 310000000 744000000";
+        let (wait, now) = ("Wait for the updates", "Install now, update after the first start");
+        for (before, then, sent, done) in [
+            (vec![], None, true, None),
+            (vec![missing, "UPDATES READY"], None, true, None),
+            (vec!["UPDATES OFF the connection is metered"], None, true, Some("the connection is metered")),
+            (vec![missing], Some((wait, "UPDATES READY")), true, None),
+            (vec![missing], Some((wait, "UPDATES OFF a package could not be fetched")), true, Some("could not be fetched")),
+            (vec![missing], Some((wait, "UPDATES 50 80 350000000 744000000")), false, None),
+            (vec![missing], Some((wait, "ERROR the disk is full")), false, None),
+            (vec![missing], Some(("", "UPDATES READY")), true, None),
+        ] {
+            let (mut app, tx, mut program) = summary_with_a_program(&file);
+            let say = |app: &mut App, line: &str| {
+                tx.send(parse_report(line).unwrap()).unwrap();
+                app.poll();
+            };
+            before.iter().for_each(|l| say(&mut app, l));
+            app.install_clicked();
+            let what = format!("{before:?}, {then:?}");
+            if let Some((answer, line)) = then {
+                let says = window_says(&mut app);
+                assert!(
+                    says.iter().any(|t| t == "Wait for the updates?") && says.iter().any(|t| t.contains("434 MB of 744 MB")),
+                    "{says:?}"
+                );
+                assert_eq!(app.page, Page::Summary, "{what}");
+                if answer == wait {
+                    app.updates.ask = Some(updates::Ask::Waiting);
+                    let says = window_says(&mut app);
+                    assert!(says.iter().any(|t| t == "Waiting for the updates") && says.iter().any(|t| t == now), "{says:?}");
+                }
+                say(&mut app, line);
+                window_says(&mut app);
+            }
+            assert_eq!(app.page == Page::Installing && app.failed.is_none(), sent, "{what}");
+            assert_eq!(app.can_stop(), !sent, "{what}");
+            assert_eq!(app.updates.ask.is_some(), !sent && app.failed.is_none(), "{what}");
+            say(&mut app, "DONE 1");
+            if sent {
+                let says = window_says(&mut app).join("\n");
+                assert_eq!(done.is_some(), says.contains("get them after the first start"), "{what}: {says}");
+                assert!(done.is_none_or(|d| says.contains(d)), "{what}: {says}");
+            }
+            app.rest_to = None;
+            program.wait().unwrap();
+            let got = std::fs::read_to_string(&file).unwrap();
+            // the choices for the download, with nothing else of the person's, and last the whole plan
+            let (choices, plan): (Vec<_>, Vec<_>) = got.lines().partition(|l| l.contains(r#""stage":"choices""#));
+            assert_eq!((choices.len(), plan.len()), (usize::from(then.is_some()), usize::from(sent)), "{what}: {got}");
+            assert!(choices.iter().all(|l| l.contains(r#""browsers":["vivaldi"]"#) && !l.contains("password")), "{got}");
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// Getting ready (`--prefetch`) stops while the install program fetches the choices with the updates, and only then: without
+    /// updates it goes on as before.
+    #[test]
+    fn getting_ready_stops_while_the_updates_are_fetched() {
+        let file = std::env::temp_dir().join(format!("yggdrasil-installer-prefetch-test-{}", std::process::id()));
+        for (line, goes_on) in [("UPDATES 0 0 0 0", false), ("UPDATES READY", false), ("UPDATES OFF the connection is metered", true)] {
+            let (mut app, tx, mut program) = summary_with_a_program(&file);
+            app.net.backend.adapters = wired_no_wifi;
+            app.net.snap = Some(wired_no_wifi());
+            let command = Some(vec!["stand-in".to_string()]);
+            app.prefetch = prefetch::Prefetch::new(command, |_, _, _| Err("not in this test".into()), Arc::default());
+            let (_says, lines) = channel();
+            app.prefetch.running = Some(prefetch::Running { choices: app.choices(), stdin: Some(Box::new(std::io::sink())), lines });
+            window_says(&mut app);
+            let running = |app: &App| app.prefetch.running.as_ref().is_some_and(|r| r.stdin.is_some());
+            assert!(running(&app), "nothing said of updates yet");
+            tx.send(parse_report(line).unwrap()).unwrap();
+            app.poll();
+            window_says(&mut app);
+            assert_eq!(running(&app), goes_on, "{line}");
+            app.rest_to = None;
+            program.wait().unwrap();
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     /// YGG-349: Install sends the rest of the plan to the program the Disk page started; with none to send it to (it already

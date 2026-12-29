@@ -66,6 +66,8 @@ pub struct Host {
     pub nm_connections: String,
     /// where --prefetch keeps what it fetched (prefetch::DIR)
     pub prefetch: String,
+    /// where --updates keeps its keyring (updates::KEYS)
+    pub updates: String,
     /// the live system's pacman database (/var/lib/pacman) and pacman.conf, which --prefetch reads
     pub pacman_db: String,
     pub pacman_conf: String,
@@ -107,6 +109,7 @@ impl Host {
             resolv_conf: "/etc/resolv.conf".into(),
             nm_connections: NM_CONNECTIONS.into(),
             prefetch: crate::prefetch::DIR.into(),
+            updates: crate::updates::KEYS.into(),
             pacman_db: "/var/lib/pacman".into(),
             pacman_conf: "/etc/pacman.conf".into(),
             copytoram: "/run/archiso/copytoram".into(),
@@ -160,6 +163,22 @@ impl Layout {
     }
 }
 
+/// What steps 4 to 7 work on: the partitions with their places and formats, the device of / (the opened encryption's), its
+/// partition, and whether it is encrypted.
+pub(crate) struct Work {
+    pub(crate) uses: Vec<Use>,
+    root: Py,
+    root_part: Py,
+    encrypted: bool,
+}
+
+impl Work {
+    /// Whether the EFI partition is made for this system (erased or formatted now), or kept as it is.
+    pub(crate) fn esp_formatted(&self) -> bool {
+        self.uses.iter().find(|u| u.1 == ESP_ROLE).is_some_and(|u| u.2.is_some())
+    }
+}
+
 pub struct Ctx<'a> {
     pub os: Os,
     pub host: Host,
@@ -182,11 +201,15 @@ pub struct Ctx<'a> {
     /// A two-part plan's standard input closed before the rest of the plan came (the window was closed, YGG-268): set by the
     /// thread that reads the rest, and the install stops before its next step instead of going on unseen until READY.
     pub hung_up: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// `--updates`, running beside the install (updates.rs).
+    pub(crate) fetching: crate::updates::Fetching,
+    /// The share of the followed step that the updates took: every later stretch lies behind it.
+    pub(crate) updates_share: f64,
     /// Where ready_pacman copied package lists into the new system: forget_copied_lists takes them out again.
-    copied_lists: Vec<String>,
+    pub(crate) copied_lists: Vec<String>,
     /// The new system's own `pacman -Syu` (set_up_browsers' fallback) worked: its package lists are its own, and its packages
     /// are up to date with them.
-    synced: bool,
+    pub(crate) synced: bool,
 }
 
 /// The install's log inside the new system: the lines the program said, up to the timing record.
@@ -521,6 +544,8 @@ impl<'a> Ctx<'a> {
             progress: None,
             said: Default::default(),
             hung_up: None,
+            fetching: Default::default(),
+            updates_share: 0.0,
             copied_lists: vec![],
             synced: false,
         }
@@ -541,8 +566,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// In the followed step: its next part begins, up to `until` of the step.
-    fn stretch(&mut self, until: f64, text: &str) -> R<()> {
+    pub(crate) fn stretch(&mut self, until: f64, text: &str) -> R<()> {
         let now = self.timing.now();
+        let until = self.updates_share + (1.0 - self.updates_share) * until;
         match &mut self.progress {
             Some(p) => self.sys.out(&p.stretch(until, text, now)),
             None => Ok(()),
@@ -786,15 +812,8 @@ impl<'a> Ctx<'a> {
             return Ok(());
         }
         let live = self.host.pacman_gnupg.clone();
-        let ready = py::isfile(&py::join(&live, "trustdb.gpg"))
-            && pycompat::strip(&self.capture(&["systemctl", "is-active", "pacman-init.service"], false)?) == "active";
-        if ready {
-            let part = format!("{gnupg}.part");
-            let _ = std::fs::remove_dir_all(&part);
-            py::makedirs(&py::dirname(&gnupg))?;
-            copy_keyring(std::path::Path::new(&live), std::path::Path::new(&part))
-                .and_then(|()| std::fs::rename(&part, &gnupg))
-                .map_err(|e| py::oserror(&e, &gnupg))?;
+        if self.live_keyring_ready()? {
+            self.place_keyring(&live)?;
             self.say("INFO", "package keyring: the live system's")?;
         } else {
             self.say("INFO", "making the package keyring")?;
@@ -803,6 +822,23 @@ impl<'a> Ctx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A keyring of the live system's as the new system's.
+    pub(crate) fn place_keyring(&mut self, from: &str) -> R<()> {
+        let gnupg = self.t("/etc/pacman.d/gnupg");
+        let part = format!("{gnupg}.part");
+        let _ = std::fs::remove_dir_all(&part);
+        py::makedirs(&py::dirname(&gnupg))?;
+        copy_keyring(std::path::Path::new(from), std::path::Path::new(&part))
+            .and_then(|()| std::fs::rename(&part, &gnupg))
+            .map_err(|e| py::oserror(&e, &gnupg))
+    }
+
+    /// Whether the live system's keyring is made (archiso's pacman-init.service at each start).
+    pub(crate) fn live_keyring_ready(&mut self) -> R<bool> {
+        Ok(py::isfile(&py::join(&self.host.pacman_gnupg, "trustdb.gpg"))
+            && pycompat::strip(&self.capture(&["systemctl", "is-active", "pacman-init.service"], false)?) == "active")
     }
 
     /// The package lists ready_pacman copied in, out of the new system again once the install's own pacman is done with them
@@ -1197,18 +1233,24 @@ impl<'a> Ctx<'a> {
     fn copy_system(&mut self) -> R<()> {
         let argv = strings(&["unsquashfs", "-f", "-percentage", "-d", &self.os.target, &self.os.sfs]);
         let mut last: i128 = -10;
-        let (code, err) = self.sys.stream(&argv, None, &mut |line| {
-            let line = pycompat::strip(line.unwrap_or(""));
-            if pycompat::isdigit(line) {
-                let n = pycompat::int(line)
-                    .ok_or_else(|| Fail::Crash(format!("invalid literal for int() with base 10: {}", pycompat::repr(line))))?;
-                if n >= last + 10 {
-                    last = n;
-                    return Ok(Some(format!("INFO copied {last}%")));
+        let (code, err) = if self.progress.is_some() {
+            // the second time, in the followed step: its lines say how far it is
+            let r = self.followed(&argv)?;
+            (r.code, r.stderr)
+        } else {
+            self.sys.stream(&argv, None, &mut |line| {
+                let line = pycompat::strip(line.unwrap_or(""));
+                if pycompat::isdigit(line) {
+                    let n = pycompat::int(line)
+                        .ok_or_else(|| Fail::Crash(format!("invalid literal for int() with base 10: {}", pycompat::repr(line))))?;
+                    if n >= last + 10 {
+                        last = n;
+                        return Ok(Some(format!("INFO copied {last}%")));
+                    }
                 }
-            }
-            Ok(None)
-        })?;
+                Ok(None)
+            })?
+        };
         if code != 0 {
             let details = tail_chars(pycompat::strip(&err), 400);
             return stop(match self.stick_may_be_damaged() {
@@ -1551,7 +1593,7 @@ impl<'a> Ctx<'a> {
 
     /// A program that failed in step 8 without stopping the install (YGG-507): its exit code and its own last lines for the log,
     /// as `SAID` lines, which the window keeps in its log and shows nowhere.
-    fn log_failure(&mut self, program: &str, r: &Output) -> R<()> {
+    pub(crate) fn log_failure(&mut self, program: &str, r: &Output) -> R<()> {
         self.say("SAID", &format!("{program} failed (exit code {})", r.code))?;
         for line in failure::last_lines(r) {
             self.say("SAID", &format!("{program}: {line}"))?;
@@ -1564,6 +1606,34 @@ impl<'a> Ctx<'a> {
         self.say("WARN", &format!("could not install {what}: {}; you can try again from Agora", why.sentence(program)))
     }
 
+    /// The browsers of the medium that were not chosen, out of the new system.
+    fn remove_other_browsers(&mut self, plan: &catalog::BrowserPlan) -> R<()> {
+        let installed = self.installed_of(&plan.remove, true)?;
+        let have: Vec<String> = plan.remove.iter().filter(|x| installed.contains(*x)).cloned().collect();
+        if !have.is_empty() {
+            self.say("INFO", &format!("removing the browsers not chosen: {}", have.join(", ")))?;
+            let kept = self.remove_packages(&have)?;
+            if !kept.is_empty() {
+                self.say("INFO", &format!("kept, as other programs need them: {}", kept.join(", ")))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What was not chosen, out of the new system: before its updates, which would otherwise be installed only to be removed.
+    /// Gives the packages of the chosen browsers.
+    pub(crate) fn remove_what_was_not_chosen(&mut self, p: &Py) -> R<Vec<String>> {
+        let mut browsers = vec![];
+        if let Some(chosen) = p.get("browsers") {
+            let chosen: Vec<String> = chosen.as_list().unwrap_or(&[]).iter().filter_map(|b| b.as_str().map(str::to_string)).collect();
+            let plan = catalog::browser_plan(&catalog::entries(self.os.browsers_file.as_deref(), "browsers"), &chosen);
+            self.remove_other_browsers(&plan)?;
+            browsers = plan.install;
+        }
+        self.remove_other_parts(p)?;
+        Ok(browsers)
+    }
+
     /// The browsers chosen in the installer: the others that came on the medium are removed, the rest installed (from the
     /// repositories, or Flathub; both need the internet, and a browser that cannot be had is left for Agora: never a reason to
     /// stop the install), and the default one opens web links and sits in the dock.
@@ -1574,15 +1644,7 @@ impl<'a> Ctx<'a> {
         let chosen: Vec<String> = chosen.as_list().unwrap_or(&[]).iter().filter_map(|b| b.as_str().map(str::to_string)).collect();
         let catalog = catalog::entries(self.os.browsers_file.as_deref(), "browsers");
         let plan = catalog::browser_plan(&catalog, &chosen);
-        let installed = self.installed_of(&plan.remove, true)?;
-        let have: Vec<String> = plan.remove.iter().filter(|x| installed.contains(*x)).cloned().collect();
-        if !have.is_empty() {
-            self.say("INFO", &format!("removing the browsers not chosen: {}", have.join(", ")))?;
-            let kept = self.remove_packages(&have)?;
-            if !kept.is_empty() {
-                self.say("INFO", &format!("kept, as other programs need them: {}", kept.join(", ")))?;
-            }
-        }
+        self.remove_other_browsers(&plan)?;
         // asked after the removal (pacman -Rns may have taken a package that was only another one's dependency)
         let installed = self.installed_of(&plan.install, true)?;
         let missing: Vec<String> = plan.install.iter().filter(|x| !installed.contains(*x)).cloned().collect();
@@ -1691,23 +1753,9 @@ impl<'a> Ctx<'a> {
     /// first login (the integration's "first_login" file, which the OS's own program reads), or left for Agora when the OS
     /// names no such file. Never a reason to stop the install.
     fn set_up_extras(&mut self, p: &Py) -> R<()> {
-        let Some(chosen) = p.get("extras") else {
+        let Some((comps, plan)) = self.remove_other_parts(p)? else {
             return Ok(());
         };
-        let chosen: Vec<String> = chosen.as_list().unwrap_or(&[]).iter().filter_map(|e| e.as_str().map(str::to_string)).collect();
-        let catalog = catalog::entries(self.os.extras_file.as_deref(), "extras");
-        let comps = catalog::components(self.os.components_file.as_deref());
-        let names: Vec<String> = comps.values().flat_map(catalog::component_packages).collect();
-        let installed = self.installed_of(&names, true)?;
-        let base = catalog::base_packages(self.os.base_packages_file.as_deref());
-        let plan = catalog::extras_plan(&catalog, &chosen, &comps, &installed, &base);
-        if !plan.remove.is_empty() {
-            self.say("INFO", &format!("removing what was not chosen: {}", plan.remove.join(", ")))?;
-            let kept = self.remove_packages(&plan.remove)?;
-            if !kept.is_empty() {
-                self.say("INFO", &format!("kept, as other programs need them: {}", kept.join(", ")))?;
-            }
-        }
         let login = p.at("user").at("login").as_str().unwrap_or("").to_string();
         for cid in &plan.keep {
             let c = comps.get(cid).cloned().unwrap_or(Py::None);
@@ -1746,6 +1794,28 @@ impl<'a> Ctx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The optional parts of the medium that were not chosen, out of the new system; the plan for the chosen ones.
+    fn remove_other_parts(&mut self, p: &Py) -> R<Option<(crate::pyjson::Dict, catalog::ExtrasPlan)>> {
+        let Some(chosen) = p.get("extras") else {
+            return Ok(None);
+        };
+        let chosen: Vec<String> = chosen.as_list().unwrap_or(&[]).iter().filter_map(|e| e.as_str().map(str::to_string)).collect();
+        let catalog = catalog::entries(self.os.extras_file.as_deref(), "extras");
+        let comps = catalog::components(self.os.components_file.as_deref());
+        let names: Vec<String> = comps.values().flat_map(catalog::component_packages).collect();
+        let installed = self.installed_of(&names, true)?;
+        let base = catalog::base_packages(self.os.base_packages_file.as_deref());
+        let plan = catalog::extras_plan(&catalog, &chosen, &comps, &installed, &base);
+        if !plan.remove.is_empty() {
+            self.say("INFO", &format!("removing what was not chosen: {}", plan.remove.join(", ")))?;
+            let kept = self.remove_packages(&plan.remove)?;
+            if !kept.is_empty() {
+                self.say("INFO", &format!("kept, as other programs need them: {}", kept.join(", ")))?;
+            }
+        }
+        Ok(Some((comps, plan)))
     }
 
     /// The install key's path: an encrypted disk's key file, in a root-only folder in memory.
@@ -2249,8 +2319,10 @@ fi
     /// umount -R can never reach the live system's own mounts whatever happened to the bind (a second guard: in the install's
     /// own mount namespace nothing is shared); when that cannot be done nothing is unmounted here, and the new system's mounts
     /// go when the install ends, its mount namespace with them. Returns what stays behind until a restart, for a WARN line: an
-    /// encryption it opened and could not close. An install key still in memory (an install that stopped) is forgotten first.
+    /// encryption it opened and could not close. First of all `--updates`, which works on the new disk, is ended, and an install
+    /// key still in memory (an install that stopped) is forgotten.
     pub fn unmount_all(&mut self) -> R<Option<String>> {
+        self.end_updates();
         self.forget_key_file();
         // an install that stopped in the followed step is no longer getting anywhere
         self.progress = None;
@@ -2271,6 +2343,103 @@ fi
         }
         let closed = self.run(&strings(&["cryptsetup", "close", &mapper]), None, false)?.code == 0;
         Ok((self.opened && !closed).then_some(left_open))
+    }
+
+    /// Steps 4 to 7: the disk formatted and mounted, the system copied, set up, and able to start; whether Secure Boot is set up
+    /// for it. `again`: that answer from the first time, when this is the second (`updates_broke_off`): the window stays in the
+    /// step it is in, and no updates are fetched.
+    pub(crate) fn new_system(&mut self, p: &Py, work: &Work, again: Option<bool>) -> R<bool> {
+        let step = |me: &mut Self, n: usize| match again {
+            None => me.step(n),
+            Some(_) => me.again(n),
+        };
+        step(self, 4)?;
+        let fstab = self.format_and_mount(&work.uses)?;
+        if again.is_none() {
+            self.start_updates(p)?;
+        }
+        step(self, 5)?;
+        self.copy_system()?;
+        step(self, 6)?;
+        self.bind_mounts()?;
+        self.write_fstab(&fstab)?;
+        // systemd-boot's command line, before anything in the new system can build a start-up image
+        if self.os.boot_loader == Loader::SystemdBoot {
+            let btrfs = work.uses.iter().any(|u| u.1 == "/" && u.2.as_deref() == Some("btrfs"));
+            self.kernel_cmdline(&arg(&work.root)?, btrfs, work.encrypted)?;
+        }
+        self.set_up_system(p)?;
+        if work.encrypted {
+            self.encryption_setup(&arg(&work.root_part)?)?;
+        }
+        self.updates_system_whole();
+        step(self, 7)?;
+        self.boot_files(work, again)
+    }
+
+    /// Step 7: the boot loader and the start-up images. Whether Secure Boot is set up is decided once (`decided`): the second
+    /// time the boot loader found on the EFI partition would be this install's own.
+    pub(crate) fn boot_files(&mut self, work: &Work, decided: Option<bool>) -> R<bool> {
+        // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
+        let esp_formatted = work.esp_formatted();
+        let root_fs = work.uses.iter().find(|u| u.1 == "/").and_then(|u| u.2.clone()).unwrap_or_default();
+        let crypt_fs = work.encrypted.then_some(root_fs.as_str());
+        Ok(match self.os.boot_loader {
+            Loader::Grub => {
+                let crypt_uuid = self.uuid_of(&arg(&work.root_part)?)?;
+                self.uuid_of(&arg(&work.root)?)?;
+                // Secure Boot (YGG-296): decided here, before GRUB is installed, since GRUB's options depend on it; an OS that
+                // does not ask for it hears nothing and installs as before
+                let secure_boot = decided.map_or_else(|| self.secure_boot_decision(crypt_fs), Ok)?;
+                let loader = self.grub_settings(work.encrypted, &crypt_uuid, esp_formatted, secure_boot)?;
+                self.initramfs(work.encrypted, loader)?;
+                secure_boot
+            }
+            Loader::SystemdBoot => {
+                // Secure Boot (YGG-455): decided before systemd-boot reaches the EFI partition, so a loader found there now is
+                // another system's; what it signs waits for the Install click (step 9), after the program is on the EFI
+                // partition and checked
+                let secure_boot = decided.map_or_else(|| self.secure_boot_decision(crypt_fs), Ok)?;
+                let ukis = self.uki_presets()?;
+                // only onto an EFI partition made or formatted now; one kept as it is waits for the Install click
+                if esp_formatted {
+                    self.timed("boot loader (bootctl)", |me| me.bootctl())?;
+                    self.loader_settings(false)?;
+                }
+                self.initramfs(work.encrypted, vec![])?;
+                self.ukis_made(&ukis)?;
+                secure_boot
+            }
+        })
+    }
+
+    /// The new system off the disk again, before it is made a second time: its encryption stays open, and nothing is formatted
+    /// that is still mounted anywhere here.
+    pub(crate) fn take_off(&mut self, work: &Work) -> R<()> {
+        // GRUB: the install key went into the new system
+        let key = self.t("/crypto_keyfile.bin");
+        if work.encrypted && self.os.boot_loader == Loader::Grub {
+            py::makedirs(&self.host.keys)?;
+            py::chmod(&self.host.keys, 0o700)?;
+            std::fs::copy(&key, self.key_file()).map_err(|e| py::oserror(&e, &key))?;
+            py::chmod(&self.key_file(), 0o400)?;
+        }
+        let target = self.os.target.clone();
+        // as in unmount_all: never through a bind to the live system's own mounts
+        let off = self.run(&strings(&["mount", "--make-rslave", &target]), None, false)?.code == 0
+            && self.run(&strings(&["umount", "-R", &target]), None, false)?.code == 0;
+        let mounts = self.run(&strings(&["findmnt", "-rno", "SOURCE"]), None, false)?;
+        let mut mounted = mounts.stdout.lines().map(|l| l.split('[').next().unwrap_or(l).trim());
+        let formatted: Vec<&str> = work.uses.iter().filter(|u| u.2.is_some()).filter_map(|u| u.0.as_str()).collect();
+        if !off || mounts.code != 0 || mounted.any(|m| formatted.contains(&m)) {
+            return stop(
+                "the updates broke off, and the unfinished system is still in use, so it cannot be set up again without them: \
+                 restart the computer from the install medium and install again",
+            );
+        }
+        self.bound = false;
+        self.mounted.clear();
+        Ok(())
     }
 
     /// The install: `p` is the plan, or a two-part plan's first part (the disk and what the pages before it chose); `rest`
@@ -2320,57 +2489,14 @@ fi
         } else {
             self.say("INFO", "not encrypted (as chosen)")?;
         }
-        self.step(4)?;
-        let fstab = self.format_and_mount(&plan)?;
-        self.step(5)?;
-        self.copy_system()?;
-        self.step(6)?;
-        self.bind_mounts()?;
-        self.write_fstab(&fstab)?;
-        // systemd-boot's command line, before anything in the new system can build a start-up image
-        if self.os.boot_loader == Loader::SystemdBoot {
-            let btrfs = plan.iter().any(|u| u.1 == "/" && u.2.as_deref() == Some("btrfs"));
-            self.kernel_cmdline(&arg(&root)?, btrfs, encrypted)?;
-        }
-        self.set_up_system(p)?;
-        if encrypted {
-            self.encryption_setup(&arg(&root_part)?)?;
-        }
-        self.step(7)?;
-        // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
-        let esp_formatted = plan.iter().find(|u| u.1 == ESP_ROLE).is_some_and(|u| u.2.is_some());
-        let root_fs = plan.iter().find(|u| u.1 == "/").and_then(|u| u.2.clone()).unwrap_or_default();
-        let crypt_fs = encrypted.then_some(root_fs.as_str());
-        let secure_boot = match self.os.boot_loader {
-            Loader::Grub => {
-                let crypt_uuid = self.uuid_of(&arg(&root_part)?)?;
-                self.uuid_of(&arg(&root)?)?;
-                // Secure Boot (YGG-296): decided here, before GRUB is installed, since GRUB's options depend on it; an OS that
-                // does not ask for it hears nothing and installs as before
-                let secure_boot = self.secure_boot_decision(crypt_fs)?;
-                let loader = self.grub_settings(encrypted, &crypt_uuid, esp_formatted, secure_boot)?;
-                self.initramfs(encrypted, loader)?;
-                secure_boot
-            }
-            Loader::SystemdBoot => {
-                // Secure Boot (YGG-455): decided before systemd-boot reaches the EFI partition, so a loader found there now is
-                // another system's; what it signs waits for the Install click (step 9), after the program is on the EFI
-                // partition and checked
-                let secure_boot = self.secure_boot_decision(crypt_fs)?;
-                let ukis = self.uki_presets()?;
-                // only onto an EFI partition made or formatted now; one kept as it is waits for the Install click
-                if esp_formatted {
-                    self.timed("boot loader (bootctl)", |me| me.bootctl())?;
-                    self.loader_settings(false)?;
-                }
-                self.initramfs(encrypted, vec![])?;
-                self.ukis_made(&ukis)?;
-                secure_boot
-            }
-        };
+        let work = Work { uses: plan, root, root_part, encrypted };
+        let esp_formatted = work.esp_formatted();
+        let secure_boot = self.new_system(p, &work, None)?;
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
         let p = &rest(self)?;
+        self.end_updates();
         self.step(FOLLOWED_STEP)?;
+        self.install_updates(p, &work, secure_boot)?;
         self.stretch(ACCOUNT_DONE, "setting up your account")?;
         self.timed("account", |me| me.set_up_account(p))?;
         self.stretch(OTHERS_REMOVED, "setting up the browsers")?;
@@ -2386,7 +2512,7 @@ fi
         if !self.os.boot_files_from_medium.is_empty() {
             self.timed("boot files from the install medium", |me| me.boot_files_from_medium())?;
         }
-        let esp = plan.iter().find(|u| u.1 == ESP_ROLE).map(|u| arg(&u.0)).transpose()?.unwrap_or_default();
+        let esp = work.uses.iter().find(|u| u.1 == ESP_ROLE).map(|u| arg(&u.0)).transpose()?.unwrap_or_default();
         match self.os.boot_loader {
             Loader::Grub => {
                 // Windows on the EFI partition kept: its entry, before the menu that lists it
@@ -2416,7 +2542,7 @@ fi
         // systemd-boot: the install key's slot goes at the end of step 9, after the boot entry and the signatures and before the
         // OS's last checks: from here on only the password opens the disk
         if encrypted && self.os.boot_loader == Loader::SystemdBoot {
-            self.remove_install_key(&arg(&root_part)?)?;
+            self.remove_install_key(&arg(&work.root_part)?)?;
         }
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
@@ -2450,12 +2576,14 @@ pub(crate) fn write_bytes(path: &str, data: &[u8]) -> R<()> {
     std::fs::write(path, data).map_err(|e| py::oserror(&e, path))
 }
 
-/// A program's own arguments, without the chroot and search path around it (`inside_argv`).
+/// A program's own arguments, without the chroot and search path around it (`inside_argv`), nor the namespaces.
 fn own_argv(argv: &[String]) -> &[String] {
-    if argv.first().map(String::as_str) == Some("chroot") {
-        argv.get(4..).unwrap_or(&[])
+    let own = if argv.first().map(String::as_str) == Some("chroot") { argv.get(4..).unwrap_or(&[]) } else { argv };
+    if own.first().map(String::as_str) == Some("unshare") {
+        let program = own.iter().skip(1).position(|a| !a.starts_with("--")).map_or(own.len(), |n| n + 1);
+        &own[program..]
     } else {
-        argv
+        own
     }
 }
 
@@ -2624,7 +2752,7 @@ fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d:
 
 /// A keyring folder copied with its modes (gnupg's private-keys-v1.d is 700, its keys 600): folders and files only, never the
 /// agent's sockets or a link.
-fn copy_keyring(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn copy_keyring(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir(dst)?;
     for e in std::fs::read_dir(src)? {

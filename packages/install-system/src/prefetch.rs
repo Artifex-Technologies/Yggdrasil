@@ -102,7 +102,7 @@ enum Got {
 }
 
 impl Ctx<'_> {
-    fn pacman(&self, dir: &str, args: &[&str]) -> Vec<String> {
+    pub(crate) fn pacman(&self, dir: &str, args: &[&str]) -> Vec<String> {
         let mut v: Vec<String> = ["nice", "-n", "19", "ionice", "-c", "3", "pacman", "--noconfirm"].iter().map(|s| s.to_string()).collect();
         for (k, p) in [("--config", "pacman.conf"), ("--dbpath", "db"), ("--cachedir", "pkg"), ("--logfile", "pacman.log")] {
             v.push(k.into());
@@ -115,7 +115,8 @@ impl Ctx<'_> {
     /// The private database: the live system's installed list as it is (linked, never written), and its package lists copied
     /// the first time (the medium's, as the install starts from them), each with its time (yggdrasil_updates::copy_list), so
     /// that the `-Sy` fallback fetches every list the mirrors have a newer one of (a copy dated now would be "up to date").
-    fn prefetch_db(&mut self, dir: &str) -> R<()> {
+    /// `conf` makes its pacman.conf from the live system's.
+    pub(crate) fn private_db(&mut self, dir: &str, conf: &dyn Fn(&str) -> String) -> R<()> {
         let db = py::join(dir, "db");
         py::makedirs(&py::join(&db, "sync"))?;
         py::makedirs(&py::join(dir, "pkg"))?;
@@ -132,8 +133,8 @@ impl Ctx<'_> {
                 }
             }
         }
-        let conf = py::read_text(&self.host.pacman_conf).unwrap_or_default();
-        py::write_text(&py::join(dir, "pacman.conf"), &one_download(&conf))
+        let live = py::read_text(&self.host.pacman_conf).unwrap_or_default();
+        py::write_text(&py::join(dir, "pacman.conf"), &conf(&live))
     }
 
     /// Room on the live system for `bytes` more.
@@ -176,7 +177,7 @@ impl Ctx<'_> {
             self.say("DONE", "")?;
             return Ok(0);
         }
-        self.prefetch_db(dir)?;
+        self.private_db(dir, &one_download)?;
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         // as the install's pacman -S would, with the medium's lists
         let mut args = vec!["-Sp", "--print-format", "%r/%n %s"];
@@ -233,30 +234,38 @@ impl Ctx<'_> {
     /// Before the install's own pacman: the packages fetched beforehand go into the new system's package cache, where pacman
     /// takes them (checking each one's signature) instead of downloading them again.
     pub fn use_prefetched(&mut self) -> R<()> {
-        let from = py::join(&self.host.prefetch, "pkg");
-        if !py::isdir(&from) {
+        let n = self.copy_prefetched(&format!("{}/var/cache/pacman/pkg", self.os.target))?;
+        if n == 0 {
             return Ok(());
-        }
-        let to = format!("{}/var/cache/pacman/pkg", self.os.target);
-        let files: Vec<String> = py::listdir(&from)?.into_iter().filter(|f| f.contains(".pkg.tar.") && !f.ends_with(".part")).collect();
-        if files.is_empty() {
-            return Ok(());
-        }
-        py::makedirs(&to)?;
-        let mut n = 0;
-        for f in &files {
-            let src = py::join(&from, f);
-            // plain files only: never a link out of the folder
-            if std::fs::symlink_metadata(&src).is_ok_and(|m| m.file_type().is_file()) {
-                std::fs::copy(&src, py::join(&to, f)).map_err(|e| py::oserror(&e, f))?;
-                n += usize::from(!f.ends_with(".sig"));
-            }
-            self.still_working()?;
         }
         self.say(
             "INFO",
             &if n == 1 { "1 package was fetched beforehand".to_string() } else { format!("{n} packages were fetched beforehand") },
         )
+    }
+
+    /// The packages fetched beforehand into the folder `to`; how many.
+    pub(crate) fn copy_prefetched(&mut self, to: &str) -> R<usize> {
+        let from = py::join(&self.host.prefetch, "pkg");
+        if !py::isdir(&from) {
+            return Ok(0);
+        }
+        let files: Vec<String> = py::listdir(&from)?.into_iter().filter(|f| f.contains(".pkg.tar.") && !f.ends_with(".part")).collect();
+        if files.is_empty() {
+            return Ok(0);
+        }
+        py::makedirs(to)?;
+        let mut n = 0;
+        for f in &files {
+            let src = py::join(&from, f);
+            // plain files only: never a link out of the folder
+            if std::fs::symlink_metadata(&src).is_ok_and(|m| m.file_type().is_file()) {
+                std::fs::copy(&src, py::join(to, f)).map_err(|e| py::oserror(&e, f))?;
+                n += usize::from(!f.ends_with(".sig"));
+            }
+            self.still_working()?;
+        }
+        Ok(n)
     }
 }
 

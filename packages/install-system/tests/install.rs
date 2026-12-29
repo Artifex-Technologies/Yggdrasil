@@ -3,7 +3,7 @@
 
 mod fake;
 
-use fake::{manual_plan, plain, plan, plan_with, Disk, Live, ACCOUNT_PW, DISK_PW};
+use fake::{first_part, manual_plan, plain, plan, plan_with, sd_beside_windows, Disk, Live, ACCOUNT_PW, DISK_PW};
 
 const DISK_TOOLS: [&str; 11] =
     ["wipefs", "sfdisk", "blkdiscard", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount", "ntfsresize"];
@@ -619,19 +619,6 @@ fn step_one_says_secure_boots_state_and_installs_the_same_either_way() {
         runs.push(f.calls.iter().map(|(a, _)| a.join(" ").replace(&live.dir.path(""), "LIVE/")).collect::<Vec<_>>());
     }
     assert!(runs.windows(2).all(|w| w[0] == w[1]), "the same install whatever Secure Boot's state");
-}
-
-/// D1 of the faster install: the Disk page's confirmation sends the first part, steps 1 to 7 run while the person answers the
-/// rest, and Install sends the whole plan.
-fn first_part(full: &str) -> String {
-    use install_system::pyjson::{Dict, Py};
-    let p = install_system::pyjson::loads(full, 20).unwrap();
-    let mut first = Dict::default();
-    for (k, v) in p.as_dict().unwrap().iter().filter(|(k, _)| *k != "user" && *k != "hostname") {
-        first.insert(k.clone(), v.clone());
-    }
-    first.insert("stage".into(), Py::Str("disk".into()));
-    Py::Dict(first).dumps()
 }
 
 #[test]
@@ -3132,23 +3119,6 @@ fn only_an_entry_on_our_efi_partition_is_left_as_it_is() {
     assert!(f.nvram_writes().is_empty());
     assert_eq!(f.nvram, before);
     assert!(f.out.contains(&format!("INFO the firmware already has a boot entry for {SD_ENTRY}: left as it is")), "{:?}", f.out);
-}
-
-/// The plan the window makes beside Windows for an OS on systemd-boot: Windows' EFI partition kept, a new 1 GiB boot partition
-/// and / after it, in the free space.
-fn sd_beside_windows() -> String {
-    manual_plan(&[
-        (
-            "create",
-            r#"[{"id": "1", "start": 322122547200, "size": 1073741824, "kind": "xbootldr"},
-                {"id": "2", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#,
-        ),
-        (
-            "use",
-            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:1", "mount": "/boot", "format": "vfat"},
-                {"part": "new:2", "mount": "/", "format": "btrfs"}]"#,
-        ),
-    ])
 }
 
 /// Beside Windows: the boot partition (XBOOTLDR) and / are the only partitions made; Windows' EFI partition is /efi and gets

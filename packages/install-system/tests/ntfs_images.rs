@@ -61,6 +61,10 @@ struct Files {
 }
 
 impl System for Files {
+    fn beside(&mut self, _: &[String]) -> R<Box<dyn install_system::sys::Beside>> {
+        unreachable!()
+    }
+
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output> {
         guard(&self.dir, argv);
         Real.run(argv, stdin)
@@ -154,6 +158,7 @@ fn host(dir: &Path) -> Host {
         resolv_conf: at("resolv.conf"),
         nm_connections: at("nm"),
         prefetch: at("prefetch"),
+        updates: at("updates"),
         pacman_db: at("pacman"),
         pacman_conf: at("pacman.conf"),
         copytoram: at("copytoram"),

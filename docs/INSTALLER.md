@@ -95,6 +95,10 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
 
     ![The Summary page while the system is still copied](../assets/screenshots/installer-summary-started.png)
 
+    ![The Install click while updates are still on their way](../assets/screenshots/installer-summary-updates.png)
+
+    ![Waiting for the updates](../assets/screenshots/installer-summary-updates-waiting.png)
+
     ![The Installing page](../assets/screenshots/installer-installing.png)
 
     ![The Done page](../assets/screenshots/installer-done.png)
@@ -136,6 +140,7 @@ integration file and
 | `min_size_gb` | the smallest disk | 30 |
 | `browsers`, `extras` | the lists for the Browsers and optional-parts pages (below; the window reads them too) | no such page |
 | `prefetch` | `yes`: the window runs `COMMAND --prefetch` (with pkexec) while the person chooses, once online (below) | nothing is fetched beforehand |
+| `updates` | `yes`: while the install goes on, the updates since the medium was made are fetched onto the new disk (below) and installed after the Install click when all of them are in | no updates are fetched |
 | `check_medium` | `yes`: the window runs `COMMAND --check-medium` (with pkexec) as it opens: the medium's image is read and checked while the person chooses (below) | the medium is not checked |
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
@@ -664,6 +669,50 @@ yet.
   The install copies what is there (plain package and signature files only, never a link or a half download) into the new
   system's `/var/cache/pacman/pkg` before its own pacman runs, which takes them (checking each signature, as always) instead
   of downloading them again.
+- `COMMAND --updates` is started by the install itself (when the integration says `updates = yes`), once the new system's file
+  systems are mounted at the end of step 4, and ended before step 8 or before a stopped install unmounts the disk. It fetches
+  what `pacman -Su` and the chosen packages would take, with fresh lists, under `nice -n 19 ionice -c 3`, into the new
+  system's `/var/cache/yggdrasil-install-updates`, with a private database and pacman.conf beside the packages and a private
+  copy of the live system's keyring in `/run/yggdrasil-install/updates`. What is not complete by the Install click
+  is deleted.
+  - Its standard input has the choices on the first line, as for `--prefetch`, and a second line once step 6 is done: from then
+    on the list is worked out against the new system's own package database, without what step 6 removed. When its standard
+    input closes, it ends at once. A later line may have the choices again: the browsers and optional parts are chosen after the
+    Disk page. The window sends them to the install as `{"stage": "choices", "browsers": [...], "extras": [...]}` before the
+    whole plan, but only once the install has said an `UPDATES` line, so an older install program never gets a line it does not
+    know. What they need more is fetched, too; meanwhile the updates that were ready stay ready. What `--prefetch` had already
+    fetched is used, and the window does not run it while the updates are fetched.
+  - It runs in a process namespace of its own (`unshare --pid`). pacman's downloader and gpg-agent go on after a pacman that is
+    ended, and would keep the new disk busy; in the namespace they end with it.
+  - The keyring packages come first, and their keys go into the private keyring: a package signed with a key newer than the
+    medium would otherwise fail its check. Then all others, the smallest first, at most ten and 128 MB at a time (a bigger
+    package alone). At the end `pacman -Suw` checks all of them once more as one update.
+  - It fetches nothing before the live system's keyring is made, on a metered connection, or when the packages do not fit
+    with 2 GB to spare; until the end of step 6 the installed size of the live system counts as taken. A download that fails
+    is tried three times, ten seconds apart.
+  - It says `UPDATES n total bytes total_bytes` (packages and bytes that are in; also every two seconds while pacman loads),
+    then `UPDATES READY` or `UPDATES OFF why`. The install says `UPDATES 0 0 0 0` when it starts it, and `UPDATES INSTALLED`
+    once they are in the new system. The window shows how far they are on the Summary. When some are still missing at the
+    Install click, it asks: how much is left and about how long that takes at the speed of the last half minute, and **Wait for
+    the updates** or **Install now, update after the first start**. While it waits, that second way stays open; the install begins
+    by itself when they are ready or cannot be had. The install program notices nothing of it: it gets the whole plan later. The
+    Done page says in one line whether they are in. `--demo summary-updates` and `summary-updates-waiting` show the question.
+    Tests: `the_install_click_waits_for_updates_only_when_it_is_asked_to`, `enter_never_skips_the_updates`,
+    `choices_made_later_are_fetched_too`.
+  - After `UPDATES READY` the updates go into the new system as the first thing of step 8. What was not chosen is removed, then
+    one `pacman -Su` runs in the new system with the chosen browsers, the fetched lists and the private keyring, in an empty
+    network namespace: all of the updates or none. The packages of chosen optional parts, which are installed at the first
+    login, stay in pacman's cache; the rest is deleted.
+  - Afterwards every kernel's start-up image is checked: its kernel copy is the installed kernel, the image was made after the
+    update, and a unified kernel image names that kernel's version (`.uname`). So is systemd-boot on an EFI partition made by
+    this install, or GRUB's modules. pacman ends with 0 when one of its hooks fails, so its exit code says nothing about them.
+    What does not fit is made once more as in step 7.
+  - When pacman stops before its first change, the install goes on with the system as it is on the medium. When it breaks off
+    after that, or the start-up files still do not fit, the new system is unmounted and steps 4 to 7 run again without the
+    updates, with the partitions, the open encryption and the Secure Boot decision of the first time; an EFI partition that is
+    kept stays as it is. Either way one `WARN` line says that the updates are left for after the first start, and the window's
+    progress stays in step 8. If something still has the disk mounted, or the medium cannot be read any more, the install stops
+    with that reason before it formats anything.
 - `COMMAND --check-medium` (as root, when the integration says `check_medium = yes`; the window starts it as it opens and
   closes its standard input when it closes, which stops it; what it writes on standard output and standard error goes into
   the installer's log as `check-medium: ...` and `check-medium stderr: ...`, and when it fails the Summary says why in a quiet
@@ -1372,7 +1421,11 @@ for a test on real hardware.
 
 For timing and testing the install in a virtual machine only. `yggdrasil-install-system --unattended` reads a whole plan (the
 same JSON the window sends, without `"stage"`) from a drive of its own and gives it to the same program as if it had come on
-standard input: the same checks, steps, programs and files, no second install path. It refuses, with one `ERROR` line and
+standard input: the same checks, steps, programs and files, no second install path. When the OS asks for updates (`updates =
+yes`, above), nobody is there to answer the window's question, so the install waits for them by itself, for at most 30 minutes,
+and goes on without them after that. The plan may say `"updates": false` (none are fetched) or `"updates": true` (they are
+fetched on a metered connection, too); it cannot turn them on for an OS that does not ask for them. Tests:
+`an_unattended_install_waits_for_the_updates_but_not_forever`, `a_plan_says_whether_an_unattended_install_gets_updates`. It refuses, with one `ERROR` line and
 nothing run, unless all of these hold:
 
 - the kernel command line has the word `yggdrasil.install=unattended`;

@@ -261,6 +261,10 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
             }
         }
     }
+    // an unattended install's word on the updates since the medium was made (updates.rs); the window asks at the Install click
+    if !matches!(p.at("updates"), Py::None | Py::Bool(_)) {
+        return Some("the updates are neither chosen nor left out (true or false)".into());
+    }
     // the desktop's layout (the Appearance page): macos or windows
     if let Some(v) = p.get("layout") {
         if !v.as_str().is_some_and(|l| yggdrasil_conf::DesktopLayout::parse(l).is_some()) {

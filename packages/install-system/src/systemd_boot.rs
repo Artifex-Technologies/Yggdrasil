@@ -31,6 +31,7 @@
 
 use std::io::Write;
 
+use crate::conf::Loader;
 use crate::install::{stop, strings, write_bytes, Ctx};
 use crate::py::{self, read_text, R};
 
@@ -194,6 +195,21 @@ impl Ctx<'_> {
         Ok(ukis)
     }
 
+    /// The start-up image of kernel BASE as its preset names it: the UKI, or on GRUB the initramfs.
+    pub(crate) fn image_of(&self, base: &str) -> String {
+        let preset = read_text(&self.t(&format!("/etc/mkinitcpio.d/{base}.preset"))).unwrap_or_default();
+        match self.os.boot_loader {
+            Loader::SystemdBoot => preset_value(&preset, "default_uki").unwrap_or_else(|| format!("{UKIS}/{}-{base}.efi", self.os.id)),
+            Loader::Grub => preset_value(&preset, "default_image").unwrap_or_else(|| format!("/boot/initramfs-{base}.img")),
+        }
+    }
+
+    /// Whether systemd-boot's program on the EFI partition is the new system's.
+    pub(crate) fn loader_is_the_packages(&self) -> bool {
+        let on_esp = std::fs::read(format!("{}/{ON_ESP}", self.t(self.layout.esp))).ok();
+        on_esp.is_some() && on_esp == std::fs::read(self.t(self.source())).ok()
+    }
+
     /// After the builds: every preset has its UKI. One whose PRESETS leaves out `default` builds none, and mkinitcpio still
     /// exits 0, as it does for one that names none on an OS without a hook that makes it: the new system would not be in the
     /// menu.
@@ -307,8 +323,7 @@ impl Ctx<'_> {
     /// once, as loader/loader.conf.before-<id>.
     pub(crate) fn loader_settings(&mut self, kept: bool) -> R<()> {
         let esp = self.t(self.layout.esp);
-        let on_esp = std::fs::read(format!("{esp}/{ON_ESP}")).ok();
-        if on_esp.is_none() || on_esp != std::fs::read(self.t(self.source())).ok() {
+        if !self.loader_is_the_packages() {
             return stop(format!("systemd-boot is not on the EFI partition: {ON_ESP} is missing there, or is not the new system's"));
         }
         let id = self.os.id.clone();
@@ -328,6 +343,29 @@ impl Ctx<'_> {
         }
         Ok(())
     }
+}
+
+/// The kernel version a UKI says it was made for (its `.uname` section), read from the file's headers and that section only.
+/// None for a file that is no UKI or does not say.
+pub(crate) fn uname_of(path: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::File::open(path).ok()?;
+    let mut head = vec![0; 4096];
+    let n = file.read_at(&mut head, 0).ok()?;
+    head.truncate(n);
+    let u16_at = |at: usize| Some(usize::from(u16::from_le_bytes(head.get(at..at + 2)?.try_into().ok()?)));
+    let u32_at = |at: usize| usize::try_from(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?)).ok();
+    let pe = u32_at(0x3c)?;
+    if head.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
+        return None;
+    }
+    let (sections, table) = (u16_at(pe + 6)?, pe + 24 + u16_at(pe + 20)?);
+    let at = (0..sections).map(|i| table + 40 * i).find(|at| head.get(*at..at + 8) == Some(b".uname\0\0".as_slice()))?;
+    // the text's length, which the file pads to a whole block
+    let mut text = vec![0; u32_at(at + 8)?.min(u32_at(at + 16)?).min(256)];
+    file.read_exact_at(&mut text, u32_at(at + 20)? as u64).ok()?;
+    let text = String::from_utf8(text).ok()?;
+    Some(text.trim_end_matches(['\0', '\n']).to_string())
 }
 
 /// A preset's `key=value` (the last one, as bash leaves it), without its quotes; None when it has none or it is empty.

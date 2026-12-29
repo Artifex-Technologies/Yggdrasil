@@ -35,6 +35,16 @@ pub struct Output {
     pub stderr: String,
 }
 
+/// A program running beside this one (`System::beside`).
+pub trait Beside: Send {
+    /// A line on its standard input. Nothing happens when it has ended.
+    fn tell(&mut self, line: &str);
+    /// Whether it still runs.
+    fn runs(&mut self) -> bool;
+    /// Closes its standard input and waits until it has ended.
+    fn end(&mut self);
+}
+
 /// No program reads this one's standard input, through which the rest of a two-part plan comes: it has its own (`run`'s `stdin`) or
 /// /dev/null.
 pub trait System {
@@ -52,6 +62,9 @@ pub trait System {
         quiet_ms: Option<u64>,
         line: &mut dyn FnMut(Option<&str>) -> R<Option<String>>,
     ) -> R<(i32, String)>;
+    /// Starts a program that runs beside this one: it prints where this one prints, and it has to end when its standard input
+    /// closes (which it also does when this program is killed).
+    fn beside(&mut self, argv: &[String]) -> R<Box<dyn Beside>>;
     fn sleep_ms(&mut self, ms: u64);
     /// From now on this program (its thread) runs at the lowest priority: nice 19 and the idle I/O class.
     fn lower_priority(&mut self);
@@ -167,6 +180,28 @@ fn run_one(argv: &[String], stdin: Option<&str>) -> R<Output> {
     Ok(Output { code: exit_code(out.status), stdout, stderr })
 }
 
+struct Running {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+}
+
+impl Beside for Running {
+    fn tell(&mut self, line: &str) {
+        if let Some(input) = &mut self.input {
+            let _ = writeln!(input, "{line}");
+        }
+    }
+
+    fn runs(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn end(&mut self) {
+        self.input = None;
+        let _ = self.child.wait();
+    }
+}
+
 impl System for Real {
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output> {
         run_one(argv, stdin)
@@ -265,6 +300,12 @@ impl System for Real {
         let err = universal(&decode(&errors.join().unwrap_or_default())?);
         let status = child.wait().map_err(|e| oserror(&e, &argv[0]))?;
         Ok((exit_code(status), err))
+    }
+
+    fn beside(&mut self, argv: &[String]) -> R<Box<dyn Beside>> {
+        let mut child = command(argv)?.stdin(Stdio::piped()).spawn().map_err(|e| oserror(&e, &argv[0]))?;
+        let input = child.stdin.take();
+        Ok(Box::new(Running { child, input }))
     }
 
     fn sleep_ms(&mut self, ms: u64) {
@@ -383,6 +424,20 @@ impl System for Real {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whether_a_program_beside_this_one_still_runs() {
+        let mut cat = Real.beside(&["cat".to_string()]).unwrap();
+        assert!(cat.runs());
+        cat.end();
+        assert!(!cat.runs());
+        // one that ends by itself, its input still open
+        let mut short = Real.beside(&["true".to_string()]).unwrap();
+        while short.runs() {
+            Real.sleep_ms(5);
+        }
+        short.end();
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -516,5 +571,24 @@ mod tests {
         assert_eq!(short, Head { bytes: b"HIBR".to_vec(), code: Some(3), stderr: "oops\n".into() });
         let nothing = Real.first_bytes(&argv(&["cat"]), 16).unwrap();
         assert_eq!((nothing.bytes.len(), nothing.code), (0, Some(0)), "stdin is /dev/null");
+    }
+
+    /// Lines reach a program beside this one, and `end` closes its input and waits for it.
+    #[test]
+    fn a_program_beside_this_one() {
+        let file = std::env::temp_dir().join(format!("install-system-beside-{}", std::process::id()));
+        let mut running =
+            Real.beside(&argv(&["sh", "-c", "cat > \"$1\"; sleep 0.2; echo ended >> \"$1\"", "sh", file.to_str().unwrap()])).unwrap();
+        running.tell("one");
+        running.tell("two");
+        running.end();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\nended\n");
+        // one that has ended already: a line for it is no reason to stop
+        let mut gone = Real.beside(&argv(&["true"])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        gone.tell("nobody reads this");
+        gone.end();
+        std::fs::remove_file(&file).unwrap();
+        assert!(Real.beside(&argv(&["/nonexistent/program"])).is_err());
     }
 }
