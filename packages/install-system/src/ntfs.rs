@@ -32,8 +32,8 @@ pub const HIBERFILE: &str = "hiberfil.sys";
 /// How much of it libntfs-3g reads: shorter is "hibernated" too.
 pub const HIBERFILE_HEADER: usize = 4096;
 /// How much of the journal is read: its two restart pages are at the start, the second one system page in (4 KiB on a PC;
-/// read so far that one of up to 64 KiB is found too).
-pub const JOURNAL_READ: usize = 64 * 1024 + 512;
+/// read so far that both are whole with pages of 64 KiB, the largest that Windows has had).
+pub const JOURNAL_READ: usize = 2 * 64 * 1024;
 
 /// What the root side found on an NTFS partition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -395,8 +395,8 @@ fn restart_page(log: &[u8], pos: usize) -> Option<(i64, bool, bool)> {
 
 /// The start of the journal ($LogFile, its first `JOURNAL_READ` bytes, or all of it when it is shorter), as libntfs-3g's
 /// ntfs_check_logfile reads it: restart pages looked for at 0, 512, 1024, ... (the second one a system page in), the newer of
-/// two by its LSN, version 2.0 before cleanliness. A journal of 4 KiB pages has both restart pages in what is read, so it is
-/// read as libntfs-3g reads it; positions past `JOURNAL_READ` (128 KiB and on) are not looked at, where libntfs-3g goes on to
+/// two by its LSN, version 2.0 before cleanliness. A journal of pages up to 64 KiB has both restart pages in what is read, so it
+/// is read as libntfs-3g reads it; positions past `JOURNAL_READ` (128 KiB and on) are not looked at, where libntfs-3g goes on to
 /// the journal's end while every position so far was empty.
 pub fn journal(log: &[u8]) -> Journal {
     // shorter than what is read: smaller than two restart pages and 48 log pages of 4 KiB, "$LogFile is too small"

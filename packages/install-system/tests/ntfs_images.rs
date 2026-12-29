@@ -247,7 +247,7 @@ fn the_states_windows_leaves_read_as_libntfs_3g_reads_them() {
     let mut f = Files::new(&dir);
     let (clean, _) = windows(&mut f, "clean.img");
     let journal_len = f.cat(&["-i", "2", &clean]).len();
-    assert!(journal_len >= 64 * 1024, "mkntfs's journal is {journal_len} bytes");
+    assert!(journal_len >= 128 * 1024, "mkntfs's journal is {journal_len} bytes");
 
     // shut down: what --probe gives the window
     let n = f.state(&clean);
@@ -269,9 +269,17 @@ fn the_states_windows_leaves_read_as_libntfs_3g_reads_them() {
         j[4096 + 4 * 512 - 2] = 7;
         j
     };
+    let second_unclean = {
+        let size = 64 * 1024;
+        let mut j = fake::journal_of_pages(size, journal_len, (1, 1), true);
+        j[size..2 * size].copy_from_slice(&fake::journal_of_pages(size, journal_len, (1, 1), false)[size..2 * size]);
+        let area = usize::from(u16::from_le_bytes([j[24], j[25]]));
+        j[size + area..size + area + 8].copy_from_slice(&0x2000i64.to_le_bytes());
+        j
+    };
     // what Windows left, how it is made in an image, what ntfs_state says, ntfs-3g.probe's exit code
     type Case = (&'static str, Box<dyn Fn(&mut Files, &str)>, Option<String>, i32);
-    let cases: [Case; 6] = [
+    let cases: [Case; 8] = [
         (
             "shut down, its journal as Windows leaves it",
             Box::new(move |f, v| put(f, v, &fake::journal(journal_len, (1, 1), true), "2", true)),
@@ -289,6 +297,18 @@ fn the_states_windows_leaves_read_as_libntfs_3g_reads_them() {
         (
             "not shut down properly",
             Box::new(move |f, v| put(f, v, &fake::journal(journal_len, (1, 1), false), "2", true)),
+            Some(Refusal::Unclean.words()),
+            15,
+        ),
+        (
+            "shut down, by a Windows of 64 KiB memory pages",
+            Box::new(move |f, v| put(f, v, &fake::journal_of_pages(64 * 1024, journal_len, (1, 1), true), "2", true)),
+            None,
+            0,
+        ),
+        (
+            "not shut down properly by such a one: its second restart page, the newer, says so",
+            Box::new(move |f, v| put(f, v, &second_unclean, "2", true)),
             Some(Refusal::Unclean.words()),
             15,
         ),

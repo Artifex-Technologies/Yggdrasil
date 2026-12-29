@@ -88,20 +88,27 @@ pub struct Ntfs {
 /// A journal ($LogFile) of `len` bytes as Windows leaves it: two restart pages (4 KiB each, version `major`.`minor`, one
 /// client in use, marked clean or not), the rest emptied (0xFF). The pages are byte for byte those of ntfs.rs's tests, which
 /// ntfs-3g.probe read the same way in an image (tests/ntfs_images.rs writes them into real ones).
-pub fn journal(len: usize, (major, minor): (u16, u16), clean: bool) -> Vec<u8> {
+pub fn journal(len: usize, version: (u16, u16), clean: bool) -> Vec<u8> {
+    journal_of_pages(4096, len, version, clean)
+}
+
+/// The same from a Windows whose memory pages are `size` bytes, a restart page's size.
+pub fn journal_of_pages(size: usize, len: usize, (major, minor): (u16, u16), clean: bool) -> Vec<u8> {
+    let blocks = size / 512;
     let page = |lsn: i64| {
-        let mut b = vec![0u8; 4096];
+        // the restart area begins after the update sequence: its number and two bytes for each 512
+        let ra = (0x1E + 2 * (1 + blocks)).next_multiple_of(8).max(0x30);
+        let mut b = vec![0u8; size];
         let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
         put(0, b"RSTR");
         put(4, &0x1Eu16.to_le_bytes());
-        put(6, &9u16.to_le_bytes());
-        put(16, &4096u32.to_le_bytes());
+        put(6, &(1 + blocks as u16).to_le_bytes());
+        put(16, &(size as u32).to_le_bytes());
         put(20, &4096u32.to_le_bytes());
-        put(24, &0x30u16.to_le_bytes());
+        put(24, &(ra as u16).to_le_bytes());
         put(26, &minor.to_le_bytes());
         put(28, &major.to_le_bytes());
         // the restart area: its LSN, one client (none free, the first in use), clean or not, the journal's size
-        let ra = 0x30;
         put(ra, &lsn.to_le_bytes());
         put(ra + 8, &1u16.to_le_bytes());
         put(ra + 10, &0xFFFFu16.to_le_bytes());
@@ -128,7 +135,7 @@ pub fn journal(len: usize, (major, minor): (u16, u16), clean: bool) -> Vec<u8> {
         }
         // the update sequence: number 1 at the end of each 512 bytes (the bytes it stands for are zero)
         put(0x1E, &1u16.to_le_bytes());
-        for i in 1..=8 {
+        for i in 1..=blocks {
             put(i * 512 - 2, &1u16.to_le_bytes());
         }
         b
@@ -142,7 +149,7 @@ pub fn journal(len: usize, (major, minor): (u16, u16), clean: bool) -> Vec<u8> {
 impl Ntfs {
     /// Windows shut down fully: no hibernation file, the journal emptied, nothing marked.
     pub fn clean(size: i128, used: i128, min: i128) -> Ntfs {
-        Ntfs { size, used, min, dirty: false, hiberfil: None, journal: vec![0xFF; 70_000], windows: true }
+        Ntfs { size, used, min, dirty: false, hiberfil: None, journal: vec![0xFF; 140_000], windows: true }
     }
 }
 
@@ -822,7 +829,7 @@ impl Fake {
                 }
                 n.size = new;
                 n.dirty = true;
-                n.journal = vec![0xFF; 70_000];
+                n.journal = vec![0xFF; 140_000];
                 out(0, &format!("{HEAD}{in_use}Schedule chkdsk for NTFS consistency check at Windows boot time ...\nSuccessfully resized NTFS on device '{dev}'.\n"), "")
             }
             _ => out(1, &format!("{HEAD}ntfsresize: unexpected\n"), ""),
