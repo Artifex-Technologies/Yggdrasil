@@ -35,12 +35,13 @@ pub struct Output {
     pub stderr: String,
 }
 
+/// No program reads this one's standard input, through which the rest of a two-part plan comes: it has its own (`run`'s `stdin`) or
+/// /dev/null.
 pub trait System {
-    /// subprocess.run(argv, input=stdin, capture_output=True, text=True): without `stdin` the program shares this one's (read
-    /// to its end by then).
+    /// subprocess.run(argv, input=stdin, capture_output=True, text=True)
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output>;
     /// Several jobs at the same time, each a list of programs run one after the other (the next only when the one before it
-    /// exited 0); waits for every job. The programs read nothing (standard input is /dev/null). Each job's outputs and time.
+    /// exited 0); waits for every job. Each job's outputs and time.
     fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>>;
     /// A program whose standard output is followed line by line: `line` gets each as it comes, and None each time `quiet_ms`
     /// went by without one (when given, YGG-280); what it gives back is printed there and then (as out() prints). Then its exit
@@ -70,8 +71,7 @@ pub trait System {
     /// partition kept as it is.
     fn fat_free(&mut self, dev: &str) -> Option<i128>;
     /// The first `n` bytes a program writes on its standard output, and no more: once they have come it is stopped (a file
-    /// of gigabytes is never read whole). It reads nothing (standard input is /dev/null). For ntfs.rs's look at the start of
-    /// Windows' hibernation file and journal.
+    /// of gigabytes is never read whole). For ntfs.rs's look at the start of Windows' hibernation file and journal.
     fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head>;
     fn euid(&mut self) -> u32;
     /// print(line, flush=True)
@@ -148,15 +148,10 @@ fn readable(pipe: &impl std::os::fd::AsRawFd, ms: u64) -> bool {
     }
 }
 
-/// One program, its output captured: `stdin` its text, or (None) this program's own standard input when `share`, else
-/// /dev/null.
-fn run_one(argv: &[String], stdin: Option<&str>, share: bool) -> R<Output> {
+/// One program, its output captured: `stdin` its text, or nothing to read.
+fn run_one(argv: &[String], stdin: Option<&str>) -> R<Output> {
     let mut c = command(argv)?;
-    let input = match stdin {
-        Some(_) => Stdio::piped(),
-        None if share => Stdio::inherit(),
-        None => Stdio::null(),
-    };
+    let input = if stdin.is_some() { Stdio::piped() } else { Stdio::null() };
     c.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().map_err(|e| oserror(&e, &argv[0]))?;
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
@@ -174,7 +169,7 @@ fn run_one(argv: &[String], stdin: Option<&str>, share: bool) -> R<Output> {
 
 impl System for Real {
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output> {
-        run_one(argv, stdin, true)
+        run_one(argv, stdin)
     }
 
     fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
@@ -186,7 +181,7 @@ impl System for Real {
                     let from = std::time::Instant::now();
                     let mut outputs = vec![];
                     for argv in &job {
-                        let r = run_one(argv, None, false)?;
+                        let r = run_one(argv, None)?;
                         let failed = r.code != 0;
                         outputs.push(r);
                         if failed {
@@ -210,7 +205,7 @@ impl System for Real {
         line: &mut dyn FnMut(Option<&str>) -> R<Option<String>>,
     ) -> R<(i32, String)> {
         let mut c = command(argv)?;
-        c.env("LC_ALL", "C.UTF-8").stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| oserror(&e, &argv[0]))?;
         let mut err_pipe = child.stderr.take().unwrap();
         let errors = std::thread::spawn(move || {
@@ -410,6 +405,37 @@ mod tests {
         assert_eq!(done[1].outputs.iter().map(|o| o.code).collect::<Vec<_>>(), [0, 1], "stopped at the failure");
         assert_eq!(done[2].outputs[0], Output { code: 0, stdout: String::new(), stderr: String::new() }, "stdin is /dev/null");
         assert!(done[0].ms >= 400);
+    }
+
+    /// The rest of a two-part plan, with the password, comes through this program's standard input while programs run: one that reads
+    /// gets nothing, and the plan arrives whole. (The test runs itself, to have an input of its own.)
+    #[test]
+    fn no_program_reads_the_plan() {
+        const PLAN: &str = "{\"password\": \"made up\"}\n";
+        const INSIDE: &str = "YGGDRASIL_TEST_PLAN_ON_STDIN";
+        if std::env::var_os(INSIDE).is_some() {
+            let cat = argv(&["cat"]);
+            let ran = Real.run(&cat, None).unwrap();
+            let mut lines = vec![];
+            let followed = Real.stream(&cat, Some(50), &mut |l| {
+                lines.extend(l.map(str::to_string));
+                Ok(None)
+            });
+            assert_eq!((ran.code, ran.stdout.as_str()), (0, ""), "run");
+            assert_eq!((followed.unwrap(), lines), ((0, String::new()), vec![]), "stream");
+            assert_eq!(Real.run(&cat, Some("its own")).unwrap().stdout, "its own");
+            let mut plan = String::new();
+            std::io::stdin().read_line(&mut plan).unwrap();
+            assert_eq!(plan, PLAN);
+            return;
+        }
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "sys::tests::no_program_reads_the_plan"]).env(INSIDE, "1");
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(PLAN.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// YGG-298: the window's end of standard output closed. A write that fails is not an error of the install: the first

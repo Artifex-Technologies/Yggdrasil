@@ -618,11 +618,13 @@ impl Store {
     /// question's first button, or with no question to the first caret in view, and Shift+Tab to the last place.
     pub fn key(&self, key: u32, shift: bool) -> ListKey {
         use crate::fylgja::{DOWN, ENTER, KP_ENTER, LEFT, RIGHT, SPACE, TAB, UP};
-        let stops: Vec<(u32, On)> = self.view.rows.iter().flat_map(Line::stops).collect();
+        // (the rows are as they were last laid out, which waits for the screen: one that was answered or put away since is no place to go)
+        let first = |rows: usize| self.view.rows.iter().take(rows).flat_map(Line::stops).filter(|s| self.get(s.0).is_some());
+        let stops: Vec<(u32, On)> = first(usize::MAX).collect();
         let to = |at: Option<usize>| at.and_then(|i| stops.get(i)).map_or(ListKey::Leave, |(id, on)| ListKey::Focus(*id, *on));
         let Some(at) = self.focus.and_then(|f| stops.iter().position(|s| *s == f)) else {
             let button = || stops.iter().position(|s| s.1 != On::Caret);
-            let in_view = || self.view.rows.iter().take(self.scroll.row).flat_map(Line::stops).count();
+            let in_view = || first(self.scroll.row).count();
             return match key {
                 _ if stops.is_empty() => ListKey::Nothing,
                 TAB if shift => to(Some(stops.len() - 1)),
@@ -1914,7 +1916,7 @@ pub fn draw_app_icon(
     paint::draw_text(pix, &fonts.bold, size * 0.5 * s, (x + size / 2.0) * s - lw / 2.0, (y + size / 2.0) * s, ink, &letter);
 }
 
-fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
+fn fit(font: &paint::Face, size: f32, text: &str, max: f32) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     crate::fylgja::fit(font, size, line, max)
 }
@@ -1924,7 +1926,7 @@ fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
 pub fn paint_lines(
     pix: &mut Pixmap,
     s: f32,
-    (font, size): (&ab_glyph::FontVec, f32),
+    (font, size): (&paint::Face, f32),
     (x, y): (f32, f32),
     lines: &[String],
     ink: Rgba,
@@ -2647,7 +2649,7 @@ impl Reply {
 }
 
 /// The end of `text` that fits in `max` physical pixels (a field shows the end of what is typed, where the caret is).
-fn tail_fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
+fn tail_fit(font: &paint::Face, size: f32, text: &str, max: f32) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut start = 0;
     while start < chars.len() && paint::text_width(font, size, &chars[start..].iter().collect::<String>()) > max {
@@ -3210,11 +3212,34 @@ pub mod tests {
     /// An open list whose rows are these, in this room: a notification's id (0: a heading of several), its height, whether it has a
     /// caret, and how many buttons.
     fn laid_out(rows: &[(u32, f32, bool, usize)], room: f32) -> Store {
-        let mut s = Store::default();
+        let ids = rows.iter().map(|r| r.0).filter(|id| *id > 0);
+        let mut s = Store { items: ids.map(|id| n(id, "App", "Title", 0)).collect(), ..Store::default() };
         let line =
             |r: &(u32, f32, bool, usize)| Line { id: Some(r.0).filter(|id| *id > 0), height: r.1, headed: false, caret: r.2, buttons: r.3 };
         s.place(rows.iter().map(line).collect(), room, false);
         s
+    }
+
+    /// A key that comes before the list is laid out without a question that was just answered goes to what is still there: the next
+    /// question, and stays there once it is laid out.
+    #[test]
+    fn a_key_goes_to_no_question_that_was_answered() {
+        use crate::fylgja::{DOWN, TAB};
+        let dir = std::env::temp_dir().join(format!("ygg-notify-gone-{}", std::process::id()));
+        let line = |id: u32| Line { id: Some(id), height: 86.0, headed: false, caret: false, buttons: 3 };
+        for key in [DOWN, TAB] {
+            let mut s = Store::load(Some(dir.join("n.json")));
+            [1, 2, 3].into_iter().for_each(|id| _ = s.add(question(id, "Firewall", 10 + u64::from(id), ":1.5")));
+            s.place(vec![line(3), line(2), line(1)], 400.0, false);
+            s.remove(3);
+            assert_eq!(s.key(key, false), ListKey::Focus(2, On::Button(0)));
+            s.go(2, On::Button(0));
+            s.place(vec![line(2), line(1)], 400.0, false);
+            assert_eq!(s.focus, Some((2, On::Button(0))));
+            [2, 1].into_iter().for_each(|id| _ = s.remove(id));
+            assert_eq!(s.key(key, false), ListKey::Nothing, "none is left");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The keyboard among the list's buttons: into them with Down or Tab, along one question and from one to the next, out above

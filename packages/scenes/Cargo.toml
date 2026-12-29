@@ -1,0 +1,16 @@
+[package]
+name = "yggdrasil-scenes"
+version = "0.1.0"
+edition = "2021"
+description = "Moving scenes made of characters, for Yggdrasil's screensaver"
+license = "MPL-2.0"
+
+[lib]
+name = "yggdrasil_scenes"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 2
+
+[profile.test]
+opt-level = 2

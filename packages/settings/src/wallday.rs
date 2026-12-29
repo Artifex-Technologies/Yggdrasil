@@ -26,7 +26,7 @@ const CHOICES: [(Light, &str); 5] = [
 ];
 
 /// A small picture's size in points of its own; it is shown at half of that.
-const SMALL: (usize, usize) = (224, 126);
+pub const SMALL: (usize, usize) = (224, 126);
 
 /// Whether a picture goes through the day, as far as its text file and the folder say (its day file is not opened for that).
 pub fn lives(picture: &Path) -> bool {
@@ -187,8 +187,8 @@ pub fn row(ui: &mut egui::Ui, pal: &Palette, row: &mut Option<Row>, picture: &Pa
     clicked
 }
 
-/// One light: its picture with the name below, a radio button to screen readers.
-fn choice(ui: &mut egui::Ui, pal: &Palette, picture: &TextureHandle, name: &str, chosen: bool) -> egui::Response {
+/// One light (or scene of the screensaver): its picture with the name below, a radio button to screen readers.
+pub fn choice(ui: &mut egui::Ui, pal: &Palette, picture: &TextureHandle, name: &str, chosen: bool) -> egui::Response {
     let size = vec2(SMALL.0 as f32, SMALL.1 as f32) / 2.0;
     let words = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.5), if chosen { pal.text } else { pal.dim });
     let whole = vec2(size.x.max(words.size().x), size.y + 6.0 + words.size().y);

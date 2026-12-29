@@ -54,6 +54,9 @@ yggdrasil-netjoin = { path = "../netjoin" }
 yggdrasil-gametime = { path = "../gametime" }
 # wallpapers that go through the day (daywall.rs)
 yggdrasil-daylight = { path = "../daylight" }
+# text in every script (letters.rs)
+harfrust = { version = "0.15", default-features = false, features = ["std"] }
+unicode-bidi = "0.3"
 
 [profile.release]
 opt-level = 2

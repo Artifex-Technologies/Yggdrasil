@@ -39,6 +39,8 @@ test-auth = []
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 # wallpapers that go through the day (daywall.rs)
 yggdrasil-daylight = { path = "../daylight" }
+# the screensaver's moving scenes (scenes.rs)
+yggdrasil-scenes = { path = "../scenes" }
 # the screenshot tool's windows and the splash's "is the desktop up" (from the compositor)
 yggdrasil-wm = { path = "../wm" }
 wayland-client = "0.31"
@@ -65,6 +67,10 @@ zbus = "5"
 opt-level = 2
 lto = "thin"
 strip = true
+
+# (thirty times a second over the whole screen)
+[profile.release.package.yggdrasil-scenes]
+opt-level = 3
 
 # (the tests draw every design in many sizes, and the drawing crates take most of that time without this)
 [profile.dev.package.tiny-skia]

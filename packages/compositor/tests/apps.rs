@@ -36,10 +36,13 @@
 //! pop-up stays (7 s), and YGGDRASIL_PANEL_SEEN_MS, how long a question is there before it takes a press (half a second). The
 //! tests of a wallpaper that goes through the day (apps/day.rs) tell the panel and the lock screen what time it is in the same way:
 //! YGGDRASIL_TEST_TIME names a file with it.
+//! The dock's icons, its three parts and its cards on every edge: apps/dock.rs.
 
 mod common;
 #[path = "apps/day.rs"]
 mod day;
+#[path = "apps/dock.rs"]
+mod dock;
 #[path = "apps/follows.rs"]
 mod follows;
 
@@ -67,6 +70,9 @@ const RED: u32 = 0xffff0000;
 const RGB_BLUE: (u8, u8, u8) = (0, 0, 255);
 /// The panel's file for a wallpaper that is not there: a debug build takes seconds to draw a picture.
 const NO_PICTURE: &str = "/no/picture.png\n";
+
+/// What a line between two parts of the dock adds to its length: itself, and the gap on its other side.
+const LINE: i32 = 11;
 
 /// The room the compositor leaves free for windows on an output (its `free` list), checked against the bar and the dock: below
 /// the bar, above the dock.
@@ -1730,6 +1736,55 @@ fn the_screensaver_ends_after_a_protocol_error() {
     ends_after_a_protocol_error("YGGDRASIL_TEST_SPLASH", "yggdrasil-splash", &["--screensaver"], 0);
 }
 
+/// The screensaver shows the scene chosen in idle.conf, each in its own colours, and it moves; with Reduce motion it stands still.
+#[test]
+fn the_screensaver_shows_the_chosen_scene() {
+    let Some(bin) = program("YGGDRASIL_TEST_SPLASH") else { return };
+    let _l = limit(150, "the screensaver's scenes");
+    let size = std::env::var("YGGDRASIL_TEST_SAVER_SIZE").unwrap_or("1280x720".into());
+    let comp = Compositor::start(&["--size", &size]);
+    let conf = comp.dir.join("home/.config/yggdrasil");
+    std::fs::create_dir_all(&conf).unwrap();
+    let there = |c: &Compositor| layer(&c.layers(), "yggdrasil-splash").is_some_and(|l| l.size.0 > 0);
+    // how much of the picture is sand's colour, how much any other, and how much is grey: in thousandths
+    let colours = |p: &Picture| {
+        let mut sum = [0usize; 3];
+        for (x, y) in (0..p.h).step_by(3).flat_map(|y| (0..p.w).step_by(3).map(move |x| (x, y))) {
+            let (r, g, b) = p.at(x, y);
+            let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+            sum[0] += usize::from(r > b + 10 && r > g);
+            sum[1] += usize::from(r.max(g).max(b) > r.min(g).min(b) + 10 && !(r > b + 10 && r > g));
+            sum[2] += usize::from(r > 60 && (r - g).abs() < 14 && (r - b).abs() < 24);
+        }
+        sum.map(|n| n * 9000 / (p.w * p.h))
+    };
+    for (scene, still) in [("characters", false), ("shore", false), ("moon", false), ("aurora", false), ("moon", true)] {
+        std::fs::write(conf.join("idle.conf"), format!("mode = act\nscreensaver = 60\nscene = {scene}\n")).unwrap();
+        std::fs::write(conf.join("panel.conf"), if still { "reduce_motion = yes\n" } else { "" }).unwrap();
+        let mut p = App::start_with(&comp, &bin, None, &[("YGGDRASIL_SPLASH_STATS", "1")], &["--screensaver"]);
+        wait_for(&comp, &mut p, 60, scene, there);
+        std::thread::sleep(Duration::from_secs(3));
+        let one = comp.screenshot("HEADLESS-1");
+        std::thread::sleep(Duration::from_secs(2));
+        let two = comp.screenshot("HEADLESS-1");
+        keep_shot(&two, &format!("saver-{scene}-{still}"));
+        let [sand, other, grey] = colours(&two);
+        eprintln!("{scene}, still {still}: sand {sand} other {other} grey {grey}");
+        let differs = (0..one.h).any(|y| (0..one.w).any(|x| one.at(x, y) != two.at(x, y)));
+        assert_eq!(differs, !still, "{scene}: it moves, but for Reduce motion");
+        match scene {
+            "shore" => assert!(sand > 5 && other > 5, "sand and sea: {sand} {other}"),
+            "moon" => assert!(sand == 0 && grey > 15 && grey > 2 * other, "black and white: {sand} {other} {grey}"),
+            "aurora" => assert!(other > 30 && other > grey, "lights: {other} {grey}"),
+            _ => assert_eq!(sand, 0, "in the accent"),
+        }
+        comp.must("protocol-error yggdrasil-splash");
+        p.wait_exit(10);
+        eprintln!("{}", p.log());
+        comp.wait(5, "it is gone", |c| !there(c));
+    }
+}
+
 #[test]
 fn the_login_screen_ends_after_a_protocol_error() {
     ends_after_a_protocol_error("YGGDRASIL_TEST_GREETER", "yggdrasil-greeter", &[], 1);
@@ -2267,9 +2322,9 @@ fn the_docks_window_list_shows_pictures_of_the_windows() {
     w.surface.damage_buffer(0, 0, 400, 300);
     w.surface.commit();
     c.roundtrip();
-    // two icons (the window's app and the trash): 14 on each side, 10 between
+    // two icons (the window's app and the trash): 14 on each side, 10 between, and the line
     wait_for(&comp, &mut p, 10, "the window's icon in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10 + LINE)
     });
     std::thread::sleep(Duration::from_millis(300));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
@@ -2393,7 +2448,7 @@ fn the_docks_window_list_shows_an_x11_windows_picture() {
     x.map_window(win).unwrap();
     x.flush().unwrap();
     wait_for(&comp, &mut p, 10, "the X11 window's icon in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10 + LINE)
     });
     std::thread::sleep(Duration::from_millis(300));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
@@ -2450,7 +2505,7 @@ fn the_docks_window_list_goes_when_an_x11_game_goes_full_screen() {
     x.map_window(win).unwrap();
     x.flush().unwrap();
     wait_for(&comp, &mut p, 10, "the game's icon in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10 + LINE)
     });
     std::thread::sleep(Duration::from_millis(300));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
@@ -2514,7 +2569,7 @@ fn the_dock_shows_an_x11_programs_own_icon() {
     x.map_window(win).unwrap();
     x.flush().unwrap();
     wait_for(&comp, &mut p, 10, "the program in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + 2 * (d.size.1 - 24) + 10 + LINE)
     });
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
     let slot = (dock.at.0 + 14, dock.at.1 + 9, dock.size.1 - 24, dock.size.1 - 24);
@@ -3729,7 +3784,7 @@ fn the_panel_ticks_only_while_something_goes_on() {
     let w = c.window("test.viewer", "Viewer");
     c.draw(&w, (400, 300), BLUE);
     wait_for(&comp, &mut p, 10, "the window's icon in the dock", |c| {
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == before + (d.size.1 - 24) + 10)
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == before + (d.size.1 - 24) + 10 + LINE)
     });
     std::thread::sleep(Duration::from_millis(300));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
@@ -4110,8 +4165,9 @@ fn a_dock_emptied_by_hand_stays_empty() {
     let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")];
     let mut p = App::start(&comp, &panel, Some(&bus), &env);
     // this many icons, the Trash among them
-    let holds =
-        |c: &Compositor, n: i32| layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + n * (d.size.1 - 24) + (n - 1) * 10);
+    let holds = |c: &Compositor, n: i32| {
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + n * (d.size.1 - 24) + (n - 1) * (10 + LINE))
+    };
     wait_for(&comp, &mut p, LONG, "the dock with the app", |c| holds(c, 2));
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned().unwrap();
     let half = (dock.size.1 - 24) / 2;
@@ -5940,7 +5996,7 @@ fn one_press_answers_no_question_that_only_just_came_there() {
         let came = Instant::now();
         t.panel_call(l.open);
         t.wait(10, &format!("{what}: their buttons"), |t| t.lists(l, 3 * l.room));
-        let allow = t.buttons(l.area)[0];
+        let (allow, deny) = (t.buttons(l.area)[0], t.buttons(l.area)[2]);
         t.comp.must(&format!("pointer {} {}", allow.0, allow.1));
         let at = t.pressed((&mut q[5], "Question 0"), came, MOMENT, &format!("{what}: a click"), &click);
         let what_next = format!("{what}: a click where the next one slid in");
@@ -5951,7 +6007,10 @@ fn one_press_answers_no_question_that_only_just_came_there() {
         // one that comes takes the place of the one that is meant
         std::thread::sleep(MOMENT);
         let came = Instant::now();
-        let mut new = t.ask("Asks last", "Question 6", &ALLOW_OR_DENY);
+        let mut new = t.ask("Asks last", "Question 6", &["allow=Allow", "deny=Deny"]);
+        // (it is kept before it is drawn: until then a click is for the one that is still to be seen there, which has a third button)
+        let third = |t: &Asked| t.buttons(l.area).iter().any(|b| (b.0 - deny.0).abs() < 14 && (b.1 - deny.1).abs() < 14);
+        t.wait(10, &format!("{what}: the new one on top"), |t| !third(t));
         t.pressed((&mut new, "Question 6"), came, MOMENT, &format!("{what}: a click as a new one comes"), &click);
         assert!(t.waits(&mut q[2]), "{what}: the one it shifted: {}", q[2].log());
         // a row above it opens out
@@ -5963,6 +6022,45 @@ fn one_press_answers_no_question_that_only_just_came_there() {
         t.wait(5, &format!("{what}: opened out"), |t| t.opened(l, &[true]));
         t.comp.must("key Down");
         t.pressed((&mut q[2], "Question 3"), came, MOMENT, &format!("{what}: Enter on one that an opened row moved"), &enter);
+    }
+}
+
+/// An arrow key right after an answer goes to the next question, also while the list still shows the one that was answered: with the
+/// pointer on it a list waits for the screen, here one of two pictures a second, before it is drawn again.
+#[test]
+fn a_key_right_after_an_answer_reaches_the_next_question() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "a key right after an answer");
+    for l in [NOTCH, CENTRE, PANE] {
+        let what = l.what;
+        let env = [("YGGDRASIL_PANEL_SEEN_MS", "300"), ("YGGDRASIL_PANEL_TOAST_MS", "300")];
+        let mut t = Asked::start_on(&["--output", "1600x900@1@2"], &panel, l.conf, &env, |_| {});
+        let titles = [7, 6, 5, 4, 3, 2, 1, 0].map(|i| format!("Question {i}"));
+        let mut q = titles.each_ref().map(|q| t.ask(&format!("Asks {q}"), q, &ALLOW_OR_DENY));
+        t.panel_call(l.open);
+        t.wait(20, &format!("{what}: their buttons"), |t| t.lists(l, 3 * l.room));
+        let (allow, all) = (t.buttons(l.area)[0], t.buttons(l.area)[1]);
+        let to = |t: &Asked, at: (i32, i32)| drop(t.comp.must(&format!("pointer {} {}", at.0, at.1)));
+        for i in 0..3 {
+            let (asked, from) = (&titles[7 - 2 * i], Instant::now());
+            while t.kept(asked) {
+                assert!(from.elapsed().as_secs() < LONG, "{what}: a click: never answered\n{}", t.p.log());
+                // another button is lit, so a picture is on its way; the click and the key come before the screen asks for the next
+                to(&t, all);
+                to(&t, allow);
+                std::thread::sleep(Duration::from_millis(30));
+                t.comp.must("click");
+                let clicked = Instant::now();
+                while t.kept(asked) && clicked.elapsed() < Duration::from_millis(100) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            t.comp.must("key Down");
+            t.answer(&mut q[7 - 2 * i], "allow");
+            let enter = |t: &Asked| drop(t.comp.must("key Return"));
+            let (next, title) = (&mut q[6 - 2 * i], &titles[6 - 2 * i]);
+            t.pressed((next, title), Instant::now(), Duration::ZERO, &format!("{what}: Enter on the next one"), &enter);
+        }
     }
 }
 
@@ -6288,6 +6386,50 @@ fn pop_ups_go_to_the_main_display_chosen_in_settings() {
     t.wait(5, "it on the chosen screen", |t| on(t).as_deref() == Some("HEADLESS-2"));
     t.wait(5, "gone, for nothing holds it there", |t| !t.pops_up());
     assert!(t.kept("Held"), "it stays in the list");
+}
+
+/// YGG-678: a font for Chinese is installed while a pop-up in Chinese is up: its boxes become letters, without a new sign-in.
+/// fontconfig reads a folder of the test's own; its list in /var is touched as the package manager's `fc-cache` does (CI runs as
+/// root in a container; where that folder cannot be written, the test is skipped).
+#[test]
+fn a_font_installed_now_is_used_by_the_panel_at_once() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let list = std::path::Path::new("/var/cache/fontconfig");
+    let written =
+        || std::fs::write(list.join("test.TMP"), "").and_then(|_| std::fs::rename(list.join("test.TMP"), list.join("test.cache")));
+    if std::fs::create_dir_all(list).and_then(|_| written()).is_err() {
+        eprintln!("skipped: {} cannot be written", list.display());
+        return;
+    }
+    let _l = limit(60, "a font installed while the panel runs");
+    let dir = std::env::temp_dir().join(format!("ygg-new-font-{}", std::process::id()));
+    let fonts = dir.join("fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    let plain = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans-serif"]).output().unwrap();
+    std::fs::copy(String::from_utf8(plain.stdout).unwrap(), fonts.join("plain.ttf")).unwrap();
+    let conf = dir.join("fonts.conf");
+    let text = format!("<fontconfig><dir>{}</dir><cachedir>{}</cachedir></fontconfig>", fonts.display(), dir.join("cache").display());
+    std::fs::write(&conf, format!("<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">{text}")).unwrap();
+    let env = [("YGGDRASIL_PANEL_TOAST_MS", "60000"), ("FONTCONFIG_FILE", conf.to_str().unwrap())];
+    let mut t = Asked::start_on(SMALL_SCREEN, &panel, "", &env, |_| {});
+    t.tell("报告文件", &[]);
+    t.wait(5, "its pop-up", |t| t.shows(&[false]));
+    // (at rest: slid in, and its text the same in two looks)
+    let card = |t: &Asked| {
+        let (top, height) = t.cards()[0];
+        t.eye.look((500, top, 290, height)).rgb
+    };
+    let boxes = std::cell::RefCell::new(vec![]);
+    t.wait(5, "it at rest", |t| {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = card(t);
+        now == boxes.replace(now.clone())
+    });
+    let boxes = boxes.into_inner();
+    std::fs::copy("../yggdrasil-ui/tests/fixtures/noto-sans-cjk-sc-subset.otf", fonts.join("cjk.otf")).unwrap();
+    written().unwrap();
+    t.wait(10, "letters in place of the boxes", |t| card(t) != boxes);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Over a full-screen window the dock comes out on top of everything at its edge. A pop-up is in front of it all the same: its buttons,
@@ -7886,6 +8028,8 @@ fn what_is_seldom_open_shows_what_is_there_now() {
         std::fs::write(dir.join("home/.config/yggdrasil/wallpapers.conf"), walls).unwrap();
     });
     let count = |d: &Drawn, name: &str| d.pictures().get(&format!("{name} HEADLESS-1")).copied().unwrap_or(0);
+    // (a picture that nothing here asked for counts as well: what is done next brings back nothing that was shown before, as in
+    // `every_surface_shows_what_is_there_now`)
     let draws = |d: &Drawn, surface: &str, does: &dyn Fn()| {
         let before = count(d, surface);
         does();
@@ -7931,6 +8075,7 @@ fn what_is_seldom_open_shows_what_is_there_now() {
     }
     draws(&d, "confirm", &|| {});
     d.comp.must("key Escape");
+    d.comp.wait(LONG, "the question gone", |c| layer(&c.layers(), "yggdrasil-confirm").is_none());
     at(&d, 640, 300);
 
     // the list of an app's windows, while one gets another name
@@ -7953,11 +8098,23 @@ fn what_is_seldom_open_shows_what_is_there_now() {
     // a folder of wallpapers goes while the folders are listed (nothing tells the panel: it looks again each second)
     draws(&d, "notch", &|| d.call(&["ShowFylgja", "u", "4"]));
     d.at_rest();
-    at(&d, 780, layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13);
-    draws(&d, "notch", &|| _ = d.comp.must("click"));
+    let folders = layer(&d.comp.layers(), "yggdrasil-popup").unwrap().at.1 + 146 + 13;
+    // what is to be seen under that button
+    let list = |c: &Compositor| {
+        let screen = c.screenshot("HEADLESS-1");
+        let dots = (folders as usize + 20..600).flat_map(|y| (400..880).map(move |x| (x, y)));
+        dots.map(|(x, y)| screen.at(x, y)).collect::<Vec<_>>()
+    };
+    let shut = list(&d.comp);
+    at(&d, 780, folders);
+    d.comp.must("click");
+    d.comp.wait(LONG, "the list of folders", |c| list(c) != shut);
     d.at_rest();
-    draws(&d, "notch", &|| std::fs::remove_dir(home.join("Walls")).unwrap());
-    draws(&d, "notch", &|| std::fs::create_dir(home.join("Walls")).unwrap());
+    let there = list(&d.comp);
+    std::fs::remove_dir(home.join("Walls")).unwrap();
+    d.comp.wait(LONG, "a folder gone in the list", |c| list(c) != there);
+    std::fs::create_dir(home.join("Walls")).unwrap();
+    d.comp.wait(LONG, "the folder back in the list", |c| list(c) == there);
     closed(&d, &["ShowFylgja", "u", "4"]);
 
     // what there is no room for on the bar, listed behind its arrow
@@ -7966,18 +8123,18 @@ fn what_is_seldom_open_shows_what_is_there_now() {
         d.comp.must("click");
         d.comp.wait(LONG, "the card closed", |_| !d.popup());
     };
-    let menus = count(&d, "menu");
-    let arrow = (700..1270).step_by(12).find(|x| {
-        at(&d, *x, 14);
-        d.comp.must("click");
-        d.at_rest();
-        let listed = count(&d, "menu") > menus;
-        if !listed && d.popup() {
-            away(&d);
-        }
-        listed
+    // (it has a dot, the only thing in amber on the bar: one add-on behind it asks for attention)
+    let bar = layer(&d.comp.layers(), "yggdrasil-panel").cloned().unwrap().size;
+    let dot = Cell::new(None);
+    d.comp.wait(LONG, "the arrow's dot", |c| {
+        let screen = c.screenshot("HEADLESS-1");
+        dot.set((0..bar.0).find(|x| (0..bar.1).any(|y| screen.at(*x as usize, y as usize) == WARN)));
+        dot.get().is_some()
     });
-    assert!(arrow.is_some(), "no arrow on the bar: {}", d.p.log());
+    draws(&d, "menu", &|| {
+        at(&d, dot.get().unwrap() - 4, bar.1 / 2);
+        d.comp.must("click");
+    });
     draws(&d, "menu", &|| {
         for id in ["weather", "updates", "trash", "timer", "health", "controllers", "agents"] {
             puts(&format!(".local/state/yggdrasil/{id}.json"), r#"{"text": "another text of it", "state": "ok"}"#);
@@ -7997,7 +8154,7 @@ fn what_is_seldom_open_shows_what_is_there_now() {
         c.focus().starts_with("layer\tyggdrasil-toast\t")
     });
     draws(&d, "toast", &|| _ = d.comp.must("type on"));
-    draws(&d, "toast", &|| _ = d.comp.must("key BackSpace"));
+    draws(&d, "toast", &|| ["key BackSpace", "type s"].iter().for_each(|k| _ = d.comp.must(k)));
     assert!(d.p.running(), "the panel is still running: {}", d.p.log());
 }
 

@@ -263,10 +263,14 @@ pub fn save_user(p: &Prefs) -> std::io::Result<()> {
     save_to(&user_path(), p)
 }
 
-/// Something that changes whenever either file is written, replaced or removed (their sizes and times), so a program can notice
-/// a new choice by looking at two files' metadata.
+/// The computer's list of its fonts (fontconfig's cache): the package manager has it made again at the end of every installation or
+/// removal of a font, so a file renamed into this folder means that the new fonts can be found.
+pub const INSTALLED: &str = "/var/cache/fontconfig";
+
+/// Something that changes whenever either file is written, replaced or removed (their sizes and times) or a font package is
+/// installed or removed, so a program can notice a new choice or a new font by looking at the metadata of three paths.
 pub fn signature() -> u64 {
-    signature_of(&[user_path(), PathBuf::from(SYSTEM_PATH)])
+    signature_of(&[user_path(), PathBuf::from(SYSTEM_PATH), PathBuf::from(INSTALLED)])
 }
 
 pub fn signature_of(paths: &[PathBuf]) -> u64 {

@@ -63,6 +63,11 @@ pub fn reorder(order: &[String]) -> std::io::Result<()> {
     change(&path(), |ids| in_order(ids, order))
 }
 
+/// Pins `id` where it stands in this order (`reorder`), in one write.
+pub fn pin_among(id: &str, order: &[String]) -> std::io::Result<()> {
+    change(&path(), |ids| in_order(with(ids, id, true), order))
+}
+
 fn in_order(mut ids: Vec<String>, order: &[String]) -> Vec<String> {
     ids.sort_by_key(|id| order.iter().position(|o| o == id).unwrap_or(order.len()));
     ids
@@ -163,6 +168,15 @@ mod tests {
         let p = d.file("dock", "minos\nsteam\nagora\n");
         change(&p, |l| in_order(l, &ids(&["code", "steam", "minos"]))).unwrap();
         assert_eq!(conffile::text(&p), "steam\nminos\nagora\n");
+    }
+
+    #[test]
+    fn an_app_is_pinned_where_it_was_let_go() {
+        let d = Folder::new("dock-among");
+        let p = d.file("dock", "minos\nsteam\nagora\n");
+        let order = ids(&["minos", "code", "steam"]);
+        change(&p, |l| in_order(with(l, "code", true), &order)).unwrap();
+        assert_eq!(conffile::text(&p), "minos\ncode\nsteam\nagora\n");
     }
 
     /// The list is replaced, never written over: who has the old file open reads all of it, so there is no moment at which a
