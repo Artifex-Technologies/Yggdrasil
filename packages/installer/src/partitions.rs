@@ -58,6 +58,9 @@ pub struct Part {
     /// An NTFS partition's state as root reads it (the install program's `--probe`, YGG-309): how far it can be shrunk, or why
     /// not now. None until it was read, and for other file systems.
     pub ntfs: Option<install_system::ntfs::Ntfs>,
+    /// Whether Windows' boot manager is on an EFI partition, as root reads it (`--probe`, YGG-311). None until it was read, and
+    /// for other partitions.
+    pub windows_boot: Option<bool>,
 }
 
 /// A partition to be made.
@@ -332,11 +335,15 @@ fn windows_part(p: &Part) -> bool {
 
 /// Whether the disk holds Windows (YGG-66), as lsblk shows it to the live user, who cannot look inside a partition: a GPT disk
 /// with an EFI system partition and a partition of Windows' own (NTFS, not its recovery partition, or BitLocker). A Windows
-/// started the old way (BIOS, an MBR disk, no EFI partition) is not one GRUB can start, so it does not count. Whether Windows'
-/// boot manager is on the EFI partition is seen by the install program as root, which then adds Windows to the boot menu
-/// (install-system's beside.rs).
+/// started the old way (BIOS, an MBR disk, no EFI partition) is not one GRUB can start, so it does not count. Nor does an NTFS
+/// partition of data beside an EFI partition that root found to be without Windows' boot manager (`--probe`, YGG-311).
 pub fn holds_windows(parts: &[Part], table: &str) -> bool {
-    table == "gpt" && parts.iter().any(|p| p.efi) && parts.iter().any(windows_part)
+    table == "gpt" && parts.iter().any(|p| p.efi) && parts.iter().any(windows_part) && !no_boot_manager(parts)
+}
+
+/// Whether every EFI partition was read as root and has no boot manager of Windows.
+fn no_boot_manager(parts: &[Part]) -> bool {
+    parts.iter().any(|p| p.efi) && parts.iter().filter(|p| p.efi).all(|p| p.windows_boot == Some(false))
 }
 
 /// "Install beside Windows" on a disk (YGG-66).
@@ -579,8 +586,13 @@ fn holds(p: &Part) -> Holds {
 pub fn contents(parts: &[Part]) -> String {
     let mut named: Vec<(String, u64)> = vec![];
     let mut short: Vec<&str> = vec![];
+    let data = no_boot_manager(parts);
     for p in parts {
         match holds(p) {
+            // (an NTFS partition without a name is taken for Windows only while Windows can be there)
+            Holds::Named(text, size) if data && p.fstype == "ntfs" && p.label.trim().is_empty() => {
+                named.push((text.replacen("Windows", "Data", 1), size))
+            }
             Holds::Named(text, size) => named.push((text, size)),
             Holds::Short(s) if !short.contains(&s) => short.push(s),
             _ => {}
@@ -947,6 +959,7 @@ mod tests {
             recovery: None,
             fs_free: None,
             ntfs: None,
+            windows_boot: None,
         };
         (500 * GB, vec![p(1, MIB, 300 * MIB, "vfat", true), p(2, 301 * MIB, 299 * GB, "ntfs", false)])
     }
@@ -984,6 +997,7 @@ mod tests {
             recovery: None,
             fs_free: None,
             ntfs: None,
+            windows_boot: None,
         };
         // 500 GB: the EFI partition, Windows' C: (498 GB), its recovery partition; under 1 GB free at the end
         let (disk, c_start, c_size) = (500 * GB, 301 * MIB, 498 * GB);

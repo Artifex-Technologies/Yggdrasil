@@ -83,6 +83,8 @@ pub trait System {
     /// The free bytes on the FAT file system on a partition (esp.rs), None when it cannot be read: for the check of an EFI
     /// partition kept as it is.
     fn fat_free(&mut self, dev: &str) -> Option<i128>;
+    /// Whether the file at `path` is on the FAT file system on a partition (esp.rs), None when it cannot be read.
+    fn fat_holds(&mut self, dev: &str, path: &str) -> Option<bool>;
     /// The first `n` bytes a program writes on its standard output, and no more: once they have come it is stopped (a file
     /// of gigabytes is never read whole). For ntfs.rs's look at the start of Windows' hibernation file and journal.
     fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head>;
@@ -371,6 +373,10 @@ impl System for Real {
 
     fn fat_free(&mut self, dev: &str) -> Option<i128> {
         crate::esp::read_free(dev)
+    }
+
+    fn fat_holds(&mut self, dev: &str, path: &str) -> Option<bool> {
+        crate::esp::read_holds(dev, path)
     }
 
     fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head> {

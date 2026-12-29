@@ -39,6 +39,9 @@ pub struct Part {
     /// What an NTFS partition says about being shrunk (ntfs.rs), read as root by `--probe` and by step 1 before a shrink;
     /// None for another file system, and in `--disks` (the live user cannot read disks).
     pub ntfs: Option<crate::ntfs::Ntfs>,
+    /// Whether Windows' boot manager is on an EFI partition (beside.rs), read as root by `--probe`; None for another partition,
+    /// when it cannot be read, and in `--disks`.
+    pub windows_boot: Option<bool>,
 }
 
 /// A disk it could install onto.
@@ -84,6 +87,7 @@ impl Disk {
                                 ("mounted", Py::Bool(q.mounted)),
                                 ("fs_free", q.fs_free.map_or(Py::None, int)),
                                 ("ntfs", q.ntfs.as_ref().map_or(Py::None, crate::ntfs::Ntfs::to_py)),
+                                ("windows_boot", q.windows_boot.map_or(Py::None, Py::Bool)),
                             ])
                         })
                         .collect(),
@@ -336,7 +340,7 @@ impl Ctx<'_> {
                 (Py::Str(t), Py::Str(p)) if t == "vfat" => self.sys.fat_free(p),
                 _ => None,
             };
-            parts.push(Part { path, number, start, size, fstype, label, efi, recovery, mounted, fs_free, ntfs: None });
+            parts.push(Part { path, number, start, size, fstype, label, efi, recovery, mounted, fs_free, ntfs: None, windows_boot: None });
         }
         parts.sort_by_key(|q| q.start.value);
         let used: Vec<(i128, i128)> = parts.iter().map(|q| (q.start.value, q.size.value)).collect();

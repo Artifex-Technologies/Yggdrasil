@@ -526,12 +526,14 @@ fn probe_failure(out: &std::process::Output) -> String {
     }
 }
 
-/// What `--probe` read as root, put into the disk the live user listed: each partition's NTFS state, and a FAT's free space.
+/// What `--probe` read as root, put into the disk the live user listed: each partition's NTFS state, a FAT's free space, and
+/// whether Windows' boot manager is on an EFI partition (one that could not be read leaves it at what the partitions look like).
 fn merge_probe(d: &mut Disk, read: &[partitions::Part]) {
     for p in &mut d.parts {
         if let Some(q) = read.iter().find(|q| q.path == p.path) {
             p.ntfs = q.ntfs.clone();
             p.fs_free = q.fs_free.or(p.fs_free);
+            p.windows_boot = p.efi.then(|| q.windows_boot.unwrap_or(true));
         }
     }
 }
@@ -616,6 +618,7 @@ fn parse_disks(v: &serde_json::Value) -> Vec<Disk> {
         recovery: p["recovery"].as_bool(),
         fs_free: p["fs_free"].as_u64(),
         ntfs: parse_ntfs(&p["ntfs"]),
+        windows_boot: p["windows_boot"].as_bool(),
     };
     let disk = |d: &serde_json::Value| Disk {
         path: text(&d["path"]),
@@ -1002,6 +1005,7 @@ fn demo_disks() -> Vec<Disk> {
         recovery: None,
         fs_free: None,
         ntfs: None,
+        windows_boot: efi.then_some(true),
     };
     vec![
         Disk {
@@ -1660,8 +1664,18 @@ impl App {
         self.probe.as_ref().is_some_and(|p| Some(&p.disk) == self.disk.as_ref())
     }
 
-    /// Beside Windows without enough free space (YGG-309): Windows' NTFS partition read as root (`--probe`, through pkexec), once
-    /// for the disk, to see whether and how far it can be shrunk. Not for BitLocker (nothing to read), nor in `--demo`.
+    /// What it reads for: whether Windows is there at all, and with too little room beside it whether C: can be shrunk.
+    fn probing_for(&self) -> &'static str {
+        let shrinkable = self.chosen_disk().is_some_and(|d| partitions::windows_ntfs(&d.parts).is_some());
+        match self.beside() {
+            Some(partitions::Beside::TooSmall { .. }) if shrinkable => "Checking whether Windows' C: can be shrunk to make room",
+            _ => "Checking whether Windows is on this disk",
+        }
+    }
+
+    /// A disk that looks as if it held Windows, read as root (`--probe`, through pkexec), once: whether Windows' boot manager is on
+    /// its EFI partition (YGG-311), and without enough free space whether and how far Windows' NTFS partition can be shrunk
+    /// (YGG-309; not for BitLocker, where there is nothing to read). Not in `--demo`.
     fn probe_if_needed(&mut self, ctx: &egui::Context) {
         if let Some(p) = &self.probe {
             match p.answer.try_recv() {
@@ -1669,7 +1683,8 @@ impl App {
                     let disk = p.disk.clone();
                     if let Some(d) = self.disks.iter_mut().find(|d| d.path == disk) {
                         merge_probe(d, &read);
-                        if partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none()) {
+                        let unread = |p: &partitions::Part| p.efi && p.windows_boot.is_none();
+                        if partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none()) || d.parts.iter().any(unread) {
                             self.probe_failed = Some((disk, "it was not found as root".into()));
                         }
                     }
@@ -1691,15 +1706,17 @@ impl App {
         }
     }
 
-    /// The disk to read as root now (`probe_if_needed`): the chosen one, when it holds Windows with too little free space beside
-    /// it, its NTFS partition not read yet nor failed to be, and installing beside Windows chosen or no way chosen yet.
+    /// The disk to read as root now (`probe_if_needed`): the chosen one, when it holds Windows by its partitions and its EFI
+    /// partition was not read yet, or there is too little free space and its NTFS partition was not; no read of it failed, and
+    /// installing beside Windows is chosen or no way yet.
     fn probe_wanted(&self) -> Option<String> {
         let d = self.chosen_disk()?;
-        let unread = partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none());
+        let c_unread = partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none());
+        let boot_unread = self.windows_on_disk() && d.parts.iter().any(|p| p.efi && p.windows_boot.is_none());
         let failed = self.probe_failed.as_ref().is_some_and(|(disk, _)| *disk == d.path);
         let wanted = !self.mode_chosen || self.way == Way::Beside;
         let short = matches!(self.beside(), Some(partitions::Beside::TooSmall { .. }));
-        (unread && !failed && wanted && short && self.probe.is_none()).then(|| d.path.clone())
+        ((boot_unread || c_unread && short) && !failed && wanted && self.probe.is_none()).then(|| d.path.clone())
     }
 
     /// The disk's partitions as the plan describes them: the layout chosen by hand, or the one beside Windows (None: erased,
@@ -1726,7 +1743,7 @@ impl App {
                 } else if !self.mode_chosen {
                     Some("Choose how: erase the disk, or choose partitions".into())
                 } else if self.way == Way::Beside && self.probing() {
-                    Some("Checking whether Windows' C: can be shrunk to make room".into())
+                    Some(self.probing_for().into())
                 } else if let (Way::Beside, Some(partitions::Beside::TooSmall { needs, .. })) = (self.way, self.beside()) {
                     Some(partitions::too_small_line(needs))
                 } else if self.way == Way::Beside && !self.windows_on_disk() {
@@ -2048,7 +2065,7 @@ impl App {
                     if self.probing() {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Checking whether Windows' C: can be shrunk to make room…");
+                            ui.label(format!("{}…", self.probing_for()));
                         });
                     } else {
                         let panel = match refused {
@@ -2093,8 +2110,8 @@ impl App {
     }
 
     /// Beside Windows with Windows' C: shrunk (YGG-309): what is shrunk and why, the room for the new system on a slider (whole
-    /// GB, from what it needs to what Windows can give), and what that does. To screen readers the slider is named "Space for
-    /// OS", with its value and range, and what it does as its description.
+    /// GB, from what it needs to what Windows can give) or typed beside it, and what that does. To screen readers both are named
+    /// "Space for OS", with their value and range, and what they do as their description.
     fn shrink_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -2123,11 +2140,26 @@ impl App {
         ui.add_space(6.0);
         let name = format!("Space for {}", self.os);
         ui.label(&name);
-        let mut gib = size / GIB;
-        let r = ui.add(egui::Slider::new(&mut gib, least / GIB..=most / GIB).show_value(false).step_by(1.0).suffix(" GB"));
-        r.ctx.accesskit_node_builder(r.id, |node| node.set_label(name.as_str()));
-        readers::describe(&r, &line);
-        if r.changed() {
+        let (mut gib, range) = (size / GIB, least / GIB..=most / GIB);
+        let before = gib;
+        // the page's width for the slider, and beside it a field that sets the same (YGG-317)
+        let both = ui.horizontal(|ui| {
+            const FIELD: f32 = 90.0;
+            ui.spacing_mut().slider_width = (ui.available_width() - FIELD - 2.0 * ui.spacing().item_spacing.x).max(100.0);
+            let slider = ui.add(egui::Slider::new(&mut gib, range.clone()).show_value(false).step_by(1.0));
+            let field = egui::DragValue::new(&mut gib).range(range.clone()).speed(1.0).suffix(" GB");
+            [slider, ui.add_sized([FIELD, ui.spacing().interact_size.y], field)]
+        });
+        for r in &both.inner {
+            r.ctx.accesskit_node_builder(r.id, |node| node.set_label(name.as_str()));
+            readers::describe(r, &line);
+        }
+        // the arrow keys step 1 GB in both; Page Up and Page Down 10
+        if both.inner.iter().any(|r| r.has_focus()) {
+            let pages = |key| ui.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, key)) as u64 * 10;
+            gib = (gib + pages(egui::Key::PageUp)).saturating_sub(pages(egui::Key::PageDown)).clamp(*range.start(), *range.end());
+        }
+        if gib != before {
             self.shrink_to = Some(gib * GIB);
         }
         ui.label(
@@ -4783,6 +4815,7 @@ mod tests {
                     recovery: None,
                     fs_free: None,
                     ntfs: None,
+                    windows_boot: None,
                 };
                 at += size;
                 p
@@ -5053,6 +5086,7 @@ mod tests {
                     recovery: None,
                     fs_free: p.efi.then_some(200 << 20),
                     ntfs: p.ntfs.clone(),
+                    windows_boot: p.windows_boot,
                 })
                 .collect(),
             free: vec![],
@@ -5202,6 +5236,113 @@ mod tests {
         assert_eq!(app.plan()["mode"], "none");
     }
 
+    /// YGG-311: a disk with an EFI partition and an NTFS partition of data looks like one with Windows until root read the EFI
+    /// partition; without Windows' boot manager there it is not offered.
+    #[test]
+    fn a_data_partition_beside_an_efi_partition_is_not_windows() {
+        let mut app = App::new();
+        app.demo("disk-beside");
+        app.demo = false;
+        app.disks[0].parts[2].label.clear();
+        app.disks[0].parts[0].windows_boot = None;
+        app.mode_chosen = false;
+        assert!(offers_beside(&mut app));
+        assert_eq!(app.probe_wanted().as_deref(), Some("/dev/nvme0n1"), "read though there is room beside it");
+        assert_eq!(app.probing_for(), "Checking whether Windows is on this disk");
+        assert!(describe_disk(&app.disks[0]).contains("Windows (NTFS"), "{}", describe_disk(&app.disks[0]));
+        let read = |boot: serde_json::Value| {
+            let parts =
+                serde_json::json!([{"path": "/dev/nvme0n1p1", "efi": true, "fs_free": 210_763_776, "ntfs": null, "windows_boot": boot}]);
+            parse_disks(&serde_json::json!([{"path": "/dev/nvme0n1", "partitions": parts}])).remove(0).parts
+        };
+        // there, or not to be read: as it looks, and not read again
+        for boot in [serde_json::json!(true), serde_json::json!(null)] {
+            app.disks[0].parts[0].windows_boot = None;
+            merge_probe(&mut app.disks[0], &read(boot));
+            assert!(offers_beside(&mut app));
+            assert_eq!(app.probe_wanted(), None);
+        }
+        // not there; chosen before the answer came, Next says so and nothing is planned
+        app.choose_way(Way::Beside);
+        merge_probe(&mut app.disks[0], &read(serde_json::json!(false)));
+        assert!(!offers_beside(&mut app));
+        assert_eq!(app.probe_wanted(), None);
+        assert_eq!(app.missing(Page::Disk).as_deref(), Some("Windows is not on this disk: choose how to install"));
+        assert_eq!(app.plan()["mode"], "none");
+        let said = describe_disk(&app.disks[0]);
+        assert!(said.contains("Data (NTFS") && !said.contains("Windows"), "{said}");
+        // a read that failed leaves it as it looks
+        app.disks[0].parts[0].windows_boot = None;
+        app.probe_failed = Some(("/dev/nvme0n1".into(), "the administrator's permission was not given".into()));
+        assert!(offers_beside(&mut app));
+        assert_eq!(app.probe_wanted(), None);
+    }
+
+    /// YGG-317: the room for the new system on a slider as wide as the page, and in a field beside it; the arrow keys step 1 GB
+    /// in either, Page Up and Page Down 10.
+    #[test]
+    fn the_room_beside_windows_is_set_on_a_wide_slider_or_typed() {
+        use egui::accesskit::Role;
+        use egui::{Event, Key, Modifiers};
+        let mut app = App::new();
+        app.demo("disk-beside-shrink");
+        app.min_bytes = 30 * GIB;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |app: &mut App, events: Vec<Event>| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 2000.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.disk_page(ui, &theme::palette(true)));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        frame(&mut app, vec![]);
+        let nodes = frame(&mut app, vec![]);
+        let named = format!("Space for {}", app.os);
+        let of = |role| nodes.iter().find(|(_, n)| n.role() == role && n.label() == Some(named.as_str())).expect("named").clone();
+        let (slider, field) = (of(Role::Slider), of(Role::SpinButton));
+        let width = |n: &egui::accesskit::Node| n.bounds().map_or(0.0, |b| b.x1 - b.x0);
+        assert!(width(&slider.1) > 500.0, "{:?}", slider.1.bounds());
+        assert_eq!(field.1.numeric_value(), Some(325.0));
+        let gb = |app: &App| match app.beside() {
+            Some(partitions::Beside::Shrink { size, .. }) => size / GIB,
+            other => panic!("{other:?}"),
+        };
+        for (n, (id, _)) in [slider, field].iter().enumerate() {
+            app.shrink_to = Some(325 * GIB);
+            // (as a screen reader focuses it)
+            frame(
+                &mut app,
+                vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                })],
+            );
+            frame(&mut app, vec![]);
+            let (more, less) = if n == 0 { (Key::ArrowRight, Key::ArrowLeft) } else { (Key::ArrowUp, Key::ArrowDown) };
+            for (key, then) in [(more, 326), (Key::PageUp, 336), (Key::PageDown, 326), (less, 325)] {
+                frame(&mut app, vec![press(key)]);
+                frame(&mut app, vec![]);
+                assert_eq!(gb(&app), then, "{key:?} in {}", ["the slider", "the field"][n]);
+            }
+            app.shrink_to = Some(33 * GIB);
+            frame(&mut app, vec![press(Key::PageDown)]);
+            assert_eq!(gb(&app), 30, "never less than it needs");
+            frame(&mut app, vec![]);
+        }
+        // typed into the field, and taken with Enter
+        frame(&mut app, vec![press(Key::A)]);
+        let all = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let select = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: all };
+        frame(&mut app, vec![select, Event::Text("120".into())]);
+        frame(&mut app, vec![press(Key::Enter)]);
+        frame(&mut app, vec![]);
+        assert_eq!(gb(&app), 120);
+    }
+
     /// `--probe`'s answer (install_system's JSON for a disk) put into the disk the live user listed: Windows' NTFS state and the
     /// EFI partition's free space, the rest as it was.
     #[test]
@@ -5281,6 +5422,7 @@ mod tests {
             recovery: None,
             fs_free: None,
             ntfs: None,
+            windows_boot: None,
         };
         d.parts.push(c);
         app.disks = vec![d.clone()];
