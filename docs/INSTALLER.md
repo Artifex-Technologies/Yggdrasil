@@ -280,6 +280,17 @@ the disk as root reads it), `the_shrink_is_offered_only_for_an_unencrypted_windo
 `what_root_read_goes_into_the_listed_disk`; in partitions.rs `beside_windows_shrinks_it_when_there_is_too_little_room`; the
 install program's below ("Windows' partition shrunk").
 
+**Windows shrunk among the partitions** (YGG-314). Choose partitions offers the same on Windows' C:, also when there is free
+space already: the disk is read as root then too, and what stands against the shrink is said there with the words above. "Shrink
+Windows" takes half of what it can give at first; then "Size of Windows", a slider and a field, sets it in whole GB, from what
+Windows has to keep to its size now, or to where a partition made in the room begins. The room is free space in the list, for
+partitions as anywhere else. While it is shrunk it has no "Use as". "Leave Windows as large as it is" undoes it, and takes the new
+partitions with it that lie in its place, as "Undo deleting" does. The question before the disk work begins with it, the Summary
+lists it first, and the Done page says that Windows checks its disk. `--demo disk-manual-shrink` shows it; tests:
+`windows_is_shrunk_among_the_partitions_chosen_by_hand` (with the install program's own checks of the plan),
+`a_shrink_by_hand_keeps_its_limits_and_its_undoing_leaves_no_overlap`, and the way there by keyboard in
+`the_keyboard_is_not_lost_with_what_goes_away`.
+
 **BitLocker.** When any disk has a BitLocker partition (lsblk's file system `BitLocker`: Windows' BitLocker, and the Device
 Encryption of Windows Home), the Disk page says in amber, on a panel of its own, to save Windows' recovery key somewhere other
 than the computer before going on: installing beside Windows, or changing start-up settings such as Secure Boot or the boot
@@ -633,7 +644,8 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions" (what the layout still misses its description), each item named after its
   device (or "New partition", "Free space") and size, what is on it and its use the description ("EFI system partition
   (FAT32), as /boot/efi, kept"), the one chosen selected; the drop-downs are combo boxes "Use as", "File system" and "File
-  system if formatted", and a new partition's size is "Size". The question before the disk work is a dialog named after it
+  system if formatted", a new partition's size is "Size", and Windows' once shrunk the slider and the field "Size of Windows"
+  (what the shrink does their description). The question before the disk work is a dialog named after it
   (above).
 - **Your account**: each field is named after the label above it ("Your name", "Account name", "Computer's name", "Password"),
   the second password "Password, the same again"; what is wrong with a field, shown under it, is its description too.
@@ -646,7 +658,7 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
 (CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden,
 error-network-password-refused, error-network-password-short, keyboard, timezone, disk, disk-manual, disk-erase, disk-erase-battery, disk-beside,
-disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused, disk-manual-full, account,
+disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused, disk-manual-full, disk-manual-shrink, account,
 error-account-passwords-differ, browsers, extras, summary, summary-beside, summary-beside-shrink, summary-battery,
 summary-started, installing, done, failed, close, already-running) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
@@ -658,7 +670,7 @@ does and the `-full` pages show how to make room in Windows, that the shrink's s
 that is not the same and a refused or too short Wi-Fi password say so in their description and on the page, and a hidden network's name once
 it was left empty, not before; that the note to plug in the charger is on the Summary and in the question before the disk work
 on a battery only; and that a reader's click on Firefox
-checks it, on Erase the disk chooses it and lets Next go on, and on the second window's Show it is answered: 284 checks,
+checks it, on Erase the disk chooses it and lets Next go on, and on the second window's Show it is answered: 297 checks,
 about a minute. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the

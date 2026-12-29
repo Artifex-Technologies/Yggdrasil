@@ -178,7 +178,7 @@ running() { kill -0 "$installer_pid" 2> /dev/null; }
 shown_tree=""
 # PAGE STEP: each sample page, and the number of its step among the ten (0: a page after them, or a window of its own)
 for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-password-refused:3 error-network-password-short:3 keyboard:4 timezone:5 disk:6 disk-manual:6 disk-erase:6 disk-erase-battery:6 \
-    disk-beside:6 disk-beside-full:6 disk-beside-shrink:6 disk-beside-shrink-ask:6 disk-beside-refused:6 disk-manual-full:6 \
+    disk-beside:6 disk-beside-full:6 disk-beside-shrink:6 disk-beside-shrink-ask:6 disk-beside-refused:6 disk-manual-full:6 disk-manual-shrink:6 \
     account:7 error-account-passwords-differ:7 browsers:8 extras:9 summary:10 summary-beside:10 summary-beside-shrink:10 \
     summary-battery:10 summary-started:10 installing:0 done:0 failed:0 close:7 already-running:0; do
     page=${p%:*}
@@ -357,6 +357,16 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: the partitions, a list, what they still miss its description" \
                 has "$t" ' +list box "Partitions" - Choose a partition for /, the system'
             check "$page: and on the page" has "$t" ' +label "Choose a partition for /, the system"'
+            ;;
+        disk-manual-shrink)
+            check "$page: Windows' partition chosen, its new size and the old one" \
+                has "$t" ' +list item "/dev/nvme0n1p3, 600 GB" - Windows \(NTFS\) · shrunk from 925 GB \[selected\] actions=click'
+            check "$page: the room made" has "$t" ' +list item "Free space, 325 GB" - .*'
+            for w in slider 'spin button'; do
+                check "$page: its size, a $w named, what it does its description" \
+                    has "$t" " +$w \"Size of Windows\" - Windows' C: shrinks from 925 GB to 600 GB; Windows checks its disk at its next start value=600 range=200\\.\\.925( actions=.*)?"
+            done
+            check "$page: the way back" has "$t" ' +button "Leave Windows as large as it is" actions=click'
             ;;
         account)
             for f in "Your name" "Account name" "Computer's name"; do
