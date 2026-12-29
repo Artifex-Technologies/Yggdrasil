@@ -2943,6 +2943,12 @@ impl State {
             }
             // Settings > Appearance > Notifications: an app muted while its pop-up is on screen, quiet hours that are now
             "notifications.conf" => self.hush_toasts(),
+            // Settings > Appearance: a picture of one's own on the start button, or the logo again
+            yggdrasil_conf::start_picture::NAME => {
+                if self.assets.icons.read_start_picture(&yggdrasil_conf::start_picture::path()) {
+                    self.dirty = true;
+                }
+            }
             // Agora pinned or unpinned an app
             "dock" => {
                 let pinned = pins::pinned();
@@ -7410,6 +7416,8 @@ fn main() {
     hand_main_display_to_login_screen(main_choice.as_ref());
     let shown_at = clock::now();
     let shown = clock::Shown::at(shown_at, PanelConf::load().clock_24h);
+    let mut icons = paint::Icons::new();
+    icons.read_start_picture(&yggdrasil_conf::start_picture::path());
     let mut state = State {
         qh: qh.clone(),
         conn: conn.clone(),
@@ -7448,7 +7456,7 @@ fn main() {
         },
         a11y: None,
         untold: false,
-        assets: Assets { fonts, font_sig: yggdrasil_conf::fonts::signature(), icons: paint::Icons::new() },
+        assets: Assets { fonts, font_sig: yggdrasil_conf::fonts::signature(), icons },
         surfs: vec![],
         folds: HashMap::new(),
         next_surf: 0,

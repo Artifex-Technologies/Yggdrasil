@@ -13,7 +13,7 @@ path = "src/main.rs"
 # eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 egui_extras = { version = "0.38.0", features = ["file", "image", "svg"] }
-# never called directly: egui_extras' "image" loader decodes only the formats switched on here (app icons, pictures)
+# egui_extras' "image" loader decodes only the formats switched on here (app icons, pictures); start_picture.rs reads its small PNG
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 yggdrasil-ui = { path = "../yggdrasil-ui" }
 yggdrasil-conf = { path = "../yggdrasil-conf" }

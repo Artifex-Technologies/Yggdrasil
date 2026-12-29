@@ -133,6 +133,8 @@ package() {
   # written by Settings itself, no password)
   install -Dm755 "$srcdir/target/release/fontconf" "$pkgdir/usr/lib/yggdrasil/fontconf"
   install -Dm644 "$_src/data/org.yggdrasil.fontconf.policy" "$pkgdir/usr/share/polkit-1/actions/org.yggdrasil.fontconf.policy"
+  # Appearance: a picture of one's own on the start button, checked and made small (run as the person)
+  install -Dm755 "$srcdir/target/release/start-picture" "$pkgdir/usr/lib/yggdrasil/start-picture"
   # applies the limits on every power-mode change (a part of yggdrasil-power); the operating system decides whether it is on
   install -Dm644 "$_src/data/yggdrasil-powerlimit.service" "$pkgdir/usr/lib/systemd/system/yggdrasil-powerlimit.service"
   # the graphics card unlock (Power, Developer options; offered only on a card in the support table): the helper, its table,
