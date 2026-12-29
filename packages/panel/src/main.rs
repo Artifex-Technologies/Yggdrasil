@@ -53,6 +53,7 @@ mod sleep;
 mod slideshow;
 mod snwatcher;
 mod started;
+mod startmenu;
 mod stats;
 mod status;
 mod taskbar;
@@ -114,6 +115,7 @@ use xkbcommon::xkb;
 
 use drawn::Counted;
 use shell::{Action, Hit, Model, Win};
+use startmenu::StartState;
 use yggdrasil_conf::notifyrules::NotifyRules;
 use yggdrasil_conf::{dock as pins, nightlight, DesktopLayout, DockPos, PanelConf, StartTheme, TaskbarEdge};
 
@@ -323,26 +325,6 @@ enum PopupKind {
     Quick(quick::QState),
     /// The notification centre beside the taskbar (the Windows-style layout; centre.rs).
     Centre(centre::CState),
-}
-
-/// The start menu's state: what was typed, how far its lists are scrolled, and (Folders theme) which
-/// folder is open at the side and whether the power choices are showing.
-#[derive(Debug, Default)]
-struct StartState {
-    query: String,
-    /// Ctrl+A: the whole query is selected.
-    all: bool,
-    scroll: i32,
-    /// How many rows of pins are scrolled away (Simple theme).
-    pin_scroll: i32,
-    /// Keyboard: where Tab has got to, and the selected row in the list, the folder at the side, and the power choices.
-    focus: shell::StartFocus,
-    sel: usize,
-    sub_sel: usize,
-    power_sel: usize,
-    cat: Option<usize>,
-    sub_scroll: i32,
-    power_open: bool,
 }
 
 struct Buffer {
@@ -682,6 +664,8 @@ struct State {
     touch_surf: Option<usize>,
     /// The finger on the open list of the kept notifications.
     list_touch: Option<ListTouch>,
+    /// A finger on the start menu.
+    start_touch: Option<StartTouch>,
     /// When and where a caret of that list was pressed: a second press there right after it is for the caret alone.
     whole_at: Option<(Instant, (f32, f32))>,
     /// Where the mouse is on one of the panel's surfaces (its `Surf::id`, and the place in it), as a finger does not move it: a
@@ -4192,15 +4176,8 @@ impl State {
                 }
             }
             Some(PopupKind::Start(st)) => {
-                // over the open folder's own card or the pins, the wheel scrolls those; elsewhere, the main list
-                let on = |r: shell::Rect| quick::over(pointer, r);
-                if self.start_parts.side.is_some_and(on) {
-                    st.sub_scroll = (st.sub_scroll + by * 3).clamp(0, 1000);
-                } else if let Some((_, most)) = self.start_parts.pins.filter(|(r, _)| on(*r)) {
-                    st.pin_scroll = (st.pin_scroll + by).clamp(0, most);
-                } else {
-                    st.scroll = (st.scroll + by * 3).clamp(0, max);
-                }
+                let on = self.start_parts.scrolled_at(pointer);
+                st.scroll_by(on, if on == startmenu::Scrolls::Pins { by } else { by * 3 }, &self.start_parts, max);
             }
             Some(PopupKind::Assist(a)) => assist::scroll(a, by, self.assist_area),
             // the wheel turns quick settings' pages of tiles
@@ -4460,6 +4437,10 @@ impl State {
 
     /// The Folders theme: a folder opens to the side while the pointer is on it, and closes when it is on something else.
     fn start_hover(&mut self) {
+        // (a finger opens one with a tap: on its way over the list it scrolls)
+        if self.finger_down() {
+            return;
+        }
         let (px, py) = self.pointer_pos;
         let over = shell::start_hit_at(&self.start_hits, px, py).cloned();
         let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut self.popup else { return };
@@ -4951,148 +4932,9 @@ impl State {
         }
         let typed = self.xkb.as_ref().map(|x| x.key_get_utf8(xkb::Keycode::new(key + 8))).unwrap_or_default();
         let ctrl = self.xkb.as_ref().map(|x| x.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE)).unwrap_or(false);
-        let folders_theme = self.model.conf.start_theme == StartTheme::Folders;
-        let (n_fav, n_folders) = shell::folders_counts(&self.model);
-        let folder_apps = |m: &shell::Model, i: usize| apps::folders(&m.apps).get(i).map(|(_, l)| l.len()).unwrap_or(0);
-        let power = shell::power_items(&self.model);
-        let results: Vec<String> = match &self.popup {
-            Some(Popup { kind: PopupKind::Start(st), .. }) => {
-                shell::search_apps(&self.model.apps, &st.query).iter().map(|a| a.id.clone()).collect()
-            }
-            _ => return,
-        };
+        let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
         let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut self.popup else { return };
-        use shell::StartFocus as F;
-        let searching = !st.query.trim().is_empty();
-        // what Enter does, worked out first (it needs the menu's data, not just its state)
-        let mut act: Option<shell::StartAct> = None;
-        match key {
-            15 if folders_theme => {
-                // Tab: search -> the list -> the power choices -> search (the list is skipped while there are search results)
-                let next = match st.focus {
-                    F::Search if searching => F::Power,
-                    F::Search => F::List,
-                    F::List | F::Sub => F::Power,
-                    F::Power => F::Search,
-                };
-                st.focus = next;
-                st.power_open = next == F::Power;
-                if next == F::Search {
-                    st.cat = None;
-                }
-                st.power_sel = 0;
-                if next == F::List {
-                    st.sel = st.sel.min((n_fav + n_folders).saturating_sub(1));
-                }
-            }
-            103 | 108 if folders_theme => {
-                let down = key == 108;
-                match st.focus {
-                    F::Search if searching => {
-                        let last = results.len().min(12).saturating_sub(1);
-                        st.sel = if down { (st.sel + 1).min(last) } else { st.sel.saturating_sub(1) };
-                    }
-                    F::Search => {
-                        if down {
-                            st.focus = F::List;
-                        }
-                    }
-                    F::List => {
-                        if down {
-                            st.sel = (st.sel + 1).min((n_fav + n_folders).saturating_sub(1));
-                        } else if st.sel == 0 {
-                            st.focus = F::Search;
-                        } else {
-                            st.sel -= 1;
-                        }
-                        // a folder under the selection shows its apps at the side, like hovering it
-                        st.cat = if st.sel >= n_fav { Some(st.sel - n_fav) } else { None };
-                        st.sub_sel = 0;
-                        st.sub_scroll = 0;
-                    }
-                    F::Sub => {
-                        let last = st.cat.map(|c| folder_apps(&self.model, c)).unwrap_or(0).saturating_sub(1);
-                        st.sub_sel = if down { (st.sub_sel + 1).min(last) } else { st.sub_sel.saturating_sub(1) };
-                    }
-                    F::Power => {
-                        let last = power.len().saturating_sub(1);
-                        st.power_sel = if down { (st.power_sel + 1).min(last) } else { st.power_sel.saturating_sub(1) };
-                    }
-                }
-            }
-            106 if folders_theme && st.focus == F::List && st.sel >= n_fav => {
-                // Right on a folder: into its apps
-                st.cat = Some(st.sel - n_fav);
-                st.sub_sel = 0;
-                st.sub_scroll = 0;
-                st.focus = F::Sub;
-            }
-            105 if folders_theme && st.focus == F::Sub => st.focus = F::List,
-            28 | 96 => match st.focus {
-                F::Search => {
-                    let i = if folders_theme { st.sel.min(results.len().saturating_sub(1)) } else { 0 };
-                    act = results.get(i).map(|id| shell::StartAct::Launch(id.clone()));
-                }
-                F::List if st.sel < n_fav => {
-                    act = shell::pinned_apps(&self.model).get(st.sel).map(|a| shell::StartAct::Launch(a.id.clone()));
-                }
-                F::List => {
-                    st.cat = Some(st.sel - n_fav);
-                    st.sub_sel = 0;
-                    st.sub_scroll = 0;
-                    st.focus = F::Sub;
-                }
-                F::Sub => {
-                    act = st.cat.and_then(|c| {
-                        apps::folders(&self.model.apps)
-                            .get(c)
-                            .and_then(|(_, l)| l.get(st.sub_sel).map(|a| shell::StartAct::Launch(a.id.clone())))
-                    });
-                }
-                F::Power => act = power.get(st.power_sel).map(|(_, a)| shell::StartAct::Power(*a)),
-            },
-            // Ctrl+A: select what was typed (the next key replaces it, Backspace clears it)
-            30 if ctrl => {
-                st.focus = F::Search;
-                st.power_open = false;
-                st.all = !st.query.is_empty();
-            }
-            14 | 111 => {
-                st.focus = F::Search;
-                st.power_open = false;
-                if st.all {
-                    st.query.clear(); // Backspace or Delete over a selection
-                } else if ctrl {
-                    // Ctrl+Backspace: the last word
-                    let t = st.query.trim_end().len();
-                    let cut = st.query[..t].rfind(' ').map(|i| i + 1).unwrap_or(0);
-                    st.query.truncate(cut);
-                } else if key == 14 {
-                    st.query.pop(); // Backspace
-                }
-                st.all = false;
-                st.scroll = 0;
-                st.sel = 0;
-            }
-            _ => {
-                let before = st.query.len();
-                let chars: String = typed.chars().filter(|c| !c.is_control()).collect();
-                if !chars.is_empty() {
-                    // typing goes to the search box from anywhere; over a selection it replaces it
-                    st.focus = F::Search;
-                    st.power_open = false;
-                    if st.all {
-                        st.query.clear();
-                        st.all = false;
-                    }
-                    st.query.push_str(&chars);
-                }
-                if st.query.len() != before {
-                    st.scroll = 0;
-                    st.sel = 0;
-                }
-            }
-        }
+        let act = st.key(&self.model, &self.start_parts, startmenu::Pressed { key, typed: &typed, ctrl, shift });
         if let Some(a) = act {
             self.start_act(a);
             return;
@@ -5544,7 +5386,6 @@ impl State {
     fn paint_surface(&mut self, i: usize, pix: &mut Pixmap, bs: f32, s: f32) -> Vec<Hit> {
         let (kind, hover, slide) = (self.surfs[i].kind, self.surfs[i].hover, self.fy_slide());
         under::set(self.under(&self.surfs[i]));
-        let mut start_scroll: Option<(i32, i32)> = None;
         let hits = match kind {
             Kind::Confirm => match self.confirm {
                 Some(c) => confirm::paint(pix, s, &c, self.confirm_at, hover, &self.assets.fonts),
@@ -5596,44 +5437,12 @@ impl State {
             Kind::Popup => {
                 match &mut self.popup {
                     Some(Popup { kind: PopupKind::Start(st), .. }) => {
-                        let sp = if self.model.conf.start_theme == StartTheme::Folders {
-                            let view = shell::FoldersView {
-                                query: &st.query,
-                                select_all: st.all,
-                                scroll: st.scroll,
-                                focus: st.focus,
-                                sel: st.sel,
-                                sub_sel: st.sub_sel,
-                                power_sel: st.power_sel,
-                                cat: st.cat,
-                                sub_scroll: st.sub_scroll,
-                                power_open: st.power_open,
-                            };
-                            let sp = shell::paint_start_folders(
-                                pix,
-                                s,
-                                &self.model,
-                                &view,
-                                self.pointer_pos,
-                                &self.assets.fonts,
-                                &mut self.assets.icons,
-                            );
-                            start_scroll = Some((sp.scroll, sp.sub_scroll));
-                            sp
-                        } else {
-                            shell::paint_start(
-                                pix,
-                                s,
-                                &self.model,
-                                &st.query,
-                                st.all,
-                                (st.scroll, st.pin_scroll),
-                                st.power_open,
-                                self.pointer_pos,
-                                &self.assets.fonts,
-                                &mut self.assets.icons,
-                            )
+                        let paint = match self.model.conf.start_theme {
+                            StartTheme::Folders => shell::paint_start_folders,
+                            _ => shell::paint_start,
                         };
+                        let sp = paint(pix, s, &self.model, st, self.pointer_pos, &self.assets.fonts, &mut self.assets.icons);
+                        (st.scroll, st.sub_scroll, st.pin_scroll) = (sp.scroll, sp.sub_scroll, sp.pin_scroll);
                         self.popup_card = sp.card;
                         self.start_hits = sp.hits;
                         self.start_max = sp.max_scroll;
@@ -5777,12 +5586,6 @@ impl State {
                 shell::paint_dock(pix, s, &self.model, &items, &layout, &self.assets.fonts, &mut self.assets.icons, hover)
             }
         };
-        if let Some((sc, ssc)) = start_scroll {
-            if let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut self.popup {
-                st.scroll = sc;
-                st.sub_scroll = ssc;
-            }
-        }
         hits
     }
 
@@ -5893,7 +5696,11 @@ impl State {
                 .collect();
             parts.push((a11y::Part::Quick, hits));
         }
-        a.sync(&self.model, &parts, menu.as_ref(), arrow, self.confirm.map(|c| (c.act, c.left(Instant::now()))));
+        let start = match &self.popup {
+            Some(Popup { kind: PopupKind::Start(st), .. }) => Some((st, &self.start_parts)),
+            _ => None,
+        };
+        a.sync(&self.model, &parts, menu.as_ref(), arrow, self.confirm.map(|c| (c.act, c.left(Instant::now()))), start);
     }
 
     fn click(&mut self, action: Action) {
@@ -5918,6 +5725,7 @@ impl State {
             Action::QuickSettings | Action::QuickBattery(_) => self.toggle_quick(),
             Action::Centre(c) => self.centre_act(c),
             // a screen reader's click in quick settings (a slider moves by SlideBy instead: a click has no place along it)
+            Action::Start(a) => self.start_act(a),
             Action::Quick(fylgja::FAct::Slide(_)) => {}
             Action::Quick(act) => self.fylgja_act(fylgja::FHit { rect: (0.0, 0.0, 0.0, 0.0), act }, 0.0),
             Action::QuickPage(k, _) => self.quick_act(quick::QAct::Tiles(k)),
@@ -6299,6 +6107,26 @@ impl State {
         self.notch_mouse();
         if self.counts(&part, t.at) {
             self.notif_act(part);
+        }
+    }
+
+    /// The finger on the start menu moved: once it is no tap any more what it came down on scrolls with it, a row at a time.
+    fn start_dragged(&mut self) {
+        let (Some(t), Some(Popup { kind: PopupKind::Start(st), .. })) = (&mut self.start_touch, &mut self.popup) else { return };
+        let y = self.pointer_pos.1;
+        if !t.scrolls && (y - t.y).abs() <= 8.0 {
+            return;
+        }
+        t.scrolls = true;
+        // nothing is pointed at by a finger that scrolls
+        self.pointer_pos = AWAY;
+        let row = if t.on == startmenu::Scrolls::Pins { self.start_parts.pin_row } else { self.start_parts.list_row };
+        let by = ((t.y - y) / row) as i32;
+        t.y -= by as f32 * row;
+        // (with the power choices open there is nothing to scroll)
+        if by != 0 && !st.power_open {
+            st.scroll_by(t.on, by, &self.start_parts, self.start_max);
+            self.dirty = true;
         }
     }
 
@@ -6692,6 +6520,18 @@ struct ListTouch {
     scrolls: bool,
 }
 
+/// A finger on the start menu: where it is (`y` moves along as the menu scrolls), what of it scrolls there, what it came down on, and
+/// whether it moved too far for a tap.
+struct StartTouch {
+    y: f32,
+    on: startmenu::Scrolls,
+    act: Option<shell::StartAct>,
+    scrolls: bool,
+}
+
+/// Where a pointer is that is on nothing.
+const AWAY: (f32, f32) = (-9.0, -9.0);
+
 /// A finger on a touch screen (a tablet or a 2-in-1): a tap is the pointer arriving there, pressing and letting go; a drag moves it. Only the
 /// first finger counts. Wayland does not turn touches into clicks by itself, so without this nothing on the bar, dock or menus answered a tap.
 impl Dispatch<WlTouch, ()> for State {
@@ -6722,6 +6562,16 @@ impl Dispatch<WlTouch, ()> for State {
                     state.list_touch = Some(ListTouch { at, y, part, scrolls: false });
                     return;
                 }
+                // on the start menu: the same (beside it, the press puts it away at once)
+                let at = state.pointer_pos;
+                if matches!(state.popup, Some(Popup { kind: PopupKind::Start(_), .. }))
+                    && state.pointer_surface.is_some_and(|i| state.surfs[i].kind == Kind::Popup)
+                    && quick::over(at, state.popup_card)
+                {
+                    let act = shell::start_hit_at(&state.start_hits, at.0, at.1).cloned();
+                    state.start_touch = Some(StartTouch { y: at.1, on: state.start_parts.scrolled_at(at), act, scrolls: false });
+                    return;
+                }
                 pointer_event(
                     state,
                     wl_pointer::Event::Button { serial, time, button: 272, state: WEnum::Value(wl_pointer::ButtonState::Pressed) },
@@ -6734,6 +6584,7 @@ impl Dispatch<WlTouch, ()> for State {
                 }
                 pointer_event(state, wl_pointer::Event::Motion { time, surface_x: x, surface_y: y });
                 state.list_dragged();
+                state.start_dragged();
             }
             wl_touch::Event::Up { serial, time, id } if state.touch_id == Some(id) => {
                 state.touch_id = None;
@@ -6744,6 +6595,14 @@ impl Dispatch<WlTouch, ()> for State {
                 }
                 if let Some(t) = state.list_touch.take() {
                     state.list_tapped(t);
+                }
+                if let Some(t) = state.start_touch.take() {
+                    let (x, y) = state.pointer_pos;
+                    if !t.scrolls && shell::start_hit_at(&state.start_hits, x, y) == t.act.as_ref() {
+                        // a tap: the press that was held back
+                        let pressed = WEnum::Value(wl_pointer::ButtonState::Pressed);
+                        pointer_event(state, wl_pointer::Event::Button { serial, time, button: 272, state: pressed });
+                    }
                 }
                 pointer_event(
                     state,
@@ -6887,6 +6746,7 @@ impl State {
     fn touch_lifted(&mut self) {
         self.dock_hold = None;
         self.list_touch = None;
+        self.start_touch = None;
         self.hold_toast(None);
         if self.popup.is_none() {
             self.tab_hover = false;
@@ -7674,6 +7534,7 @@ fn main() {
         touch_id: None,
         touch_surf: None,
         list_touch: None,
+        start_touch: None,
         whole_at: None,
         mouse_at: None,
         fy_pull: None,

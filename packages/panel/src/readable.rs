@@ -4,6 +4,7 @@
 use crate::drawn::Moment;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{self, Model, PowerAct};
+use crate::startmenu::StartState;
 use crate::{addons, apps::App, assist, cheatsheet, confirm, fylgja, notify, quick, stats, taskbar, tones, tray, trayui, zones};
 use resvg::tiny_skia::Pixmap;
 use std::cell::{Cell, RefCell};
@@ -240,21 +241,11 @@ fn cards(dark: bool, fonts: &Fonts, icons: &mut Icons) -> Vec<(String, Vec<Seen>
     }
     for (query, power) in [("", false), ("", true), ("app", false)] {
         card(format!("the start menu, {query:?} {power}"), &mut |pix| {
-            _ = shell::paint_start(pix, 1.0, &m, query, false, (0, 0), power, away, fonts, icons);
+            let v = StartState { query: query.into(), power_open: power, ..Default::default() };
+            _ = shell::paint_start(pix, 1.0, &m, &v, away, fonts, icons);
         });
         for focus in [shell::StartFocus::List, shell::StartFocus::Sub, shell::StartFocus::Power] {
-            let v = shell::FoldersView {
-                query,
-                select_all: false,
-                scroll: 0,
-                focus,
-                sel: 0,
-                sub_sel: 0,
-                power_sel: 0,
-                cat: Some(0),
-                sub_scroll: 0,
-                power_open: power,
-            };
+            let v = StartState { query: query.into(), focus, cat: Some(0), power_open: power, ..Default::default() };
             card(format!("the folders, {query:?} {power} {focus:?}"), &mut |pix| {
                 _ = shell::paint_start_folders(pix, 1.0, &m, &v, away, fonts, icons);
             });

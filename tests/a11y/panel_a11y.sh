@@ -8,7 +8,8 @@
 # desktop, the clock (which opens the calendar), the notifications button and the test's own add-on; the dock its pinned app and
 # the trash; the pop-up and the kept list the notification; every button the "click" action; that the countdown before a
 # restart is told with the time left and how to stop it (YGG-652); that a reader's click on the
-# start button opens the start menu; that the reader's focus follows the arrow keys along Fylgja's section titles; that
+# start button opens the start menu, whose search, pins, apps and power choices are there by role and name in both of its styles, the
+# reader's focus going where the keys go (YGG-619); that the reader's focus follows the arrow keys along Fylgja's section titles; that
 # Fylgja's Wallpaper section lists its pictures, the one in use as "current"; that a question which waits for an answer has its
 # buttons in the kept list, where a reader's click answers it at once, and the keyboard once it was there to be read
 # (YGGDRASIL_PANEL_SEEN_MS makes that three seconds here; a debug build alone reads it), for as long as its program waits; that a
@@ -118,7 +119,7 @@ ctl() { "${in_test[@]}" "$comp" ctl --socket "$ctl_sock" "$@"; }
 
 # the dock: one app pinned, the test's own
 printf 'ygg-a11y-test\n' > "$W/home/.config/yggdrasil/dock"
-printf '[Desktop Entry]\nType=Application\nName=Test App\nExec=true\n' > "$W/home/.local/share/applications/ygg-a11y-test.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Test App\nExec=touch %s\n' "$W/started" > "$W/home/.local/share/applications/ygg-a11y-test.desktop"
 # the notch's wallpapers: a folder of the test's own (its pictures need not load: a reader hears their names), one in use, which
 # has a title
 mkdir -p "$W/home/Walls"
@@ -182,6 +183,18 @@ check "the kept notification" under 'list "Kept notifications"' 'list item "A11y
 buttons=$(grep -c '^ *button ' "$W/tree")
 unclickable=$(grep '^ *button ' "$W/tree" | grep -cv ' actions=click$')
 clickable() { [ "$buttons" -gt 0 ] && [ "$unclickable" = 0 ]; }
+tree_until() { # tree_until COMMAND...: reads the tree until the command succeeds, 5 s at most
+    for _ in $(seq 25); do walk > "$W/tree" 2> /dev/null && "$@" && return; sleep 0.2; done
+    return 1
+}
+focus_until() { # focus_until LINE: waits for the reader's focus to be there, 5 s at most; what has it is in $reader
+    for _ in $(seq 50); do
+        reader=$(walk --focused 2> /dev/null)
+        [ "$reader" = "$1" ] && return
+        sleep 0.1
+    done
+    return 1
+}
 check "every button can be clicked ($buttons buttons, $unclickable without the action)" clickable
 
 # a reader's click is the same as one with the mouse: the start menu opens and takes the keyboard
@@ -193,6 +206,54 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 check "a reader's click on the start button opens the start menu (the keyboard: ${focus//$'\t'/ })" [ "$focus" = "$start_menu" ]
+
+# what is in it (YGG-619), in both of its styles: the search, the pins, every app and the power choices by role and name, with the
+# reader's focus where the keys are; a key or a click opens the test's own app, which notes that it was started
+started() { for _ in $(seq 50); do [ -e "$W/started" ] && { rm "$W/started"; return; }; sleep 0.1; done; return 1; }
+closed() { for _ in $(seq 50); do ctl layers | grep -q yggdrasil-popup || return 0; sleep 0.1; done; return 1; }
+in_menu() { under 'dialog "Start menu"' "$1"; }
+row() { awk -v head="      list \"$1\"" '$0 == head { on = 1; next } /^ {0,6}[^ ]/ { on = 0 } on' "$W/tree" | grep -qxF -- "        $2"; }
+own='list item "Test App" actions=click'
+open_start() { walk --press "Start menu"; tree_until in_menu 'button "Power" - .*'; }
+menu_checks() { # menu_checks STYLE PINS
+    check "$1: the search has the reader's focus" focus_until 'entry "Search apps"'
+    check "$1: a pin" row "$2" "$own"
+    ctl key Tab > /dev/null
+    check "$1: Tab goes to the pins" focus_until 'list item "Test App"'
+    ctl key Return > /dev/null
+    check "$1: Enter there opens the app" started
+    check "$1: and the menu closes" closed
+    open_start
+    ctl key shift+Tab > /dev/null
+    check "$1: Shift+Tab goes back to the power choices" focus_until 'menu item "Lock"'
+    ctl key Down > /dev/null
+    check "$1: an arrow goes to the next choice" focus_until 'menu item "Sleep"'
+    walk > "$W/tree" 2> /dev/null
+    for c in Lock Sleep "Log out" Restart "Shut down"; do
+        check "$1: the choice $c" grep -qxF "        menu item \"$c\" actions=click" "$W/tree"
+    done
+    # typed from there, it goes to the search
+    for k in t e s t space a p p; do ctl key "$k" > /dev/null; done
+    check "$1: what was typed is found" tree_until row Results "$own"
+    check "$1: the search says what Enter opens" in_menu 'entry "Search apps" - Enter opens Test App.*'
+    walk --press "Test App" "Results"
+    check "$1: a reader's click opens it" started
+    check "$1: and the menu closes too" closed
+}
+tree_until in_menu 'button "Power" - .*'
+echo "What a screen reader finds of the start menu:"
+sed -n '/^    dialog "Start menu"/,/^    [^ d]/p' "$W/tree" | head -40
+check "Simple: all apps" row "All apps" "$own"
+menu_checks Simple Pinned
+printf 'start_theme = folders\n' > "$W/home/.config/yggdrasil/panel.conf"
+folders() { open_start; row Favorites "$own" && return; ctl key Escape > /dev/null; closed; return 1; }
+for _ in $(seq 10); do folders && break; sleep 0.3; done
+menu_checks Folders Favorites
+open_start
+folder=$(awk '$0 == "      list \"Folders\"" { on = 1; next } on && /^        list item/ { split($0, p, "\""); print p[2]; exit }' "$W/tree")
+walk --press "$folder"
+check "Folders: a reader's click on a folder ($folder) lists its apps" tree_until grep -qxF "      list \"$folder\"" "$W/tree"
+rm "$W/home/.config/yggdrasil/panel.conf"
 
 # the reader follows the keyboard in Fylgja (YGG-215): opened on Today by its shortcut, Right puts the focus on Stats' title;
 # closed, nothing of the panel has the focus
@@ -235,10 +296,6 @@ ask() { # ask NAME: its program is $asker (it waits a minute at most, as the fir
 }
 # kept PATTERN: a line under one of the kept notifications, eight spaces in (the pop-ups' buttons are not)
 kept() { awk '$0 == "    list \"Kept notifications\"" { on = 1; next } /^    [^ ]/ { on = 0 } on' "$W/tree" | grep -qxF -- "        $1"; }
-tree_until() { # tree_until COMMAND...: reads the tree until the command succeeds, 5 s at most
-    for _ in $(seq 25); do walk > "$W/tree" 2> /dev/null && "$@" && return; sleep 0.2; done
-    return 1
-}
 gone() { ! kept "$1"; }
 ask first
 first=$asker

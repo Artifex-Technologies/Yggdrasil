@@ -6,18 +6,18 @@
 
 | Keys | What it does |
 | --- | --- |
-| Enter | Open the first search result |
+| Tab / Shift + Tab | Search → pins → all apps → power choices, round and back |
+| ↑ ↓ ← →, Page Up / Page Down, Home / End | Move through the pins, the apps, the results or the power choices |
+| Enter | Open the selected app (in a search the first result, until an arrow chose another), or do the selected power choice |
 | Backspace, Delete | Delete a letter (Ctrl + Backspace: a word; over a selection: all of it) |
 | Ctrl + A | Select what was typed |
 
-With the Folders start menu (Settings > Appearance > Start menu > Theme) also:
+The Folders start menu (Settings > Appearance > Start menu > Theme) has one list in place of the pins and all apps, the favorites
+and then the folders. There also:
 
 | Keys | What it does |
 | --- | --- |
-| ↑ / ↓ | Move through the results, the list or the power choices |
-| Tab | Search → list → power choices |
-| → / ← | Into a folder's apps / back out |
-| Enter | Open the selected app, folder or power choice |
+| → or Enter / ← | Into a folder's apps / back out |
 
 **Fylgja** (the notch; it has the keyboard when a shortcut opened it, such as Win + N, or after a click on its card):
 
