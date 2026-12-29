@@ -47,11 +47,18 @@ path = "src/bin/gpuunlock.rs"
 name = "autozone"
 path = "src/bin/autozone.rs"
 
+# installed as /usr/lib/yggdrasil/start-picture: Appearance, a picture of one's own on the start button
+[[bin]]
+name = "start-picture"
+path = "src/bin/start-picture.rs"
+
 # image: only the three formats the Python script let Pillow decode (no decoder that hands a file to another program)
 [dependencies]
 libc = "0.2"
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# start-picture: an SVG, drawn by what the panel draws its icons with
+resvg = { version = "0.48", default-features = false, features = ["raster-images"] }
 yggdrasil-pycompat = { path = "../pycompat" }
 # game-fix: the screen's size from the compositor
 yggdrasil-wm = { path = "../wm" }

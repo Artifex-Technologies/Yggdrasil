@@ -397,7 +397,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   under it follows the layout, never both: **Top bar and dock** (the Dock, the Top bar and their add-ons) in the macOS-style
   layout, **Taskbar** in the Windows-style one: Position (Bottom, Left, Right, Top), Alignment (Left and Centre on a bottom or
   top taskbar, Top and Centre on a side one: one `taskbar_align = start | center`), Lock the taskbar, Auto-hide, and the
-  Background and Color it shares with the dock; then the Taskbar add-ons, the Start menu and the Clipboard. The taskbar's
+  Background and Color it shares with the dock; then the Taskbar add-ons, the Start button (its picture: the system's logo or one's own),
+  the Start menu and the Clipboard. The taskbar's
   "Taskbar settings" runs `yggdrasil-settings appearance:taskbar`, which opens that page (also when Settings is already open).
   Notifications' "Notification Center pane" switch is the macOS-style layout's only (the notification centre is in its place).
   To screen readers the layouts are radio buttons named after them, the edges and alignments radio buttons, the lock and
@@ -991,7 +992,11 @@ About only when switched on, have no picture.
     whole list, so every add or remove sends all of it (`limbo instance set NAME --network allowlist --allow A,B,...`); the
     last address cannot be removed (No network closes it instead). Choosing Listed addresses asks for the first address and
     sends it with the mode.
-  - **Windows licenses:** add (name, and the key on stdin, never a command line) and remove, through pkexec.
+  - **Windows licenses:** add (name, and the key on stdin, never a command line), through pkexec. The eye beside a key asks for
+    the password and shows it (`pkexec limbo license reveal ID`) until the eye is clicked again or the page is left; it is kept
+    nowhere else. The trash button turns red at the first click and asks at the second; a click anywhere else puts it back.
+    **Use for…** gives the key to one's own Windows guests (`limbo license assign | unassign`, as the person first); it is not
+    there without such a guest.
   - **Save a report…**: `pkexec limbo report --since 7d`, with `--plain` (the timeline in plain words, one sentence an event)
     when this Limbo's `limbo report -h` lists it; kept as Markdown in Documents and opened.
   - Quarantine decisions are not here: they are Heimdall's (Security > the monitor's page).

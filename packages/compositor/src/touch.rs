@@ -83,6 +83,7 @@ impl App {
             });
         }
         self.idle_state.notify_activity(&self.seat);
+        self.locker_heard();
         // Ctrl held for it is not a tap of Ctrl
         self.tap = None;
         let touch = match self.seat.get_touch() {

@@ -13,6 +13,7 @@
 //!                                              services; `grub-entry` for /etc/grub.d/41_gpu_unlock
 //!   autozone    /usr/lib/yggdrasil/autozone    Settings > Date & Time: set the time zone from where the computer is, by its IP
 //!                                              address (no Python script before it)
+//!   start-picture  /usr/lib/yggdrasil/start-picture  Settings > Appearance: a picture of one's own on the start button
 //!
 //! Where a script would have stopped with a traceback (exit code 1), the Rust one stops too, with exit code 1 and a line on
 //! standard error. The few places where one is stricter than its script are said in its module.
@@ -29,6 +30,7 @@ pub mod gpurun;
 pub mod gpuunlock;
 pub mod loader;
 pub mod py;
+pub mod startpicture;
 
 #[cfg(test)]
 pub mod testutil;
