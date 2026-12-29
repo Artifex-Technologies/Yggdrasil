@@ -672,6 +672,20 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   - The trash is emptied by the code Minos uses (packages/trash), and what goes to it from here can be put back in Minos, under its
     whole name too when that was too long for the trash.
   - Code: `src/cleanup_ui.rs` and packages/cleanup ([README](../packages/cleanup/README.md)).
+- **What takes the space** (a row under each drive in General > Storage; `yggdrasil-settings storage:map` for the system's own drive):
+  the drive as a picture in which each folder and file has a block as large as the room it takes, and a big folder shows faintly
+  what is in it. A click on a folder's block goes into it, Back goes up again. Under the picture the same things are listed by
+  name, for the keyboard and for screen readers, and on the drive's first level the kinds of files that take the most. Show in
+  Files opens the folder in Minos. Nothing is changed here.
+  - **Counting** starts when the page is opened, at the lowest priority, waits while a game runs and ends when the page is left;
+    the finished picture stays while Storage is open, and Count again makes it anew. On my computer 315,000 files took about a
+    second and 3 MB of memory.
+  - Links are not followed and no other drive is entered. A file with several names counts once, and so does what is mounted in a
+    second place. Restore points are not counted: they share most of what they hold with the system.
+  - "Not looked into" is what the drive has in use beyond what was found: folders that belong to the system or to somebody else, the
+    restore points' own share and the file system's own room.
+  - Things under 1 MB have no block, and a folder shows its biggest 40; the rest is "Smaller things".
+  - Code: `src/drivemap_ui.rs`, and `src/map.rs` in packages/cleanup.
 - **Developer options** (About: click the logo five times while holding the ` key): adds "Any connection / Ethernet only /
   Wi-Fi only" next to an app's network switch, and the selected power mode's CPU and graphics-card limits under Power. Stored as
   `developer = yes` in ~/.config/yggdrasil/panel.conf.

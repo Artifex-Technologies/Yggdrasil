@@ -305,6 +305,7 @@ impl App {
         if s.disks.is_empty() {
             ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "No disks could be read", None, |_| {}));
         }
+        let mut map: Option<Disk> = None;
         for d in &s.disks {
             let title = if d.mount == "/" { "This computer".to_string() } else { d.mount.clone() };
             ui::group(ui, pal, Some(&title), |ui| {
@@ -320,7 +321,19 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(RichText::new(format!("{} free", size(d.avail))).size(12.0).color(pal.dim));
                 ui.add_space(8.0);
+                // (a boot partition is small, and only the administrator may look into it)
+                if !d.mount.starts_with("/boot") && !d.mount.starts_with("/efi") {
+                    let what = crate::drivemap_ui::TITLE;
+                    let name = format!("{what}: {title}");
+                    let words = |ui: &mut egui::Ui| drop(ui.add(egui::Label::new(RichText::new(what).size(14.0)).wrap()));
+                    if ui::nav_row_with(ui, pal, false, &name, words, None, |_| {}) {
+                        map = Some(d.clone());
+                    }
+                }
             });
+        }
+        if let Some(d) = map {
+            self.open_drive_map(&d, ui.ctx());
         }
         let mut open: Option<Page> = None;
         ui::group(ui, pal, None, |ui| {
