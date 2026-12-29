@@ -995,6 +995,8 @@ About only when switched on, have no picture.
     with 37099a0). Not looked at on screen.
   - **Start, Stop, Free space** on the person's own guests: run as the person; when Limbo answers `password_required` the
     same command runs again through pkexec. A held guest has no buttons; its row says "held by Heimdall".
+  - When Limbo has something to say of a change to a guest (`note` in its answer, e.g. that Windows' installation was begun
+    before), it stands under that guest until the next change, and a screen reader says it.
   - **Snapshots…** on a stopped guest that has a disk of its own (Limbo's LIM-21; needs a Limbo with
     37bdb43). The window lists the guest's snapshots, oldest first, with their times in UTC (`limbo instance snapshots NAME
     --json`, as the person). Take a snapshot now is greyed out at Limbo's limit of 8. Each snapshot has Go back… (what
