@@ -76,6 +76,16 @@ cards, six accents, and the clock's pill drawn opaque black on a see-through bar
 `the_bar_follows_the_text_size_and_high_contrast` (42 pixels and a black pill, back to 28 as the file is written) and
 `the_lock_screen_follows_the_accounts_high_contrast`; the panel's idle test passes with them.
 
+**Text over the wallpaper** (without high contrast): the bar, the dock and the taskbar let some of the picture through (31 % as they
+come). The thread that makes the wallpaper for a screen also notes how dark and how bright it is along each edge, in eight strips
+(packages/panel/src/under.rs, 3.4 ms at 3440 x 1440), and `shell::look` gives text and dim text 4.5:1 on the darkest and on the
+brightest of what lies under them. First the text gets lighter or darker; when its own side does not get there it is the other
+style's; the shelf lets less through only over a picture that no one text reads on. A shelf set to 0 % stays off. One that hides by
+itself slides in over windows, so it counts on anything. Every other text of the panel's cards has 4.5:1 too, in every accent and
+scheme: an accent on which neither white nor near-black gets there (Red) is drawn a touch darker. Proof:
+`the_text_on_a_shelf_reads_over_every_wallpaper` (every opacity, scheme and style over seven grounds) and
+`every_text_on_every_card_can_be_read_in_every_accent`.
+
 **Settings at a large text size:** its window opens as many times larger as the text, as far as the screen has room, and every
 page works in what is left: on a 1366 x 768 laptop that is 675 x 313 points at 200 % and 540 x 251 at 250 %, and 273 x 257 for a
 window put to one side of that screen. The fonts made for reading (below) are tried too, OpenDyslexic with letters 1.7 times as

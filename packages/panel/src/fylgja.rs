@@ -1130,8 +1130,7 @@ fn tile(
         (x + 44.0) * s,
         (y + h / 2.0 + 8.0) * s,
         match (on, hc) {
-            (true, true) => ink,
-            (true, false) => tones::at(ink, 215),
+            (true, _) => ink,
             (false, _) => dim(),
         },
         &fit(&fonts.regular, 10.0 * s, sub, room),
