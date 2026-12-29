@@ -329,12 +329,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     with the message of Heimdall's own polkit action (`org.heimdall.respond`: changing whether Heimdall holds remote-access
     tools I have not approved, or releasing a hold), and Heimdall enables and starts `heimdall-respond.path` itself where it
     does not run. Off runs `heimdalld respond off`; what is held stays held. When the switch is on but the unit does not
-    run, a row says nothing is held and offers Start it, which runs `heimdalld respond on` again. A Heimdall from before
-    that command (it came with Heimdall d97d0d1) has no
-    `/usr/share/polkit-1/actions/org.heimdall.respond.policy`, which is how Settings tells it apart; for it the switch
-    keeps the two steps that Heimdall documented, each through pkexec:
-    `systemctl enable --now heimdall-respond.path` when that unit does not run (the card then says the password is asked
-    twice), then `tee /etc/heimdall/remote-access-holds.json` with `{ "auto_hold": true }` (or `false`) on its input.
+    run, a row says nothing is held and offers Start it, which runs `heimdalld respond on` again.
   - **Each hold**: the tool, its kind, when it was held, why (the alert), and each step in plain words: the service stopped
     and disabled (and how it was before), the connections and listening sockets cut (they cannot be put back), the program
     moved into quarantine (its mode and owner) or not moved, with the error of a step that failed. Holds still in place come
@@ -346,11 +341,11 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   - **Read** as my own account when the Security page opens and after each change, never on a timer (the page's usual
     re-reading leaves this group alone): the switch file (on only when it says `"auto_hold": true`, as Heimdall reads it), the
     records `/var/lib/heimdall-holds/holds.json` (readable by all; `heimdalld respond list` prints the same as text only), and
-    `systemctl is-active heimdall-respond.path`. Without Heimdall the group is not there; a Heimdall without the holds unit
-    says it has no holds yet and offers nothing.
+    `systemctl is-active heimdall-respond.path`. Without Heimdall the group is not there; a Heimdall from before
+    `respond on|off` (2026-12-02) is said to be too old for holds and nothing is offered.
   - A made-up system (`tests/fixtures/holds.json`: holds on, one hold released, one with a program that could not be moved,
-    one fully held, a Heimdall with its own switch) shows the group and changes nothing. The tests read it, check every
-    line the group says, and run the switch (for a current Heimdall and for one from before its own switch), Start it and
+    one fully held) shows the group and changes nothing. The tests read it, check every
+    line the group says, and run the switch, Start it and
     Release against a stand-in pkexec that writes down each command line and what it read, so the command lines are
     checked against Heimdall's contract; pkexec and sudo are never run.
 
