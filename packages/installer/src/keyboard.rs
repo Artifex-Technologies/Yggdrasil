@@ -443,6 +443,7 @@ mod tests {
                 recovery: None,
                 fs_free: None,
                 ntfs: None,
+                windows_boot: None,
             };
             app.disks[0].parts = (1..=n).map(part).collect();
             app.manual = partitions::Manual::new(app.boot_loader);

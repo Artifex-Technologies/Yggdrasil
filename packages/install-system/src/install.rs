@@ -2863,6 +2863,7 @@ mod tests {
             mounted: false,
             fs_free,
             ntfs: None,
+            windows_boot: None,
         };
         let windows = 200 * GIB;
         Disk {
@@ -3060,6 +3061,7 @@ mod tests {
             recovery: None,
             fs_free: None,
             ntfs: None,
+            windows_boot: None,
         };
         let existing = |size: i128| {
             let mut d = with_boot.clone();

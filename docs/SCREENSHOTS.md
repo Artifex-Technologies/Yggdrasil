@@ -16,7 +16,7 @@ desktop: nothing opens on the screen, and it all runs in a bubblewrap sandbox wi
 runtime folder, its session and system buses, the network and the input devices are not there. The made-up computer is in
 `tests/screenshots` (the account, a home folder with a few files, the processor and memory, a graphics card, a laptop's sensors, and
 stand-ins for the programs the apps run directly) and in Settings' fixtures (`packages/settings/tests/fixtures`: `system.json`,
-`laptop.json`, `wifi.json`, `peripherals.json`, read only by a debug build). It takes about 10 minutes; each picture waits until
+`laptop.json`, `wifi.json`, `peripherals.json`, read only by a debug build; the scan in `wifi.json` is what `cargo run --example made_up_scan` in packages/wifiscan prints). It takes about 10 minutes; each picture waits until
 the screen stops changing. The installer pictures use `yggdrasil-installer --demo PAGE`, and the lock screen is its test build
 (a stand-in password check). The `fastfetch` picture, for Labyrinth OS's own pages, is the system's Ghostty with someone
 typing `fastfetch`: Labyrinth's Ghostty settings and fastfetch's logo and colours are copied into `tests/screenshots/ghostty` and

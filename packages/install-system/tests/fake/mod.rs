@@ -1258,6 +1258,11 @@ impl System for Fake {
         self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), q))).find(|(p, _)| p == dev)?.1.fat_free
     }
 
+    fn fat_holds(&mut self, dev: &str, path: &str) -> Option<bool> {
+        let q = self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), q))).find(|(p, _)| p == dev)?.1;
+        q.fat_free.map(|_| q.files.iter().any(|(at, _)| format!("/{at}").eq_ignore_ascii_case(path)))
+    }
+
     /// ntfscat of hiberfil.sys or of the journal (inode 2) on the made-up NTFS, as its first bytes.
     fn first_bytes(&mut self, argv: &[String], n: usize) -> R<install_system::sys::Head> {
         use install_system::sys::Head;
