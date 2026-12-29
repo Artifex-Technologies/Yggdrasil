@@ -323,6 +323,8 @@ pub struct PanelConf {
     /// The dock reserves no room and stays away until the pointer reaches its edge (the macOS-style layout's `taskbar_autohide`).
     pub dock_autohide: bool,
     pub start_theme: StartTheme,
+    /// Super on its own opens the start menu over a full screen window too (the compositor reads it, YGG-643).
+    pub start_over_fullscreen: bool,
     /// The clock shows 24 hours (with seconds in the calendar); off shows AM/PM.
     pub clock_24h: bool,
     /// Dock background opacity in percent; 0 hides the shelf and leaves just the icons.
@@ -396,6 +398,7 @@ impl Default for PanelConf {
             dock_grow: 150,
             dock_autohide: false,
             start_theme: StartTheme::Windows,
+            start_over_fullscreen: true,
             clock_24h: true,
             dock_opacity: 69,
             dock_color: ColorMode::Theme,
@@ -496,6 +499,7 @@ impl PanelConf {
                         c.start_theme
                     }
                 }
+                "start_over_fullscreen" => c.start_over_fullscreen = !matches!(v, "no" | "false" | "off" | "0"),
                 "clock_24h" => c.clock_24h = !matches!(v, "no" | "false" | "off" | "0"),
                 "dock_grow" => c.dock_grow = num.unwrap_or(c.dock_grow).clamp(100, DOCK_GROW_MAX),
                 "dock_autohide" => c.dock_autohide = matches!(v, "yes" | "true" | "on" | "1"),
@@ -546,7 +550,7 @@ impl PanelConf {
     }
 
     /// Every setting as the file has it: its key and its value.
-    fn keys(&self) -> [(&'static str, String); 39] {
+    fn keys(&self) -> [(&'static str, String); 40] {
         let yes_no = |on: bool| if on { "yes".to_string() } else { "no".to_string() };
         [
             ("layout", self.layout.as_str().into()),
@@ -561,6 +565,7 @@ impl PanelConf {
             ("dock_autohide", yes_no(self.dock_autohide)),
             ("clock_24h", yes_no(self.clock_24h)),
             ("start_theme", if self.start_theme == StartTheme::Folders { "folders".into() } else { "windows".into() }),
+            ("start_over_fullscreen", yes_no(self.start_over_fullscreen)),
             ("dock_opacity", self.dock_opacity.to_string()),
             ("dock_color", mode_name(self.dock_color).into()),
             ("bar_opacity", self.bar_opacity.to_string()),
@@ -697,6 +702,7 @@ mod tests {
             dock_grow: 175,
             dock_autohide: true,
             start_theme: StartTheme::Folders,
+            start_over_fullscreen: false,
             clock_24h: false,
             dock_opacity: 0,
             dock_color: ColorMode::Neutral,

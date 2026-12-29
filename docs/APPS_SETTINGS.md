@@ -706,6 +706,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   without Disconnect. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
   offered. Dragging is unit-tested (`displays.rs`: the snapping, the joining up, the main display at 0,0).
 - **Games** (`yggdrasil-settings games`): the graphics cards a game can draw on, fixes for particular games, and frame generation.
+  "Win key opens the start menu" (panel.conf's `start_over_fullscreen`, on at first): off, the key on its own does nothing while a
+  full-screen window has the keyboard, and its shortcuts still work.
   - Every card, with what it does: which one shows the screen, which one the computer started on, its driver. Read by
     `yggdrasil-gpu-run list --json` (packages/settings-helpers, Rust, installed as /usr/bin/yggdrasil-gpu-run), the same code that later starts
     the game, so the numbers on the page are the numbers it takes.

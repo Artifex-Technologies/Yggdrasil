@@ -2199,7 +2199,10 @@ impl App {
                         Page::Apps => self.page_apps(ui, &pal, &ctx),
                         Page::Peripherals => self.page_peripherals(ui, &pal, &ctx),
                         Page::Developer => self.page_developer(ui, &pal, &ctx),
-                        Page::Games => self.games.page(ui, &pal, &ctx),
+                        Page::Games => {
+                            self.full_screen_group(ui, &pal, &ctx);
+                            self.games.page(ui, &pal, &ctx)
+                        }
                         Page::Tools => {
                             if let Err(e) = tools_ui::page(ui, &pal) {
                                 self.status = e;
@@ -5167,6 +5170,29 @@ impl App {
         }
         ui.add_space(8.0);
         self.controls_group(ui, pal, ctx, &name, &states);
+    }
+
+    /// Games: what the desktop's own key does over one.
+    fn full_screen_group(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
+        let was = yggdrasil_conf::PanelConf::load();
+        let mut conf = was;
+        ui::group(ui, pal, Some("Full screen"), |ui| {
+            ui::row(
+                ui,
+                pal,
+                true,
+                "Win key opens the start menu",
+                Some(
+                    "Off: over a full-screen game or film the Win key on its own does nothing. Its shortcuts, such as Win + D, still work",
+                ),
+                |ui| {
+                    ui::switch(ui, pal, &mut conf.start_over_fullscreen);
+                },
+            );
+        });
+        if conf != was {
+            self.change(ctx, move || conf.save(&was));
+        }
     }
 
     /// The switches, choices and buttons an integration declares, as one group.

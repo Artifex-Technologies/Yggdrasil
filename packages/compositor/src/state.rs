@@ -585,6 +585,8 @@ pub struct App {
     pub ctm: crate::ctm::Ctm,
     /// the colour filter every screen is drawn through (panel.conf, Settings > Accessibility; filter.rs)
     pub filter: yggdrasil_conf::ColorFilter,
+    /// Super on its own opens the start menu over a full screen window too (panel.conf's `start_over_fullscreen`).
+    start_over_fullscreen: bool,
     pub closing: Vec<crate::look::Closing>,
     /// The backend takes a closing window's last picture from the screen (headless); without that there is no closing animation.
     pub pictures_of_closing: bool,
@@ -1486,6 +1488,7 @@ impl App {
             clock: Default::default(),
             ctm: Default::default(),
             filter: yggdrasil_conf::ColorFilter::None,
+            start_over_fullscreen: true,
             closing: vec![],
             pictures_of_closing: false,
         }
@@ -2476,7 +2479,11 @@ impl App {
         self.tap = None;
         if shortcuts::is_modifier(sym) {
             // a modifier on its own does its binding when let go (Super: the start menu), and always reaches the program
-            self.tap = shortcuts::find(&self.bindings, Mods::of(mods), sym).map(|b| (code, b.action.clone()));
+            // (over a full screen window Super may be left to its program: a game that is played with it)
+            let rests = !self.start_over_fullscreen && self.focused_window().is_some_and(|w| win_has(&w, xdg_toplevel::State::Fullscreen));
+            self.tap = shortcuts::find(&self.bindings, Mods::of(mods), sym)
+                .filter(|b| !(rests && b.action == Action::ToggleStart))
+                .map(|b| (code, b.action.clone()));
             return FilterResult::Forward;
         }
         match shortcuts::find(&self.bindings, Mods::of(mods), sym) {
@@ -2772,7 +2779,9 @@ impl App {
         if look_t != self.look_stamps {
             self.look_stamps = look_t;
             self.pointer_files_changed();
-            let filter = yggdrasil_conf::PanelConf::load().color_filter;
+            let panel = yggdrasil_conf::PanelConf::load();
+            self.start_over_fullscreen = panel.start_over_fullscreen;
+            let filter = panel.color_filter;
             if filter != self.filter {
                 eprintln!("yggdrasil-compositor: colour filter: {}", filter.as_str());
                 self.filter = filter;
