@@ -1208,6 +1208,12 @@ impl System for Fake {
         }
         self.make_medium();
         for p in ["0", "10", "55", "100"] {
+            if p == "55" && self.hang_up.as_ref().is_some_and(|(prog, _)| prog == "unsquashfs") {
+                self.hang_up = None;
+                std::thread::sleep(std::time::Duration::from_millis(300)); // (as in `run`)
+                assert!(quiet_ms.is_some_and(|ms| ms <= 1000), "it looks also while the copy prints nothing");
+                line(None)?;
+            }
             if let Some(said) = line(Some(&format!("{p}\n")))? {
                 self.out(&said)?;
             }

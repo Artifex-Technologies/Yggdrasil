@@ -726,6 +726,28 @@ fn a_window_closed_during_the_disk_part_stops_the_install_before_its_next_step()
     assert!(f.program_calls("efibootmgr").is_empty() && f.program_calls("grub-install").is_empty());
 }
 
+/// YGG-301: the window closed during the copy, which can take minutes: it ends there and not with the step, says why, unmounts
+/// and closes the encrypted disk.
+#[test]
+fn a_window_closed_during_the_copy_ends_the_copy() {
+    use std::io::Write;
+    let live = Live::new();
+    let mut f = live.fake();
+    let full = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    window.write_all(format!("{}\n", first_part(&full)).as_bytes()).unwrap();
+    f.hang_up = Some(("unsquashfs".into(), window));
+    assert_eq!(live.run_from(&mut f, Box::new(ours)), 1, "{:?}", f.out);
+    let out = plain(&f.out);
+    assert_eq!(
+        out[out.len() - 2..],
+        ["INFO copied 10%", "ERROR stopped while copying the system: the installer was closed before the rest of the choices came"],
+        "{out:?}"
+    );
+    assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
+    assert!(f.calls.iter().any(|(a, _)| a[..2] == ["cryptsetup", "close"]), "the encrypted disk closed");
+}
+
 #[test]
 fn the_rest_may_not_change_the_disks_choices() {
     let live = Live::new();
