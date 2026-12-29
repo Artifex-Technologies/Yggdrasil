@@ -121,6 +121,19 @@ fn super_reaches_the_panel_without_a_program_and_the_lock_closes_its_menu() {
         comp.must(&format!("key {key}"));
         wait_for(&comp, &mut p, 10, "the start menu closed", shut);
     }
+    // three fingers on a touchpad: up opens it and leaves it open, down closes it and leaves it closed (YGG-644)
+    for _ in 0..2 {
+        comp.must("swipe 3 0 -200");
+        wait_for(&comp, &mut p, 10, "the start menu from the touchpad", open);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(open(&comp));
+    }
+    for _ in 0..2 {
+        comp.must("swipe 3 0 200");
+        wait_for(&comp, &mut p, 10, "the start menu closed from the touchpad", shut);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(shut(&comp));
+    }
     comp.must("key super");
     wait_for(&comp, &mut p, 10, "the start menu again", open);
     let mut l = Locker::ask(&comp);

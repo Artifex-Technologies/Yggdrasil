@@ -401,6 +401,74 @@ fn a_full_screen_window_hides_only_its_own_screens_bar() {
 /// other change waits for its next frame (udev.rs, `vrr_flip`, which has the rule's own tests). Which commits are its frames
 /// is decided for every backend: its own, counted for its own screen. Never the pointer moving or changing its picture, the
 /// bar, a notification, a window drawn over it or a window on another screen; and none once it has left full screen.
+/// YGG-643: with the switch off, Super on its own does nothing while a full screen window has the keyboard; its shortcuts work,
+/// and over any other window it opens the start menu.
+#[test]
+fn super_can_be_left_to_a_full_screen_program() {
+    use std::io::{BufRead, BufReader, Write};
+    let _l = limit(90, "Super over a full screen window");
+    let mut s = setup();
+    let mut panel = std::os::unix::net::UnixStream::connect(&s.comp.ctl).unwrap();
+    panel.write_all(b"watch panel\n").unwrap();
+    panel.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let mut panel = BufReader::new(panel);
+    let mut started = |comp: &Compositor, keys: &str| {
+        comp.must(&format!("key {keys}"));
+        let mut line = String::new();
+        while panel.read_line(&mut line).is_ok() {
+            if line == "start\n" {
+                return true;
+            }
+            line.clear();
+        }
+        false
+    };
+    let full = id_of(&s.comp, "test.a");
+    s.comp.must(&format!("activate {full}"));
+    s.c.roundtrip();
+    assert_eq!(focused_app(&s.comp), "test.a");
+    assert!(started(&s.comp, "super"), "as it is at first");
+    std::fs::write(s.comp.dir.join("home/.config/yggdrasil/panel.conf"), "start_over_fullscreen = no\nreduce_motion = yes\n").unwrap();
+    s.comp.must("reload");
+    assert!(!started(&s.comp, "super") && !started(&s.comp, "rsuper"), "left to the program");
+    s.comp.must("key super+Down");
+    s.comp.wait(10, "a shortcut with Super", |c| focused_app(c) != "test.a");
+    assert!(started(&s.comp, "super"), "over another window");
+}
+
+/// The start menu's card over a full screen program: the program is told to draw as often as without it.
+#[test]
+fn a_menu_over_a_full_screen_program_leaves_it_its_frames() {
+    let _l = limit(90, "frames under a menu");
+    let comp = Compositor::start(&["--size", "480x270"]);
+    let mut c = comp.connect();
+    let _input = c.input();
+    let a = c.window("test.a", "Game");
+    c.draw(&a, (320, 200), BLUE);
+    a.toplevel.set_fullscreen(None);
+    c.roundtrip();
+    settle(&comp, &mut c, &a, "test.a", BLUE);
+    let in_a_second = |c: &mut Client| {
+        let (from, before) = (Instant::now(), c.frames(&a));
+        while from.elapsed() < Duration::from_secs(1) {
+            let n = c.frames(&a);
+            c.frame(&a);
+            c.draw(&a, (480, 270), BLUE);
+            let index = a.index;
+            c.until("a frame", |s| s.frames.get(&index).copied().unwrap_or(0) > n);
+        }
+        c.frames(&a) - before
+    };
+    let alone = in_a_second(&mut c);
+    let menu = c.layer_with(0, Layer::Overlay, "yggdrasil-popup", Anchor::Bottom, (240, 200), 0, KeyboardInteractivity::Exclusive);
+    c.draw_layer(&menu, YELLOW);
+    comp.wait(10, "the menu with the keyboard", |c| c.focus().starts_with("layer\tyggdrasil-popup\t"));
+    let under = in_a_second(&mut c);
+    println!("frames in a second: {alone} alone, {under} under a menu");
+    // (half: a busy machine draws the two seconds at different speeds; held back, it would be told once in a while or never)
+    assert!(alone >= 10 && under * 2 >= alone, "{alone} alone, {under} under a menu");
+}
+
 #[test]
 fn only_a_full_screen_windows_own_frames_count_for_its_screen() {
     let _l = limit(90, "a full screen window's frames");

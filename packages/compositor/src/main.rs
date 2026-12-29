@@ -28,6 +28,7 @@ mod deco;
 mod draw;
 mod filter;
 mod frametimes;
+mod gestures;
 mod grabs;
 mod headless;
 mod icons;

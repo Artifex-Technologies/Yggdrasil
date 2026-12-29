@@ -524,6 +524,9 @@ pub struct State {
     pub ctm_blocked: Vec<usize>,
     /// relative motion told (zwp-relative-pointer-v1): (dx, dy, dx without acceleration, dy without)
     pub relative: Vec<(f64, f64, f64, f64)>,
+    /// gestures on a touchpad (zwp-pointer-gestures-v1), the movements of one put together: "swipe-begin 3", "swipe 0,-200", ...
+    pub gestures: Vec<String>,
+    pub swiped: (f64, f64),
     /// a pointer lock's or confinement's events, in order: "locked", "unlocked", "confined", "unconfined"
     pub held: Vec<&'static str>,
     /// the last keymap's text (xkb's), and how many keymaps came
@@ -812,6 +815,14 @@ impl Client {
         let r = m.get_relative_pointer(p, &self.qh, ());
         self.roundtrip();
         r
+    }
+
+    /// The gestures of a touchpad, as a browser asks for them (`state.gestures` gets them).
+    pub fn gestures(&mut self, p: &WlPointer) -> (ZwpPointerGestureSwipeV1, ZwpPointerGesturePinchV1, ZwpPointerGestureHoldV1) {
+        let m: ZwpPointerGesturesV1 = self.globals.bind(&self.qh, 3..=3, ()).expect("zwp-pointer-gestures-v1");
+        let all = (m.get_swipe_gesture(p, &self.qh, ()), m.get_pinch_gesture(p, &self.qh, ()), m.get_hold_gesture(p, &self.qh, ()));
+        self.roundtrip();
+        all
     }
 
     /// A lock of the pointer on a window, for as long as it lives (`state.held` gets "locked" and "unlocked").
@@ -1632,10 +1643,80 @@ use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
     zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1},
 };
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_hold_v1::{self, ZwpPointerGestureHoldV1},
+    zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
+    zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+};
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
+delegate_noop!(State: ignore ZwpPointerGesturesV1);
+
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for State {
+    fn event(
+        st: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_swipe_v1::Event;
+        match event {
+            Event::Begin { fingers, .. } => {
+                st.swiped = (0.0, 0.0);
+                st.gestures.push(format!("swipe-begin {fingers}"));
+            }
+            Event::Update { dx, dy, .. } => st.swiped = (st.swiped.0 + dx, st.swiped.1 + dy),
+            Event::End { .. } => {
+                st.gestures.push(format!("swipe {:.0},{:.0}", st.swiped.0, st.swiped.1));
+                st.gestures.push("swipe-end".into());
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for State {
+    fn event(
+        st: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_pinch_v1::Event;
+        match event {
+            Event::Begin { fingers, .. } => st.gestures.push(format!("pinch-begin {fingers}")),
+            Event::Update { scale, .. } => st.gestures.push(format!("pinch {scale}")),
+            Event::End { .. } => st.gestures.push("pinch-end".into()),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGestureHoldV1, ()> for State {
+    fn event(
+        st: &mut Self,
+        _: &ZwpPointerGestureHoldV1,
+        event: zwp_pointer_gesture_hold_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_hold_v1::Event;
+        match event {
+            Event::Begin { fingers, .. } => st.gestures.push(format!("hold-begin {fingers}")),
+            Event::End { .. } => st.gestures.push("hold-end".into()),
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(State: ignore ZwpRelativePointerManagerV1);
 delegate_noop!(State: ignore ZwpPointerConstraintsV1);
 
