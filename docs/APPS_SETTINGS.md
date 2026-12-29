@@ -672,7 +672,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   - The trash is emptied by the code Minos uses (packages/trash), and what goes to it from here can be put back in Minos, under its
     whole name too when that was too long for the trash.
   - Code: `src/cleanup_ui.rs` and packages/cleanup ([README](../packages/cleanup/README.md)).
-- **What takes the space** (a row under each drive in General > Storage; `yggdrasil-settings storage:map` for the system's own drive):
+- **Storage analyzer** (a row under each drive in General > Storage; `yggdrasil-settings storage:map` for the system's own drive):
   the drive as a picture in which each folder and file has a block as large as the room it takes, and a big folder shows faintly
   what is in it. A click on a folder's block goes into it, Back goes up again. Under the picture the same things are listed by
   name, for the keyboard and for screen readers, and on the drive's first level the kinds of files that take the most. Show in

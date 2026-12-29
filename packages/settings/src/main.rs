@@ -256,7 +256,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
         "Storage",
         Icon::Gear,
         "General",
-        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders what takes the space map drive biggest folders files treemap",
+        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders storage analyzer what takes the space map drive biggest folders files treemap",
     ),
     (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),
@@ -1153,7 +1153,7 @@ struct App {
     free_up: bool,
     /// Its counting and cleaning: dropped when the page is left, so that nothing is counted any more.
     cleanup: Option<cleanup_ui::Panel>,
-    /// Storage > What takes the space (`storage:map`), and the drive it shows (drivemap_ui.rs).
+    /// Storage > Storage analyzer (`storage:map`), and the drive it shows (drivemap_ui.rs).
     map_open: bool,
     drive_map: Option<drivemap_ui::Panel>,
     /// Power > Graphics card: the unlock's confirmation while open (with the date of Sarina's last backup), and its checkbox.

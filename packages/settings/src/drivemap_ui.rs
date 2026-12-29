@@ -1,4 +1,4 @@
-//! General > Storage > What takes the space (`yggdrasil-settings storage:map` for the system's own drive): a drive as a picture in
+//! General > Storage > Storage analyzer (`yggdrasil-settings storage:map` for the system's own drive): a drive as a picture in
 //! which each folder and file has a block as large as the room it takes. packages/cleanup counts (map.rs); this is the page.
 //!
 //! - A click on a folder's block, or on its row in the list below, goes into it; Back goes up again. A big folder shows faintly what
@@ -24,7 +24,7 @@ use crate::general::Disk;
 use crate::sysupdate::size;
 use crate::{ui, App, Page};
 
-pub const TITLE: &str = "What takes the space";
+pub const TITLE: &str = "Storage analyzer";
 /// The word after `storage:` that opens this page.
 pub const SUB: &str = "map";
 
