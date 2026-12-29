@@ -87,6 +87,7 @@ fn announce(tx: &calloop::channel::Sender<NMsg>, d: &Drive, arrived: bool) {
         image: String::new(),
         sound: String::new(),
         asks: None,
+        from: None,
         reply: String::new(),
     };
     let _ = tx.send(NMsg::New(Box::new(n)));

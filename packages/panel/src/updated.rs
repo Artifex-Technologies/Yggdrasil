@@ -176,6 +176,7 @@ impl Now {
             image: String::new(),
             sound: String::new(),
             asks,
+            from: None,
             reply: String::new(),
         })
     }

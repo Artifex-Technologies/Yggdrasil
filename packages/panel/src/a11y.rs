@@ -74,7 +74,11 @@ fn kept_id(id: u32) -> NodeId {
     NodeId(0x2_0000_0000 + u64::from(id))
 }
 fn kept_part_id(m: &Model, id: u32, on: On) -> Option<NodeId> {
-    let On::Button(i) = on else { return Some(hashed(&format!("kept {id} caret"))) };
+    let i = match on {
+        On::Button(i) => i,
+        On::Caret => return Some(hashed(&format!("kept {id} caret"))),
+        On::Reply => return Some(hashed(&format!("kept {id} reply"))),
+    };
     let (name, about) = crate::notify::button_words(m.notifs.get(id)?, i)?;
     Some(button_id("kept", id, i, &name, &about))
 }
@@ -99,7 +103,12 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         Action::Clock => Some((Role::Button, format!("Clock, {}", m.clock.replace('\n', " ")), "Opens the calendar".into())),
         Action::Centre(c) => {
             let (name, desc) = crate::centre::reader_words(c, m, m.now_secs.max(0) as u64)?;
-            Some((if inert(a) { Role::ListItem } else { Role::Button }, name, desc))
+            let role = match c {
+                CAct::N(NAct::Reply(_)) => Role::TextInput,
+                _ if inert(a) => Role::ListItem,
+                _ => Role::Button,
+            };
+            Some((role, name, desc))
         }
         Action::Workspace(i) => button(format!("Desktop {}", i + 1)),
         Action::NewWorkspace => button("New desktop".into()),
@@ -492,8 +501,10 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
                 node.set_description(n.body.clone());
             }
             let caret = m.notifs.is_whole(n.id).map(|_| (On::Caret, Action::Centre(CAct::N(NAct::Whole(n.id)))));
-            let answers = if n.asks.is_some() { crate::notify::toast_actions(n).len() } else { 0 };
-            for (part, action) in caret.into_iter().chain((0..answers).map(|i| (On::Button(i), Action::ToastButton(n.id, i)))) {
+            let answers = (0..n.list_buttons().len()).map(|i| (On::Button(i), Action::ToastButton(n.id, i)));
+            // (its field takes a click only in a list that is open)
+            let field = m.notifs.has_reply_field(n.id).then_some((On::Reply, Action::Centre(CAct::N(NAct::Reply(n.id)))));
+            for (part, action) in caret.into_iter().chain(answers).chain(field) {
                 let (Some(id), Some((role, name, desc))) = (kept_part_id(m, n.id, part), describe(&action, m)) else { continue };
                 let mut b = Node::new(role);
                 b.set_label(name);
@@ -774,6 +785,7 @@ mod tests {
             image: String::new(),
             sound: String::new(),
             asks: None,
+            from: None,
             reply: String::new(),
         };
         let actions = ["Allow", "Allow all", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec();
@@ -879,6 +891,7 @@ mod tests {
                 image: String::new(),
                 sound: String::new(),
                 asks: None,
+                from: None,
                 reply: String::new(),
             });
         }
@@ -946,6 +959,7 @@ mod tests {
                 image: String::new(),
                 sound: String::new(),
                 asks: Some(":1.5".into()),
+                from: None,
                 reply: String::new(),
             });
             let button = Action::Centre(crate::centre::CAct::N(crate::notify::NAct::Button(1, 0)));
@@ -1004,6 +1018,7 @@ mod tests {
             image: String::new(),
             sound: String::new(),
             asks: None,
+            from: None,
             reply: "Write to the group".into(),
         });
         let hit = |y: f32, action: Action| Hit { rect: (0.0, y, 10.0, 10.0), action };
@@ -1163,6 +1178,7 @@ mod tests {
                 image: String::new(),
                 sound: String::new(),
                 asks: None,
+                from: None,
                 reply: String::new(),
             });
         }

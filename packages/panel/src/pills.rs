@@ -453,6 +453,7 @@ pub mod tests {
                 image: String::new(),
                 sound: String::new(),
                 asks: None,
+                from: None,
                 reply: String::new(),
             });
         }

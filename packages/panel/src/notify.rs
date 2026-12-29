@@ -107,6 +107,9 @@ pub struct Notif {
     /// Allow / Deny does. A message's "Mark as read", a lone "Settings" or an offer to install something is none. None again
     /// once that program is gone (`Store::sender_gone`). In memory only: after a restart of the panel nobody is known to wait.
     pub asks: Option<Asker>,
+    /// The program that sent it (its connection's own name on the bus) while it is there to hear what is answered, when it offered
+    /// buttons or takes a reply: the lists show those then, as its pop-up did. In memory only, as `asks`.
+    pub from: Option<String>,
     /// The grey text in its reply field when the app takes a reply typed into the pop-up (see `takes_reply`): what the app
     /// asked for (`x-kde-reply-placeholder-text`), or empty for the usual one.
     pub reply: String,
@@ -126,6 +129,25 @@ impl Notif {
     /// use through libnotify and Electron). The pop-up then shows a reply field in place of a button for it.
     pub fn takes_reply(&self) -> bool {
         self.actions.iter().any(|(k, _)| k == INLINE_REPLY)
+    }
+
+    /// Whether an answer to it from a list is heard.
+    fn is_heard(&self) -> bool {
+        self.asks.is_some() || self.from.is_some()
+    }
+
+    /// The buttons its row in a list has: its pop-up's, as long as its program is there.
+    pub fn list_buttons(&self) -> Vec<&(String, String)> {
+        if self.is_heard() {
+            toast_actions(self)
+        } else {
+            vec![]
+        }
+    }
+
+    /// Whether its row in a list has a reply field.
+    pub fn list_reply(&self) -> bool {
+        self.is_heard() && self.takes_reply()
     }
 
     /// Whether a click beside its buttons goes to its app. On a question it does only when the app said what it means (its action
@@ -173,6 +195,7 @@ impl Notif {
             image: s("image"),
             sound: String::new(),
             asks: None,
+            from: None,
             reply: s("reply"),
             actions: v
                 .get("actions")
@@ -203,6 +226,8 @@ pub struct Store {
     pub focus: Option<(u32, On)>,
     /// What the open list keeps in view (`sought`). None: the list stays where the person scrolled it.
     seek: Option<(u32, Side)>,
+    /// The reply field that was typed into in the open list, and whether typing goes there. (A pop-up's is the panel's own.)
+    pub reply: Option<Reply>,
     /// The notifications whose rows show the whole text, until the list closes (`closed`), and how much higher than a closed one each
     /// has been. It gets no lower: a text that goes on changing would move what is under it again and again, and no press on a question
     /// there would ever count.
@@ -293,9 +318,13 @@ impl Store {
             let old = std::mem::replace(old, n);
             self.texts.remove(&id);
             if self.focus.is_some_and(|f| f.0 == id && f.1 != On::Caret)
-                && self.get(id).is_none_or(|n| n.asks.is_none() || toast_actions(n) != toast_actions(&old))
+                && self.get(id).is_none_or(|n| n.list_buttons() != old.list_buttons() || n.list_reply() != old.list_reply())
             {
                 self.focus = None;
+            }
+            // (what is typed stays while there is a field for it)
+            if self.reply.as_ref().is_some_and(|r| r.id == id) && !self.get(id).is_some_and(Notif::list_reply) {
+                self.reply = None;
             }
         } else {
             self.items.push(n);
@@ -319,6 +348,7 @@ impl Store {
         self.unread.remove(&n.id);
         self.whole.remove(&n.id);
         self.texts.remove(&n.id);
+        self.reply.take_if(|r| r.id == n.id);
         if self.focus.take_if(|f| f.0 == n.id).is_some() && n.asks.is_none() {
             self.seek = None;
         }
@@ -408,8 +438,13 @@ impl Store {
     }
 
     /// The program `sender` (its name on the bus) is gone and waits for no answer any more: its questions are ordinary
-    /// notifications from now on. Their ids.
+    /// notifications from now on. Their ids. No answer to anything else it sent is heard either: buttons and reply fields go.
     pub fn sender_gone(&mut self, sender: &str) -> Vec<u32> {
+        let mut deaf = vec![];
+        for n in self.items.iter_mut().filter(|n| n.from.as_deref() == Some(sender)) {
+            n.from = None;
+            deaf.push(n.id);
+        }
         let its = self.items.iter_mut().filter(|n| n.asks.as_ref().is_some_and(|a| a.name == sender));
         let ids: Vec<u32> = its
             .map(|n| {
@@ -417,7 +452,9 @@ impl Store {
                 n.id
             })
             .collect();
-        self.focus.take_if(|f| ids.contains(&f.0) && f.1 != On::Caret);
+        deaf.extend(&ids);
+        self.focus.take_if(|f| deaf.contains(&f.0) && f.1 != On::Caret);
+        self.reply.take_if(|r| deaf.contains(&r.id));
         ids
     }
 
@@ -473,17 +510,48 @@ impl Store {
 
     /// The keyboard goes to this place in the open list, which shows it.
     pub fn go(&mut self, id: u32, on: On) {
+        self.stop_typing();
         self.focus = Some((id, on));
         self.seek = Some((id, if on == On::Caret { Side::Top } else { Side::End }));
     }
 
     /// The keyboard leaves the open list; a question it was on stays in view. Whether it was there.
     pub fn leave(&mut self) -> bool {
+        self.stop_typing();
         let Some((id, _)) = self.focus.take() else { return false };
         if self.get(id).is_none_or(|n| n.asks.is_none()) {
             self.seek = None;
         }
         true
+    }
+
+    /// Typing goes to the reply field in the row of `id` from now on, if it has one (what was typed there before is kept). Whether
+    /// it does.
+    pub fn type_reply(&mut self, id: u32) -> bool {
+        if !self.get(id).is_some_and(Notif::list_reply) {
+            return false;
+        }
+        self.go(id, On::Reply);
+        let text = self.reply.take().filter(|r| r.id == id).map(|r| r.text).unwrap_or_default();
+        self.reply = Some(Reply { id, text, typing: true });
+        true
+    }
+
+    /// The notification whose reply field in the open list is typed into.
+    pub fn typing(&self) -> Option<u32> {
+        self.reply.as_ref().filter(|r| r.typing).map(|r| r.id)
+    }
+
+    /// Keys do not go to the reply field any more; the text stays in it.
+    fn stop_typing(&mut self) {
+        if let Some(r) = &mut self.reply {
+            r.typing = false;
+        }
+    }
+
+    /// Whether the open list has a row with a reply field for `id`.
+    pub fn has_reply_field(&self, id: u32) -> bool {
+        self.view.rows.iter().any(|r| r.id == Some(id) && r.reply)
     }
 
     /// A list of these was opened: it shows the first question that waits, wherever it is.
@@ -494,6 +562,7 @@ impl Store {
     /// The list was closed: the keyboard is not in it any more, and where it was scrolled to and the rows opened out are forgotten.
     pub fn closed(&mut self) {
         self.focus = None;
+        self.stop_typing();
         self.scroll = Scroll::default();
         self.whole.clear();
         self.unmeasure();
@@ -551,13 +620,15 @@ impl Store {
 
     /// The row of `n` in the open list, `closed` high with one line of its text and no buttons.
     pub fn line(&self, n: &Notif, closed: f32) -> Line {
-        let (text, asks) = (self.texts.get(&n.id), n.asks.is_some());
+        let (text, buttons, reply) = (self.texts.get(&n.id), n.list_buttons().len(), n.list_reply());
+        let lines = u8::from(buttons > 0) + u8::from(reply);
         Line {
             id: Some(n.id),
-            height: closed + text.map_or(0.0, Text::more) + if asks { BUTTONS_H } else { 0.0 },
+            height: closed + text.map_or(0.0, Text::more) + f32::from(lines) * BUTTONS_H,
             headed: false,
             caret: text.is_some_and(|t| t.long),
-            buttons: if asks { toast_actions(n).len() } else { 0 },
+            buttons,
+            reply,
         }
     }
 
@@ -615,7 +686,7 @@ impl Store {
     /// the keyboard can be, in the order they are seen: Tab and Shift+Tab go through them all and out at either end; Up and Down go a
     /// line at a time (a question's buttons are one), up from the first out; Left and Right stay in the row; Enter or Space presses.
     /// In a row higher than the list Up and Down scroll first. With the keyboard not in the list Down and Tab go to the first
-    /// question's first button, or with no question to the first caret in view, and Shift+Tab to the last place.
+    /// question's first button, or with no question to the first place in view, and Shift+Tab to the last.
     pub fn key(&self, key: u32, shift: bool) -> ListKey {
         use crate::fylgja::{DOWN, ENTER, KP_ENTER, LEFT, RIGHT, SPACE, TAB, UP};
         // (the rows are as they were last laid out, which waits for the screen: one that was answered or put away since is no place to go)
@@ -623,7 +694,8 @@ impl Store {
         let stops: Vec<(u32, On)> = first(usize::MAX).collect();
         let to = |at: Option<usize>| at.and_then(|i| stops.get(i)).map_or(ListKey::Leave, |(id, on)| ListKey::Focus(*id, *on));
         let Some(at) = self.focus.and_then(|f| stops.iter().position(|s| *s == f)) else {
-            let button = || stops.iter().position(|s| s.1 != On::Caret);
+            let asks = |id: u32| self.get(id).is_some_and(|n| n.asks.is_some());
+            let button = || stops.iter().position(|s| s.1 != On::Caret && asks(s.0));
             let in_view = || first(self.scroll.row).count();
             return match key {
                 _ if stops.is_empty() => ListKey::Nothing,
@@ -636,7 +708,7 @@ impl Store {
         // the line `i` is in, as where it begins, and the place in the line that begins there which is as far along as this one
         let line = |i: usize| match stops[i].1 {
             On::Button(n) => i - n,
-            On::Caret => i,
+            On::Caret | On::Reply => i,
         };
         let along = |begin: usize| {
             let n = if let On::Button(n) = on { n } else { 0 };
@@ -676,15 +748,17 @@ enum Side {
     End,
 }
 
-/// What of a notification's row the keyboard can be on: the caret that opens the row out, or one of a question's buttons.
+/// What of a notification's row the keyboard can be on: the caret that opens the row out, one of its buttons, or its
+/// reply field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum On {
     Caret,
     Button(usize),
+    Reply,
 }
 
 /// A row of the open list: the notification it shows (none: the heading of several, and what is no notification), how high it is,
-/// whether the row before is its heading, whether it has a caret, and how many of a question's buttons.
+/// whether the row before is its heading, whether it has a caret, how many buttons, and whether a reply field.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub id: Option<u32>,
@@ -692,12 +766,13 @@ pub struct Line {
     pub headed: bool,
     pub caret: bool,
     pub buttons: usize,
+    pub reply: bool,
 }
 
 impl Line {
     fn stops(&self) -> impl Iterator<Item = (u32, On)> + '_ {
         let caret = self.caret.then_some(On::Caret);
-        let all = caret.into_iter().chain((0..self.buttons).map(On::Button));
+        let all = caret.into_iter().chain((0..self.buttons).map(On::Button)).chain(self.reply.then_some(On::Reply));
         all.filter_map(|on| Some((self.id?, on)))
     }
 }
@@ -1114,7 +1189,7 @@ struct Server {
     is_gone: fn(String) -> bool,
 }
 
-/// Tells the panel when the program `sender`, which asked something, leaves the bus: it stopped waiting for the answer (the
+/// Tells the panel when the program `sender`, which asked something or takes answers, leaves the bus: it stopped waiting for the answer (the
 /// firewall ends its question's program after five minutes, and that one says nothing more). A thread asleep in `until_gone`
 /// (`wait_until_gone`), one for each such program however much it asks.
 fn watch_sender(sender: String, tx: calloop::channel::Sender<NMsg>, until_gone: impl FnOnce(&str) + Send + 'static) {
@@ -1210,6 +1285,7 @@ impl Server {
             image,
             sound,
             asks: None,
+            from: None,
             reply,
         };
         let sender = header.sender().map(|s| s.as_str()).unwrap_or_default();
@@ -1223,9 +1299,11 @@ impl Server {
         let mut numbers = numbers();
         let id = numbers.number(replaces_id, sender);
         (n.id, n.asks) = (id, numbers.sent(id, sender, asks));
+        let answers = !sender.is_empty() && (!toast_actions(&n).is_empty() || n.takes_reply());
+        n.from = answers.then(|| sender.to_string());
         let _ = self.tx.send(NMsg::New(Box::new(n)));
         drop(numbers);
-        if asks {
+        if asks || answers {
             watch_sender(sender.to_string(), self.tx.clone(), |s| drop(wait_until_gone(s)));
         }
         id
@@ -1345,6 +1423,7 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
         image: String::new(),
         sound: String::new(),
         asks: None,
+        from: None,
         reply: String::new(),
     })
 }
@@ -1714,8 +1793,12 @@ pub enum NAct {
     ClearAll,
     /// Turn Do not disturb on or off.
     ToggleDnd,
-    /// A waiting question's button, as on its pop-up (`Action::ToastButton`).
+    /// One of its buttons, as on its pop-up (`Action::ToastButton`).
     Button(u32, usize),
+    /// The row's reply field: typing goes there.
+    Reply(u32),
+    /// Sends what is typed there.
+    Send(u32),
 }
 
 pub type Rect = (f32, f32, f32, f32);
@@ -1738,7 +1821,7 @@ pub fn on_black() -> Pal {
 const HEAD_H: f32 = 54.0;
 const ITEM_H: f32 = 46.0;
 const FOOT_H: f32 = 34.0;
-/// What a waiting question's buttons add to its row's height, in this list and in the notification centre's.
+/// What a line of buttons adds to its row's height, and the reply field too, in this list and in the notification centre's.
 pub const BUTTONS_H: f32 = 32.0;
 /// How high the list has to be to show a waiting question whole.
 pub const QUESTION_LIST_H: f32 = HEAD_H + BUTTONS_H + FOOT_H;
@@ -2042,7 +2125,8 @@ pub fn in_sight(
             return Some(((x, y, w, h), act));
         }
         let (from, to) = (y.max(sight.0), (y + h).min(sight.1));
-        (to > from && !matches!(act, NAct::Button(..) | NAct::Whole(_))).then_some(((x, from, w, to - from), act))
+        (to > from && !matches!(act, NAct::Button(..) | NAct::Whole(_) | NAct::Reply(_) | NAct::Send(_)))
+            .then_some(((x, from, w, to - from), act))
     };
     parts.into_iter().filter_map(left).collect()
 }
@@ -2067,17 +2151,15 @@ fn paint_row(
     let own = row.one().map(|n| (n, store.text(n, row.look(aw), fonts)));
     let focus = |id: u32| store.focus.filter(|f| f.0 == id).map(|f| f.1);
     let (bold, regular) = (&fonts.bold, &fonts.regular);
-    // the caret at the right of its text, and a waiting question's buttons under it
+    // the caret at the right of its text, and its buttons and its reply field under it
     let caret = |pix: &mut Pixmap, at: (f32, f32), hits: &mut Vec<(Rect, NAct)>| {
         let Some((n, _)) = own.as_ref().filter(|(_, t)| t.long) else { return };
         let whole = store.is_whole(n.id) == Some(true);
         hits.push((paint_caret(pix, s, at, whole, p, pointer, focus(n.id) == Some(On::Caret)), NAct::Whole(n.id)));
     };
     let question = |pix: &mut Pixmap, at: (f32, f32), right: f32, hits: &mut Vec<(Rect, NAct)>| {
-        let Some((n, _)) = own.as_ref().filter(|(n, _)| n.asks.is_some()) else { return };
-        let on = focus(n.id).and_then(|on| if let On::Button(i) = on { Some(i) } else { None });
-        let places = paint_buttons(pix, s, fonts, &toast_actions(n), at, right - at.0, &ButtonLook::of(p), |_, r| over(pointer, r), on);
-        hits.extend(places.into_iter().enumerate().map(|(i, r)| (r, NAct::Button(n.id, i))));
+        let Some((n, _)) = own.as_ref() else { return };
+        paint_answers(pix, s, fonts, store, n, at, right, p, pointer, hits);
     };
     match row {
         Row::Head(g) => {
@@ -2219,6 +2301,125 @@ pub fn paint_buttons(
     out
 }
 
+/// What a row of a list has under its text, from `at` to `right`: its buttons, and under them the reply field with its Send.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale and fonts, then what to draw, where, its colours and state
+pub fn paint_answers(
+    pix: &mut Pixmap,
+    s: f32,
+    fonts: &Fonts,
+    store: &Store,
+    n: &Notif,
+    at: (f32, f32),
+    right: f32,
+    p: &Pal,
+    pointer: (f32, f32),
+    hits: &mut Vec<(Rect, NAct)>,
+) {
+    let on = store.focus.filter(|f| f.0 == n.id).map(|f| f.1);
+    let (acts, mut y) = (n.list_buttons(), at.1);
+    if !acts.is_empty() {
+        let focus = on.and_then(|on| if let On::Button(i) = on { Some(i) } else { None });
+        let lit = |_, r| over(pointer, r);
+        let places = paint_buttons(pix, s, fonts, &acts, (at.0, y), right - at.0, &ButtonLook::of(p), lit, focus);
+        hits.extend(places.into_iter().enumerate().map(|(i, r)| (r, NAct::Button(n.id, i))));
+        y += BUTTONS_H;
+    }
+    if n.list_reply() {
+        let look = ReplyLook::of(p);
+        let [field, send] =
+            paint_reply(pix, s, fonts, n, store.reply.as_ref(), (at.0, y), right, &look, |_, r| over(pointer, r), on == Some(On::Reply));
+        hits.extend([(field, NAct::Reply(n.id)), (send, NAct::Send(n.id))]);
+    }
+}
+
+/// How a reply field and its Send look: the text, what is grey in it, the ground of the field and of Send with nothing to send
+/// (plain, and pointed at), their outline if they have one, and the ground and text of a Send that is ready.
+pub struct ReplyLook {
+    ink: Rgba,
+    dim: Rgba,
+    field: [Rgba; 2],
+    send: [Rgba; 2],
+    line: Option<Rgba>,
+    accent: Rgba,
+    on_accent: Rgba,
+}
+
+impl ReplyLook {
+    /// On a pop-up, which is black whatever the style.
+    fn on_toast() -> ReplyLook {
+        ReplyLook {
+            ink: WHITE,
+            dim: dim(),
+            field: [tones::white(18), tones::white(34)],
+            send: [tones::white(28), tones::white(40)],
+            line: None,
+            accent: paint::night_accent(255),
+            on_accent: paint::on_night_accent(),
+        }
+    }
+
+    /// On a card in these colours: the field has the ground of the list itself, on which its grey text reads as well as the card's.
+    fn of(p: &Pal) -> ReplyLook {
+        let send = if paint::high_contrast() { [p.tile, p.hot] } else { [p.track, p.hot] };
+        let field = [(p.bg.0, p.bg.1, p.bg.2, 255); 2];
+        ReplyLook { ink: p.text, dim: p.dim, field, send, line: Some(p.border), accent: p.accent, on_accent: p.on_accent }
+    }
+}
+
+/// The reply field of `n` from `at`, with its Send ending at `right`: where the two are. `lit`: whether the pointer is on the field
+/// (0) or on Send (1); `focus`: the keyboard is on the field, whose outline is in the accent then and while it is typed into.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale and fonts, then what to draw, where, its look and state
+fn paint_reply(
+    pix: &mut Pixmap,
+    s: f32,
+    fonts: &Fonts,
+    n: &Notif,
+    reply: Option<&Reply>,
+    (x, y): (f32, f32),
+    right: f32,
+    look: &ReplyLook,
+    lit: impl Fn(usize, Rect) -> bool,
+    focus: bool,
+) -> [Rect; 2] {
+    let (text, typing) = reply.filter(|r| r.id == n.id).map_or(("", false), |r| (r.text.as_str(), r.typing));
+    let send = "Send";
+    let sw = paint::text_width(&fonts.bold, 11.5 * s, send) / s + 24.0;
+    let f = (x, y, right - x - sw - 8.0, 26.0);
+    let b = (right - sw, y, sw, 26.0);
+    let outline = |pix: &mut Pixmap, r: Rect, c: Rgba| {
+        paint::stroke_rounded(pix, (r.0 + 0.5) * s, (r.1 + 0.5) * s, (r.2 - 1.0) * s, (r.3 - 1.0) * s, 13.0 * s, s, c);
+    };
+    let ground = look.field[usize::from(lit(0, f) && !typing)];
+    paint::fill_rounded(pix, f.0 * s, f.1 * s, f.2 * s, f.3 * s, 13.0 * s, ground);
+    if let Some(c) = if typing || focus { Some(look.accent) } else { look.line } {
+        outline(pix, f, c);
+    }
+    let inner = (f.2 - 24.0) * s;
+    let mut caret_x = f.0 + 12.0;
+    let (words, ink) = if text.is_empty() {
+        (fit(&fonts.regular, 11.5 * s, n.reply_hint(), inner), look.dim)
+    } else {
+        (tail_fit(&fonts.regular, 11.5 * s, text, inner), look.ink)
+    };
+    paint::draw_text(pix, &fonts.regular, 11.5 * s, (f.0 + 12.0) * s, (f.1 + 13.0) * s, ink, &words);
+    if !text.is_empty() {
+        caret_x += paint::text_width(&fonts.regular, 11.5 * s, &words) / s + 1.0;
+    }
+    // a caret that stands still (a blinking one would wake the panel twice a second)
+    if typing {
+        paint::fill_rounded(pix, caret_x * s, (f.1 + 6.0) * s, (1.5 * s).max(1.0), 14.0 * s, 0.0, look.accent);
+    }
+    let ready = reply_text(text).is_some();
+    let ground = if ready { look.accent } else { look.send[usize::from(lit(1, b))] };
+    paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 13.0 * s, ground);
+    if let Some(c) = look.line.filter(|_| !ready && paint::high_contrast()) {
+        outline(pix, b, c);
+    }
+    let ink = if ready { look.on_accent } else { look.dim };
+    paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, ink, send);
+    [f, b]
+}
+
 // ------------------------------------------------------------------------------------------------ one press, one question
 
 /// How long a question has to be shown in one place before a press there counts (`Seen`).
@@ -2334,13 +2535,13 @@ impl Seen {
         let read = |q: &Shown, n: &Notif| q.asks == asks(n) && (q.text == n.body || going_on(q)) && long(q.since) && there(q);
         let mut waiting = store.items.iter().filter(|n| n.asks.is_some());
         match act {
-            NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) => {
+            NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) | NAct::Send(id) => {
                 waiting.find(|n| n.id == *id).is_none_or(|n| shown(n).is_some_and(|q| read(q, n)))
             }
             NAct::Dismiss(id) => waiting.find(|n| n.id == *id).is_none_or(|n| shown(n).is_some_and(there)),
             NAct::ClearGroup(key) => waiting.filter(|n| &n.group_key() == key).all(|n| shown(n).is_none_or(there)),
             NAct::ClearAll => waiting.all(|n| shown(n).is_none_or(there)),
-            NAct::Toggle(_) | NAct::Whole(_) | NAct::ToggleDnd => true,
+            NAct::Toggle(_) | NAct::Whole(_) | NAct::ToggleDnd | NAct::Reply(_) => true,
         }
     }
 }
@@ -2765,79 +2966,10 @@ pub fn paint_toasts(
         hits.extend(places.into_iter().enumerate().map(|(i, b)| Hit { rect: phys(b), action: Action::ToastButton(n.id, i) }));
         // the reply field with its Send button
         if n.takes_reply() {
-            let mine = reply.filter(|r| r.id == n.id);
-            let (text, typing) = mine.map(|r| (r.text.as_str(), r.typing)).unwrap_or(("", false));
-            let send = "Send";
-            let sw = paint::text_width(&fonts.bold, 11.5 * s, send) / s + 24.0;
-            let f = (tx, ry, right - tx - sw - 8.0, 26.0);
             let fi = first_hit + 1 + acts.len();
-            paint::fill_rounded(
-                pix,
-                f.0 * s,
-                f.1 * s,
-                f.2 * s,
-                f.3 * s,
-                13.0 * s,
-                tones::white(if hover == Some(fi) && !typing { 34 } else { 18 }),
-            );
-            if typing {
-                paint::stroke_rounded(
-                    pix,
-                    (f.0 + 0.5) * s,
-                    (f.1 + 0.5) * s,
-                    (f.2 - 1.0) * s,
-                    (f.3 - 1.0) * s,
-                    13.0 * s,
-                    s,
-                    paint::night_accent(255),
-                );
-            }
-            let inner = (f.2 - 24.0) * s;
-            let mut caret_x = f.0 + 12.0;
-            if text.is_empty() {
-                paint::draw_text(
-                    pix,
-                    &fonts.regular,
-                    11.5 * s,
-                    (f.0 + 12.0) * s,
-                    (f.1 + 13.0) * s,
-                    dim(),
-                    &fit(&fonts.regular, 11.5 * s, n.reply_hint(), inner),
-                );
-            } else {
-                let shown = tail_fit(&fonts.regular, 11.5 * s, text, inner);
-                paint::draw_text(pix, &fonts.regular, 11.5 * s, (f.0 + 12.0) * s, (f.1 + 13.0) * s, WHITE, &shown);
-                caret_x += paint::text_width(&fonts.regular, 11.5 * s, &shown) / s + 1.0;
-            }
-            // a caret that stands still (a blinking one would wake the panel twice a second)
-            if typing {
-                paint::fill_rounded(pix, caret_x * s, (f.1 + 6.0) * s, (1.5 * s).max(1.0), 14.0 * s, 0.0, paint::night_accent(255));
-            }
+            let lit = |i: usize, _: Rect| hover == Some(fi + i);
+            let [f, b] = paint_reply(pix, s, fonts, n, reply, (tx, ry), right, &ReplyLook::on_toast(), lit, false);
             hits.push(Hit { rect: phys(f), action: Action::ToastReply(n.id) });
-            let b = (right - sw, ry, sw, 26.0);
-            let ready = reply_text(text).is_some();
-            paint::fill_rounded(
-                pix,
-                b.0 * s,
-                b.1 * s,
-                b.2 * s,
-                b.3 * s,
-                13.0 * s,
-                match (ready, hover == Some(fi + 1)) {
-                    (true, _) => paint::night_accent(255),
-                    (false, true) => tones::white(40),
-                    (false, false) => tones::white(28),
-                },
-            );
-            paint::draw_text(
-                pix,
-                &fonts.bold,
-                11.5 * s,
-                (b.0 + 12.0) * s,
-                (b.1 + 13.0) * s,
-                if ready { paint::on_night_accent() } else { dim() },
-                send,
-            );
             hits.push(Hit { rect: phys(b), action: Action::ToastSend(n.id) });
         }
         hits.push(Hit { rect: phys(r), action: if n.opens() { Action::ToastOpen(n.id) } else { Action::ToastCard(n.id) } });
@@ -2997,6 +3129,7 @@ pub mod tests {
             image: String::new(),
             sound: String::new(),
             asks: None,
+            from: None,
             reply: String::new(),
         }
     }
@@ -3245,6 +3378,68 @@ pub mod tests {
         Notif { actions, asks: Some(sender.into()), ..n(id, app, "Connect?", time) }
     }
 
+    /// YGG-248: the list shows what an ordinary notification takes for an answer too, its buttons and its reply field, by mouse and by
+    /// key, as long as its program is there to hear it.
+    #[test]
+    fn a_chats_buttons_and_reply_field_are_in_the_list() {
+        use crate::fylgja::{DOWN, ENTER, RIGHT, TAB, UP};
+        let Some(fonts) = Fonts::load() else { return };
+        let act = |k: &str, l: &str| (k.to_string(), l.to_string());
+        let actions = vec![act("default", "Open"), act("read", "Mark as read"), act("mute", "Mute"), act(INLINE_REPLY, "Reply")];
+        let chat =
+            |id: u32, app: &str, time: u64| Notif { actions: actions.clone(), from: Some(":1.9".into()), ..n(id, app, "Lunch?", time) };
+        let mut s = Store::default();
+        s.add(Notif { from: None, ..chat(1, "Mail", 10) });
+        s.add(chat(2, "Chat", 20));
+        let area = (0.0, 0.0, 372.0, 500.0);
+        let mut icons = Icons::new();
+        let mut hits = |s: &mut Store| {
+            s.settle((area.2, area.3), &fonts);
+            let mut pix = Pixmap::new(372, 500).unwrap();
+            paint_list(&mut pix, 1.0, area, s, &on_black(), (0.0, 0.0), 100, &fonts, &mut icons)
+        };
+        let parts = |hits: &[(Rect, NAct)]| -> Vec<NAct> {
+            let its = |a: &NAct| matches!(a, NAct::Button(..) | NAct::Reply(_) | NAct::Send(_));
+            hits.iter().map(|h| h.1.clone()).filter(its).collect()
+        };
+        let drawn = hits(&mut s);
+        assert_eq!(
+            parts(&drawn),
+            [NAct::Button(2, 0), NAct::Button(2, 1), NAct::Reply(2), NAct::Send(2)],
+            "none of the one whose app is gone"
+        );
+        let row = drawn.iter().find(|h| h.1 == NAct::Open(2)).unwrap().0;
+        assert_eq!(row.3, HEAD_H + 2.0 * BUTTONS_H - 4.0);
+        for (r, _) in drawn.iter().filter(|h| matches!(h.1, NAct::Button(..) | NAct::Reply(_) | NAct::Send(_))) {
+            assert!(r.1 > row.1 && r.1 + r.3 < row.1 + row.3 && r.0 + r.2 <= row.0 + row.2, "{r:?} in {row:?}");
+        }
+
+        // a question goes first; without one the keyboard starts at the top
+        s.add(question(3, "Firewall", 5, ":1.5"));
+        hits(&mut s);
+        assert_eq!(s.key(DOWN, false), ListKey::Focus(3, On::Button(0)));
+        s.remove(3);
+        hits(&mut s);
+        assert_eq!(s.key(DOWN, false), ListKey::Focus(2, On::Button(0)));
+        s.go(2, On::Button(0));
+        assert_eq!((s.key(RIGHT, false), s.key(DOWN, false)), (ListKey::Focus(2, On::Button(1)), ListKey::Focus(2, On::Reply)));
+        s.go(2, On::Reply);
+        assert_eq!((s.key(UP, false), s.key(TAB, false)), (ListKey::Focus(2, On::Button(0)), ListKey::Leave));
+        assert_eq!(s.key(ENTER, false), ListKey::Press(2, On::Reply));
+        // typed, left and come back to
+        assert!(s.type_reply(2) && !s.type_reply(1));
+        assert!(s.reply.as_mut().unwrap().type_key(0, "noon"));
+        s.leave();
+        assert_eq!((s.typing(), s.reply.as_ref().map(|r| r.text.as_str())), (None, Some("noon")));
+        assert!(s.type_reply(2));
+        assert_eq!((s.typing(), s.reply.as_ref().map(|r| r.text.as_str())), (Some(2), Some("noon")));
+        // another message in its place keeps what is typed, and its program's end takes it all away
+        s.add(chat(2, "Chat", 30));
+        assert_eq!(s.typing(), Some(2));
+        assert!(s.sender_gone(":1.9").is_empty(), "no question of its");
+        assert_eq!((s.typing(), s.focus, parts(&hits(&mut s))), (None, None, vec![]));
+    }
+
     /// YGG-516: the list shows a waiting question's buttons, in a folded group too, until its program is gone. After a restart
     /// of the panel nobody is known to wait, so the kept question comes back without them.
     #[test]
@@ -3289,12 +3484,19 @@ pub mod tests {
     }
 
     /// An open list whose rows are these, in this room: a notification's id (0: a heading of several), its height, whether it has a
-    /// caret, and how many buttons.
+    /// caret, and how many buttons (a question's).
     fn laid_out(rows: &[(u32, f32, bool, usize)], room: f32) -> Store {
-        let ids = rows.iter().map(|r| r.0).filter(|id| *id > 0);
-        let mut s = Store { items: ids.map(|id| n(id, "App", "Title", 0)).collect(), ..Store::default() };
-        let line =
-            |r: &(u32, f32, bool, usize)| Line { id: Some(r.0).filter(|id| *id > 0), height: r.1, headed: false, caret: r.2, buttons: r.3 };
+        let asks = |buttons: usize| (buttons > 0).then(|| Asker::from(":1.5"));
+        let its = rows.iter().filter(|r| r.0 > 0).map(|r| Notif { asks: asks(r.3), ..n(r.0, "App", "Title", 0) });
+        let mut s = Store { items: its.collect(), ..Store::default() };
+        let line = |r: &(u32, f32, bool, usize)| Line {
+            id: Some(r.0).filter(|id| *id > 0),
+            height: r.1,
+            headed: false,
+            caret: r.2,
+            buttons: r.3,
+            reply: false,
+        };
         s.place(rows.iter().map(line).collect(), room, false);
         s
     }
@@ -3305,7 +3507,7 @@ pub mod tests {
     fn a_key_goes_to_no_question_that_was_answered() {
         use crate::fylgja::{DOWN, TAB};
         let dir = std::env::temp_dir().join(format!("ygg-notify-gone-{}", std::process::id()));
-        let line = |id: u32| Line { id: Some(id), height: 86.0, headed: false, caret: false, buttons: 3 };
+        let line = |id: u32| Line { id: Some(id), height: 86.0, headed: false, caret: false, buttons: 3, reply: false };
         for key in [DOWN, TAB] {
             let mut s = Store::load(Some(dir.join("n.json")));
             [1, 2, 3].into_iter().for_each(|id| _ = s.add(question(id, "Firewall", 10 + u64::from(id), ":1.5")));
@@ -4668,6 +4870,7 @@ mod render {
                 image: String::new(),
                 sound: String::new(),
                 asks: asks.then(|| ":1.5".into()),
+                from: None,
                 reply: String::new(),
             });
         }
@@ -5146,6 +5349,7 @@ mod render {
             image: String::new(),
             sound: String::new(),
             asks,
+            from: None,
             reply: String::new(),
         };
         s.add(note(1, "Mail", None));
@@ -5326,6 +5530,7 @@ mod render {
             image: String::new(),
             sound: String::new(),
             asks: None,
+            from: None,
             reply: String::new(),
         };
         s.add(mk(1, "Mail", "Alice", "Are we still on for lunch?", 600, 1));

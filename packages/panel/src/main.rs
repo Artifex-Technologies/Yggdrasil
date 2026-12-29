@@ -3492,7 +3492,9 @@ impl State {
 
     /// Whether a held key repeats now: in the start menu, and in a pop-up's reply field.
     fn keys_repeat(&self) -> bool {
-        matches!(self.popup, Some(Popup { kind: PopupKind::Start(_), .. })) || self.reply.as_ref().is_some_and(|r| r.typing)
+        matches!(self.popup, Some(Popup { kind: PopupKind::Start(_), .. }))
+            || self.reply.as_ref().is_some_and(|r| r.typing)
+            || self.model.notifs.typing().is_some()
     }
 
     /// Goes to the app a notification came from: asks it to show what the notification is about (its default
@@ -3770,9 +3772,57 @@ impl State {
                 let on = !self.model.conf.notify_dnd;
                 self.change_dnd(|c| c.set_dnd(on));
             }
+            NAct::Reply(id) => {
+                if self.model.notifs.type_reply(id) {
+                    self.list_keyboard();
+                }
+            }
+            NAct::Send(id) => self.list_send(id),
             NAct::Row(_) => return,
         }
         self.dirty = true;
+    }
+
+    /// The open list is typed into: it keeps the keyboard, and the notch, open only as long as the pointer is on it, stays.
+    fn list_keyboard(&mut self) {
+        if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
+            st.pinned = true;
+        }
+        if let Some(s) = self.surfs.iter().find(|s| s.kind == Kind::Popup) {
+            s.layer.iter().for_each(|l| l.set_keyboard_interactivity(KeyboardInteractivity::Exclusive));
+            s.wl.commit();
+        }
+    }
+
+    /// Sends what is typed into the reply field of `id` in the open list, as `reply_send` does from a pop-up.
+    fn list_send(&mut self, id: u32) {
+        let typed = self.model.notifs.reply.as_ref().filter(|r| r.id == id).and_then(|r| notify::reply_text(&r.text));
+        let Some(text) = typed else { return };
+        notify::emit_replied(id, self.model.notifs.get(id).and_then(|n| n.asks.as_ref()), &text);
+        self.remove_notif(id, 2);
+    }
+
+    /// A key (pressed at `at`) while a reply field in the open list is typed into: Enter sends, Escape stops typing with the keyboard
+    /// still on the field, the rest is typed. Whether it was the field's (Tab goes on through the list).
+    fn list_reply_key(&mut self, id: u32, key: u32, at: Instant) -> bool {
+        match key {
+            fylgja::TAB => {
+                self.model.notifs.go(id, notify::On::Reply);
+                return false;
+            }
+            1 => self.model.notifs.go(id, notify::On::Reply),
+            28 | 96 if self.shows(&notify::NAct::Send(id), at) => self.list_send(id),
+            // (out of sight: the list shows it first)
+            28 | 96 => _ = self.model.notifs.type_reply(id),
+            _ => {
+                let typed = self.xkb.as_ref().map(|x| x.key_get_utf8(xkb::Keycode::new(key + 8))).unwrap_or_default();
+                if let Some(r) = &mut self.model.notifs.reply {
+                    r.type_key(key, &typed);
+                }
+            }
+        }
+        self.dirty = true;
+        true
     }
 
     /// Starts Fylgja sliding down (`opening`) or back up. Its pictures follow the screen (`step`); it ends by the clock (`end_slide`).
@@ -4784,6 +4834,7 @@ impl State {
             ListKey::Press(id, On::Caret) => self.notif_act(NAct::Whole(id)),
             // a button that is out of sight, or only just came there, is not pressed: the list shows it, with the keyboard on it
             ListKey::Press(id, on @ On::Button(i)) if !self.shows(&NAct::Button(id, i), at) => self.model.notifs.go(id, on),
+            ListKey::Press(id, On::Reply) => self.notif_act(NAct::Reply(id)),
             // answered: the keyboard goes back to the title, not on to the next question, so Enter pressed twice answers one
             ListKey::Press(id, On::Button(i)) => {
                 self.model.notifs.focus = None;
@@ -4839,7 +4890,8 @@ impl State {
     /// takes no clicks: they go through it).
     fn takes(&self, i: usize, part: &notify::NAct, at: Instant) -> bool {
         let s = &self.surfs[i];
-        if let notify::NAct::Button(id, _) | notify::NAct::Open(id) | notify::NAct::Row(id) | notify::NAct::Dismiss(id) = part {
+        use notify::NAct;
+        if let NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) | NAct::Dismiss(id) | NAct::Send(id) = part {
             let over = |r: &notify::Rect| {
                 let r = self.place_from_corner(s, *r);
                 self.surfs[i + 1..].iter().any(|o| o.output == s.output && hidden(r, &o.hides))
@@ -4873,7 +4925,13 @@ impl State {
             return;
         }
         let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
-        // the carets and the questions' buttons in the notification list
+        // a reply field in the notification list
+        if let Some(id) = self.model.notifs.typing() {
+            if self.list_reply_key(id, key, at) {
+                return;
+            }
+        }
+        // the carets, buttons and reply fields in the notification list
         if self.list_key(key, shift, at) {
             return;
         }
