@@ -10,7 +10,7 @@
 //! asking OpenRazer's daemon (none when it is missing: as if OpenRazer were not installed), takes the programs in `tools` as
 //! the ones installed, and the compositor's devices from `run`'s `yggdrasil-compositor ctl devices`. `files` stands in for the
 //! files a page reads where it says so. `cleanup` is what Storage > Free up space finds (nothing when it is missing); nothing is
-//! removed. Release builds never read it. Examples: packages/settings/tests/fixtures/wifi.json,
+//! removed. `map` is what is on each drive for Storage analyzer. Release builds never read it. Examples: packages/settings/tests/fixtures/wifi.json,
 //! peripherals.json, holds.json, firmware.json. The test of every page (sizes.rs) lays them all out, with every file in that folder.
 
 use serde::Deserialize;
@@ -42,6 +42,9 @@ pub struct Fixture {
     /// Settings > General > Storage > Free up space: what there is to remove.
     #[serde(default)]
     pub cleanup: Vec<CleanupFixture>,
+    /// Settings > General > Storage > Storage analyzer: the files on the drive, each with its bytes ("home/example/a.mkv").
+    #[serde(default)]
+    pub map: Vec<(String, u64)>,
     /// Settings > Wi-Fi & Network: the network adapters, whose addresses the windows for joining a network show.
     #[serde(default)]
     pub adapters: Vec<AdapterFixture>,

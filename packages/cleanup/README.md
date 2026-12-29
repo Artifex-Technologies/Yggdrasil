@@ -17,6 +17,9 @@ let done = clean(&at, &computer, &chosen, &stop); // what was freed, left out, a
 | `Trash` | each item in the trash | deleted, with its record |
 | `Downloads` | what lies in Downloads and did not change for 90 days | moved to the trash |
 
+`map::count` counts a whole drive for Storage > Storage analyzer: every folder with its biggest things, and the kinds of files. It
+only reads, follows no link, and enters no other drive (`src/map.rs`).
+
 ## What it holds against
 
 - **Links and mounts.** Every folder is opened from the home folder's own handle down with `openat2`, which refuses a link and

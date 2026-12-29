@@ -48,7 +48,7 @@ fn title(kind: Kind) -> &'static str {
 }
 
 /// This computer: the person's folders, and how to tell what is installed and what runs.
-struct Here {
+pub(crate) struct Here {
     places: Places,
     proc: PathBuf,
     installed: fn(&cleanup::App) -> bool,
@@ -57,12 +57,12 @@ struct Here {
 }
 
 impl Here {
-    fn new() -> Here {
+    pub(crate) fn new() -> Here {
         let places = Places::new(&appmgr::home(), |v| std::env::var_os(v));
         Here { places, proc: "/proc".into(), installed, scopes: appmgr::running_units, now: || jiff::Timestamp::now().as_second() }
     }
 
-    fn with<T>(&self, f: impl FnOnce(&Computer) -> T) -> T {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&Computer) -> T) -> T {
         let games = yggdrasil_gametime::game_names(&std::fs::read_to_string(yggdrasil_gametime::CONFIG).unwrap_or_default());
         f(&Computer {
             proc: &self.proc,

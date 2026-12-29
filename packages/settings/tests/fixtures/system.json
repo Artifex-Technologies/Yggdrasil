@@ -122,5 +122,27 @@
     {"kind": "downloads", "name": "printer-driver.zip", "bytes": 180000000, "folder": "~/Downloads", "day": "2026-04-02"},
     {"kind": "downloads", "name": "Manual.pdf", "bytes": 62000000, "folder": "~/Downloads", "day": "2026-08-19"},
     {"kind": "downloads", "name": "fonts", "bytes": 18000000, "folder": "~/Downloads", "day": "2026-07-30"}
+  ],
+  "map": [
+    ["home/example/.local/share/Steam/steamapps/common/Starfall Odyssey/data.pak", 142000000000],
+    ["home/example/.local/share/Steam/steamapps/common/Neon Harbor/world.pak", 88000000000],
+    ["home/example/.local/share/Steam/steamapps/common/Tiny Kingdoms/game.pak", 12000000000],
+    ["home/example/Videos/Holidays/coast.mkv", 61000000000],
+    ["home/example/Videos/Holidays/mountains.mkv", 48000000000],
+    ["home/example/Videos/Screen recordings/tutorial.mp4", 22000000000],
+    ["home/example/Virtual machines/windows-11.qcow2", 74000000000],
+    ["home/example/Pictures/2025/raw.nef", 38000000000],
+    ["home/example/Pictures/2026/raw.nef", 29000000000],
+    ["home/example/Music/Library/albums.flac", 31000000000],
+    ["home/example/Projects/example-app/target/build.rlib", 18000000000],
+    ["home/example/Downloads/example-distro-1.0.iso", 9000000000],
+    ["home/example/.cache/vivaldi/cache.bin", 5000000000],
+    ["usr/lib/libexample.so", 17000000000],
+    ["usr/share/fonts/example.ttf", 6000000000],
+    ["usr/bin/example.bin", 5000000000],
+    ["var/cache/pacman/pkg/linux.zst", 14000000000],
+    ["var/lib/limbo/images/base.qcow2", 21000000000],
+    ["opt/example/app.bin", 7000000000],
+    ["swapfile", 34000000000]
   ]
 }
