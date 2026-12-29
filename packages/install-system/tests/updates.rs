@@ -651,6 +651,8 @@ fn a_pacman_that_broke_off_has_the_system_made_again_without_the_updates() {
         }));
         f.fail_saying.push((argv(&SU), "", "error: could not extract /usr/lib/x (Input/output error)\n"));
         assert_eq!(live.run(&mut f, &[], &plan), 0, "{:?}", f.out);
+        // the second copy moves the bar of the step the window shows
+        assert!(f.out.contains(&"PROGRESS 8 58.7000 setting up the system without the updates (55 % copied)".to_string()), "{:?}", f.out);
         let what = format!("systemd-boot {systemd_boot}, Windows {windows}: {:?}", f.out);
         // without the folder made up for this run
         let calls = |f: &Fake, name: &str| {

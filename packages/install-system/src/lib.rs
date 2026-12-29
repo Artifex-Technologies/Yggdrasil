@@ -367,7 +367,7 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     let came = two_part.then(|| {
         let (tx, rx) = std::sync::mpsc::channel();
         let clock = ctx.timing.clock();
-        // standard input closing without the rest (the window closed): the install stops before its next step (YGG-268)
+        // standard input closing without the rest (the window closed): the install stops before its next step (YGG-268), the copy at once (YGG-301)
         let hung_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         ctx.hung_up = Some(hung_up.clone());
         let fetching = ctx.fetching.clone();

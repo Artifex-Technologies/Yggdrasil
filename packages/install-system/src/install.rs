@@ -31,6 +31,8 @@ pub const STEPS: [&str; 10] = [
     "Installing the boot menu",
     "Finishing",
 ];
+/// How often the copy looks whether the window was closed, also while it prints nothing.
+const CLOSED_LOOK_MS: u64 = 500;
 /// The step whose programs are followed, as it can take the longest and depends on the internet (progress.rs, YGG-280), and
 /// where its parts end, as shares of it: the browsers' downloads are most of it.
 const FOLLOWED_STEP: usize = 8;
@@ -219,6 +221,11 @@ const LOG_LINES: usize = 5000;
 
 pub(crate) fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
+}
+
+/// Whether the installer's window was closed (`Ctx::hung_up`).
+fn is_set(hung_up: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool {
+    hung_up.as_ref().is_some_and(|h| h.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 pub(crate) fn stop<T>(m: impl Into<String>) -> R<T> {
@@ -579,7 +586,7 @@ impl<'a> Ctx<'a> {
     /// two-part plan's standard input closed without the rest: the install stops there (ERROR, and everything unmounted, as
     /// for any other stop), leaving the disk as the steps before made it.
     fn step(&mut self, n: usize) -> R<()> {
-        if (2..=7).contains(&n) && self.hung_up.as_ref().is_some_and(|h| h.load(std::sync::atomic::Ordering::SeqCst)) {
+        if (2..=7).contains(&n) && is_set(&self.hung_up) {
             return stop(format!(
                 "stopped before step {n} ({}): the installer was closed before the rest of the choices came",
                 STEPS[n - 1].to_lowercase()
@@ -1229,16 +1236,23 @@ impl<'a> Ctx<'a> {
         Ok(fstab)
     }
 
-    /// unsquashfs, with its percentage turned into INFO lines every 10%.
+    /// unsquashfs, with its percentage turned into INFO lines every 10%. It takes minutes, so it does not wait for the step's end
+    /// when the window was closed (`hung_up`): the program is ended at once (YGG-301).
     fn copy_system(&mut self) -> R<()> {
         let argv = strings(&["unsquashfs", "-f", "-percentage", "-d", &self.os.target, &self.os.sfs]);
         let mut last: i128 = -10;
+        let hung_up = self.hung_up.clone();
+        let look = hung_up.as_ref().map(|_| CLOSED_LOOK_MS);
         let (code, err) = if self.progress.is_some() {
-            // the second time, in the followed step: its lines say how far it is
+            // the second time, in the followed step (updates that broke off, `new_system`): its lines say how far it is, and the
+            // whole plan has come, so nobody closes the window on it
             let r = self.followed(&argv)?;
             (r.code, r.stderr)
         } else {
-            self.sys.stream(&argv, None, &mut |line| {
+            self.sys.stream(&argv, look, &mut |line| {
+                if is_set(&hung_up) {
+                    return stop("stopped while copying the system: the installer was closed before the rest of the choices came");
+                }
                 let line = pycompat::strip(line.unwrap_or(""));
                 if pycompat::isdigit(line) {
                     let n = pycompat::int(line)

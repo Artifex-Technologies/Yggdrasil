@@ -545,6 +545,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// YGG-301: the same for one that prints nothing at all, as a copy from a slow stick: who follows it is asked meanwhile, and
+    /// the program is gone soon after they gave up.
+    #[test]
+    fn a_silent_program_is_ended_when_nobody_waits_for_it_any_more() {
+        let (from, mut asked) = (std::time::Instant::now(), 0);
+        let r = Real.stream(&argv(&["sleep", "60"]), Some(100), &mut |line| {
+            assert!(line.is_none());
+            asked += 1;
+            if asked < 3 {
+                return Ok(None);
+            }
+            Err(Fail::Stop("closed".into()))
+        });
+        assert!(matches!(r, Err(Fail::Stop(_))) && asked == 3);
+        assert!(from.elapsed() < std::time::Duration::from_secs(5), "{:?}", from.elapsed());
+    }
+
     /// YGG-280: a followed program that prints nothing for a while: its silences are told, its lines come whole and in order (one
     /// it had not ended is waited for), with its exit code and standard error, and it runs in English.
     #[test]

@@ -517,8 +517,7 @@ taskbar, also while it is minimized) does not close it at once. While the disk p
 half-written: an erased disk holds no working system until the next install, and partitions changed by hand stay changed with
 a new system on them that does not start. "Keep installing" has the keyboard (Escape and a click beside the question keep
 installing too); "Stop and close" closes the install program's standard input, the way the program is told to stop (the
-contract below): it then stops before its next step (or at
-`READY`), says why and unmounts, and the window shows "Stopping the install" until the program has ended, then closes. When
+contract below): it then ends the copy at once, or stops before its next step (or at `READY`), says why and unmounts, and the window shows "Stopping the install" until the program has ended, then closes. When
 the program has not ended 30 seconds later (still finishing a long step, or hung), the note says so, says what is left on the
 disk (nothing changed yet in step 1; from step 2 the disk half-written as above, and perhaps still in use by the program) and
 offers "Close anyway": the window closes and leaves the program running without it, and the note says to restart the computer
@@ -869,7 +868,7 @@ yet.
   they were); then the
   program says `READY` and reads the second line, the whole plan, checked in full, every value of the first line unchanged
   (otherwise it stops: "the disk's choices changed after it was prepared"). Standard input ending first (the window closed)
-  stops it before its next step, from step 2 to 7 ("stopped before step 5 (copying the system): the installer was closed
+  ends the copy at once and else stops it before its next step, from step 2 to 7 ("stopped before step 5 (copying the system): the installer was closed
   before the rest of the choices came"), or at `READY` ("stopped before the rest of the choices came"), with everything
   unmounted and an encrypted / closed, as for any other stop; the steps already done stay done (tests:
   `a_window_closed_during_the_disk_part_stops_the_install_before_its_next_step`,
@@ -1418,7 +1417,7 @@ The words are those of pacman 7.1.0 and flatpak 1.18.6, tried on throwaway roots
 **When the window is gone.** Standard output is the window's pipe. When the window is killed during the install, a line the
 program writes there fails (EPIPE; Rust ignores SIGPIPE, so the program is not killed by it). That is not an error of the
 install (YGG-298): the first failure is noted, and that line and every later one go to the journal instead (`journalctl -t
-yggdrasil-install-system`), so the install finishes, or stops at its next step (the window's standard input closed with it)
+yggdrasil-install-system`), so the install finishes, or ends the copy, or stops at its next step (the window's standard input closed with it)
 and unmounts the new system as for any other stop. The program unmounts after a stop even when the `ERROR` line could not be
 said, and a followed program (`unsquashfs`) whose lines can no longer be handled is stopped rather than left writing into the
 new system. Tests: `a_closed_standard_output_is_not_fatal` and `a_followed_program_is_not_left_running_when_its_lines_fail`

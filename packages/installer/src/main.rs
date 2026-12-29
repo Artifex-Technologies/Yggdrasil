@@ -212,8 +212,8 @@ struct Disk {
 }
 
 /// How long the "Stopping the install" note waits for the install program to end before it offers to close anyway (YGG-302):
-/// the program stops at the end of its current step, and the longest, the copy, takes a few minutes on a slow stick; a program
-/// that has not ended long after that hangs.
+/// the program ends the copy at once and stops at the end of any other step, which take seconds as a rule (making Windows'
+/// partition smaller can take longer), and then unmounts the disk; a program that has not ended long after that hangs.
 const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Closing the window while the install program runs (YGG-268).
@@ -2798,7 +2798,7 @@ impl App {
         let (title, body) = match ask {
             CloseAsk::Ask => (
                 "Stop installing?",
-                format!("{doing} Stopping now leaves the disk half-written: {half}. The install stops at the end of its current step (copying the system can take a few minutes), then this window closes."),
+                format!("{doing} Stopping now leaves the disk half-written: {half}. The install stops at once while it copies the system, or else at the end of its current step, and then this window closes."),
             ),
             CloseAsk::CannotStop => (
                 "The install cannot be stopped now",
@@ -2813,8 +2813,8 @@ impl App {
                 (
                     "Stopping the install",
                     format!(
-                        "The install program has not ended after {} seconds: it may still be finishing its step (copying the \
-                         system can take a few minutes), or it may be stuck. Close anyway closes this window and leaves the program \
+                        "The install program has not ended after {} seconds: it may still be finishing its step or \
+                         writing to a slow disk, or it may be stuck. Close anyway closes this window and leaves the program \
                          running without it; {left}. Restart the computer before you install again: that stops it.",
                         self.stop_patience.as_secs()
                     ),
@@ -2825,7 +2825,7 @@ impl App {
                 if self.failed.is_some() {
                     "The install stopped. This window closes once the disk is unmounted.".to_string()
                 } else {
-                    format!("{doing} It stops at the end of this step, the disk is unmounted, and then this window closes.")
+                    format!("{doing} It is stopping, the disk is unmounted, and then this window closes.")
                 },
             ),
         };
