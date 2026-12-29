@@ -17,6 +17,7 @@ use yggdrasil_netjoin::mac::{self, Adapter};
 use yggdrasil_ui::theme::Palette;
 
 use crate::keyboard::{entered, steady, Keyboard, Stop};
+use crate::watching::Watching;
 
 /// What the page (and the summary) says while the computer is offline.
 pub const OFFLINE_NOTE: &str = "Without a network the system may not get everything it needs: drivers and software for the devices \
@@ -226,8 +227,6 @@ pub const DEMO: Backend =
 
 enum Msg {
     Read(Snapshot),
-    /// The adapters only (the watch on the other pages): the networks and addresses stay as they were.
-    Adapters(Snapshot),
     Joined(Request, Result<(), String>, Snapshot),
     Radio(Result<(), String>, Snapshot),
 }
@@ -259,12 +258,24 @@ impl Field {
     }
 }
 
+/// Whether two looks show the same: a signal that moves a little changes nothing on the page until it fills another bar.
+fn looks_the_same(a: &Snapshot, b: &Snapshot) -> bool {
+    let shown = |s: &Snapshot| {
+        let mut s = s.clone();
+        s.networks.iter_mut().for_each(|w| w.signal = bars(w.signal) as u8);
+        s
+    };
+    shown(a) == shown(b)
+}
+
 pub struct Net {
     pub backend: Backend,
     pub snap: Option<Snapshot>,
     read_at: Option<Instant>,
     /// The one read, scan or join under way.
     pending: Option<Receiver<Msg>>,
+    /// The page's own looks, over and over: the networks too (the Network page), or the adapters only (the pages after it).
+    looks: Option<(bool, Watching<Snapshot>)>,
     /// The open form: a network's password (and address choice), or a hidden network's name, security and password. The
     /// password leaves with the join and is not kept.
     pub form: Option<Request>,
@@ -299,6 +310,7 @@ impl Net {
             snap: None,
             read_at: None,
             pending: None,
+            looks: None,
             form: None,
             fields: Fields::default(),
             joining: None,
@@ -384,9 +396,18 @@ impl Net {
         self.snap = Some(s);
     }
 
+    /// The adapters only: the networks and addresses stay as they were.
+    fn take_adapters(&mut self, a: Snapshot) {
+        let old = self.snap.clone().unwrap_or_default();
+        let addresses = if a.devices.iter().map(|d| &d.device).eq(old.devices.iter().map(|d| &d.device)) { old.addresses } else { vec![] };
+        self.take(Snapshot { networks: old.networks, addresses, private_wifi: old.private_wifi, ..a });
+    }
+
     fn run(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Msg + Send + 'static) {
         let (tx, rx) = channel();
         self.pending = Some(rx);
+        // a look of before this must not be the last word: they begin anew after it
+        self.looks = None;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(work());
@@ -407,36 +428,49 @@ impl Net {
     /// in later is noticed (the notes go, the summary's line changes, a page offers to join).
     pub fn watch(&mut self, ctx: &egui::Context, every: Duration) {
         self.poll();
-        if self.pending.is_none() && self.read_at.is_none_or(|t| t.elapsed() >= every) {
-            let adapters = self.backend.adapters;
-            self.read_at = Some(Instant::now());
-            self.run(ctx, move || Msg::Adapters(adapters()));
-        }
-        ctx.request_repaint_after(every);
+        self.look(ctx, false, every);
     }
 
-    /// Takes in what a thread found; looks again when the last look is older than `every`.
+    /// Takes in what a thread found; looks again, at the networks too, `every` so often.
     pub fn tick(&mut self, ctx: &egui::Context, every: Duration) {
         self.poll();
-        if self.read_at.is_none_or(|t| t.elapsed() >= every) {
+        if self.snap.is_none() {
             self.refresh(ctx);
         }
-        ctx.request_repaint_after(every);
+        self.look(ctx, true, every);
+    }
+
+    /// No more looks (the pages from Installing on).
+    pub fn rest(&mut self) {
+        self.looks = None;
+    }
+
+    /// Has the looks go on, on a thread that wakes the window only for a change; not while something is under way, whose own look
+    /// comes last.
+    fn look(&mut self, ctx: &egui::Context, all: bool, every: Duration) {
+        if self.pending.is_some() || self.looks.as_ref().is_some_and(|(a, _)| *a == all) {
+            return;
+        }
+        let first = every.saturating_sub(self.read_at.map_or(every, |t| t.elapsed()));
+        let read = if all { self.backend.read } else { self.backend.adapters };
+        self.looks = Some((all, Watching::start(ctx, (first, every), None, read, looks_the_same)));
     }
 
     pub fn poll(&mut self) {
+        if let Some((all, s)) = self.looks.as_ref().and_then(|(all, w)| Some((*all, w.news()?))) {
+            self.read_at = Some(Instant::now());
+            if all {
+                self.take(s);
+            } else {
+                self.take_adapters(s);
+            }
+        }
         let Some(rx) = &self.pending else { return };
         let Ok(m) = rx.try_recv() else { return };
         self.pending = None;
         self.asked = false;
         match m {
             Msg::Read(s) => self.take(s),
-            Msg::Adapters(a) => {
-                let old = self.snap.clone().unwrap_or_default();
-                let addresses =
-                    if a.devices.iter().map(|d| &d.device).eq(old.devices.iter().map(|d| &d.device)) { old.addresses } else { vec![] };
-                self.take(Snapshot { networks: old.networks, addresses, private_wifi: old.private_wifi, ..a });
-            }
             Msg::Radio(r, s) => {
                 self.take(s);
                 self.then = Some(Stop::First);
@@ -1076,14 +1110,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut net = Net::new(Backend { read: usb_adapter_plugged_in, ..FAKE });
         let wifi_count = |n: &Net| n.snap.as_ref().map(|s| s.devices.iter().filter(|d| d.kind == "wifi").count());
-        net.tick(&ctx, Duration::ZERO);
+        net.tick(&ctx, OFTEN);
         wait(&mut net);
         assert_eq!(wifi_count(&net), Some(1));
         assert_eq!(net.snap.as_ref().unwrap().networks.len(), 1);
-        // the next look (the page's 4 s refresh) reads the adapters again
-        net.tick(&ctx, Duration::ZERO);
-        wait(&mut net);
-        assert_eq!(wifi_count(&net), Some(2), "the USB adapter is there");
+        // the page looks again by itself, at the adapters too
+        wait_until(&mut net, |n| n.tick(&ctx, OFTEN), |n| wifi_count(n) == Some(2));
         let names: Vec<String> = net.snap.as_ref().unwrap().networks.iter().map(|w| w.ssid.clone()).collect();
         assert_eq!(names, ["Example-5G", "Example-Far"], "the networks either adapter hears");
     }
@@ -1106,6 +1138,42 @@ mod tests {
         }
     }
     const FAKE: Backend = Backend { read: fake_read, adapters: fake_read, rescan: || {}, radio_on: || Ok(()), join: fake_join };
+
+    /// How often the pages look here.
+    const OFTEN: Duration = Duration::from_millis(5);
+
+    /// Has the page drawn (`page`) until `there` (10 s at most).
+    fn wait_until(net: &mut Net, page: impl Fn(&mut Net), there: impl Fn(&Net) -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            page(net);
+            if there(net) {
+                return;
+            }
+            assert!(Instant::now() < until, "waited 10 s: {:?}", net.snap);
+            std::thread::sleep(OFTEN);
+        }
+    }
+
+    /// The looks under way when something is asked for do not come after its own: a network joined stays joined on the page, a
+    /// small change of its signal is not one, and the looks go on afterwards.
+    #[test]
+    fn a_look_of_before_a_join_is_not_the_last_word() {
+        let ctx = egui::Context::default();
+        let mut net = Net::new(FAKE);
+        wait_until(&mut net, |n| n.tick(&ctx, OFTEN), |n| n.looks.is_some());
+        net.join(&ctx, Request::new("Example-5G", "right"));
+        assert!(net.looks.is_none() && net.busy());
+        net.tick(&ctx, OFTEN);
+        assert!(net.looks.is_none() || !net.busy(), "no look beside the join");
+        wait(&mut net);
+        net.tick(&ctx, OFTEN);
+        assert!(net.looks.is_some());
+        net.rest();
+        assert!(net.looks.is_none());
+        let with = |signal: u8| snap(vec![], vec![Wifi { signal, ..fake_read().networks.remove(0) }]);
+        assert!(looks_the_same(&with(70), &with(72)) && !looks_the_same(&with(70), &with(10)));
+    }
 
     fn wait(net: &mut Net) {
         let until = Instant::now() + Duration::from_secs(5);
@@ -1156,13 +1224,16 @@ mod tests {
     }
 
     static WATCH_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static CABLE_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// What the watch on the later pages sees: offline with the built-in adapter, then a USB Wi-Fi adapter, then a cable.
     fn later_on() -> Snapshot {
         let usb = NetDevice { device: "wlan1".into(), kind: "wifi".into(), state: "disconnected".into(), connection: String::new() };
         match WATCH_CALLS.fetch_add(1, Ordering::SeqCst) {
+            _ if CABLE_IN.load(Ordering::SeqCst) => {
+                snap(vec![dev("ethernet", "connected", "Wired 1"), dev("wifi", "disconnected", ""), usb], vec![])
+            }
             0 => snap(vec![dev("ethernet", "unavailable", ""), dev("wifi", "disconnected", "")], vec![]),
-            1 => snap(vec![dev("ethernet", "unavailable", ""), dev("wifi", "disconnected", ""), usb], vec![]),
-            _ => snap(vec![dev("ethernet", "connected", "Wired 1"), dev("wifi", "disconnected", ""), usb], vec![]),
+            _ => snap(vec![dev("ethernet", "unavailable", ""), dev("wifi", "disconnected", ""), usb], vec![]),
         }
     }
 
@@ -1172,17 +1243,14 @@ mod tests {
         let mut net = Net::new(Backend { adapters: later_on, ..FAKE });
         let known = Wifi { in_use: false, ssid: "Example-5G".into(), signal: 70, secured: true, bssids: vec![] };
         net.snap = Some(Snapshot { networks: vec![known.clone()], private_wifi: true, ..later_on() });
-        net.watch(&ctx, Duration::ZERO);
-        wait(&mut net);
-        assert!(net.new_adapter, "a USB Wi-Fi adapter plugged in");
+        wait_until(&mut net, |n| n.watch(&ctx, OFTEN), |n| n.new_adapter);
         assert_eq!(net.state(), State::Offline);
         let s = net.snap.clone().unwrap();
         assert_eq!(s.networks, [known], "the watch asks for the adapters only: the networks stay");
         assert!(s.private_wifi);
         net.new_adapter = false;
-        net.watch(&ctx, Duration::ZERO);
-        wait(&mut net);
-        assert_eq!(net.state(), State::Wired, "a cable plugged in and connected");
+        CABLE_IN.store(true, Ordering::SeqCst);
+        wait_until(&mut net, |n| n.watch(&ctx, OFTEN), |n| n.state() == State::Wired);
         assert!(net.online() && net.state().note().is_none(), "the notes go");
         assert!(!net.new_adapter);
     }

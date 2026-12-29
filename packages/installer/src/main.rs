@@ -19,6 +19,7 @@ mod partitions;
 mod prefetch;
 mod readers;
 mod updates;
+mod watching;
 
 // The computer as the live system shows it (/sys, /proc), for the `chosen_if_usb`, `usb_kind` and `chosen_if_machine` rules: the
 // same code that offers the software later on the installed system (packages/device-offers).
@@ -300,8 +301,9 @@ fn run_install(
     keep: Option<&Mutex<Option<std::process::ChildStdin>>>,
     tx: &Sender<Report>,
     log: &Arc<Mutex<install_log::Log>>,
-    repaint: &dyn Fn(),
+    repaint: &dyn Fn(std::time::Duration),
 ) {
+    let now = std::time::Duration::ZERO;
     let note = |text: String| {
         if let Ok(mut l) = log.lock() {
             l.push(format!("installer: {text}"));
@@ -315,7 +317,7 @@ fn run_install(
             note(why.clone());
             let _ = tx.send(Report::Error(why));
             let _ = tx.send(Report::Exited);
-            repaint();
+            repaint(now);
             return;
         }
     };
@@ -352,8 +354,10 @@ fn run_install(
             }
             if let Some(r) = parse_report(&line) {
                 ended |= matches!(r, Report::Done | Report::Error(_));
+                // how far it is, line after line: drawn once a second, not at each
+                let far = matches!(r, Report::Progress(..) | Report::Info(_) | Report::Updates(updates::State::Fetching { .. }));
                 let _ = tx.send(r);
-                repaint();
+                repaint(if far { std::time::Duration::from_secs(1) } else { now });
             }
         });
     }
@@ -370,7 +374,7 @@ fn run_install(
         let _ = tx.send(Report::Error(why));
     }
     let _ = tx.send(Report::Exited);
-    repaint();
+    repaint(now);
 }
 
 /// A helper run of the install program (`--check-medium`, `--prefetch`, YGG-294): every line it writes on standard output and
@@ -443,41 +447,27 @@ fn stopped_why(status: &std::io::Result<std::process::ExitStatus>, stderr: &[Str
     }
 }
 
-/// The failure and Done pages' "Save the log" once it was clicked: the places it can go and when they were read, the drives that
-/// are plugged in and not open (read on a thread of its own: a broken stick can hold lsblk up), a save under way, and how the last
-/// one went.
+/// The failure and Done pages' "Save the log" once it was clicked: the places it can go, the drives that are plugged in and not
+/// open, both looked at again every 2 seconds (on a thread of their own: a broken stick can hold lsblk up), a save under way, and
+/// how the last one went.
 struct LogSave {
     places: Vec<install_log::Place>,
-    read: std::time::Instant,
     drives: Vec<install_log::Place>,
-    reading: Option<Receiver<Vec<install_log::Place>>>,
+    looks: Option<watching::Watching<[Vec<install_log::Place>; 2]>>,
     saving: Option<Receiver<Result<install_log::Saved, String>>>,
     saved: Option<Result<install_log::Saved, String>>,
 }
 
 impl LogSave {
     fn new(places: Vec<install_log::Place>) -> LogSave {
-        LogSave { places, read: std::time::Instant::now(), drives: vec![], reading: None, saving: None, saved: None }
+        LogSave { places, drives: vec![], looks: None, saving: None, saved: None }
     }
 
-    /// Takes in the drives once they are read, and has them read again when `again`. `but`: the disk installed onto.
-    fn read_drives(&mut self, again: bool, but: Option<String>, ctx: &egui::Context) {
-        if let Some(rx) = &self.reading {
-            match rx.try_recv() {
-                Ok(d) => (self.drives, self.reading) = (d, None),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.reading = None,
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            }
-        }
-        if again {
-            let (tx, rx) = channel();
-            self.reading = Some(rx);
-            let c = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(install_log::drives_here(but.as_deref()));
-                c.request_repaint();
-            });
-        }
+    /// Has the places and the drives looked at from now on. `but`: the disk installed onto.
+    fn watch_drives(&mut self, but: Option<String>, ctx: &egui::Context) {
+        let look = move || [install_log::places_here(), install_log::drives_here(but.as_deref())];
+        let every = std::time::Duration::from_secs(2);
+        self.looks = Some(watching::Watching::start(ctx, (std::time::Duration::ZERO, every), None, look, |a, b| a == b));
     }
 
     /// The places as they are listed: the drives (the open ones first), then the home folder.
@@ -972,10 +962,10 @@ struct App {
     /// The latest `INFO` line of the running disk check (what it is checking), shown beside Next while it runs.
     disk_check_info: Option<String>,
     disk_problem: Option<String>,
-    /// The folder the power supplies are read under ("/"; None in `--demo`, where nothing is read), when they were last read, and
-    /// whether the computer ran on its battery then.
+    /// The folder the power supplies are read under ("/"; None in `--demo`, where nothing is read), the looks at them while
+    /// the note can show, and whether the computer ran on its battery at the last one.
     power_root: Option<std::path::PathBuf>,
-    power_read: Option<std::time::Instant>,
+    power_looks: Option<watching::Watching<bool>>,
     on_battery: bool,
     /// The fields the person has been in and left: one left empty says what it needs, one not reached yet does not.
     left_fields: HashSet<Field>,
@@ -1320,7 +1310,7 @@ impl App {
             disk_check_info: None,
             disk_problem: None,
             power_root: Some("/".into()),
-            power_read: None,
+            power_looks: None,
             on_battery: false,
             left_fields: HashSet::new(),
             keyboard: Keyboard::default(),
@@ -1429,7 +1419,7 @@ impl App {
         let (tx, rx) = channel();
         let c = ctx.clone();
         let log = self.install_log.clone();
-        std::thread::spawn(move || run_install(&argv, &input, None, &tx, &log, &|| c.request_repaint()));
+        std::thread::spawn(move || run_install(&argv, &input, None, &tx, &log, &|d| c.request_repaint_after(d)));
         rx
     }
 
@@ -1621,13 +1611,17 @@ impl App {
     }
 
     /// On the Summary and in the question before the disk work: whether the computer runs on its battery (YGG-282, YGG-505), read
-    /// again after `every`, so the note goes once the charger is plugged in. (The look at the network draws the page again as
-    /// often.)
-    fn watch_power(&mut self, every: std::time::Duration) {
+    /// again after `every`, so the note goes once the charger is plugged in.
+    fn watch_power(&mut self, ctx: &egui::Context, every: std::time::Duration) {
         let Some(root) = &self.power_root else { return };
-        if self.power_read.is_none_or(|t| t.elapsed() >= every) {
-            self.on_battery = yggdrasil_conf::power_supply::on_battery(root);
-            self.power_read = Some(std::time::Instant::now());
+        match &self.power_looks {
+            Some(looks) => self.on_battery = looks.news().unwrap_or(self.on_battery),
+            None => {
+                let root = root.clone();
+                self.on_battery = yggdrasil_conf::power_supply::on_battery(&root);
+                let look = move || yggdrasil_conf::power_supply::on_battery(&root);
+                self.power_looks = Some(watching::Watching::start(ctx, (every, every), Some(self.on_battery), look, |a, b| a == b));
+            }
         }
     }
 
@@ -2493,7 +2487,7 @@ impl App {
         let log = self.install_log.clone();
         // pkexec asks for the administrator password where there is one (the live medium lets it through)
         let argv: Vec<String> = std::iter::once("pkexec".to_string()).chain(cmd).collect();
-        std::thread::spawn(move || run_install(&argv, &input, Some(&keep), &tx, &log, &|| c.request_repaint()));
+        std::thread::spawn(move || run_install(&argv, &input, Some(&keep), &tx, &log, &|d| c.request_repaint_after(d)));
         held
     }
 
@@ -2535,19 +2529,17 @@ impl App {
             self.keyboard.take(Stop::First, &save);
             if save.clicked() {
                 let mut s = LogSave::new(install_log::places_here());
-                s.read_drives(!self.demo, onto, ui.ctx());
+                if !self.demo {
+                    s.watch_drives(onto, ui.ctx());
+                }
                 self.save_log = Some(s);
                 self.keyboard.leave(&save, Stop::First);
             }
             return;
         };
-        let again = s.read.elapsed() >= std::time::Duration::from_secs(2);
-        if again {
-            s.places = install_log::places_here();
-            s.read = std::time::Instant::now();
+        if let Some([places, drives]) = s.looks.as_ref().and_then(|w| w.news()) {
+            (s.places, s.drives) = (places, drives);
         }
-        s.read_drives(again && !self.demo, onto, ui.ctx());
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
         if let Some(r) = s.saving.as_ref().and_then(|rx| rx.try_recv().ok()) {
             s.saved = Some(r);
             s.saving = None;
@@ -2659,7 +2651,6 @@ impl App {
         if self.failed.is_some() {
             self.save_log_ui(ui, pal);
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     }
 
     /// What Restart now on the Done page runs; nothing in `--demo` (YGG-277).
@@ -3242,10 +3233,22 @@ fn pick_list(
     ui.ctx().data_mut(|d| d.insert_temp(seen, true));
 }
 
+/// The accent colour that is set, read again only when the settings changed.
+fn accent(ctx: &egui::Context) -> Option<[u8; 3]> {
+    let id = egui::Id::unique("installer-accent");
+    if theme::settings_changed(ctx, "installer-accent") {
+        ctx.data_mut(|d| d.insert_temp(id, theme::system_accent()));
+    }
+    ctx.data(|d| d.get_temp::<Option<[u8; 3]>>(id)).flatten()
+}
+
+/// How often the pages look whether the network or the charger changed.
+const LOOK_EVERY: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(20) } else { std::time::Duration::from_secs(4) };
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         theme::apply_accessibility(ui.ctx());
-        let accent = theme::system_accent();
+        let accent = accent(ui.ctx());
         // the live session's style (dark unless it was set to light), read once
         static DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let dark = *DARK.get_or_init(theme::system_dark);
@@ -3276,14 +3279,16 @@ impl App {
         // the network, on every page up to the summary: the Network page looks at everything, the others at the adapters only
         // (a cable or a USB Wi-Fi adapter plugged in later)
         match self.page {
-            Page::Network => self.net.tick(&ctx, std::time::Duration::from_secs(4)),
-            Page::Installing | Page::Done => {}
+            Page::Network => self.net.tick(&ctx, LOOK_EVERY),
+            Page::Installing | Page::Done => self.net.rest(),
             // a first full look while the language is chosen, so the Network page has its list at once
             Page::Welcome if self.net.snap.is_none() => self.net.tick(&ctx, std::time::Duration::from_secs(3600)),
-            _ => self.net.watch(&ctx, std::time::Duration::from_secs(4)),
+            _ => self.net.watch(&ctx, LOOK_EVERY),
         }
         if self.page == Page::Summary || self.confirm_erase {
-            self.watch_power(std::time::Duration::from_secs(4));
+            self.watch_power(&ctx, LOOK_EVERY);
+        } else {
+            self.power_looks = None;
         }
         if let Some(stop) = self.net.then.take() {
             self.keyboard.to(stop);
@@ -3299,8 +3304,10 @@ impl App {
             }
             // what is chosen comes with the updates, when these are fetched
             self.prefetch.tick(self.net.online() && !self.updates.fetches(), &choices, now);
-            if self.prefetch.running.is_some() {
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            // nothing else draws the window again: how far the download is, and the choices once they have stayed put
+            let running = self.prefetch.running.is_some().then_some(std::time::Duration::from_secs(1));
+            for wait in [running, self.prefetch.settles_in(now), self.updates.settles_in(now)].into_iter().flatten() {
+                ctx.request_repaint_after(wait);
             }
         }
         let mut install = false;
@@ -3716,10 +3723,8 @@ impl App {
                             } else {
                                 "Preparing the disk…".to_string()
                             };
+                            // (no spinner: it would draw the window without pause for as long as the copy takes)
                             beside(ui, line);
-                            if !self.ready {
-                                ui.spinner();
-                            }
                         }
                     }
                 }
@@ -3848,7 +3853,7 @@ impl eframe::App for AlreadyRunning {
         theme::apply_accessibility(ui.ctx());
         keyboard::no_repeats(ui.ctx());
         let dark = theme::system_dark();
-        let accent = theme::system_accent();
+        let accent = accent(ui.ctx());
         theme::apply(ui.ctx(), dark, accent);
         let pal = theme::palette_for(dark, accent);
         egui::CentralPanel::default()
@@ -3920,7 +3925,7 @@ impl eframe::App for StillInstalling {
         theme::apply_accessibility(ui.ctx());
         keyboard::no_repeats(ui.ctx());
         let dark = theme::system_dark();
-        let accent = theme::system_accent();
+        let accent = accent(ui.ctx());
         theme::apply(ui.ctx(), dark, accent);
         let pal = theme::palette_for(dark, accent);
         egui::CentralPanel::default()
@@ -4608,10 +4613,11 @@ mod tests {
             let mut app = shown_on("laptop");
             assert!(note(&mut app));
             put("laptop", "AC", &[("online", "1")]);
-            app.power_read = Some(std::time::Instant::now());
-            assert!(note(&mut app), "{page}: not read again at every frame");
-            app.power_read = app.power_read.and_then(|t| t.checked_sub(std::time::Duration::from_secs(5)));
-            assert!(!note(&mut app), "{page}: plugged in: the note goes");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while note(&mut app) {
+                assert!(std::time::Instant::now() < until, "{page}: plugged in: the note goes");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
         std::fs::remove_dir_all(&root).unwrap();
 
@@ -4625,7 +4631,7 @@ mod tests {
             app.demo(demo);
             assert_eq!(app.page, page);
             assert_eq!(note(&mut app), shown, "{demo}");
-            assert!(app.power_read.is_none(), "{demo} reads nothing of this computer");
+            assert!(app.power_looks.is_none(), "{demo} reads nothing of this computer");
         }
     }
 
@@ -5805,7 +5811,7 @@ mod tests {
             }
             let (count, argv) = (lines.len(), ["printf", "%s\\n"].iter().map(|s| s.to_string()).chain(lines).collect::<Vec<_>>());
             let (tx, rx) = channel();
-            run_install(&argv, "", None, &tx, &real.install_log, &|| {});
+            run_install(&argv, "", None, &tx, &real.install_log, &|_| {});
             // as its last line is said: that it ended comes after
             let (tx, taken) = channel();
             rx.try_iter().take(count).for_each(|r| tx.send(r).unwrap());
@@ -6500,7 +6506,7 @@ mod tests {
             typed.extend([app.pw.clone(), disk]);
             app.remember_passwords();
             let (tx, _rx) = channel();
-            run_install(&argv, &format!("{}\n", app.plan()), None, &tx, &app.install_log, &|| {});
+            run_install(&argv, &format!("{}\n", app.plan()), None, &tx, &app.install_log, &|_| {});
         }
         assert!(app.install_log.lock().unwrap().text().contains("the-disk-9f3k"), "the stand-in printed the plan");
         let dir = std::env::temp_dir().join(format!("yggdrasil-installer-password-test-{}", std::process::id()));
@@ -6522,6 +6528,20 @@ mod tests {
         install_log::Place { name: "Folder".into(), dir: Some(dir.into()), removable: true, device: "/dev/none".into(), size: 0 }
     }
 
+    /// The disk part draws the window once a second at most while it only says how far it is; a step, a failure and the end are
+    /// shown at once.
+    #[test]
+    fn how_far_the_install_is_draws_the_window_once_a_second() {
+        let script = "cat >/dev/null; echo 'STEP 1 10 0 Copying the system'; for i in 1 2 3 4 5; do echo \"INFO copied $i%\"; \
+            echo \"PROGRESS 8 $i.5 fetching\"; echo \"UPDATES $i 9 100 900\"; done; echo 'UPDATES READY'; echo DONE";
+        let argv: Vec<String> = ["sh", "-c", script].iter().map(|s| s.to_string()).collect();
+        let ((tx, rx), woken) = (channel(), std::cell::RefCell::new(vec![]));
+        run_install(&argv, "", None, &tx, &Default::default(), &|after| woken.borrow_mut().push(after.as_secs()));
+        assert_eq!(rx.try_iter().count(), 19, "every line is taken in");
+        // the step; how far it is, 15 times; the updates are in; done; ended
+        assert_eq!(woken.into_inner(), [vec![0], vec![1; 15], vec![0; 3]].concat());
+    }
+
     /// The install program panics where nothing catches it (YGG-264): a stand-in for it (a shell reading the plan, saying a
     /// step, writing a panic on standard error, exit 101) is run as the window runs the real one. The failure page shows the
     /// panic's message and offers "Save the log"; the saved file holds standard output, standard error and the window's own
@@ -6538,7 +6558,7 @@ mod tests {
         let plan = format!("{}\n", app.plan());
         assert!(plan.contains(&app.pw), "the plan carries the password");
         let (tx, rx) = channel();
-        run_install(&argv, &plan, None, &tx, &app.install_log, &|| {});
+        run_install(&argv, &plan, None, &tx, &app.install_log, &|_| {});
         app.reports = Some(rx);
         app.poll();
         let why = "the install program stopped unexpectedly: index out of bounds: the len is 0 but the index is 0 (src/install.rs:120:9)";
@@ -6583,11 +6603,20 @@ mod tests {
             install_log::Place { name: "STICK".into(), dir: None, removable: true, device: "/dev/sdx1".into(), size: 32_000_000_000 };
         let s = app.save_log.as_mut().unwrap();
         s.places = vec![install_log::Place { removable: false, name: "Home folder".into(), ..folder_place(&dir) }];
-        let (tx, rx) = channel();
-        s.reading = Some(rx);
+        // (what the looks find, here only once it is `plugged_in`)
+        let plugged_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (there, seen, home) = (plugged_in.clone(), stick.clone(), s.places.clone());
+        let look = move || [home.clone(), if there.load(std::sync::atomic::Ordering::SeqCst) { vec![seen.clone()] } else { vec![] }];
+        let often = std::time::Duration::from_millis(5);
+        s.looks = Some(watching::Watching::start(&ctx, (often, often), None, look, |a, b| a == b));
         let hint = |said: &[(Role, String)]| said.iter().any(|(_, t)| t.contains("plug the drive in"));
         assert!(hint(&page_says(&mut app, App::installing_page)));
-        tx.send(vec![stick.clone()]).unwrap();
+        plugged_in.store(true, std::sync::atomic::Ordering::SeqCst);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !page_says(&mut app, App::installing_page).iter().any(|(_, t)| t == "STICK") {
+            assert!(std::time::Instant::now() < until, "waited 10 s for the drive");
+            std::thread::sleep(often);
+        }
         app.save_log.as_mut().unwrap().saved = Some(Ok(install_log::Saved { path: dir.join("installer.log"), closed: true }));
         let said = page_says(&mut app, App::installing_page);
         let at = |name: &str| said.iter().position(|(r, t)| *r == Role::Button && t == name);
@@ -6611,7 +6640,7 @@ mod tests {
         assert_eq!(stopped_why(&status(1), &[]), "the installer stopped without saying why (exit status: 1)");
         // a program that cannot be started
         let (tx, rx) = channel();
-        run_install(&["/nonexistent/install-program".to_string()], "", None, &tx, &app.install_log, &|| {});
+        run_install(&["/nonexistent/install-program".to_string()], "", None, &tx, &app.install_log, &|_| {});
         assert!(matches!(rx.try_recv(), Ok(Report::Error(e)) if e.starts_with("the installer could not start: ")));
     }
 
@@ -6688,7 +6717,7 @@ mod tests {
         app.started = true;
         app.rest_to = Some(held.clone());
         let log = app.install_log.clone();
-        let program = std::thread::spawn(move || run_install(&argv, "{\"stage\": \"disk\"}\n", Some(&held), &tx, &log, &|| {}));
+        let program = std::thread::spawn(move || run_install(&argv, "{\"stage\": \"disk\"}\n", Some(&held), &tx, &log, &|_| {}));
         frames_until(&ctx, &mut app, |a| a.step.0 == 2);
         // closed: held back, and asked
         let (_, _, commands) = close_frame(&ctx, &mut app, true, vec![]);
@@ -6887,7 +6916,7 @@ mod tests {
         app.started = true;
         app.rest_to = Some(held.clone());
         let log = app.install_log.clone();
-        let program = std::thread::spawn(move || run_install(&argv, "{\"stage\": \"disk\"}\n", Some(&held), &tx, &log, &|| {}));
+        let program = std::thread::spawn(move || run_install(&argv, "{\"stage\": \"disk\"}\n", Some(&held), &tx, &log, &|_| {}));
         frames_until(&ctx, &mut app, |a| a.step.0 == 5);
         close_frame(&ctx, &mut app, true, vec![]);
         assert_eq!(app.close_ask, Some(CloseAsk::Ask));

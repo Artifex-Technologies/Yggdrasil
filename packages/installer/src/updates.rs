@@ -93,6 +93,13 @@ impl Updates {
         tell
     }
 
+    /// How long until the choices have stayed put for long enough to be told: the window is not drawn again by itself (None: nothing waits for that).
+    pub fn settles_in(&self, now: Instant) -> Option<std::time::Duration> {
+        let (choices, since) = self.wanted.as_ref()?;
+        let waits = self.fetches() && self.told.as_ref() != Some(choices);
+        crate::prefetch::SETTLE.checked_sub(now.duration_since(*since)).filter(|left| waits && !left.is_zero())
+    }
+
     /// Whether the Install click has to ask first.
     pub fn missing(&self) -> bool {
         matches!(self.state, State::Fetching { .. })
