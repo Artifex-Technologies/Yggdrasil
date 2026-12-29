@@ -570,6 +570,8 @@ struct State {
     /// pixels) and whether it is being dragged. Released without moving it is a click; dragged along the dock it moves to another place
     /// (`dock::Memory::held` says where it is meanwhile).
     dock_press: Option<(String, (f32, f32), bool)>,
+    /// The dock's icons growing under the pointer.
+    dock_growth: dock::Growth,
     /// The dock's surface (its id) and where it takes the pointer, as last told to the compositor.
     dock_takes: Option<(usize, dock::Rect)>,
     /// The taskbar pressed on an empty part with the left button: where (its own units), and the edge the pointer points at once
@@ -1163,7 +1165,7 @@ impl State {
             (
                 self.covered.contains(&out) || c.dock_autohide,
                 c.dock_pos.edge(),
-                dock::thickness(c.dock_icon) as f32 + c.dock_gap as f32 + 24.0,
+                dock::thickness(c.dock_icon) as f32 + dock::rise(c.dock_icon, shell::dock_grow(c)) + c.dock_gap as f32 + 24.0,
             )
         };
         if !active {
@@ -1705,14 +1707,15 @@ impl State {
         });
     }
 
-    /// The edge, size, reserved room and distance from the edge of a layer-shell dock.
+    /// The edge, size, reserved room (of the dock at rest) and distance from the edge of a layer-shell dock.
     fn configure_layer_dock(&self, layer: &ZwlrLayerSurfaceV1, want: (u32, u32)) {
         let gap = self.model.conf.dock_gap as i32;
-        let (anchor, zone, margin) = match self.model.conf.dock_pos {
-            DockPos::Bottom => (Anchor::Bottom, want.1 as i32 + gap, (0, 0, gap, 0)),
-            DockPos::Left => (Anchor::Left, want.0 as i32 + gap, (0, 0, 0, gap)),
-            DockPos::Right => (Anchor::Right, want.0 as i32 + gap, (0, gap, 0, 0)),
+        let (anchor, margin) = match self.model.conf.dock_pos {
+            DockPos::Bottom => (Anchor::Bottom, (0, 0, gap, 0)),
+            DockPos::Left => (Anchor::Left, (0, 0, 0, gap)),
+            DockPos::Right => (Anchor::Right, (0, gap, 0, 0)),
         };
+        let zone = dock::thickness(self.model.conf.dock_icon) as i32 + gap;
         layer.set_anchor(anchor);
         layer.set_size(want.0, want.1);
         layer.set_exclusive_zone(if self.dock_peek.is_some() || self.model.conf.dock_autohide { 0 } else { zone });
@@ -1961,9 +1964,12 @@ impl State {
             let along = self.dock_card(kind)?;
             let c = &self.model.conf;
             let output = self.click_output.or_else(|| self.dock_output())?;
-            // a dock that reserves no room has the pop-up's surface over it
-            let under = if self.reserved(output).by_dock() { 0 } else { dock::thickness(self.dock_layout(output).1.in_use()) + c.dock_gap };
-            let inset = under as f32 / paint::zoom(c) + DOCK_CARD_GAP - taskbar::MARGIN;
+            // beside the icon as large as it gets. A dock that reserves no room has the pop-up's surface over it, any other one below it
+            let layout = self.dock_layout(output).1;
+            let reaches = (dock::thickness(layout.in_use()) + c.dock_gap) as f32 + layout.rise();
+            let free = if self.reserved(output).by_dock() { dock::thickness(c.dock_icon) + c.dock_gap } else { 0 };
+            let under = (reaches - free as f32).max(0.0);
+            let inset = under / paint::zoom(c) + DOCK_CARD_GAP - taskbar::MARGIN;
             return Some(taskbar::Hang { edge: c.dock_pos.edge(), along, inset });
         }
         let edge = self.model.conf.taskbar_edge;
@@ -5043,16 +5049,39 @@ impl State {
         let room = if self.model.conf.dock_pos.vertical() { h.saturating_sub(self.reserved(output).top) } else { w };
         let items = shell::dock_items(&self.model);
         let layout = shell::dock_layout(&self.model, &items, room);
-        (items, layout)
+        (items, layout.grown(&self.dock_growth, self.now.at))
+    }
+
+    /// The dock's icons grow under a pointer that is on one of them, and go back once it is not. They do not for a finger, which would
+    /// hide what grows, nor while an app is dragged.
+    fn grow_dock(&mut self) {
+        let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Dock) else { return };
+        let on_it = self.pointer_surface == Some(i) && !self.finger_down();
+        if !on_it && !self.dock_growth.wanted() {
+            return;
+        }
+        let drags = self.model.dock.held.is_some() || self.dock_press.as_ref().is_some_and(|p| p.2);
+        let at = (on_it && !drags && self.under_pointer(i).is_some())
+            .then(|| self.dock_layout(self.surfs[i].output).1)
+            .filter(dock::Layout::grows)
+            .map(|layout| layout.along(self.pointer_pos));
+        let was = self.dock_growth.wanted();
+        if self.dock_growth.follow(at, Instant::now()) {
+            self.relight(i);
+        }
+        if self.dock_growth.wanted() != was {
+            self.now = drawn::Moment::now();
+            self.resize_dock();
+        }
     }
 
     /// Ask for a new dock size if the items changed it. Only the shelf takes the pointer, but for the time that a menu or card is open:
-    /// then the dock has all the ground up to it.
+    /// then the dock has all the ground up to it. While icons are grown, their ground does too.
     fn resize_dock(&mut self) {
         let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Dock) else { return };
         let (_, layout) = self.dock_layout(self.surfs[i].output);
         let (want, gap) = (layout.size(), self.model.conf.dock_gap as i32);
-        let shelf = if self.popup.is_some() { (0.0, 0.0, want.0 as f32, want.1 as f32) } else { layout.shelf() };
+        let shelf = if self.popup.is_some() { (0.0, 0.0, want.0 as f32, want.1 as f32) } else { layout.takes() };
         let s = &mut self.surfs[i];
         let takes = Some((s.id, shelf));
         if (s.want, s.gap, self.dock_takes) == (want, gap, takes) {
@@ -5115,6 +5144,7 @@ impl State {
         match self.surfs[i].kind {
             Kind::Popup | Kind::Bar { slim: false } => self.fy_anim.is_some(),
             Kind::Finder => self.finder.is_some(),
+            Kind::Dock => self.dock_growth.moves(self.now.at),
             _ => false,
         }
     }
@@ -6041,15 +6071,16 @@ impl State {
         }
         let was = self.model.dock.held.clone();
         self.model.dock.held.get_or_insert(dock::Held { id: id.clone(), slot: None });
-        let along = if vertical { py } else { px };
         let slot = if on_taskbar {
+            let along = if vertical { py } else { px };
             let items = shell::dock_items(&self.model).into_iter();
             let shown: Vec<String> = items.filter(|it| it.part == dock::Part::Pinned).map(|it| it.app_id).collect();
             Some(self.taskbar_slot(&shown, along))
         } else {
             // in the dock as it is on screen, with the app where it was shown last
             let output = self.pointer_surface.and_then(|i| self.surfs.get(i)).map(|s| s.output).unwrap_or_default();
-            self.dock_layout(output).1.drop_at(along, self.model.pinned.contains(&id))
+            let layout = self.dock_layout(output).1;
+            layout.drop_at(layout.along((px, py)), self.model.pinned.contains(&id))
         };
         let held = Some(dock::Held { id, slot });
         self.dirty |= held != was;
@@ -6253,8 +6284,8 @@ impl State {
                 if matches!(self.surfs[i].kind, Kind::Dock | Kind::Taskbar) {
                     self.dock_hover = None;
                     // beside the shelf of a dock whose icons got smaller, between an icon and its list: that is no way out of it (the Trash is)
-                    let along = if self.model.conf.dock_pos.vertical() { self.pointer_pos.1 } else { self.pointer_pos.0 };
-                    let along = (self.dock_layout(self.surfs[i].output).1.start() + along) / paint::zoom(&self.model.conf);
+                    let layout = self.dock_layout(self.surfs[i].output).1;
+                    let along = (layout.start() + layout.along(self.pointer_pos)) / paint::zoom(&self.model.conf);
                     let there = match self.model.conf.dock_pos {
                         DockPos::Bottom => (along, f32::MAX),
                         DockPos::Left => (f32::MIN, along),
@@ -7515,6 +7546,7 @@ fn main() {
         drag: None,
         drag_sent: (std::time::Instant::now(), 101),
         dock_press: None,
+        dock_growth: dock::Growth::none(Instant::now()),
         dock_takes: None,
         bar_move: None,
         dock_tap: None,
@@ -8074,6 +8106,7 @@ fn main() {
         if st.built_for.is_none() {
             st.build_surfaces();
         }
+        st.grow_dock();
         if st.dirty || st.surfs.iter().any(|s| s.drawn.has_due()) {
             if st.dirty {
                 st.redraw();

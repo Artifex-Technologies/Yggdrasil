@@ -236,6 +236,90 @@ fn thirty_apps_fit_and_the_trash_is_there() {
     assert!(t.d.p.running(), "{}", t.d.p.log());
 }
 
+/// YGG-592: with the pointer on the dock the icon under it is the largest and its neighbours fall away from it; nothing else moves, and
+/// what a click hits is what is seen there, also where the icon reaches out of the dock. Not for a finger, nor while an app is dragged.
+#[test]
+fn icons_grow_under_the_pointer_and_nothing_else_moves() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(300, "the dock's growing icons");
+    for edge in ["bottom", "left", "right"] {
+        let mut t = Dock::start(LAPTOP, &panel, 9, &format!("dock_pos = {edge}\nreduce_motion = no\n"));
+        let vertical = edge != "bottom";
+        let (rest, stage) = (t.icons(), t.surface());
+        assert!(rest.len() == 9 && rest.iter().all(|i| i.size == (44, 44)), "{edge}: {rest:?}");
+        // the side of an icon that is at the screen's edge, and its size
+        let foot = |i: &Icon| match edge {
+            "bottom" => i.at.1 + i.size.1,
+            "left" => i.at.0,
+            _ => i.at.0 + i.size.0,
+        };
+        let sizes = |icons: &[Icon]| icons.iter().map(|i| i.size.0).collect::<Vec<_>>();
+        let until = |t: &mut Dock, what: &str, good: &dyn Fn(&[Icon]) -> bool| {
+            let end = Instant::now() + Duration::from_secs(LONG);
+            loop {
+                let icons = t.icons();
+                if good(&icons) {
+                    return icons;
+                }
+                assert!(t.d.p.running() && Instant::now() < end, "{edge}, {what}: {icons:?}\n{}", t.d.p.log());
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        t.ctl("pointer", rest[4].middle());
+        let grown = until(&mut t, "the pointer is on an app", &|i| i.len() == 9 && i[4].size.0 >= 64);
+        keep_shot(&t.picture(), &format!("dock-grown-{edge}"));
+        let s = sizes(&grown);
+        assert!(s[4] <= 67 && s[4] > s[3] && s[3] > s[2] && s[2] > s[1] && s[4] > s[5] && s[5] > s[6] && s[6] > s[7], "{edge}: {s:?}");
+        assert!(s[0] <= 45 && s[8] <= 45, "{edge}: the ones far from it are at rest: {s:?}");
+        assert!(grown.iter().zip(&rest).all(|(a, b)| (foot(a) - foot(b)).abs() <= 1), "{edge}: {grown:?} from {rest:?}");
+        let off = (grown[4].middle().0 - rest[4].middle().0, grown[4].middle().1 - rest[4].middle().1);
+        assert!(if vertical { off.1 } else { off.0 }.abs() <= 1, "{edge}: it grows where it is: {off:?}");
+        assert_eq!((t.surface().at, t.surface().size), (stage.at, stage.size), "{edge}");
+        // along the dock the largest is always the one that the pointer is on
+        for app in [0, 6, 8] {
+            t.ctl("pointer", rest[app].middle());
+            until(&mut t, "the pointer goes along", &|i| {
+                i.len() == 9 && i[app].size.0 >= 64 && i.iter().all(|other| other.app == app || other.size.0 < i[app].size.0)
+            });
+        }
+        // pressed and moved along: the app is dragged, and all are of one size again
+        t.ctl("pointer", rest[2].middle());
+        t.d.comp.must("press");
+        let (x, y) = rest[2].middle();
+        t.goes("pointer", (x, y), if vertical { (x, y + 40) } else { (x + 40, y) });
+        until(&mut t, "an app is dragged", &|i| i.len() == 9 && sizes(i).iter().all(|s| *s == 44));
+        t.goes("pointer", if vertical { (x, y + 40) } else { (x + 40, y) }, (x, y));
+        t.d.comp.must("release");
+
+        // the Trash is at the end; it is clicked where it reaches out of the dock
+        let step = if vertical { rest[8].at.1 - rest[7].at.1 } else { rest[8].at.0 - rest[7].at.0 };
+        let (x, y) = rest[8].middle();
+        let trash = if vertical { (x, y + step + 11) } else { (x + step + 11, y) };
+        t.ctl("pointer", trash);
+        until(&mut t, "on the Trash", &|i| i.last().is_some_and(|i| i.size.0 > 56));
+        let out = match edge {
+            "bottom" => (trash.0, rest[8].at.1 - 15),
+            "left" => (rest[8].at.0 + 44 + 14, trash.1),
+            _ => (rest[8].at.0 - 15, trash.1),
+        };
+        t.goes("pointer", trash, out);
+        t.d.comp.must("click");
+        let opened = t.d.comp.dir.join("home/minos-was-started");
+        t.d.comp.wait(LONG, "the Trash open", |_| std::fs::read_to_string(&opened).is_ok_and(|a| a.trim_end().ends_with("Trash/files")));
+
+        // away: all as before, and a finger grows nothing
+        t.ctl("pointer", (640, 200));
+        until(&mut t, "the pointer is away", &|i| i == rest);
+        t.ctl("touch-down 0", rest[4].middle());
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(30));
+            assert_eq!(sizes(&t.icons()), [44; 9], "{edge}: a finger is on it");
+        }
+        t.d.comp.must("touch-up 0");
+        assert!(t.d.p.running(), "{}", t.d.p.log());
+    }
+}
+
 /// The menu and the window list of an app stand beside its icon on every edge, also on a second screen, and are kept on the screen; the
 /// pointer may take its time between the icon and the list.
 #[test]

@@ -425,7 +425,16 @@ pub fn dock_items(m: &Model) -> Vec<DockItem> {
 pub fn dock_layout(m: &Model, items: &[DockItem], room: u32) -> Layout {
     let parts: Vec<Part> = items.iter().map(|it| it.part).collect();
     let lifted = m.dock.held.as_ref().is_some_and(|h| !m.pinned.contains(&h.id));
-    Layout::new(&parts, lifted, m.conf.dock_icon, m.conf.dock_pos, room)
+    Layout::new(&parts, lifted, m.conf.dock_icon, dock_grow(&m.conf), m.conf.dock_pos, room)
+}
+
+/// How much larger the dock's icon under the pointer gets: 0.5 is one and a half times, 0 with Reduce motion.
+pub fn dock_grow(c: &PanelConf) -> f32 {
+    if c.reduce_motion {
+        0.0
+    } else {
+        c.dock_grow.saturating_sub(100) as f32 / 100.0
+    }
 }
 
 /// The battery's bar add-on (yggdrasil-battery.conf, installed with Settings): its pill goes beside the clock.
@@ -1979,6 +1988,12 @@ pub fn dock_key(k: &mut Key, m: &Model, layout: &Layout, hover: Option<usize>) {
     apps_key(k, m);
 }
 
+/// The part of a rectangle that lies in another one.
+fn clipped(r: dock::Rect, of: dock::Rect) -> dock::Rect {
+    let (x, y) = (r.0.max(of.0), r.1.max(of.1));
+    (x, y, ((r.0 + r.2).min(of.0 + of.2) - x).max(0.0), ((r.1 + r.3).min(of.1 + of.3) - y).max(0.0))
+}
+
 /// Draws the dock's `items` where the `layout` has them.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint_dock(
@@ -1999,8 +2014,7 @@ pub fn paint_dock(
     if lk.bg.3 > 0 {
         let r = (icon * 0.4).max(14.0) * s;
         let (x, y, w, h) = px(layout.shelf());
-        paint::fill_rounded(pix, x + 0.5 * s, y + 0.5 * s, w - s, h - s, r, lk.bg);
-        paint::stroke_rounded(pix, x + 0.5 * s, y + 0.5 * s, w - s, h - s, r, s, lk.border);
+        paint::long_bar(pix, (x + 0.5 * s, y + 0.5 * s, w - s, h - s), r, lk.bg, (s, lk.border));
     }
     for line in layout.lines() {
         // on whole pixels, or it is a pale one twice as thick
@@ -2008,11 +2022,12 @@ pub fn paint_dock(
         paint::fill_rounded(pix, x.round(), y.round(), w.round().max(1.0), h.round().max(1.0), 0.0, lk.line);
     }
     let mut hits = vec![];
-    let isz = (icon * s) as u32;
+    let grown = layout.is_grown();
+    let isz = if grown { (layout.largest() * s).ceil() } else { icon * s } as u32;
     // (as large as an icon of 44 px has them)
     let (tile_round, letter_round) = ((icon * 0.3).min(12.0) * s, (icon * 0.25).min(11.0) * s);
     for (place, it) in layout.places().map(|(place, item)| (place, &items[item])) {
-        let ((x, y, _, _), tile, cell) = (px(layout.icon(place)), px(layout.tile(place)), px(layout.cell(place)));
+        let ((x, y, side, _), tile, cell) = (px(layout.icon(place)), px(layout.tile(place)), px(layout.cell(place)));
         let slots = if it.wins.is_empty() { vec![] } else { dot_slots(it.wins.len(), icon * s, 4.4 * s, 3.2 * s) };
         // this item's hits: its dots (when it has several windows), then the icon itself
         let span = hits.len()..hits.len() + if it.wins.len() > 1 { slots.len() } else { 0 } + 1;
@@ -2027,15 +2042,17 @@ pub fn paint_dock(
             paint::fill_rounded(pix, tile.0, tile.1, tile.2, tile.3, tile_round, ground);
         }
         match icons.get_app(&it.icon, isz) {
+            // while icons are grown, all of them are made from their picture at its largest: a size for each step would be drawn anew
+            Some(p) if grown => paint::draw_sized(pix, p, x, y, side),
             Some(p) => paint::draw_pixmap(pix, p, x.round() as i32, y.round() as i32),
             None => {
                 // No icon in the theme: a tile in a deep shade of the accent with the app's first letter.
                 let (tile, ink) = paint::letter_tile();
-                paint::fill_rounded(pix, x, y, icon * s, icon * s, letter_round, tile);
+                paint::fill_rounded(pix, x, y, side, side, letter_round * side / (icon * s), tile);
                 let letter: String = it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-                let size = icon * 0.5 * s;
+                let size = side * 0.5;
                 let lw = paint::text_width(&fonts.bold, size, &letter);
-                paint::draw_text(pix, &fonts.bold, size, x + (icon * s - lw) / 2.0, y + icon * s / 2.0, ink, &letter);
+                paint::draw_text(pix, &fonts.bold, size, x + (side - lw) / 2.0, y + side / 2.0, ink, &letter);
             }
         }
         // Running indicator under the icon: one dot per window, the focused one lit, never wider
@@ -2060,6 +2077,8 @@ pub fn paint_dock(
                 let cut = pad - (d.end - d.start);
                 let rect =
                     if vertical { (edge - 6.0 * s, a - cut / 2.0, 12.0 * s, pad) } else { (a - cut / 2.0, edge - 6.0 * s, pad, 12.0 * s) };
+                // (beside the pointer the dots stand somewhere else than at rest: there they are not this icon's to click)
+                let rect = if grown { clipped(rect, cell) } else { rect };
                 if it.wins.len() > 1 {
                     hits.push(Hit { rect, action: Action::DockWin(it.app_id.clone(), it.wins[target]) });
                 }
@@ -2528,7 +2547,7 @@ mod tests {
                 }
                 let at = |x: f32, y: f32| pix.pixel((x * s) as u32, (y * s) as u32).unwrap();
                 let (sx, sy, sw, sh) = layout.shelf();
-                let ground = if dock_pos.vertical() { at(sx + sw / 2.0, 6.0) } else { at(6.0, sy + sh / 2.0) };
+                let ground = if dock_pos.vertical() { at(sx + sw / 2.0, sy + 6.0) } else { at(sx + 6.0, sy + sh / 2.0) };
                 assert_eq!(ground.alpha(), 255, "{what}: the shelf");
                 for (x, y, w, h) in layout.lines() {
                     assert_ne!(at(x + w / 2.0, y + h / 2.0), ground, "{what}: the line");
@@ -2541,6 +2560,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The dock's icons at their largest, on a screen of scale 2: a picture for each frame of a fast screen. (Measured without
+    /// optimization it says nothing.)
+    #[test]
+    fn a_frame_of_the_growing_dock_is_drawn_fast() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::none();
+        let mut m = docked(24, 24);
+        m.conf.dock_grow = 200;
+        let mut picture = Pixmap::new(176, 176).unwrap();
+        picture.fill(paint::color((200, 40, 40, 255)));
+        for name in (0..24).map(|i| format!("app{i}")).chain(["user-trash".to_string()]) {
+            icons.put(&name, 176, picture.clone());
+        }
+        let items = dock_items(&m);
+        let rest = dock_layout(&m, &items, 2560);
+        let (w, h) = rest.size();
+        let (t0, frames) = (std::time::Instant::now(), 60);
+        let mut growth = dock::Growth::none(t0);
+        let open = t0 + std::time::Duration::from_secs(1);
+        let mut took = vec![];
+        for frame in 0..frames {
+            growth.follow(Some(100.0 + 18.0 * frame as f32), t0);
+            let from = std::time::Instant::now();
+            let layout = rest.clone().grown(&growth, open);
+            let mut pix = Pixmap::new(w * 2, h * 2).unwrap();
+            let hits = paint_dock(&mut pix, 2.0, &m, &items, &layout, &fonts, &mut icons, None);
+            took.push(from.elapsed());
+            assert_eq!(hits.len(), 25);
+        }
+        took.sort();
+        eprintln!("the growing dock: {:?} a frame ({} x {})", took[frames / 2], w * 2, h * 2);
+        assert!(cfg!(debug_assertions) || took[frames / 2] < std::time::Duration::from_millis(3), "{took:?}");
     }
 
     /// The line between two parts of the dock is to be seen on the shelf at least as well as the shelf's own edge, whatever wallpaper

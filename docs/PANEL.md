@@ -368,6 +368,11 @@ with its last window. After a restart of the panel the open apps stand in the or
   smaller together, down to 16 px. If that is not enough, the last of the open apps are left out, then the last pinned ones; the Trash
   stays. The room that the dock keeps free of windows is always that of the size chosen in Settings, so no window moves when an app
   opens; the shelf itself is drawn as thick as its icons need.
+- **Icons grow under the pointer** (`dock_grow` in panel.conf, 150 % by default, 100 for off, 200 at most; Settings > Appearance > Top bar
+  and dock > Dock): the icon under the pointer is the largest, its neighbors get less, and those three places away stay as they are. The
+  shelf gets longer, not thicker, and the icons stand out of it towards the middle of the screen. The growth starts and ends over 130 ms and
+  follows the pointer in between; at rest nothing is drawn. The place under the pointer stays where it is, so a click hits
+  what is seen there. The room kept free of windows does not change. Nothing grows for a finger, while an app is dragged, or with Reduce motion on.
 - **Its cards** (an app's menu, the list of its windows) stand beside their icon, towards the middle of the screen on every edge, and
   stay on the screen. The pointer can cross from the icon to the card without closing it.
 

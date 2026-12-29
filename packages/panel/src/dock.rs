@@ -5,6 +5,13 @@
 //! All numbers are whole logical pixels, "along" the edge the dock is on and "across" it, and count from the corner of the dock's
 //! surface. That surface is as thick as the icon size chosen in Settings needs, whatever the size in use: it is what the dock reserves,
 //! so no window moves when an app opens. The shelf lies in it at the screen's edge, as thick as its icons need.
+//!
+//! Where icons grow under the pointer ([`Lens`]) the surface is a stage with room around the shelf that is not reserved and takes no
+//! clicks at rest. Its size does not change while they grow. The place under the pointer never moves, so the icon that is drawn there
+//! is always the one whose place at rest holds the pointer: clicks, dragging, cards and screen readers go by the places at rest.
+
+use std::f32::consts::PI;
+use std::time::{Duration, Instant};
 
 use yggdrasil_conf::DockPos;
 
@@ -22,12 +29,78 @@ const FOOT: u32 = 8;
 const LINE: u32 = 1;
 /// The least that stays free on both sides of the shelf.
 const END: u32 = 8;
+/// How far to each side of the pointer icons grow, in icons.
+const REACH: f32 = 3.0;
+/// How long the icons take to grow when the pointer comes, and to go back.
+const GROWS: Duration = Duration::from_millis(130);
+/// How far the ground of an icon (`Layout::tile`) reaches beyond it.
+const AROUND: f32 = 4.0;
 
 pub type Rect = (f32, f32, f32, f32);
 
 /// How thick a shelf with icons of this size is: the icon, the padding on its inner side and room for the running dots.
 pub fn thickness(icon: u32) -> u32 {
     icon + 24
+}
+
+/// How far an icon that grows to `1 + grow` times its size reaches out of its shelf.
+pub fn rise(icon: u32, grow: f32) -> f32 {
+    (icon as f32 * grow - PAD_TOP as f32).max(0.0)
+}
+
+/// The icons grown under the pointer: a bump of cosine squared around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lens {
+    /// Where the pointer is along the shelf at rest.
+    at: f32,
+    /// How much larger things are there: 0.5 is one and a half times as large.
+    more: f32,
+}
+
+/// The coming and going of the [`Lens`].
+#[derive(Clone, Copy, Debug)]
+pub struct Growth {
+    at: f32,
+    from: f32,
+    to: f32,
+    since: Instant,
+}
+
+impl Growth {
+    pub fn none(now: Instant) -> Growth {
+        Growth { at: 0.0, from: 0.0, to: 0.0, since: now }
+    }
+
+    fn done(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.since).as_secs_f32() / GROWS.as_secs_f32()).min(1.0)
+    }
+
+    /// How far the icons are grown: 0 at rest, 1 wholly.
+    fn open(&self, now: Instant) -> f32 {
+        let t = self.done(now);
+        self.from + (self.to - self.from) * t * (2.0 - t)
+    }
+
+    /// Whether they still grow or shrink by themselves.
+    pub fn moves(&self, now: Instant) -> bool {
+        self.from != self.to && self.done(now) < 1.0
+    }
+
+    /// Whether the pointer is on the dock.
+    pub fn wanted(&self) -> bool {
+        self.to > 0.0
+    }
+
+    /// The pointer is at `at` along the shelf, or no longer on the dock (None). Says whether that changes the picture.
+    pub fn follow(&mut self, at: Option<f32>, now: Instant) -> bool {
+        let was = (self.at, self.to);
+        let to = if at.is_some() { 1.0 } else { 0.0 };
+        if to != self.to {
+            (self.from, self.to, self.since) = (self.open(now), to, now);
+        }
+        self.at = at.unwrap_or(self.at);
+        was != (self.at, self.to)
+    }
 }
 
 /// The dock's three parts, in their order.
@@ -45,8 +118,14 @@ pub struct Layout {
     pos: DockPos,
     /// The length of the dock's edge that is free for it.
     room: u32,
-    /// How thick the surface is.
+    /// How thick the room is that it reserves.
     deep: u32,
+    /// How much larger the icon under the pointer gets (0.5: one and a half times), and the room for that around the shelf: beyond
+    /// each of its ends, and toward the middle of the screen.
+    grow: f32,
+    side: u32,
+    head: u32,
+    lens: Option<Lens>,
     /// The icon size in use, and the gap.
     icon: u32,
     gap: u32,
@@ -64,8 +143,9 @@ impl Layout {
     /// The dock for items of these parts (in the parts' order, the Trash last) at the chosen icon size `wanted`, on an edge with `room`
     /// along it. Icons and gaps get smaller together until all fit; past the smallest, open apps are left out from the end, then pinned
     /// ones, never the Trash. `lifted`: an app of the middle part is being dragged. Both lines stand meanwhile, also beside a part
-    /// that is empty: there is a line to drag it over, and nothing changes its size under the pointer.
-    pub fn new(parts: &[Part], lifted: bool, wanted: u32, pos: DockPos, room: u32) -> Layout {
+    /// that is empty: there is a line to drag it over, and nothing changes its size under the pointer. `grow`: how much larger the
+    /// icon under the pointer gets. The dock leaves room for it, so that no icon is pushed off the screen.
+    pub fn new(parts: &[Part], lifted: bool, wanted: u32, grow: f32, pos: DockPos, room: u32) -> Layout {
         let count = |part: Part| parts.iter().filter(|p| **p == part).count();
         let (all_pinned, all_open) = (count(Part::Pinned), count(Part::Open));
         let (mut pinned, mut open) = (all_pinned, all_open);
@@ -75,12 +155,14 @@ impl Layout {
             let lines = u32::from(after(pinned)) + u32::from(after(open));
             2 * PAD_X + icons * icon + lines * LINE + (icons + lines - 1) * gap
         };
+        let side = |icon: u32, gap: u32| (grow * REACH * (icon + gap) as f32 / 2.0).ceil() as u32;
+        let whole = |pinned: usize, open: usize, icon: u32, gap: u32| length(pinned, open, icon, gap) + 2 * side(icon, gap);
         let most = room.saturating_sub(2 * END);
         let least = wanted.min(ICON_MIN);
         let steps = (wanted - least).max(GAP - GAP_MIN);
         let sizes = (0..=steps).rev().map(|k| (least + (wanted - least) * k / steps, GAP_MIN + ((GAP - GAP_MIN) * k + steps / 2) / steps));
-        let (icon, gap) = sizes.into_iter().find(|(icon, gap)| length(pinned, open, *icon, *gap) <= most).unwrap_or((least, GAP_MIN));
-        while pinned + open > 0 && length(pinned, open, icon, gap) > most {
+        let (icon, gap) = sizes.into_iter().find(|(icon, gap)| whole(pinned, open, *icon, *gap) <= most).unwrap_or((least, GAP_MIN));
+        while pinned + open > 0 && whole(pinned, open, icon, gap) > most {
             if open > 0 {
                 open -= 1;
             } else {
@@ -101,7 +183,54 @@ impl Layout {
         }
         let items = (0..pinned).chain(all_pinned..all_pinned + open).chain([all_pinned + all_open]).collect();
         let len = length(pinned, open, icon, gap);
-        Layout { pos, room, deep: thickness(wanted), icon, gap, len, pinned, items, icons, lines }
+        let head = if grow > 0.0 { (rise(wanted, grow) + AROUND).ceil() as u32 } else { 0 };
+        Layout {
+            pos,
+            room,
+            deep: thickness(wanted),
+            grow,
+            side: side(icon, gap),
+            head,
+            lens: None,
+            icon,
+            gap,
+            len,
+            pinned,
+            items,
+            icons,
+            lines,
+        }
+    }
+
+    /// The same dock with its icons grown as they are at `now`.
+    pub fn grown(mut self, growth: &Growth, now: Instant) -> Layout {
+        let more = self.grow * growth.open(now);
+        self.lens = (more > 0.0).then(|| Lens { at: growth.at.clamp(0.0, self.len as f32), more });
+        self
+    }
+
+    /// Whether icons grow under the pointer here.
+    pub fn grows(&self) -> bool {
+        self.grow > 0.0
+    }
+
+    /// Whether some are larger now.
+    pub fn is_grown(&self) -> bool {
+        self.lens.is_some()
+    }
+
+    /// The largest an icon gets.
+    pub fn largest(&self) -> f32 {
+        self.icon as f32 * (1.0 + self.grow)
+    }
+
+    /// Where a place along the shelf at rest is now. The one under the pointer stays where it is; the others move away from it, by as much
+    /// as what is between grows.
+    fn moved(&self, along: f32) -> f32 {
+        let Some(Lens { at, more }) = self.lens else { return along };
+        let reach = REACH * (self.icon + self.gap) as f32;
+        let d = (along - at).clamp(-reach, reach);
+        along + more * (d / 2.0 + reach / (2.0 * PI) * (PI * d / reach).sin())
     }
 
     /// The icon size in use.
@@ -111,7 +240,7 @@ impl Layout {
 
     /// The size of the dock's surface.
     pub fn size(&self) -> (u32, u32) {
-        self.turned((self.len, self.deep))
+        self.turned((self.len + 2 * self.side, self.deep + self.head))
     }
 
     fn turned<T>(&self, (along, across): (T, T)) -> (T, T) {
@@ -122,14 +251,20 @@ impl Layout {
         }
     }
 
-    /// A rectangle `length` long from `along` and `thick` from `across`, counted from the shelf's side that is first on the screen.
-    fn rect(&self, along: f32, length: f32, across: u32, thick: u32) -> Rect {
+    /// A rectangle from one place along the shelf to another and `thick` from `across`, counted from the shelf's side that is first on
+    /// the screen.
+    fn rect(&self, (from, to): (f32, f32), across: f32, thick: f32) -> Rect {
         let shelf = match self.pos {
             DockPos::Left => 0,
-            DockPos::Bottom | DockPos::Right => self.deep - thickness(self.icon),
+            DockPos::Bottom | DockPos::Right => self.head + self.deep - thickness(self.icon),
         };
-        let ((x, y), (w, h)) = (self.turned((along, (shelf + across) as f32)), self.turned((length, thick as f32)));
+        let ((x, y), (w, h)) = (self.turned((self.side as f32 + from, shelf as f32 + across)), self.turned((to - from, thick)));
         (x, y, w, h)
+    }
+
+    /// Where along the shelf a place on the surface is.
+    pub fn along(&self, at: (f32, f32)) -> f32 {
+        self.turned(at).0 - self.side as f32
     }
 
     /// The icons' side toward the middle of the screen has `PAD_TOP`, the one toward the edge the running dots.
@@ -141,7 +276,22 @@ impl Layout {
     }
 
     pub fn shelf(&self) -> Rect {
-        self.rect(0.0, self.len as f32, 0, thickness(self.icon))
+        self.rect((self.moved(0.0), self.moved(self.len as f32)), 0.0, thickness(self.icon) as f32)
+    }
+
+    /// The part of the surface that takes the pointer: the shelf at rest, and the ground of the grown icons while there are any.
+    pub fn takes(&self) -> Rect {
+        self.at_rest((0.0, self.len as f32))
+    }
+
+    fn at_rest(&self, along: (f32, f32)) -> Rect {
+        let (thick, rise) = (thickness(self.icon) as f32, self.lens.map_or(0.0, |_| self.rise().ceil()));
+        self.rect(along, if self.pos == DockPos::Left { 0.0 } else { -rise }, thick + rise)
+    }
+
+    /// How far the icon under the pointer reaches out of the shelf.
+    pub fn rise(&self) -> f32 {
+        rise(self.icon, self.grow)
     }
 
     /// The places in use, each with the item that is there (its index in the parts that `new` was given).
@@ -151,21 +301,25 @@ impl Layout {
 
     /// The icon at a place.
     pub fn icon(&self, place: usize) -> Rect {
-        self.rect(self.icons[place] as f32, self.icon as f32, self.icons_across(), self.icon)
+        let from = self.icons[place] as f32;
+        let (from, to) = (self.moved(from), self.moved(from + self.icon as f32));
+        // it grows away from the screen's edge
+        let across = self.icons_across() as f32 - if self.pos == DockPos::Left { 0.0 } else { to - from - self.icon as f32 };
+        self.rect((from, to), across, to - from)
     }
 
     /// The ground that lights up behind the icon at a place; it stays clear of its neighbours'.
     pub fn tile(&self, place: usize) -> Rect {
-        let by = (self.gap as f32 / 2.0).min(4.0);
+        let by = (self.gap as f32 / 2.0).min(AROUND);
         let (x, y, w, h) = self.icon(place);
         (x - by, y - by, w + 2.0 * by, h + 2.0 * by)
     }
 
     /// What belongs to the icon at a place: the shelf from halfway to the icon before it to halfway to the next one, so no part of the
-    /// shelf belongs to nobody.
+    /// shelf belongs to nobody. It is where it is at rest: that is also where the icon under the pointer is seen.
     pub fn cell(&self, place: usize) -> Rect {
         let from = place.checked_sub(1).map_or(0.0, |before| self.ends(before));
-        self.rect(from, self.ends(place) - from, 0, thickness(self.icon))
+        self.at_rest((from, self.ends(place)))
     }
 
     /// Where the cell of a place ends.
@@ -175,8 +329,8 @@ impl Layout {
 
     /// The middle of the running dots of a place: along the dock, and across it.
     pub fn foot(&self, place: usize) -> (f32, f32) {
-        let across = if self.pos == DockPos::Left { FOOT } else { self.deep - FOOT };
-        (self.middle(place), across as f32)
+        let across = if self.pos == DockPos::Left { FOOT } else { self.head + self.deep - FOOT };
+        (self.side as f32 + self.moved(self.middle(place)), across as f32)
     }
 
     fn middle(&self, place: usize) -> f32 {
@@ -186,7 +340,11 @@ impl Layout {
     /// The lines between the parts, a little shorter than an icon.
     pub fn lines(&self) -> impl Iterator<Item = Rect> + '_ {
         let short = self.icon / 8;
-        self.lines.iter().map(move |at| self.rect(*at as f32, LINE as f32, self.icons_across() + short, self.icon - 2 * short))
+        let (across, thick) = ((self.icons_across() + short) as f32, (self.icon - 2 * short) as f32);
+        self.lines.iter().map(move |at| {
+            let at = self.moved(*at as f32);
+            self.rect((at, at + LINE as f32), across, thick)
+        })
     }
 
     /// The place that `along` belongs to; past an end of the dock the one at that end.
@@ -291,7 +449,7 @@ mod tests {
     }
 
     fn bottom(pinned: usize, open: usize, icon: u32, room: u32) -> Layout {
-        Layout::new(&parts(pinned, open), false, icon, DockPos::Bottom, room)
+        Layout::new(&parts(pinned, open), false, icon, 0.0, DockPos::Bottom, room)
     }
 
     /// Every dock there can be: 0 to 80 apps, the icon sizes, the screens' lengths; on a side the bar takes from the length, more of it
@@ -304,7 +462,7 @@ mod tests {
                         for (pos, zoom) in [(EDGES[0], 0.0), (EDGES[1], 1.0), (EDGES[1], 1.75), (EDGES[2], 2.5)] {
                             for lifted in [false, true] {
                                 let room = long - (28.0 * zoom) as u32;
-                                let l = Layout::new(&parts(pinned, apps - pinned), lifted, icon, pos, room);
+                                let l = Layout::new(&parts(pinned, apps - pinned), lifted, icon, 0.0, pos, room);
                                 check(
                                     &l,
                                     apps,
@@ -391,6 +549,112 @@ mod tests {
         });
     }
 
+    /// Every dock whose icons grow, with the pointer at many places along it: the place of the pointer and the dock at that moment.
+    fn every_grown(mut check: impl FnMut(&Layout, f32, String)) {
+        let now = Instant::now();
+        for (pinned, open) in [(0, 0), (1, 0), (4, 3), (12, 0), (40, 40)] {
+            for (icon, room) in [(32, 600), (44, 1280), (72, 1052), (72, 3440)] {
+                for (grow, pos) in [(0.25, EDGES[0]), (0.5, EDGES[1]), (1.0, EDGES[2]), (1.0, EDGES[0])] {
+                    let l = Layout::new(&parts(pinned, open), false, icon, grow, pos, room);
+                    for step in 0..=60 {
+                        let at = l.len as f32 * step as f32 / 60.0;
+                        let growth = Growth { at, from: 1.0, to: 1.0, since: now };
+                        let what = format!("{pinned} and {open}, {icon} px, {room} {pos:?}, {grow} at {at}");
+                        check(&l.clone().grown(&growth, now), at, what);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_icon_under_the_pointer_is_the_largest_and_the_one_that_a_click_hits() {
+        every_grown(|l, at, what| {
+            let along = |r: Rect| (l.along((r.0, r.1)), l.turned((r.2, r.3)).0);
+            let icons: Vec<(f32, f32)> = l.places().map(|(place, _)| along(l.icon(place))).collect();
+            let here = l.at(at);
+            // where the pointer is nothing moved
+            assert!((l.moved(at) - at).abs() < 0.001, "{what}");
+            // (at most as far off as the middle between two icons with a line there)
+            let half = (l.gap as f32 + LINE as f32 / 2.0) * (1.0 + l.grow) + 0.1;
+            let ends = here == 0 || here == icons.len() - 1;
+            assert!(ends || at > icons[here].0 - half && at < icons[here].0 + icons[here].1 + half, "{what}: {here} of {icons:?}");
+            let (cell, start) = (along(l.cell(here)), l.along((l.side as f32, l.side as f32)));
+            assert!(at >= start + cell.0 - 0.001 && at <= cell.0 + cell.1 + 0.001, "{what}: {cell:?}");
+            // it is the largest, and its neighbours fall away from it to their size at rest
+            assert!(icons[here].1 <= l.largest() + 0.01, "{what}");
+            for (place, two) in icons.windows(2).enumerate() {
+                let (larger, smaller) = if place < here { (two[1].1, two[0].1) } else { (two[0].1, two[1].1) };
+                assert!(larger >= smaller - 0.01, "{what}: {place} of {icons:?}");
+                assert!(two[1].0 >= two[0].0 + two[0].1 + l.gap as f32 - 0.01, "{what}: they keep their distance");
+            }
+            for (place, icon) in icons.iter().enumerate().filter(|(place, _)| place.abs_diff(here) > 4) {
+                assert!((icon.1 - l.icon as f32).abs() < 0.01, "{what}: {place} is at rest");
+            }
+        });
+    }
+
+    #[test]
+    fn grown_icons_stay_on_their_stage_and_the_stage_on_the_screen() {
+        every_grown(|l, _, what| {
+            let (w, h) = l.size();
+            let stage = (0.0, 0.0, w as f32, h as f32);
+            assert!(l.turned((w, h)).0 + 2 * END <= l.room, "{what}: {w} x {h}");
+            for r in l.places().flat_map(|(place, _)| [l.icon(place), l.tile(place)]).chain(l.lines()).chain([l.shelf(), l.takes()]) {
+                assert!(holds((-0.01, -0.01, stage.2 + 0.02, stage.3 + 0.02), r), "{what}: {r:?} on {stage:?}");
+            }
+            // icons grow away from the screen's edge: their feet stay on one line, as at rest
+            let rest = Layout { lens: None, ..l.clone() };
+            let foot = |l: &Layout, (x, y, w, h): Rect| match l.pos {
+                DockPos::Bottom => y + h,
+                DockPos::Left => x,
+                DockPos::Right => x + w,
+            };
+            for (place, _) in l.places() {
+                assert!((foot(l, l.icon(place)) - foot(&rest, rest.icon(place))).abs() < 0.01, "{what}");
+                assert_eq!(l.turned((rest.icon(place).2, l.icon as f32)).0.min(l.icon as f32), l.icon as f32, "{what}");
+            }
+        });
+    }
+
+    #[test]
+    fn at_rest_a_dock_that_can_grow_is_the_same_dock() {
+        for pos in EDGES {
+            let [plain, grows] = [0.0, 0.5].map(|grow| Layout::new(&parts(4, 2), false, 44, grow, pos, 1920));
+            assert_eq!((plain.icon, plain.gap, plain.len, plain.start()), (grows.icon, grows.gap, grows.len, grows.start()));
+            assert_eq!(plain.takes(), plain.shelf());
+            for (place, _) in plain.places() {
+                let middle = |l: &Layout| {
+                    let (x, y, w, h) = l.icon(place);
+                    l.along((x + w / 2.0, y + h / 2.0))
+                };
+                assert_eq!(middle(&plain), middle(&grows), "{pos:?}");
+                assert_eq!(plain.anchor(place), grows.anchor(place));
+            }
+            // the stage: three icons and gaps of 54 px, half of that times 0.5 at both ends; an icon 22 px larger, 9 of them on the shelf
+            let (plain, grows) = (plain.turned(plain.size()), grows.turned(grows.size()));
+            assert_eq!((grows.0 - plain.0, grows.1 - plain.1), (2 * 41, 13 + 4), "{pos:?}");
+        }
+    }
+
+    #[test]
+    fn icons_grow_and_go_back_in_a_moment() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut g = Growth::none(t0);
+        assert!(!g.follow(None, t0) && !g.moves(t0) && g.open(t0) == 0.0);
+        assert!(g.follow(Some(50.0), t0) && g.wanted() && g.moves(t0));
+        assert!(!g.follow(Some(50.0), at(20)) && g.follow(Some(60.0), at(20)), "only what changes the picture");
+        let half = g.open(at(50));
+        assert!(half > 0.4 && half < 1.0);
+        assert!(g.open(at(130)) == 1.0 && !g.moves(at(130)));
+        // away in the middle of it: back from where they are
+        assert!(g.follow(None, at(50)) && !g.wanted() && g.moves(at(50)));
+        assert!((g.open(at(50)) - half).abs() < 0.001 && g.open(at(100)) < half && g.open(at(180)) == 0.0 && !g.moves(at(180)));
+        let l = bottom(3, 0, 44, 1280);
+        assert_eq!(l.clone().grown(&g, at(180)), l, "at rest there is no trace of it");
+    }
+
     #[test]
     fn icons_and_gaps_get_smaller_together_and_only_as_far_as_they_must() {
         // as chosen while there is room: 14 at both ends, 10 between two icons and beside a line
@@ -439,7 +703,7 @@ mod tests {
         let before = slot;
         for _ in 0..3 {
             let there = usize::from(!from_pinned && slot.is_some());
-            let l = Layout::new(&parts(pinned + there, open - there), !from_pinned, 44, DockPos::Bottom, 1920);
+            let l = Layout::new(&parts(pinned + there, open - there), !from_pinned, 44, 0.0, DockPos::Bottom, 1920);
             let next = l.drop_at(along, from_pinned);
             if next == slot {
                 return slot;
@@ -475,7 +739,7 @@ mod tests {
     #[test]
     fn a_drag_does_not_change_the_docks_size() {
         for (pinned, open) in [(3, 1), (0, 4), (40, 9)] {
-            let size = |there: usize| Layout::new(&parts(pinned + there, open - there), true, 44, DockPos::Bottom, 1280).size();
+            let size = |there: usize| Layout::new(&parts(pinned + there, open - there), true, 44, 0.0, DockPos::Bottom, 1280).size();
             assert_eq!(size(0), size(1), "{pinned} pinned, {open} open");
         }
     }
@@ -483,7 +747,7 @@ mod tests {
     #[test]
     fn a_card_finds_the_middle_of_its_icon() {
         for pos in EDGES {
-            let l = Layout::new(&parts(1, 1), false, 44, pos, 1000);
+            let l = Layout::new(&parts(1, 1), false, 44, 0.0, pos, 1000);
             assert_eq!(l.len, 28 + 3 * 44 + 2 + 4 * 10);
             assert_eq!(l.anchor(0), Some(500.0 - 101.0 + 14.0 + 22.0), "{pos:?}");
             assert_eq!(l.anchor(1), Some(500.0 - 101.0 + 14.0 + 22.0 + 65.0), "{pos:?}, past the line");
@@ -494,7 +758,7 @@ mod tests {
     /// A side dock is the bottom one turned: the dots are at the screen's edge, 8 px from it.
     #[test]
     fn a_side_dock_is_the_bottom_dock_on_its_end() {
-        let at = |pos| Layout::new(&parts(1, 1), false, 44, pos, 1000);
+        let at = |pos| Layout::new(&parts(1, 1), false, 44, 0.0, pos, 1000);
         let [bottom, left, right] = EDGES.map(at);
         assert_eq!((left.size(), right.size()), ((bottom.size().1, bottom.size().0), left.size()));
         assert_eq!(

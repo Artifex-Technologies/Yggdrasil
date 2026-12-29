@@ -461,6 +461,7 @@ mod layout_tests {
             assert!(has(&win, row), "{row}: {win:?}");
         }
         assert!(!has(&win, "Distance from edge") && !has(&win, "Size"), "the dock's own rows are not the taskbar's");
+        assert!(has(&mac, "Icons grow under the pointer") && has(&mac, "How large they get") && !has(&win, "Icons grow under the pointer"));
         for layout in [DesktopLayout::MacOs, DesktopLayout::Windows] {
             let first = page(layout, AppSub::Main);
             assert!(has(&first, "Layout") && has(&first, "macOS-style") && has(&first, "Windows-style"), "{first:?}");
@@ -3816,6 +3817,23 @@ impl App {
                         conf_changed = true;
                     }
                 });
+                let mut grows = conf.dock_grow > 100;
+                ui::row(ui, pal, false, "Icons grow under the pointer", Some("Not for a finger, and not with Reduce motion on"), |ui| {
+                    if ui::switch(ui, pal, &mut grows).changed() {
+                        conf.dock_grow = if grows { yggdrasil_conf::PanelConf::default().dock_grow } else { 100 };
+                        conf_changed = true;
+                    }
+                });
+                if grows {
+                    let mut grow = conf.dock_grow as f32;
+                    ui::row(ui, pal, false, "How large they get", Some("The icon under the pointer, compared with its usual size"), |ui| {
+                        let r = ui::slider_range(ui, pal, &mut grow, 110.0..=yggdrasil_conf::DOCK_GROW_MAX as f32, "%");
+                        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                            conf.dock_grow = grow as u32;
+                            conf_changed = true;
+                        }
+                    });
+                }
                 let mut opacity = conf.dock_opacity as f32;
                 ui::row(ui, pal, false, "Background", Some("Opacity of the dock's shelf; 0% leaves just the icons"), |ui| {
                     let r = ui::slider(ui, pal, &mut opacity);

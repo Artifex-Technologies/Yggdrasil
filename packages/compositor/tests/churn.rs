@@ -487,7 +487,11 @@ fn windows_layout() -> bool {
     std::env::var("YGGDRASIL_CHURN_LAYOUT").is_ok_and(|v| v == "windows")
 }
 
-/// The middle of the dock's slot `i` (14 in, then an icon as tall as the dock less 24 and a gap of 10 per slot), or of the
+/// What the dock keeps free around its shelf for icons that grow under the pointer to one and a half times their 44 px (YGG-592): at
+/// each end, and above it.
+const GROWS: (i32, i32) = (41, 17);
+
+/// The middle of the dock's slot `i` (14 in, then an icon and a gap of 10 per slot; the one under the pointer grows where it is), or of the
 /// taskbar's app button `i` (8 in, the start button and each app 40 px with 4 between, 48 px tall).
 fn dock_slot(comp: &Compositor, i: usize) -> Option<(i32, i32)> {
     if windows_layout() {
@@ -495,8 +499,8 @@ fn dock_slot(comp: &Compositor, i: usize) -> Option<(i32, i32)> {
         return Some((bar.at.0 + 8 + 44 * (i as i32 + 1) + 20, bar.at.1 + 24));
     }
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned()?;
-    let icon = dock.size.1 - 24;
-    Some((dock.at.0 + 14 + i as i32 * (icon + 10) + icon / 2, dock.at.1 + 9 + icon / 2))
+    let icon = dock.size.1 - GROWS.1 - 24;
+    Some((dock.at.0 + GROWS.0 + 14 + i as i32 * (icon + 10) + icon / 2, dock.at.1 + GROWS.1 + 9 + icon / 2))
 }
 
 fn list_open(comp: &Compositor) -> bool {
@@ -1034,8 +1038,8 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
     } else {
         wait_for(&comp, &mut p, 20, "the residents in the dock", |c| {
             // nothing pinned: one icon per resident, then the line (11 px with the gap after it) and the trash
-            let width = |icon: i32| 28 + (resident_count as i32 + 1) * (icon + 10) - 10 + 11;
-            layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == width(d.size.1 - 24))
+            let width = |icon: i32| 2 * GROWS.0 + 28 + (resident_count as i32 + 1) * (icon + 10) - 10 + 11;
+            layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == width(d.size.1 - GROWS.1 - 24))
         });
         layer(&comp.layers(), "yggdrasil-dock").unwrap().size.0
     };
