@@ -19,7 +19,7 @@ pub enum TrayMode {
     Folded(usize),
     /// One app's menu: the entries, and the ids of the submenus opened so far.
     Menu { key: String, items: Vec<MenuItem>, path: Vec<i32> },
-    /// The open windows of one dock app (the dock id), as pictures. Hangs above the dock.
+    /// The open windows of one dock app (the dock id), as pictures.
     Windows { app_id: String },
 }
 
@@ -46,7 +46,7 @@ impl TrayMode {
 
 #[derive(Clone, Debug)]
 pub struct TrayPop {
-    /// Where on the bar the card hangs from (logical px).
+    /// Where on the bar the card hangs from, or along the dock's edge (logical px).
     pub anchor_x: f32,
     pub mode: TrayMode,
 }
@@ -128,7 +128,7 @@ pub fn lit(rect: Rect, act: &RowAct, pointer: (f32, f32), row: Option<&RowAct>) 
 /// What it is drawn from.
 pub fn key(k: &mut Key, pop: &TrayPop, m: &Model, thumbs: &Counted<HashMap<String, Pixmap>>, row: Option<&RowAct>) {
     match &pop.mode {
-        TrayMode::Windows { app_id } => crate::previews::key(k, pop.anchor_x, app_id, m, thumbs),
+        TrayMode::Windows { app_id } => crate::previews::key(k, app_id, m, thumbs),
         _ => _ = k.add((pop, &m.hang, row)),
     }
 }
@@ -147,7 +147,7 @@ pub fn paint(
 ) -> (Rect, Vec<(Rect, RowAct)>) {
     pix.fill(paint::color((0, 0, 0, 0)));
     if let TrayMode::Windows { app_id } = &pop.mode {
-        return crate::previews::paint(pix, s, pop.anchor_x, app_id, model, thumbs, pointer, fonts, icons);
+        return crate::previews::paint(pix, s, app_id, model, thumbs, pointer, fonts, icons);
     }
     let w = pix.width() as f32 / s;
     let (bg, border, text, dim) = colours(model.dark);
@@ -211,16 +211,9 @@ pub fn paint(
     }
     let height: f32 = rows.iter().map(|r| if r.sep { SEP_H } else { ROW_H }).sum::<f32>() + 12.0;
     let (cx, cy) = match &model.hang {
-        // the Windows-style layout: beside the taskbar, at what opened it
+        // beside the taskbar or the dock, at what opened it
         Some(hang) => hang.place((w, pix.height() as f32 / s), (CARD_W, height)),
-        None => {
-            let from_bottom = match &pop.mode {
-                TrayMode::Windows { .. } => true,
-                TrayMode::Menu { key, .. } => key.starts_with("dock:"),
-                TrayMode::Folded(_) => false,
-            };
-            (under(pop.anchor_x, w, CARD_W), if from_bottom { (pix.height() as f32 / s - height - 4.0).max(3.0) } else { 3.0 })
-        }
+        None => (under(pop.anchor_x, w, CARD_W), 3.0),
     };
     paint_card(pix, s, (cx, cy, CARD_W, height), bg, border);
     let mut y = cy + 6.0;

@@ -707,3 +707,39 @@ fn a_locked_session_without_a_locker_asks_for_one() {
     std::thread::sleep(Duration::from_secs(7));
     assert_eq!(stand_in.calls().len(), 3, "unlocked: nothing is asked");
 }
+
+/// A locker that answers nothing is ended ten seconds after somebody pressed something, not before and not at rest; one that answers
+/// stays, though it is told the size it has once more, and may go on painting in it.
+#[test]
+fn a_locker_that_hangs_is_ended_when_somebody_presses_something() {
+    let _l = limit(120, "a locker that hangs");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let mut l = Locker::ask(&comp);
+    l.draw(0, RED);
+    l.until_told();
+    // it answers late, and paints before it has seen the question
+    comp.must("key a");
+    std::thread::sleep(Duration::from_secs(3));
+    let b = l.c.buffer(800, 600, BLUE);
+    l.surfaces[0].0.attach(Some(&b), 0, 0);
+    l.surfaces[0].0.damage_buffer(0, 0, 800, 600);
+    l.surfaces[0].0.commit();
+    l.c.roundtrip();
+    l.draw(0, RED);
+    std::thread::sleep(Duration::from_secs(9));
+    l.c.roundtrip();
+    assert_eq!(comp.must("locker"), ["locked"], "it answered");
+    // at rest it may be silent
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(comp.must("locker"), ["locked"], "nobody asked");
+    let from = Instant::now();
+    comp.must("touch-down 0 100 100");
+    comp.must("touch-up 0");
+    comp.wait(20, "it is ended", |c| c.must("locker") == ["missing"]);
+    assert!(from.elapsed() > Duration::from_secs(9), "{:?}", from.elapsed());
+    assert_eq!(comp.must("lock"), ["locked"], "nothing of the session shows");
+    let mut new = Locker::ask(&comp);
+    new.draw(0, RED);
+    new.until_told();
+    new.unlock(&comp);
+}

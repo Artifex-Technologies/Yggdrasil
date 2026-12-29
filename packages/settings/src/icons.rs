@@ -20,6 +20,10 @@ pub enum Icon {
     Restart,
     Close,
     Trash,
+    /// An eye: a click shows what is hidden here.
+    Eye,
+    /// The eye crossed out: a click hides it again.
+    EyeOff,
     Back,
     Printer,
     /// Open in a window of its own: a square open at its top right corner, an arrow leaving through it.
@@ -179,6 +183,18 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.add(Shape::closed_line(vec![at(0.26, 0.3), at(0.74, 0.3), at(0.68, 0.86), at(0.32, 0.86)], s));
             p.line_segment([at(0.18, 0.3), at(0.82, 0.3)], s);
             p.add(Shape::line(vec![at(0.4, 0.3), at(0.4, 0.18), at(0.6, 0.18), at(0.6, 0.3)], s));
+        }
+        Icon::Eye | Icon::EyeOff => {
+            // two flat arcs that meet at the corners, and the iris between them
+            let lid = |up: f32| {
+                (0..=16).map(|i| i as f32 / 16.0).map(|x| at(0.1 + 0.8 * x, 0.5 + up * 0.26 * (x * std::f32::consts::PI).sin())).collect()
+            };
+            p.add(Shape::line(lid(-1.0), s));
+            p.add(Shape::line(lid(1.0), s));
+            p.circle_stroke(c, 0.12 * w, s);
+            if icon == Icon::EyeOff {
+                p.line_segment([at(0.2, 0.84), at(0.8, 0.16)], s);
+            }
         }
         Icon::PopOut => {
             p.add(Shape::line(vec![at(0.5, 0.2), at(0.2, 0.2), at(0.2, 0.8), at(0.8, 0.8), at(0.8, 0.5)], s));

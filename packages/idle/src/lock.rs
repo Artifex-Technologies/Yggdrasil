@@ -22,6 +22,9 @@ use yggdrasil_wm::LockState;
 const RESTARTS: usize = 5;
 const RESTARTS_IN: Duration = Duration::from_secs(60);
 
+/// A locker younger than this may not have asked for the lock yet; an older one that holds none hangs.
+const STARTS_IN: Duration = Duration::from_secs(8);
+
 /// Asks the compositor about the lock (None: no answer; what this program knows of its own lock screen then counts alone).
 type Ask = dyn Fn() -> Option<LockState> + Send + Sync;
 
@@ -45,6 +48,7 @@ struct State {
 
 struct Running {
     child: Child,
+    since: Instant,
     /// it has reported that every screen shows only the lock (its "locked" line)
     locked: Arc<AtomicBool>,
 }
@@ -54,12 +58,21 @@ impl Locker {
         Arc::new(Locker { program: program.into(), ask, state: Default::default() })
     }
 
-    /// Lock now, unless a locker is there already: this program's own, or one the compositor knows of.
+    /// Lock now, unless a locker is there already: this program's own, or one the compositor knows of. One of its own that runs while
+    /// the compositor knows of none hangs (the compositor ends the connection of one that does not answer): it is ended, and the
+    /// thread that watches it starts another.
     fn lock_now(self: &Arc<Self>) {
         let mut s = self.state.lock().unwrap();
-        if s.running.as_mut().is_some_and(|r| matches!(r.child.try_wait(), Ok(None)))
-            || matches!((self.ask)(), Some(LockState::Waiting | LockState::Locked))
-        {
+        let runs = s.running.as_mut().is_some_and(|r| matches!(r.child.try_wait(), Ok(None)));
+        if let Some(r) = s.running.as_mut().filter(|_| runs) {
+            if r.since.elapsed() > STARTS_IN && (self.ask)() == Some(LockState::Missing) {
+                crate::log("the lock screen hangs: it is ended, and another one started");
+                r.locked.store(false, Ordering::SeqCst);
+                let _ = r.child.kill();
+            }
+            return;
+        }
+        if matches!((self.ask)(), Some(LockState::Waiting | LockState::Locked)) {
             return;
         }
         s.running = self.start();
@@ -85,7 +98,7 @@ impl Locker {
                 }
             });
         }
-        Some(Running { child, locked })
+        Some(Running { child, since: Instant::now(), locked })
     }
 
     /// The screens show only the lock: the running locker has reported it, or the compositor says so, whoever's the locker is.
