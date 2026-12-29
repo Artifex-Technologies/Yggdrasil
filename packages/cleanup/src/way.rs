@@ -27,7 +27,7 @@ pub(crate) fn remote_mounts(mountinfo: &[u8], home: &Path) -> Vec<PathBuf> {
 }
 
 /// A path as mountinfo writes it: a blank is `\040`.
-fn unescaped(text: &[u8]) -> PathBuf {
+pub(crate) fn unescaped(text: &[u8]) -> PathBuf {
     let mut out = Vec::new();
     let mut rest = text;
     while let [first, after @ ..] = rest {

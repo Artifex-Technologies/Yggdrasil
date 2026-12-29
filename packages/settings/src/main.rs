@@ -21,6 +21,7 @@ mod displays;
 mod displays_ui;
 mod distress;
 mod dnsnames_ui;
+mod drivemap_ui;
 mod fans;
 mod firmware;
 mod fixture;
@@ -256,7 +257,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
         "Storage",
         Icon::Gear,
         "General",
-        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders",
+        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders storage analyzer what takes the space map drive biggest folders files treemap",
     ),
     (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),
@@ -1157,6 +1158,9 @@ struct App {
     free_up: bool,
     /// Its counting and cleaning: dropped when the page is left, so that nothing is counted any more.
     cleanup: Option<cleanup_ui::Panel>,
+    /// Storage > Storage analyzer (`storage:map`), and the drive it shows (drivemap_ui.rs).
+    map_open: bool,
+    drive_map: Option<drivemap_ui::Panel>,
     /// Power > Graphics card: the unlock's confirmation while open (with the date of Sarina's last backup), and its checkbox.
     unlock_confirm: Option<Option<String>>,
     unlock_read: bool,
@@ -1364,6 +1368,8 @@ impl App {
             cloud_panel: None,
             free_up: start_page() == Page::Storage && start_sub() == cleanup_ui::SUB,
             cleanup: None,
+            map_open: start_page() == Page::Storage && start_sub() == drivemap_ui::SUB,
+            drive_map: None,
             unlock_confirm: None,
             unlock_read: false,
             app_filter: String::new(),
@@ -1472,7 +1478,8 @@ impl App {
                         self.power_cpu = false;
                         self.power_fans = false;
                         // `storage:cleanup` with Settings already open
-                        self.free_up = self.page == Page::Storage && arg.to_lowercase().ends_with(&format!(":{}", cleanup_ui::SUB));
+                        let sub = |s: &str| self.page == Page::Storage && arg.to_lowercase().ends_with(&format!(":{s}"));
+                        (self.free_up, self.map_open) = (sub(cleanup_ui::SUB), sub(drivemap_ui::SUB));
                         let page = self.page;
                         self.load(page, ctx);
                     }
@@ -2009,6 +2016,7 @@ impl App {
         }
         self.free_up &= self.page == Page::Storage;
         self.keep_cleanup(&ctx);
+        self.keep_drive_map(&ctx);
         // a look belongs to its network's page: it goes when the page does
         if self.lan_look.as_ref().is_some_and(|(u, _)| self.page != Page::Network || self.net_open.as_deref() != Some(u.as_str())) {
             self.lan_look = None;
@@ -2158,7 +2166,10 @@ impl App {
                         Page::General => self.page_general(ui, &pal),
                         Page::Storage => match self.cleanup.as_mut().filter(|_| self.free_up) {
                             Some(p) => p.show(ui, &pal),
-                            None => self.page_storage(ui, &pal),
+                            None => match self.drive_map.as_mut().filter(|_| self.map_open) {
+                                Some(p) => p.show(ui, &pal),
+                                None => self.page_storage(ui, &pal),
+                            },
                         },
                         Page::SoftwareUpdate => self.page_software_update(ui, &pal, &ctx),
                         Page::Battery => self.page_battery(ui, &pal, &ctx),
