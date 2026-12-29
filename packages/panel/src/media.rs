@@ -126,8 +126,9 @@ impl Players {
     }
 }
 
-/// A connection to the bus over this socket that passes over a message zbus cannot read. zbus itself gives the whole connection up
-/// then, and any program can send one: a flag or a field of the header that zbus does not know is enough.
+/// A connection to the bus over this socket that no message ends which another program sends. zbus reads a flag or a field of the
+/// header that it does not know since 5.19.1 by itself; what is left for this one is a file that comes while the connection is still
+/// being made (zbus keeps it, and the next message without one is the end), and a header it cannot read at all.
 pub fn over(socket: UnixStream) -> zbus::Result<Builder<'static>> {
     let (from, writes) = Async::new(socket)?.split().take();
     let reads: Box<dyn ReadHalf> = Box::new(PassesOver { from, part: vec![0; 1 << 16] });
