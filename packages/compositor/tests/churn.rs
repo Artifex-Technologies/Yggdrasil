@@ -684,12 +684,19 @@ const SAMPLE_AFTER: Duration = Duration::from_millis(200);
 const SAMPLE_EVERY: Duration = Duration::from_millis(100);
 const SAMPLES: usize = 8;
 
+/// The samples are kept until the request is answered and printed then: a machine too busy to answer may hold up the printing too
+/// (in both stalls of 2026-12-28 only the first sample came).
 fn sample_stalls(pid: u32, stop: &AtomicBool, asked: &Mutex<Option<Instant>>) {
     // the request sampled last (when it was sent), its samples so far and when the last was taken
     let mut sampled: Option<(Instant, usize, Instant)> = None;
+    let mut told = String::new();
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(25));
-        let Some(sent) = *asked.lock().unwrap() else { continue };
+        let now = *asked.lock().unwrap();
+        if !told.is_empty() && now != sampled.map(|s| s.0) {
+            print!("{}", std::mem::take(&mut told));
+        }
+        let Some(sent) = now else { continue };
         let waited = sent.elapsed();
         if waited < SAMPLE_AFTER {
             continue;
@@ -701,9 +708,16 @@ fn sample_stalls(pid: u32, stop: &AtomicBool, asked: &Mutex<Option<Instant>>) {
         if n >= SAMPLES || last.is_some_and(|l| l.elapsed() < SAMPLE_EVERY) {
             continue;
         }
-        println!("churn: a control request has waited {waited:?}; the threads now:\n{}", threads_now(pid));
+        let began = Instant::now();
+        let threads = threads_now(pid);
+        told += &format!("churn: a control request has waited {waited:?}; the threads now (read in {:?}):\n{threads}", began.elapsed());
+        // how long the machine's programs waited for the processor, the disk and memory (the kernel's pressure figures)
+        for what in ["cpu", "io", "memory"] {
+            told += &format!("  pressure, {what}: {}\n", proc_text(&format!("/proc/pressure/{what}")).replace('\n', "; "));
+        }
         sampled = Some((sent, n + 1, Instant::now()));
     }
+    print!("{told}");
 }
 
 /// A /proc file's text, trimmed; what went wrong instead when it cannot be read.
@@ -781,9 +795,14 @@ fn syscall(nr: i64) -> Option<(&'static str, On)> {
         46 => ("sendmsg", On::File),
         47 => ("recvmsg", On::File),
         61 => ("wait4", On::Nothing),
+        74 => ("fsync", On::File),
+        82 => ("rename", On::Nothing),
+        87 => ("unlink", On::Nothing),
         202 => ("futex", On::Nothing),
         230 => ("clock_nanosleep", On::Nothing),
         232 => ("epoll_wait", On::File),
+        257 => ("openat", On::Nothing),
+        262 => ("newfstatat", On::Nothing),
         270 => ("pselect6", On::Nothing),
         271 => ("ppoll", On::Poll),
         281 => ("epoll_pwait", On::File),
@@ -1014,8 +1033,9 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
         0
     } else {
         wait_for(&comp, &mut p, 20, "the residents in the dock", |c| {
-            // nothing pinned: one icon per resident, then the trash
-            layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + (resident_count as i32 + 1) * (d.size.1 - 24 + 10) - 10)
+            // nothing pinned: one icon per resident, then the line (11 px with the gap after it) and the trash
+            let width = |icon: i32| 28 + (resident_count as i32 + 1) * (icon + 10) - 10 + 11;
+            layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == width(d.size.1 - 24))
         });
         layer(&comp.layers(), "yggdrasil-dock").unwrap().size.0
     };

@@ -17,6 +17,7 @@ use resvg::tiny_skia::Pixmap;
 use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons};
 use crate::shell::Model;
+use crate::taskbar::{Hang, MARGIN};
 use crate::tones;
 use crate::trayui::{Rect, RowAct};
 
@@ -206,7 +207,7 @@ const THUMB_H: f32 = 138.0;
 const HEAD_H: f32 = 30.0;
 const PAD: f32 = 8.0;
 const TILE_H: f32 = HEAD_H + THUMB_H + PAD;
-/// The most tiles in a row; more windows wrap to another row.
+/// The most tiles in a row at their full size; more windows wrap to another row.
 const PER_ROW: usize = 6;
 
 /// The picture box (logical px), for asking for pictures that fit.
@@ -214,24 +215,35 @@ pub fn thumb_box() -> (f32, f32) {
     (THUMB_W, THUMB_H)
 }
 
-/// Where the card and each tile go: the card centred over `anchor_x` (kept on screen), at the bottom of a `w` x `h` surface, or
-/// (the Windows-style layout) beside the taskbar where `hang` says; tiles in rows of up to `PER_ROW`. Pure, for tests.
-pub fn layout(w: f32, h: f32, anchor_x: f32, hang: Option<&crate::taskbar::Hang>, n: usize) -> (Rect, Vec<Rect>) {
+/// The least that a list with many windows gets smaller to.
+const SMALLEST: f32 = 0.2;
+
+/// The columns of a list of `n` windows at the size `k`, and how large its card is then. A card at a side has the room beside it.
+fn grid(w: f32, hang: &Hang, n: usize, k: f32) -> (usize, (f32, f32)) {
+    let room = if hang.edge.vertical() { w - hang.inset - 2.0 * MARGIN } else { w - 16.0 };
+    let fit = (((room / k - 2.0 * PAD) / TILE_W).floor() as usize).max(1);
+    let per_row = ((PER_ROW as f32 / k) as usize).min(fit).min(n);
+    let rows = n.div_ceil(per_row);
+    (per_row, ((per_row as f32 * TILE_W + 2.0 * PAD) * k, (rows as f32 * (TILE_H + PAD) + PAD) * k))
+}
+
+/// How large the list of `n` windows is drawn, 1 or less: so that all of them are on the screen.
+fn size(w: f32, h: f32, hang: &Hang, n: usize) -> f32 {
+    let room = if hang.edge.vertical() { h - 2.0 * MARGIN } else { h - hang.inset - 2.0 * MARGIN };
+    (0..=15).map(|step| 1.0 - step as f32 * 0.05).find(|k| grid(w, hang, n, *k).1 .1 <= room).unwrap_or(SMALLEST)
+}
+
+/// Where the card and each tile go on a `w` x `h` surface: the card beside the dock or the taskbar where `hang` says, the tiles in rows
+/// of up to `PER_ROW`. Pure, for tests.
+pub fn layout(w: f32, h: f32, hang: &Hang, n: usize) -> (Rect, Vec<Rect>) {
     if n == 0 {
         return ((0.0, 0.0, 0.0, 0.0), vec![]);
     }
-    let fit = (((w - 16.0 - 2.0 * PAD) / TILE_W).floor() as usize).max(1);
-    let per_row = PER_ROW.min(fit).min(n);
-    let rows = n.div_ceil(per_row);
-    let cw = per_row as f32 * TILE_W + 2.0 * PAD;
-    let ch = rows as f32 * (TILE_H + PAD) + PAD;
-    let (cx, cy) = match hang {
-        Some(hang) => hang.place((w, h), (cw, ch)),
-        None => ((anchor_x - cw / 2.0).clamp(8.0, (w - cw - 8.0).max(8.0)), (h - ch - 4.0).max(3.0)),
-    };
-    let tiles = (0..n)
-        .map(|k| (cx + PAD + (k % per_row) as f32 * TILE_W, cy + PAD + (k / per_row) as f32 * (TILE_H + PAD), TILE_W - 6.0, TILE_H))
-        .collect();
+    let k = size(w, h, hang, n);
+    let (per_row, (cw, ch)) = grid(w, hang, n, k);
+    let (cx, cy) = hang.place((w, h), (cw, ch));
+    let at = |i: usize| ((PAD + (i % per_row) as f32 * TILE_W) * k, (PAD + (i / per_row) as f32 * (TILE_H + PAD)) * k);
+    let tiles = (0..n).map(at).map(|(x, y)| (cx + x, cy + y, (TILE_W - 6.0) * k, TILE_H * k)).collect();
     ((cx, cy, cw, ch), tiles)
 }
 
@@ -241,8 +253,8 @@ pub fn cross_rect(tile: Rect) -> Rect {
 }
 
 /// What it is drawn from.
-pub fn key(k: &mut Key, anchor_x: f32, app_id: &str, m: &Model, thumbs: &Counted<HashMap<String, Pixmap>>) {
-    k.add((anchor_x, app_id, &m.hang, thumbs));
+pub fn key(k: &mut Key, app_id: &str, m: &Model, thumbs: &Counted<HashMap<String, Pixmap>>) {
+    k.add((app_id, &m.hang, thumbs));
     let Some(item) = crate::shell::dock_items(m).into_iter().find(|i| i.app_id == app_id) else { return };
     for w in item.wins.iter().filter_map(|w| m.wins.get(*w)) {
         k.add((&w.uuid, &w.app_id, &w.title, w.active(), w.minimized()));
@@ -255,7 +267,6 @@ pub fn key(k: &mut Key, anchor_x: f32, app_id: &str, m: &Model, thumbs: &Counted
 pub fn paint(
     pix: &mut Pixmap,
     s: f32,
-    anchor_x: f32,
     app_id: &str,
     model: &Model,
     thumbs: &HashMap<String, Pixmap>,
@@ -269,12 +280,18 @@ pub fn paint(
     let (bg, text, dim) = (tones::at(t.card, if dark { 246 } else { 248 }), t.text, t.dim);
     let (border, hover, well) = (tones::veil(dark, 34, 30), tones::veil(dark, 20, 14), tones::veil(dark, 12, 10));
     let items = crate::shell::dock_items(model);
-    let Some(item) = items.iter().find(|i| i.app_id == app_id) else { return ((0.0, 0.0, 0.0, 0.0), vec![]) };
+    let item = items.iter().find(|i| i.app_id == app_id);
+    let (Some(item), Some(hang)) = (item, &model.hang) else { return ((0.0, 0.0, 0.0, 0.0), vec![]) };
     let wins = item.wins.clone();
-    let (card, tiles) = layout(w, h, anchor_x, model.hang.as_ref(), wins.len());
+    let (card, tiles) = layout(w, h, hang, wins.len());
     if tiles.is_empty() {
         return (card, vec![]);
     }
+    // from here on in the list's own units, as if it were at its full size
+    let k = size(w, h, hang, wins.len());
+    let by = |r: Rect, k: f32| (r.0 * k, r.1 * k, r.2 * k, r.3 * k);
+    let (whole, card, s, pointer) = (card, by(card, 1.0 / k), s * k, (pointer.0 / k, pointer.1 / k));
+    let tiles: Vec<Rect> = tiles.into_iter().map(|tile| by(tile, 1.0 / k)).collect();
     paint::fill_rounded(pix, card.0 * s, card.1 * s, card.2 * s, card.3 * s, 12.0 * s, bg);
     paint::stroke_rounded(pix, (card.0 + 0.5) * s, (card.1 + 0.5) * s, (card.2 - 1.0) * s, (card.3 - 1.0) * s, 12.0 * s, s, border);
     let over = |r: Rect| paint::over(pointer, r);
@@ -331,6 +348,8 @@ pub fn paint(
         paint::fill_rounded(pix, bx * s, by * s, THUMB_W * s, THUMB_H * s, 6.0 * s, well);
         match thumbs.get(&win.uuid) {
             Some(t) => {
+                let small = if k < 1.0 { shrunk(t, k) } else { None };
+                let t = small.as_ref().unwrap_or(t);
                 let (tw, th) = (t.width() as f32 / s, t.height() as f32 / s);
                 let (tx, ty) = (bx + (THUMB_W - tw) / 2.0, by + (THUMB_H - th) / 2.0);
                 paint::draw_pixmap(pix, t, (tx * s) as i32, (ty * s) as i32);
@@ -367,7 +386,13 @@ pub fn paint(
             );
         }
     }
-    (card, hits)
+    (whole, hits.into_iter().map(|(r, act)| (by(r, k), act)).collect())
+}
+
+/// A window's picture for a list at the size `k`.
+fn shrunk(t: &Pixmap, k: f32) -> Option<Pixmap> {
+    let small = |side: u32| ((side as f32 * k) as u32).max(1);
+    paint::area_resize(t, small(t.width()), small(t.height()))
 }
 
 #[cfg(test)]
@@ -404,19 +429,41 @@ mod tests {
         assert_eq!(label("obsidian", "Obsidian", ""), "Obsidian");
     }
 
+    /// However many windows an app has, their list is on the screen and off the dock, on every edge, also of a dock that hides itself.
+    #[test]
+    fn a_long_list_is_on_the_screen() {
+        use yggdrasil_conf::TaskbarEdge::*;
+        for (w, h) in [(585.0, 315.0), (948.0, 572.0), (1024.0, 600.0), (1280.0, 692.0), (1504.0, 912.0), (3440.0, 1412.0)] {
+            for edge in [Bottom, Left, Right, Top] {
+                for inset in [-6.0, 70.0, 102.0] {
+                    for n in 1..=30 {
+                        let ((x, y, cw, ch), tiles) = layout(w, h, &Hang { edge, along: 300.0, inset }, n);
+                        let what = format!("{n} windows on {w} x {h}, {edge:?}, {inset}");
+                        let (l, r) = (if edge == Left { inset + MARGIN } else { 0.0 }, if edge == Right { w - inset - MARGIN } else { w });
+                        let (t, b) = (if edge == Top { inset + MARGIN } else { 0.0 }, if edge == Bottom { h - inset - MARGIN } else { h });
+                        assert!(x >= l - 0.1 && x + cw <= r + 0.1 && y >= t - 0.1 && y + ch <= b + 0.1, "{what}: {x} {y} {cw} {ch}");
+                        let on = |t: &Rect| t.0 >= x && t.1 >= y && t.0 + t.2 <= x + cw && t.1 + t.3 <= y + ch;
+                        assert!(tiles.len() == n && tiles.iter().all(on), "{what}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_card_sits_over_the_icon_and_wraps_after_six() {
-        let (card, tiles) = layout(3440.0, 400.0, 1720.0, None, 2);
+        let over = |along| Hang { edge: yggdrasil_conf::TaskbarEdge::Bottom, along, inset: 0.0 };
+        let (card, tiles) = layout(3440.0, 400.0, &over(1720.0), 2);
         assert_eq!(tiles.len(), 2);
         assert!((card.0 + card.2 / 2.0 - 1720.0).abs() < 1.0, "centred over the icon");
         assert!(card.1 + card.3 <= 400.0 - 4.0);
-        let (_, t7) = layout(3440.0, 800.0, 1720.0, None, 7);
+        let (_, t7) = layout(3440.0, 800.0, &over(1720.0), 7);
         assert_eq!(t7[6].0, t7[0].0, "the seventh starts a new row");
         assert!(t7[6].1 > t7[0].1);
         // near the left edge, kept on screen; a narrow screen fits fewer per row
-        let (c, _) = layout(3440.0, 400.0, 20.0, None, 3);
-        assert_eq!(c.0, 8.0);
-        let (_, narrow) = layout(600.0, 900.0, 300.0, None, 4);
+        let (c, _) = layout(3440.0, 400.0, &over(20.0), 3);
+        assert_eq!(c.0, crate::taskbar::MARGIN);
+        let (_, narrow) = layout(600.0, 900.0, &over(300.0), 4);
         assert!(narrow[2].1 > narrow[0].1);
         assert!(cross_rect(tiles[0]).0 + cross_rect(tiles[0]).2 <= tiles[0].0 + tiles[0].2);
     }

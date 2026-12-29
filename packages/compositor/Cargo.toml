@@ -58,8 +58,8 @@ opt-level = 2
 lto = "thin"
 
 # Smithay's main branch (907cdaa7, merged in by 43889d30; its version is still 0.7.0, so it stands in for the 0.7 above) with
-# twenty-nine commits of ours and six taken from Smithay's open pull requests:
-# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (8268a104).
+# thirty commits of ours and six taken from Smithay's open pull requests:
+# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (13d3ba96).
 #   514b9ae1  the X11 sockets bound apart from starting XWayland (X11Sockets, XWayland::spawn_with_sockets), so XWayland
 #             starts on the first X11 program (xwayland.rs)
 #   3c8ca3a4  close left an X11 client that cannot be asked running without its window, and now ends it with XKillClient (its
@@ -118,6 +118,8 @@ lto = "thin"
 #             is_restacked_by_client, for a menu that answers each order (xwayland.rs); and a window made override-redirect after
 #             it was made keeps the place it was then given (before, it was drawn where it was made), one made so while it was
 #             shown is shown again when its program does so at once (before, it was gone for good)
+#   baaa5889  a drag let go where its target's window was, which had taken the offer and closed with the pointer at rest, is
+#             cancelled for the dragging program (before, it was told that the drop was made, and waited for good)
 # For tearing (YGG-157), from Smithay's open pull requests with their authors kept (merged in by eee1f0c1):
 #   35a8a6e7  #1948 (Christian Meissl, PolyMeilex): asynchronous page flips in DrmCompositor, and the pending and queued
 #   9874628f  frames readable (with_pending_frame); frame_submitted returns an error when no frame is pending
@@ -132,4 +134,4 @@ lto = "thin"
 #             does nothing; before, it could panic the compositor)
 #   fbc8f512  a surface's render element reports the program's tearing hint (presentation_mode Async)
 [patch.crates-io]
-smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "8268a1043d1af2a3b0875b1333f662fa8c2fa33d" }
+smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "13d3ba9619f560224f27bde60bfdb833114c9639" }

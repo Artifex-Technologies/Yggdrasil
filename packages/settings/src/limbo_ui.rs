@@ -3,8 +3,8 @@
 //! - `limbo settings show --json` (user.sock: read-only, never a password) gives the status, the instances and the licenses;
 //! - a change runs `limbo instance ... --json` as the person; when Limbo answers `password_required` (the switch is on) the
 //!   same command runs again through `pkexec`, which asks for the password;
-//! - root-only things (the switch, adding or removing a license) always go through `pkexec limbo ...`; a license key goes on
-//!   stdin, never on a command line.
+//! - root-only things (the switch, adding, removing or showing a license) always go through `pkexec limbo ...`; a license key goes
+//!   on stdin, never on a command line, and one that is shown is kept nowhere but here, until it is hidden or the page is left.
 //!
 //! Quarantine verdicts are not here: Heimdall decides what is held, and its page (Settings > Security) shows held guests too. A
 //! held guest's row says so. Text that came from a guest (none is shown here today) would be shown as plain text.
@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, RichText};
 use yggdrasil_ui::theme::Palette;
 
+use crate::icons::Icon;
 use crate::ui;
 
 const LIMBO: &str = "/usr/bin/limbo";
@@ -277,6 +278,8 @@ enum Msg {
     Snaps(String, Result<Vec<Snap>, String>),
     Done(Result<(), String>),
     Report(Result<std::path::PathBuf, String>),
+    /// A license's key (its id first), or why it is not shown.
+    Key(String, Result<String, String>),
 }
 
 pub struct Panel {
@@ -290,6 +293,12 @@ pub struct Panel {
     lic_name: String,
     lic_key: String,
     adding: bool,
+    /// The one license whose key is shown, and that key: gone when it is hidden, and with the page (main.rs drops the panel).
+    key: Option<(String, String)>,
+    /// The license whose trash button was pressed once and is red now; the one that its removal is asked about (id, name).
+    armed: Option<String>,
+    lic_confirm: Option<(String, String)>,
+    programs: Programs,
     free_confirm: Option<String>,
     /// The guest whose snapshots window is open and its list (None while it loads), and a "go back" (true) or "forget"
     /// being asked about: (guest, snapshot, go back).
@@ -306,6 +315,7 @@ pub struct Panel {
 }
 
 /// The programs a change runs: Limbo's command and pkexec (a test gives stand-ins).
+#[derive(Clone)]
 pub struct Programs {
     pub limbo: String,
     pub pkexec: String,
@@ -325,16 +335,36 @@ pub fn installed() -> bool {
 }
 
 /// What Limbo prints for a question, its error object too; None when it does not start. (A made-up system answers itself.)
-fn ask(args: &[&str]) -> Option<String> {
+fn ask(limbo: &str, args: &[&str]) -> Option<String> {
     if let Some(f) = crate::fixture::get() {
         return f.answer(LIMBO, args);
     }
-    let out = Command::new(LIMBO).args(args).stdin(Stdio::null()).output().ok()?;
+    let out = Command::new(limbo).args(args).stdin(Stdio::null()).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Runs `limbo ARGS --json` as the person, and through pkexec when Limbo asks for the password (or `root` says it must).
 pub fn run(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> Result<(), String> {
+    answer(p, args, root, stdin).map(|_| ())
+}
+
+const NO_PASSWORD: &str = "Not changed: the password was not given.";
+
+/// A license's key: `pkexec limbo license reveal ID` (Limbo writes down that it was asked for, never the key).
+fn reveal(p: &Programs, id: &str) -> Result<String, String> {
+    let out = answer(p, &["license".into(), "reveal".into(), id.into()], true, None).map_err(|e| {
+        if e == NO_PASSWORD {
+            "Not shown: the password was not given.".into()
+        } else {
+            e
+        }
+    })?;
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    v["key"].as_str().map(String::from).ok_or("Limbo did not say the key".into())
+}
+
+/// `run`, and what Limbo answered.
+fn answer(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> Result<String, String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is changed.".into());
     }
@@ -359,13 +389,13 @@ pub fn run(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> 
             return Ok(out);
         }
         if pk && matches!(o.status.code(), Some(126) | Some(127)) {
-            return Err("Not changed: the password was not given.".into());
+            return Err(NO_PASSWORD.into());
         }
         Err(out)
     };
     match go(root) {
-        Ok(_) => Ok(()),
-        Err(out) if !root && wants_password(&out) => go(true).map(|_| ()).map_err(|e| one_line(&e)),
+        Ok(out) => Ok(out),
+        Err(out) if !root && wants_password(&out) => go(true).map_err(|e| one_line(&e)),
         Err(out) => Err(one_line(&out)),
     }
 }
@@ -426,6 +456,10 @@ fn one_line(out: &str) -> String {
 
 impl Panel {
     pub fn new(ctx: &egui::Context) -> Panel {
+        Panel::with(ctx, Programs::default())
+    }
+
+    fn with(ctx: &egui::Context, programs: Programs) -> Panel {
         let (tx, rx) = channel();
         let mut p = Panel {
             tx,
@@ -437,6 +471,10 @@ impl Panel {
             lic_name: String::new(),
             lic_key: String::new(),
             adding: false,
+            key: None,
+            armed: None,
+            lic_confirm: None,
+            programs,
             free_confirm: None,
             snaps: None,
             snap_confirm: None,
@@ -451,10 +489,10 @@ impl Panel {
 
     fn load(&mut self, ctx: &egui::Context) {
         self.loaded = Some(Instant::now());
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let (tx, ctx, limbo) = (self.tx.clone(), ctx.clone(), self.programs.limbo.clone());
         std::thread::spawn(move || {
             // an answer that is not Limbo's JSON: a Limbo from before this page (it has no `settings show`)
-            let out = ask(&["settings", "show", "--json"]).unwrap_or_default();
+            let out = ask(&limbo, &["settings", "show", "--json"]).unwrap_or_default();
             let shown = parse(&out).or_else(|| Some(Shown::Error("old".into(), out.lines().next().unwrap_or("").to_string())));
             let _ = tx.send(Msg::Shown(shown));
             ctx.request_repaint();
@@ -464,9 +502,9 @@ impl Panel {
     /// A guest's snapshots (LIM-21: `limbo instance snapshots NAME --json`, as the person: listing needs no password).
     fn load_snaps(&mut self, ctx: &egui::Context, name: String) {
         self.snaps = Some((name.clone(), None));
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let (tx, ctx, limbo) = (self.tx.clone(), ctx.clone(), self.programs.limbo.clone());
         std::thread::spawn(move || {
-            let r = ask(&["instance", "snapshots", &name, "--json"])
+            let r = ask(&limbo, &["instance", "snapshots", &name, "--json"])
                 .ok_or("Limbo is not installed".to_string())
                 .and_then(|out| parse_snaps(&out).ok_or_else(|| one_line(&out)));
             let _ = tx.send(Msg::Snaps(name, r));
@@ -477,9 +515,21 @@ impl Panel {
     fn act(&mut self, ctx: &egui::Context, args: Vec<String>, root: bool, stdin: Option<String>) {
         self.busy = true;
         self.status.clear();
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let (tx, ctx, p) = (self.tx.clone(), ctx.clone(), self.programs.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Done(run(&Programs::default(), &args, root, stdin)));
+            let _ = tx.send(Msg::Done(run(&p, &args, root, stdin)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Asks for a license's key. One that comes after the page was left goes nowhere.
+    fn show_key(&mut self, ctx: &egui::Context, id: String) {
+        self.busy = true;
+        self.status.clear();
+        let (tx, ctx, p) = (self.tx.clone(), ctx.clone(), self.programs.clone());
+        std::thread::spawn(move || {
+            let r = reveal(&p, &id);
+            let _ = tx.send(Msg::Key(id, r));
             ctx.request_repaint();
         });
     }
@@ -504,6 +554,13 @@ impl Panel {
                     self.load(ctx);
                     if let Some(name) = self.snaps.as_ref().map(|(n, _)| n.clone()) {
                         self.load_snaps(ctx, name);
+                    }
+                }
+                Msg::Key(id, r) => {
+                    self.busy = false;
+                    match r {
+                        Ok(key) => self.key = Some((id, key)),
+                        Err(e) => self.status = e,
                     }
                 }
                 Msg::Report(r) => {
@@ -542,6 +599,7 @@ impl Panel {
         };
         let mut job: Option<(Vec<String>, bool, Option<String>)> = None;
         let mut open_snaps: Option<String> = None;
+        let mut show_key: Option<String> = None;
         ui::group(ui, pal, Some("Now"), |ui| {
             ui::row(ui, pal, true, "Limbo", Some(&format!("Version {}", status.version)), |ui| {
                 ui.label("Running");
@@ -766,11 +824,40 @@ impl Panel {
                 );
             }
             for (n, l) in licenses.iter().enumerate() {
-                let sub =
-                    if l.assigned.is_empty() { l.masked.clone() } else { format!("{} · used by {}", l.masked, l.assigned.join(", ")) };
+                let key = self.key.as_ref().filter(|(id, _)| *id == l.id).map(|(_, key)| key.clone());
+                let shown = key.is_some();
+                let key = key.unwrap_or_else(|| l.masked.clone());
+                let sub = if l.assigned.is_empty() { key } else { format!("{key} · used by {}", l.assigned.join(", ")) };
                 ui::row(ui, pal, n == 0, &l.name, Some(&sub), |ui| {
-                    if ui.add_enabled(!self.busy, egui::Button::new("Remove")).clicked() {
-                        job = Some((vec!["license".into(), "remove".into(), l.id.clone()], true, None));
+                    let armed = self.armed.as_ref() == Some(&l.id);
+                    let trash = trash_button(ui, pal, &l.name, !self.busy, armed);
+                    if trash.clicked() {
+                        self.armed = (!armed).then(|| l.id.clone());
+                        self.lic_confirm = armed.then(|| (l.id.clone(), l.name.clone()));
+                    } else if armed && (trash.clicked_elsewhere() || trash.lost_focus()) {
+                        self.armed = None;
+                    }
+                    let (icon, does) = if shown { (Icon::EyeOff, "Hide") } else { (Icon::Eye, "Show") };
+                    if ui::icon_button(ui, pal, icon, &format!("{does} the key of {}", l.name), !self.busy, false).clicked() {
+                        self.key = None;
+                        show_key = (!shown).then(|| l.id.clone());
+                    }
+                    // (the person's own Windows guests: Limbo gives a key to no other)
+                    let guests: Vec<_> = instances.iter().filter(|i| i.mine && i.kind == "instance" && i.os == "windows").collect();
+                    if !guests.is_empty() && !self.busy {
+                        ui::menu(ui, &format!("Use {} for", l.name), RichText::new("Use for…"), |ui| {
+                            ui.set_max_width((ui.ctx().content_rect().width() - 40.0).min(300.0));
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            ui.label(RichText::new("Given to a guest while its Windows is installed").size(12.0).color(pal.dim));
+                            for g in guests {
+                                let mut on = l.assigned.contains(&g.name);
+                                if ui.checkbox(&mut on, &g.name).changed() {
+                                    let verb = if on { "assign" } else { "unassign" };
+                                    job = Some((vec!["license".into(), verb.into(), l.id.clone(), g.name.clone()], false, None));
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 });
             }
@@ -825,6 +912,27 @@ impl Panel {
             if close {
                 self.free_confirm = None;
             }
+        }
+        if let Some((id, name)) = self.lic_confirm.clone() {
+            let mut close = false;
+            ui::dialog(format!("Remove {name}?")).show(ctx, |ui| {
+                ui.label("Limbo forgets this key. A Windows that is installed already keeps it. This asks for your password.");
+                ui.horizontal(|ui| {
+                    if ui.button("Remove").clicked() {
+                        job = Some((vec!["license".into(), "remove".into(), id], true, None));
+                        close = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if close {
+                self.lic_confirm = None;
+            }
+        }
+        if let Some(id) = show_key {
+            self.show_key(ctx, id);
         }
         if let Some(name) = open_snaps {
             self.load_snaps(ctx, name);
@@ -918,6 +1026,19 @@ impl Panel {
         }
         run
     }
+}
+
+/// The trash button of a license: red once it is pressed (`armed`), and pressed again it asks.
+fn trash_button(ui: &mut egui::Ui, pal: &Palette, name: &str, enabled: bool, armed: bool) -> egui::Response {
+    if !armed {
+        return ui::icon_button(ui, pal, Icon::Trash, &format!("Remove {name}"), enabled, true);
+    }
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+    let tip = format!("Remove {name}: press again to go on");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+    ui.painter().rect_filled(rect, egui::CornerRadius::same(8), pal.red);
+    crate::icons::paint(ui.painter(), rect.shrink(6.0), Icon::Trash, pal.on(pal.red));
+    resp.on_hover_text(tip)
 }
 
 /// A guest's snapshots as read, or why they could not be.
@@ -1071,6 +1192,187 @@ mod tests {
         assert_eq!(licenses[0].assigned, vec!["win11".to_string()]);
         assert!(describe(&instances[1]).contains("held by Heimdall"));
         assert!(describe(&instances[0]).contains("2 processors") && describe(&instances[0]).contains("no network"));
+    }
+
+    /// The page with two Windows guests and a key, in front of stand-ins for Limbo and pkexec that write down what they are asked.
+    struct Rig {
+        ctx: egui::Context,
+        panel: Option<Panel>,
+        dir: std::path::PathBuf,
+        pal: Palette,
+    }
+
+    const KEY: &str = "AAAAA-BBBBB-CCCCC-DDDDD-7K2QF";
+
+    impl Rig {
+        /// `pkexec` is the body of its script.
+        fn new(name: &str, pkexec: &str) -> Rig {
+            let dir = std::env::temp_dir().join(format!("settings-limbo-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let guest =
+                |name: &str, os: &str, mine: bool| format!(r#"{{"name": "{name}", "kind": "instance", "os": "{os}", "mine": {mine}}}"#);
+            let guests = [guest("scanner", "windows", true), guest("lab", "linux", true), guest("theirs", "windows", false)].join(", ");
+            let license = r#"{"id": "lic-1", "name": "Windows 11 Pro", "masked": "XXXXX-XXXXX-XXXXX-XXXXX-7K2QF", "assigned": []}"#;
+            let shown = format!(r#"{{"status": {{}}, "instances": [{guests}], "licenses": [{license}]}}"#);
+            std::fs::write(dir.join("shown"), shown).unwrap();
+            let script = |name: &str, body: String| {
+                crate::testkit::write_script(&dir.join(name), &body);
+                dir.join(name).to_string_lossy().into_owned()
+            };
+            let d = dir.display();
+            let limbo = format!(
+                "#!/bin/sh\n[ \"$1\" = settings ] && exec cat '{d}/shown'\necho \"limbo $*\" >> '{d}/seen'\n\
+                 [ \"$2\" = reveal ] && echo '{{\"id\":\"lic-1\",\"key\":\"{KEY}\"}}' || echo '{{}}'\n"
+            );
+            let programs = Programs {
+                limbo: script("limbo", limbo),
+                pkexec: script("pkexec", format!("#!/bin/sh\necho pkexec >> '{d}/seen'\n{pkexec}\n")),
+            };
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let panel = Some(Panel::with(&ctx, programs));
+            let pal = yggdrasil_ui::theme::palette(true);
+            let mut r = Rig { ctx, panel, dir, pal };
+            r.until("the page", |t| t.iter().any(|(t, _)| t == "Windows 11 Pro"));
+            r
+        }
+
+        /// A frame with these events: the texts drawn, and the controls by the names a screen reader says.
+        fn frame(&mut self, events: Vec<egui::Event>) -> (Texts, Texts) {
+            let size = egui::vec2(1100.0, 2400.0);
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), events, ..Default::default() };
+            let (ctx, panel, pal) = (self.ctx.clone(), self.panel.as_mut().unwrap(), &self.pal);
+            let out = ctx.run_ui(input, |ui| panel.show(ui, pal, &ui.ctx().clone()));
+            let mut texts = vec![];
+            fn walk(s: &egui::Shape, out: &mut Texts) {
+                match s {
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            out.shapes.iter().for_each(|s| walk(&s.shape, &mut texts));
+            let update = out.platform_output.accesskit_update.clone().unwrap();
+            out.drop_without_applying_deltas();
+            let spoken = update.nodes.iter().filter_map(|(_, n)| {
+                let b = n.bounds()?;
+                let rect = egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
+                Some((n.label()?.to_string(), rect))
+            });
+            (texts, spoken.collect())
+        }
+
+        fn until(&mut self, what: &str, done: impl Fn(&Texts) -> bool) {
+            let start = Instant::now();
+            loop {
+                let (texts, _) = self.frame(vec![]);
+                if done(&texts) && !self.panel.as_ref().unwrap().busy {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "waited too long for {what}: {texts:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn has(&mut self, words: &str) -> bool {
+            self.frame(vec![]);
+            self.frame(vec![]).0.iter().any(|(t, _)| t.contains(words))
+        }
+
+        fn click_at(&mut self, at: egui::Pos2) {
+            for events in ui::headless::click(at) {
+                self.frame(events);
+            }
+        }
+
+        /// A click on the last control with this name (a question's button is drawn after the page's).
+        fn click(&mut self, name: &str) {
+            self.frame(vec![]);
+            let (_, spoken) = self.frame(vec![]);
+            let at = spoken.iter().rfind(|(n, _)| n == name).unwrap_or_else(|| panic!("{name:?} is not there: {spoken:?}")).1.center();
+            self.click_at(at);
+        }
+
+        fn seen(&self) -> String {
+            std::fs::read_to_string(self.dir.join("seen")).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    type Texts = Vec<(String, egui::Rect)>;
+
+    const YES: &str = "exec \"$@\"";
+
+    /// YGG-418: the eye asks for the password and shows the key, a second click hides it, and the page forgets it when it is left.
+    #[test]
+    fn the_eye_shows_a_key_and_hides_it() {
+        let mut r = Rig::new("eye", YES);
+        assert!(r.has("XXXXX-7K2QF") && !r.has(KEY));
+        r.click("Show the key of Windows 11 Pro");
+        r.until("the key", |t| t.iter().any(|(t, _)| t.contains(KEY)));
+        assert_eq!(r.seen(), "pkexec\nlimbo license reveal lic-1 --json\n");
+        r.click("Hide the key of Windows 11 Pro");
+        assert!(r.has("XXXXX-7K2QF") && !r.has(KEY));
+        assert!(r.panel.as_ref().unwrap().key.is_none(), "it is kept nowhere");
+        // the page is left with a key shown, and with one on its way: main.rs drops the panel
+        r.click("Show the key of Windows 11 Pro");
+        r.until("the key", |t| t.iter().any(|(t, _)| t.contains(KEY)));
+        let programs = r.panel.take().unwrap().programs;
+        r.panel = Some(Panel::with(&r.ctx, programs));
+        r.until("the page again", |t| t.iter().any(|(t, _)| t == "Windows 11 Pro"));
+        assert!(!r.has(KEY));
+    }
+
+    #[test]
+    fn without_the_password_no_key_is_shown() {
+        let mut r = Rig::new("refused", "exit 126");
+        r.click("Show the key of Windows 11 Pro");
+        r.until("why", |t| t.iter().any(|(t, _)| t == "Not shown: the password was not given."));
+        assert!(!r.has(KEY));
+        assert_eq!(r.seen(), "pkexec\n");
+    }
+
+    /// YGG-418: the first click only turns the trash button red, the second asks, and only the answer removes the key.
+    #[test]
+    fn one_click_never_removes_a_key() {
+        let mut r = Rig::new("trash", YES);
+        let (first, second) = ("Remove Windows 11 Pro", "Remove Windows 11 Pro: press again to go on");
+        r.click(first);
+        assert!(!r.has("Remove Windows 11 Pro?"), "no question yet");
+        // a click anywhere else puts the button back, so the next one is a first click again
+        r.click_at(egui::pos2(1090.0, 2390.0));
+        r.click(first);
+        assert!(!r.has("Remove Windows 11 Pro?"));
+        r.click(second);
+        assert!(r.has("Remove Windows 11 Pro?"));
+        r.click("Cancel");
+        assert!(!r.has("Remove Windows 11 Pro?"));
+        assert_eq!(r.seen(), "", "nothing was asked of Limbo so far");
+        r.click(first);
+        r.click(second);
+        r.click("Remove");
+        r.until("the answer", |_| true);
+        assert_eq!(r.seen(), "pkexec\nlimbo license remove lic-1 --json\n");
+    }
+
+    /// A key is given to one's own Windows guests only, as the person (Limbo asks for the password when it is set to).
+    #[test]
+    fn a_key_goes_to_a_windows_guest_of_ones_own() {
+        let mut r = Rig::new("use", YES);
+        r.click("Use Windows 11 Pro for");
+        let (_, spoken) = r.frame(vec![]);
+        let offered = |name: &str| spoken.iter().any(|(n, _)| n == name);
+        assert!(offered("scanner") && !offered("theirs"), "{spoken:?}");
+        r.click("scanner");
+        r.until("the answer", |_| true);
+        assert_eq!(r.seen(), "limbo license assign lic-1 scanner --json\n");
     }
 
     #[test]

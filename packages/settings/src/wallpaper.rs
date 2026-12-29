@@ -138,13 +138,20 @@ fn clock() -> (String, String) {
     (now.strftime("%H:%M").to_string(), now.strftime("%A %-d %B").to_string())
 }
 
-/// The desktop's file chooser (the FileChooser portal; in Yggdrasil it is Minos), for a folder: Ok(None) when none was chosen.
-fn pick_folder() -> Result<Option<PathBuf>, String> {
+/// What a file chooser is opened for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Pick {
+    Folder,
+    Picture,
+}
+
+/// The desktop's file chooser (the FileChooser portal; in Yggdrasil it is Minos): Ok(None) when nothing was chosen.
+pub(crate) fn pick(title: &str, what: Pick) -> Result<Option<PathBuf>, String> {
     use std::collections::HashMap;
     use zbus::zvariant::{OwnedValue, Value};
     let unreachable = |_| "The desktop's file chooser could not be reached.".to_string();
     let conn = zbus::blocking::Connection::session().map_err(unreachable)?;
-    let token = format!("settings_wallpapers_{}", std::process::id());
+    let token = format!("settings_pick_{}_{}", if what == Pick::Folder { "folder" } else { "picture" }, std::process::id());
     let sender = conn.unique_name().ok_or("No name on the session bus.")?.trim_start_matches(':').replace('.', "_");
     let request = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
     let proxy = zbus::blocking::Proxy::new(&conn, "org.freedesktop.portal.Desktop", request, "org.freedesktop.portal.Request")
@@ -152,14 +159,22 @@ fn pick_folder() -> Result<Option<PathBuf>, String> {
     let mut answers = proxy.receive_signal("Response").map_err(unreachable)?;
     let mut opts: HashMap<&str, Value> = HashMap::new();
     opts.insert("handle_token", Value::from(token.as_str()));
-    opts.insert("directory", Value::from(true));
-    opts.insert("accept_label", Value::from("Add"));
+    if what == Pick::Folder {
+        opts.insert("directory", Value::from(true));
+        opts.insert("accept_label", Value::from("Add"));
+    } else {
+        let kinds = ["png", "jpg", "jpeg", "webp", "svg", "svgz"];
+        let globs: Vec<(u32, String)> =
+            kinds.iter().flat_map(|k| [format!("*.{k}"), format!("*.{}", k.to_uppercase())]).map(|g| (0, g)).collect();
+        opts.insert("filters", Value::from(vec![("Pictures", globs)]));
+        opts.insert("accept_label", Value::from("Use"));
+    }
     conn.call_method(
         Some("org.freedesktop.portal.Desktop"),
         "/org/freedesktop/portal/desktop",
         Some("org.freedesktop.portal.FileChooser"),
         "OpenFile",
-        &("", "Add a folder of wallpapers", opts),
+        &("", title, opts),
     )
     .map_err(unreachable)?;
     let Some(msg) = answers.next() else { return Ok(None) };
@@ -294,7 +309,7 @@ impl App {
         }
         if add {
             self.change(ctx, || {
-                let Some(dir) = pick_folder()? else { return Ok(()) };
+                let Some(dir) = pick("Add a folder of wallpapers", Pick::Folder)? else { return Ok(()) };
                 let was = yggdrasil_conf::wallpapers::Settings::load();
                 let mut c = was.clone();
                 if c.add_folder(&dir) {
