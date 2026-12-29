@@ -450,6 +450,8 @@ fn an_app_with_a_late_name_keeps_its_place() {
     t.c.draw(&late, (200, 120), 0xff202020);
     t.sleep(300);
     let _c = t.open(12);
+    // (of two that come at once the window opened first is the first)
+    t.wait_order("three", &[0, 1, 9, 8, 12]);
     late.toplevel.set_app_id(id(13));
     late.surface.commit();
     t.sleep(700);

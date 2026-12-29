@@ -7619,8 +7619,12 @@ fn only_what_changed_is_drawn() {
 
     // in the start menu a row lights up, and moving within it draws nothing
     d.alone("the start menu opens", &["start-menu HEADLESS-1"], |d| d.call(&["ToggleStart"]));
-    let rows = d.alone("the pointer goes down its list", &["start-menu HEADLESS-1"], |d| (0..30).for_each(|i| at(d, 80, 200 + 8 * i)));
-    assert!(rows["start-menu HEADLESS-1"] <= 30, "{rows:?}");
+    // (it ends on a row: a busy computer may see the end alone)
+    let rows = d.alone("the pointer goes down its list", &["start-menu HEADLESS-1"], |d| {
+        (0..30).for_each(|i| at(d, 80, 200 + 8 * i));
+        at(d, 80, 300);
+    });
+    assert!(rows["start-menu HEADLESS-1"] <= 31, "{rows:?}");
     d.drawn_for("it stops", None, |d| at(d, 80, 300));
     d.once("it moves on a row", &[], |d| (1..4).for_each(|i| at(d, 80 + 5 * i, 300)));
     d.drawn_for("the start menu closes", None, |d| d.call(&["ToggleStart"]));
