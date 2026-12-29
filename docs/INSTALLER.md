@@ -471,10 +471,12 @@ Rust panic's message and where it happened ("the install program stopped unexpec
 line there. A panic inside the install itself is caught by the program and comes as `ERROR unexpected: ...`. The reason on the
 failure page can be selected and copied.
 
-"Save the log", on the failure page and on Done, lists where the log can go: the removable drives mounted for writing (USB, or
-a disk the kernel calls removable, such as an SD card; read from `/proc/self/mountinfo` and `/sys/dev/block`), by their
-folder's name, then the home folder (on the live system it is in memory until the computer restarts). The list is read again
-every 2 seconds: a USB drive plugged in shows up once it is opened (click the notification that comes when it is plugged in).
+"Save the log", on the failure page and on Done, lists where the log can go: the removable drives (USB, or a disk the kernel calls
+removable, such as an SD card; `/sys/dev/block`), by their name, then the home folder (on the live system it is in memory until
+the computer restarts). The list is read again every 2 seconds, so a drive plugged in while it is open shows up. A drive that is
+open (mounted for writing, `/proc/self/mountinfo`) is written to as it is. One that is not (from lsblk, on a thread of its own;
+FAT, exFAT, and NTFS) is opened with udisks2 when it is chosen and closed again after, and the page then says that it can be taken
+out. The medium the system started from, the disk that is installed onto, and EFI partitions are not offered.
 Clicking a place writes the whole log there as `installer.log`, or `installer-2.log` and so on when there is one (none is
 overwritten, no link is followed), on a thread of its own and written through to the drive, so it can be taken out once the
 page says "Saved as ...".
@@ -483,7 +485,9 @@ Tested with a stand-in for the program (a shell that reads the plan, says a step
 101, run as the window runs the real one): the failure page shows the panic's message and the button, the saved file holds the
 standard output, standard error and window lines and not the plan's password, and a second save does not overwrite the first
 (`a_panic_is_shown_and_the_log_with_standard_error_can_be_saved`); a panic read in today's and the older format
-(`a_panic_is_read_from_standard_error`); the places from a sample mount table (`places_to_save_the_log`); the bounds
+(`a_panic_is_read_from_standard_error`); the places from a sample mount table (`places_to_save_the_log`) and from
+sample lsblk output (`drives_that_are_not_open_are_offered`), a drive opened and closed with a stand-in for udisksctl
+(`a_drive_is_opened_for_the_log_and_closed_again`); the bounds
 (`the_log_is_bounded`).
 
 ### Closing the window while it installs

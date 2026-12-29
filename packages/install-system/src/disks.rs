@@ -15,6 +15,11 @@ const RECOVERY_TYPES: [&str; 2] = ["de94bba4-06d1-4d40-a16a-bfd50179d6ac", "0x27
 /// /boot beside the EFI partition, which systemd-boot and bootctl find by this type (systemd_boot.rs).
 pub const XBOOTLDR: &str = "BC13C2FF-59E6-4262-A352-B275FD6F7172";
 
+/// Whether `t`, a partition's type as lsblk gives it, is that of an EFI system partition.
+pub fn is_esp(t: &str) -> bool {
+    ESP_TYPES.contains(&t.to_lowercase().as_str())
+}
+
 /// A partition as the installer is told of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
@@ -316,10 +321,7 @@ impl Ctx<'_> {
             };
             let parttype = get_or(x, "parttype", &empty)?;
             let (efi, recovery) = match parttype {
-                Py::Str(t) => {
-                    let t = t.to_lowercase();
-                    (ESP_TYPES.contains(&t.as_str()), (!t.is_empty()).then(|| RECOVERY_TYPES.contains(&t.as_str())))
-                }
+                Py::Str(t) => (is_esp(t), (!t.is_empty()).then(|| RECOVERY_TYPES.contains(&t.to_lowercase().as_str()))),
                 other => return crash(format!("'{}' object has no attribute 'lower'", other.type_name())),
             };
             let mut mounted = false;

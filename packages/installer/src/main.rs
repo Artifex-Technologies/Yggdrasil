@@ -410,13 +410,49 @@ fn stopped_why(status: &std::io::Result<std::process::ExitStatus>, stderr: &[Str
     }
 }
 
-/// The failure and Done pages' "Save the log" once it was clicked: the places it can go and when they were read, a save under
-/// way, and how the last one went.
+/// The failure and Done pages' "Save the log" once it was clicked: the places it can go and when they were read, the drives that
+/// are plugged in and not open (read on a thread of its own: a broken stick can hold lsblk up), a save under way, and how the last
+/// one went.
 struct LogSave {
     places: Vec<install_log::Place>,
     read: std::time::Instant,
-    saving: Option<Receiver<Result<std::path::PathBuf, String>>>,
-    saved: Option<Result<std::path::PathBuf, String>>,
+    drives: Vec<install_log::Place>,
+    reading: Option<Receiver<Vec<install_log::Place>>>,
+    saving: Option<Receiver<Result<install_log::Saved, String>>>,
+    saved: Option<Result<install_log::Saved, String>>,
+}
+
+impl LogSave {
+    fn new(places: Vec<install_log::Place>) -> LogSave {
+        LogSave { places, read: std::time::Instant::now(), drives: vec![], reading: None, saving: None, saved: None }
+    }
+
+    /// Takes in the drives once they are read, and has them read again when `again`. `but`: the disk installed onto.
+    fn read_drives(&mut self, again: bool, but: Option<String>, ctx: &egui::Context) {
+        if let Some(rx) = &self.reading {
+            match rx.try_recv() {
+                Ok(d) => (self.drives, self.reading) = (d, None),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.reading = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            }
+        }
+        if again {
+            let (tx, rx) = channel();
+            self.reading = Some(rx);
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(install_log::drives_here(but.as_deref()));
+                c.request_repaint();
+            });
+        }
+    }
+
+    /// The places as they are listed: the drives (the open ones first), then the home folder.
+    fn listed(&self) -> impl Iterator<Item = &install_log::Place> {
+        let open = |d: &&install_log::Place| !self.places.iter().any(|p| p.device == d.device);
+        let (drives, home) = (self.places.iter().filter(|p| p.removable), self.places.iter().filter(|p| !p.removable));
+        drives.chain(self.drives.iter().filter(open)).chain(home)
+    }
 }
 
 /// The install program's `--probe DISK` under way (YGG-309): the disk read as root through pkexec, on a thread of its own (it
@@ -2418,26 +2454,30 @@ impl App {
         }
     }
 
-    /// The failure and Done pages' "Save the log": once clicked, the places it can go (mounted removable drives first, read
-    /// again every 2 seconds so a drive opened meanwhile shows up, then the home folder), and how the last save went.
+    /// The failure and Done pages' "Save the log": once clicked, the places it can go (removable drives first, read again every
+    /// 2 seconds so that one plugged in meanwhile shows up, then the home folder), and how the last save went.
     fn save_log_ui(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.add_space(12.0);
+        let onto = self.disk.clone();
         let Some(s) = &mut self.save_log else {
             let hint = "Everything the installer and the install program said, as a file: for a bug report, or to read later";
             let save = ui.button("Save the log").on_hover_text(hint);
             // the first on the page, before Restart now or Back: the key that wakes a dark screen must do neither
             self.keyboard.take(Stop::First, &save);
             if save.clicked() {
-                self.save_log =
-                    Some(LogSave { places: install_log::places_here(), read: std::time::Instant::now(), saving: None, saved: None });
+                let mut s = LogSave::new(install_log::places_here());
+                s.read_drives(!self.demo, onto, ui.ctx());
+                self.save_log = Some(s);
                 self.keyboard.leave(&save, Stop::First);
             }
             return;
         };
-        if s.read.elapsed() >= std::time::Duration::from_secs(2) {
+        let again = s.read.elapsed() >= std::time::Duration::from_secs(2);
+        if again {
             s.places = install_log::places_here();
             s.read = std::time::Instant::now();
         }
+        s.read_drives(again && !self.demo, onto, ui.ctx());
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
         if let Some(r) = s.saving.as_ref().and_then(|rx| rx.try_recv().ok()) {
             s.saved = Some(r);
@@ -2445,29 +2485,24 @@ impl App {
         }
         ui.label("Save the log to:");
         let mut chosen = None;
-        for p in &s.places {
+        for p in s.listed() {
             ui.horizontal(|ui| {
                 // (not greyed out while it saves: that would take the keyboard away from it)
-                let place = steady(ui, &p.dir, |ui| ui.add(egui::Button::new(&p.name).min_size(vec2(140.0, 28.0))));
+                let place = steady(ui, (&p.dir, &p.device), |ui| ui.add(egui::Button::new(&p.name).min_size(vec2(140.0, 28.0))));
                 self.keyboard.take(Stop::First, &place);
                 if place.clicked() && s.saving.is_none() {
-                    chosen = Some(p.dir.clone());
+                    chosen = Some(p.clone());
                 }
-                let where_ = if p.removable {
-                    format!("removable drive, {}", p.dir.display())
-                } else {
-                    format!("{} (on the live system: in memory until the computer restarts)", p.dir.display())
+                let where_ = match &p.dir {
+                    None => format!("removable drive, {}: opened for the log and closed again", size_text(p.size)),
+                    Some(dir) if p.removable => format!("removable drive, {}", dir.display()),
+                    Some(dir) => format!("{} (on the live system: in memory until the computer restarts)", dir.display()),
                 };
                 ui.add(egui::Label::new(RichText::new(where_).color(pal.dim)).wrap());
             });
         }
-        if !s.places.iter().any(|p| p.removable) {
-            ui.label(
-                RichText::new(
-                    "To save it on a USB drive, plug the drive in and click the notification that comes (it opens the drive); it then shows here.",
-                )
-                .color(pal.dim),
-            );
+        if !s.listed().any(|p| p.removable) {
+            ui.label(RichText::new("To save it on a USB drive, plug the drive in: it shows here after a moment.").color(pal.dim));
         }
         if s.saving.is_some() {
             ui.horizontal(|ui| {
@@ -2476,16 +2511,22 @@ impl App {
             });
         }
         match &s.saved {
-            Some(Ok(path)) => {
-                ui.label(RichText::new(format!("Saved as {}", path.display())).color(pal.green));
+            Some(Ok(s)) => {
+                let name = s.path.file_name().unwrap_or_default().display();
+                let said = if s.closed {
+                    format!("Saved on the drive as {name}. You can take the drive out.")
+                } else {
+                    format!("Saved as {}", s.path.display())
+                };
+                ui.label(RichText::new(said).color(pal.green));
             }
             Some(Err(e)) => {
                 ui.label(RichText::new(format!("Could not save it: {e}")).color(pal.red));
             }
             None => {}
         }
-        if let Some(dir) = chosen {
-            self.start_saving(dir, ui.ctx());
+        if let Some(place) = chosen {
+            self.start_saving(place, ui.ctx());
         }
     }
 
@@ -2498,9 +2539,9 @@ impl App {
         }
     }
 
-    /// Saves the log into `dir` on a thread of its own (a USB drive can be slow), `save_log` then says how it went. The install
+    /// Saves the log at `place` on a thread of its own (a USB drive can be slow), `save_log` then says how it went. The install
     /// program writes no password into it; should one be in it all the same, it is taken out here.
-    fn start_saving(&mut self, dir: std::path::PathBuf, ctx: &egui::Context) {
+    fn start_saving(&mut self, place: install_log::Place, ctx: &egui::Context) {
         self.remember_passwords();
         let text = self.install_log.lock().map(|l| l.text()).unwrap_or_default();
         let text = install_log::without(&text, &self.passwords);
@@ -2514,7 +2555,15 @@ impl App {
         s.saved = None;
         let c = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(install_log::save(&dir, &text).map_err(|e| e.to_string()));
+            let saved = match place.dir {
+                Some(dir) => {
+                    install_log::save(&dir, &text).map(|path| install_log::Saved { path, closed: false }).map_err(|e| e.to_string())
+                }
+                None => install_log::save_on_drive(&place.device, &text, &install_log::udisks, &|device| {
+                    install_log::places_here().into_iter().find(|p| p.device == device)?.dir
+                }),
+            };
+            let _ = tx.send(saved);
             c.request_repaint();
         });
     }
@@ -4711,11 +4760,7 @@ mod tests {
         let mut typed = sample_disk(
             "/dev/sdc",
             "sata",
-            &[
-                (1, 100 * GIB, "ntfs", "Recovery photos", false),
-                (2, GIB, "ntfs", "", false),
-                (3, 3 * GIB, "ntfs", "WinRE", false),
-            ],
+            &[(1, 100 * GIB, "ntfs", "Recovery photos", false), (2, GIB, "ntfs", "", false), (3, 3 * GIB, "ntfs", "WinRE", false)],
         );
         for (p, recovery) in typed.parts.iter_mut().zip([false, false, true]) {
             p.recovery = Some(recovery);
@@ -5541,8 +5586,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new();
         app.demo("failed");
-        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
-        app.start_saving(dir.clone(), &egui::Context::default());
+        app.save_log = Some(LogSave::new(vec![]));
+        app.start_saving(folder_place(&dir), &egui::Context::default());
         assert!(app.save_log.as_ref().is_some_and(|s| s.saving.is_none() && matches!(s.saved, Some(Err(_)))));
         // (removes the folder only when nothing was written in it)
         std::fs::remove_dir(&dir).unwrap();
@@ -6221,10 +6266,10 @@ mod tests {
         assert!(app.install_log.lock().unwrap().text().contains("the-disk-9f3k"), "the stand-in printed the plan");
         let dir = std::env::temp_dir().join(format!("yggdrasil-installer-password-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
-        app.start_saving(dir.clone(), &egui::Context::default());
+        app.save_log = Some(LogSave::new(vec![]));
+        app.start_saving(folder_place(&dir), &egui::Context::default());
         let saved = app.save_log.as_mut().and_then(|s| s.saving.take()).unwrap().recv_timeout(std::time::Duration::from_secs(10));
-        let text = std::fs::read_to_string(saved.unwrap().unwrap()).unwrap();
+        let text = std::fs::read_to_string(saved.unwrap().unwrap().path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         for password in &typed {
             let json = serde_json::Value::from(password.as_str()).to_string();
@@ -6232,6 +6277,10 @@ mod tests {
         }
         assert!(text.contains("\"encrypt_password\":\"(password)\""), "{text}");
         assert!(text.contains("\"hostname\""), "the rest of what it said is there: {text}");
+    }
+
+    fn folder_place(dir: &std::path::Path) -> install_log::Place {
+        install_log::Place { name: "Folder".into(), dir: Some(dir.into()), removable: true, device: "/dev/none".into(), size: 0 }
     }
 
     /// The install program panics where nothing catches it (YGG-264): a stand-in for it (a shell reading the plan, saying a
@@ -6279,17 +6328,35 @@ mod tests {
         // saved where the person chose, twice
         let dir = std::env::temp_dir().join(format!("yggdrasil-installer-log-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
+        app.save_log = Some(LogSave::new(vec![]));
         let ctx = egui::Context::default();
         for name in ["installer.log", "installer-2.log"] {
-            app.start_saving(dir.clone(), &ctx);
+            app.start_saving(folder_place(&dir), &ctx);
             let r = app.save_log.as_mut().and_then(|s| s.saving.take()).unwrap().recv_timeout(std::time::Duration::from_secs(10));
-            assert_eq!(r, Ok(Ok(dir.join(name))));
+            assert_eq!(r, Ok(Ok(install_log::Saved { path: dir.join(name), closed: false })));
             assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), text);
             app.save_log.as_mut().unwrap().saved = r.unwrap().into();
         }
         let said = page_says(&mut app, App::installing_page);
         assert!(said.iter().any(|(_, t)| *t == format!("Saved as {}", dir.join("installer-2.log").display())), "{said:?}");
+        // a drive that is plugged in while the list is open is offered before the home folder, until it is open and listed as that
+        let stick =
+            install_log::Place { name: "STICK".into(), dir: None, removable: true, device: "/dev/sdx1".into(), size: 32_000_000_000 };
+        let s = app.save_log.as_mut().unwrap();
+        s.places = vec![install_log::Place { removable: false, name: "Home folder".into(), ..folder_place(&dir) }];
+        let (tx, rx) = channel();
+        s.reading = Some(rx);
+        let hint = |said: &[(Role, String)]| said.iter().any(|(_, t)| t.contains("plug the drive in"));
+        assert!(hint(&page_says(&mut app, App::installing_page)));
+        tx.send(vec![stick.clone()]).unwrap();
+        app.save_log.as_mut().unwrap().saved = Some(Ok(install_log::Saved { path: dir.join("installer.log"), closed: true }));
+        let said = page_says(&mut app, App::installing_page);
+        let at = |name: &str| said.iter().position(|(r, t)| *r == Role::Button && t == name);
+        assert!(at("STICK").is_some() && at("STICK") < at("Home folder") && !hint(&said), "{said:?}");
+        assert!(said.iter().any(|(_, t)| t == "Saved on the drive as installer.log. You can take the drive out."), "{said:?}");
+        let s = app.save_log.as_mut().unwrap();
+        s.places.insert(0, install_log::Place { dir: Some("/run/media/live/STICK".into()), ..stick });
+        assert_eq!(s.listed().map(|p| p.dir.is_some()).collect::<Vec<_>>(), [true, true]);
         std::fs::remove_dir_all(&dir).unwrap();
         // pkexec refusing, and a program that says nothing at all
         let status =

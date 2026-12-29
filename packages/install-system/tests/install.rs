@@ -527,7 +527,13 @@ fn a_recovery_partition_is_told_by_its_type() {
         f.out.clear();
         assert_eq!(live.run(&mut f, &["--disks"], ""), 0);
         let v = install_system::pyjson::loads(&f.out[0], 20).unwrap();
-        v.as_list().unwrap()[1].at("partitions").as_list().unwrap().iter().map(|q| (q.at("efi").clone(), q.at("recovery").clone())).collect()
+        v.as_list().unwrap()[1]
+            .at("partitions")
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|q| (q.at("efi").clone(), q.at("recovery").clone()))
+            .collect()
     };
     let (yes, no) = (Py::Bool(true), Py::Bool(false));
     let gpt = ["C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC"];
