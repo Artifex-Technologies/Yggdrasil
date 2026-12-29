@@ -992,7 +992,8 @@ About only when switched on, have no picture.
     4096 MiB; `pkexec limbo settings defaults CPUS MEMORY_MB`, read from `limbo settings show`'s status; needs a Limbo
     with 37099a0). Not looked at on screen.
   - **Start, Stop, Free space** on the person's own guests: run as the person; when Limbo answers `password_required` the
-    same command runs again through pkexec. A held guest has no buttons; its row says "held by Heimdall".
+    same command runs again through pkexec. A held guest has no buttons; its row says "held by Heimdall". Nor has any guest while
+    libvirt does not answer (Limbo's state `unknown`, LIM-65): the page says so above the guests, and calls none of them stopped.
   - When Limbo has something to say of a change to a guest (`note` in its answer, e.g. that Windows' installation was begun
     before), it stands under that guest until the next change, and a screen reader says it.
   - **Snapshots…** on a stopped guest that has a disk of its own (Limbo's LIM-21; needs a Limbo with
