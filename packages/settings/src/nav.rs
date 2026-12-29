@@ -81,6 +81,9 @@ impl App {
                 if self.free_up {
                     l.push(crate::cleanup_ui::TITLE.into());
                     l.extend(self.cleanup.as_ref().and_then(|p| p.open_label()));
+                } else if self.map_open {
+                    l.push(crate::drivemap_ui::TITLE.into());
+                    l.extend(self.drive_map.iter().flat_map(|p| p.levels()));
                 }
             }
             Page::Bluetooth => {
@@ -195,7 +198,9 @@ impl App {
             Page::Appearance => self.app_sub = appearance_up(self.app_sub),
             Page::SoftwareUpdate => self.upd_sub = crate::sysupdate::Sub::Main,
             // from a kind's list to the kinds, then to Storage
-            Page::Storage => self.free_up = self.cleanup.as_mut().is_some_and(|p| p.close_list()),
+            Page::Storage if self.free_up => self.free_up = self.cleanup.as_mut().is_some_and(|p| p.close_list()),
+            // from a folder to the one it is in, then to Storage
+            Page::Storage => self.map_open = self.drive_map.as_mut().is_some_and(|p| p.up()),
             Page::Power => {
                 self.power_fans = false;
                 self.power_gpu = false;
