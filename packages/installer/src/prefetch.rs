@@ -113,6 +113,13 @@ impl Prefetch {
         }
     }
 
+    /// How long until the choices have stayed put for long enough to start with: the window is not drawn again by itself (None: nothing waits for that).
+    pub fn settles_in(&self, now: Instant) -> Option<Duration> {
+        let (choices, since) = self.wanted.as_ref()?;
+        let waits = self.command.is_some() && self.running.is_none() && self.tried.as_ref() != Some(choices);
+        SETTLE.checked_sub(now.duration_since(*since)).filter(|left| waits && !left.is_zero())
+    }
+
     /// Once a frame (or so): takes in what the run said, and starts, stops or restarts it for `online` and `choices`.
     pub fn tick(&mut self, online: bool, choices: &str, now: Instant) {
         if let Some(r) = &mut self.running {
@@ -317,5 +324,22 @@ mod tests {
         let lines: Vec<String> = r.lines.iter().collect();
         assert_eq!(lines, ["WARN not enough room"]);
         assert!(log.lock().unwrap().text().contains("prefetch stderr: detail\n"));
+    }
+
+    /// The window sleeps until the choices have settled, and is never kept awake by choices that settled long ago (offline: they
+    /// wait for the network, whose coming draws the window).
+    #[test]
+    fn the_window_is_drawn_again_once_the_choices_have_settled() {
+        let nobody: Starter = |_, _, _| Err("not started here".into());
+        let mut p = Prefetch::new(Some(vec!["true".into()]), nobody, Default::default());
+        let now = Instant::now();
+        assert_eq!(p.settles_in(now), None);
+        p.tick(true, "a", now);
+        assert_eq!(p.settles_in(now), Some(SETTLE));
+        assert_eq!(p.settles_in(now + SETTLE / 2), Some(SETTLE / 2));
+        p.tick(false, "a", now + SETTLE * 3);
+        assert_eq!(p.settles_in(now + SETTLE * 3), None, "offline");
+        p.tick(true, "a", now + SETTLE * 4);
+        assert_eq!((p.settles_in(now + SETTLE * 4), &p.status), (None, &Status::NotDone("not started here".into())));
     }
 }

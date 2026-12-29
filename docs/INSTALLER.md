@@ -396,6 +396,13 @@ it joins. What belongs to no field (no Wi-Fi adapter, a network that did not ans
 end of the page. `--demo error-network-password-refused` shows a refused password, `--demo error-network-password-short` one that is too short; tests:
 `a_refused_password_and_an_empty_hidden_name_are_marked_at_their_fields`, `a_network_is_joined_and_a_password_too_short_is_put_right`.
 
+**At rest nothing is drawn.** The looks at the network, the charger and the drives the log can be saved on are made on a
+thread of their own (`packages/installer/src/watching.rs`), which wakes the window only when a look finds something new (a
+signal that fills another bar counts, a smaller change does not). The accent colour is read again only when the settings
+changed. While the disk part runs, how far it is (`INFO`, `PROGRESS` and `UPDATES` lines) draws the window once a second at
+most, and the footer names the step without a spinner. Tests: `the_window_is_woken_only_for_something_new_and_the_looks_end_with_it`,
+`a_look_of_before_a_join_is_not_the_last_word`, `how_far_the_install_is_draws_the_window_once_a_second`.
+
 An open network is joined with one click. Wi-Fi switched off has a Turn on button. The adapters and the list are read
 with `nmcli -t` (read only) every 4 seconds while the page is open, so a USB Wi-Fi adapter plugged in meanwhile shows up with
 its networks. With two Wi-Fi adapters the list is what either one hears (the page says so), and a join goes to the adapter
