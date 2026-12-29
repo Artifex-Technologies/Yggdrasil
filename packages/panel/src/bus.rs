@@ -38,7 +38,8 @@ pub fn system() -> zbus::Result<Builder<'static>> {
     }
 }
 
-fn on(path: PathBuf) -> zbus::Result<Builder<'static>> {
+/// The bus with this socket.
+pub fn on(path: PathBuf) -> zbus::Result<Builder<'static>> {
     Ok(Builder::async_io_unix_stream(connect(path)?))
 }
 

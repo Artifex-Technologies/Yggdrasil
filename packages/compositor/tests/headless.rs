@@ -159,6 +159,21 @@ fn quit_ends_it_and_leaves_no_socket_behind() {
     assert!(!comp.ctl.exists(), "the control socket is removed");
 }
 
+/// --help prints the options and an unknown one is told (YGG-290), with nothing opened: there is no desktop here to open it on.
+#[test]
+fn help_is_printed_and_an_unknown_option_told() {
+    let run = |option: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_yggdrasil-compositor")).arg(option).env_clear().stdin(Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let (code, said, wrong) = run("--help");
+    assert_eq!((code, wrong.as_str()), (Some(0), ""));
+    assert!(said.contains("--headless") && said.contains("--drm") && !said.contains("WAYLAND_DISPLAY="), "{said}");
+    let (code, said, wrong) = run("--hepl");
+    assert_eq!((code, said.as_str()), (Some(2), ""));
+    assert!(wrong.contains("no option is called --hepl"), "{wrong}");
+}
+
 #[test]
 fn no_runtime_folder_is_refused() {
     // (the desktop's own /run/user/UID is refused too: a unit test in headless.rs, so this test never starts anything there)

@@ -1245,18 +1245,21 @@ impl Server {
     }
 }
 
+/// The notification interface on this bus.
+fn serve(bus: zbus::blocking::connection::Builder<'_>, tx: calloop::channel::Sender<NMsg>) -> zbus::Result<zbus::blocking::Connection> {
+    bus.name("org.freedesktop.Notifications")?
+        .replace_existing_names(true)
+        .serve_at("/org/freedesktop/Notifications", Server { tx, is_gone })?
+        .build()
+}
+
 /// Serves the notification interface. If another program (mako, say) holds the name it tries again every
 /// ten seconds, so stopping that program is all it takes to switch over.
 pub fn spawn_server(tx: calloop::channel::Sender<NMsg>) {
     std::thread::spawn(move || {
         let mut told = false;
         loop {
-            let built = crate::bus::session()
-                .and_then(|b| b.name("org.freedesktop.Notifications"))
-                .map(|b| b.replace_existing_names(true))
-                .and_then(|b| b.serve_at("/org/freedesktop/Notifications", Server { tx: tx.clone(), is_gone }))
-                .and_then(|b| b.build());
-            match built {
+            match crate::bus::session().and_then(|b| serve(b, tx.clone())) {
                 Ok(conn) => {
                     let _ = CONN.set(conn.clone());
                     eprintln!("yggdrasil-panel: serving notifications");
@@ -3042,6 +3045,81 @@ pub mod tests {
         assert_eq!(sound_of(&h("suppress-sound", true.into())), "-");
         assert_eq!(sound_of(&h("sound-name", "../../etc/passwd".into())), "", "a name is only a name");
         assert_eq!(sound_of(&HashMap::new()), "");
+    }
+
+    /// YGG-648: a message with a flag that nobody knows, which any program of the account can send, does not end the connection the
+    /// notifications come on: the next one still comes. (zbus gave the connection up for one before 5.19.1.)
+    #[test]
+    fn an_odd_message_does_not_end_the_notifications() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        let dir = std::env::temp_dir().join(format!("ygg-notifications-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bus = dir.join("bus");
+        let conf = format!(
+            r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:path={}</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>"#,
+            bus.display()
+        );
+        std::fs::write(dir.join("conf"), conf).unwrap();
+        let mut daemon = std::process::Command::new("dbus-daemon");
+        daemon.arg(format!("--config-file={}/conf", dir.display())).arg("--nofork");
+        // it never outlives the test, however that ends
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut daemon, || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            })
+        };
+        let mut daemon = daemon.spawn().expect("dbus-daemon (the dbus package) runs");
+        let long = Duration::from_secs(30);
+        let since = std::time::Instant::now();
+        while UnixStream::connect(&bus).is_err() {
+            assert!(since.elapsed() < long, "the test's bus comes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (tx, rx) = calloop::channel::channel();
+        let serves = serve(crate::bus::on(bus.clone()).unwrap(), tx).unwrap();
+        let to = serves.unique_name().unwrap().to_string();
+
+        // (by hand: zbus does not write such a message either)
+        let mut odd = UnixStream::connect(&bus).unwrap();
+        let user: String = unsafe { libc::getuid() }.to_string().bytes().map(|b| format!("{b:02x}")).collect();
+        odd.write_all(format!("\0AUTH EXTERNAL {user}\r\nBEGIN\r\n").as_bytes()).unwrap();
+        let mut sends = |m: zbus::Result<zbus::message::Message>, flag: u8| {
+            let mut bytes = m.unwrap().data().to_vec();
+            bytes[2] |= flag;
+            odd.write_all(&bytes).unwrap();
+        };
+        let call = |what| {
+            let m = zbus::message::Message::method_call("/org/freedesktop/DBus", what).unwrap();
+            m.destination("org.freedesktop.DBus").unwrap()
+        };
+        sends(call("Hello").build(&()), 0);
+        let signal = zbus::message::Message::signal("/", "org.example.Odd", "Odd").unwrap();
+        sends(signal.destination(to).unwrap().build(&5_i64), 0x80);
+        sends(call("RequestName").build(&("org.example.Done", 4_u32)), 0);
+
+        // an app of its own, once the odd one was passed on
+        let app = zbus::blocking::connection::Builder::async_io_unix_stream(UnixStream::connect(&bus).unwrap());
+        let app = app.method_timeout(long).build().unwrap();
+        let bus_says = zbus::blocking::fdo::DBusProxy::new(&app).unwrap();
+        while !bus_says.name_has_owner("org.example.Done".try_into().unwrap()).unwrap() {
+            assert!(since.elapsed() < long, "all is passed on");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let name = "org.freedesktop.Notifications";
+        let (nothing, hints) = (Vec::<&str>::new(), HashMap::<&str, zbus::zvariant::Value>::new());
+        let body = ("App", 0_u32, "", "Still here", "", nothing, hints, -1_i32);
+        app.call_method(Some(name), "/org/freedesktop/Notifications", Some(name), "Notify", &body).expect("the panel still serves");
+        assert!(matches!(rx.try_recv(), Ok(NMsg::New(n)) if n.summary == "Still here"));
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// YGG-320: a question waits for an answer when it has two buttons or more and its app asked for no expiry; a click on the
