@@ -3382,6 +3382,36 @@ fn a_press_as_the_pointer_comes_into_a_stretched_game_is_the_games() {
     assert_eq!(heard, (500, 300), "where the game heard it");
 }
 
+/// A press right as XWayland is at a new resolution, before a picture of the game at it: the screen shows one picture a second.
+#[test]
+fn a_press_before_the_first_picture_of_a_new_resolution_is_the_games() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "a press before the picture of a new resolution");
+    let (comp, display) = with_xwayland_env(&["--output", "1280x800@1@1"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let launcher = Game::open(&comp, &display, "Launcher", (1000, 700));
+    comp.must(&format!("place {} 100 50 1000 700", client_of(&comp, "Launcher")));
+    launcher.settles(&comp, "the launcher", false, (100, 50, 1000, 700), (100, 50, 1000, 700));
+    comp.must("pointer 900 600");
+    let game = Game::open(&comp, &display, "Game", (640, 400));
+    game.full_screen(true);
+    game.covers(&comp, "full screen", ("HEADLESS-1", (0, 0, 1280, 800)), (0, 0, 1280, 800));
+    let notified = |c: &Compositor| c.log.lock().unwrap().iter().filter(|l| l.contains(" is at 0,0 ")).count();
+    for (size, at) in [((800, 600), (562, 450)), ((1280, 800), (900, 600)), ((640, 400), (450, 300))] {
+        let before = notified(&comp);
+        game.draw((size.0.into(), size.1.into()));
+        game.pick("HEADLESS-1", size);
+        comp.wait(10, "XWayland at the new resolution", |c| notified(c) > before);
+        comp.must("click");
+        game.will_hear(&comp, &format!("{size:?} picked, no picture of it yet"), Heard::Pressed(at.0, at.1));
+        // (it may hear the pointer over it for the moment until then)
+        let pressed = std::iter::from_fn(|| launcher.heard()).any(|h| matches!(h, Heard::Pressed(..)));
+        assert!(!pressed, "{size:?} picked, no picture of it yet: heard by the launcher");
+    }
+}
+
 /// The pointer rests, on the button of a launcher that started the game say, while the game becomes stretched, picks another
 /// resolution or ends: whoever has the pointer then hears where it is, and a press is its own. XWayland changes where in the game
 /// a place of the screen is, but leaves the pointer where it was on the X screen: that was outside of the game's smaller window,
@@ -3465,23 +3495,6 @@ fn a_press_with_a_resting_pointer_is_the_stretched_games() {
         game.pick("HEADLESS-1", size);
         game.rests_at(&comp, &format!("full screen, then {size:?} picked"), at, &launcher);
     }
-    // and a press right as XWayland is at the new one, before a picture of it: a screen that is off asks for the next picture
-    // only once a second
-    let notified = |c: &Compositor| c.log.lock().unwrap().iter().filter(|l| l.contains(" is at 0,0 ")).count();
-    comp.must("power HEADLESS-1 off");
-    for (size, at) in [((800, 600), (562, 450)), ((1280, 800), (900, 600)), ((640, 400), (450, 300))] {
-        let before = notified(&comp);
-        game.draw((size.0.into(), size.1.into()));
-        game.pick("HEADLESS-1", size);
-        comp.wait(10, "XWayland at the new resolution", |c| notified(c) > before);
-        comp.must("click");
-        game.will_hear(&comp, &format!("{size:?} picked, no picture of it yet"), Heard::Pressed(at.0, at.1));
-        // (it may hear the pointer over it for the moment until then)
-        let pressed = std::iter::from_fn(|| launcher.heard()).any(|h| matches!(h, Heard::Pressed(..)));
-        assert!(!pressed, "{size:?} picked, no picture of it yet: heard by the launcher");
-    }
-    comp.must("power HEADLESS-1 on");
-    game.draw((640, 400));
     // full screen left and entered, minimized and back
     let id = client_of(&comp, "Game");
     comp.wait(10, "the game's place kept", |c| c.window("Game").is_some_and(|w| w.has("fullscreen")));
