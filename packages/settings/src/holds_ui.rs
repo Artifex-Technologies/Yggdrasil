@@ -11,19 +11,15 @@
 //!   the records are read instead.
 //! - **Switch**: `pkexec /usr/bin/heimdalld respond on|off` (Heimdall's docs/REMOTE_ACCESS.md, "Switching it on and off"):
 //!   one password box, with the message of Heimdall's polkit action `org.heimdall.respond`; on also enables and starts
-//!   `heimdall-respond.path` where it is not. A Heimdall from before that command (no
-//!   `/usr/share/polkit-1/actions/org.heimdall.respond.policy`) gets the two generic steps it documented, each through pkexec:
-//!   on, `systemctl enable --now heimdall-respond.path` first when that unit does not run, then `tee
-//!   /etc/heimdall/remote-access-holds.json` with `{ "auto_hold": true }` on its input; off, the same `tee` with `false`.
-//!   Argv, never a shell.
+//!   `heimdall-respond.path` where it is not. Argv, never a shell.
 //! - **Release**: `pkexec /usr/bin/heimdalld respond release ID|all`: exit 0 released (or already), 1 a step could not be
 //!   undone (the hold stays; releasing again tries the rest), 2 no such hold.
 //!
-//! Without Heimdall (no `/usr/bin/heimdalld`) the group says so and offers nothing; a Heimdall from before holds (no
-//! `heimdall-respond.path` unit) likewise. A made-up system (fixture) has Heimdall when its `tools` list `heimdalld`, reads
+//! Without Heimdall (no `/usr/bin/heimdalld`) the group is not there; for a Heimdall from before `heimdalld respond on|off`
+//! (2026-12-02: no `heimdall-respond.path` unit, or no polkit action of that name) it says that an update is needed and offers
+//! nothing. A made-up system (fixture) has Heimdall when its `tools` list `heimdalld`, reads
 //! the switch, the records and the unit from its `files`, whether the unit runs from its `run`, and changes nothing.
 
-use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -44,11 +40,8 @@ pub const UNIT: &str = "heimdall-respond.path";
 /// Where Heimdall's package puts the unit (an administrator's own copy would be in /etc).
 const UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd/system", "/etc/systemd/system"];
 /// Heimdall's polkit action for `pkexec /usr/bin/heimdalld respond ...`: its package installs it with `respond on|off`
-/// (Heimdall's docs/CONTRACTS.md, "Remote-access holds"), so it tells a Heimdall that switches holds itself.
+/// (Heimdall's docs/CONTRACTS.md, "Remote-access holds"), so without it the Heimdall is older than that.
 pub const POLICY: &str = "/usr/share/polkit-1/actions/org.heimdall.respond.policy";
-/// What the switch is written as.
-pub const SWITCH_ON: &str = "{ \"auto_hold\": true }\n";
-pub const SWITCH_OFF: &str = "{ \"auto_hold\": false }\n";
 
 pub const TITLE: &str = "Remote-access holds";
 pub const SWITCH_TITLE: &str = "Hold unapproved remote-access tools";
@@ -120,7 +113,7 @@ impl Hold {
 pub struct State {
     /// Heimdall is installed.
     pub heimdall: bool,
-    /// It has holds (its root unit is installed).
+    /// It has holds, and `respond on|off` for them (its root unit and its polkit action are installed).
     pub has_holds: bool,
     /// Holds are switched on.
     pub on: bool,
@@ -128,8 +121,6 @@ pub struct State {
     pub switch_error: Option<String>,
     /// `heimdall-respond.path` runs.
     pub unit_running: bool,
-    /// Heimdall switches holds itself (`heimdalld respond on|off`: its polkit action is installed).
-    pub own_switch: bool,
     pub holds: Vec<Hold>,
     /// The records are there but could not be read.
     pub records_error: Option<String>,
@@ -237,7 +228,7 @@ pub fn load() -> State {
     if !heimdall_installed() {
         return State::default();
     }
-    if !unit_installed() {
+    if !unit_installed() || !policy_installed() {
         return State { heimdall: true, ..State::default() };
     }
     let (on, switch_error) = match read_file(SWITCH) {
@@ -254,7 +245,6 @@ pub fn load() -> State {
         on,
         switch_error,
         unit_running: crate::sys::run("systemctl", &["is-active", UNIT]).is_some(),
-        own_switch: policy_installed(),
         holds,
         records_error,
     }
@@ -262,9 +252,9 @@ pub fn load() -> State {
 
 // ---- what the group says
 
-/// When there is nothing to switch, a Heimdall from before the holds: the row's title and line.
+/// When there is nothing to switch, an old Heimdall: the row's title and line.
 pub fn unavailable(st: &State) -> Option<(&'static str, &'static str)> {
-    (!st.has_holds).then_some(("This Heimdall has no holds", "They came with a later version of Heimdall; an update brings them"))
+    (!st.has_holds).then_some(("This Heimdall is too old for holds", "An update of Heimdall brings them"))
 }
 
 /// A tool's kind as Heimdall's catalog names it, in words.
@@ -364,47 +354,14 @@ pub fn shown(holds: &[Hold]) -> (Vec<&Hold>, usize) {
 
 // ---- changes, as root
 
-/// One step run as root: the program and its arguments after pkexec, and what it reads on its input.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RootStep {
-    pub argv: Vec<String>,
-    pub input: Option<String>,
-}
-
 fn argv(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
-/// `heimdalld respond on|off`: Heimdall's own switch (on enables and starts heimdall-respond.path where it is not).
-pub fn respond_step(on: bool) -> RootStep {
-    RootStep { argv: argv(&[HEIMDALLD, "respond", if on { "on" } else { "off" }]), input: None }
-}
-
-/// The unit started (while holds are on and it does not run): `heimdalld respond on`, which starts it and leaves the switch
-/// on; for a Heimdall from before that command, `systemctl enable --now heimdall-respond.path`.
-pub fn start_step(own_switch: bool) -> RootStep {
-    if own_switch {
-        return respond_step(true);
-    }
-    RootStep { argv: argv(&["/usr/bin/systemctl", "enable", "--now", UNIT]), input: None }
-}
-
-/// Holds on or off: `heimdalld respond on|off`, one step. For a Heimdall from before that command, the unit started first
-/// when turning on and it does not run, then the switch written.
-pub fn switch_steps(on: bool, unit_running: bool, own_switch: bool) -> Vec<RootStep> {
-    if own_switch {
-        return vec![respond_step(on)];
-    }
-    // A Heimdall from before `heimdalld respond on|off` (2026-12-02) has neither the command nor its polkit action, so the
-    // two generic programs it documented stay for it (the password box names them, and asks twice when the unit does not
-    // run). This branch, the systemctl step in `start_step` and `State::own_switch` go once every machine has a Heimdall
-    // from 2026-12-02 or later.
-    let mut steps = vec![];
-    if on && !unit_running {
-        steps.push(start_step(false));
-    }
-    steps.push(RootStep { argv: argv(&["/usr/bin/tee", SWITCH]), input: Some(if on { SWITCH_ON } else { SWITCH_OFF }.into()) });
-    steps
+/// `heimdalld respond on|off`; on enables and starts heimdall-respond.path where it is not running, and leaves a switch that
+/// is on as it is.
+pub fn respond_step(on: bool) -> Vec<String> {
+    argv(&[HEIMDALLD, "respond", if on { "on" } else { "off" }])
 }
 
 /// A hold's id as Heimdall makes them (a number), or "all"; nothing else is handed to root.
@@ -413,8 +370,8 @@ pub fn release_target_ok(which: &str) -> bool {
 }
 
 /// `heimdalld respond release ID|all`.
-pub fn release_step(which: &str) -> Option<RootStep> {
-    release_target_ok(which).then(|| RootStep { argv: argv(&[HEIMDALLD, "respond", "release", which]), input: None })
+pub fn release_step(which: &str) -> Option<Vec<String>> {
+    release_target_ok(which).then(|| argv(&[HEIMDALLD, "respond", "release", which]))
 }
 
 /// How a step ended: its exit code (None when it was killed) and its output.
@@ -436,21 +393,9 @@ impl Root {
         Root { pkexec: vec!["pkexec".into()] }
     }
 
-    pub fn run(&self, step: &RootStep) -> Result<Ran, String> {
+    pub fn run(&self, step: &[String]) -> Result<Ran, String> {
         let (prog, pre) = self.pkexec.split_first().ok_or("no pkexec")?;
-        let mut child = Command::new(prog)
-            .args(pre)
-            .args(&step.argv)
-            .stdin(if step.input.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("{prog}: {e}"))?;
-        if let (Some(text), Some(mut stdin)) = (&step.input, child.stdin.take()) {
-            // a step that ends without reading (the password box closed) closes its end first: that is no error here
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let o = child.wait_with_output().map_err(|e| format!("{prog}: {e}"))?;
+        let o = Command::new(prog).args(pre).args(step).stdin(Stdio::null()).output().map_err(|e| format!("{prog}: {e}"))?;
         Ok(Ran {
             code: o.status.code(),
             out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -528,48 +473,28 @@ pub fn release_outcome(which: &str, r: &Ran) -> Outcome {
     Outcome { ok, text, lines: safe_lines(&r.out) }
 }
 
-/// Runs the switch's steps in order, stopping at the first that does not end well.
-pub fn set_switch(root: &Root, on: bool, unit_running: bool, own_switch: bool) -> Outcome {
-    for step in switch_steps(on, unit_running, own_switch) {
-        let r = match root.run(&step) {
-            Ok(r) => r,
-            Err(e) => return Outcome { ok: false, text: format!("Nothing was changed: {e}"), lines: vec![] },
-        };
-        if let Some(o) = not_allowed(r.code) {
-            return o;
-        }
-        if r.code != Some(0) {
-            let what = if step.argv[0] == HEIMDALLD {
-                // Heimdall's first error line says which part failed, its unit or the switch (on leaves the switch as it
-                // was when the unit cannot be started)
-                if on {
-                    "Holds could not be turned on"
-                } else {
-                    "Holds could not be turned off"
-                }
-            } else if step.argv.iter().any(|a| a == "enable") {
-                "Heimdall's unit that holds could not be started"
-            } else {
-                "The switch could not be written"
-            };
-            return Outcome { ok: false, text: format!("{what}: {}", why(&r)), lines: vec![] };
-        }
-    }
-    let text = if on {
+/// Switches holds on or off.
+pub fn set_switch(root: &Root, on: bool) -> Outcome {
+    let said = if on {
         "Holds are on: Heimdall holds an unapproved remote-access tool as soon as it raises a critical alert about it."
     } else {
         "Holds are off: Heimdall only alerts now. What it holds stays held until you release it."
     };
-    Outcome { ok: true, text: text.into(), lines: vec![] }
+    // (Heimdall's first error line says which part failed, its unit or the switch)
+    respond(root, on, said, if on { "Holds could not be turned on" } else { "Holds could not be turned off" })
 }
 
 /// Starts the unit that holds (while holds are on and it does not run).
-pub fn start_unit(root: &Root, own_switch: bool) -> Outcome {
-    match root.run(&start_step(own_switch)) {
+pub fn start_unit(root: &Root) -> Outcome {
+    respond(root, true, "Heimdall's unit that holds runs now.", "Heimdall's unit that holds could not be started")
+}
+
+fn respond(root: &Root, on: bool, done: &str, failed: &str) -> Outcome {
+    match root.run(&respond_step(on)) {
         Err(e) => Outcome { ok: false, text: format!("Nothing was changed: {e}"), lines: vec![] },
         Ok(r) => not_allowed(r.code).unwrap_or_else(|| match r.code {
-            Some(0) => Outcome { ok: true, text: "Heimdall's unit that holds runs now.".into(), lines: vec![] },
-            _ => Outcome { ok: false, text: format!("Heimdall's unit that holds could not be started: {}", why(&r)), lines: vec![] },
+            Some(0) => Outcome { ok: true, text: done.into(), lines: vec![] },
+            _ => Outcome { ok: false, text: format!("{failed}: {}", why(&r)), lines: vec![] },
         }),
     }
 }
@@ -628,15 +553,14 @@ impl Panel {
         p
     }
 
-    fn act(&mut self, ctx: &egui::Context, want: Want, st: &State) {
+    fn act(&mut self, ctx: &egui::Context, want: Want) {
         self.busy = true;
         self.outcome = None;
         let (tx, ctx, root) = (self.tx.clone(), ctx.clone(), self.root.clone());
-        let (unit_running, own_switch) = (st.unit_running, st.own_switch);
         std::thread::spawn(move || {
             let o = refused().unwrap_or_else(|| match &want {
-                Want::Switch(on) => set_switch(&root, *on, unit_running, own_switch),
-                Want::Start => start_unit(&root, own_switch),
+                Want::Switch(on) => set_switch(&root, *on),
+                Want::Start => start_unit(&root),
                 Want::Release(which) => release(&root, which),
             });
             let _ = tx.send(Msg::Done(o));
@@ -747,11 +671,7 @@ impl Panel {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(RichText::new(APPROVE_FIRST).size(12.5).strong()).wrap());
                 ui.add_space(6.0);
-                let password = if st.unit_running || st.own_switch {
-                    "Turning on asks for your password."
-                } else {
-                    "Turning on asks for your password, and once more to start Heimdall's unit that holds (heimdall-respond.path), which does not run yet."
-                };
+                let password = "Turning on asks for your password.";
                 ui.add(egui::Label::new(RichText::new(password).size(12.5).color(pal.dim)).wrap());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -780,7 +700,7 @@ impl Panel {
         }
         ui::footnote(ui, pal, FOOTNOTE);
         if let Some(w) = want {
-            self.act(ctx, w, &st);
+            self.act(ctx, w);
         }
     }
 }
@@ -801,11 +721,12 @@ mod tests {
 
     #[test]
     fn the_switch_reads_as_heimdall_reads_it() {
-        for on in [SWITCH_ON, r#"{"auto_hold":true}"#, r#"{"auto_hold": true, "note": "mine"}"#, r#"{"Auto_Hold": true}"#] {
+        for on in ["{ \"auto_hold\": true }\n", r#"{"auto_hold":true}"#, r#"{"auto_hold": true, "note": "mine"}"#, r#"{"Auto_Hold": true}"#]
+        {
             assert!(switch_on(on), "{on:?}");
         }
         for off in [
-            SWITCH_OFF,
+            "{ \"auto_hold\": false }\n",
             "",
             "{",
             "null",
@@ -825,7 +746,7 @@ mod tests {
         let f = fixture();
         assert!(f.tools.iter().any(|t| t == "heimdalld"));
         assert!(f.file(&format!("/usr/lib/systemd/system/{UNIT}")).is_some(), "the unit is installed");
-        assert!(f.file(POLICY).is_some(), "a Heimdall that switches holds itself");
+        assert!(f.file(POLICY).is_some(), "a Heimdall with `respond on|off`");
         assert!(switch_on(&f.file(SWITCH).unwrap()));
         assert!(f.answer("systemctl", &["is-active", UNIT]).is_some(), "and runs");
         let h = records();
@@ -948,39 +869,21 @@ mod tests {
 
     #[test]
     fn without_heimdall_or_its_holds_nothing_is_offered() {
-        assert_eq!(unavailable(&State { heimdall: true, ..State::default() }).unwrap().0, "This Heimdall has no holds");
+        assert_eq!(unavailable(&State { heimdall: true, ..State::default() }).unwrap().0, "This Heimdall is too old for holds");
         assert_eq!(unavailable(&State { heimdall: true, has_holds: true, ..State::default() }), None);
     }
 
     #[test]
     fn the_switch_is_heimdalls_own_command() {
         // Heimdall's docs/CONTRACTS.md: sudo heimdalld respond on|off (on starts heimdall-respond.path where it is not)
-        let respond = |w: &str| RootStep { argv: argv(&["/usr/bin/heimdalld", "respond", w]), input: None };
-        for running in [false, true] {
-            assert_eq!(switch_steps(true, running, true), [respond("on")], "one step, one password");
-            assert_eq!(switch_steps(false, running, true), [respond("off")]);
-        }
-        assert_eq!(start_step(true), respond("on"), "on starts the unit and leaves the switch on");
-    }
-
-    #[test]
-    fn a_heimdall_from_before_its_own_switch_gets_the_two_steps_it_documented() {
-        let tee =
-            |input: &str| RootStep { argv: argv(&["/usr/bin/tee", "/etc/heimdall/remote-access-holds.json"]), input: Some(input.into()) };
-        let start = RootStep { argv: argv(&["/usr/bin/systemctl", "enable", "--now", "heimdall-respond.path"]), input: None };
-        // that Heimdall's docs/REMOTE_ACCESS.md: echo '{ "auto_hold": true }' | sudo tee ...; sudo systemctl enable --now heimdall-respond.path
-        assert_eq!(switch_steps(true, false, false), [start.clone(), tee("{ \"auto_hold\": true }\n")]);
-        assert_eq!(switch_steps(true, true, false), [tee("{ \"auto_hold\": true }\n")]);
-        assert_eq!(switch_steps(false, true, false), [tee("{ \"auto_hold\": false }\n")]);
-        assert_eq!(switch_steps(false, false, false), [tee("{ \"auto_hold\": false }\n")], "off never starts the unit");
-        assert!(switch_on(SWITCH_ON) && !switch_on(SWITCH_OFF));
-        assert_eq!(start_step(false), start);
+        assert_eq!(respond_step(true), ["/usr/bin/heimdalld", "respond", "on"]);
+        assert_eq!(respond_step(false), ["/usr/bin/heimdalld", "respond", "off"]);
     }
 
     #[test]
     fn release_takes_only_a_hold_id_or_all() {
-        assert_eq!(release_step("3").unwrap().argv, ["/usr/bin/heimdalld", "respond", "release", "3"]);
-        assert_eq!(release_step("all").unwrap().argv, ["/usr/bin/heimdalld", "respond", "release", "all"]);
+        assert_eq!(release_step("3").unwrap(), ["/usr/bin/heimdalld", "respond", "release", "3"]);
+        assert_eq!(release_step("all").unwrap(), ["/usr/bin/heimdalld", "respond", "release", "all"]);
         for bad in ["", "-3", "--now", "3 4", "x", "all3", "123456789012345678901"] {
             assert_eq!(release_step(bad), None, "{bad:?}");
         }
@@ -1033,64 +936,25 @@ mod tests {
 
     #[test]
     fn turning_on_and_off_runs_heimdalld_respond_through_pkexec_once() {
-        for running in [false, true] {
-            let (dir, root) = stand_in("own-on", &[0]);
-            let o = set_switch(&root, true, running, true);
-            assert!(o.ok && o.text.starts_with("Holds are on"), "{o:?}");
-            assert_eq!(calls(&dir), "/usr/bin/heimdalld respond on\n--\n", "one password, also when the unit does not run");
-            std::fs::remove_dir_all(&dir).unwrap();
-
-            let (dir, root) = stand_in("own-off", &[0]);
-            let o = set_switch(&root, false, running, true);
-            assert!(o.ok && o.text.starts_with("Holds are off"), "{o:?}");
-            assert_eq!(calls(&dir), "/usr/bin/heimdalld respond off\n--\n");
+        for (on, word, said) in [(true, "on", "Holds are on"), (false, "off", "Holds are off")] {
+            let (dir, root) = stand_in(word, &[0]);
+            let o = set_switch(&root, on);
+            assert!(o.ok && o.text.starts_with(said), "{o:?}");
+            assert_eq!(calls(&dir), format!("/usr/bin/heimdalld respond {word}\n--\n"), "one password, also when the unit does not run");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 
     #[test]
-    fn turning_on_an_older_heimdall_runs_the_contracts_command_lines_through_pkexec() {
-        let (dir, root) = stand_in("on", &[0]);
-        let o = set_switch(&root, true, false, false);
-        assert!(o.ok, "{o:?}");
-        assert_eq!(
-            calls(&dir),
-            "/usr/bin/systemctl enable --now heimdall-respond.path\n--\n/usr/bin/tee /etc/heimdall/remote-access-holds.json\n{ \"auto_hold\": true }\n--\n"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-
-        let (dir, root) = stand_in("off", &[0]);
-        assert!(set_switch(&root, false, true, false).ok);
-        assert_eq!(calls(&dir), "/usr/bin/tee /etc/heimdall/remote-access-holds.json\n{ \"auto_hold\": false }\n--\n");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_step_that_fails_stops_the_rest() {
-        // Heimdall's own switch: its first error line is said (on: the unit or the switch, nothing changed)
+    fn a_switch_that_fails_says_why() {
+        // its first error line is said (on: the unit or the switch, nothing changed)
         let (dir, root) = stand_in("own-fails", &[1]);
-        assert_eq!(set_switch(&root, true, false, true).text, "Holds could not be turned on: stand-in says no");
-        assert_eq!(set_switch(&root, false, true, true).text, "Holds could not be turned off: stand-in says no");
+        assert_eq!(set_switch(&root, true).text, "Holds could not be turned on: stand-in says no");
+        assert_eq!(set_switch(&root, false).text, "Holds could not be turned off: stand-in says no");
         assert_eq!(calls(&dir).matches("--\n").count(), 2, "one call each");
         std::fs::remove_dir_all(&dir).unwrap();
         let (dir, root) = stand_in("own-closed", &[126]);
-        assert_eq!(set_switch(&root, true, false, true), Outcome::default(), "the password box closed: nothing to say");
-        std::fs::remove_dir_all(&dir).unwrap();
-        // the unit could not be started: the switch is not written
-        let (dir, root) = stand_in("unit-fails", &[1]);
-        let o = set_switch(&root, true, false, false);
-        assert_eq!((o.ok, o.text.as_str()), (false, "Heimdall's unit that holds could not be started: stand-in says no"));
-        assert_eq!(calls(&dir).matches("--\n").count(), 1);
-        std::fs::remove_dir_all(&dir).unwrap();
-        // the password box closed at the second step
-        let (dir, root) = stand_in("closed", &[0, 126]);
-        let o = set_switch(&root, true, false, false);
-        assert_eq!(o, Outcome::default());
-        assert_eq!(calls(&dir).matches("--\n").count(), 2);
-        std::fs::remove_dir_all(&dir).unwrap();
-        // the switch could not be written
-        let (dir, root) = stand_in("tee-fails", &[1]);
-        assert_eq!(set_switch(&root, false, true, false).text, "The switch could not be written: stand-in says no");
+        assert_eq!(set_switch(&root, true), Outcome::default(), "the password box closed: nothing to say");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1107,12 +971,11 @@ mod tests {
         let (dir, root) = stand_in("release", &[0, 2, 0]);
         assert!(release(&root, "3").ok);
         assert_eq!(release(&root, "all").text, "Heimdall did not take the release: stand-in says no");
-        assert!(start_unit(&root, true).ok);
-        assert!(start_unit(&root, false).ok);
+        assert!(start_unit(&root).ok);
         assert!(!release(&root, "--help").ok, "never handed to root");
         assert_eq!(
             calls(&dir),
-            "/usr/bin/heimdalld respond release 3\n--\n/usr/bin/heimdalld respond release all\n--\n/usr/bin/heimdalld respond on\n--\n/usr/bin/systemctl enable --now heimdall-respond.path\n--\n"
+            "/usr/bin/heimdalld respond release 3\n--\n/usr/bin/heimdalld respond release all\n--\n/usr/bin/heimdalld respond on\n--\n"
         );
         std::fs::remove_dir_all(&dir).unwrap();
         let missing = Root { pkexec: vec!["/nonexistent/pkexec".into()] };
@@ -1181,23 +1044,6 @@ mod tests {
         assert!(!draw(&mut p, &ctx, vec![]).iter().any(|t| t == CONFIRM));
     }
 
-    #[test]
-    fn the_password_is_asked_twice_only_of_an_older_heimdall_whose_unit_does_not_run() {
-        let ctx = egui::Context::default();
-        let once = "Turning on asks for your password.";
-        for (own_switch, unit_running, said) in [
-            (true, false, once),
-            (true, true, once),
-            (false, true, once),
-            (false, false, "Turning on asks for your password, and once more to start Heimdall's unit that holds (heimdall-respond.path), which does not run yet."),
-        ] {
-            let mut p = panel(State { heimdall: true, has_holds: true, unit_running, own_switch, ..State::default() });
-            p.confirming = true;
-            let texts = draw(&mut p, &ctx, vec![]);
-            assert!(texts.iter().any(|t| t == said), "{own_switch} {unit_running}: {texts:?}");
-        }
-    }
-
     /// The desktop fixture (screenshots) has Heimdall with holds, off, and nothing held.
     #[test]
     fn the_desktop_fixture_has_holds_off() {
@@ -1205,7 +1051,7 @@ mod tests {
         let f: crate::fixture::Fixture = serde_json::from_str(&text).unwrap();
         assert!(f.tools.iter().any(|t| t == "heimdalld"));
         assert!(f.file(&format!("/usr/lib/systemd/system/{UNIT}")).is_some());
-        assert!(f.file(POLICY).is_some(), "a Heimdall that switches holds itself");
+        assert!(f.file(POLICY).is_some(), "a Heimdall with `respond on|off`");
         assert_eq!((f.file(SWITCH), f.file(RECORDS)), (None, None), "off, nothing held");
         assert!(f.answer("systemctl", &["is-active", UNIT]).is_some());
     }
@@ -1214,9 +1060,9 @@ mod tests {
     fn without_heimdall_the_group_is_not_there() {
         let ctx = egui::Context::default();
         assert_eq!(draw(&mut panel(State::default()), &ctx, vec![]), Vec::<String>::new(), "not even its title");
-        // an older Heimdall: installed, without the holds, which it says
+        // an old Heimdall: installed, without the holds or their switch, which it says
         let texts = draw(&mut panel(State { heimdall: true, ..State::default() }), &ctx, vec![]);
-        assert!(texts.iter().any(|t| t == "This Heimdall has no holds"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "This Heimdall is too old for holds"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == SWITCH_TITLE || t == "Release"), "{texts:?}");
     }
 }

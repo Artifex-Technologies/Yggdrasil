@@ -11,7 +11,8 @@
 # pressed, and Wi-Fi & Network), the first page's title and its rows, a row that opens a page as a button named by its title,
 # the window's own buttons, that no control on the pages visited is left without a name, that a reader's click on Wi-Fi &
 # Network and on a page's row opens that page, and that an on/off switch is a toggle button named after its row whose state
-# a reader's click flips; that Appearance's layouts are radio buttons named after them, macOS-style checked, and that a
+# a reader's click flips; that Date & Time's search, zoom buttons and time zones are named, the zone in use
+# selected; that Appearance's layouts are radio buttons named after them, macOS-style checked, and that a
 # reader's click on Windows-style chooses it (the test's own panel.conf) and brings the Taskbar page in place of Top bar and
 # dock, whose edges, alignment (Left and Centre on a bottom taskbar), lock and auto-hide are named with their states; that
 # Storage's Free up space, opened by its name (storage:cleanup), has a check box for each kind it finds in the test's own home
@@ -61,6 +62,10 @@ mkdir -p "$W/home/.cache/thumbnails/large" "$W/home/.local/share/Trash/files" "$
 echo preview > "$W/home/.cache/thumbnails/large/a.png"
 echo draft > "$W/home/.local/share/Trash/files/Draft.odt"
 printf '[Trash Info]\nPath=%s\nDeletionDate=2025-12-03T10:00:00\n' "$W/home/Draft.odt" > "$W/home/.local/share/Trash/info/Draft.odt.trashinfo"
+# the time zone in use: there is no system bus to ask for it (a stand-in that knows `show` alone)
+mkdir "$W/bin"
+printf '#!/bin/sh\n[ "$1" = show ] && printf "Timezone=America/New_York\\nNTP=yes\\n"\n' > "$W/bin/timedatectl"
+chmod +x "$W/bin/timedatectl"
 S=unix:path=$W/bus
 # an array, not a function: a program started in the background with it has its own pid in $! (a function would run in a
 # subshell of its own, and killing that subshell would leave the program running)
@@ -127,8 +132,8 @@ ctl() { "${in_test[@]}" "$comp" ctl --socket "$ctl_sock" "$@"; }
 # a screen reader is running: accessibility is on before Settings starts
 bus set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
 # drawn in software: Mesa's llvmpipe through EGL, no GPU (as the compositor's own Settings test)
-"${in_test[@]}" USER=example WAYLAND_DISPLAY="$sock" LIBGL_ALWAYS_SOFTWARE=1 __EGL_VENDOR_LIBRARY_FILENAMES="$mesa" \
-    WGPU_BACKEND=gl "$settings" > "$W/settings.log" 2>&1 &
+"${in_test[@]}" PATH="$W/bin:/usr/bin" USER=example WAYLAND_DISPLAY="$sock" LIBGL_ALWAYS_SOFTWARE=1 \
+    __EGL_VENDOR_LIBRARY_FILENAMES="$mesa" WGPU_BACKEND=gl "$settings" > "$W/settings.log" 2>&1 &
 settings_pid=$!
 pids+=($!)
 drawn=""
@@ -173,7 +178,11 @@ check "the first page's rows" grep -qxE ' +label "Software Update"' "$W/tree"
 check "a row that opens a page, a button named by its title" grep -qxE ' +button "About"( - .*)? actions=click' "$W/tree"
 check "the window's close button" grep -qxE ' +button "Close"( - Close)? actions=click' "$W/tree"
 # a control a reader can click but not name: a node with an action and an empty name (a scroll bar's is empty everywhere)
-unnamed() { ! grep -E '^ *[a-z ]+ ""( - .*)?( \[[a-z,]+\])? actions=' "$1" | grep -v '^ *scroll bar ' | grep -q .; }
+# (a slider's value and range stand before its actions; an entry, a combo box or a slider needs its name without one too)
+unnamed() {
+    ! grep -E '^ *(entry|password text|combo box|slider) ""' "$1" | grep -q . &&
+        ! grep -E '^ *[a-z ]+ ""( - .*)?( \[[a-z,]+\])?( value=[^ ]+ range=[^ ]+)? actions=' "$1" | grep -v '^ *scroll bar ' | grep -q .
+}
 check "no control without a name on the first page" unnamed "$W/tree"
 # a reader's click on a sidebar row is the same as one with the mouse: the page opens
 walk --press "Wi-Fi & Network" 2>> "$W/walk.log"
@@ -187,6 +196,20 @@ walk --press "About" 2>> "$W/walk.log"
 walk_until "$W/tree3" ' +label "General  ›  About"'
 check "a reader's click on a page's row opens that page" grep -qxE ' +label "General  ›  About"' "$W/tree3"
 check "no control without a name on About" unnamed "$W/tree3"
+# Date & Time: the shared time-zone picker's search, zoom buttons and list
+walk --press "General" 2>> "$W/walk.log"
+walk_until "$W/dates" ' +button "Date & Time"( - .*)? actions=click'
+walk --press "Date & Time" 2>> "$W/walk.log"
+walk_until "$W/dates" ' +entry "Search time zones"( - .*)?( actions=.*)?'
+check "Date & Time's search over the time zones, named" grep -qxE ' +entry "Search time zones" actions=click' "$W/dates"
+check "its Zoom in" grep -qxE ' +button "Zoom in" actions=click' "$W/dates"
+check "its Zoom out, off at the whole world" grep -qxE ' +button "Zoom out"' "$W/dates"
+check "the zones, a list" grep -qxE ' +list box "Time zones"' "$W/dates"
+check "a zone, an item named after it, its offset, cities and time the description, the one in use selected" \
+    grep -qxE ' +list item "Eastern Time [^"]*" - UTC-0[45]:00 · .*New York.* · [0-9]+:[0-9]+ \[selected\] actions=click' "$W/dates"
+one_zone() { [ "$(grep -cE '^ +list item .*\[selected\]' "$1")" = 1 ]; }
+check "and no other" one_zone "$W/dates"
+check "no control without a name on Date & Time" unnamed "$W/dates"
 # an on/off switch: a toggle button named after its row, pressed when on; a reader's click flips it (High contrast: the
 # test's own settings file only, the debug build changes nothing else)
 walk --press "Accessibility" 2>> "$W/walk.log"

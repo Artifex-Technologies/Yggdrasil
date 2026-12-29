@@ -59,4 +59,4 @@ Lightweight (a few text files and one small cursor set, nothing running), stable
 - A light variant exists but has had much less use than the dark one; check it before relying on it.
 - GTK 4 programs that do not use libadwaita get GTK's own shapes in Yggdrasil's colours; the system theme file has the usual grounds and the default purple. A changed accent reaches them through `~/.config/gtk-4.0/gtk.css`, which GTK 4 loads after the theme; a colour scheme's grounds do not, since GTK's theme names them as numbers.
 - In one program (pavucontrol) the volume slider's knob is not visible; a plain GTK 4 slider is fine.
-- Whether the login screen (`yggdrasil-greeter` under greetd) shows the Yggdrasil cursors has not been checked (the system-wide default pointer is Adwaita).
+- Whether the login screen (`yggdrasil-greeter` under greetd) shows the Yggdrasil cursors has not been checked (everyone's session gets `Yggdrasil` from `environment.d`; a program outside a session, like the login screen, gets what `/usr/share/icons/default` names, which is Arch's Adwaita).

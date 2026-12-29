@@ -19,7 +19,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use eframe::egui::{self, RichText};
 use yggdrasil_ui::theme::Palette;
 
-use crate::holds_ui::{self, Outcome, Root, RootStep, HEIMDALLD};
+use crate::holds_ui::{self, Outcome, Root, HEIMDALLD};
 use crate::ui;
 
 /// The switch: Heimdall's NetworkManager drop-in (root's, readable by all).
@@ -52,8 +52,8 @@ pub fn is_on() -> bool {
 }
 
 /// `heimdalld dns-names on|off`.
-pub fn switch_step(on: bool) -> RootStep {
-    RootStep { argv: vec![HEIMDALLD.into(), "dns-names".into(), if on { "on" } else { "off" }.into()], input: None }
+pub fn switch_step(on: bool) -> Vec<String> {
+    vec![HEIMDALLD.into(), "dns-names".into(), if on { "on" } else { "off" }.into()]
 }
 
 /// Runs the switch and says how it ended.
@@ -166,8 +166,8 @@ mod tests {
 
     #[test]
     fn the_switch_runs_heimdalld_dns_names_through_pkexec() {
-        assert_eq!(switch_step(true).argv, ["/usr/bin/heimdalld", "dns-names", "on"]);
-        assert_eq!(switch_step(false).argv, ["/usr/bin/heimdalld", "dns-names", "off"]);
+        assert_eq!(switch_step(true), ["/usr/bin/heimdalld", "dns-names", "on"]);
+        assert_eq!(switch_step(false), ["/usr/bin/heimdalld", "dns-names", "off"]);
         for on in [true, false] {
             let (dir, root) = stand_in(&format!("ok-{on}"), 0, "");
             let o = set_switch(&root, on);
