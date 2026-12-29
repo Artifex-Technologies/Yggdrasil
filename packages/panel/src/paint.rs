@@ -352,6 +352,49 @@ pub fn stroke_rounded(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, 
     }
 }
 
+/// A long rounded bar with its edge on an empty picture: the same as `fill_rounded` and `stroke_rounded` one after the other, but only
+/// its two ends are drawn. What is between them is one line of pixels across the bar, over and over.
+pub fn long_bar(pix: &mut Pixmap, (x, y, w, h): (f32, f32, f32, f32), r: f32, ground: Rgba, edge: (f32, Rgba)) {
+    let draw = |pix: &mut Pixmap, dx: f32, dy: f32| {
+        fill_rounded(pix, x - dx, y - dy, w, h, r, ground);
+        stroke_rounded(pix, x - dx, y - dy, w, h, r, edge.0, edge.1);
+    };
+    let (wide, high) = (pix.width() as usize, pix.height() as usize);
+    let along = w > h;
+    // the pixels of an end, and where the second one starts
+    let cap = (r + edge.0).ceil() as usize + 2;
+    let (from, to, all) = if along { (x, x + w, wide) } else { (y, y + h, high) };
+    let (first, last) = ((from - edge.0).floor().max(0.0) as usize, ((to + edge.0).ceil().max(0.0) as usize).min(all));
+    let second = last.saturating_sub(cap);
+    if first + 2 * cap >= second {
+        return draw(pix, 0.0, 0.0);
+    }
+    let end = |at: usize| {
+        let mut p = if along { Pixmap::new(cap as u32, high as u32) } else { Pixmap::new(wide as u32, cap as u32) }?;
+        if along {
+            draw(&mut p, at as f32, 0.0);
+        } else {
+            draw(&mut p, 0.0, at as f32);
+        }
+        Some(p)
+    };
+    let (Some(one), Some(two)) = (end(first), end(second)) else { return };
+    let (one, two) = (one.data().as_chunks::<4>().0, two.data().as_chunks::<4>().0);
+    let data = pix.data_mut().as_chunks_mut::<4>().0;
+    if along {
+        for ((line, one), two) in data.chunks_exact_mut(wide).zip(one.chunks_exact(cap)).zip(two.chunks_exact(cap)) {
+            line[first..first + cap].copy_from_slice(one);
+            line[first + cap..second].fill(one[cap - 1]);
+            line[second..last].copy_from_slice(two);
+        }
+    } else {
+        for (at, line) in data.chunks_exact_mut(wide).enumerate().take(last).skip(first) {
+            let (end, row) = if at >= second { (two, at - second) } else { (one, (at - first).min(cap - 1)) };
+            line.copy_from_slice(&end[row * wide..][..wide]);
+        }
+    }
+}
+
 /// A ring segment: from the top, clockwise, `frac` of the way round (1.0 is the whole circle).
 pub fn stroke_arc(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, width: f32, frac: f32, c: Rgba) {
     let frac = frac.clamp(0.0, 1.0);
@@ -543,6 +586,12 @@ impl Icons {
     #[cfg(test)]
     pub fn none() -> Icons {
         Icons { themes: vec![], ..Icons::new() }
+    }
+
+    /// An icon of a test's own.
+    #[cfg(test)]
+    pub fn put(&mut self, name: &str, size: u32, pix: Pixmap) {
+        self.cached((name.into(), size), |_| Some(pix));
     }
 
     /// A number that changes when files appear in, or leave, the icon folders of the packs in use (looked at every 4 s only when
@@ -840,6 +889,74 @@ pub fn draw_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32) {
     dst.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
 }
 
+/// A square picture made smaller, or larger, to `size` with its corner at `x`, `y`: neither has to be whole pixels, so something that
+/// moves and grows does it evenly. Fast, for a picture for each frame, and good down to half the size.
+pub fn draw_sized(dst: &mut Pixmap, src: &Pixmap, x: f32, y: f32, size: f32) {
+    // along one axis, for each pixel: the two of the picture that it lies between, how near it is to the second, and how much of
+    // it the picture covers (both of 256)
+    let axis = |from: f32, wide: u32, have: u32| -> Vec<(usize, usize, usize, u32, u32)> {
+        let last = have as f32 - 1.0;
+        let pixels = from.floor().max(0.0) as usize..((from + size).ceil().max(0.0) as usize).min(wide as usize);
+        let of = pixels.map(|p| {
+            let at = ((p as f32 + 0.5 - from) * have as f32 / size - 0.5).clamp(0.0, last);
+            let covers = (p as f32 + 1.0).min(from + size) - (p as f32).max(from);
+            let near = ((at - at.floor()) * 256.0) as u32;
+            (p, at as usize, (at as usize + 1).min(last as usize), near, (covers * 256.0) as u32)
+        });
+        of.collect()
+    };
+    if size < 1.0 || src.width() == 0 || src.height() == 0 {
+        return;
+    }
+    let (across, down) = (axis(x, dst.width(), src.width()), axis(y, dst.height(), src.height()));
+    let (wide, have) = (dst.width() as usize, src.width() as usize);
+    let from = src.data().as_chunks::<4>().0;
+    let to = dst.data_mut().as_chunks_mut::<4>().0;
+    // a line of the picture between two of its rows
+    let mut between = vec![0u64; have];
+    for (py, row, below, v, covers_y) in down {
+        let (row, below) = (&from[row * have..][..have], &from[below * have..][..have]);
+        for ((mix, a), b) in between.iter_mut().zip(row).zip(below) {
+            *mix = lanes::mix(lanes::of(*a), lanes::of(*b), v);
+        }
+        let line = &mut to[py * wide..][..wide];
+        for &(px, a, b, h, covers_x) in &across {
+            let mut ink = lanes::mix(between[a], between[b], h);
+            let covers = (covers_x * covers_y) >> 8;
+            if covers < 256 {
+                ink = lanes::mix(0, ink, covers);
+            }
+            line[px] = match (ink >> 48) as u32 {
+                255 => lanes::pixel(ink),
+                // (a colour is never brighter than its alpha, so the sum stays within its lane)
+                alpha => lanes::pixel(ink + lanes::mix(lanes::of(line[px]), 0, alpha + (alpha >> 7))),
+            };
+        }
+    }
+}
+
+/// The four bytes of a pixel, worked on together: each in a lane of 16 bits.
+mod lanes {
+    const BYTES: u64 = 0x00ff_00ff_00ff_00ff;
+
+    pub fn of(pixel: [u8; 4]) -> u64 {
+        let p = u64::from(u32::from_le_bytes(pixel));
+        let p = (p | p << 16) & 0x0000_ffff_0000_ffff;
+        (p | p << 8) & BYTES
+    }
+
+    pub fn pixel(lanes: u64) -> [u8; 4] {
+        let p = (lanes | lanes >> 8) & 0x0000_ffff_0000_ffff;
+        ((p | p >> 16) as u32).to_le_bytes()
+    }
+
+    /// Between two, `near` of 256 toward the second.
+    pub fn mix(a: u64, b: u64, near: u32) -> u64 {
+        let near = u64::from(near);
+        ((a * (256 - near) + b * near + 0x0080_0080_0080_0080) >> 8) & BYTES
+    }
+}
+
 /// A picture whole in a square of `size`, in its middle.
 fn fitted(src: &Pixmap, size: u32) -> Option<Pixmap> {
     let mut pm = Pixmap::new(size, size)?;
@@ -1039,6 +1156,57 @@ mod accent_tests {
 #[cfg(test)]
 mod resize_tests {
     use super::*;
+
+    #[test]
+    fn a_long_bar_is_a_rounded_one() {
+        let (ground, edge) = ((30, 30, 40, 150), (255, 255, 255, 40));
+        for (x, y, w, h) in [
+            (0.5, 0.5, 599.0, 67.0),
+            (12.3, 20.5, 480.6, 55.0),
+            (0.5, 10.7, 67.0, 480.2),
+            (1.0, 40.0, 598.0, 66.0),
+            (30.0, 20.0, 80.0, 70.0),
+        ] {
+            for s in [1.0, 1.5] {
+                let [mut a, mut b] = [(); 2].map(|()| Pixmap::new(600, 600).unwrap());
+                long_bar(&mut a, (x, y, w, h), 17.6, ground, (s, edge));
+                fill_rounded(&mut b, x, y, w, h, 17.6, ground);
+                stroke_rounded(&mut b, x, y, w, h, 17.6, s, edge);
+                let off = a.data().iter().zip(b.data()).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(off <= Some(2), "{x}, {y}, {w} x {h}: {off:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_drawn_at_any_size_and_place_is_whole() {
+        let mut src = Pixmap::new(64, 64).unwrap();
+        src.fill(color((200, 100, 50, 255)));
+        for (x, y, size) in [(10.0, 10.0, 64.0), (10.25, 3.5, 40.0), (0.0, 0.0, 33.3), (-8.0, 70.0, 60.0), (20.0, 20.0, 90.0)] {
+            let mut pix = Pixmap::new(100, 100).unwrap();
+            draw_sized(&mut pix, &src, x, y, size);
+            for (px, py) in (0..100u32).flat_map(|y| (0..100u32).map(move |x| (x, y))) {
+                let p = pix.pixel(px, py).unwrap();
+                let inside = |p: u32, from: f32| p as f32 >= from && p as f32 + 1.0 <= from + size;
+                let outside = |p: u32, from: f32| p as f32 + 1.0 <= from || p as f32 >= from + size;
+                if inside(px, x) && inside(py, y) {
+                    assert_eq!((p.red(), p.green(), p.blue(), p.alpha()), (200, 100, 50, 255), "{px}, {py} of {size} at {x}, {y}");
+                } else if outside(px, x) || outside(py, y) {
+                    assert_eq!(p.alpha(), 0, "{px}, {py} of {size} at {x}, {y}");
+                }
+            }
+        }
+        // at its own size and on whole pixels it is the picture itself, over what is there
+        let mut half = Pixmap::new(8, 8).unwrap();
+        half.fill(color((255, 0, 0, 128)));
+        let [mut a, mut b] = [(); 2].map(|()| Pixmap::new(20, 20).unwrap());
+        for p in [&mut a, &mut b] {
+            p.fill(color((0, 0, 255, 255)));
+        }
+        draw_sized(&mut a, &half, 5.0, 6.0, 8.0);
+        draw_pixmap(&mut b, &half, 5, 6);
+        assert!(a.data().iter().zip(b.data()).all(|(a, b)| a.abs_diff(*b) <= 1));
+    }
 
     #[test]
     fn a_thin_line_fades_instead_of_vanishing_and_flat_colour_stays() {

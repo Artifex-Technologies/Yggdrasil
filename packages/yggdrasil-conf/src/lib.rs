@@ -317,6 +317,9 @@ pub struct PanelConf {
     pub dock_icon: u32,
     /// How far the dock floats off the screen edge, in pixels (0 = right on the edge).
     pub dock_gap: u32,
+    /// How large the dock's icon under the pointer gets, in percent of its size at rest; its neighbours fall away from it (100 =
+    /// nothing grows).
+    pub dock_grow: u32,
     /// The dock reserves no room and stays away until the pointer reaches its edge (the macOS-style layout's `taskbar_autohide`).
     pub dock_autohide: bool,
     pub start_theme: StartTheme,
@@ -390,6 +393,7 @@ impl Default for PanelConf {
             dock_pos: DockPos::Bottom,
             dock_icon: 44,
             dock_gap: 4,
+            dock_grow: 150,
             dock_autohide: false,
             start_theme: StartTheme::Windows,
             clock_24h: true,
@@ -427,6 +431,8 @@ impl Default for PanelConf {
 pub const DOCK_ICON_MIN: u32 = 32;
 pub const DOCK_ICON_MAX: u32 = 72;
 pub const DOCK_GAP_MAX: u32 = 40;
+/// How large the icon under the pointer can get, in percent.
+pub const DOCK_GROW_MAX: u32 = 200;
 
 fn mode(v: &str) -> Option<ColorMode> {
     match v {
@@ -491,6 +497,7 @@ impl PanelConf {
                     }
                 }
                 "clock_24h" => c.clock_24h = !matches!(v, "no" | "false" | "off" | "0"),
+                "dock_grow" => c.dock_grow = num.unwrap_or(c.dock_grow).clamp(100, DOCK_GROW_MAX),
                 "dock_autohide" => c.dock_autohide = matches!(v, "yes" | "true" | "on" | "1"),
                 "dock_gap" => c.dock_gap = num.unwrap_or(c.dock_gap).min(DOCK_GAP_MAX),
                 "dock_opacity" => c.dock_opacity = num.unwrap_or(c.dock_opacity).min(100),
@@ -539,7 +546,7 @@ impl PanelConf {
     }
 
     /// Every setting as the file has it: its key and its value.
-    fn keys(&self) -> [(&'static str, String); 38] {
+    fn keys(&self) -> [(&'static str, String); 39] {
         let yes_no = |on: bool| if on { "yes".to_string() } else { "no".to_string() };
         [
             ("layout", self.layout.as_str().into()),
@@ -550,6 +557,7 @@ impl PanelConf {
             ("dock_pos", self.dock_pos.edge().as_str().into()),
             ("dock_icon", self.dock_icon.to_string()),
             ("dock_gap", self.dock_gap.to_string()),
+            ("dock_grow", self.dock_grow.to_string()),
             ("dock_autohide", yes_no(self.dock_autohide)),
             ("clock_24h", yes_no(self.clock_24h)),
             ("start_theme", if self.start_theme == StartTheme::Folders { "folders".into() } else { "windows".into() }),
@@ -686,6 +694,7 @@ mod tests {
             dock_pos: DockPos::Right,
             dock_icon: 60,
             dock_gap: 0,
+            dock_grow: 175,
             dock_autohide: true,
             start_theme: StartTheme::Folders,
             clock_24h: false,
