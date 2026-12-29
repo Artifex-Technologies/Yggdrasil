@@ -37,6 +37,7 @@ pub mod scheme;
 pub mod secure_boot;
 pub mod shortcuts;
 pub mod signs;
+pub mod start_picture;
 pub mod tiling;
 pub mod timezone;
 pub mod tools;

@@ -196,19 +196,6 @@ pub fn numlock_at_start(conf: &InputConf, file: &std::path::Path) -> bool {
     }
 }
 
-/// Keeps Num Lock's state in `file` for Remember (a failure is reported, the state is not worth stopping for).
-pub fn remember_numlock(file: &std::path::Path, on: bool) {
-    let write = || -> std::io::Result<()> {
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(file, if on { "on\n" } else { "off\n" })
-    };
-    if let Err(e) = write() {
-        eprintln!("yggdrasil-compositor: Num Lock's state could not be kept in {}: {e}", file.display());
-    }
-}
-
 /// The lights a keyboard gets for a state of the locks (libinput's mask: all three are sent, so the others are put right too).
 pub fn lights(leds: smithay::input::keyboard::LedState) -> smithay::reexports::input::Led {
     use smithay::reexports::input::Led;

@@ -24,6 +24,43 @@ fn places_file(dir: &std::path::Path) -> PathBuf {
     dir.join("home/.local/state/yggdrasil/window-places")
 }
 
+/// The file is written by a thread of its own: soon after the window closed.
+fn kept(comp: &Compositor, want: &str) {
+    comp.wait(10, &format!("the file to hold {want:?}"), |c| std::fs::read_to_string(places_file(&c.dir)).is_ok_and(|t| t == want));
+}
+
+/// Nothing was written that should not be.
+fn still_kept(comp: &Compositor, want: &str) {
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(std::fs::read_to_string(places_file(&comp.dir)).unwrap(), want);
+}
+
+/// The disk stands still (here a pipe nobody reads in place of the file that is written): the compositor draws and answers all the
+/// same, and the place is written once the disk goes on (YGG-464).
+#[test]
+fn a_disk_that_stands_still_holds_nothing_up() {
+    let _l = limit(60, "a place kept on a disk that stands still");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let pipe = places_file(&comp.dir).with_file_name("window-places.tmp");
+    std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let mut c = comp.connect();
+    let w = c.window("test.editor", "Notes");
+    c.draw(&w, (640, 480), BLUE);
+    let at = settle(&comp, &mut c, &w, "Notes", BLUE).rect();
+    close(&comp, &mut c, w, "Notes");
+    for _ in 0..20 {
+        let asked = Instant::now();
+        comp.must("frames");
+        c.roundtrip();
+        assert!(asked.elapsed() < Duration::from_secs(1), "it waited {:?} for the disk", asked.elapsed());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!places_file(&comp.dir).exists(), "nothing is written yet");
+    let said = std::fs::read_to_string(&pipe).unwrap();
+    assert_eq!(said, format!("test.editor\t{}\t{}\t{}\t{}\n", at.0, at.1, at.2, at.3));
+}
+
 /// Draw a window again at the size the compositor last gave it, until it is listed at that size.
 fn settle(comp: &Compositor, c: &mut Client, w: &Window, title: &str, argb: u32) -> WinInfo {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -72,7 +109,7 @@ fn a_programs_window_comes_back_where_its_last_one_closed() {
     comp.must(&format!("place {} 100 120 700 500", id_of(&comp, "Notes")));
     assert_eq!(settle(&comp, &mut c, &w, "Notes", BLUE).rect(), (100, 120, 700, 500));
     close(&comp, &mut c, w, "Notes");
-    assert_eq!(std::fs::read_to_string(places_file(&comp.dir)).unwrap(), "test.editor\t100\t120\t700\t500\n");
+    kept(&comp, "test.editor\t100\t120\t700\t500\n");
 
     // its next window opens there, at that size
     let w = c.window("test.editor", "Notes");
@@ -85,19 +122,19 @@ fn a_programs_window_comes_back_where_its_last_one_closed() {
     assert_eq!(comp.windows().into_iter().find(|i| i.title == "Find").unwrap().rect(), (650, 366, 300, 200));
     // ...and closing it keeps nothing: the program still has a window
     close(&comp, &mut c, find, "Find");
-    assert_eq!(std::fs::read_to_string(places_file(&comp.dir)).unwrap(), "test.editor\t100\t120\t700\t500\n");
+    still_kept(&comp, "test.editor\t100\t120\t700\t500\n");
 
     // a maximized window's place is not kept
     comp.must(&format!("maximize {} on", id_of(&comp, "Notes")));
     settle(&comp, &mut c, &w, "Notes", BLUE);
     close(&comp, &mut c, w, "Notes");
-    assert_eq!(std::fs::read_to_string(places_file(&comp.dir)).unwrap(), "test.editor\t100\t120\t700\t500\n");
+    still_kept(&comp, "test.editor\t100\t120\t700\t500\n");
 
     // nor one smaller than 120 x 80 (the session's limit)
     let tiny = c.window("test.tiny", "Tiny");
     c.draw(&tiny, (100, 60), YELLOW);
     close(&comp, &mut c, tiny, "Tiny");
-    assert_eq!(std::fs::read_to_string(places_file(&comp.dir)).unwrap(), "test.editor\t100\t120\t700\t500\n");
+    still_kept(&comp, "test.editor\t100\t120\t700\t500\n");
 }
 
 #[test]
@@ -120,11 +157,8 @@ fn places_kept_before_are_used_kept_clear_of_the_bar_and_skipped_off_screen() {
     // (both windows are the same program here, one process: the first to close is not kept, as in the session)
     close(&comp, &mut c, away, "Away");
     close(&comp, &mut c, under, "Under");
-    assert_eq!(
-        std::fs::read_to_string(places_file(&comp.dir)).unwrap(),
-        "test.away\t5000\t5000\t600\t400\ntest.under\t200\t32\t600\t400\n",
-        "the last one kept again, in the session's form"
-    );
+    // the last one kept again, in the session's form
+    kept(&comp, "test.away\t5000\t5000\t600\t400\ntest.under\t200\t32\t600\t400\n");
 }
 
 #[test]
@@ -148,8 +182,7 @@ fn a_kept_place_too_big_for_the_screen_is_made_to_fit_and_dialogs_are_not_kept()
     assert_eq!(settle(&comp, &mut c, &dialog, "Trust", YELLOW).rect(), (490, 276, 300, 200));
     // ...and closing it keeps nothing: its program still has a window
     close(&comp, &mut c, dialog, "Trust");
-    let file = || std::fs::read_to_string(places_file(&comp.dir)).unwrap();
-    assert_eq!(file(), "test.code\t50\t20\t1208\t806\ntest.dialog\t10\t10\t500\t300\n");
+    still_kept(&comp, "test.code\t50\t20\t1208\t806\ntest.dialog\t10\t10\t500\t300\n");
     // a window that opens bigger than the screen gets the free room less the gap
     let wide = c.window("test.code", "Wide");
     c.draw(&wide, (1500, 900), BLUE);
@@ -157,7 +190,7 @@ fn a_kept_place_too_big_for_the_screen_is_made_to_fit_and_dialogs_are_not_kept()
     close(&comp, &mut c, wide, "Wide");
     // the program's last window closes: kept at the size it has now
     close(&comp, &mut c, main, "Main");
-    assert_eq!(file(), "test.code\t36\t40\t1208\t672\ntest.dialog\t10\t10\t500\t300\n");
+    kept(&comp, "test.code\t36\t40\t1208\t672\ntest.dialog\t10\t10\t500\t300\n");
 }
 
 /// The tiling file as Settings > Displays writes it (yggdrasil_conf::tiling::set_outputs).

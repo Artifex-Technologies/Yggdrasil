@@ -58,6 +58,7 @@ mod saver;
 mod sizes;
 mod spelling;
 mod starkey;
+mod start_picture;
 mod sys;
 mod sysupdate;
 mod tools_ui;
@@ -1078,6 +1079,8 @@ struct App {
     /// Appearance > Top bar and dock (Taskbar in the Windows-style layout): the bar add-ons (id, name, shown), read when the page
     /// is first shown.
     bar_addons: Option<Vec<(String, String, bool)>>,
+    /// The start button's own picture, on the same page (start_picture.rs).
+    start_picture: start_picture::StartPicture,
     key_sub: KeySub,
     /// Peripherals: its Mouse and Keyboard pages (peripherals.rs).
     peri: peripherals::State,
@@ -1296,6 +1299,7 @@ impl App {
             accent_typing: false,
             accent_pick: None,
             bar_addons: None,
+            start_picture: Default::default(),
             app_sub: app_sub_from(&start_sub()),
             // `yggdrasil-settings keyboard:shortcuts`, and the old `yggdrasil-settings shortcuts`, open the list itself
             key_sub: if start_sub() == "shortcuts" || std::env::args().nth(1).is_some_and(|a| a.eq_ignore_ascii_case("shortcuts")) {
@@ -3861,6 +3865,11 @@ impl App {
             if let Some((id, shown)) = toggled {
                 self.change(ctx, move || yggdrasil_conf::bar_hidden::set(&id, !shown));
             }
+        }
+        if self.app_sub != AppSub::Bar {
+            self.start_picture.opens();
+        } else {
+            ui::group(ui, pal, Some("Start button"), |ui| self.start_picture.row(ui, pal));
         }
         if self.app_sub == AppSub::Bar {
             ui::group(ui, pal, Some("Start menu"), |ui| {

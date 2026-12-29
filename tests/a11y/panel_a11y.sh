@@ -6,7 +6,8 @@
 # (at-spi2-core's bus launcher and registry), switches accessibility on as a screen reader does, sends it a notification and
 # reads the tree from the registry's desktop down (walk_atspi.py). It checks that the bar has the start button, the first
 # desktop, the clock (which opens the calendar), the notifications button and the test's own add-on; the dock its pinned app and
-# the trash; the pop-up and the kept list the notification; every button the "click" action; that a reader's click on the
+# the trash; the pop-up and the kept list the notification; every button the "click" action; that the countdown before a
+# restart is told with the time left and how to stop it (YGG-652); that a reader's click on the
 # start button opens the start menu; that the reader's focus follows the arrow keys along Fylgja's section titles; that
 # Fylgja's Wallpaper section lists its pictures, the one in use as "current"; that a question which waits for an answer has its
 # buttons in the kept list, where a reader's click answers it at once, and the keyboard once it was there to be read
@@ -47,12 +48,15 @@ python3 -I -c 'import dbus' 2> /dev/null || { echo "panel_a11y.sh: needs python-
 
 # short: a socket's path must fit in 108 bytes
 W=$(mktemp -d "${TMPDIR:-/tmp}/ygg-a11y.XXXXXX")
-mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/home/.local/share/applications" "$W/input" "$W/proc" "$W/addons"
+mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/home/.local/share/applications" "$W/input" "$W/proc" "$W/addons" "$W/bin"
+# nothing here ends a session or the computer: the program the panel asks for it only notes that it was asked
+printf '#!/bin/sh\necho "$@" >> "%s"\n' "$W/logout-asked" > "$W/bin/yggdrasil-logout"
+chmod +x "$W/bin/yggdrasil-logout"
 chmod 0700 "$W/run"
 S=unix:path=$W/bus
 # an array, not a function: a program started in the background with it has its own pid in $! (a function would run in a
 # subshell of its own, and killing that subshell would leave the program running)
-in_test=(env -i PATH=/usr/bin LANG=C.UTF-8 HOME="$W/home" XDG_RUNTIME_DIR="$W/run" DBUS_SESSION_BUS_ADDRESS="$S"
+in_test=(env -i PATH="$W/bin:/usr/bin" LANG=C.UTF-8 HOME="$W/home" XDG_RUNTIME_DIR="$W/run" DBUS_SESSION_BUS_ADDRESS="$S"
     DBUS_SYSTEM_BUS_ADDRESS="unix:path=$W/no-system-bus" GSETTINGS_BACKEND=memory)
 bus() { "${in_test[@]}" busctl --address="$S" "$@"; }
 # the test's processes still running: they carry its runtime folder
@@ -400,6 +404,31 @@ check "a network in reach, with its state" quick 'button "Library Guest, open, s
 check "one joined before" quick 'button "Cafe Corner, secured, joined before, signal 52%" - Joins it actions=click'
 check "the page's switch" quick 'button "Wi-Fi, on, connected to Example Home" - Turns Wi-Fi off actions=click'
 ctl key Escape > /dev/null
+
+# the countdown before a restart (YGG-652), as Agora asks for it: told with the way to stop it, the focus where Enter goes
+restart() { bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel Restart > /dev/null; }
+told() { grep -qE '^      label "The computer restarts in 30 seconds. Press Escape to cancel, or Enter to restart now."' "$W/tree"; }
+no_countdown() { ! grep -qF 'Restart?' "$W/tree"; }
+restart
+check "the countdown before a restart says the time left and how to stop it" tree_until told
+check "as a question over everything" grep -qxF '    alert "Restart?" - Open programs are asked to close first, so they can save.' "$W/tree"
+sed -n '/"Restart?"/,$p' "$W/tree"
+check "its Cancel" grep -qxF '      button "Cancel" actions=click' "$W/tree"
+check "its button that goes ahead" grep -qxF '      button "Restart now" actions=click' "$W/tree"
+until_true on_row 'button "Restart now"'
+check "the reader's focus where Enter goes (${reader:-nothing})" [ "$reader" = 'button "Restart now"' ]
+told_again() { grep -qE '^      label "The computer restarts in less than 20 seconds' "$W/tree"; }
+for _ in $(seq 60); do walk > "$W/tree" 2> /dev/null && told_again && break; sleep 0.2; done
+check "the time left is told again as it gets short" told_again
+ctl key Escape > /dev/null
+check "Escape stops it" tree_until no_countdown
+until_true on_row ""
+check "no focus left in the panel then (${reader:-nothing})" [ -z "$reader" ]
+restart
+check "asked again it counts anew" tree_until told
+walk --press "Cancel"
+check "a reader's click on Cancel stops it" tree_until no_countdown
+check "nothing was asked to restart" [ ! -e "$W/logout-asked" ]
 
 running() { kill -0 "$panel_pid" 2> /dev/null; }
 check "the panel is still running" running

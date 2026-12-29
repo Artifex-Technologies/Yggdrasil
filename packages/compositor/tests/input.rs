@@ -102,6 +102,11 @@ fn numlock_file(comp: &Compositor) -> std::path::PathBuf {
     numlock_file_in(&comp.dir)
 }
 
+/// The file is written by a thread of its own: soon after the key.
+fn kept(comp: &Compositor, want: &str) {
+    comp.wait(10, "the state kept", |c| std::fs::read_to_string(numlock_file(c)).is_ok_and(|t| t == want));
+}
+
 #[test]
 fn num_lock_is_on_at_the_start_and_the_key_turns_it_off_and_on() {
     let _l = limit(60, "num lock on");
@@ -141,18 +146,17 @@ fn remember_keeps_num_lock_across_a_restart() {
     let first = Compositor::start_with(&["--size", "800x600"], conf);
     assert_eq!(first.must("leds"), ["num=on caps=off scroll=off"]);
     first.must("key numlock");
-    let kept = std::fs::read_to_string(numlock_file(&first)).expect("the state is kept");
-    assert_eq!(kept.trim(), "off");
+    kept(&first, "off\n");
     // the next start, in a session whose state folder holds that file
     let second = Compositor::start_with(&["--size", "800x600"], |dir| {
         conf(dir);
         let file = numlock_file_in(dir);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, kept).unwrap();
+        std::fs::write(file, "off\n").unwrap();
     });
     assert_eq!(second.must("leds"), ["num=off caps=off scroll=off"], "left off, it starts off");
     second.must("key numlock");
-    assert_eq!(std::fs::read_to_string(numlock_file(&second)).unwrap().trim(), "on");
+    kept(&second, "on\n");
 }
 
 #[test]
@@ -177,7 +181,7 @@ fn a_new_keyboard_layout_keeps_num_lock_and_remember_does_not_keep_it_off() {
     comp.must("key numlock");
     comp.must("keyboard us");
     assert_eq!(comp.must("leds"), ["num=off caps=off scroll=off"]);
-    assert_eq!(std::fs::read_to_string(numlock_file(&comp)).unwrap().trim(), "off");
+    kept(&comp, "off\n");
 }
 
 fn numlock_file_in(dir: &std::path::Path) -> std::path::PathBuf {
