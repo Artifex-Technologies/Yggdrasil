@@ -391,6 +391,9 @@ pub struct App {
     /// A modifier key with a tap binding went down and nothing else was pressed since (its key code and what letting go does):
     /// Super on its own opens the start menu, Ctrl on its own is a tap of Find my mouse.
     pub tap: Option<(u32, Action)>,
+    /// The panel hears of a tap of Super on its connection to the control socket (control.rs); how many it is to be told of.
+    pub panel_hears: bool,
+    pub start_asked: u8,
     /// The key of a repeating binding held down now (its code and a number of its own: the repeat timer of an older press stops).
     repeating: Option<(u32, u64)>,
     repeat_serial: u64,
@@ -695,6 +698,9 @@ impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for App {
         }
     }
 }
+
+/// Opens the start menu, or closes it, for a panel that does not listen to the compositor.
+pub const START: &str = "yggdrasil-panelctl start";
 
 impl App {
     /// The seat takes a virtual keyboard's keymap (the configured one kept); one that sent none types with the configured one.
@@ -1378,6 +1384,8 @@ impl App {
                 b
             },
             tap: None,
+            panel_hears: false,
+            start_asked: 0,
             repeating: None,
             repeat_serial: 0,
             peek: vec![],
@@ -2516,7 +2524,7 @@ impl App {
         }
     }
 
-    fn spawn(&self, cmd: &str) {
+    pub fn spawn(&self, cmd: &str) {
         // /bin/sh by its path: the commands are looked up on the compositor's PATH by the shell (the tests give one of stand-ins)
         let mut c = std::process::Command::new("/bin/sh");
         crate::plain_signals(&mut c);
@@ -2560,7 +2568,9 @@ impl App {
         match action {
             Action::None => {}
             // the panel's own actions through its command (yggdrasil-panelctl), as the session binds them
-            Action::ToggleStart => self.spawn("yggdrasil-panelctl start"),
+            // (at the end of this pass of the loop, control.rs: a shell and two programs would take their time)
+            Action::ToggleStart if self.panel_hears => self.start_asked = self.start_asked.saturating_add(1),
+            Action::ToggleStart => self.spawn(START),
             Action::Clipboard => self.spawn("yggdrasil-clipboard"),
             Action::Assistant => self.spawn("yggdrasil-panelctl ask-press"),
             Action::Calendar => self.spawn("yggdrasil-panelctl calendar"),

@@ -103,6 +103,34 @@ fn settle(comp: &Compositor, c: &mut Client, w: &Window, app_id: &str, argb: u32
     }
 }
 
+/// YGG-627: Super opens and closes the start menu with no program in between (there is none on the compositor's PATH), and locking
+/// closes an open menu.
+#[test]
+fn super_reaches_the_panel_without_a_program_and_the_lock_closes_its_menu() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "Super and the panel");
+    let comp = Compositor::start_env(&["--size", "1280x800"], &[("PATH", "/nowhere")], |_| {});
+    let bus = Bus::start(&comp.dir);
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+    let open = |c: &Compositor| c.focus().starts_with("layer\tyggdrasil-popup\t");
+    let shut = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").is_none();
+    for key in ["super", "rsuper"] {
+        comp.must(&format!("key {key}"));
+        wait_for(&comp, &mut p, 10, "the start menu", open);
+        comp.must(&format!("key {key}"));
+        wait_for(&comp, &mut p, 10, "the start menu closed", shut);
+    }
+    comp.must("key super");
+    wait_for(&comp, &mut p, 10, "the start menu again", open);
+    let mut l = Locker::ask(&comp);
+    l.until_told();
+    wait_for(&comp, &mut p, 10, "the menu closed by the lock", shut);
+    l.unlock(&comp);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(shut(&comp), "it stays closed: {}", p.log());
+}
+
 #[test]
 fn the_panel_draws_its_bar_dock_and_wallpaper_and_windows_keep_clear_of_them() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
