@@ -2859,6 +2859,7 @@ mod tests {
             fstype: s(fs),
             label: s(""),
             efi,
+            recovery: None,
             mounted: false,
             fs_free,
             ntfs: None,
@@ -3056,6 +3057,7 @@ mod tests {
             label: s(""),
             efi: false,
             mounted: false,
+            recovery: None,
             fs_free: None,
             ntfs: None,
         };

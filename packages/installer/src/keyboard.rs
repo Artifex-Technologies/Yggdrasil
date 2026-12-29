@@ -440,6 +440,7 @@ mod tests {
                 label: String::new(),
                 efi: false,
                 mounted: false,
+                recovery: None,
                 fs_free: None,
                 ntfs: None,
             };

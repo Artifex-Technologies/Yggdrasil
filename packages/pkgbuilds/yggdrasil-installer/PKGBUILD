@@ -20,7 +20,8 @@ depends=('gcc-libs' 'glibc' 'polkit' 'systemd'
 optdepends=('grub: an OS on GRUB lists it in its own image, 2.14 or later (its luks2 opens the password'"'"'s Argon2id key slot)'
             'e2fsprogs: ext4 for partitions chosen by hand'
             'xfsprogs: XFS for partitions chosen by hand'
-            'flatpak: browsers from Flathub on the Browsers page')
+            'flatpak: browsers from Flathub on the Browsers page'
+            'udisks2: the log saved on a USB drive that is not open yet')
 makedepends=('cargo')
 options=('!lto')
 

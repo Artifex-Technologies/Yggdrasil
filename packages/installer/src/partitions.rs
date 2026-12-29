@@ -49,6 +49,8 @@ pub struct Part {
     pub fstype: String,
     pub label: String,
     pub efi: bool,
+    /// Whether its type says that it is a recovery partition; None when its type is not known.
+    pub recovery: Option<bool>,
     pub mounted: bool,
     /// The free bytes on its FAT file system, when the install program could read them (`--disks` runs as the live user, who
     /// cannot read disks: then None, and the install's step 1 reads them as root).
@@ -325,7 +327,7 @@ impl Manual {
 
 /// A partition of Windows' own: NTFS (not its small recovery partition) or BitLocker.
 fn windows_part(p: &Part) -> bool {
-    matches!(p.fstype.as_str(), "ntfs" | "BitLocker") && matches!(holds(p), Holds::Named(..))
+    matches!(p.fstype.as_str(), "ntfs" | "BitLocker") && matches!(holds(p), Holds::Named(..)) && !named_recovery(p)
 }
 
 /// Whether the disk holds Windows (YGG-66), as lsblk shows it to the live user, who cannot look inside a partition: a GPT disk
@@ -534,16 +536,23 @@ enum Holds {
     Nothing,
 }
 
+/// Whether its name says that it is a recovery partition: a maker's own can have the type of any other.
+fn named_recovery(p: &Part) -> bool {
+    p.label.to_lowercase().contains("recovery")
+}
+
 fn holds(p: &Part) -> Holds {
     let label = p.label.trim();
     if p.efi {
         return Holds::Short("EFI");
     }
-    let recovery = label.to_lowercase().contains("recovery");
+    if p.recovery == Some(true) {
+        return Holds::Short("Recovery");
+    }
     match p.fstype.as_str() {
         "swap" => Holds::Short("swap"),
-        // Windows' recovery partition: named so, or a small unnamed NTFS partition beside Windows
-        "ntfs" if recovery || (label.is_empty() && p.size < 2 * GB) => Holds::Short("Recovery"),
+        // of no known type: named so, or a small unnamed NTFS partition beside Windows
+        "ntfs" if p.recovery.is_none() && (named_recovery(p) || (label.is_empty() && p.size < 2 * GB)) => Holds::Short("Recovery"),
         // the 16 MB reserved partition Windows makes, BIOS boot partitions: no file system, small
         "" if p.size < GB => Holds::Nothing,
         "" => Holds::Named(format!("unknown data ({})", size_text(p.size)), p.size),
@@ -935,6 +944,7 @@ mod tests {
             label: String::new(),
             efi,
             mounted: false,
+            recovery: None,
             fs_free: None,
             ntfs: None,
         };
@@ -971,6 +981,7 @@ mod tests {
             label: label.into(),
             efi,
             mounted: false,
+            recovery: None,
             fs_free: None,
             ntfs: None,
         };

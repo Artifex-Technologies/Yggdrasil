@@ -282,6 +282,8 @@ pub struct Fake {
     /// the live system's pacman-init.service has finished (its keyring is whole)
     pub live_keyring: bool,
     pub fs: HashMap<String, String>,
+    /// the types of partitions as lsblk says them, by path, where they are not the ones by `efi`
+    pub types: HashMap<String, String>,
     pub installed: Vec<String>,
     pub groups: Vec<String>,
     /// argv prefixes that fail (inside the new system: the program's own argv)
@@ -445,6 +447,7 @@ impl Fake {
             in_ram: false,
             live_keyring: false,
             fs: HashMap::new(),
+            types: HashMap::new(),
             installed: ["vivaldi", "firefox"].iter().map(|s| s.to_string()).collect(),
             groups: ["users", "wheel", "audio"].iter().map(|s| s.to_string()).collect(),
             fail: vec![],
@@ -633,7 +636,12 @@ impl Fake {
                             ("partlabel", Py::None),
                             (
                                 "parttype",
-                                s(if q.efi { "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" } else { "0fc63daf-8483-4772-8e79-3d69d8477de4" }),
+                                match self.types.get(&path) {
+                                    Some(t) if t.is_empty() => Py::None,
+                                    Some(t) => s(t),
+                                    None if q.efi => s("c12a7328-f81f-11d2-ba4b-00a0c93ec93b"),
+                                    None => s("0fc63daf-8483-4772-8e79-3d69d8477de4"),
+                                },
                             ),
                             ("partn", int(q.n as i128)),
                             ("pttype", s(&d.table)),

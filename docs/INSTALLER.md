@@ -177,8 +177,8 @@ Each disk's row has its model and size and, under them, what tells it from anoth
 is connected (lsblk's transport: NVMe, SATA, USB, ...), "removable" when it is, and what is on it, the biggest first and the small
 system partitions after them: `/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI`. A partition is named by its label,
 else by what its file system says (NTFS or BitLocker: Windows; ext4, btrfs, XFS and the like: Linux; LUKS: Encrypted; APFS:
-macOS; FAT and exFAT: Data), with the file system and size; an NTFS partition labelled "recovery" or an unlabelled one under
-2 GB is Recovery; the EFI partition and swap are named alone; a partition without a file system under 1 GB (the reserved
+macOS; FAT and exFAT: Data), with the file system and size; a recovery partition is told by its type (Windows' on GPT, 0x27 on MBR), and
+where the type is not known an NTFS partition labelled "recovery" or an unlabelled one under 2 GB is one; the EFI partition and swap are named alone; a partition without a file system under 1 GB (the reserved
 partition Windows makes) is left out, a bigger one is "unknown data". A disk with nothing on it is "empty".
 
 How to install is chosen for the person only on an empty disk (Erase). When the disk holds anything (Windows, BitLocker,
@@ -471,10 +471,12 @@ Rust panic's message and where it happened ("the install program stopped unexpec
 line there. A panic inside the install itself is caught by the program and comes as `ERROR unexpected: ...`. The reason on the
 failure page can be selected and copied.
 
-"Save the log", on the failure page and on Done, lists where the log can go: the removable drives mounted for writing (USB, or
-a disk the kernel calls removable, such as an SD card; read from `/proc/self/mountinfo` and `/sys/dev/block`), by their
-folder's name, then the home folder (on the live system it is in memory until the computer restarts). The list is read again
-every 2 seconds: a USB drive plugged in shows up once it is opened (click the notification that comes when it is plugged in).
+"Save the log", on the failure page and on Done, lists where the log can go: the removable drives (USB, or a disk the kernel calls
+removable, such as an SD card; `/sys/dev/block`), by their name, then the home folder (on the live system it is in memory until
+the computer restarts). The list is read again every 2 seconds, so a drive plugged in while it is open shows up. A drive that is
+open (mounted for writing, `/proc/self/mountinfo`) is written to as it is. One that is not (from lsblk, on a thread of its own;
+FAT, exFAT, and NTFS) is opened with udisks2 when it is chosen and closed again after, and the page then says that it can be taken
+out. The medium the system started from, the disk that is installed onto, and EFI partitions are not offered.
 Clicking a place writes the whole log there as `installer.log`, or `installer-2.log` and so on when there is one (none is
 overwritten, no link is followed), on a thread of its own and written through to the drive, so it can be taken out once the
 page says "Saved as ...".
@@ -483,7 +485,9 @@ Tested with a stand-in for the program (a shell that reads the plan, says a step
 101, run as the window runs the real one): the failure page shows the panic's message and the button, the saved file holds the
 standard output, standard error and window lines and not the plan's password, and a second save does not overwrite the first
 (`a_panic_is_shown_and_the_log_with_standard_error_can_be_saved`); a panic read in today's and the older format
-(`a_panic_is_read_from_standard_error`); the places from a sample mount table (`places_to_save_the_log`); the bounds
+(`a_panic_is_read_from_standard_error`); the places from a sample mount table (`places_to_save_the_log`) and from
+sample lsblk output (`drives_that_are_not_open_are_offered`), a drive opened and closed with a stand-in for udisksctl
+(`a_drive_is_opened_for_the_log_and_closed_again`); the bounds
 (`the_log_is_bounded`).
 
 ### Closing the window while it installs
