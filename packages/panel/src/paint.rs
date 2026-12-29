@@ -297,12 +297,23 @@ fn letter_tile_for(accent: Rgba) -> (Rgba, Rgba) {
 pub fn refresh_colours() -> bool {
     let look = yggdrasil_conf::appearance::load();
     let scheme = tones::set_scheme(look.scheme);
-    let changed = |i: usize, [r, g, b]: [u8; 3]| {
+    let changed = |i: usize, accent: [u8; 3]| {
+        let [r, g, b] = with_text(accent);
         let packed = u32::from_be_bytes([0, r, g, b]);
         ACCENT_RGB[i].swap(packed, std::sync::atomic::Ordering::Relaxed) != packed
     };
     let accents = [look.accent(), look.accent_on(true)];
     accents.into_iter().enumerate().fold(scheme, |any, (i, a)| changed(i, a) || any)
+}
+
+/// The accent as the panel draws it: a colour on which neither white nor near-black reads at 4.5:1 (Red with white: 4.28) is a touch
+/// darker, until white does.
+pub fn with_text(accent: [u8; 3]) -> [u8; 3] {
+    use yggdrasil_conf::contrast::{ratio, text_on, STATUS};
+    (0..=20)
+        .map(|i| accent.map(|v| (f32::from(v) * (1.0 - i as f32 / 100.0)).round() as u8))
+        .find(|c| ratio(text_on(*c), *c) >= STATUS)
+        .unwrap_or(accent)
 }
 
 /// The icon pack chosen in Settings > Appearance > Icons (None: Liki).

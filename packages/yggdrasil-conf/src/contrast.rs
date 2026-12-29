@@ -46,6 +46,11 @@ pub fn text_on(c: [u8; 3]) -> [u8; 3] {
 pub fn toward(c: [u8; 3], backs: &[[u8; 3]], min: f32) -> [u8; 3] {
     let Some(&bg) = backs.first() else { return c };
     let to = if ratio(bg, [0, 0, 0]) < ratio(bg, [255, 255, 255]) { [255, 255, 255] } else { [0, 0, 0] };
+    mixed_to(c, to, backs, min).unwrap_or(to)
+}
+
+/// `toward`, with the way it goes (`to`: white or black) said; None when it does not get there.
+pub fn mixed_to(c: [u8; 3], to: [u8; 3], backs: &[[u8; 3]], min: f32) -> Option<[u8; 3]> {
     (0..=20)
         .map(|i| {
             let k = i as f32 / 20.0;
@@ -53,7 +58,6 @@ pub fn toward(c: [u8; 3], backs: &[[u8; 3]], min: f32) -> [u8; 3] {
             [m(c[0], to[0]), m(c[1], to[1]), m(c[2], to[2])]
         })
         .find(|x| backs.iter().all(|b| ratio(*x, *b) >= min))
-        .unwrap_or(to)
 }
 
 #[cfg(test)]

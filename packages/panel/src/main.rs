@@ -58,6 +58,7 @@ mod taskbar;
 mod tones;
 mod tray;
 mod trayui;
+mod under;
 mod updated;
 mod voicewave;
 mod wallpaper;
@@ -989,6 +990,23 @@ impl State {
             return s.fscale;
         }
         self.outputs.get(&s.output).map(|o| o.scale).unwrap_or(1).max(1) as f32
+    }
+
+    /// How dark and how bright it is under the bar, the dock or the taskbar; nothing else that is drawn lets the wallpaper through.
+    fn under(&self, surf: &Surf) -> under::Under {
+        let c = &self.model.conf;
+        let (edge, over_windows) = match surf.kind {
+            Kind::Bar { .. } => (TaskbarEdge::Top, false),
+            Kind::Dock => (c.dock_pos.edge(), c.dock_autohide),
+            Kind::Taskbar => (c.taskbar_edge, c.taskbar_autohide),
+            _ => return under::Under::NOTHING,
+        };
+        if over_windows {
+            return under::Under::ANYTHING;
+        }
+        let thick = if edge.vertical() { surf.w } else { surf.h } as f32 * self.buffer_scale_of(surf);
+        let wall = self.surfs.iter().find(|s| s.kind == Kind::Wallpaper && s.output == surf.output);
+        wall.and_then(|s| s.stamp.as_ref()).map_or(under::Under::NOTHING, |s| s.edges.under(edge, thick.ceil() as u32))
     }
 
     /// How much bigger a surface's content is drawn for Settings > Accessibility's text size (`paint::zoom`): the bar, the
@@ -5359,6 +5377,7 @@ impl State {
         k.add((surf.kind, size, scales, surf.w, surf.h, m.dark, tones::in_use()));
         // (high contrast and reduce motion are among the settings)
         k.add((paint::accent(255), paint::night_accent(255), self.assets.fonts.id, self.assets.icons.id, &m.conf));
+        k.add(self.under(surf));
         match surf.kind {
             Kind::Confirm => _ = k.add((self.confirm, self.confirm_at, surf.hover)),
             Kind::Finder => _ = k.add(self.finder.as_ref().map(|f| (f.x, f.y, self.now.at.saturating_duration_since(f.start)))),
@@ -5473,6 +5492,7 @@ impl State {
     /// the painters ask about with `paint::over`.
     fn paint_surface(&mut self, i: usize, pix: &mut Pixmap, bs: f32, s: f32) -> Vec<Hit> {
         let (kind, hover, slide) = (self.surfs[i].kind, self.surfs[i].hover, self.fy_slide());
+        under::set(self.under(&self.surfs[i]));
         let mut start_scroll: Option<(i32, i32)> = None;
         let hits = match kind {
             Kind::Confirm => match self.confirm {

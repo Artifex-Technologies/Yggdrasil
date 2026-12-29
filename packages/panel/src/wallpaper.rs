@@ -27,17 +27,25 @@ use yggdrasil_conf::wallfacts::Facts;
 use yggdrasil_conf::wallpapers::Light;
 use yggdrasil_daylight::Day;
 
+use crate::under::Edges;
+
 /// A picture in its light, and the size it is made for in the screen's own points.
 pub type Key = (Pick, u32, u32);
 
 /// What a thread tells the panel.
 pub enum News {
     /// A finished picture: rows of blue, green, red and alpha.
-    Ready(Key, File, After),
+    Ready(Key, Filled, After),
     /// A file that cannot be shown, and why.
     Bad(Pick, String),
     /// The game that runs (its process), if one does.
     Game(Option<u32>),
+}
+
+/// A finished picture in shared memory, and how dark and how bright it is along its edges.
+pub struct Filled {
+    file: File,
+    edges: Box<Edges>,
 }
 
 /// A picture file as it was read.
@@ -96,7 +104,7 @@ impl Job {
                     let _others = self.more.wait_timeout_while(self.now(), OTHERS, |now| now.todo.is_empty());
                 }
                 let Some(size) = self.next() else { break };
-                let Some(file) = make(&source, size, &|| !self.now().todo.contains(&size))? else { continue };
+                let Some(made) = make(&source, size, &|| !self.now().todo.contains(&size))? else { continue };
                 let mut now = self.now();
                 if let Some(i) = now.todo.iter().position(|s| *s == size) {
                     now.todo.remove(i);
@@ -104,7 +112,7 @@ impl Job {
                     if debug() {
                         eprintln!("yggdrasil-panel: wallpaper made: {} x {} of {}", size.0, size.1, self.pick.path);
                     }
-                    let _ = tell.send(News::Ready((self.pick.clone(), size.0, size.1), file, source.after()));
+                    let _ = tell.send(News::Ready((self.pick.clone(), size.0, size.1), made, source.after()));
                 }
             }
             Ok(())
@@ -135,7 +143,7 @@ impl Source {
 }
 
 /// The picture in shared memory, `w` x `h` points; None when `stop` said so.
-fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<Option<File>, String> {
+fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<Option<Filled>, String> {
     let memory = || -> std::io::Result<(File, memmap2::MmapMut)> {
         // (the name all the panel's pictures have: the leak watch goes by it)
         let file = File::from(rustix::fs::memfd_create(c"yggdrasil-panel", rustix::fs::MemfdFlags::CLOEXEC)?);
@@ -162,7 +170,8 @@ fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<
             true
         }
     };
-    Ok(done.then_some(file))
+    let edges = done.then(|| Box::new(Edges::of(&map, w, h)));
+    Ok(edges.map(|edges| Filled { file, edges }))
 }
 
 /// A picture's small copy for the notch, with round corners: cut as its text file says, if that says anything of it, else drawn as
@@ -346,7 +355,7 @@ pub struct Walls {
     read: Arc<ReadFile>,
     job: Option<Arc<Job>>,
     /// The pictures the screens show, kept so that a surface made again (a game ends, a screen comes back) has its own at once.
-    ready: Vec<(Key, File)>,
+    ready: Vec<(Key, Filled)>,
     /// A picture has come: what no screen shows any more can go.
     tidy: bool,
     /// The file that could not be shown, and whether to try it again all the same.
@@ -401,11 +410,11 @@ impl Walls {
                 self.lights.played(game, &mut self.pick);
                 None
             }
-            News::Ready(key, file, after) => {
+            News::Ready(key, made, after) => {
                 of(&key.0)?.now().sent.retain(|s| *s != (key.1, key.2));
                 self.bad = None;
                 self.lights.made(&after, &key.0);
-                self.ready.push((key, file));
+                self.ready.push((key, made));
                 self.tidy = true;
                 let new = after.fault.is_some() && after.fault != self.fault;
                 self.fault = after.fault;
@@ -460,13 +469,13 @@ impl Walls {
             if there.is_none_or(|(k, _)| k.0 != pick) && !waits && !missing.contains(points) {
                 missing.push(*points);
             }
-            let Some((key, file)) = there else { continue };
+            let Some((key, made)) = there else { continue };
             // (one whose news was on its way when another was chosen does not take the place of what is up)
             if key.0 != pick && surf.stamp.as_ref().is_some_and(|s| s.key.0 != key.0) {
                 continue;
             }
             if surf.stamp.as_ref().is_none_or(|s| s.key != *key || s.size != (surf.w, surf.h)) {
-                surf.show(shm, qh, key, file);
+                surf.show(shm, qh, key, made);
             }
         }
         if std::mem::take(&mut self.tidy) {
@@ -488,6 +497,8 @@ pub struct Shown {
     /// The surface's size then, in logical pixels.
     size: (u32, u32),
     buffer: WlBuffer,
+    /// What the bar, the dock and the taskbar lie on.
+    pub edges: Edges,
 }
 
 impl Drop for Shown {
@@ -499,9 +510,9 @@ impl Drop for Shown {
 
 impl Surf {
     /// Shows a finished picture that was made for this surface's size.
-    fn show(&mut self, shm: &WlShm, qh: &QueueHandle<State>, key: &Key, file: &File) {
+    fn show(&mut self, shm: &WlShm, qh: &QueueHandle<State>, key: &Key, made: &Filled) {
         let (w, h) = (key.1 as i32, key.2 as i32);
-        let pool = shm.create_pool(file.as_fd(), w * h * 4, qh, ());
+        let pool = shm.create_pool(made.file.as_fd(), w * h * 4, qh, ());
         let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, Arc::default());
         pool.destroy();
         match &self.frac {
@@ -512,7 +523,7 @@ impl Surf {
         self.wl.damage_buffer(0, 0, w, h);
         self.wl.commit();
         // (the one before goes here, when this one has its place)
-        self.stamp = Some(Shown { key: key.clone(), size: (self.w, self.h), buffer });
+        self.stamp = Some(Shown { key: key.clone(), size: (self.w, self.h), buffer, edges: *made.edges });
     }
 }
 
@@ -526,8 +537,12 @@ impl State {
             ((s.w as f32 * scale).round() as u32, (s.h as f32 * scale).round() as u32)
         };
         let points: Vec<(u32, u32)> = self.surfs.iter().map(points).collect();
+        let edges = |s: &[Surf]| s.iter().map(|s| s.stamp.as_ref().map(|s| s.edges)).collect::<Vec<_>>();
+        let before = edges(&self.surfs);
         let screens = self.surfs.iter_mut().zip(points).filter(|(s, _)| s.kind == Kind::Wallpaper);
         self.walls.show(screens.collect(), &self.shm, &self.qh);
+        // (what lies on it may need another text: each looks for itself)
+        self.dirty |= edges(&self.surfs) != before;
     }
 
     /// A thread has finished a picture, or cannot. Only the wallpaper is drawn: nothing else on the screen has changed.
@@ -691,7 +706,7 @@ pub(crate) mod tests {
 
         /// The points of the picture that came last.
         pub fn pixels(&self) -> Vec<u8> {
-            points(&self.walls.ready.last().unwrap().1).into_flattened()
+            points(&self.walls.ready.last().unwrap().1.file).into_flattened()
         }
 
         /// Every thread there was has ended, and none has anything more to say.
@@ -757,7 +772,7 @@ pub(crate) mod tests {
         assert_eq!(d.hear(), None);
         d.show("a", [(&mut s, (8, 6))]);
         assert_eq!(shown(&s), Some(("a", (8, 6))));
-        assert_eq!(points(&d.walls.ready[0].1), [[b'a', b'a', b'a', 255]; 48]);
+        assert_eq!(points(&d.walls.ready[0].1.file), [[b'a', b'a', b'a', 255]; 48]);
         d.nothing_goes_on();
     }
 
@@ -1114,7 +1129,7 @@ pub(crate) mod tests {
         for (name, data, colour) in files {
             let path = dir.file(name, &data);
             let source = read_file(path.to_str().unwrap(), &|| false).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let file = make(&source, (5, 4), &|| false).unwrap().unwrap();
+            let file = make(&source, (5, 4), &|| false).unwrap().unwrap().file;
             assert_eq!(points(&file), [colour; 20], "{name}");
         }
     }
@@ -1133,7 +1148,7 @@ pub(crate) mod tests {
         let source = read_file(path.to_str().unwrap(), &|| false).unwrap();
         // three times as large on a wide screen (64 of its columns, from 14 on), six times on an upright one (18, from 37 on)
         for ((w, h), k, left, top) in [((192, 108), 3, 14, 0), ((108, 192), 6, 37, 0)] {
-            let shown = points(&make(&source, (w, h), &|| false).unwrap().unwrap());
+            let shown = points(&make(&source, (w, h), &|| false).unwrap().unwrap().file);
             for (i, p) in shown.iter().enumerate() {
                 let (x, y) = (i as u32 % w / k + left, i as u32 / w / k + top);
                 assert_eq!(*p, [9, y as u8 * 7, x as u8 * 2, 255], "{w}x{h}: point {i}");
@@ -1183,7 +1198,7 @@ pub(crate) mod tests {
             let data: Vec<u8> = (0..pw * ph).flat_map(point).collect();
             let path = dir.file("p.png", &png_of(png::ColorType::Rgb, png::BitDepth::Eight, pw, ph, &data));
             let path = path.to_str().unwrap();
-            let made = |source: Source| points(&make(&source, (w, h), &|| false).unwrap().unwrap());
+            let made = |source: Source| points(&make(&source, (w, h), &|| false).unwrap().unwrap().file);
             let (own, drawn) = (made(read_file(path, &|| false).unwrap()), made(Source::Drawn(path.into())));
             let apart = own.as_flattened().iter().zip(drawn.as_flattened()).map(|(a, b)| a.abs_diff(*b)).max();
             assert!(apart <= Some(2), "{pw}x{ph} on {w}x{h}: up to {apart:?} steps away");
