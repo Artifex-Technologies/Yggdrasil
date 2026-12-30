@@ -90,6 +90,11 @@ fn every_control_on_every_tab_has_a_name() {
 }
 
 #[test]
+fn an_open_drop_down_closes_when_tab_leaves_it() {
+    open(Tab::Processes).drop_down_closes("Update speed");
+}
+
+#[test]
 fn a_program_is_read_out_as_its_line_shows_it() {
     let w = open(Tab::Processes);
     let paint = w.node("Paint (3)");

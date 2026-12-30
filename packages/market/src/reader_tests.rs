@@ -62,6 +62,13 @@ fn window(ctx: &egui::Context, app: &mut App, events: Vec<Vec<egui::Event>>) -> 
     nodes
 }
 
+#[test]
+fn an_open_drop_down_closes_when_tab_leaves_it() {
+    let mut app = agora();
+    app.page = Page::Sources;
+    yggdrasil_ui::testing::Window::open(app, SCREEN).drop_down_closes("Type");
+}
+
 fn pages() -> Vec<Page> {
     let detail = (0..own().len()).map(Page::Detail);
     let mut all = vec![
