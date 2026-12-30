@@ -70,6 +70,8 @@ pub enum QAct {
     Airplane,
     Accessibility,
     Saver,
+    /// Calm mode: nothing moves as a decoration.
+    Calm,
     /// The gear at its foot: Settings.
     Settings,
     MoreWifi,
@@ -464,6 +466,13 @@ fn tiles(m: &Model) -> Vec<Tile> {
             more: None,
         });
     }
+    v.push(Tile {
+        icon: "calm-mode-symbolic",
+        label: "Calm mode".into(),
+        on: m.conf.calm != yggdrasil_conf::Calm::Off,
+        act: FAct::Quick(QAct::Calm),
+        more: None,
+    });
     v.push(Tile { icon: "night-light-symbolic", label: "Night light".into(), on: snap.night, act: FAct::Night, more: None });
     v.push(Tile { icon: "weather-clear-night-symbolic", label: "Dark mode".into(), on: m.dark, act: FAct::Dark, more: None });
     v
@@ -516,7 +525,8 @@ pub fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (
     glyph(pix, s, name, (cx, cy), size / 18.0, c)
 }
 
-/// The pictures drawn here, in an 18-unit box scaled by `k`: an airplane, a person (accessibility), a leaf (the energy saver),
+/// The pictures drawn here, in an 18-unit box scaled by `k`: an airplane, a person (accessibility), a leaf (the energy saver), the
+/// sun over still water (calm mode),
 /// the circling arrow of a fresh look, a plus, a phone (the bar's network icon while a phone shares its connection, YGG-474) and a
 /// screen that goes out (the sign of a shared screen, yggdrasil_conf::signs). False for a name it does not draw.
 pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: Rgba) -> bool {
@@ -541,6 +551,14 @@ pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32,
             line(pix, &[(-6.5, -2.5), (6.5, -2.5)], 1.7);
             line(pix, &[(0.0, -2.5), (0.0, 3.0)], 1.9);
             line(pix, &[(-3.5, 8.0), (0.0, 3.0), (3.5, 8.0)], 1.7);
+        }
+        "calm-mode-symbolic" => {
+            // the sun over still water
+            let half: Vec<(f32, f32)> =
+                (0..=16).map(|i| std::f32::consts::PI * i as f32 / 16.0).map(|a| (-a.cos() * 4.6, 0.6 - a.sin() * 4.6)).collect();
+            poly(pix, &half);
+            line(pix, &[(-8.0, 3.2), (8.0, 3.2)], 1.6);
+            line(pix, &[(-4.5, 6.6), (4.5, 6.6)], 1.6);
         }
         "power-profile-power-saver-symbolic" => {
             // a leaf on a slant, and its vein
@@ -1082,6 +1100,11 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
             QAct::Airplane => (format!("Airplane mode, {}", on(q.airplane?)), String::new()),
             QAct::Accessibility => ("Accessibility".into(), "Opens Settings".into()),
             QAct::Saver => (format!("Energy saver, {}", on(q.saver?)), String::new()),
+            QAct::Calm => {
+                let calm = m.conf.calm;
+                let why = if calm == yggdrasil_conf::Calm::Saver { "Came on with the power saver" } else { "" };
+                (format!("Calm mode, {}", on(calm != yggdrasil_conf::Calm::Off)), why.into())
+            }
             QAct::Settings => ("Settings".into(), "Opens Settings".into()),
             QAct::MoreWifi => ("More Wi-Fi settings".into(), "Opens Settings".into()),
             QAct::MoreBluetooth => ("More Bluetooth settings".into(), "Opens Settings".into()),
@@ -1225,22 +1248,30 @@ mod tests {
         tests_model()
     }
 
-    /// Only what the computer has: a desktop with no Wi-Fi, Bluetooth, radios or power profiles has Accessibility, Night light and
-    /// Dark mode; a laptop has them all, the seventh on a second page.
+    /// Only what the computer has: a desktop with no Wi-Fi, Bluetooth, radios or power profiles has Accessibility, Calm mode,
+    /// Night light and Dark mode; a laptop has them all, the last two on a second page.
     #[test]
     fn the_tiles_are_what_the_computer_has() {
         let mut m = model();
         let labels = |m: &Model| tiles(m).into_iter().map(|t| t.label).collect::<Vec<_>>();
-        assert_eq!(labels(&m), ["Accessibility", "Night light", "Dark mode"]);
+        assert_eq!(labels(&m), ["Accessibility", "Calm mode", "Night light", "Dark mode"]);
         m.fylgja.snap.wifi = Some((true, "Home".into()));
         m.fylgja.snap.bt = Some((false, String::new()));
         m.fylgja.quick.airplane = Some(false);
         m.fylgja.quick.saver = Some(true);
-        assert_eq!(labels(&m), ["Home", "Bluetooth", "Airplane mode", "Accessibility", "Energy saver", "Night light", "Dark mode"]);
-        assert_eq!(tiles(&m).len().div_ceil(PER_PAGE), 2, "the seventh on a second page");
+        assert_eq!(
+            labels(&m),
+            ["Home", "Bluetooth", "Airplane mode", "Accessibility", "Energy saver", "Calm mode", "Night light", "Dark mode"]
+        );
+        assert_eq!(tiles(&m).len().div_ceil(PER_PAGE), 2, "the seventh and eighth on a second page");
         let t = tiles(&m);
         assert_eq!(t[0].more, Some(FAct::Quick(QAct::Page(Page::Wifi))));
         assert!(t[4].on, "the energy saver in use");
+        assert!(!t[5].on);
+        for calm in [yggdrasil_conf::Calm::On, yggdrasil_conf::Calm::Saver] {
+            m.conf.calm = calm;
+            assert!(tiles(&m)[5].on, "{calm:?}");
+        }
     }
 
     /// The brightness only with a backlight; the pages as tall as their rows.

@@ -380,7 +380,7 @@ with its last window. After a restart of the panel the open apps stand in the or
   and dock > Dock): the icon under the pointer is the largest, its neighbors get less, and those three places away stay as they are. The
   shelf gets longer, not thicker, and the icons stand out of it towards the middle of the screen. The growth starts and ends over 130 ms and
   follows the pointer in between; at rest nothing is drawn. The place under the pointer stays where it is, so a click hits
-  what is seen there. The room kept free of windows does not change. Nothing grows for a finger, while an app is dragged, or with Reduce motion on.
+  what is seen there. The room kept free of windows does not change. Nothing grows for a finger, while an app is dragged, or with Reduce motion or calm mode on.
 - **Its cards** (an app's menu, the list of its windows) stand beside their icon, towards the middle of the screen on every edge, and
   stay on the screen. The pointer can cross from the icon to the card without closing it.
 
@@ -476,7 +476,7 @@ size.
   next). In it the tiles, six to a page and more behind the dots at the right (the wheel turns them too): Wi-Fi and Bluetooth
   (a click switches them, the arrow opens their page; the Wi-Fi tile is named after the network joined), Airplane mode (every
   radio, as the airplane key does), Accessibility (Settings > Accessibility), Energy saver (power-profiles-daemon's power
-  saver), Night light and Dark mode; then the brightness (a laptop's own screen) and the volume (its speaker mutes, its arrow
+  saver), Calm mode, Night light and Dark mode; then the brightness (a laptop's own screen) and the volume (its speaker mutes, its arrow
   opens the Sound output page), and at its foot the battery's level and a gear for Settings. Anything this computer does not
   have is left out, never greyed out: no Wi-Fi or Bluetooth adapter, no radio switch, no power profiles, no backlight, no sound
   server, no battery. **Wi-Fi page**: the switch, the networks in reach (strength, a lock on a secured one, the one joined
@@ -488,6 +488,12 @@ size.
   themselves) and the brightness, the radios, the power profile, and the networks or the devices while their page shows; nothing
   is read while it is closed. The status button's sound icon follows the volume as the volume pop-up hears it change, without
   looking.
+- **Calm mode** (YGG-699; quick settings, Fylgja's Controls and Settings > Accessibility): decorations that move stand still. It
+  has no list of its own: whatever slides, grows, fades or plays asks `PanelConf::still`, which is Reduce motion or calm mode, so
+  anything new that moves follows both. `calm` in panel.conf is `off`, `on` (by hand) or `saver`: the panel (`calm.rs`) hears on
+  the system bus when the power saver comes into use and turns it on, and off again with the saver; a switch turned by hand
+  stays until the saver's next change, and Reduce motion is never touched. `calm_with_saver = no` keeps the two apart. Nothing is
+  asked again and again, and a daemon that does not run is not started.
 - **The notification centre** (`packages/panel/src/centre.rs`): the date and time button opens it beside the taskbar as quick
   settings opens (above a bottom taskbar, beside a side one, below a top one); so do Super+N (as Win+N) and the panel's
   `ToggleCalendar` on D-Bus. A second click, Escape or a click elsewhere closes it. Two cards, in Windows 11's arrangement:

@@ -33,9 +33,9 @@ pub fn zoom(c: &yggdrasil_conf::PanelConf) -> f32 {
     (f32::from(c.text_scale) / 100.0).clamp(1.0, ZOOM_MAX)
 }
 
-/// Takes up high contrast and reduce motion from `c`.
+/// Takes up high contrast and reduce motion (or calm mode) from `c`.
 pub fn set_access(c: &yggdrasil_conf::PanelConf) {
-    ACCESS.with(|a| a.set((c.high_contrast, c.reduce_motion)));
+    ACCESS.with(|a| a.set((c.high_contrast, c.still())));
 }
 
 /// High contrast is on: the panel is black and white (whatever the style), its accent brightened to read at 7:1 on black.
@@ -72,7 +72,7 @@ pub fn asking<R>(draw: impl FnOnce() -> R) -> (R, Vec<Asked>) {
     (r, ASKED.take().unwrap_or_default())
 }
 
-/// Reduce motion is on: what slides or grows is shown at its end at once.
+/// Reduce motion or calm mode is on: what slides or grows is shown at its end at once.
 pub fn reduce_motion() -> bool {
     ACCESS.with(|a| a.get().1)
 }

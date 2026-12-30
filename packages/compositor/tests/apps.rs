@@ -1799,9 +1799,11 @@ fn the_screensaver_shows_the_chosen_scene() {
         }
         sum.map(|n| n * 9000 / (p.w * p.h))
     };
-    for (scene, still) in [("characters", false), ("shore", false), ("moon", false), ("aurora", false), ("moon", true)] {
+    let stills = ["reduce_motion = yes\n", "calm = saver\n"];
+    for (scene, set) in [("characters", ""), ("shore", ""), ("moon", ""), ("aurora", ""), ("moon", stills[0]), ("moon", stills[1])] {
+        let still = !set.is_empty();
         std::fs::write(conf.join("idle.conf"), format!("mode = act\nscreensaver = 60\nscene = {scene}\n")).unwrap();
-        std::fs::write(conf.join("panel.conf"), if still { "reduce_motion = yes\n" } else { "" }).unwrap();
+        std::fs::write(conf.join("panel.conf"), set).unwrap();
         let mut p = App::start_with(&comp, &bin, None, &[("YGGDRASIL_SPLASH_STATS", "1")], &["--screensaver"]);
         wait_for(&comp, &mut p, 60, scene, there);
         std::thread::sleep(Duration::from_secs(3));
@@ -1812,7 +1814,7 @@ fn the_screensaver_shows_the_chosen_scene() {
         let [sand, other, grey] = colours(&two);
         eprintln!("{scene}, still {still}: sand {sand} other {other} grey {grey}");
         let differs = (0..one.h).any(|y| (0..one.w).any(|x| one.at(x, y) != two.at(x, y)));
-        assert_eq!(differs, !still, "{scene}: it moves, but for Reduce motion");
+        assert_eq!(differs, !still, "{scene}: it moves, but for Reduce motion and calm mode");
         match scene {
             "shore" => assert!(sand > 5 && other > 5, "sand and sea: {sand} {other}"),
             "moon" => assert!(sand == 0 && grey > 15 && grey > 2 * other, "black and white: {sand} {other} {grey}"),
@@ -4427,7 +4429,7 @@ fn quick_settings_opens_beside_the_taskbar_with_its_pages() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
     let _l = limit(120, "quick settings");
     let comp = Compositor::start_with(&["--size", "1600x900"], |dir| {
-        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nlayout = windows\n").unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "calm = on\nlayout = windows\n").unwrap();
         std::fs::write(dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
     });
     let bus = Bus::start(&comp.dir);

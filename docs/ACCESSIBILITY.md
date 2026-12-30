@@ -66,7 +66,8 @@ whatever the style and the bar's and dock's opacity: opaque black pills and card
 for the levels of the egui apps' high contrast (text and dim text 7:1, lines 3:1, status colours 4.5:1; one check for all of
 them, `yggdrasil_conf::contrast`), the accent brightened until it reads at 7:1 on black with black or white on it, tiles and
 buttons outlined. Reduce motion: Fylgja is open or gone at once (no slide, also when a finger lets go of it), and the voice
-island appears and goes without growing. The panel takes up a change as panel.conf is written (its inotify watch; nothing
+island appears and goes without growing. Calm mode (the switch below it, and in quick settings) does the same without touching
+Reduce motion, and comes on with the power saver ([PANEL.md](PANEL.md)). The panel takes up a change as panel.conf is written (its inotify watch; nothing
 polls): high contrast and reduce motion at the next frame, a new text size by asking the compositor for the new sizes (an open
 menu closes). The lock screen draws with the signed-in account's own text size and high contrast (LOCKSCREEN.md). Proof: in
 packages/panel, `the_bars_text_is_drawn_bigger_with_the_text_size` (the bar drawn at 150 %: the clock's lettering 1.5 times as

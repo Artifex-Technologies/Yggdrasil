@@ -292,6 +292,30 @@ impl ColorFilter {
     }
 }
 
+/// Calm mode: every decoration that moves stands still.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Calm {
+    Off,
+    /// Turned on by hand.
+    On,
+    /// Turned on by the panel while the power saver is in use; it turns it off again.
+    Saver,
+}
+
+impl Calm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Calm::Off => "off",
+            Calm::On => "on",
+            Calm::Saver => "saver",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Calm> {
+        [Calm::Off, Calm::On, Calm::Saver].into_iter().find(|c| c.as_str() == v)
+    }
+}
+
 /// The least opaque Minos may be made, so it stays readable.
 pub const MINOS_OPACITY_MIN: u32 = 30;
 
@@ -361,8 +385,12 @@ pub struct PanelConf {
     /// Size of text and controls in the desktop's own apps, in percent (100 to 250); the panel grows up to 175, the lock screen
     /// as far as its sign-in fits.
     pub text_scale: u16,
-    /// No animations (the apps' fades and slides).
+    /// No animations (the apps' fades and slides). What moves asks `still`, which knows calm mode too.
     pub reduce_motion: bool,
+    /// Calm mode (quick settings, Settings > Accessibility).
+    pub calm: Calm,
+    /// Calm mode comes on by itself while the power saver is in use.
+    pub calm_with_saver: bool,
     /// The desktop's own apps, the panel and the lock screen in black and white with strong lines (Settings > Accessibility).
     pub high_contrast: bool,
     /// The colour filter the compositor draws the screens through (Settings > Accessibility; the compositor reads it as the
@@ -420,6 +448,8 @@ impl Default for PanelConf {
             own_wallpaper: false,
             text_scale: 100,
             reduce_motion: false,
+            calm: Calm::Off,
+            calm_with_saver: true,
             high_contrast: false,
             color_filter: ColorFilter::None,
             assistant_speaks: true,
@@ -529,6 +559,8 @@ impl PanelConf {
                 "voice_wave" => c.voice_wave = v.parse::<u8>().map(|n| n.min(2)).unwrap_or(c.voice_wave),
                 "assistant_speaks" => c.assistant_speaks = !matches!(v, "no" | "false" | "off" | "0"),
                 "reduce_motion" => c.reduce_motion = matches!(v, "yes" | "true" | "on" | "1"),
+                "calm" => c.calm = Calm::parse(v).unwrap_or(c.calm),
+                "calm_with_saver" => c.calm_with_saver = !matches!(v, "no" | "false" | "off" | "0"),
                 "high_contrast" => c.high_contrast = matches!(v, "yes" | "true" | "on" | "1"),
                 "color_filter" => c.color_filter = ColorFilter::parse(v).unwrap_or(c.color_filter),
                 "own_wallpaper" => c.own_wallpaper = matches!(v, "yes" | "true" | "on" | "1"),
@@ -554,7 +586,7 @@ impl PanelConf {
     }
 
     /// Every setting as the file has it: its key and its value.
-    fn keys(&self) -> [(&'static str, String); 41] {
+    fn keys(&self) -> [(&'static str, String); 43] {
         let yes_no = |on: bool| if on { "yes".to_string() } else { "no".to_string() };
         [
             ("layout", self.layout.as_str().into()),
@@ -588,6 +620,8 @@ impl PanelConf {
             ("own_wallpaper", yes_no(self.own_wallpaper)),
             ("text_scale", self.text_scale.to_string()),
             ("reduce_motion", yes_no(self.reduce_motion)),
+            ("calm", self.calm.as_str().into()),
+            ("calm_with_saver", yes_no(self.calm_with_saver)),
             ("high_contrast", yes_no(self.high_contrast)),
             ("color_filter", self.color_filter.as_str().into()),
             ("assistant_speaks", yes_no(self.assistant_speaks)),
@@ -627,6 +661,22 @@ impl PanelConf {
             return Ok(());
         }
         conffile::change(p, |old| conffile::set(old, HEAD, &changed, key_now))
+    }
+
+    /// Nothing moves that need not: Reduce motion or calm mode is on. Everything that slides, grows, fades or plays as a
+    /// decoration asks this.
+    pub fn still(&self) -> bool {
+        self.reduce_motion || self.calm != Calm::Off
+    }
+
+    /// The power saver came into use, or is no longer: calm mode with it, where that is wanted. What a person turned on or off
+    /// by hand stays until the next change.
+    pub fn saver_is(&mut self, on: bool) {
+        self.calm = match self.calm {
+            Calm::Off if on && self.calm_with_saver => Calm::Saver,
+            Calm::Saver if !on || !self.calm_with_saver => Calm::Off,
+            c => c,
+        };
     }
 
     /// Do not disturb turned on until turned off, or off (ending a Focus with it).
@@ -727,6 +777,8 @@ mod tests {
             own_wallpaper: true,
             text_scale: 150,
             reduce_motion: true,
+            calm: Calm::Saver,
+            calm_with_saver: false,
             high_contrast: true,
             color_filter: ColorFilter::Deuteranopia,
             assistant_speaks: false,
@@ -739,6 +791,33 @@ mod tests {
             minos_opacity: 60,
         };
         assert_eq!(PanelConf::parse(&c.to_text()), c);
+    }
+
+    #[test]
+    fn calm_mode_follows_the_power_saver_and_a_hand_goes_before() {
+        let mut c = PanelConf::default();
+        assert!(!c.still() && c.calm_with_saver);
+        c.saver_is(true);
+        assert_eq!((c.calm, c.still()), (Calm::Saver, true));
+        c.saver_is(false);
+        assert_eq!((c.calm, c.still()), (Calm::Off, false));
+        // on by hand stays on after the saver
+        c.calm = Calm::On;
+        c.saver_is(true);
+        c.saver_is(false);
+        assert_eq!(c.calm, Calm::On);
+        // not wanted with the saver: not turned on, and what the saver had turned on goes
+        c = PanelConf { calm_with_saver: false, ..PanelConf::default() };
+        c.saver_is(true);
+        assert_eq!(c.calm, Calm::Off);
+        c.calm = Calm::Saver;
+        c.saver_is(true);
+        assert_eq!(c.calm, Calm::Off);
+        // what was set before is not touched
+        c = PanelConf { reduce_motion: true, ..PanelConf::default() };
+        c.saver_is(true);
+        c.saver_is(false);
+        assert!(c.reduce_motion && c.still());
     }
 
     /// A file with a key, a word and a remark that this version does not know, two programs that read it, and each saves something

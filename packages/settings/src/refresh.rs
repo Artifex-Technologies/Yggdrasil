@@ -171,7 +171,7 @@ pub fn apply_accessibility(ctx: &egui::Context) {
     if (ctx.zoom_factor() - zoom).abs() > 0.001 {
         ctx.set_zoom_factor(zoom);
     }
-    let anim = if c.reduce_motion { 0.0 } else { 1.0 / 12.0 };
+    let anim = if c.still() { 0.0 } else { 1.0 / 12.0 };
     ctx.all_styles_mut(|s| s.animation_time = anim);
     // Settings applies its look every frame, from palettes that follow this
     let contrast = yggdrasil_ui::theme::set_high_contrast(c.high_contrast);

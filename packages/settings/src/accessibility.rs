@@ -257,6 +257,31 @@ impl App {
                     }
                 },
             );
+            let mut calm = conf.calm != yggdrasil_conf::Calm::Off;
+            let why = if conf.calm == yggdrasil_conf::Calm::Saver {
+                "On with the power saver. Decorations stand still: music bars, growing icons, moving screensavers"
+            } else {
+                "Decorations stand still: music bars, growing icons, moving screensavers. Also in quick settings"
+            };
+            ui::row(ui, pal, true, "Calm mode", Some(why), |ui| {
+                if ui::switch(ui, pal, &mut calm).changed() {
+                    conf.calm = if calm { yggdrasil_conf::Calm::On } else { yggdrasil_conf::Calm::Off };
+                    conf_changed = true;
+                    reload = true;
+                }
+            });
+            ui::row(
+                ui,
+                pal,
+                true,
+                "Calm mode with the power saver",
+                Some("Comes on by itself while the power saver is in use, and goes again with it"),
+                |ui| {
+                    if ui::switch(ui, pal, &mut conf.calm_with_saver).changed() {
+                        conf_changed = true;
+                    }
+                },
+            );
         });
         ui::group(ui, pal, Some("Login screen"), |ui| {
             let mut on = st.greeter.is_some();
