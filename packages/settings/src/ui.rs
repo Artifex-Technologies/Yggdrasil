@@ -1,7 +1,7 @@
 //! GNOME-style building blocks: rounded groups of rows ("boxed lists"), a row with a title,
 //! an optional subtitle and a control on the right, a toggle switch, and a segmented choice.
 
-use eframe::egui::{self, vec2, Color32, CornerRadius, Margin, RichText, Sense, Stroke};
+use eframe::egui::{self, vec2, AtomExt, Color32, CornerRadius, Margin, RichText, Sense, Stroke};
 use yggdrasil_ui::theme::Palette;
 
 /// A titled group of rows on a raised, rounded card.
@@ -597,10 +597,15 @@ where
     line
 }
 
+/// A button's word, in the middle of it. (A button places it as the things around it are placed: in a column at its left.)
+fn in_the_middle(word: RichText) -> egui::Atom<'static> {
+    word.atom_grow(true)
+}
+
 /// A flat button in the accent colour, for the main action of a row.
 pub fn action(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(label).color(pal.on_accent()))
+        egui::Button::new(in_the_middle(RichText::new(label).color(pal.on_accent())))
             .fill(pal.accent)
             .corner_radius(CornerRadius::same(8))
             .min_size(vec2(80.0, 28.0)),
@@ -632,7 +637,8 @@ pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: crate::icons::Icon, t
 
 /// A quiet button for secondary actions.
 pub fn quiet(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(label)).fill(pal.hover).corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0)))
+    let button = egui::Button::new(in_the_middle(RichText::new(label)));
+    ui.add(button.fill(pal.hover).corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0)))
 }
 
 /// A button with `words` on it that opens a menu, whose items are in `add`. To screen readers it is named `name`, and has a menu.
@@ -924,6 +930,28 @@ pub mod headless {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A short word stands in the middle of its button in a column as in a row, and a long one makes the button as wide as it did.
+    #[test]
+    fn a_button_has_its_word_in_the_middle() {
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let long = "A label that is wider than the button's least width";
+        for button in [action, quiet] {
+            let mut rects = vec![];
+            let texts = headless::frame(&ctx, vec![], |ui| {
+                rects.clear();
+                rects.push(button(ui, &pal, "Use").rect);
+                rects.push(button(ui, &pal, long).rect);
+                rects.push(ui.add(egui::Button::new(long)).rect);
+                ui.horizontal(|ui| rects.push(button(ui, &pal, "Use").rect));
+            });
+            assert_eq!((rects.len(), texts.len()), (4, 4));
+            for (r, (word, at)) in rects.iter().zip(&texts) {
+                assert!((r.center() - at.center()).length() < 1.5, "{word}: {at:?} in {r:?}");
+            }
+            assert!(rects[0].width() >= 80.0 && (rects[1].width() - rects[2].width()).abs() < 0.5, "{rects:?}");
+        }
+    }
 
     /// The picker's field: a code typed in any form people write one is the colour; a code that is none changes nothing and
     /// goes back to the colour's own when the field is left.
