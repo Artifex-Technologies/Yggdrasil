@@ -12,6 +12,7 @@ pub mod drives;
 pub mod fileops;
 pub mod flush;
 pub mod fmt;
+pub mod folder_views;
 pub mod foldersize;
 pub mod glob;
 pub mod grouping;

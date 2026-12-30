@@ -179,30 +179,32 @@ fn sort_menu(ui: &mut egui::Ui, sort: &mut minos_core::listing::Sort) {
     }
 }
 
-fn group_menu(ui: &mut egui::Ui, st: &State, actions: &mut Vec<Action>) {
+fn group_menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions: &mut Vec<Action>) {
     ui.label(RichText::new("Group by").small());
     for g in GroupBy::ALL {
-        if ui.selectable_label(st.group == g, g.label()).clicked() {
-            actions.push(Action::SetGroup(g));
+        if ui.selectable_label(st.group_in(dir) == g, g.label()).clicked() {
+            actions.push(Action::SetGroup(pi, g));
             ui.close();
         }
     }
 }
 
-fn view_menu(ui: &mut egui::Ui, st: &State, actions: &mut Vec<Action>) {
+fn view_menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions: &mut Vec<Action>) {
+    let view = st.view_in(dir);
     ui.label(RichText::new("Layout").small());
-    if ui.selectable_label(st.view == ViewMode::Details, "Details").clicked() {
-        actions.push(Action::SetView(ViewMode::Details));
+    if ui.selectable_label(view == ViewMode::Details, "Details").clicked() {
+        actions.push(Action::SetView(pi, ViewMode::Details));
         ui.close();
     }
-    if ui.selectable_label(st.view == ViewMode::Gallery, "Gallery").clicked() {
-        actions.push(Action::SetView(ViewMode::Gallery));
+    if ui.selectable_label(view == ViewMode::Gallery, "Gallery").clicked() {
+        actions.push(Action::SetView(pi, ViewMode::Gallery));
         ui.close();
     }
-    if st.view == ViewMode::Details {
+    if view == ViewMode::Details {
         ui.separator();
         columns_menu(ui, st, &mut |c| actions.push(Action::ToggleColumn(c)));
     }
+    crate::views::menu(ui, st, dir, pi, actions);
 }
 
 /// The command bar over the list. In a narrow pane Sort, Group, the layout and the preview pane share one menu.
@@ -288,9 +290,9 @@ pub(crate) fn command_bar(
                         egui::Popup::menu(&more).show(|ui| {
                             sort_menu(ui, &mut sort);
                             ui.separator();
-                            group_menu(ui, st, actions);
+                            group_menu(ui, st, &dir, pi, actions);
                             ui.separator();
-                            view_menu(ui, st, actions);
+                            view_menu(ui, st, &dir, pi, actions);
                             ui.separator();
                             if ui.selectable_label(st.preview, "Preview pane (F3)").clicked() {
                                 actions.push(Action::TogglePreview);
@@ -301,11 +303,11 @@ pub(crate) fn command_bar(
                         if icon_button(ui, pal, Icon::Preview, "Preview pane (F3)", true, st.preview).clicked() {
                             actions.push(Action::TogglePreview);
                         }
-                        let view_icon = if st.view == ViewMode::Gallery { Icon::Grid } else { Icon::List };
+                        let view_icon = if st.view_in(&dir) == ViewMode::Gallery { Icon::Grid } else { Icon::List };
                         let view = menu_button(ui, pal, view_icon, "Layout: details or gallery", false);
-                        egui::Popup::menu(&view).show(|ui| view_menu(ui, st, actions));
-                        let group = menu_button(ui, pal, Icon::Group, "Group by", st.group != GroupBy::None);
-                        egui::Popup::menu(&group).show(|ui| group_menu(ui, st, actions));
+                        egui::Popup::menu(&view).show(|ui| view_menu(ui, st, &dir, pi, actions));
+                        let group = menu_button(ui, pal, Icon::Group, "Group by", st.group_in(&dir) != GroupBy::None);
+                        egui::Popup::menu(&group).show(|ui| group_menu(ui, st, &dir, pi, actions));
                         let sorter = menu_button(ui, pal, Icon::Sort, "Sort", false);
                         egui::Popup::menu(&sorter).show(|ui| sort_menu(ui, &mut sort));
                     }
@@ -349,8 +351,7 @@ pub(crate) fn command_bar(
         }
     }
     if sort.key != pane.sort.key || sort.descending != pane.sort.descending {
-        pane.sort = sort;
-        actions.push(Action::Reload);
+        actions.push(Action::SetSort(pi, sort));
     }
 }
 

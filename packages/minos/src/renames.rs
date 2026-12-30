@@ -203,7 +203,7 @@ impl App {
         let paths: HashSet<PathBuf> = paths.into_iter().collect();
         let shown = tab.shown();
         let items: Vec<Item> = tab
-            .order(self.st.show_hidden, self.st.group)
+            .order(self.st.show_hidden, self.st.group_in(&tab.dir()))
             .into_iter()
             .map(|i| &shown[i])
             .filter(|e| paths.contains(&e.path))

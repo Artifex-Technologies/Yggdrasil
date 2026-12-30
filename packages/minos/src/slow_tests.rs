@@ -680,7 +680,7 @@ fn with_a_slow_drive(d: &Path) {
     w.app.panes[0].cur().restart_search(&w.ctx, false);
     w.step(
         "pictures in the Gallery",
-        |w| w.act(vec![Action::SetView(ViewMode::Gallery), Action::Go(0, photos.clone())]),
+        |w| w.act(vec![Action::SetView(0, ViewMode::Gallery), Action::Go(0, photos.clone())]),
         |w| w.lists(&["a.png", "one.txt"]),
     );
     let pick = |mode: &str| Picker::from_args(&["--pick", mode, "--name", "one.txt"].map(String::from)).map(|(p, ..)| p);

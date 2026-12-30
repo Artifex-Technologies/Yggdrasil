@@ -2,7 +2,6 @@
 //! to the next file, or through those that are chosen; Space or Escape closes it. Nothing is opened, run or changed.
 
 use eframe::egui::{self, vec2, Align, Align2, Key, Layout, Modifiers, RichText};
-use minos_core::grouping::GroupBy;
 use minos_core::preview::Body;
 use minos_core::state::ViewMode;
 use std::path::PathBuf;
@@ -54,8 +53,8 @@ impl App {
 
     pub(crate) fn open_look(&mut self, ctx: &egui::Context) {
         let hidden = self.st.show_hidden;
-        let group: GroupBy = self.st.group;
         let t = self.panes[self.focus].cur();
+        let group = self.st.group_in(&t.dir());
         let among: Vec<PathBuf> = match t.selected.len() {
             0 => return,
             1 => vec![],
@@ -100,7 +99,8 @@ impl App {
     fn look_on(&mut self, on: bool, actions: &mut Vec<Action>) {
         let Some(l) = &mut self.look else { return };
         if l.among.is_empty() {
-            let gallery = self.st.view == ViewMode::Gallery;
+            let pane = &self.panes[self.focus];
+            let gallery = self.st.view_in(&pane.tabs[pane.active].dir()) == ViewMode::Gallery;
             let nav = match (gallery, on) {
                 (true, true) => Nav::Right,
                 (true, false) => Nav::Left,

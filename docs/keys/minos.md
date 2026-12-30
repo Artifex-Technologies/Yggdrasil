@@ -31,6 +31,13 @@ PageUp and PageDown scroll a text, Enter opens the file, and Space, Escape or a 
 typed to find a file, Space belongs to the name. Nothing is run or changed, and a file that is only in Proton Drive is not downloaded
 for it. Code: `src/look.rs`, `src/preview.rs`. Tests: `cargo test look_tests` in packages/minos.
 
+**A folder's own view:** the layout menu's "Own view" lets the open folder keep its layout (details or gallery), order and grouping;
+they are changed for this folder only from then on, and it opens with them, also after a restart. "Also for the folders in it" shows
+those the same way, unless one has a view of its own; in such a folder the menu names the one above it, and a change there is a change
+for all of them. Without the tick a folder is shown the usual way again. It goes with a folder that is renamed or moved in Minos, and
+it is kept in Minos's own state, never in the folder. Columns and the thumbnail size are the same everywhere. Code:
+`src/folder_views.rs` (the rule), `src/views.rs` (the menu). Tests: `cargo test view` in packages/minos.
+
 **A picture in the clipboard** (a screenshot, "Copy image" in the browser) becomes a file with Ctrl+V: a PNG in the open folder, named
 after the time ("Picture 2026-12-29 22.15.png"), and its name can be typed at once. Text in the clipboard is not made
 into a file. Ctrl+Z puts the picture in the Trash. Code: `fileops::new_picture`.

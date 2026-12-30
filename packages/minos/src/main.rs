@@ -32,6 +32,9 @@ mod trashask;
 #[cfg(test)]
 mod undo_tests;
 mod undoing;
+mod views;
+#[cfg(test)]
+mod views_tests;
 
 use diskask::DiskAsk;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, UiBuilder};
@@ -379,7 +382,7 @@ enum Action {
     CopyPath(PathBuf),
     Verify(String),
     ToggleSplit,
-    SetView(ViewMode),
+    SetView(usize, ViewMode),
     ProtonConnect,
     /// Connect goes on: whether rclone has the `proton` remote.
     ProtonStart(bool),
@@ -399,7 +402,10 @@ enum Action {
     /// The command bar's Properties (Alt+Enter): what is selected in the pane, or its folder.
     Properties(usize),
     /// The command bar's Group menu.
-    SetGroup(GroupBy),
+    SetGroup(usize, GroupBy),
+    SetSort(usize, Sort),
+    /// Whether the open folder has a view of its own (views.rs).
+    OwnView(usize, views::Own),
     /// A column of the details list shown or hidden (the layout menu's Columns, a right-click on the header).
     ToggleColumn(ListColumn),
     /// The navigation row's sidebar button.
@@ -847,7 +853,9 @@ impl TabView {
 struct Pane {
     tabs: Vec<TabView>,
     active: usize,
+    /// The order of the folder that is open, and the one of folders without an order of their own (views.rs).
     sort: Sort,
+    usual: Sort,
     watch: Option<Watch>,
     /// The folder left without a watch: it is on a drive that may stall (places::may_stall), or in an archive.
     unwatched: Option<PathBuf>,
@@ -866,7 +874,7 @@ impl Pane {
             tabs.push(TabView::unlisted(fallback, false));
         }
         let active = active.min(tabs.len() - 1);
-        let mut pane = Self { tabs, active, sort, watch: None, unwatched: None };
+        let mut pane = Self { tabs, active, sort, usual: sort, watch: None, unwatched: None };
         pane.reload(hidden, |_| true);
         pane
     }
@@ -2062,7 +2070,7 @@ fn draw_pane(
     let in_pc = places::is_virtual(&t.dir());
     let in_archive = archive::split(&t.dir()).is_some();
     let dir = t.dir();
-    let grouping::Arranged { order, heads } = t.arranged(hidden, st.group);
+    let grouping::Arranged { order, heads } = t.arranged(hidden, st.group_in(&dir));
     let TabView { entries, results, selected, anchor, .. } = t;
     let shown: &[Entry] = results.as_deref().unwrap_or(entries);
     let mut new_sort = sort;
@@ -2123,12 +2131,13 @@ fn draw_pane(
             ui.close();
         }
         ui.separator();
-        if ui.selectable_label(st.view == ViewMode::Details, "Details view").clicked() {
-            actions.push(Action::SetView(ViewMode::Details));
+        let view = st.view_in(&dir);
+        if ui.selectable_label(view == ViewMode::Details, "Details view").clicked() {
+            actions.push(Action::SetView(cx.pi, ViewMode::Details));
             ui.close();
         }
-        if ui.selectable_label(st.view == ViewMode::Gallery, "Gallery view").clicked() {
-            actions.push(Action::SetView(ViewMode::Gallery));
+        if ui.selectable_label(view == ViewMode::Gallery, "Gallery view").clicked() {
+            actions.push(Action::SetView(cx.pi, ViewMode::Gallery));
             ui.close();
         }
         if ui.button("Refresh (F5)").clicked() {
@@ -2137,7 +2146,7 @@ fn draw_pane(
         }
     });
 
-    match st.view {
+    match st.view_in(&dir) {
         ViewMode::Details => {
             // The row, not the name, takes the clicks and drags (see entry_interact below).
             let ectx = ui.ctx().clone();
@@ -2455,8 +2464,7 @@ fn draw_pane(
         }
     }
     if new_sort.key != sort.key || new_sort.descending != sort.descending {
-        actions.push(Action::Reload);
-        pane.sort = new_sort;
+        actions.push(Action::SetSort(pi, new_sort));
     }
     ui.add_space(4.0);
     // how many items and selected: the window's bottom bar (statusbar.rs)
@@ -3971,7 +3979,6 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         let hidden = self.st.show_hidden;
-        let group = self.st.group;
         let mut queue: std::collections::VecDeque<Action> = actions.into();
         while let Some(a) = queue.pop_front() {
             match a {
@@ -4108,7 +4115,8 @@ impl App {
                 }
                 Action::KeyNav(p, nav, extend) => {
                     self.focus = p;
-                    let gallery = self.st.view == ViewMode::Gallery;
+                    let dir = self.panes[p].cur().dir();
+                    let (gallery, group) = (self.st.view_in(&dir) == ViewMode::Gallery, self.st.group_in(&dir));
                     let cols =
                         if gallery { ctx.data(|d| d.get_temp::<usize>(egui::Id::unique("minos-cols"))).unwrap_or(1).max(1) } else { 1 };
                     // in the details list Left goes to the parent folder and Right into the selected folder
@@ -4170,7 +4178,7 @@ impl App {
                     buf.push_str(&typed);
                     ctx.data_mut(|d| d.insert_temp(id, (buf.clone(), now)));
                     let t = self.panes[p].cur();
-                    let order = t.order(hidden, group);
+                    let order = t.order(hidden, self.st.group_in(&t.dir()));
                     let lower = buf.to_lowercase();
                     // typing the same letter again cycles through the names that start with it
                     let start = t
@@ -4246,10 +4254,9 @@ impl App {
                     let paths = if t.selected.is_empty() { vec![dir] } else { t.selected.iter().cloned().collect() };
                     self.props = Some(topbar::PropsDlg::open(ctx, paths));
                 }
-                Action::SetGroup(g) => {
-                    self.st.group = g;
-                    self.dirty = true;
-                }
+                Action::SetGroup(p, g) => self.change_view(p, |v| v.group = g),
+                Action::SetSort(p, s) => self.change_view(p, |v| v.sort = s),
+                Action::OwnView(p, own) => self.own_view(p, own),
                 Action::ToggleColumn(c) => {
                     self.st.columns.toggle(c);
                     self.dirty = true;
@@ -4565,10 +4572,7 @@ impl App {
                     self.focus = 0;
                     self.dirty = true;
                 }
-                Action::SetView(v) => {
-                    self.st.view = v;
-                    self.dirty = true;
-                }
+                Action::SetView(p, to) => self.change_view(p, |v| v.view = to),
                 Action::ProtonConnect => {
                     let c = ctx.clone();
                     self.ask_drive(ctx, "Connecting Proton Drive", cloud::proton_configured, move |app, set_up| {
@@ -5074,6 +5078,7 @@ impl eframe::App for App {
         let split = self.st.split;
         for (i, p) in self.panes.iter_mut().enumerate() {
             if i == 0 || split {
+                p.settle_order(&self.st);
                 p.ensure_watch(&ctx);
                 if p.poll_watch(hidden) {
                     self.drawer.again = true;
@@ -5392,13 +5397,14 @@ impl eframe::App for App {
                         actions.push(Action::RecentChanges);
                     }
                     ui.separator();
-                    if ui.selectable_label(self.st.view == ViewMode::Details, "Details view").clicked() {
-                        actions.push(Action::SetView(ViewMode::Details));
+                    let view = self.st.view_in(&self.panes[self.focus].cur().dir());
+                    if ui.selectable_label(view == ViewMode::Details, "Details view").clicked() {
+                        actions.push(Action::SetView(self.focus, ViewMode::Details));
                     }
-                    if ui.selectable_label(self.st.view == ViewMode::Gallery, "Gallery view").clicked() {
-                        actions.push(Action::SetView(ViewMode::Gallery));
+                    if ui.selectable_label(view == ViewMode::Gallery, "Gallery view").clicked() {
+                        actions.push(Action::SetView(self.focus, ViewMode::Gallery));
                     }
-                    if self.st.view == ViewMode::Gallery {
+                    if view == ViewMode::Gallery {
                         let mut s = self.st.gallery_size as u8;
                         if ui.add(egui::Slider::new(&mut s, 0..=3).text("Thumbnail size")).changed() {
                             self.st.gallery_size = s as usize;
@@ -6023,6 +6029,7 @@ mod out_of_archive_tests {
         std::fs::write(d.join("huge.7z"), listing).unwrap();
         let pictures = d.join("huge.7z/pictures");
         quick(&mut app, Action::Go(0, pictures.clone()));
+        app.panes[0].usual.descending = true;
         app.panes[0].sort.descending = true;
         app.panes[0].cur().selected = [pictures.join("00007.jpg"), pictures.join("gone.jpg")].into();
         quick(&mut app, Action::Reload);
@@ -6757,8 +6764,14 @@ mod drop_tests {
         let ctx = egui::Context::default();
         let pal = yggdrasil_ui::theme::palette_with(true, None, false);
         let tab = |dir: &str| TabView::new(PathBuf::from(dir), false, Sort::default(), false);
-        let pane =
-            Pane { tabs: vec![tab("/none/here"), tab("/none/there")], active: 0, sort: Sort::default(), watch: None, unwatched: None };
+        let pane = Pane {
+            tabs: vec![tab("/none/here"), tab("/none/there")],
+            active: 0,
+            sort: Sort::default(),
+            usual: Sort::default(),
+            watch: None,
+            unwatched: None,
+        };
         let frame = |events: Vec<egui::Event>| {
             let (mut actions, mut at) = (vec![], None);
             let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 200.0)));
