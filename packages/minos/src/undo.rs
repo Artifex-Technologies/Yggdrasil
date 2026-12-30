@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use yggdrasil_trash::Bin;
 
 use crate::fileops::{self, items_word, there, Placed};
+use crate::names::Renamed;
 use crate::places;
 
 /// How many steps are kept.
@@ -108,6 +109,8 @@ pub struct Binned {
 pub enum Way {
     /// And the folders that were made for it when it went the other way: they go again when nothing is left in them.
     Move(Vec<Pair>, #[serde(with = "paths")] Vec<PathBuf>),
+    /// New names within their folders, in this order; they can change places among themselves (names.rs).
+    Names(Vec<Pair>),
     Trash(#[serde(with = "paths")] Vec<PathBuf>),
     Restore(Vec<Binned>),
     /// There is none: why.
@@ -118,7 +121,7 @@ impl Way {
     /// How many files and folders it is about.
     pub fn count(&self) -> usize {
         match self {
-            Way::Move(all, _) => all.len(),
+            Way::Move(all, _) | Way::Names(all) => all.len(),
             Way::Trash(all) => all.len(),
             Way::Restore(all) => all.len(),
             Way::Never(_) => 0,
@@ -128,7 +131,7 @@ impl Way {
     /// The folders it takes things from and brings them to.
     fn folders(&self) -> Vec<&Path> {
         let mut all: Vec<&Path> = match self {
-            Way::Move(all, _) => all.iter().flat_map(|p| [p.from.parent(), p.to.parent()]).flatten().collect(),
+            Way::Move(all, _) | Way::Names(all) => all.iter().flat_map(|p| [p.from.parent(), p.to.parent()]).flatten().collect(),
             Way::Trash(all) => all.iter().filter_map(|p| p.parent()).collect(),
             Way::Restore(all) => all.iter().flat_map(|b| [b.item.parent(), b.place.parent()]).flatten().collect(),
             Way::Never(_) => vec![],
@@ -218,6 +221,15 @@ impl Deed {
 
     pub fn renamed(from: &Path, to: &Path) -> Self {
         Self::new(format!("{} renamed to {}", name(from), name(to)), Way::Move(vec![Pair { from: to.into(), to: from.into() }], vec![]))
+    }
+
+    /// Several at once. None when nothing was.
+    pub fn renamed_all(done: &[Pair]) -> Option<Self> {
+        match done {
+            [] => None,
+            [one] => Some(Self::renamed(&one.from, &one.to)),
+            all => Some(Self::new(format!("{} renamed", items_word(all.len())), Way::Names(Renamed::back(all)))),
+        }
     }
 
     /// A new file or folder, or what came out of an archive.
@@ -538,7 +550,8 @@ pub fn status_not(step: &Step, side: Side, problems: &[String]) -> String {
     parts.join("; ")
 }
 
-fn trouble(problems: &[String]) -> Option<String> {
+/// The first of `problems`, and how many there are.
+pub fn trouble(problems: &[String]) -> Option<String> {
     match problems {
         [] => None,
         [one] => Some(one.clone()),

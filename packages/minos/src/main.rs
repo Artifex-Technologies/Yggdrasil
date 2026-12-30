@@ -12,6 +12,7 @@ mod diskask;
 mod drivetrash;
 mod icons;
 mod refused;
+mod renames;
 mod settings_win;
 #[cfg(test)]
 mod slow_tests;
@@ -331,6 +332,8 @@ enum Action {
     Copy(Vec<PathBuf>),
     Paste(usize),
     Rename(PathBuf),
+    /// Several at once, by a dialog.
+    RenameSeveral(Vec<PathBuf>),
     Trash(Vec<PathBuf>),
     /// In the trash: Delete, its toolbar button and menu entry: asks, then deletes the items for good.
     DeleteForGood(Vec<PathBuf>),
@@ -388,6 +391,16 @@ enum Action {
     OpenSettings,
     /// Menu > Event Viewer: the system's logs (yggdrasil-events), in a window of its own.
     OpenEventViewer,
+}
+
+impl Action {
+    /// One by its name in the list, several by the dialog.
+    fn rename(mut paths: Vec<PathBuf>) -> Self {
+        match paths.len() {
+            1 => Action::Rename(paths.remove(0)),
+            _ => Action::RenameSeveral(paths),
+        }
+    }
 }
 
 /// The Event Viewer, listed in the menu only when it is installed.
@@ -1154,8 +1167,8 @@ fn entry_interact(
             actions.push(Action::Paste(cx.pi));
             ui.close();
         }
-        if !in_bin && ui.add_enabled(targets.len() == 1, egui::Button::new("Rename")).clicked() {
-            actions.push(Action::Rename(e.path.clone()));
+        if !in_bin && ui.button(if targets.len() == 1 { "Rename" } else { "Rename..." }).clicked() {
+            actions.push(Action::rename(targets.clone()));
             ui.close();
         }
         if in_bin {
@@ -2709,6 +2722,8 @@ struct App {
     format_form: Option<FormatForm>,
     /// The ask before something is deleted for good.
     trash_ask: Option<TrashAsk>,
+    /// The dialog that renames several at once (renames.rs).
+    renames: Option<renames::Renames>,
     /// The ask before a disk is opened that a hibernated system may have open.
     disk_ask: Option<DiskAsk>,
     /// The disk this window was started for (`--open-disk`), until its first frame opens it.
@@ -2878,6 +2893,7 @@ impl App {
             steps_as_of: None,
             recent: false,
             trash_ask: None,
+            renames: None,
             disk_ask: None,
             open_disk: None,
             drive_trashes: Default::default(),
@@ -4318,6 +4334,7 @@ impl App {
                     };
                     self.let_go(ctx, paths, dest, mv, m.command && !m.shift);
                 }
+                Action::RenameSeveral(paths) => self.rename_several(ctx, paths),
                 Action::Rename(path) if archive::inside(&path) => {
                     self.status = "Items inside an archive cannot be renamed".into();
                 }
@@ -5146,7 +5163,8 @@ impl eframe::App for App {
         }
 
         // Keyboard shortcuts, only when no text field has focus.
-        if !ctx.egui_wants_keyboard_input() {
+        // (nor while the names of several are asked for: Delete there would be for the files)
+        if !ctx.egui_wants_keyboard_input() && self.renames.is_none() {
             let sel = self.selected_in_focus();
             // Cut and Paste do nothing in the trash or a folder opened from it
             let in_bin = fileops::in_trash_tree(&self.panes[self.focus].tabs[self.panes[self.focus].active].dir());
@@ -5228,8 +5246,8 @@ impl eframe::App for App {
                 } else if cmd(egui::Key::V) {
                     paste_req = Some(None);
                 }
-                if i.key_pressed(egui::Key::F2) && sel.len() == 1 {
-                    actions.push(Action::Rename(sel[0].clone()));
+                if i.key_pressed(egui::Key::F2) && !sel.is_empty() {
+                    actions.push(Action::rename(sel.clone()));
                 }
                 if i.key_pressed(egui::Key::Delete) && !sel.is_empty() {
                     actions.push(Action::Trash(sel.clone()));
@@ -5642,6 +5660,7 @@ impl eframe::App for App {
         self.format_dialog(&ctx);
         self.trash_ask_dialog(&ctx);
         self.disk_ask_dialog(&ctx);
+        self.renames_dialog(&ctx, &pal);
         self.recent_changes(&ctx, &mut actions);
         if let Some(d) = &mut self.props {
             if !d.show(&ctx, &pal) {

@@ -17,7 +17,7 @@ drive or a part of the address bar, it goes there; let go on the Trash, it is de
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address. `minos --search TEXT` opens a window
 of its own with the home folder and everything in it searched for TEXT.
 
-**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename (not in the trash), Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename, also several at once (not in the trash), Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
 
 **Undo:** Ctrl+Z takes back what was done last: moving, copying, renaming, a new file or folder, unpacking, deleting to the Trash and
 restoring from it. What was moved goes back to its place, what was copied or made goes to the Trash. The same two entries, with what
@@ -35,8 +35,8 @@ favorite star, the sidebar button (folds the sidebar away; also Menu > Sidebar) 
 (a menu: Folder, File), Cut, Copy, Paste, Rename, Share, Delete and Properties on the left; Filter (only names with the letters
 typed are shown, until you leave the folder; Esc clears it), Sort (name, date modified, size; up or down), Group (by type, date
 modified or size, as Windows groups them: Today, Yesterday, Earlier this week ...; or none), the layout (details or gallery) and
-the preview pane on the right. A button that does not apply is greyed (Paste with nothing to paste, Rename unless exactly one
-item is selected, everything that changes files in This PC or inside an archive); every button's tooltip names its shortcut.
+the preview pane on the right. A button that does not apply is greyed (Paste with nothing to paste, Rename with nothing
+selected, everything that changes files in This PC or inside an archive); every button's tooltip names its shortcut.
 Share is greyed: the system has no file sharing service. In the trash folder the New button is not there: **Empty Trash**
 (**Empty Recycle Bin** in the Windows-style layout) stands in its place while the trash holds something, and so does the same
 entry in the right-click menu of the empty area of the list (nothing is made or pasted in the trash). It asks once ("Delete N
@@ -104,6 +104,16 @@ Any other is left alone: not shown, not filled, not emptied. A record on a drive
 The drives are looked at when the Trash comes on the screen and when something changed, with no timer. Code: `src/trash.rs` (where
 a thing goes, and the texts), `src/drivetrash.rs` (the lines), `packages/trash`. Tests: `cargo test` in packages/trash, and
 `cargo test trash` in packages/minos.
+
+**Several names at once.** With more than one file or folder chosen, F2 (or Rename) opens a dialog instead of the name in the list.
+One rule makes all the names: find and replace, small or capital letters, and the form of the name, where `<name>`, `<number>` and
+`<date>` stand for the old name, a number that counts in the order of the list, and the day the file was last changed. The
+extension stays unless its box is ticked. Every new name is shown beside the old one before anything is renamed, and one that
+cannot be is marked with the reason (two would have it, something else has it, it is empty or too long, it has a / or \ in it);
+until none is left, Rename does nothing. Names can change places among themselves ("1" to "2" and "2" to "1"): one of them gets a
+free name for a moment. If another program takes one of the names meanwhile, that file keeps its old one and the line says so. One
+Ctrl+Z takes all of them back; tags and folder colors follow. Code: `src/names.rs` (the rule and the renaming), `src/renames.rs`
+(the dialog). Tests: `cargo test names` and `cargo test several_are_renamed` in packages/minos.
 
 **A new name never replaces a file.** Rename, New folder, New file, Restore, a new archive and every "name (2)" take a name only
 while it is free. A link that points nowhere counts as a file, and when the drive cannot say whether a name is free, nothing is

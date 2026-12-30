@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::undo::Pair;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SavedTab {
     pub path: PathBuf,
@@ -294,11 +296,39 @@ impl State {
             }
         }
     }
+
+    /// The same for several at once, which can have changed places.
+    pub fn rekey_all(&mut self, done: &[Pair]) {
+        fn moved<T>(all: &mut BTreeMap<PathBuf, T>, done: &[Pair]) {
+            let taken: Vec<(PathBuf, T)> = done.iter().filter_map(|w| Some((w.to.clone(), all.remove(&w.from)?))).collect();
+            all.extend(taken);
+        }
+        moved(&mut self.tags, done);
+        moved(&mut self.folder_colors, done);
+        let to: BTreeMap<&PathBuf, &PathBuf> = done.iter().map(|w| (&w.from, &w.to)).collect();
+        for f in &mut self.favorites {
+            if let Some(to) = to.get(f) {
+                *f = (*to).clone();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_and_colors_change_places_with_the_names() {
+        let pair = |a: &str, b: &str| Pair { from: a.into(), to: b.into() };
+        let mut st = State { favorites: vec!["a".into(), "x".into(), "b".into()], ..State::default() };
+        st.tags = [("a", "red"), ("b", "blue"), ("x", "stays")].map(|(p, t)| (p.into(), vec![t.into()])).into();
+        st.folder_colors = [("b".into(), [1, 2, 3])].into();
+        st.rekey_all(&[pair("a", "b"), pair("b", "a"), pair("c", "d")]);
+        assert_eq!((&st.tags[Path::new("a")][..], &st.tags[Path::new("b")][..]), (&["blue".into()][..], &["red".into()][..]));
+        assert_eq!((st.tags.len(), &st.folder_colors), (3, &[("a".into(), [1, 2, 3])].into()));
+        assert_eq!(st.favorites, ["b", "x", "a"].map(PathBuf::from));
+    }
 
     #[test]
     fn a_favorite_dragged_to_a_new_place() {

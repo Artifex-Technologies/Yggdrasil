@@ -1780,6 +1780,14 @@ fn change_case(turn: &Turn, path: &Path, dst: &Path) -> io::Result<()> {
     })
 }
 
+/// Gives `path` a free name for a moment, so that another can have its own. It is not a hidden one either.
+pub(crate) fn step_aside(path: &Path) -> io::Result<PathBuf> {
+    refuse_root(path)?;
+    let turn = Turn::at(folder(path))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    first_free(candidates(folder(path), &name).filter(|p| p != path), |to| rename_in(&turn, path, to))
+}
+
 pub fn new_folder(dir: &Path) -> io::Result<PathBuf> {
     refuse_trash(dir)?;
     make_folder(&Progress::default(), dir, "New folder")
