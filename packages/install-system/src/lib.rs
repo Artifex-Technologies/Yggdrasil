@@ -237,14 +237,32 @@ pub fn medium_with(env: &Env, host: Host, sys: &mut dyn System, stop: &dyn Fn() 
 /// steps 1 to 7 are done (`READY` says so): the whole plan, checked, and with every value of the first part unchanged (the
 /// disk is prepared for those). Standard input closing first (the window closed) stops the install before its next step
 /// (`Ctx::step`), or here when it closes while READY waits.
-fn rest_of_plan(ctx: &mut Ctx, first: &Py, rest: &std::sync::mpsc::Receiver<(String, u64)>) -> R<Py> {
+/// `meanwhile`: what the install does while it waits (the updates), called now and then until it gives false.
+fn rest_of_plan(
+    ctx: &mut Ctx,
+    first: &Py,
+    rest: &std::sync::mpsc::Receiver<(String, u64)>,
+    meanwhile: &mut dyn FnMut(&mut Ctx) -> R<bool>,
+) -> R<Py> {
+    use std::sync::mpsc::RecvTimeoutError;
+    const LOOK: std::time::Duration = std::time::Duration::from_millis(250);
     let ready = ctx.timing.now();
     ctx.say("READY", "")?;
-    let (line, at) = rest.recv().unwrap_or_default();
+    let (line, at) = loop {
+        match rest.recv_timeout(LOOK) {
+            Ok(came) => break came,
+            Err(RecvTimeoutError::Disconnected) => break Default::default(),
+            Err(RecvTimeoutError::Timeout) => {
+                if !meanwhile(ctx)? {
+                    break rest.recv().unwrap_or_default();
+                }
+            }
+        }
+    };
     let came = ctx.timing.since_start(at);
     ctx.timing.ready(ready, came);
     if line.trim().is_empty() {
-        return install::stop("stopped before the rest of the choices came (the disk was prepared and the system copied)");
+        return install::stop(install::CLOSED);
     }
     let Ok(p) = read_plan(line.trim().as_bytes()) else {
         return install::stop("the rest of the plan is not JSON");
@@ -370,6 +388,7 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
         // standard input closing without the rest (the window closed): the install stops before its next step (YGG-268), the copy at once (YGG-301)
         let hung_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         ctx.hung_up = Some(hung_up.clone());
+        let clicked = ctx.clicked.clone();
         let fetching = ctx.fetching.clone();
         // this thread only reads: it starts before the install's own mount namespace (own_mounts() moves the thread that
         // calls it, and what that thread starts later), so whatever it mounted or started would reach the live system
@@ -381,16 +400,15 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
                 line.clear();
                 let _ = std::io::BufRead::read_line(&mut input, &mut line);
             }
-            if line.trim().is_empty() {
-                hung_up.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
+            let what = if line.trim().is_empty() { hung_up } else { clicked };
+            what.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = tx.send((line, clock()));
         });
         rx
     });
-    let mut rest = |ctx: &mut Ctx| -> R<Py> {
+    let mut rest = |ctx: &mut Ctx, meanwhile: &mut dyn FnMut(&mut Ctx) -> R<bool>| -> R<Py> {
         match &came {
-            Some(rx) => rest_of_plan(ctx, &first, rx),
+            Some(rx) => rest_of_plan(ctx, &first, rx, meanwhile),
             // nobody at a window (`--unattended`)
             None => {
                 ctx.wait_for_updates()?;

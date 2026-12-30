@@ -35,7 +35,7 @@ pub const STEPS: [&str; 10] = [
 const CLOSED_LOOK_MS: u64 = 500;
 /// The step whose programs are followed, as it can take the longest and depends on the internet (progress.rs, YGG-280), and
 /// where its parts end, as shares of it: the browsers' downloads are most of it.
-const FOLLOWED_STEP: usize = 8;
+pub(crate) const FOLLOWED_STEP: usize = 8;
 const ACCOUNT_DONE: f64 = 0.05;
 const OTHERS_REMOVED: f64 = 0.15;
 const BROWSERS_DONE: f64 = 0.85;
@@ -197,12 +197,20 @@ pub struct Ctx<'a> {
     /// The clock from the program's start, and what each step took (timing.rs).
     pub timing: Timing,
     /// How far the step is, while it is the followed one (progress.rs).
-    progress: Option<Progress>,
+    pub(crate) progress: Option<Progress>,
     /// What the program said (`say`), the last LOG_LINES lines, for the new system's /var/log/installer.log.
     pub said: std::collections::VecDeque<String>,
     /// A two-part plan's standard input closed before the rest of the plan came (the window was closed, YGG-268): set by the
     /// thread that reads the rest, and the install stops before its next step instead of going on unseen until READY.
     pub hung_up: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The rest of a two-part plan has come (the Install click), set by the same thread.
+    pub clicked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The updates go in before the Install click (updates.rs): how far they are is said only once the click has come.
+    pub(crate) early: bool,
+    /// `--updates` was told to hold still for that.
+    pub(crate) asked_to_hold: bool,
+    /// The updates were to go in and did not.
+    pub(crate) updates_failed: bool,
     /// `--updates`, running beside the install (updates.rs).
     pub(crate) fetching: crate::updates::Fetching,
     /// The share of the followed step that the updates took: every later stretch lies behind it.
@@ -214,6 +222,12 @@ pub struct Ctx<'a> {
     pub(crate) synced: bool,
 }
 
+/// Waits for the whole plan. What it is handed is to be called now and then until it gives false.
+pub type Rest<'r> = dyn FnMut(&mut Ctx, &mut dyn FnMut(&mut Ctx) -> R<bool>) -> R<Py> + 'r;
+
+/// Why an install stops whose window was closed while it waited for the Install click.
+pub(crate) const CLOSED: &str = "stopped before the rest of the choices came (the disk was prepared and the system copied)";
+
 /// The install's log inside the new system: the lines the program said, up to the timing record.
 pub const LOG_FILE: &str = "/var/log/installer.log";
 /// At most this many lines are kept for it (an install says a few dozen).
@@ -223,8 +237,30 @@ pub(crate) fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
+/// The program's lines for the new system's log, the newest LOG_LINES.
+fn keep(said: &mut std::collections::VecDeque<String>, line: &str) {
+    if said.len() == LOG_LINES {
+        said.pop_front();
+    }
+    said.push_back(line.to_string());
+}
+
+/// Step `n` begins: its line.
+fn step_line(timing: &mut Timing, n: usize) -> String {
+    let ms = timing.step(n, STEPS[n - 1]);
+    format!("STEP {n} {} {ms} {}", STEPS.len(), STEPS[n - 1])
+}
+
+/// The Install click came while the updates went in: they are the followed step from here on. The bar's place comes before the
+/// step's line, as in `step`, and once more after it for the text.
+fn followed_from_here(p: &Progress, timing: &mut Timing, said: &mut std::collections::VecDeque<String>) -> String {
+    let step = step_line(timing, FOLLOWED_STEP);
+    keep(said, &step);
+    format!("{}\n{step}\n{}", p.line(), p.line())
+}
+
 /// Whether the installer's window was closed (`Ctx::hung_up`).
-fn is_set(hung_up: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool {
+pub(crate) fn is_set(hung_up: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool {
     hung_up.as_ref().is_some_and(|h| h.load(std::sync::atomic::Ordering::SeqCst))
 }
 
@@ -551,6 +587,10 @@ impl<'a> Ctx<'a> {
             progress: None,
             said: Default::default(),
             hung_up: None,
+            clicked: Default::default(),
+            early: false,
+            asked_to_hold: false,
+            updates_failed: false,
             fetching: Default::default(),
             updates_share: 0.0,
             copied_lists: vec![],
@@ -562,10 +602,7 @@ impl<'a> Ctx<'a> {
     pub fn say(&mut self, kind: &str, text: &str) -> R<()> {
         let line = format!("{kind} {text}");
         let line = pycompat::rstrip(&line);
-        if self.said.len() == LOG_LINES {
-            self.said.pop_front();
-        }
-        self.said.push_back(line.to_string());
+        keep(&mut self.said, line);
         if let Some(p) = self.progress.as_mut().filter(|_| kind == "INFO") {
             p.doing(text, self.timing.now());
         }
@@ -576,10 +613,27 @@ impl<'a> Ctx<'a> {
     pub(crate) fn stretch(&mut self, until: f64, text: &str) -> R<()> {
         let now = self.timing.now();
         let until = self.updates_share + (1.0 - self.updates_share) * until;
+        let shown = self.shown()?;
         match &mut self.progress {
-            Some(p) => self.sys.out(&p.stretch(until, text, now)),
+            Some(p) => {
+                let line = p.stretch(until, text, now);
+                if shown {
+                    self.sys.out(&line)?;
+                }
+                Ok(())
+            }
             None => Ok(()),
         }
+    }
+
+    /// Whether how far the followed step is can be said. Of the updates that go in before the Install click nothing is, until it
+    /// comes: from then on they are step 8, as they would have been.
+    pub(crate) fn shown(&mut self) -> R<bool> {
+        if let Some(p) = self.progress.as_ref().filter(|_| self.early && self.clicked.load(std::sync::atomic::Ordering::SeqCst)) {
+            self.early = false;
+            self.sys.out(&followed_from_here(p, &mut self.timing, &mut self.said))?;
+        }
+        Ok(!self.early)
     }
 
     /// `STEP n N ms text`: step n of N begins, ms milliseconds after the program started. Steps 2 to 7 do not begin once a
@@ -598,8 +652,9 @@ impl<'a> Ctx<'a> {
         if let Some(p) = &self.progress {
             self.sys.out(&p.line())?;
         }
-        let ms = self.timing.step(n, STEPS[n - 1]);
-        self.say("STEP", &format!("{n} {} {ms} {}", STEPS.len(), STEPS[n - 1]))
+        let line = step_line(&mut self.timing, n);
+        keep(&mut self.said, &line);
+        self.sys.out(&line)
     }
 
     /// The OS's programs' `WARNING:` lines as notes (the install goes on).
@@ -703,12 +758,26 @@ impl<'a> Ctx<'a> {
     /// Runs a program as `System::run` does; in the followed step, saying how far it is meanwhile.
     fn followed(&mut self, argv: &[String]) -> R<Output> {
         let Some(p) = &mut self.progress else { return self.sys.run(argv, None) };
-        let timing = &self.timing;
+        let (timing, said, early, clicked, hung_up) = (&mut self.timing, &mut self.said, &mut self.early, &self.clicked, &self.hung_up);
         p.program(own_argv(argv), timing.now());
         let mut stdout = String::new();
-        let (code, stderr) = self.sys.stream(argv, Some(QUIET_MS), &mut |line| {
+        let quiet = if *early { CLOSED_LOOK_MS } else { QUIET_MS };
+        let (code, stderr) = self.sys.stream(argv, Some(quiet), &mut |line| {
             stdout.push_str(line.unwrap_or(""));
-            Ok(p.heard(line, timing.now()))
+            let news = p.heard(line, timing.now());
+            if !*early {
+                return Ok(news);
+            }
+            // the window was closed: the program is ended at once
+            if is_set(hung_up) {
+                return stop(CLOSED);
+            }
+            if !clicked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(None);
+            }
+            // the Install click came meanwhile
+            *early = false;
+            Ok(Some(followed_from_here(p, timing, said)))
         })?;
         Ok(Output { code, stdout, stderr })
     }
@@ -1677,16 +1746,31 @@ impl<'a> Ctx<'a> {
                     let r = me.inside(&argv, None, false)?;
                     if r.code != 0 {
                         me.log_failure("pacman -S", &r)?;
-                        // the medium's package lists may be older than the mirrors: bring the system up to date with them.
-                        // Only when this worked are the lists the new system's own (forget_copied_lists): pacman writes the
-                        // lists it fetched before the upgrade, which can still fail
-                        let mut argv = strings(&["pacman", "-Syu", "--needed", "--noconfirm"]);
-                        argv.extend(missing.iter().cloned());
-                        let r = me.inside(&argv, None, false)?;
-                        me.synced = r.code == 0;
-                        if r.code != 0 {
-                            me.log_failure("pacman -Syu", &r)?;
-                            me.not_installed(&missing.join(", "), failure::pacman(&r.stderr), "pacman")?;
+                        let named = missing.join(", ");
+                        if let Some(why) = me.updates_not_wanted(p)? {
+                            let failed = failure::pacman(&r.stderr).sentence("pacman");
+                            let newer = if me.synced { "newer" } else { "the" };
+                            me.say(
+                                "WARN",
+                                &format!(
+                                    "could not install {named}: {failed}; it may need {newer} updates, which are not installed ({why}): \
+                                     get it from Agora after the first update"
+                                ),
+                            )?;
+                        } else {
+                            // the medium's package lists may be older than the mirrors: bring the system up to date with them.
+                            // Only when this worked are the lists the new system's own (forget_copied_lists): pacman writes the
+                            // lists it fetched before the upgrade, which can still fail
+                            let mut argv = strings(&["pacman", "-Syu", "--needed", "--noconfirm"]);
+                            argv.extend(missing.iter().cloned());
+                            let r = me.inside(&argv, None, false)?;
+                            me.synced = r.code == 0;
+                            if me.synced {
+                                me.say("UPDATES", "INSTALLED")?;
+                            } else {
+                                me.log_failure("pacman -Syu", &r)?;
+                                me.not_installed(&named, failure::pacman(&r.stderr), "pacman")?;
+                            }
                         }
                     }
                 }
@@ -2457,8 +2541,8 @@ fi
     }
 
     /// The install: `p` is the plan, or a two-part plan's first part (the disk and what the pages before it chose); `rest`
-    /// gives the whole plan before step 8.
-    pub fn install(&mut self, p: &Py, rest: &mut dyn FnMut(&mut Self) -> R<Py>) -> R<()> {
+    /// gives the whole plan before step 8, and does what it is handed meanwhile, for as long as that says so.
+    pub fn install(&mut self, p: &Py, rest: &mut Rest) -> R<()> {
         self.step(1)?;
         self.preflight(p)?;
         // Every mount of the new system is made where only this program and what it starts see it (YGG-468): the live
@@ -2507,9 +2591,12 @@ fi
         let esp_formatted = work.esp_formatted();
         let secure_boot = self.new_system(p, &work, None)?;
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
-        let p = &rest(self)?;
+        let p = &rest(self, &mut |me| me.updates_before_the_click(p, &work, secure_boot))?;
         self.end_updates();
-        self.step(FOLLOWED_STEP)?;
+        // (it has begun already when the click came while the updates went in)
+        if self.progress.is_none() {
+            self.step(FOLLOWED_STEP)?;
+        }
         self.install_updates(p, &work, secure_boot)?;
         self.stretch(ACCOUNT_DONE, "setting up your account")?;
         self.timed("account", |me| me.set_up_account(p))?;

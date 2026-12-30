@@ -315,6 +315,10 @@ pub struct Fake {
     pub on_line: Vec<(String, std::sync::mpsc::Sender<News>, Vec<News>)>,
     /// told when the program says READY (a test's stand-in for the window, sending the rest of the plan)
     pub on_ready: Option<std::sync::mpsc::Sender<()>>,
+    /// The same at the first line that begins so.
+    pub on_said: Option<(String, std::sync::mpsc::Sender<()>)>,
+    /// When this program runs, with or after the updates' own pacman, the window sends this line (the Install click then).
+    pub clicks: Option<(String, std::os::unix::net::UnixStream, String)>,
     /// the window's end of standard input, closed when this program runs (a test's stand-in for the window closing then)
     pub hang_up: Option<(String, std::os::unix::net::UnixStream)>,
     /// with the hang-up, the window's end of standard output closes too (it was killed): from then on every line fails as a
@@ -470,6 +474,8 @@ impl Fake {
             clock: Arc::new(AtomicU64::new(1_000_000)),
             on_line: vec![],
             on_ready: None,
+            on_said: None,
+            clicks: None,
             hang_up: None,
             output_closes_with_hang_up: false,
             output_closed: false,
@@ -568,7 +574,7 @@ impl Fake {
                 out(0, &(l.join("\n") + "\n"), "")
             }
             "-Sy" => {
-                if self.mirror.offline {
+                if self.offline() {
                     return out(1, "", "error: failed to synchronize all databases\n");
                 }
                 // fresh lists only for a private database whose lists are older than the mirrors' (copies dated now would be
@@ -579,7 +585,7 @@ impl Fake {
                 out(0, "", "")
             }
             "-Swdd" => {
-                if self.mirror.offline || (self.mirror.medium_old && !self.mirror.synced) {
+                if self.offline() || (self.mirror.medium_old && !self.mirror.synced) {
                     return out(1, "", "error: failed retrieving file (404)\n");
                 }
                 let dir = opt("--cachedir");
@@ -870,6 +876,11 @@ impl Fake {
                 }
                 out(if missing.is_empty() { 0 } else { 1 }, &found, &missing)
             }
+            // the updates' own pacman: what it names is installed
+            ["unshare", rest @ ..] if rest.contains(&"-Su") => {
+                self.installed.extend(rest.iter().skip_while(|x| **x != "--cachedir").skip(2).map(|x| x.to_string()));
+                out(0, "", "")
+            }
             ["pacman", "-Rns", "--noconfirm", rest @ ..] => {
                 self.installed.retain(|i| !rest.contains(&i.as_str()));
                 out(0, "", "")
@@ -1002,6 +1013,11 @@ impl Fake {
         }
     }
 
+    /// No network, from the start or since a test wrote this file.
+    fn offline(&self) -> bool {
+        self.mirror.offline || std::path::Path::new(&self.target).join("mirrors-gone").exists()
+    }
+
     /// The calls of one program (by name, or the program run inside the new system).
     pub fn program_calls(&self, name: &str) -> Vec<&(Vec<String>, Option<String>)> {
         self.calls.iter().filter(|(a, _)| a[0] == name || (a[0] == "chroot" && a.get(4).map(String::as_str) == Some(name))).collect()
@@ -1012,11 +1028,20 @@ impl Fake {
 pub type Then = Box<dyn FnOnce(&Arc<AtomicBool>)>;
 
 /// The stand-in for a program beside the install: what it was told, in the order of the install's own programs.
-struct Told(Arc<Mutex<Vec<String>>>, Arc<AtomicBool>);
+/// Told to hold still it does, and says so with its file in the new system.
+struct Told(Arc<Mutex<Vec<String>>>, Arc<AtomicBool>, String);
 
 impl install_system::sys::Beside for Told {
     fn tell(&mut self, line: &str) {
         self.0.lock().unwrap().push(format!("told {line}"));
+        if line == "hold" {
+            // once the batch it is loading is in
+            let held = format!("{}/var/cache/yggdrasil-install-updates/held", self.2);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let _ = std::fs::write(held, "");
+            });
+        }
     }
 
     fn runs(&mut self) -> bool {
@@ -1032,7 +1057,7 @@ impl System for Fake {
     fn beside(&mut self, argv: &[String]) -> R<Box<dyn install_system::sys::Beside>> {
         let argv: Vec<&str> = argv.iter().map(|a| a.rsplit('/').next().unwrap()).collect();
         self.beside.lock().unwrap().push(argv.join(" "));
-        Ok(Box::new(Told(self.beside.clone(), self.beside_runs.clone())))
+        Ok(Box::new(Told(self.beside.clone(), self.beside_runs.clone(), self.target.clone())))
     }
 
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output> {
@@ -1048,6 +1073,13 @@ impl System for Fake {
             // the program's own reader of standard input sees the end at once (a socket closed by its other end); a moment
             // for it to say so, as the program goes on meanwhile
             std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        let updating = self.calls.iter().any(|(a, _)| a.get(4).is_some_and(|x| x == "unshare"));
+        if updating && self.clicks.as_ref().is_some_and(|(prog, ..)| own.first() == Some(prog)) {
+            use std::io::Write;
+            let (_, mut window, line) = self.clicks.take().unwrap();
+            window.write_all(format!("{line}\n").as_bytes()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300)); // (as above)
         }
         for (prog, path) in &self.watch {
             if argv[0] == "chroot" && own.first() == Some(prog) {
@@ -1307,6 +1339,9 @@ impl System for Fake {
         if self.output_closed {
             return Err(install_system::py::Fail::Crash("[Errno 32] Broken pipe".into()));
         }
+        if let Some((first, rest)) = line.split_once('\n') {
+            return self.out(first).and_then(|()| self.out(rest));
+        }
         self.out.push(line.to_string());
         if line.starts_with("STEP ") {
             self.beside.lock().unwrap().push(line.split(' ').take(2).collect::<Vec<_>>().join(" "));
@@ -1315,6 +1350,9 @@ impl System for Fake {
         if self.on_line.first().is_some_and(|(l, ..)| l == line) {
             let (_, tx, news) = self.on_line.remove(0);
             news.into_iter().for_each(|n| tx.send(n).unwrap());
+        }
+        if self.on_said.as_ref().is_some_and(|(start, _)| line.starts_with(start)) {
+            let _ = self.on_said.take().unwrap().1.send(());
         }
         if line == "READY" {
             self.at_ready = Some((self.calls.len(), self.nvram.clone()));

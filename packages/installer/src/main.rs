@@ -2190,6 +2190,12 @@ impl App {
                 obj.insert("font_mono".into(), serde_json::json!(self.font_mono));
             }
         }
+        // "Install now" at the question about them: then one browser does not bring them either
+        if self.updates.left_out {
+            if let Some(obj) = plan.as_object_mut() {
+                obj.insert("updates".into(), serde_json::json!(false));
+            }
+        }
         if !self.browsers.is_empty() {
             if let Some(obj) = plan.as_object_mut() {
                 obj.insert("browsers".into(), serde_json::json!(self.chosen_browsers));
@@ -7086,6 +7092,10 @@ mod tests {
             (vec![], None, true, None),
             (vec![missing, "UPDATES READY"], None, true, None),
             (vec!["UPDATES OFF the connection is metered"], None, true, Some("the connection is metered")),
+            // they are in already, and a browser chosen since is not: the install fetches it
+            (vec!["UPDATES READY", "UPDATES INSTALLED", "UPDATES 1 3 20000000 90000000"], None, true, None),
+            (vec!["UPDATES INSTALLED", "UPDATES OFF they could not be installed: the disk is full"], None, true, Some("the disk is full")),
+            (vec![missing], Some((wait, "UPDATES INSTALLED")), true, None),
             (vec![missing], Some((wait, "UPDATES READY")), true, None),
             (vec![missing], Some((wait, "UPDATES OFF a package could not be fetched")), true, Some("could not be fetched")),
             (vec![missing], Some((wait, "UPDATES 50 80 350000000 744000000")), false, None),

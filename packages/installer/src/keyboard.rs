@@ -631,6 +631,7 @@ mod tests {
             let mut w = Window::page(page);
             w.press(Key::Escape);
             assert_eq!((w.app.updates.ask, w.app.updates.left_out), (None, false));
+            assert!(w.app.plan().get("updates").is_none());
             let mut w = Window::page(page);
             // (nothing is sent to: the page says so)
             w.app.demo = false;
@@ -638,6 +639,8 @@ mod tests {
             w.press(Key::Enter);
             assert_eq!((w.app.updates.ask, w.app.updates.left_out, w.app.page == Page::Installing), (None, true, true));
             assert!(w.app.updates.done_line().is_some_and(|l| l.contains("not installed")));
+            // the install program hears of it: a browser that cannot be had without the updates must not bring them
+            assert_eq!(w.app.plan()["updates"], serde_json::json!(false));
         }
     }
 

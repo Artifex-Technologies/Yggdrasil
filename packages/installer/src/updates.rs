@@ -52,6 +52,8 @@ pub enum Ask {
 #[derive(Default)]
 pub struct Updates {
     pub state: State,
+    /// They went into the new system already, before the Install click; what is chosen since is still fetched.
+    in_system: bool,
     pub ask: Option<Ask>,
     /// "Install now, update after the first start" was chosen.
     pub left_out: bool,
@@ -71,12 +73,17 @@ impl Updates {
             }
             self.seen.push_back((now, bytes));
         }
+        match state {
+            State::Installed => self.in_system = true,
+            State::Off(_) => self.in_system = false,
+            _ => {}
+        }
         self.state = state;
     }
 
     /// Whether the install program fetches what is chosen together with the updates: then `--prefetch` does not.
     pub fn fetches(&self) -> bool {
-        matches!(self.state, State::Fetching { .. } | State::Ready)
+        self.in_system || matches!(self.state, State::Fetching { .. } | State::Ready)
     }
 
     /// Once a frame: the choices, when the install program does not know them yet and they have stayed put for a moment (or
@@ -100,9 +107,9 @@ impl Updates {
         crate::prefetch::SETTLE.checked_sub(now.duration_since(*since)).filter(|left| waits && !left.is_zero())
     }
 
-    /// Whether the Install click has to ask first.
+    /// Whether the Install click has to ask first. A chosen browser alone is no reason: the install fetches what is missing.
     pub fn missing(&self) -> bool {
-        matches!(self.state, State::Fetching { .. })
+        !self.in_system && matches!(self.state, State::Fetching { .. })
     }
 
     /// How much of the download is in, 0 to 1.
@@ -116,7 +123,13 @@ impl Updates {
 
     /// The Summary's quiet line; empty: nothing to say.
     pub fn line(&self) -> String {
+        const IN: &str = "The updates are installed already";
         match &self.state {
+            State::Fetching { packages, of, bytes, of_bytes } if self.in_system && packages < of => {
+                let (bytes, of_bytes) = (megabytes(*bytes), megabytes(*of_bytes));
+                format!("{IN}. What you chose: {packages} of {of} packages downloaded ({bytes} of {of_bytes})")
+            }
+            _ if self.in_system => IN.into(),
             State::None | State::Installed => String::new(),
             State::Fetching { of: 0, .. } => "Updates: working out what to download…".into(),
             State::Fetching { packages, of, .. } if packages == of => "Updates: all downloaded, checking them…".into(),
@@ -151,7 +164,7 @@ impl Updates {
     /// The Done page's line, unless the install program's own notes say it.
     pub fn done_line(&self) -> Option<String> {
         match &self.state {
-            State::Installed => Some("The updates that came out since this medium was made are installed, too.".into()),
+            _ if self.in_system => Some("The updates that came out since this medium was made are installed, too.".into()),
             _ if self.left_out => {
                 Some("The updates that came out since this medium was made are not installed: get them after the first start.".into())
             }
@@ -248,6 +261,31 @@ mod tests {
         assert!(u.tell_now("c", true, at(13)), "the Summary: at once");
         u.heard(State::Off("offline".into()), at(14));
         assert!(!u.tell_now("d", true, at(20)));
+    }
+
+    /// They went in while the person was at the pages: the click asks nothing, also while a browser chosen since is fetched, and
+    /// the choices are still told. When they come out again (the system was made again without them), all of that ends.
+    #[test]
+    fn updates_that_are_in_before_the_click() {
+        let mut u = Updates::default();
+        let at = Instant::now();
+        u.heard(State::Ready, at);
+        assert_eq!(u.line(), "The updates are downloaded: they go in with the install");
+        let some = State::Fetching { packages: 1, of: 3, bytes: 20_000_000, of_bytes: 90_000_000 };
+        let none = State::Fetching { packages: 0, of: 0, bytes: 0, of_bytes: 0 };
+        let all = State::Fetching { packages: 3, of: 3, bytes: 90_000_000, of_bytes: 90_000_000 };
+        for state in [State::Installed, none, some.clone(), all, State::Ready] {
+            u.heard(state.clone(), at);
+            assert!(u.fetches() && !u.missing(), "{state:?}");
+            assert!(u.done_line().is_some_and(|l| l.contains("are installed")), "{state:?}");
+            let line = u.line();
+            let more = ". What you chose: 1 of 3 packages downloaded (20 MB of 90 MB)";
+            assert_eq!(line.strip_prefix("The updates are installed already"), Some(if state == some { more } else { "" }), "{state:?}");
+        }
+        assert!(u.tell_now("another browser", true, at));
+        u.heard(State::Off("they could not be installed: the disk is full".into()), at);
+        assert!(!u.fetches() && u.line().starts_with("Without updates (they could not be installed"));
+        assert!(u.done_line().is_some_and(|l| l.starts_with("Installed without updates (they could not be installed: the disk is full)")));
     }
 
     #[test]
