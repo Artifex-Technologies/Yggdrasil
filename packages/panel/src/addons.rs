@@ -107,6 +107,16 @@ pub struct Line {
     pub percent: Option<f32>,
     pub note: String,
     pub alert: bool,
+    /// The rows that a click on the line opens under it.
+    pub more: Vec<Small>,
+}
+
+/// One row of an opened line: all of it on one line, the meter in the middle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Small {
+    pub title: String,
+    pub value: String,
+    pub percent: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -203,6 +213,8 @@ pub struct View {
     /// The card's tabs, and the one chosen (the panel remembers it; one past the end is the last).
     pub tabs: Vec<Tab>,
     pub tab: usize,
+    /// The line whose rows are open, by its title (the panel keeps it while the card is open).
+    pub opened: Option<String>,
 }
 
 impl View {
@@ -252,6 +264,15 @@ impl View {
             &self.name
         } else {
             &self.title
+        }
+    }
+
+    /// The rows of a line that are to be seen.
+    pub fn rows<'a>(&self, l: &'a Line) -> &'a [Small] {
+        if self.opened.as_ref() == Some(&l.title) {
+            &l.more
+        } else {
+            &[]
         }
     }
 
@@ -433,10 +454,19 @@ fn lines_of(v: &serde_json::Value) -> Vec<Line> {
                     percent: l["percent"].as_f64().map(|p| p.clamp(0.0, 100.0) as f32),
                     note: clip(l["note"].as_str().unwrap_or(""), 80),
                     alert: l["alert"].as_bool().unwrap_or(false),
+                    more: l["more"].as_array().map(|a| a.iter().take(24).map(small).collect()).unwrap_or_default(),
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn small(r: &serde_json::Value) -> Small {
+    Small {
+        title: str_of(&r["title"], 24),
+        value: str_of(&r["value"], 16),
+        percent: r["percent"].as_f64().map(|p| p.clamp(0.0, 100.0) as f32),
+    }
 }
 
 /// The `card` (its controls) of an add-on's JSON, or of one of its tabs.
@@ -1076,6 +1106,26 @@ mod tests {
         // an add-on cannot name such an id itself: `tray:` ids are the panel's
         let forged = parse("x", "X", r#"{"text":"x","card":[{"buttons":[{"id":"tray:7","label":"Quit"},{"id":"ok","label":"Fine"}]}]}"#);
         assert!(!forged.lists("tray:7") && forged.lists("ok"));
+    }
+
+    #[test]
+    fn a_line_has_rows_of_its_own() {
+        let rows = r#"{"title":"13:00","value":"1.4 mm","percent":140},{"title":"14:00","value":"dry"},7"#;
+        let many = vec![r#"{"title":"x"}"#; 30].join(",");
+        let mut v = parse(
+            "weather",
+            "Weather",
+            &format!(
+                r#"{{"text":"1","lines":[{{"title":"Rain","more":[{rows}]}},{{"title":"Snow","more":[{many}]}},{{"title":"Now","more":8}}]}}"#
+            ),
+        );
+        let row = |title: &str, value: &str, percent| Small { title: title.into(), value: value.into(), percent };
+        assert_eq!(v.lines[0].more, [row("13:00", "1.4 mm", Some(100.0)), row("14:00", "dry", None), row("", "", None)]);
+        assert_eq!((v.lines[1].more.len(), v.lines[2].more.len()), (24, 0));
+        // to be seen only while they are open
+        assert!(v.lines.iter().all(|l| v.rows(l).is_empty()));
+        v.opened = Some("Rain".into());
+        assert_eq!(v.lines.iter().map(|l| v.rows(l).len()).collect::<Vec<_>>(), [3, 0, 0]);
     }
 
     /// A card with tabs: a title of the add-on's own, a tab for each part, and the chosen tab's lines and controls shown.

@@ -1,7 +1,7 @@
 # yggdrasil-weather
 
 Weather for the Yggdrasil top bar: the temperature from several independent models with an honest
-uncertainty range, and rain for the next two hours in 15-minute steps.
+uncertainty range, rain for the next two hours in 15-minute steps, and rain by the hour for the next twelve.
 
 ## Your place
 
@@ -23,7 +23,7 @@ and `units metric|us`.
 
 | Command | What it does |
 |---|---|
-| `panel` | One JSON object for the Yggdrasil panel's bar add-on slot (`weather.conf`, kind `bar-item`): the temperature and, when rain is coming, "rain in 25 min"; while it rains, the rate in mm/h. The card lists the models' range, the nearest measured temperature, and each 15-minute step when any rain is expected. |
+| `panel` | One JSON object for the Yggdrasil panel's bar add-on slot (`weather.conf`, kind `bar-item`): the temperature and, when rain is coming, "rain in 25 min"; while it rains, the rate in mm/h (in/h with Fahrenheit). The card lists the models' range, the nearest measured temperature, when rain starts or stops, and one row for the rain of the next 12 hours: from the driest to the wettest hour, with the sum under it. A click on it opens a row for every hour. |
 | `press ID [TEXT]` | A press on the card, run by the panel (`act` in `weather.conf`): `view:settings`, `view:normal`, `mode:auto` (asks beaconDB, only then), `mode:timezone`, `mode:manual`, `search TEXT` (only stores it), `search-go`, `pick:N`, `units:metric`, `units:us`. The panel then runs `panel` again, which reads the forecast from a 10-minute cache (`~/.cache/yggdrasil/weather/`), so the card answers at once. |
 | `place [...]` | The same choices for another program (Settings > Weather asks it), answered as one JSON object: `place` (what is so now), `place auto`, `timezone` or `chosen`, `place units metric` or `us`, `place kp off`, `always` or `from [1-9]` (the Kp index in the pill), `place warnings off`, `card` or `notify` (`warned_by` in the answer names the service, or is null where none is asked), `place search CITY` (the answer has the `results`), `place at LAT LON NAME` (one of them). `said` is what the card would say, `failed` whether it could not be done; the place is then the one from before. |
 | `watch` | Run every 10 minutes by `yggdrasil-weather-nowcast.timer`: one desktop notification when rain is expected to start within 30 minutes ("Rain in about 20 min", with its intensity and when it should be dry again). A shower is announced once, even when its expected start moves by a step or two. |
@@ -39,6 +39,8 @@ The two timers run in people's accounts only, not in system accounts such as the
 
 - Temperature: NOAA GFS, ECMWF IFS and DWD ICON through [Open-Meteo](https://open-meteo.com/) (free for
   non-commercial use, no key), plus a 30-member GFS ensemble for the spread.
+- Rain by the hour: Open-Meteo's hourly precipitation, in the same request as the nowcast. All its amounts are those of the time
+  before the one they stand at, so what it calls 15:00 is shown as the hour from 14:00.
 - Rain nowcast: Open-Meteo's `minutely_15` precipitation. In North America that is NOAA's HRRR, in much of
   Europe the regional high-resolution models; elsewhere it is filled from the hourly global models, so it is
   coarser there. Radar extrapolation (KNMI for the Netherlands, DWD for Germany, as in
