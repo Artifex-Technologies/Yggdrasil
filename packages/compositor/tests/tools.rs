@@ -247,11 +247,11 @@ fn the_tools_place_maximize_minimize_and_close_windows() {
     assert_eq!(d.place(&id, (0, 0, 0, 10))[0].1.as_deref().map(|a| a.contains("size")), Some(true));
     assert!(d.place("not-a-number", (0, 0, 10, 10)).is_empty());
 
-    // Super+Up twice (yggdrasil-snap up): maximized to the free room (less the session's gap), then back
+    // Super+Up twice (yggdrasil-snap up): maximized to the free room (less the gap over the dock), then back
     assert!(d.maximize_active());
     let info = settle(&comp, &mut c, &a, "test.a", BLUE);
     assert!(info.has("maximized") && c.state.wins[a.index].states.contains(&MAXIMIZED), "{info:?}");
-    assert_eq!(info.rect(), maximized_in((0, 32, 1600, 804)));
+    assert_eq!(info.rect(), maximized_over_dock((0, 32, 1600, 804)));
     assert!(d.maximize_active());
     let info = settle(&comp, &mut c, &a, "test.a", BLUE);
     assert!(!info.has("maximized"), "{info:?}");
@@ -355,8 +355,8 @@ fn a_window_follows_the_finger_on_it_until_it_lifts() {
 
     // maximized: its earlier size, the finger still 70 % along it and 12 pixels down
     comp.must("key super+Up");
-    assert_eq!(settle(&comp, &mut c, &a, "test.a", BLUE).rect(), maximized_in((0, 0, 1000, 600)));
-    comp.must("touch-down 0 696 21");
+    assert_eq!(settle(&comp, &mut c, &a, "test.a", BLUE).rect(), (0, 0, 1000, 600));
+    comp.must("touch-down 0 700 12");
     assert!(d.move_with_finger("active"));
     comp.must("touch-move 0 750 200");
     let info = settle(&comp, &mut c, &a, "test.a", BLUE);

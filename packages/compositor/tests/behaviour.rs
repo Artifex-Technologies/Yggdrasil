@@ -178,7 +178,7 @@ fn windows_keep_clear_of_a_dock_that_appears_and_come_back_from_maximize_at_a_no
     c.roundtrip();
     assert!(c.state.wins[big.index].states.contains(&MAXIMIZED));
     let info = settle(&comp, &mut c, &big, "test.big", YELLOW);
-    assert_eq!(info.rect(), maximized_in((0, 32, 1600, 804)), "maximized to the free room, less the session's gap: {info:?}");
+    assert_eq!(info.rect(), maximized_over_dock((0, 32, 1600, 804)), "maximized to the free room, less the gap over the dock: {info:?}");
     assert!(info.has("maximized"));
     big.toplevel.unset_maximized();
     c.roundtrip();
@@ -312,11 +312,11 @@ fn shortcuts_maximize_snap_and_minimize() {
     c.draw(&w, (400, 300), BLUE);
     assert_eq!(comp.focus(), "window\ttest.w\tW");
 
-    // Super+Up maximizes to the free room (less the session's gap), again restores (the session's yggdrasil-snap up)
+    // Super+Up maximizes to the free room (less the gap over the dock), again restores (the session's yggdrasil-snap up)
     comp.must("key super+Up");
     c.roundtrip();
     assert!(c.state.wins[w.index].states.contains(&MAXIMIZED));
-    assert_eq!(settle(&comp, &mut c, &w, "test.w", BLUE).rect(), maximized_in((0, 32, 1600, 804)));
+    assert_eq!(settle(&comp, &mut c, &w, "test.w", BLUE).rect(), maximized_over_dock((0, 32, 1600, 804)));
     comp.must("key super+Up");
     c.roundtrip();
     assert_eq!(settle(&comp, &mut c, &w, "test.w", BLUE).rect(), (600, 284, 400, 300));

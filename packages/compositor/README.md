@@ -259,8 +259,8 @@ after the list):
      work on the window's own screen (they were all on the first screen).
 4. **The window look** (`src/look.rs`): the 1-pixel border in the accent colour at 80 % (Yggdrasil's purple when
    none is chosen) and a faint one behind (white 8 % dark, black 9 % light), corners rounded at 10, the shadow (18, power 3,
-   black 27 %), gaps 8 around maximized and tiled windows and 4 + 4 between tiled ones (a maximized window is the free room
-   less 9 all round), none of it in full screen; windows open growing from their middle and fading in, close shrinking and
+   black 27 %), gaps 8 around tiled windows and 4 + 4 between them, none of it maximized or in full screen (a maximized window goes
+   from side to side, up to the bar's room and to 3 above the dock, as far as the bar's pills are from the screen's edge); windows open growing from their middle and fading in, close shrinking and
    fading out (from their last picture on the screen, headless only), slide to a new place and size (maximize, snapping,
    tiling, keep-clear, the tools' `place`), 800 ms on a curve that is quick at first and eases out, none with "reduce motion"
    or while dragged. Accent, style and reduce motion are read again as soon as their files change. Drawn in software too:

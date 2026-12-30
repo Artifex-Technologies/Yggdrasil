@@ -4,7 +4,8 @@
 //!   window in front, a faint one for the others (white at 8 % in the dark style, black at 9 % in the light one);
 //! - corners rounded at 10 pixels (the window's picture clipped, the border following the curve);
 //! - a shadow 18 pixels wide, black at 27 % against the window fading out with the third power (`shadow_power`);
-//! - gaps: 8 pixels around a maximized window and the tiled ones, 4 on each side between tiled ones (`gaps_out`, `gaps_in`);
+//! - gaps: 8 pixels around the tiled windows, 4 on each side between them (`gaps_out`, `gaps_in`); a maximized window goes to the
+//!   screen's sides without border, rounding or shadow, as far from the dock as the bar's pills are from it (`bar_gap`);
 //! - animations: a window opens growing from its middle and fading in, closes shrinking and fading out, and slides to a new
 //!   place and size (maximize, snapping, tiling, keep-clear), each in 800 ms along one curve (`ease`); none with "reduce
 //!   motion" (panel.conf, Settings > Accessibility).
@@ -35,6 +36,8 @@ pub const DURATION: Duration = Duration::from_millis(800);
 pub struct Look {
     pub gaps_in: i32,
     pub gaps_out: i32,
+    /// Between a maximized window and the dock (yggdrasil_conf's `PanelConf::bar_gap`; none with the taskbar).
+    pub bar_gap: i32,
     pub border: i32,
     pub rounding: i32,
     pub shadow_range: i32,
@@ -60,6 +63,7 @@ impl Look {
         Look {
             gaps_in: 4,
             gaps_out: 8,
+            bar_gap: yggdrasil_conf::PanelConf::default().bar_gap(),
             border: 1,
             rounding: 10,
             shadow_range: 18,
@@ -77,7 +81,8 @@ impl Look {
     pub fn load() -> Look {
         let a = yggdrasil_conf::appearance::load();
         let p = yggdrasil_conf::PanelConf::load();
-        Look { controls: p.layout, ..Look::new(Some(a.accent()), a.dark, p.reduce_motion) }
+        let bar_gap = if p.layout == yggdrasil_conf::DesktopLayout::Windows { 0 } else { p.bar_gap() };
+        Look { controls: p.layout, bar_gap, ..Look::new(Some(a.accent()), a.dark, p.reduce_motion) }
     }
 
     /// The files it is read from, to read it again when one changes.
@@ -1005,9 +1010,10 @@ where
     }
 }
 
-/// The clip a window's picture gets on an output: its rectangle in physical pixels, and the rounding (none in full screen).
-pub fn clip_of(rect: RectF, cam: &Camera, look: &Look, fullscreen: bool) -> (Rectangle<i32, Physical>, i32) {
-    let radius = if fullscreen { 0 } else { (look.rounding as f64 * cam.s()).round() as i32 };
+/// The clip a window's picture gets on an output: its rectangle in physical pixels, and the rounding (none when `square`: full
+/// screen and maximized).
+pub fn clip_of(rect: RectF, cam: &Camera, look: &Look, square: bool) -> (Rectangle<i32, Physical>, i32) {
+    let radius = if square { 0 } else { (look.rounding as f64 * cam.s()).round() as i32 };
     (rect.seen(cam), radius)
 }
 

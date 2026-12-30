@@ -1688,16 +1688,43 @@ impl App {
         }
     }
 
-    /// Maximize a window to the space the panels leave free, less the session's outer gap and the border (a maximized
-    /// window keeps the gaps and the bar).
+    /// Maximize a window: see `maximized_area`.
     pub fn maximize(&mut self, window: &Window) {
-        let zone = self.free_area(&self.window_output(window));
-        let inset = self.look.gaps_out + self.look.border;
-        let zone = Rectangle::new(
-            (zone.loc.x + inset, zone.loc.y + inset).into(),
-            ((zone.size.w - 2 * inset).max(1), (zone.size.h - 2 * inset).max(1)).into(),
-        );
-        self.fit_window(window, zone, xdg_toplevel::State::Maximized);
+        let area = self.maximized_area(&self.window_output(window));
+        self.fit_window(window, area, xdg_toplevel::State::Maximized);
+    }
+
+    /// Where a maximized window goes on a screen: from one side to the other, under the top bar (whose own room ends as far below
+    /// its pills as they are from the screen's edge) and that far from a dock, on whichever side the dock is.
+    fn maximized_area(&self, o: &Output) -> Rectangle<i32, Logical> {
+        let (screen, zone, gap) = (output_rect(o), self.free_area(o), self.look.bar_gap);
+        let end = |r: Rectangle<i32, Logical>| (r.loc.x + r.size.w, r.loc.y + r.size.h);
+        let left = if zone.loc.x > screen.loc.x { gap } else { 0 };
+        let right = if end(zone).0 < end(screen).0 { gap } else { 0 };
+        let below = if end(zone).1 < end(screen).1 { gap } else { 0 };
+        Rectangle::new((zone.loc.x + left, zone.loc.y).into(), ((zone.size.w - left - right).max(1), (zone.size.h - below).max(1)).into())
+    }
+
+    /// The maximized windows fill the room there is now: a dock that comes, goes or moves, and a bar that grows, change it.
+    fn refit_maximized(&mut self) {
+        use xdg_toplevel::State as S;
+        for w in self.space.elements().cloned().collect::<Vec<_>>() {
+            let area = self.maximized_area(&self.window_output(&w));
+            // (by what its program was last told: one just restored is not maximized)
+            let told = if let Some(t) = w.toplevel() {
+                let own = sent_size(&w, area.size);
+                t.with_pending_state(|p| {
+                    (p.states.contains(S::Maximized) && !p.states.contains(S::Fullscreen)).then(|| p.size == Some(own))
+                })
+            } else {
+                let x11 = w.x11_surface().filter(|x| x.is_maximized() && !x.is_fullscreen() && x.wl_surface().is_some());
+                x11.map(|x| x11_rect(x).size == area.size)
+            };
+            let Some(fits) = told else { continue };
+            if !fits || self.space.element_location(&w) != Some(area.loc) {
+                self.maximize(&w);
+            }
+        }
     }
 
     /// Put a window at a place and size of the caller's choosing (Yggdrasil's tools: window zones, yggdrasil-snap), as a plain
@@ -2683,6 +2710,7 @@ impl App {
     /// Lay the windows of a tiling workspace out again (does nothing on a standard one).
     pub fn retile(&mut self) {
         self.wake();
+        self.refit_maximized();
         // windows in the order they were opened, each on the screen it is on; maximized, full screen and floating ones keep out
         let mut tiled: Vec<(Window, Output)> = self
             .space
@@ -2807,7 +2835,8 @@ impl App {
             }
             let look = crate::look::Look::load();
             if look != self.look {
-                let gaps = (look.gaps_in, look.gaps_out, look.border) != (self.look.gaps_in, self.look.gaps_out, self.look.border);
+                let gaps = (look.gaps_in, look.gaps_out, look.border, look.bar_gap)
+                    != (self.look.gaps_in, self.look.gaps_out, self.look.border, self.look.bar_gap);
                 let controls = look.controls != self.look.controls;
                 self.look = look;
                 if gaps {
@@ -3310,7 +3339,7 @@ impl App {
             hover: self.bar_hover.as_ref().filter(|(s, _)| s == surface).map(|(_, h)| *h),
             maximized: win_has(w, xdg_toplevel::State::Maximized),
             dark,
-            corner: if in_corner { self.look.rounding } else { 0 },
+            corner: if in_corner && !win_has(w, xdg_toplevel::State::Maximized) { self.look.rounding } else { 0 },
         }
     }
 
@@ -3596,9 +3625,10 @@ impl App {
                 }
                 None => w.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, draw_at, Scale::from(s0), alpha),
             };
-            let clip = crate::look::clip_of(rect, &cam, &self.look, full);
-            // the border in front of the picture, the shadow behind it; neither in full screen
-            let around = (!full).then(|| {
+            let square = full || win_has(&w, xdg_toplevel::State::Maximized);
+            let clip = crate::look::clip_of(rect, &cam, &self.look, square);
+            // the border in front of the picture, the shadow behind it; neither in full screen nor maximized
+            let around = (!square).then(|| {
                 let active = front.as_ref().is_some_and(|f| is_window_of(&w, f));
                 crate::look::deco(renderer, &art, &wl.borrow(), clip.0, active, alpha, &self.look)
             });

@@ -340,7 +340,7 @@ fn screens_plugged_in_and_out_and_the_windows_move_off() {
     let b = c2.window("test.b", "B");
     c2.draw(&b, (300, 200), YELLOW);
     comp.must("key super+up");
-    assert_eq!(settle(&comp, &mut c2, &b, "test.b", YELLOW).rect(), maximized_in((1280, 0, 1024, 768)), "maximized on its own screen");
+    assert_eq!(settle(&comp, &mut c2, &b, "test.b", YELLOW).rect(), (1280, 0, 1024, 768), "maximized on its own screen");
     let a = c2.window("test.a", "A");
     c2.draw(&a, (400, 300), BLUE);
     assert_eq!(comp.window("test.a").unwrap().rect(), (1592, 234, 400, 300), "centred on the screen the pointer is on");
@@ -352,7 +352,7 @@ fn screens_plugged_in_and_out_and_the_windows_move_off() {
     let there = (mx - 1280, my, mw, mh);
     assert_eq!(comp.window("test.m").unwrap().rect(), there, "the place the minimized one has when it comes back");
     let info = settle(&comp, &mut c2, &b, "test.b", YELLOW);
-    assert_eq!(info.rect(), maximized_in((0, 32, 1280, 688)), "maximized in the first screen's free room");
+    assert_eq!(info.rect(), (0, 32, 1280, 688), "maximized in the first screen's free room");
     assert!(info.has("maximized"));
     assert!(comp.ctl("remove-output HEADLESS-1").is_err(), "the last screen stays");
     snapshot!(comp.screenshot("HEADLESS-1"), "outputs-unplugged");

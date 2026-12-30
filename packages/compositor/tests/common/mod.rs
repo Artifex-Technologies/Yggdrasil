@@ -2049,10 +2049,10 @@ pub fn compare_snapshot(pic: &Picture, name: &str, committed: &[u8]) {
     }
 }
 
-/// Where a maximized window goes in a free room: the session's outer gap (8) and the border (1) inside it all round (a
-/// maximized window keeps the gaps).
-pub fn maximized_in((x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
-    (x + 9, y + 9, w - 18, h - 18)
+/// Where a maximized window goes in the free room of a screen with a dock along its bottom: from side to side, up to the bar's
+/// room, and as far from the dock as the bar's pills are from the screen's edge (3). Without a dock it is all of the free room.
+pub fn maximized_over_dock((x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    (x, y, w, h - 3)
 }
 
 /// The colour the compositor clears its background with (0.05, 0.05, 0.08), as the screenshot has it.

@@ -1923,12 +1923,12 @@ fn an_x11_window_with_its_own_shadow_is_drawn_and_clicked_where_its_x_window_is(
     settled(window, (60, 60, 340, 240), true);
     click_lands();
 
-    // maximized, the window fills the free room less the gaps, its shadow around it until the program drops it (as GTK does);
+    // maximized, the window fills the free room, its shadow around it until the program drops it (as GTK does);
     // restored, it is back where it was and as big, and so is its X window once the shadow is back
     let id = client_of(&comp, "X11shadow");
     comp.must(&format!("maximize {id} on"));
     comp.wait(10, "the window maximized", |c| c.window("X11shadow").is_some_and(|w| w.has("maximized")));
-    let room = maximized_in((0, 0, 800, 600));
+    let room = (0, 0, 800, 600);
     settled(room, (room.0 - 20, room.1 - 20, room.2 + 40, room.3 + 40), false);
     shadow(0);
     settled(room, room, false);
@@ -2314,7 +2314,7 @@ fn an_x11_shadow_that_leaves_no_window_is_not_believed() {
     let id = client_of(&comp, "X11wide");
     comp.must(&format!("maximize {id} on"));
     comp.wait(10, "the window maximized", |c| c.window("X11wide").is_some_and(|w| w.has("maximized")));
-    let room = maximized_in((0, 0, 800, 600));
+    let room = (0, 0, 800, 600);
     settled(room, room, "the window maximized");
 }
 

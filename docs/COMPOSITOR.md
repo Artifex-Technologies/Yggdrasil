@@ -186,7 +186,8 @@ off they are the program's too. What a gesture is for is settled when it begins,
 ([SHORTCUTS.md](SHORTCUTS.md) is generated from it, and a unit test fails when that file is stale), with their words and command
 lines, taps on a modifier (Super for the start menu, Ctrl for Find my mouse) and repeat for held volume, brightness and magnifier
 keys; Super+Shift+M shows the minimized windows. Windows get the desktop's look: the accent border, corners rounded at 10, the
-shadow, the gaps (a maximized window keeps 8 and its border, 9 in all, all round), and the open, close and move animations (800 ms, quick at first and
+shadow and the gaps, but for a maximized one, which goes from side to side with square corners and is as far from the bar's
+pills and from the dock as the pills are from the screen's edge, and the open, close and move animations (800 ms, quick at first and
 easing out), none with "reduce motion". `tests/keys.rs` (stand-ins on the compositor's PATH) and `tests/look.rs` (PNG snapshots, a stopped clock for the
 frames in an animation) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`.
 
