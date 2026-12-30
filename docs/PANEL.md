@@ -388,6 +388,9 @@ with its last window. After a restart of the panel the open apps stand in the or
 Its tests go through sizes, lengths, scales and edges, and `packages/compositor/tests/apps/dock.rs` checks the dock on the headless
 compositor.
 
+A double click on an icon counts as one: it opens the app once, or brings its window, and does not put that away again. (With
+several windows each click goes to the next.)
+
 ## The trash in the dock
 
 The Trash sits at the end of the dock (the lower end on a side). A click opens it in Minos; a right click (or a long press) shows its menu:

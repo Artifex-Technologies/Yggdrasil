@@ -606,6 +606,8 @@ struct State {
     osd_hide_tx: calloop::channel::Sender<u64>,
     /// Find my mouse: the Ctrl taps, and the spotlight being shown.
     finder_taps: finder::Taps,
+    /// The app in the dock that was clicked last, and when.
+    dock_clicked: Option<(String, Instant)>,
     finder: Option<finder::Spot>,
     /// The keyboard shortcuts card, while it is open: what it lists.
     cheat: Option<Vec<yggdrasil_conf::shortcuts::Shortcut>>,
@@ -6408,6 +6410,15 @@ impl State {
     fn click_dock(&mut self, app_id: &str) {
         let items = shell::dock_items(&self.model);
         let Some(item) = items.iter().find(|i| i.app_id == app_id) else { return };
+        // The second click of a double click does nothing: it started the app a second time, or put the window away that the first one had
+        // brought. (With several windows each click goes to the next.)
+        let now = Instant::now();
+        let again =
+            self.dock_clicked.take().is_some_and(|(id, at)| id == app_id && now.saturating_duration_since(at) <= finder::DOUBLE_TAP);
+        if again && item.wins.len() < 2 {
+            return;
+        }
+        self.dock_clicked = Some((app_id.to_string(), now));
         if app_id == shell::TRASH_ID {
             // Minos, on the trash folder.
             if let Some(dir) = shell::trash_dir() {
@@ -8030,6 +8041,7 @@ fn main() {
         identify_until: None,
         osd_hide_tx,
         finder_taps: Default::default(),
+        dock_clicked: None,
         finder: None,
         cheat: None,
         pane_hits: vec![],
