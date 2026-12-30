@@ -617,7 +617,6 @@ struct State {
     centre_hits: Vec<centre::CHit>,
     centre_list: centre::Rect,
     centre_month: Option<centre::Rect>,
-    centre_keep: centre::Keep,
     /// The notifications' pop-ups; `toast_hide_tx` is how their timers report.
     toasts: notify::Toasts,
     /// A question's pop-up has only the time of any other now, and comes back after (`check_toasts`).
@@ -1783,7 +1782,7 @@ impl State {
         if self.click_output.is_none() {
             self.click_output = self.dock_output();
         }
-        self.toggle_popup(PopupKind::Centre(centre::CState::new(self.centre_keep)));
+        self.toggle_popup(PopupKind::Centre(centre::CState::new()));
     }
 
     /// Something in the notification centre that the notification list does not have.
@@ -1805,27 +1804,22 @@ impl State {
             CAct::EndFocus => {
                 self.change_dnd(|c| c.set_dnd(false));
             }
-            CAct::Calendar | CAct::Month(_) | CAct::Today | CAct::Minutes(_) => {
+            CAct::Calendar => self.change_conf(|c| c.centre_month = !c.centre_month),
+            CAct::Minutes(up) => self.change_dnd(|c| c.focus_minutes = centre::focus_step(c.focus_minutes, up)),
+            CAct::Month(_) | CAct::Today => {
                 if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
-                    match act {
-                        CAct::Calendar => st.keep.calendar = !st.keep.calendar,
-                        CAct::Month(by) => st.offset = (st.offset + by).clamp(-1200, 1200),
-                        CAct::Today => st.offset = 0,
-                        CAct::Minutes(up) => st.keep.minutes = centre::focus_step(st.keep.minutes, up),
-                        _ => {}
-                    }
-                    self.centre_keep = st.keep;
+                    st.offset = if let CAct::Month(by) = act { (st.offset + by).clamp(-1200, 1200) } else { 0 };
                 }
             }
         }
         self.dirty = true;
     }
 
-    /// Turns Do not disturb on or off (or starts or ends a Focus): written to panel.conf for Settings and the next start, and the
+    /// Turns Do not disturb on or off (or starts, moves or ends a Focus): written to panel.conf for Settings and the next start, and the
     /// pop-ups on screen go (`hush_toasts`) while it is on.
     fn change_dnd(&mut self, f: impl FnOnce(&mut PanelConf)) {
         self.change_conf(f);
-        self.model.notifs.dnd = self.model.conf.notify_dnd;
+        self.model.notifs.dnd = notify::Dnd::of(&self.model.conf);
         if self.model.conf.notify_dnd {
             self.hush_toasts();
         }
@@ -3003,7 +2997,7 @@ impl State {
                 }
                 // an end of Do not disturb that has passed, or that Settings' switch left behind, goes
                 self.expire_dnd();
-                self.model.notifs.dnd = self.model.conf.notify_dnd;
+                self.model.notifs.dnd = notify::Dnd::of(&self.model.conf);
                 self.read_clock(); // 24 or 12 hours
                 self.dirty = true;
             }
@@ -3986,6 +3980,8 @@ impl State {
                 let on = !self.model.conf.notify_dnd;
                 self.change_dnd(|c| c.set_dnd(on));
             }
+            NAct::Focus => self.change_dnd(|c| c.start_focus(notify::now_secs(), c.focus_minutes)),
+            NAct::MoveFocus(later) => self.change_dnd(|c| c.move_focus(notify::now_secs(), later)),
             NAct::Reply(id) => {
                 if self.model.notifs.type_reply(id) {
                     self.list_keyboard();
@@ -8036,7 +8032,6 @@ fn main() {
         centre_hits: vec![],
         centre_list: Default::default(),
         centre_month: None,
-        centre_keep: centre::Keep::default(),
         toasts: Default::default(),
         toasts_pass: false,
         toasts_covered: false,
@@ -8233,7 +8228,7 @@ fn main() {
     // notifications: from apps (D-Bus) and from the security monitor; a pop-up's timer ran out
     let (note_tx, note_rx) = calloop::channel::channel::<notify::NMsg>();
     notify::keep_ids(state.model.notifs.ids());
-    state.model.notifs.dnd = state.model.conf.notify_dnd;
+    state.model.notifs.dnd = notify::Dnd::of(&state.model.conf);
     state.model.fylgja.reminders = reminders::Reminders::load(reminders::file());
     notify::spawn_server(note_tx.clone());
     notify::spawn_security_alerts(note_tx.clone());

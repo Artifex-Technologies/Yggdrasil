@@ -540,7 +540,8 @@ size.
     centre closed. The end is kept in panel.conf (`notify_dnd_until`, beside `notify_dnd`; 0 when Do not disturb was turned
     on by hand), so a Focus outlasts a restart of the panel, and one whose time ran out while the panel was not running ends
     when it starts. Do not disturb switched by hand (here, in Fylgja's list or in Settings) ends a running Focus; turned on by
-    hand it stays on until it is turned off. The month folded away and the minutes chosen are kept while the panel runs.
+    hand it stays on until it is turned off. The month folded away and the minutes chosen are kept in panel.conf too (`centre_month`,
+    `focus_minutes`). In the macOS-style layout Focus is at the foot of the list ([NOTIFICATIONS.md](NOTIFICATIONS.md)).
   - Light: nothing in it is timed while it is closed. The panel already wakes once a minute for the clock; Focus has no timer
     of its own: that wake-up is set for whichever comes first, the next minute or Focus's end, and while the centre is open,
     the next minute of its countdown (no seconds are shown, so nothing ticks every second).
@@ -603,7 +604,6 @@ quick settings open reads every second, as Fylgja's open card does.
 
 Known limitations: Quick settings has no spatial sound and no
 brightness for external monitors (DDC), and its Wi-Fi page lists seven networks at most. Fylgja, opened by its keys, hangs from
-the screen's top edge without its section titles (the top bar draws them). The notification centre shows no reply field, and
-buttons only on a question that waits (as Fylgja's list), counts Focus down in whole minutes, and forgets the month folded away and the minutes chosen when the panel restarts (a
-running Focus is kept).
+the screen's top edge without its section titles (the top bar draws them). The notification centre counts Focus down in
+whole minutes.
 

@@ -396,10 +396,14 @@ pub struct PanelConf {
     pub notify_pane: bool,
     /// Do not disturb: no pop-ups (critical ones and questions still show); everything is still kept in the list.
     pub notify_dnd: bool,
-    /// When Do not disturb ends by itself, in seconds since 1970 (Focus, in the Windows-style layout's notification centre);
+    /// When Do not disturb ends by itself, in seconds since 1970 (Focus, in the notification centre and Fylgja's Notifications);
     /// 0: it stays on until turned off. Kept here so a Focus outlasts a restart of the panel; it counts only while `notify_dnd`
     /// is on, and turning Do not disturb on or off by hand clears it (`set_dnd`).
     pub notify_dnd_until: u64,
+    /// How many minutes the next Focus lasts, `FOCUS_MIN` to `FOCUS_MAX`.
+    pub focus_minutes: u32,
+    /// The Windows-style layout's notification centre shows the month under the date.
+    pub centre_month: bool,
     /// A short sound with each pop-up (none while Do not disturb, quiet hours or a full-screen window keep it from popping up).
     pub notify_sound: bool,
     /// Yggdrasil draws the wallpaper itself; the picture's path is in ~/.config/yggdrasil/wallpaper.
@@ -466,6 +470,8 @@ impl Default for PanelConf {
             notify_pane: false,
             notify_dnd: false,
             notify_dnd_until: 0,
+            focus_minutes: 30,
+            centre_month: true,
             notify_sound: true,
             own_wallpaper: false,
             text_scale: 100,
@@ -489,6 +495,10 @@ impl Default for PanelConf {
 pub const DOCK_ICON_MIN: u32 = 32;
 pub const DOCK_ICON_MAX: u32 = 72;
 pub const DOCK_GAP_MAX: u32 = 40;
+/// The shortest and the longest Focus, and how far its end is moved at once while it runs (minutes).
+pub const FOCUS_MIN: u32 = 5;
+pub const FOCUS_MAX: u32 = 240;
+const FOCUS_STEP: u32 = 15;
 /// How large the icon under the pointer can get, in percent.
 pub const DOCK_GROW_MAX: u32 = 200;
 
@@ -573,6 +583,8 @@ impl PanelConf {
                 "notify_pane" => c.notify_pane = matches!(v, "yes" | "true" | "on" | "1"),
                 "notify_dnd" => c.notify_dnd = matches!(v, "yes" | "true" | "on" | "1"),
                 "notify_dnd_until" => c.notify_dnd_until = v.parse::<u64>().unwrap_or(0),
+                "focus_minutes" => c.focus_minutes = num.unwrap_or(c.focus_minutes).clamp(FOCUS_MIN, FOCUS_MAX),
+                "centre_month" => c.centre_month = !matches!(v, "no" | "false" | "off" | "0"),
                 "notify_sound" => c.notify_sound = matches!(v, "yes" | "true" | "on" | "1"),
                 "text_scale" => {
                     c.text_scale =
@@ -608,7 +620,7 @@ impl PanelConf {
     }
 
     /// Every setting as the file has it: its key and its value.
-    fn keys(&self) -> [(&'static str, String); 43] {
+    fn keys(&self) -> [(&'static str, String); 45] {
         let yes_no = |on: bool| if on { "yes".to_string() } else { "no".to_string() };
         [
             ("layout", self.layout.as_str().into()),
@@ -638,6 +650,8 @@ impl PanelConf {
             ("notify_pane", yes_no(self.notify_pane)),
             ("notify_dnd", yes_no(self.notify_dnd)),
             ("notify_dnd_until", self.notify_dnd_until.to_string()),
+            ("focus_minutes", self.focus_minutes.to_string()),
+            ("centre_month", yes_no(self.centre_month)),
             ("notify_sound", yes_no(self.notify_sound)),
             ("own_wallpaper", yes_no(self.own_wallpaper)),
             ("text_scale", self.text_scale.to_string()),
@@ -711,6 +725,22 @@ impl PanelConf {
     pub fn start_focus(&mut self, now: u64, minutes: u32) {
         self.notify_dnd = true;
         self.notify_dnd_until = now + u64::from(minutes.max(1)) * 60;
+    }
+
+    /// The Focus that runs at `now` ends `FOCUS_STEP` minutes later, or earlier: at once when it has no more than that left. The
+    /// next one lasts that much longer or shorter too.
+    pub fn move_focus(&mut self, now: u64, later: bool) {
+        let Some(left) = self.focus_left(now) else { return };
+        let step = u64::from(FOCUS_STEP) * 60;
+        if later {
+            self.notify_dnd_until = now + (left + step).min(u64::from(FOCUS_MAX) * 60);
+            self.focus_minutes = (self.focus_minutes + FOCUS_STEP).min(FOCUS_MAX);
+        } else if left > step {
+            self.notify_dnd_until -= step;
+            self.focus_minutes = self.focus_minutes.saturating_sub(FOCUS_STEP).max(FOCUS_MIN);
+        } else {
+            self.set_dnd(false);
+        }
     }
 
     /// The seconds a Focus has left at `now`: Do not disturb is on and its end is still ahead.
@@ -795,6 +825,8 @@ mod tests {
             notify_pane: true,
             notify_dnd: true,
             notify_dnd_until: 1_796_000_000,
+            focus_minutes: 45,
+            centre_month: false,
             notify_sound: false,
             own_wallpaper: true,
             text_scale: 150,
@@ -972,6 +1004,23 @@ mod tests {
         c.set_dnd(true);
         assert_eq!((c.notify_dnd, c.notify_dnd_until, c.focus_left(now)), (true, 0, None));
         assert!(!c.dnd_expire(now + 86_400), "on until turned off");
+        // moved while it runs; the next one lasts as long as this one was made
+        let end = |c: &PanelConf| (c.focus_left(now).map(|l| l / 60), c.focus_minutes);
+        c.move_focus(now, true);
+        assert_eq!(end(&c), (None, 30), "none runs");
+        c.start_focus(now, c.focus_minutes);
+        c.move_focus(now, true);
+        c.move_focus(now, true);
+        assert_eq!(end(&c), (Some(60), 60));
+        c.move_focus(now + 50 * 60, false);
+        assert_eq!((c.notify_dnd, c.notify_dnd_until, c.focus_minutes), (false, 0, 60), "ten minutes left: it is over");
+        c.start_focus(now, 30);
+        c.move_focus(now, false);
+        assert_eq!(end(&c), (Some(15), 45));
+        (0..20).for_each(|_| c.move_focus(now, true));
+        assert_eq!(end(&c), (Some(u64::from(FOCUS_MAX)), FOCUS_MAX));
+        assert_eq!(PanelConf::parse("focus_minutes = 0").focus_minutes, FOCUS_MIN);
+        assert_eq!(PanelConf::parse("focus_minutes = soon").focus_minutes, 30);
         // Settings' switch turned it off during a Focus: the end left over is forgotten, so turning it on again has none
         c.start_focus(now, 30);
         c.notify_dnd = false;

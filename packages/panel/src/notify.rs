@@ -237,8 +237,8 @@ pub struct Store {
     /// What the open list's rows show of the texts, measured once.
     texts: HashMap<u32, Text>,
     view: View,
-    /// Do not disturb is on (copied from the settings; shown on the list's footer button).
-    pub dnd: bool,
+    /// What the list's foot shows of Do not disturb and Focus, from the settings.
+    pub dnd: Dnd,
     /// Arrived since the list was last looked at (in memory only: after a restart everything counts as seen).
     unread: HashSet<u32>,
     path: Option<PathBuf>,
@@ -1846,8 +1846,12 @@ pub enum NAct {
     Dismiss(u32),
     ClearGroup(String),
     ClearAll,
-    /// Turn Do not disturb on or off.
+    /// Turn Do not disturb on or off (off ends a Focus too).
     ToggleDnd,
+    /// Do not disturb for the minutes in the settings.
+    Focus,
+    /// The Focus that runs ends later (true) or earlier.
+    MoveFocus(bool),
     /// One of its buttons, as on its pop-up (`Action::ToastButton`).
     Button(u32, usize),
     /// The row's reply field: typing goes there.
@@ -2100,6 +2104,29 @@ pub fn list_key(k: &mut Key, store: &Counted<Store>, now: u64) {
     store.iter().for_each(|n| _ = k.add(ago(n.time, now)));
 }
 
+/// Do not disturb and Focus as the list's foot shows them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dnd {
+    pub on: bool,
+    /// When the Focus that runs ends, as the clock shows it. The time and not what is left of it: that would be drawn every minute.
+    pub until: Option<String>,
+    /// How long the next one lasts.
+    pub minutes: u32,
+}
+
+impl Default for Dnd {
+    fn default() -> Dnd {
+        Dnd::of(&yggdrasil_conf::PanelConf::default())
+    }
+}
+
+impl Dnd {
+    pub fn of(c: &yggdrasil_conf::PanelConf) -> Dnd {
+        let until = (c.notify_dnd && c.notify_dnd_until != 0).then(|| crate::centre::time_of(c.notify_dnd_until, c.clock_24h));
+        Dnd { on: c.notify_dnd, until, minutes: c.focus_minutes }
+    }
+}
+
 /// Draws the grouped list inside `area` (logical px; `s` the scale) in the colours `p`, from where it is scrolled to, and returns
 /// what can be clicked, last drawn on top. The first row is cut off where the room ends when it is higher than that, and so is one
 /// whose whole text shows; any other is drawn whole or not at all. The bottom strip holds "Clear all".
@@ -2136,28 +2163,62 @@ pub fn paint_list(
         hits.extend(in_sight(pix, s, (ax, y, aw, h), sight, draw));
         y += h;
     }
-    // the foot: how many, and "Clear all"
-    let fy = ay + ah - FOOT_H + 6.0;
-    let count = format!("{} notification{}", store.len(), if store.len() == 1 { "" } else { "s" });
-    paint::draw_text(pix, &fonts.regular, 11.5 * s, (ax + 6.0) * s, (fy + 11.0) * s, p.dim, &count);
-    let dl = "Do not disturb";
-    let dw = paint::text_width(&fonts.regular, 11.0 * s, dl) / s + 18.0;
-    let db = (ax + aw / 2.0 - dw / 2.0 + 20.0, fy, dw, 22.0);
-    let (ground, ink) = match (store.dnd, over(pointer, db)) {
-        (true, _) => (p.accent, p.on_accent),
-        (false, hot) => (if hot { p.hot } else { p.tile }, p.text),
-    };
-    paint::fill_rounded(pix, db.0 * s, db.1 * s, db.2 * s, db.3 * s, 11.0 * s, ground);
-    paint::draw_text(pix, &fonts.regular, 11.0 * s, (db.0 + 9.0) * s, (db.1 + 11.0) * s, ink, dl);
-    hits.push((db, NAct::ToggleDnd));
-    let label = "Clear all";
-    let lw = paint::text_width(&fonts.bold, 11.5 * s, label) / s;
-    let b = (ax + aw - lw - 22.0, fy, lw + 20.0, 22.0);
-    let ground = if over(pointer, b) { p.hot } else { p.tile };
-    paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 11.0 * s, ground);
-    paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 10.0) * s, (b.1 + 11.0) * s, p.text, label);
-    hits.push((b, NAct::ClearAll));
+    foot(pix, s, area, store, p, pointer, fonts, &mut hits);
     hits
+}
+
+/// The list's foot: how many there are (where there is room for it), Do not disturb and Focus, or the Focus that runs between minus and
+/// plus, and Clear all.
+#[allow(clippy::too_many_arguments)]
+fn foot(
+    pix: &mut Pixmap,
+    s: f32,
+    (ax, ay, aw, ah): Rect,
+    store: &Store,
+    p: &Pal,
+    pointer: (f32, f32),
+    fonts: &Fonts,
+    hits: &mut Vec<(Rect, NAct)>,
+) {
+    const H: f32 = 22.0;
+    let y = ay + ah - FOOT_H + 6.0;
+    let mid = (y + H / 2.0) * s;
+    // from the right to the left, each up to `end`
+    let mut end = ax + aw - 2.0;
+    let mut ground = |pix: &mut Pixmap, w: f32, lit: bool, act: NAct| {
+        let b = (end - w, y, w, H);
+        end = b.0 - 6.0;
+        let (ground, ink) = match (lit, over(pointer, b)) {
+            (true, _) => (p.accent, p.on_accent),
+            (false, hot) => (if hot { p.hot } else { p.tile }, p.text),
+        };
+        paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 11.0 * s, ground);
+        hits.push((b, act));
+        (b.0, ink)
+    };
+    let mut pill = |pix: &mut Pixmap, label: &str, lit: bool, act: NAct| {
+        let bold = act == NAct::ClearAll;
+        let (font, size, pad) = if bold { (&fonts.bold, 11.5, 10.0) } else { (&fonts.regular, 11.0, 9.0) };
+        let w = paint::text_width(font, size * s, label) / s + 2.0 * pad;
+        let (x, ink) = ground(pix, w, lit, act);
+        paint::draw_text(pix, font, size * s, (x + pad) * s, mid, ink, label);
+    };
+    pill(pix, "Clear all", false, NAct::ClearAll);
+    match &store.dnd.until {
+        None => {
+            pill(pix, &format!("Focus {} min", store.dnd.minutes), false, NAct::Focus);
+            pill(pix, "Do not disturb", store.dnd.on, NAct::ToggleDnd);
+        }
+        Some(until) => {
+            pill(pix, "+", false, NAct::MoveFocus(true));
+            pill(pix, &format!("Focus until {until}"), true, NAct::ToggleDnd);
+            pill(pix, "\u{2212}", false, NAct::MoveFocus(false));
+        }
+    }
+    let count = format!("{} notification{}", store.len(), if store.len() == 1 { "" } else { "s" });
+    if ax + 6.0 + paint::text_width(&fonts.regular, 11.5 * s, &count) / s <= end {
+        paint::draw_text(pix, &fonts.regular, 11.5 * s, (ax + 6.0) * s, mid, p.dim, &count);
+    }
 }
 
 /// Draws a row of a list, at `r`, cut off where the list ends (`sight`: from, to). Its parts that can be clicked: of one that is cut off
@@ -2622,7 +2683,7 @@ impl Seen {
             NAct::Dismiss(id) => waiting.find(|n| n.id == *id).is_none_or(|n| shown(n).is_some_and(there)),
             NAct::ClearGroup(key) => waiting.filter(|n| &n.group_key() == key).all(|n| shown(n).is_none_or(there)),
             NAct::ClearAll => waiting.all(|n| shown(n).is_none_or(there)),
-            NAct::Toggle(_) | NAct::Whole(_) | NAct::ToggleDnd | NAct::Reply(_) => true,
+            NAct::Toggle(_) | NAct::Whole(_) | NAct::ToggleDnd | NAct::Focus | NAct::MoveFocus(_) | NAct::Reply(_) => true,
         }
     }
 }
@@ -3098,6 +3159,35 @@ pub mod tests {
             }
         });
         (addr, asked)
+    }
+
+    /// YGG-249: Do not disturb and Focus in the list's foot, in Fylgja's and in the narrower pane's.
+    #[test]
+    fn the_foot_has_focus() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut c = yggdrasil_conf::PanelConf::default();
+        let mut foot = |c: &yggdrasil_conf::PanelConf, width: f32| {
+            let store = Store { dnd: Dnd::of(c), ..Store::default() };
+            let mut pix = Pixmap::new(width as u32, 200).unwrap();
+            let hits = paint_list(&mut pix, 1.0, (0.0, 0.0, width, 200.0), &store, &on_black(), (0.0, 0.0), 9, &fonts, &mut icons);
+            assert!(hits.iter().all(|(r, _)| r.0 >= 0.0 && r.0 + r.2 <= width), "{hits:?}");
+            assert!(hits.windows(2).all(|h| h[1].0 .0 + h[1].0 .2 < h[0].0 .0), "none on another: {hits:?}");
+            hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
+        };
+        for width in [372.0, 400.0] {
+            c.focus_minutes = 240;
+            c.set_dnd(false);
+            assert_eq!(foot(&c, width), [NAct::ClearAll, NAct::Focus, NAct::ToggleDnd]);
+            c.set_dnd(true);
+            assert_eq!(foot(&c, width), [NAct::ClearAll, NAct::Focus, NAct::ToggleDnd], "on by hand: a Focus gives it an end");
+            c.start_focus(now_secs(), 30);
+            assert_eq!(foot(&c, width), [NAct::ClearAll, NAct::MoveFocus(true), NAct::ToggleDnd, NAct::MoveFocus(false)]);
+        }
+        c.start_focus(1_796_000_000, 30);
+        c.clock_24h = true;
+        let shown = Dnd::of(&c).until.unwrap();
+        assert!(shown.len() == 5 && shown.contains(':'), "{shown}");
     }
 
     #[test]
@@ -5159,7 +5249,7 @@ mod render {
             let drawn = |y: f32| (0..400).any(|x| pix.pixel(x, y as u32).unwrap().alpha() > 0);
             assert!(!drawn(top - 1.0) && !drawn(top - 20.0) && !drawn(end + 1.0), "nothing outside the list");
             assert!(drawn(end - 6.0), "down to its end");
-            for (r, act) in hits.iter().filter(|h| !matches!(h.1, NAct::ToggleDnd | NAct::ClearAll)) {
+            for (r, act) in hits.iter().filter(|h| !matches!(h.1, NAct::ToggleDnd | NAct::Focus | NAct::ClearAll)) {
                 assert!(r.1 >= top && r.1 + r.3 <= end + 0.5, "{act:?} {r:?}");
             }
             let has = |a: NAct| hits.iter().any(|h| h.1 == a);
@@ -5489,7 +5579,7 @@ mod render {
                 reads((area.0, area.1 + area.3 - 28.0, 90.0, 22.0), "how many there are");
             }
         }
-        paint::set_access(&PanelConf::default());
+        paint::set_access(&yggdrasil_conf::PanelConf::default());
     }
 
     /// Writes what a long warning looks like as a pop-up and in the three lists, closed and open, in both styles, to $NOTIFY_PNG_DIR
