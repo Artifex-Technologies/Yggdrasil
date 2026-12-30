@@ -22,6 +22,21 @@ pub fn http_get(url: &str) -> Result<String, String> {
     resp.body_mut().read_to_string().map_err(|e| e.to_string())
 }
 
+/// An older answer still helps while a service is silent, for so long.
+const STALE_S: u64 = 6 * 3600;
+
+/// Kept answers that are too old for that are deleted: a place that was looked at once would leave its file for good.
+fn forget(folder: &std::path::Path) {
+    let Ok(all) = std::fs::read_dir(folder) else { return };
+    for f in all.flatten() {
+        let ours = f.path().extension().is_some_and(|e| e == "txt" || e == "tmp");
+        let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if ours && age.is_some_and(|a| a.as_secs() >= STALE_S) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
 /// `url`'s answer, from the cache when it is younger than `max_age` seconds (0: always asked again). Every answer is cached; when
 /// the service cannot be reached, an answer up to six hours old is used instead. The card asks again after each press, so it reads
 /// from here and stays quick.
@@ -43,9 +58,10 @@ pub fn get_cached(url: &str, max_age: u64) -> Result<String, String> {
             if std::fs::write(&tmp, &t).is_ok() {
                 let _ = std::fs::rename(&tmp, &path);
             }
+            forget(path.parent().unwrap());
             Ok(t)
         }
-        Err(e) if age.is_some_and(|a| a < 6 * 3600) => std::fs::read_to_string(&path).map_err(|_| e),
+        Err(e) if age.is_some_and(|a| a < STALE_S) => std::fs::read_to_string(&path).map_err(|_| e),
         Err(e) => Err(e),
     }
 }
@@ -131,4 +147,26 @@ pub fn hours_for(f: &Fetched, weights: &HashMap<String, f64>) -> Vec<Hour> {
 pub fn fetch_nowcast(cfg: &Config, max_age: u64) -> Option<nowcast::Outlook> {
     let steps = nowcast::parse(&get_cached(&nowcast::url(cfg.lat, cfg.lon), max_age).ok()?).ok()?;
     nowcast::outlook(&steps, now_epoch())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn answers_too_old_to_help_are_deleted() {
+        let folder = std::env::temp_dir().join(format!("ygg-weather-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let hours = |h: u64| SystemTime::now() - Duration::from_secs(h * 3600);
+        for (name, age) in [("new.txt", 0), ("fallback.txt", 5), ("old.txt", 7), ("half.tmp", 7), ("other.json", 7)] {
+            let f = std::fs::File::create(folder.join(name)).unwrap();
+            f.set_modified(hours(age)).unwrap();
+        }
+        forget(&folder);
+        let mut left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["fallback.txt", "new.txt", "other.json"]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
