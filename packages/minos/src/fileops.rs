@@ -112,40 +112,14 @@ pub(crate) fn make_folder(prog: &Progress, dir: &Path, name: &str) -> io::Result
     first_free(candidates(dir, name), |p| make_new(prog, p, |p| std::fs::create_dir(p)))
 }
 
-/// Copies `src` to `dst`, which nothing has yet (`AlreadyExists`): each file and folder of it is a new one. Cancel is heard between
-/// two of them.
-fn copy_recursive(prog: &Progress, src: &Path, dst: &Path) -> io::Result<()> {
-    if prog.cancelled() {
-        return Err(cancelled());
-    }
-    // looked at before it is opened: a pipe would wait for someone to write into it
-    let m = std::fs::metadata(src)?;
-    if m.is_dir() {
-        // Refuse to copy a folder into itself: it would recurse forever.
-        if dst.starts_with(src) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy a folder into itself"));
-        }
-        make_new(prog, dst, |p| std::fs::create_dir(p))?;
-        tagged::onto_folder(src, dst);
-        for e in std::fs::read_dir(src)? {
-            let e = e?;
-            // whatever else it is, `dst` itself was free
-            let other = |e: io::Error| if e.kind() == io::ErrorKind::Interrupted { e } else { io::Error::other(e) };
-            copy_recursive(prog, &e.path(), &dst.join(e.file_name())).map_err(other)?;
-        }
-        return Ok(());
-    }
-    if !m.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file, link or folder"));
-    }
-    let mut from = File::open(src)?;
-    let mut to = make_new(prog, dst, |p| File::create_new(p))?;
-    // by the kernel, which on some file systems need not copy anything
-    io::copy(&mut from, &mut to)?;
-    tagged::onto(&from, &to);
-    to.set_permissions(m.permissions())?;
-    tagged::copied(src, dst);
-    Ok(())
+/// The rights that a copy gets, which has `now`: those of the original. What lets a program run as its owner goes only with that
+/// owner, and a folder keeps the group that the place it is in gives to everything.
+fn rights(from: &Metadata, now: &Metadata) -> std::fs::Permissions {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let own = (from.uid(), from.gid()) == (now.uid(), now.gid());
+    let kept = if own { 0o7777 } else { 0o1777 };
+    let given = if now.is_dir() { now.mode() & 0o2000 } else { 0 };
+    std::fs::Permissions::from_mode(from.mode() & kept | given)
 }
 
 /// A drive or filesystem root ("/", "C:\\") has no parent and must never be moved, copied or renamed:
@@ -771,6 +745,14 @@ fn answers_by_name(f: &File) -> bool {
     flush::kept_by_a_program(f).unwrap_or(true)
 }
 
+/// Whether copies share their room where they can. Most tests are about copies that take their time, on whatever disk they run.
+fn shares() -> bool {
+    #[cfg(test)]
+    return tests::SHARES.get();
+    #[cfg(not(test))]
+    true
+}
+
 /// Copy one file (or link) in 1 MiB pieces, counting them into `prog` and stopping if it is cancelled. `wrote` hears of the copy
 /// and how much came to it after each. Whatever stops it, the half-written copy is removed, or the error says so. The modified time is kept so a later
 /// transfer can tell it is the same; one that is not `sure` before a flush has the time of [`unsure`] until then.
@@ -796,6 +778,20 @@ fn copy_file(
     let w = Arc::new(make_new(prog, dst, |p| File::create_new(p))?);
     let (mut written, mut start, mut late) = (0u64, vec![], None);
     let copied = (|| {
+        if prog.cancelled() {
+            return Err(cancelled());
+        }
+        // within one drive some file systems need not copy anything. What the original gets after this is read below
+        if was.len > 0 && shares() && flush::share(&r, &w) {
+            written = (&*w).seek(io::SeekFrom::End(0))?;
+            if written <= SMALL {
+                (&r).take(written).read_to_end(&mut start)?;
+            }
+            r.seek(io::SeekFrom::Start(written))?;
+            prog.add(written);
+            prog.copied(src, written);
+            wrote(&w, written.min(LEAST))?;
+        }
         let mut buf = vec![0u8; 1 << 20];
         loop {
             if prog.cancelled() {
@@ -807,7 +803,7 @@ fn copy_file(
                     // another window can have put its own there
                     Ok(_turn) if still_at(&w, dst) => {
                         tagged::onto(&r, &w);
-                        let _ = w.set_permissions(meta.permissions());
+                        let _ = w.metadata().and_then(|now| w.set_permissions(rights(&meta, &now)));
                         if let Some(m) = if sure { was.modified } else { was.modified.and_then(unsure) } {
                             let _ = w.set_modified(m);
                         }
@@ -1055,7 +1051,7 @@ fn not_moved(e: io::Error, over: bool) -> io::Error {
         return e;
     }
     let e = if over { not_replaced(e) } else { e };
-    io::Error::other(format!("{}. The original is still there", reason(&e)))
+    io::Error::new(e.kind(), format!("{}. The original is still there", reason(&e)))
 }
 
 /// Keeps other windows from putting `p` back until the answer is dropped, when that is in a trash. An error while one does.
@@ -1070,6 +1066,15 @@ fn not_restored(p: &Path) -> io::Result<Option<Claim>> {
 /// `dst` as every drive has it: on some, names that differ only in their letter case are one.
 fn any_case(dst: &Path) -> String {
     dst.to_string_lossy().to_lowercase()
+}
+
+/// A folder that was made for the one that is copied.
+struct Folder {
+    at: PathBuf,
+    /// The original, as it was.
+    was: Metadata,
+    /// Its drive keeps rights: else all there have the same, which say nothing.
+    kept: bool,
 }
 
 /// A transfer on its way.
@@ -1106,6 +1111,11 @@ struct Run<'a> {
     new_dirs: Vec<PathBuf>,
     /// Folders that go at the end when they are empty.
     emptied: Vec<PathBuf>,
+    /// The folders it made, each after the one it is in, which get the rights and times of their originals when nothing more
+    /// comes into them.
+    folders: Vec<Folder>,
+    /// Nothing more comes.
+    last: bool,
 }
 
 impl<'a> Run<'a> {
@@ -1136,6 +1146,8 @@ impl<'a> Run<'a> {
             gone: 0,
             new_dirs: vec![],
             emptied: vec![],
+            folders: vec![],
+            last: false,
         }
     }
 
@@ -1203,25 +1215,35 @@ impl<'a> Run<'a> {
             return Ok(src.to_path_buf());
         }
         // copying into the folder it is already in: a numbered copy
-        let name = name.to_string_lossy();
-        if self.targets[t].place.kind == Kind::Removable {
-            let dst = unique_path(dest, &name)?;
-            self.merge(src, &dst, t)?;
-            self.numbered.push((src.into(), dst.clone()));
-            return Ok(dst);
+        let sm = std::fs::symlink_metadata(src).inspect_err(|e| self.refused(src, dest, e))?;
+        if !sm.is_dir() {
+            self.prog.at(src);
+            self.prog.begin(src, dest, false, sm.len());
         }
-        self.prog.begin(src, dest, src.is_dir(), 0);
-        let copied = first_free(candidates(dest, &name).filter(|p| p != src), |dst| copy_recursive(self.prog, src, dst));
-        match &copied {
-            Ok(dst) => {
-                self.prog.end(src, FileState::Done);
-                self.stats.copied += 1;
-                self.is_new(src, dst, false);
-                self.numbered.push((src.into(), dst.clone()));
+        let dst = self.under_free_name(src, dest, &name.to_string_lossy(), &sm, FileState::Done, t).inspect_err(|e| {
+            // of a folder that is said already
+            if !sm.is_dir() {
+                self.prog.end_err(src, e);
             }
-            Err(e) => self.prog.end_err(src, e),
+        })?;
+        self.numbered.push((src.into(), dst.clone()));
+        Ok(dst)
+    }
+
+    /// `src` into the folder `parent` as `name`, or as `name (2)`, `name (3)` ...: never into or over what somebody else put there just
+    /// now. Which one.
+    fn under_free_name(&mut self, src: &Path, parent: &Path, name: &str, sm: &Metadata, state: FileState, t: usize) -> io::Result<PathBuf> {
+        for dst in candidates(parent, name) {
+            if there(&dst)?.is_some() {
+                continue;
+            }
+            let brought = if sm.is_dir() { self.folder(src, &dst, sm, t) } else { self.put(src, &dst, sm.len(), state.clone(), None, t) };
+            match brought {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                r => return r.map(|()| dst),
+            }
         }
-        copied
+        Err(io::ErrorKind::AlreadyExists.into())
     }
 
     /// [`put_back_at`] for one: `src` to the place `dst`, under the name that has there.
@@ -1332,51 +1354,104 @@ impl<'a> Run<'a> {
                         }
                         Decision::KeepBoth => {
                             self.stats.kept_both += 1;
-                            return self.merge(src, &unique_path(parent, &name)?, t);
+                            return self.under_free_name(src, parent, &name, &sm, FileState::KeptBoth, t).map(drop);
                         }
                     }
                 }
-                Ok(None) => {
-                    let moved = if self.mv { self.one_step(src, dst, None) } else { Err(io::ErrorKind::CrossesDevices.into()) };
-                    match moved {
-                        Ok(_) => {
-                            prog.begin(src, dst, true, 0);
-                            return self.placed(Made::renamed(src, dst, true, FileState::Done, t), self.waits(t, false));
-                        }
-                        // or a folder has the name by now: into that one
-                        Err(e) if must_copy(&e) || e.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(e) => {
-                            let e = not_moved(e, false);
-                            prog.begin(src, dst, true, 0);
-                            prog.end_err(src, &e);
-                            return Err(e);
-                        }
+                Ok(None) => match self.folder(src, dst, &sm, t) {
+                    // a folder has the name by now: into that one
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dst.is_dir() => t = self.target(dst),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        self.refused(src, dst, &e);
+                        return Err(e);
                     }
-                    if self.waits(t, self.mv) {
-                        self.targets[t].given += LEAST;
-                    }
-                }
+                    r => return r,
+                },
             }
-            let new = make_dirs(prog, dst).inspect_err(|err| self.refused(src, dst, err))?;
-            if new {
-                tagged::onto_folder(src, dst);
-                self.is_new(src, dst, false);
-            }
-            let was = self.inside;
-            self.inside |= new;
-            let brought = self.contents(src, dst, t);
-            self.inside = was;
-            brought?;
-            if self.mv && self.waiting() {
-                self.left.push(src.to_path_buf());
-            } else if self.mv {
-                let _ = std::fs::remove_dir(src); // only works once it is empty
-            }
-            return Ok(());
+            return self.fill(src, dst, t);
         }
         prog.at(src);
         prog.begin(src, dst, false, sm.len());
         self.put_file(src, dst, &sm, parent, &name, t).inspect_err(|err| prog.end_err(src, err))
+    }
+
+    /// The folder `src` to `dst`, which nothing has: in one step where it can go so, else made there and filled. `AlreadyExists`, of
+    /// which nothing is said yet, when something has the name by now.
+    fn folder(&mut self, src: &Path, dst: &Path, sm: &Metadata, t: usize) -> io::Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let prog = self.prog;
+        if prog.cancelled() {
+            return Err(cancelled());
+        }
+        if self.mv {
+            match self.one_step(src, dst, None) {
+                Ok(_) => {
+                    prog.begin(src, dst, true, 0);
+                    return self.placed(Made::renamed(src, dst, true, FileState::Done, t), self.waits(t, false));
+                }
+                Err(e) if must_copy(&e) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+                Err(e) => {
+                    let e = not_moved(e, false);
+                    self.refused(src, dst, &e);
+                    return Err(e);
+                }
+            }
+        }
+        if self.waits(t, self.mv) {
+            self.targets[t].given += LEAST;
+        }
+        // nobody sees more of it meanwhile than of the original
+        let kept = File::open(src).is_ok_and(|f| flush::keeps_rights(&f));
+        let mode = if kept { sm.permissions().mode() & 0o777 | 0o700 } else { 0o777 };
+        make_new(prog, dst, |p| std::fs::DirBuilder::new().mode(mode).create(p)).inspect_err(|e| {
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                self.refused(src, dst, e);
+            }
+        })?;
+        tagged::onto_folder(src, dst);
+        self.is_new(src, dst, false);
+        self.folders.push(Folder { at: dst.into(), was: sm.clone(), kept });
+        let was = std::mem::replace(&mut self.inside, true);
+        let filled = self.fill(src, dst, t);
+        self.inside = was;
+        filled
+    }
+
+    /// The folders this run made get the rights and times of their originals, those within first: a folder may be one that nobody may
+    /// write to.
+    fn finish_folders(&mut self) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if self.folders.is_empty() {
+            return;
+        }
+        for Folder { at, was, kept } in std::mem::take(&mut self.folders).into_iter().rev() {
+            // the one that was made, and nothing that a link in its place leads to
+            let made = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&at);
+            let Ok((made, now)) = made.and_then(|f| f.metadata().map(|now| (f, now))) else { continue };
+            if kept {
+                let _ = made.set_permissions(rights(&was, &now));
+            }
+            if let Ok(time) = was.modified() {
+                let _ = made.set_modified(time);
+            }
+        }
+        for t in 0..self.targets.len() {
+            if self.waits(t, self.mv) {
+                self.targets[t].given = self.targets[t].given.max(1);
+            }
+        }
+    }
+
+    /// What is in the folder `src` into the folder `dst`, which is there. Of a move `src` goes then.
+    fn fill(&mut self, src: &Path, dst: &Path, t: usize) -> io::Result<()> {
+        self.contents(src, dst, t)?;
+        if self.mv && self.waiting() {
+            self.left.push(src.to_path_buf());
+        } else if self.mv {
+            let _ = std::fs::remove_dir(src); // only works once it is empty
+        }
+        Ok(())
     }
 
     /// What is in the folder `src` into the folder `dst`.
@@ -1405,7 +1480,7 @@ impl<'a> Run<'a> {
         let left_alone = match there(dst)? {
             None => return self.put(src, dst, sm.len(), FileState::Done, None, t),
             // a folder is in the way of this file: keep both, never touch the folder
-            Some(dm) if dm.is_dir() => return self.put(src, &unique_path(parent, name)?, sm.len(), FileState::KeptBoth, None, t),
+            Some(dm) if dm.is_dir() => return self.under_free_name(src, parent, name, sm, FileState::KeptBoth, t).map(drop),
             Some(dm) if identical(src, dst, sm, &dm) => {
                 self.stats.same += 1;
                 FileState::Same
@@ -1416,8 +1491,7 @@ impl<'a> Run<'a> {
                 match (self.ask)(src, dst).ok_or_else(cancelled)? {
                     Decision::Replace => return self.put(src, dst, sm.len(), FileState::Replaced, Some(old), t),
                     Decision::KeepBoth => {
-                        let new = unique_path(parent, name)?;
-                        self.put(src, &new, sm.len(), FileState::KeptBoth, None, t)?;
+                        let new = self.under_free_name(src, parent, name, sm, FileState::KeptBoth, t)?;
                         self.numbered.push((src.into(), new));
                         return Ok(());
                     }
@@ -1576,6 +1650,11 @@ impl<'a> Run<'a> {
 
     /// The end, also after Cancel: what is in place is written out. False when it was not, or something was waited for in vain.
     fn finish(&mut self) -> bool {
+        // one that was stopped is not whole, and may be gone on with
+        self.last = !self.prog.cancelled() && !self.ended();
+        if self.last && self.made.is_empty() {
+            self.finish_folders();
+        }
         if self.waiting() {
             self.prog.writing.store(true, Ordering::Relaxed);
             let _ = self.settle();
@@ -1594,6 +1673,9 @@ impl<'a> Run<'a> {
                     let given = &mut self.targets[m.t].given;
                     *given = (*given).max(1);
                 }
+            }
+            if self.last {
+                self.finish_folders();
             }
             // the names and times they got: a second flush, for all of them again
             flushed = self.flush_all();
@@ -1920,6 +2002,15 @@ pub struct Restored {
     /// Where they are now.
     pub back: Vec<PathBuf>,
     pub failed: Vec<String>,
+    /// Why a drive that can be pulled out may not have what is back yet.
+    pub unwritten: Option<String>,
+}
+
+impl Restored {
+    /// What there is to say of that.
+    pub fn not_written(&self) -> Option<String> {
+        self.unwritten.as_ref().map(|why| format!("what was put back is {EJECT_FIRST} ({why})"))
+    }
 }
 
 /// The original place a record names: its `Path=` line, percent-decoded. None when there is no usable one.
@@ -2305,6 +2396,13 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
         }
     }
     let _ = std::fs::remove_file(root.join("directorysizes"));
+    // within a drive that can be pulled out it was only one step, which has to be on the drive too
+    if let Some((_, top)) = drive.filter(|_| out.restored > 0) {
+        let place = drives.place(top);
+        if let (Kind::Removable, Some(at)) = (place.kind, place.at) {
+            out.unwritten = drives.flush(What::All, &at).err().map(|e| reason(&e));
+        }
+    }
     out
 }
 
@@ -2330,11 +2428,11 @@ pub fn items_word(n: usize) -> String {
 
 /// The status line after restoring.
 pub fn restored_status(r: &Restored) -> String {
-    if r.failed.is_empty() {
-        format!("Restored {}", items_word(r.restored))
-    } else {
-        format!("Restored {}; {} could not be restored: {}", items_word(r.restored), r.failed.len(), r.failed.join("; "))
+    let mut said = format!("Restored {}", items_word(r.restored));
+    if !r.failed.is_empty() {
+        said += &format!("; {} could not be restored: {}", r.failed.len(), r.failed.join("; "));
     }
+    r.not_written().map_or(said.clone(), |why| format!("{said}; {why}"))
 }
 
 /// The status line after emptying the trash.
@@ -3142,7 +3240,7 @@ mod tests {
             assert!(record("note.txt").exists() && record("dir").exists());
         } else {
             std::fs::copy(&items[0], far.join("note.txt")).unwrap();
-            copy_recursive(&Progress::default(), &items[1], &far.join("dir")).unwrap();
+            copy_new(&items[1], &far.join("dir"), &Progress::default(), &mut vec![]).unwrap();
         }
         // some of the folder was gone already
         let _ = std::fs::remove_file(root.join("files/dir/two.txt"));
@@ -3740,6 +3838,218 @@ mod tests {
             assert_eq!(drive.heard(), vec![What::All; flushes], "{}", item.display());
         }
         assert!(dest.join("empty").is_dir() && dest.join("inside (2).txt").exists() && to.join("inside.txt").exists());
+    }
+
+    /// YGG-575: a folder is as open, and as old, as the one it is a copy of, whichever way it is copied, and links stay links.
+    #[test]
+    fn a_copied_folder_has_the_rights_and_the_time_of_its_original() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("folder-rights");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        for (n, (drive, mv)) in [
+            (pretend(Kind::Fixed, |_| Ok(())), false),
+            (pretend(Kind::Fixed, |_| Ok(())), true),
+            (pretend(Kind::Removable, |_| Ok(())), false),
+            (pretend(Kind::Removable, |_| Ok(())), true),
+            (pretend(Kind::Far, |_| Ok(())), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = d.join(n.to_string());
+            let src = at.join("album");
+            write(&src.join("private/letter.txt"), "a");
+            std::fs::create_dir(src.join("empty")).unwrap();
+            std::os::unix::fs::symlink("private", src.join("link")).unwrap();
+            // of a move the original has to go, so only a copy may be read only
+            let closed = if mv { 0o750 } else { 0o550 };
+            let dirs = [("private", 0o700), ("empty", 0o711), ("", closed)];
+            for (dir, mode) in dirs {
+                std::fs::set_permissions(src.join(dir), std::fs::Permissions::from_mode(mode)).unwrap();
+                File::open(src.join(dir)).unwrap().set_modified(old).unwrap();
+            }
+            let same = |album: &Path| {
+                for (dir, mode) in dirs {
+                    let m = std::fs::symlink_metadata(album.join(dir)).unwrap();
+                    assert_eq!(
+                        (m.permissions().mode() & 0o7777, m.modified().unwrap()),
+                        (mode, old),
+                        "{n}: {dir:?} of {}",
+                        album.display()
+                    );
+                }
+                assert_eq!(std::fs::read_link(album.join("link")).unwrap(), Path::new("private"));
+                assert_eq!(std::fs::read_to_string(album.join("link/letter.txt")).unwrap(), "a");
+            };
+            let to = at.join("to");
+            std::fs::create_dir(&to).unwrap();
+            if !mv {
+                assert_eq!(run(std::slice::from_ref(&src), &at, false, &Progress::default(), &drive).stats.errors, [""; 0]);
+                same(&at.join("album (2)"));
+            }
+            let out = run(std::slice::from_ref(&src), &to, mv, &Progress::default(), &drive);
+            assert_eq!((out.stopped, out.stats.errors.len(), src.exists()), (false, 0, !mv), "{:?}", out.stats);
+            same(&to.join("album"));
+            // the scratch folder has to go again
+            for album in [src, at.join("album (2)"), to.join("album")] {
+                let _ = std::fs::set_permissions(album, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
+
+    /// One that was stopped halfway can be gone on with, and shows nobody more than the original meanwhile.
+    #[test]
+    fn a_folder_on_its_way_is_no_more_open_than_its_original() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("folder-stopped");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        write(&d.join("box/big.bin"), vec![7; 3 << 20]);
+        std::fs::create_dir(d.join("to")).unwrap();
+        std::fs::set_permissions(d.join("box"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let (prog, to) = (Progress::default(), d.join("to/box"));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !to.exists() {
+                    std::hint::spin_loop();
+                }
+                assert_eq!(mode(&to) & 0o077, 0);
+                prog.stop();
+            });
+            run(&[d.join("box")], &d.join("to"), false, &prog, &pretend(Kind::Fixed, |_| Ok(())));
+        });
+        let out = run(&[d.join("box")], &d.join("to"), false, &Progress::default(), &pretend(Kind::Fixed, |_| Ok(())));
+        assert_eq!((out.stats.errors, files_in(&to)), (vec![], vec!["big.bin".to_string()]));
+        for p in [d.join("box"), to] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+
+    /// Only the owner's own programs keep what lets others run them as the owner.
+    #[test]
+    fn a_copy_of_somebody_elses_program_does_not_run_as_me() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("setuid");
+        let f = write(&d.join("f"), "");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o6755)).unwrap();
+        let (mine, theirs) =
+            (std::fs::metadata(&f).unwrap(), std::fs::metadata("/proc/1/root").or_else(|_| std::fs::metadata("/")).unwrap());
+        assert_eq!(rights(&mine, &mine).mode() & 0o7777, 0o6755);
+        if theirs.is_dir() && std::os::unix::fs::MetadataExt::uid(&theirs) != std::os::unix::fs::MetadataExt::uid(&mine) {
+            assert_eq!(rights(&mine, &theirs).mode() & 0o6000, 0);
+        }
+    }
+
+    /// YGG-575: "Keep both" and a copy beside itself take the next number when another program has just taken theirs.
+    #[test]
+    fn a_number_that_is_taken_just_now_is_passed_over() {
+        for (mv, folder) in [(false, false), (true, false), (false, true), (true, true)] {
+            let d = scratch("number-taken");
+            let (src, dest) = (d.join("src/a"), d.join("dest"));
+            if folder {
+                write(&src.join("in.txt"), "mine");
+                write(&dest.join("a"), "a file in the way");
+            } else {
+                write(&src, "mine");
+                write(&dest.join("a"), "theirs");
+            }
+            // a drive on which somebody is always a step ahead, twice
+            struct Ahead(Mutex<usize>);
+            impl Drive for Ahead {
+                fn place(&self, dir: &Path) -> flush::Place {
+                    flush::Drives.place(dir)
+                }
+                fn rename(&self, turn: &Turn, from: &Path, to: &Path, over: bool) -> io::Result<()> {
+                    let mut left = self.0.lock().unwrap();
+                    if *left > 0 {
+                        *left -= 1;
+                        std::fs::write(to, "theirs").unwrap();
+                    }
+                    flush::Drives.rename(turn, from, to, over)
+                }
+                fn flush(&self, _: What, _: &File) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+            let steps = if mv { 2 } else { 0 };
+            let mut ask = |_: &Path, _: &Path| Some(Decision::KeepBoth);
+            let prog = Progress::default();
+            let out = super::transfer(std::slice::from_ref(&src), &dest, mv, &mut ask, &prog, Arc::new(Ahead(Mutex::new(steps))));
+            assert_eq!((out.stopped, out.stats.errors.len()), (false, 0), "{mv} {folder}: {:?}", out.stats);
+            let new = dest.join(format!("a ({})", steps + 2));
+            assert_eq!(std::fs::read_to_string(if folder { new.join("in.txt") } else { new }).unwrap(), "mine");
+            for n in 2..steps + 2 {
+                assert_eq!(std::fs::read_to_string(dest.join(format!("a ({n})"))).unwrap(), "theirs");
+            }
+        }
+    }
+
+    /// YGG-575: where the file system can, a copy takes no room of its own; elsewhere it is copied, and nobody sees a difference.
+    #[test]
+    fn a_copy_within_a_drive_shares_its_room_where_that_can_be() {
+        SHARES.set(true);
+        let d = scratch("share");
+        let body: Vec<u8> = (0..5_000_003u32).map(|n| (n % 251) as u8).collect();
+        let (big, small, empty) = (write(&d.join("big.bin"), &body), write(&d.join("small.txt"), "small"), write(&d.join("empty"), ""));
+        std::fs::create_dir(d.join("to")).unwrap();
+        let prog = Progress::default();
+        let out = run(&[big.clone(), small, empty], &d.join("to"), false, &prog, &pretend(Kind::Fixed, |_| Ok(())));
+        assert_eq!((out.stats.copied, out.stats.errors.len(), prog.done_bytes.load(Ordering::Relaxed)), (3, 0, 5_000_008));
+        assert!(std::fs::read(d.join("to/big.bin")).unwrap() == body);
+        assert_eq!(std::fs::read_to_string(d.join("to/small.txt")).unwrap(), "small");
+        let shares = flush::share(&File::open(&big).unwrap(), &File::create(d.join("try")).unwrap());
+        assert_eq!(shared(&File::open(d.join("to/big.bin")).unwrap()), shares);
+        eprintln!("this drive can share: {shares}");
+    }
+
+    /// YGG-575: what goes back from the trash of a stick, or is packed on it, is done once the stick has it.
+    #[test]
+    fn a_restore_and_an_archive_on_a_stick_are_written_out() {
+        let d = scratch("stick-writes");
+        let root = d.join(format!("stick/.Trash-{}", unsafe { libc::geteuid() }));
+        let bin = |name: &str| {
+            write(&root.join("files").join(name), name);
+            write(
+                &root.join("info").join(format!("{name}.trashinfo")),
+                format!("[Trash Info]\nPath={name}\nDeletionDate=2026-12-01T10:00:00\n"),
+            );
+            root.join("files").join(name)
+        };
+        bin("a.txt");
+        std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        for (kind, flushes) in [(Kind::Removable, vec![What::All]), (Kind::Fixed, vec![])] {
+            let drive = pretend(kind, |_| Ok(()));
+            let r = restore(&root, &[bin("a.txt")], &*drive);
+            assert_eq!((r.restored, &r.failed, r.unwritten, drive.heard()), (1, &vec![], None, flushes));
+            std::fs::remove_file(d.join("stick/a.txt")).unwrap();
+        }
+        let r = restore(&root, &[bin("a.txt")], &*pretend(Kind::Removable, |_| broken()));
+        assert_eq!((r.restored, &r.failed), (1, &vec![]), "it is there all the same");
+        let said =
+            "Restored 1 item; what was put back is maybe not written yet, so eject the drive before you unplug it (Input/output error)";
+        assert_eq!(restored_status(&r), said);
+        if crate::archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        let pack = |drive| {
+            crate::archive::make(&d.join("stick"), "a.zip", &[d.join("stick/a.txt")], crate::archive::Format::Zip, drive, &mut |_| {})
+        };
+        let (stick, disk) = (pretend(Kind::Removable, |_| Ok(())), pretend(Kind::Fixed, |_| Ok(())));
+        assert_eq!((pack(stick.clone()), stick.heard()), (Ok(d.join("stick/a.zip")), vec![What::All]));
+        assert_eq!((pack(disk.clone()), disk.heard()), (Ok(d.join("stick/a (2).zip")), vec![]));
+        assert_eq!(pack(pretend(Kind::Removable, |_| broken())), Err("Not written to the drive: Input/output error".into()));
+    }
+
+    /// Whether the first piece of a file is one that others have too (FS_IOC_FIEMAP).
+    fn shared(f: &File) -> bool {
+        use std::os::fd::AsRawFd;
+        // struct fiemap with room for one struct fiemap_extent
+        let mut map = [0u64; 4 + 7];
+        map[1] = u64::MAX;
+        map[2] = 1; // write it out first
+        map[3] = 1;
+        // SAFETY: a file held open, and room for the one piece that is asked for
+        let asked = unsafe { libc::ioctl(f.as_raw_fd(), 0xC020_660B_u32 as _, map.as_mut_ptr()) };
+        asked == 0 && (map[4 + 5] & 0xffff_ffff) & 0x2000 != 0
     }
 
     /// Copies on the computer's own disk stay as fast as they were; a flush on a network or cloud folder can wait for the network.
@@ -4408,7 +4718,7 @@ mod tests {
         assert_eq!((made.len(), names.len(), std::fs::read_dir(&*d).unwrap().count()), (ways * 60, ways * 60, ways * 60 + 1));
         // what is there is never written to
         let taken = write(&d.join("taken.txt"), "theirs");
-        assert_eq!(copy_recursive(&Progress::default(), &src, &taken).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(copy_new(&src, &taken, &Progress::default(), &mut vec![]).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&taken).unwrap(), "theirs");
     }
 
@@ -4670,11 +4980,16 @@ mod tests {
         mkfifo(&d.join("box/pipe"));
         let (tx, rx) = std::sync::mpsc::channel();
         let at = d.to_path_buf();
-        std::thread::spawn(move || ["pipe", "box"].map(|n| tx.send(copy_to(&at.join(n), &at).map_err(|e| e.to_string()))));
+        let copy = move |n| run(&[at.join(n)], &at, false, &Progress::default(), &within_one_drive(Kind::Fixed));
+        std::thread::spawn(move || ["pipe", "box"].map(|n| drop(tx.send(copy(n)))));
         for what in ["pipe", "box"] {
-            let copied = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("it waits for the {what}"));
-            assert!(copied.unwrap_err().contains("not a file, link or folder"));
+            let out = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("it waits for the {what}"));
+            assert!(out.stats.errors.concat().contains("not a file, link or folder"), "{:?}", out.stats);
         }
+        // the rest of the folder is copied, as anywhere else
+        let prog = Progress::default();
+        assert_eq!((run(&[d.join("pipe")], &d, false, &prog, &within_one_drive(Kind::Fixed)).done.len(), rows(&prog).len()), (0, 1));
+        assert!(d.join("box (2)").is_dir() && !d.join("box (2)/pipe").exists() && !d.join("pipe (2)").exists());
     }
 
     /// A cloud folder answers for an open file with the one that has its name by now, its number and its time too: only how much was
@@ -4735,6 +5050,8 @@ mod tests {
     thread_local! {
         /// The drives of this test do not know when a file was made, and are folders that a program keeps.
         pub(super) static LIKE_A_CLOUD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// This test's copies share their room, where the disk it runs on can do that.
+        pub(super) static SHARES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// How long this test waits for a turn.
         pub(super) static PATIENCE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     }

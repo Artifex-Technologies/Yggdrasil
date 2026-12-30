@@ -3520,12 +3520,7 @@ impl App {
                 p.store(v, std::sync::atomic::Ordering::Relaxed);
                 c.request_repaint();
             };
-            let draft = Draft::new(fileops::candidates(&parent, &n)).map_err(|e| fileops::reason(&e));
-            let made = draft.and_then(|draft| match archive::create(draft.path(), &paths, format, &mut on) {
-                Ok(()) => draft.place(fileops::candidates(&parent, &n)).map_err(|e| fileops::reason(&e)),
-                Err(e) => Err(draft.unnamed(e)),
-            });
-            let _ = tx.send(match made {
+            let _ = tx.send(match archive::make(&parent, &n, &paths, format, Arc::new(minos_core::flush::Drives), &mut on) {
                 Ok(p) => format!("Created {}", p.file_name().unwrap_or_default().to_string_lossy()),
                 Err(e) => format!("Compress failed: {e}"),
             });

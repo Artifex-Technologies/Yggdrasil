@@ -658,7 +658,7 @@ pub(crate) fn network_fs(fstype: &str) -> bool {
 }
 
 /// mountinfo writes a space, tab, newline and backslash in a path as \040, \011, \012 and \134.
-fn unescape_mount(s: &str) -> String {
+pub(crate) fn unescape_mount(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
