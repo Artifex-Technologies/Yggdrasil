@@ -15,6 +15,7 @@ name, description and actions, read with plain D-Bus calls (python-dbus) on the 
 Exit status: 0 done, 1 no application (or no node with an action, or no part) of that name."""
 import os
 import sys
+import time
 
 import dbus
 
@@ -125,6 +126,20 @@ def name_of(ref):
         return None  # an application that went away
 
 
+def to_press(app, wanted, parent=None):
+    """The first node of that name with an action (under one of the parent's name), or None. A node can go away while the tree is
+    read, a card that closes takes its nodes with it: the tree is read again then, for 5 s at most."""
+    for tries in range(50, 0, -1):
+        try:
+            parts = [app] if parent is None else [ref for _, ref, _, name, _, _ in nodes(app) if name == parent]
+            found = (ref for part in parts for _, ref, _, name, _, acts in nodes(part) if name == wanted and acts)
+            return next(found, None)
+        except dbus.DBusException:
+            if tries == 1:
+                raise
+            time.sleep(0.1)
+
+
 def main():
     if not (
         len(sys.argv) == 2
@@ -139,11 +154,10 @@ def main():
         print("walk_atspi: the registry knows no application called %r (it knows: %s)" % (sys.argv[1], known), file=sys.stderr)
         sys.exit(1)
     if len(sys.argv) >= 4:
-        parts = [app] if len(sys.argv) == 4 else [ref for _, ref, _, name, _, _ in nodes(app) if name == sys.argv[4]]
-        for _, ref, _, name, _, acts in (node for part in parts for node in nodes(part)):
-            if name == sys.argv[3] and acts:
-                call(ref, ACTION, "DoAction", 0)
-                return
+        ref = to_press(app, sys.argv[3], *sys.argv[4:])
+        if ref is not None:
+            call(ref, ACTION, "DoAction", 0)
+            return
         print("walk_atspi: %s has no node called %s with an action" % (sys.argv[1], " in ".join(map(repr, sys.argv[3:]))), file=sys.stderr)
         sys.exit(1)
     if len(sys.argv) == 3 and sys.argv[2] == "--focused":
