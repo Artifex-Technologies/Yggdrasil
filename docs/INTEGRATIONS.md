@@ -85,6 +85,7 @@ edition = labyrinth                # optional: which entries of a shared catalog
 devices = /usr/share/labyrinth/installer-extras.json  # optional: the device list (the installer's extras format, INSTALLER.md)
 first_login = /var/lib/labyrinth/first-login-components.json   # optional: what the OS still installs by itself at the first login
 joined = /usr/bin/labyrinth-apps joined               # optional: prints the packages that belong to the OS and that an update shall bring here
+base = /usr/share/labyrinth/packages.base             # optional: the packages every install has, one name a line, # for comments
 ```
 
 Without one, Agora lists only the sources the user adds (each marked as not reviewed) and Flathub.
@@ -119,6 +120,10 @@ with each check of Software Update and says how many wait when there is no updat
 names the catalog, for an OS whose command comes with another package than that file (Labyrinth's is `labyrinth-tools.conf`): the
 first file that has the key counts, and Agora reads the other keys from the first `packages` file, so this one is named to sort
 after it.
+
+With `base`, Agora's list of installed apps ([MARKETPLACE.md](MARKETPLACE.md), "Take your apps along") leaves those packages out:
+another computer with this system has them. Without it they stand among the list's other packages, which are not ticked when it is
+opened. The first `packages` file that has the key counts.
 
 ### `security` (a security monitor)
 

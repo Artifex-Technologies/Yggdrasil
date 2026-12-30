@@ -134,6 +134,40 @@ Installs, removals and updates of **reviewed** apps now run inside the Marketpla
 - **History** (sidebar, above Sources): apps whose install (or reinstall) *finished*, newest first, with the date; Open or Get beside each one, "Clear history". Kept in `~/.local/share/yggdrasil/market/history.json`. Cancelled and failed installs, removals and updates are not added.
 - **Bar:** downloading and installing are two stretches of one bar (each half, when there was a download; pacman's per-file download bars and its `(n/m)` install counts are read), it never goes backwards, it starts moving the moment the job begins, moves on gently while a build gives no numbers, and is eased toward each new value so it glides.
 
+## Take your apps along
+**History > Take your apps along** (YGG-720) saves the names of the installed apps in a small file. Agora on another computer opens
+it, shows what it means there, and installs what is ticked.
+
+- **What is in it:** the apps of the system's catalog that are installed, apps from Flathub, and every other package that someone
+  asked for (`pacman -Qqe`), from the repositories or the AUR. What came in as a dependency is left out, and so is what the
+  operating system names as its own (`base`, [INTEGRATIONS.md](INTEGRATIONS.md)). Packages without a menu entry (tools, drivers,
+  headers) stand in a part of their own. It holds no settings, no files, and nothing about the computer or its owner.
+- **Opening it** changes nothing. The page lists the apps, ticked; the other packages, not ticked, because some belong to the
+  computer they were on; what is here already; and what is not available here, with the reason. It says how much there is to
+  download: pacman's own sum with everything the packages need, and Flathub's sizes (without shared runtimes). The size of an AUR
+  build is not known before. An add-on can be ticked only with its app, and is installed after it.
+- **Install** does what it does anywhere in Agora: the system's reviewed apps and components are installed here with progress, one
+  after the other. Everything else goes into one terminal window when they are done, where pacman, yay and Flatpak ask and yay shows
+  its recipes. A package that moved from the AUR to the repositories is taken from the repositories.
+- **The file is not trusted.** It can name packages, Flathub apps and the system's components, each by a plain name: an option, a
+  path, an address or anything a shell would read refuses the whole file. The names written beside them for people are not read; the
+  page shows the catalog's name or the package's. An added source cannot name a package after another app here either.
+- **What is asked:** saving asks nobody. Opening a list asks the AUR about its AUR packages, and Flathub for its list of apps when the
+  file names one of them. When they do not answer, nothing is called gone.
+
+```json
+{
+  "agora_list": 1,
+  "saved": "2026-12-30",
+  "apps": [
+    { "name": "Krita", "from": "repositories", "packages": ["krita"] },
+    { "name": "org.example.App", "from": "flathub", "id": "org.example.App" },
+    { "name": "Steam and Proton", "from": "system", "id": "gaming" }
+  ],
+  "other_packages": [{ "name": "example-bin", "from": "aur", "packages": ["example-bin"] }]
+}
+```
+
 ## When the desktop ends in the middle
 pacman and a component's setup run in a service of the system (packages/agora-helpers/README.md, "The service"), so a crash of
 the desktop, a sign-out or the end of Agora does not cut them off. The next Agora shows such a job in Activity and on the app's
