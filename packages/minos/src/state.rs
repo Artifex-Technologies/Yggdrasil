@@ -123,6 +123,11 @@ pub struct State {
     pub tags: BTreeMap<PathBuf, Vec<String>>,
     /// Custom folder colors, independent of tags.
     pub folder_colors: BTreeMap<PathBuf, [u8; 3]>,
+    /// Folders with a view of their own (folder_views.rs).
+    pub folder_views: BTreeMap<PathBuf, crate::folder_views::FolderView>,
+    /// One's own entries in the right-click menu; they are kept in a file of their own (own_actions.rs).
+    #[serde(skip)]
+    pub own_actions: Vec<crate::own_actions::OwnAction>,
     pub show_hidden: bool,
     /// Mark Proton Drive files as on this computer or cloud only (from Settings, not saved here).
     pub drive_status: bool,
@@ -193,6 +198,8 @@ impl Default for State {
             ],
             tags: BTreeMap::new(),
             folder_colors: BTreeMap::new(),
+            folder_views: BTreeMap::new(),
+            own_actions: vec![],
             show_hidden: false,
             drive_status: true,
             dark: true,
@@ -290,6 +297,9 @@ impl State {
         if let Some(c) = self.folder_colors.remove(from) {
             self.folder_colors.insert(to.to_path_buf(), c);
         }
+        if let Some(v) = self.folder_views.remove(from) {
+            self.folder_views.insert(to.to_path_buf(), v);
+        }
         for f in &mut self.favorites {
             if f == from {
                 *f = to.to_path_buf();
@@ -305,6 +315,7 @@ impl State {
         }
         moved(&mut self.tags, done);
         moved(&mut self.folder_colors, done);
+        moved(&mut self.folder_views, done);
         let to: BTreeMap<&PathBuf, &PathBuf> = done.iter().map(|w| (&w.from, &w.to)).collect();
         for f in &mut self.favorites {
             if let Some(to) = to.get(f) {

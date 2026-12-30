@@ -61,8 +61,8 @@ impl Renames {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.set_width(room.x.min(620.0));
-                edges(ui, pal);
                 egui::ScrollArea::vertical().max_height((room.y - 40.0).max(60.0)).show(ui, |ui| {
                     self.fields(ui);
                     self.make();
@@ -186,18 +186,6 @@ impl Renames {
     }
 }
 
-/// A pop-up has the colour that fields and boxes have elsewhere: here they get their own, and a line around them.
-fn edges(ui: &mut egui::Ui, pal: &Palette) {
-    let v = ui.visuals_mut();
-    v.extreme_bg_color = pal.bg;
-    let w = &mut v.widgets.inactive;
-    (w.bg_fill, w.weak_bg_fill) = (pal.bg, pal.bg);
-    // (a high-contrast theme has a stronger one)
-    if w.bg_stroke.width == 0.0 {
-        w.bg_stroke = egui::Stroke::new(1.0, pal.border);
-    }
-}
-
 impl App {
     /// Opens the dialog for `paths`, in the order that the list on the screen has them: they are numbered so.
     pub(crate) fn rename_several(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
@@ -215,7 +203,7 @@ impl App {
         let paths: HashSet<PathBuf> = paths.into_iter().collect();
         let shown = tab.shown();
         let items: Vec<Item> = tab
-            .order(self.st.show_hidden, self.st.group)
+            .order(self.st.show_hidden, self.st.group_in(&tab.dir()))
             .into_iter()
             .map(|i| &shown[i])
             .filter(|e| paths.contains(&e.path))
@@ -278,6 +266,7 @@ impl App {
     /// Tags, colors and what is chosen follow the names.
     fn renamed(&mut self, done: &[Pair]) {
         self.st.rekey_all(done);
+        self.drawer.follow(done);
         self.dirty = true;
         let to: std::collections::HashMap<&PathBuf, &PathBuf> = done.iter().map(|w| (&w.from, &w.to)).collect();
         for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {

@@ -80,6 +80,7 @@ impl DiskAsk {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .default_width(width)
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.set_max_width(width);
                 // a bar shows that there is more to read, in the text's colour: egui's usual one is the pop-up's own here
                 ui.spacing_mut().scroll = ScrollStyle { foreground_color: true, ..ScrollStyle::solid() };

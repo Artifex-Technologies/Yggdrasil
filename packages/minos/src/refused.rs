@@ -55,6 +55,7 @@ impl Refusals {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .default_width(400.0)
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.set_max_width(400.0);
                 ui.label(RichText::new(&name).strong());
                 ui.add_space(4.0);

@@ -1,0 +1,68 @@
+//! A folder's own view, in Minos's own window.
+
+use super::undo_tests::{apart, Window};
+use super::views::Own;
+use super::*;
+
+fn first(w: &Window) -> String {
+    let pane = &w.app.panes[0];
+    let t = &pane.tabs[pane.active];
+    let group = w.app.st.group_in(&t.dir());
+    t.shown()[t.order(false, group)[0]].name.clone()
+}
+
+#[test]
+fn a_folder_keeps_its_own_view_and_can_go_back() {
+    apart("views_tests::a_folder_keeps_its_own_view_and_can_go_back", |d| {
+        let mut w = Window::new(d);
+        for (f, text) in [
+            ("Bills/a.txt", "1"),
+            ("Bills/b.txt", "long"),
+            ("Bills/2025/c.txt", "1"),
+            ("Bills/2025/d.txt", "long"),
+            ("Else/a.txt", "1"),
+            ("Else/b.txt", "long"),
+        ] {
+            w.file(f, text);
+        }
+        let go = |w: &mut Window, dir: &str| {
+            w.act(vec![Action::Go(0, w.home.join(dir))]);
+            w.until("the list is there", |w| w.says(".txt"));
+        };
+        let size = Sort { key: SortKey::Size, descending: true };
+        let state = |w: &Window, dir: &str| (w.app.st.view_in(&w.home.join(dir)), w.app.panes[0].sort);
+
+        go(&mut w, "Bills");
+        w.app.apply(&w.ctx.clone(), vec![Action::OwnView(0, Own::Keep), Action::SetSort(0, size), Action::SetGroup(0, GroupBy::Size)]);
+        w.draw(Default::default(), vec![]);
+        assert_eq!(w.app.panes[0].sort, size);
+        w.act(vec![Action::SetGroup(0, GroupBy::None)]);
+        go(&mut w, "Else");
+        assert_eq!((first(&w), state(&w, "Else")), ("a.txt".into(), (ViewMode::Details, Sort::default())), "the others stay as they were");
+
+        // back in it, its order is there, also for a new tab, and the folder in it has the usual one until told
+        go(&mut w, "Bills");
+        assert_eq!(w.app.panes[0].sort, size);
+        go(&mut w, "Bills/2025");
+        assert_eq!(first(&w), "c.txt");
+        go(&mut w, "Bills");
+        w.act(vec![Action::OwnView(0, Own::InsideToo(true)), Action::SetView(0, ViewMode::Gallery)]);
+        go(&mut w, "Bills/2025");
+        assert_eq!((first(&w), state(&w, "Bills/2025")), ("d.txt".into(), (ViewMode::Gallery, size)));
+        assert_eq!(state(&w, "Else").0, ViewMode::Details);
+
+        // a change in there is for the view it has, which is the one above
+        w.act(vec![Action::SetView(0, ViewMode::Details)]);
+        assert_eq!(state(&w, "Bills").0, ViewMode::Details);
+
+        go(&mut w, "Bills");
+        w.act(vec![Action::OwnView(0, Own::Usual)]);
+        assert_eq!((state(&w, "Bills").1, w.app.st.folder_views.len()), (Sort::default(), 0));
+
+        // without one, a change is for every folder
+        w.act(vec![Action::SetSort(0, size)]);
+        go(&mut w, "Else");
+        assert_eq!(first(&w), "b.txt");
+        assert!(w.home.join("Bills").read_dir().unwrap().count() == 3, "nothing is written into the folder");
+    });
+}

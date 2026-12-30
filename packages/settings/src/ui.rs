@@ -495,6 +495,7 @@ impl<'a> Dialog<'a> {
         let below = ctx.memory(|m| m.area_rect(self.id)).map_or(0.0, |r| (ctx.content_rect().height() - r.height()) / 2.0);
         let window = self.window.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, self.lower.min(below).max(0.0)));
         window.title_bar(bar).show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
             // its title and its edges
             over_page(ui, 80.0, |ui| {
                 ui.set_max_width(self.width.min(room));

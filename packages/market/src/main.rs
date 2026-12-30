@@ -1046,6 +1046,7 @@ impl App {
         if let Some((title, text)) = self.reading.clone() {
             let mut open = true;
             egui::Window::new(title).open(&mut open).default_size(vec2(720.0, 420.0)).collapsible(false).show(ui.ctx(), |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).selectable(true));
                 });
@@ -1954,6 +1955,7 @@ impl App {
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(r) = self.pending_add.clone() else { return };
         egui::Window::new("Add this source?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
             ui.set_max_width(440.0);
             ui.label(RichText::new(&r.name).strong());
             ui.label(RichText::new(&r.url).size(12.0).color(self.pal.dim));
@@ -2004,6 +2006,7 @@ impl App {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.set_max_width(440.0);
                 ui.label(remove_words(&name, &theirs));
                 ui.add_space(8.0);

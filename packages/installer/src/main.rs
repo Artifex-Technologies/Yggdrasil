@@ -2326,6 +2326,7 @@ impl App {
         let id = egui::Id::unique("erase-question");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title.clone()));
         let shown = modal.show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
             // (BitLocker's note is long: the dialog is wider for it)
             question_text(ui, if bitlocker { 640.0 } else { 440.0 }, |ui| {
                 ui.label(RichText::new(&title).size(18.0).strong());
@@ -2419,6 +2420,7 @@ impl App {
         let id = egui::Id::unique("updates-question");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title));
         let shown = modal.show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
             question_text(ui, 460.0, |ui| {
                 ui.label(RichText::new(title).size(18.0).strong());
                 ui.add_space(8.0);
@@ -2830,6 +2832,7 @@ impl App {
         let id = egui::Id::unique("close-question");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title));
         let shown = modal.show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
             question_text(ui, 460.0, |ui| {
                 ui.label(RichText::new(title).size(18.0).strong());
                 ui.add_space(8.0);

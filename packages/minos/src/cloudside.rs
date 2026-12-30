@@ -488,7 +488,7 @@ impl App {
                 actions.push(Action::OpenTab(self.focus, d.path().to_path_buf()));
             }
             if state.usable() {
-                if let Some(p) = drop_on(&r, d.path()) {
+                if let Some(p) = drop_on(&r, d.path(), Opens::InFocus) {
                     actions.push(Action::Move(p, d.path().to_path_buf()));
                 }
             }

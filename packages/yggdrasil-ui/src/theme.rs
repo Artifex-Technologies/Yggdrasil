@@ -311,6 +311,20 @@ impl Palette {
     }
 }
 
+/// For what is in a pop-up: a text field, a tick box, a drop-down and a button have the pop-up's own colour, and could not be seen
+/// there. They get the page's, and a line around them.
+pub fn edges(ui: &mut egui::Ui) {
+    let v = ui.visuals_mut();
+    let (page, line) = (v.panel_fill, v.widgets.noninteractive.bg_stroke);
+    v.extreme_bg_color = page;
+    let w = &mut v.widgets.inactive;
+    (w.bg_fill, w.weak_bg_fill) = (page, page);
+    // (a high-contrast style has one everywhere)
+    if w.bg_stroke.is_empty() {
+        w.bg_stroke = line;
+    }
+}
+
 pub fn apply(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>) {
     apply_opacity(ctx, dark, accent, 100)
 }
@@ -592,6 +606,24 @@ mod tests {
 
     /// Every pair the apps draw in the high-contrast palettes, with the default accent and accents that are hard to read on one
     /// style or the other (a deep red, white, yellow, a mid grey).
+    /// A text field had the colour of the pop-up it was on, and no line.
+    #[test]
+    fn a_field_is_seen_on_a_pop_up() {
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            apply(&ctx, dark, None);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                edges(ui);
+                let v = ui.visuals();
+                assert_ne!(v.extreme_bg_color, v.window_fill);
+                assert_ne!(v.widgets.inactive.weak_bg_fill, v.window_fill);
+                let line = v.widgets.inactive.bg_stroke;
+                assert!(line.width >= 1.0 && line.color != v.window_fill && line.color != v.extreme_bg_color);
+            });
+            out.textures_delta.clear();
+        }
+    }
+
     #[test]
     fn the_high_contrast_palettes_meet_the_contrast_levels() {
         use super::*;

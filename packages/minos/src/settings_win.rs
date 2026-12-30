@@ -2,9 +2,10 @@
 //! marks and the see-through window. They live in the desktop's settings file (yggdrasil_conf::PanelConf) as before; each change
 //! is written at once, alone (`PanelConf::save`), so nothing another program changed meanwhile is undone, and every
 //! open Minos window follows within a second (they watch the settings folder). Cloud drives are managed in Settings > Cloud
-//! Storage; the window has a button to it.
+//! Storage; the window has a button to it. One's own actions (own_actions.rs) have a window of their own.
 
 use eframe::egui::{self, Align, Layout, RichText};
+use minos_core::own_actions::OwnAction;
 use yggdrasil_conf::{PanelConf, StartIn, MINOS_OPACITY_MIN};
 use yggdrasil_ui::theme::Palette;
 use yggdrasil_ui::widgets::switch;
@@ -12,21 +13,29 @@ use yggdrasil_ui::widgets::switch;
 pub(crate) struct SettingsWin {
     conf: PanelConf,
     error: Option<String>,
+    /// One's own actions are shown instead.
+    actions: bool,
 }
 
 impl SettingsWin {
     pub(crate) fn open() -> SettingsWin {
-        SettingsWin { conf: PanelConf::load(), error: None }
+        SettingsWin { conf: PanelConf::load(), error: None, actions: false }
     }
 
     /// Draws the window; false once it is closed. `proton`: Proton Drive was added (its row shows only then). `manage` is set
-    /// when Manage cloud drives was clicked.
-    pub(crate) fn show(&mut self, ctx: &egui::Context, pal: &Palette, proton: bool, manage: &mut bool) -> bool {
+    /// when Manage cloud drives was clicked. `own`: one's own actions, which are kept with Minos's state.
+    pub(crate) fn show(&mut self, ctx: &egui::Context, pal: &Palette, proton: bool, manage: &mut bool, own: &mut Vec<OwnAction>) -> bool {
         let mut open = true;
+        if self.actions {
+            own_actions(ctx, pal, &mut open, own);
+            self.actions = open;
+            return true;
+        }
         let mut changed = false;
         let was = self.conf;
         let c = &mut self.conf;
         let error = &self.error;
+        let actions = &mut self.actions;
         egui::Window::new("Minos settings")
             .id(egui::Id::unique("minos-settings"))
             .open(&mut open)
@@ -34,6 +43,7 @@ impl SettingsWin {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.set_width(440.0);
                 heading(ui, pal, "Where it opens", true);
                 changed |= choice(
@@ -79,6 +89,9 @@ impl SettingsWin {
                         &mut c.drive_status,
                     );
                 }
+                if ui.button("Your own actions in the right-click menu...").clicked() {
+                    *actions = true;
+                }
 
                 heading(ui, pal, "Window", false);
                 changed |= toggle(ui, pal, "See-through window", "Lets the desktop show through Minos", &mut c.minos_transparent);
@@ -114,6 +127,46 @@ impl SettingsWin {
         }
         open
     }
+}
+
+/// The entries one adds to the right-click menu; closing them leads back to the settings.
+fn own_actions(ctx: &egui::Context, pal: &Palette, open: &mut bool, own: &mut Vec<OwnAction>) {
+    egui::Window::new("Your own actions")
+        .id(egui::Id::unique("minos-own-actions"))
+        .open(open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
+            ui.set_width(560.0);
+            help(ui, pal, "Entries for the right-click menu of files. Each starts a program with the chosen files, which come last, or where %F stands. Kinds are endings such as png jpg, or folders; with none it is there for everything.");
+            ui.add_space(6.0);
+            let mut gone = None;
+            for (i, a) in own.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        let fields = [(&mut a.name, 140.0, "Name"), (&mut a.command, 220.0, "Program"), (&mut a.kinds, 90.0, "Kinds")];
+                        for (text, wide, what) in fields {
+                            let field = ui.add(egui::TextEdit::singleline(text).desired_width(wide).hint_text(what));
+                            ui.ctx().accesskit_node_builder(field.id, |n| n.set_label(what));
+                        }
+                        if ui.button("Remove").clicked() {
+                            gone = Some(i);
+                        }
+                    });
+                    if let Some(e) = a.trouble() {
+                        ui.label(RichText::new(e).size(12.0).color(pal.amber));
+                    }
+                });
+            }
+            if let Some(i) = gone {
+                own.remove(i);
+            }
+            if ui.button("Add an action").clicked() {
+                own.push(OwnAction::default());
+            }
+        });
 }
 
 fn heading(ui: &mut egui::Ui, pal: &Palette, text: &str, first: bool) {

@@ -11,13 +11,45 @@ A drag from empty space (between or below the files, in both views) draws a box 
 with Ctrl held it adds to what was selected. With a finger: tap twice and drag on the second tap to draw the box (one finger
 dragging scrolls, as before). A drag that starts on a file still moves or copies it: let go on a folder, a tab, a favorite, a
 drive or a part of the address bar, it goes there; let go on the Trash, it is deleted as with Delete.
+Held over a folder, a place in the sidebar or a part of the address bar for a moment (0.8 seconds), the file opens it, and so on as
+deep as wanted; a tab comes to the front after half a second. Let go on the empty space of the list, it goes into the folder that is
+open. Escape, or letting go where nothing takes files, brings back the folder and the selection from before the drag. The Trash,
+an archive, a disk that is not open yet and the dragged folder itself do not open this way. The same holds for a finger and for
+files dragged in from another window, which can also be let go on the sidebar, a tab and the address bar. Code: `src/springs.rs`.
 
 **Moving:** arrows, Home, End, PageUp, PageDown move the selection (Shift extends it). In the details list Left goes to the parent folder and Right enters the selected folder; in the gallery the arrows move across the grid. Enter opens (a file opens in its default app; on Labyrinth OS through its app launcher, so the app's own rules, such as a viewer's network on "ask", apply as they do from the dock). Alt+Left / Alt+Right back and forward, Alt+Up or Backspace up. Tab switches between the two panes.
 
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address. `minos --search TEXT` opens a window
 of its own with the home folder and everything in it searched for TEXT.
 
-**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename, also several at once (not in the trash), Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename, also several at once (not in the trash), Ctrl+D put in the drawer, Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, Space a large look at the file, F3 preview, F5 reload, F11 full screen.
+
+**A large look:** Space shows the chosen file over the window, as does "Look at it large" in the right-click menu: a picture, the start
+of a text, the first page of a PDF, a frame of a video, the cover of a song, what is in a folder or an archive. It is what the preview
+pane can show, with a picture read at up to 2560 pixels. The arrows go on to the next file; with several chosen they go through those.
+PageUp and PageDown scroll a text, Enter opens the file, and Space, Escape or a click beside it closes the look. While a name is being
+typed to find a file, Space belongs to the name. Nothing is run or changed, and a file that is only in Proton Drive is not downloaded
+for it. Code: `src/look.rs`, `src/preview.rs`. Tests: `cargo test look_tests` in packages/minos.
+
+**A folder's own view:** the layout menu's "Own view" lets the open folder keep its layout (details or gallery), order and grouping;
+they are changed for this folder only from then on, and it opens with them, also after a restart. "Also for the folders in it" shows
+those the same way, unless one has a view of its own; in such a folder the menu names the one above it, and a change there is a change
+for all of them. Without the tick a folder is shown the usual way again. It goes with a folder that is renamed or moved in Minos, and
+it is kept in Minos's own state, never in the folder. Columns and the thumbnail size are the same everywhere. Code:
+`src/folder_views.rs` (the rule), `src/views.rs` (the menu). Tests: `cargo test view` in packages/minos.
+
+**A picture in the clipboard** (a screenshot, "Copy image" in the browser) becomes a file with Ctrl+V: a PNG in the open folder, named
+after the time ("Picture 2026-12-29 22.15.png"), and its name can be typed at once. Text in the clipboard is not made
+into a file. Ctrl+Z puts the picture in the Trash. Code: `fileops::new_picture`.
+
+**The drawer** collects files from different folders. Ctrl+D, "Put in the drawer" in the right-click menu, or letting files go on it
+puts them there; while files are dragged and it is empty, a field at the bottom of the window shows where. It holds where the files
+are, not copies of them, and nothing moves for it. Browse on, then "Move here" or "Copy here" brings all of it into the open folder,
+in one step for Ctrl+Z. One item, or all of them by the word "Drawer", can also be dragged out to a folder. What was moved leaves the
+drawer, what was copied stays in it. A click on an item opens the folder it is in, its x takes it out, "Empty" takes out all; the
+files stay as they are. An item renamed or moved in this window is followed; one that is not there any more is crossed out and left
+behind. Each window has its own drawer, for as long as it is open; empty, it is not on the screen. Code: `src/drawer.rs`. Tests:
+`cargo test drawer` in packages/minos.
 
 **Undo:** Ctrl+Z takes back what was done last: moving, copying, renaming, a new file or folder, unpacking, deleting to the Trash and
 restoring from it. What was moved goes back to its place, what was copied or made goes to the Trash. The same two entries, with what

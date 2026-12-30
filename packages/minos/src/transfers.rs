@@ -1160,6 +1160,7 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
     egui::Window::new("File already exists").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(
         ctx,
         |ui| {
+            yggdrasil_ui::theme::edges(ui);
             ui.label(RichText::new(&name).strong());
             ui.label(format!("is already in {folder}"));
             ui.add_space(6.0);

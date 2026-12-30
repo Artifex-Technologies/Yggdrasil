@@ -9,13 +9,25 @@ mod cloudside;
 #[cfg(test)]
 mod disk_tests;
 mod diskask;
+mod drawer;
+#[cfg(test)]
+mod drawer_tests;
 mod drivetrash;
 mod icons;
+mod look;
+#[cfg(test)]
+mod look_tests;
+mod menu;
+#[cfg(test)]
+mod menu_tests;
 mod refused;
 mod renames;
 mod settings_win;
 #[cfg(test)]
 mod slow_tests;
+#[cfg(test)]
+mod spring_tests;
+mod springs;
 mod statusbar;
 mod topbar;
 mod transfers;
@@ -23,6 +35,9 @@ mod trashask;
 #[cfg(test)]
 mod undo_tests;
 mod undoing;
+mod views;
+#[cfg(test)]
+mod views_tests;
 
 use diskask::DiskAsk;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, UiBuilder};
@@ -40,6 +55,7 @@ use minos_core::hibernated::{self, Doubt};
 use minos_core::hidden::Draft;
 use minos_core::later;
 use minos_core::listing::{self, Entry, Sort, SortKey};
+use minos_core::own_actions::{self, OwnAction};
 use minos_core::places::{self, CloudPlace, CloudState};
 use minos_core::preview::{self, Body, PreviewData};
 use minos_core::privacy;
@@ -48,9 +64,10 @@ use minos_core::search::{display_relative, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
-use minos_core::undo::{Deed, Journal, Side, Step};
+use minos_core::undo::{Deed, Journal, Pair, Side, Step};
 use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use springs::{Opens, Spot};
 use theme::{palette_for, Palette};
 use yggdrasil_ui::sysicon;
 use yggdrasil_ui::{chrome, theme};
@@ -131,7 +148,7 @@ fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::Sy
 
 /// The Privacy part of a file's menu (privacy.rs): nothing is read until the menu is open on the file; then its first bytes, and
 /// for a video ffprobe (3 s at most), and heimdall-strip --can, on threads. While those run the entries show greyed.
-fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
+fn privacy_menu(ui: &mut menu::Menu, e: &Entry, actions: &mut Vec<Action>) {
     let scrub = privacy::on_path(privacy::SCRUB_TOOL);
     let strip = privacy::on_path(privacy::STRIP_TOOL) && yggdrasil_ui::privacy_prefs::get(yggdrasil_ui::privacy_prefs::REMOVE_HIDDEN_INFO);
     if !scrub && !strip {
@@ -139,9 +156,9 @@ fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
     }
     let stamp = (e.size, e.modified);
     let has_audio =
-        if scrub { probe(ui, AUDIO_PROBES_ID, &e.path, stamp, |p| privacy::has_audio(p, Duration::from_secs(3))) } else { Some(false) };
+        if scrub { probe(ui.ui, AUDIO_PROBES_ID, &e.path, stamp, |p| privacy::has_audio(p, Duration::from_secs(3))) } else { Some(false) };
     let strippable =
-        if strip { probe(ui, STRIP_PROBES_ID, &e.path, stamp, |p| privacy::can_strip(p, Duration::from_secs(3))) } else { Some(false) };
+        if strip { probe(ui.ui, STRIP_PROBES_ID, &e.path, stamp, |p| privacy::can_strip(p, Duration::from_secs(3))) } else { Some(false) };
     let facts = privacy::Facts {
         scrub_installed: scrub,
         has_audio: has_audio.unwrap_or(false),
@@ -159,15 +176,14 @@ fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
     if list.is_empty() && waiting.is_empty() {
         return;
     }
-    ui.separator();
+    ui.line();
     for entry in [privacy::Entry::ScrubSounds, privacy::Entry::RemoveHidden] {
         if list.contains(&entry) {
-            if ui.button(entry.label()).on_hover_text(entry.hint()).clicked() {
+            if ui.entry_if(true, entry.label(), entry.hint()) {
                 actions.push(Action::Privacy(entry, e.path.clone()));
-                ui.close();
             }
         } else if let Some((_, why)) = waiting.iter().find(|(w, _)| *w == entry) {
-            ui.add_enabled(false, egui::Button::new(entry.label())).on_disabled_hover_text(*why);
+            ui.entry_if(false, entry.label(), why);
         }
     }
 }
@@ -253,8 +269,10 @@ struct DragPaths(Vec<PathBuf>);
 
 /// A place dragged files can be let go on (a folder row, a tab, a part of the path bar, a sidebar place), standing for the
 /// folder `dest`. Where they may not go (a folder over itself or one of its own subfolders, or over the folder they are
-/// already in) the pointer says so and letting go does nothing; where they may, letting go returns them.
-fn drop_on(r: &egui::Response, dest: &Path) -> Option<Vec<PathBuf>> {
+/// already in) the pointer says so and letting go does nothing; where they may, letting go returns them. Held over it for a
+/// moment, they open it (springs.rs).
+fn drop_on(r: &egui::Response, dest: &Path, opens: Opens) -> Option<Vec<PathBuf>> {
+    springs::here(&r.ctx, Spot { rect: r.interact_rect, dest: dest.to_path_buf(), opens });
     if r.dnd_hover_payload::<DragPaths>().is_some_and(|p| !fileops::drop_allowed(&p.0, dest)) {
         r.ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
         return None;
@@ -334,6 +352,16 @@ enum Action {
     Rename(PathBuf),
     /// Several at once, by a dialog.
     RenameSeveral(Vec<PathBuf>),
+    /// A picture in the clipboard, as a file in the open folder.
+    PastePicture(usize, Arc<egui::ColorImage>),
+    /// Into the drawer (drawer.rs).
+    IntoDrawer(Vec<PathBuf>),
+    OutOfDrawer(PathBuf),
+    EmptyDrawer,
+    /// The chosen file large, over the window (look.rs).
+    Look,
+    /// All of it into the open folder, moved or copied.
+    FromDrawer(bool),
     Trash(Vec<PathBuf>),
     /// In the trash: Delete, its toolbar button and menu entry: asks, then deletes the items for good.
     DeleteForGood(Vec<PathBuf>),
@@ -357,7 +385,7 @@ enum Action {
     CopyPath(PathBuf),
     Verify(String),
     ToggleSplit,
-    SetView(ViewMode),
+    SetView(usize, ViewMode),
     ProtonConnect,
     /// Connect goes on: whether rclone has the `proton` remote.
     ProtonStart(bool),
@@ -377,7 +405,10 @@ enum Action {
     /// The command bar's Properties (Alt+Enter): what is selected in the pane, or its folder.
     Properties(usize),
     /// The command bar's Group menu.
-    SetGroup(GroupBy),
+    SetGroup(usize, GroupBy),
+    SetSort(usize, Sort),
+    /// Whether the open folder has a view of its own (views.rs).
+    OwnView(usize, views::Own),
     /// A column of the details list shown or hidden (the layout menu's Columns, a right-click on the header).
     ToggleColumn(ListColumn),
     /// The navigation row's sidebar button.
@@ -387,6 +418,8 @@ enum Action {
     CloudUnmount(String),
     /// Settings > Cloud Storage.
     ManageCloud,
+    /// One's own action (own_actions.rs) with these files.
+    Own(OwnAction, Vec<PathBuf>),
     /// Menu > Settings...: Minos's own settings window (settings_win.rs).
     OpenSettings,
     /// Menu > Event Viewer: the system's logs (yggdrasil-events), in a window of its own.
@@ -409,14 +442,17 @@ const EVENT_VIEWER: &str = "/usr/bin/yggdrasil-events";
 /// Starts the Event Viewer in a process group of its own (it stays open when Minos closes); a thread waits for it, so it never
 /// lingers as a zombie.
 fn open_event_viewer() -> Result<(), String> {
+    start(std::process::Command::new(EVENT_VIEWER)).map_err(|e| format!("Could not open the Event Viewer: {e}"))
+}
+
+fn start(mut program: std::process::Command) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let mut child = std::process::Command::new(EVENT_VIEWER)
+    let mut child = program
         .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Could not open the Event Viewer: {e}"))?;
+        .spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -825,7 +861,9 @@ impl TabView {
 struct Pane {
     tabs: Vec<TabView>,
     active: usize,
+    /// The order of the folder that is open, and the one of folders without an order of their own (views.rs).
     sort: Sort,
+    usual: Sort,
     watch: Option<Watch>,
     /// The folder left without a watch: it is on a drive that may stall (places::may_stall), or in an archive.
     unwatched: Option<PathBuf>,
@@ -844,7 +882,7 @@ impl Pane {
             tabs.push(TabView::unlisted(fallback, false));
         }
         let active = active.min(tabs.len() - 1);
-        let mut pane = Self { tabs, active, sort, watch: None, unwatched: None };
+        let mut pane = Self { tabs, active, sort, usual: sort, watch: None, unwatched: None };
         pane.reload(hidden, |_| true);
         pane
     }
@@ -1104,10 +1142,6 @@ fn entry_interact(
         egui::DragAndDrop::set_payload(ctx, DragPaths(selected.iter().cloned().collect()));
     }
     if e.is_dir {
-        // folders on screen this frame, for drops that arrive from other windows
-        ctx.data_mut(|d| {
-            d.get_temp_mut_or_default::<Vec<(Rect, PathBuf)>>(egui::Id::unique("minos-drop-rows")).push((r.interact_rect, e.path.clone()))
-        });
         if r.dnd_hover_payload::<DragPaths>().is_some_and(|p| fileops::drop_allowed(&p.0, &e.path)) {
             ctx.layer_painter(r.layer_id).rect_stroke(
                 r.interact_rect,
@@ -1116,158 +1150,155 @@ fn entry_interact(
                 egui::StrokeKind::Inside,
             );
         }
-        if let Some(p) = drop_on(r, &e.path) {
+        if let Some(p) = drop_on(r, &e.path, Opens::In(cx.pi)) {
             actions.push(Action::Move(p, e.path.clone()));
         }
     }
 
     let targets: Vec<PathBuf> = if selected.contains(&e.path) { selected.iter().cloned().collect() } else { vec![e.path.clone()] };
     r.context_menu(|ui| {
-        // nothing is cut out of the trash, and nothing pasted or made in it; what is in it keeps its name: its record is found by that
-        let in_bin = in_trash_tree(&e.path);
-        if e.is_dir {
-            if ui.button("Open").clicked() {
-                actions.push(Action::Go(cx.pi, e.path.clone()));
-                ui.close();
-            }
-            if ui.button("Open in new tab").clicked() {
-                actions.push(Action::OpenTab(cx.pi, e.path.clone()));
-                ui.close();
-            }
-        } else {
-            if ui.button("Open").clicked() {
-                actions.push(Action::OpenFile(e.path.clone()));
-                ui.close();
-            }
-            // only for a file you have marked as runnable (double-click never runs anything)
-            let runnable = || match places::may_stall(&e.path) {
-                true => probe(ui, RUN_PROBES_ID, &e.path, (e.size, e.modified), run::runnable).unwrap_or(false),
-                false => run::runnable(&e.path),
-            };
-            if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.button("Run in terminal").clicked() {
-                actions.push(Action::RunInTerminal(e.path.clone()));
-                ui.close();
-            }
-            // Privacy: one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
-            let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
-            if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local && !in_bin {
-                privacy_menu(ui, e, actions);
-            }
-        }
-        ui.separator();
-        if !in_bin && ui.button("Cut").clicked() {
-            actions.push(Action::Cut(targets.clone()));
-            ui.close();
-        }
-        if ui.button("Copy").clicked() {
-            actions.push(Action::Copy(targets.clone()));
-            ui.close();
-        }
-        if !in_bin && ui.add_enabled(cx.clip_has, egui::Button::new("Paste")).clicked() {
-            actions.push(Action::Paste(cx.pi));
-            ui.close();
-        }
-        if !in_bin && ui.button(if targets.len() == 1 { "Rename" } else { "Rename..." }).clicked() {
-            actions.push(Action::rename(targets.clone()));
-            ui.close();
-        }
-        if in_bin {
-            if in_trash(&e.path) && ui.button("Restore").clicked() {
-                actions.push(Action::Restore(targets.clone()));
-                ui.close();
-            }
-            if ui.button("Delete").clicked() {
-                actions.push(Action::DeleteForGood(targets.clone()));
-                ui.close();
-            }
-        } else if ui.button("Move to trash").clicked() {
-            actions.push(Action::Trash(targets.clone()));
-            ui.close();
-        }
-        if ui.button("Copy path").clicked() {
-            actions.push(Action::CopyPath(e.path.clone()));
-            ui.close();
-        }
-        if e.usage.is_none() && !archive::inside(&e.path) && ui.button("Properties").clicked() {
-            actions.push(Action::Properties(cx.pi));
-            ui.close();
-        }
-        let avail = drive_avail(cx.st, e);
-        if matches!(avail, Some(cloud::Avail::Failed)) && ui.button("Retry sync").clicked() {
-            actions.push(Action::RetrySync(e.path.clone()));
-            ui.close();
-        }
-        if matches!(avail, Some(cloud::Avail::Cloud | cloud::Avail::Partial))
-            && ui.button("Download to this computer").on_hover_text("Keep a copy here, so it opens at once and works offline").clicked()
-        {
-            actions.push(Action::Download(targets.clone()));
-            ui.close();
-        }
-        // Archives (7-Zip): extract from one, or compress the selection into one.
-        if e.usage.is_none() && !places::is_this_pc(&e.path) && !in_bin {
-            let inside = archive::inside(&e.path);
-            if !e.is_dir && archive::opens(&e.path) {
-                ui.separator();
-                if ui.button("Extract here").clicked() {
-                    actions.push(Action::ExtractHere(targets.clone()));
-                    ui.close();
+        menu::show(ui, r.id, |ui| {
+            // nothing is cut out of the trash, and nothing pasted or made in it; what is in it keeps its name: its record is found by that
+            let in_bin = in_trash_tree(&e.path);
+            if e.is_dir {
+                if ui.entry("Open") {
+                    actions.push(Action::Go(cx.pi, e.path.clone()));
                 }
-                if ui.button("Extract to a new folder").clicked() {
-                    actions.push(Action::ExtractTo(targets.clone()));
-                    ui.close();
-                }
-            } else if inside {
-                ui.separator();
-                if ui.button("Extract to a new folder").clicked() {
-                    actions.push(Action::ExtractTo(targets.clone()));
-                    ui.close();
+                if ui.entry("Open in new tab") {
+                    actions.push(Action::OpenTab(cx.pi, e.path.clone()));
                 }
             } else {
-                ui.separator();
-                ui.menu_button("Compress to", |ui| {
-                    if ui.button("ZIP").clicked() {
-                        actions.push(Action::Compress(targets.clone(), Format::Zip));
-                        ui.close();
+                if ui.entry("Open") {
+                    actions.push(Action::OpenFile(e.path.clone()));
+                }
+                // only for a file you have marked as runnable (double-click never runs anything)
+                let runnable = || match places::may_stall(&e.path) {
+                    true => probe(ui.ui, RUN_PROBES_ID, &e.path, (e.size, e.modified), run::runnable).unwrap_or(false),
+                    false => run::runnable(&e.path),
+                };
+                if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.entry("Run in terminal") {
+                    actions.push(Action::RunInTerminal(e.path.clone()));
+                }
+                // Privacy: one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
+                let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
+                if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local && !in_bin {
+                    privacy_menu(ui, e, actions);
+                }
+            }
+            if ui.entry_if(true, "Look at it large", "Space") {
+                actions.push(Action::Look);
+            }
+            ui.line();
+            if !in_bin && ui.entry("Cut") {
+                actions.push(Action::Cut(targets.clone()));
+            }
+            if ui.entry("Copy") {
+                actions.push(Action::Copy(targets.clone()));
+            }
+            if !in_bin && ui.entry_if(cx.clip_has, "Paste", "") {
+                actions.push(Action::Paste(cx.pi));
+            }
+            if !in_bin && ui.entry(if targets.len() == 1 { "Rename" } else { "Rename..." }) {
+                actions.push(Action::rename(targets.clone()));
+            }
+            if in_bin {
+                if in_trash(&e.path) && ui.entry("Restore") {
+                    actions.push(Action::Restore(targets.clone()));
+                }
+                if ui.entry("Delete") {
+                    actions.push(Action::DeleteForGood(targets.clone()));
+                }
+            } else if ui.entry("Move to trash") {
+                actions.push(Action::Trash(targets.clone()));
+            }
+            if !in_bin && e.usage.is_none() && ui.entry_if(true, "Put in the drawer", "Ctrl+D") {
+                actions.push(Action::IntoDrawer(targets.clone()));
+            }
+            if ui.entry("Copy path") {
+                actions.push(Action::CopyPath(e.path.clone()));
+            }
+            if e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Properties") {
+                actions.push(Action::Properties(cx.pi));
+            }
+            let avail = drive_avail(cx.st, e);
+            if matches!(avail, Some(cloud::Avail::Failed)) && ui.entry("Retry sync") {
+                actions.push(Action::RetrySync(e.path.clone()));
+            }
+            if matches!(avail, Some(cloud::Avail::Cloud | cloud::Avail::Partial))
+                && ui.entry_if(true, "Download to this computer", "Keep a copy here, so it opens at once and works offline")
+            {
+                actions.push(Action::Download(targets.clone()));
+            }
+            // Archives (7-Zip): extract from one, or compress the selection into one.
+            if e.usage.is_none() && !places::is_this_pc(&e.path) && !in_bin {
+                let inside = archive::inside(&e.path);
+                if !e.is_dir && archive::opens(&e.path) {
+                    ui.line();
+                    if ui.entry("Extract here") {
+                        actions.push(Action::ExtractHere(targets.clone()));
                     }
-                    if ui.button("7z").clicked() {
-                        actions.push(Action::Compress(targets.clone(), Format::SevenZ));
-                        ui.close();
+                    if ui.entry("Extract to a new folder") {
+                        actions.push(Action::ExtractTo(targets.clone()));
+                    }
+                } else if inside {
+                    ui.line();
+                    if ui.entry("Extract to a new folder") {
+                        actions.push(Action::ExtractTo(targets.clone()));
+                    }
+                } else {
+                    ui.line();
+                    ui.sub("Compress to", |ui| {
+                        if ui.entry("ZIP") {
+                            actions.push(Action::Compress(targets.clone(), Format::Zip));
+                        }
+                        if ui.entry("7z") {
+                            actions.push(Action::Compress(targets.clone(), Format::SevenZ));
+                        }
+                    });
+                }
+            }
+            // one's own actions (Menu > Settings...)
+            if e.usage.is_none() && !in_bin && !targets.iter().any(|t| archive::inside(t)) {
+                let chosen = || shown.iter().filter(|s| targets.contains(&s.path)).map(|s| (s.name.as_str(), s.is_dir));
+                let fit: Vec<&OwnAction> = cx.st.own_actions.iter().filter(|a| a.is_for(chosen())).collect();
+                if !fit.is_empty() {
+                    ui.line();
+                }
+                for a in fit {
+                    if ui.entry_if(true, a.name.trim(), &a.command) {
+                        actions.push(Action::Own(a.clone(), targets.clone()));
+                    }
+                }
+            }
+            ui.line();
+            ui.sub("Tags", |ui| {
+                for t in &cx.st.tag_defs {
+                    let on = cx.st.tags.get(&e.path).is_some_and(|v| v.contains(&t.name));
+                    let label = format!("{} {}", if on { "\u{2714}" } else { "   " }, t.name);
+                    if ui.colored(&label, rgb(t.color)) {
+                        for p in &targets {
+                            actions.push(Action::ToggleTag(p.clone(), t.name.clone()));
+                        }
+                    }
+                }
+            });
+            if e.is_dir {
+                ui.sub("Folder color", |ui| {
+                    for t in &cx.st.tag_defs {
+                        if ui.colored(&t.name, rgb(t.color)) {
+                            actions.push(Action::SetColor(e.path.clone(), Some(t.color)));
+                        }
+                    }
+                    if ui.entry("Clear") {
+                        actions.push(Action::SetColor(e.path.clone(), None));
                     }
                 });
-            }
-        }
-        ui.separator();
-        ui.menu_button("Tags", |ui| {
-            for t in &cx.st.tag_defs {
-                let on = cx.st.tags.get(&e.path).is_some_and(|v| v.contains(&t.name));
-                let label = RichText::new(format!("{} {}", if on { "\u{2714}" } else { "   " }, t.name)).color(rgb(t.color));
-                if ui.button(label).clicked() {
-                    for p in &targets {
-                        actions.push(Action::ToggleTag(p.clone(), t.name.clone()));
-                    }
-                    ui.close();
+                let fav = cx.st.favorites.contains(&e.path);
+                if ui.entry(if fav { "Remove from favorites" } else { "Add to favorites" }) {
+                    actions.push(Action::ToggleFav(e.path.clone()));
                 }
             }
         });
-        if e.is_dir {
-            ui.menu_button("Folder color", |ui| {
-                for t in &cx.st.tag_defs {
-                    if ui.button(RichText::new(&t.name).color(rgb(t.color))).clicked() {
-                        actions.push(Action::SetColor(e.path.clone(), Some(t.color)));
-                        ui.close();
-                    }
-                }
-                if ui.button("Clear").clicked() {
-                    actions.push(Action::SetColor(e.path.clone(), None));
-                    ui.close();
-                }
-            });
-            let fav = cx.st.favorites.contains(&e.path);
-            if ui.button(if fav { "Remove from favorites" } else { "Add to favorites" }).clicked() {
-                actions.push(Action::ToggleFav(e.path.clone()));
-                ui.close();
-            }
-        }
     });
 }
 
@@ -1275,6 +1306,15 @@ fn entry_interact(
 // Look and feel, after EdenExplorer: icon toolbar, breadcrumb address bar, purple tabs,
 // a sidebar of Places / Favorites / Storage (with usage bars), and a "This PC" view.
 // ---------------------------------------------------------------------------------------------
+
+fn png(picture: &egui::ColorImage) -> std::io::Result<Vec<u8>> {
+    let [w, h] = picture.resolution().map(|n| n as u32);
+    let px = picture.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+    let mut out = std::io::Cursor::new(vec![]);
+    let img = image::RgbaImage::from_raw(w, h, px).ok_or(std::io::ErrorKind::InvalidData)?;
+    img.write_to(&mut out, image::ImageFormat::Png).map_err(std::io::Error::other)?;
+    Ok(out.into_inner())
+}
 
 fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, tip: &str, enabled: bool, active: bool) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
@@ -1663,24 +1703,8 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: y
             } else if resp.clicked() {
                 actions.push(Action::SelectTab(pi, i));
             }
-            if let Some(p) = drop_on(&resp, &dir) {
+            if let Some(p) = drop_on(&resp, &dir, Opens::Tab(pi, i)) {
                 actions.push(Action::Move(p, dir.clone()));
-            }
-            // Holding files over another tab for a moment opens it, so they can go into one of its folders.
-            if !active && egui::DragAndDrop::has_payload_of_type::<DragPaths>(ui.ctx()) {
-                let key = egui::Id::unique(("minos-tab-hover", pi, i));
-                if resp.contains_pointer() {
-                    let now = ui.input(|inp| inp.time);
-                    let since: f64 = ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(key, || now));
-                    if now - since > 0.5 {
-                        actions.push(Action::SelectTab(pi, i));
-                        ui.ctx().data_mut(|d| d.remove::<f64>(key));
-                    } else {
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-                    }
-                } else {
-                    ui.ctx().data_mut(|d| d.remove::<f64>(key));
-                }
             }
             let pinned = t.tab.pinned;
             resp.context_menu(|ui| {
@@ -1823,7 +1847,7 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
         if r.clicked() {
             actions.push(Action::Go(pi, segs[i].1.clone()));
         }
-        if let Some(p) = drop_on(&r, &segs[i].1) {
+        if let Some(p) = drop_on(&r, &segs[i].1, Opens::In(pi)) {
             actions.push(Action::Move(p, segs[i].1.clone()));
         }
         x += w;
@@ -2043,7 +2067,7 @@ fn draw_pane(
     let in_pc = places::is_virtual(&t.dir());
     let in_archive = archive::split(&t.dir()).is_some();
     let dir = t.dir();
-    let grouping::Arranged { order, heads } = t.arranged(hidden, st.group);
+    let grouping::Arranged { order, heads } = t.arranged(hidden, st.group_in(&dir));
     let TabView { entries, results, selected, anchor, .. } = t;
     let shown: &[Entry] = results.as_deref().unwrap_or(entries);
     let mut new_sort = sort;
@@ -2067,6 +2091,9 @@ fn draw_pane(
                            // a drag on it draws a box that selects what it covers (YGG-77)
                            // for the pointer only: no stop for Tab, nothing to screen readers (the items are the list)
     let bg = ui.interact(bg_area, ui.scope_id().with(("minos-list-bg", cx.pi)), Sense::CLICK | Sense::DRAG);
+    if !searching {
+        springs::list(ui.ctx(), bg_area, &dir);
+    }
     let drag_scroll = drag_scrolls(ui.ctx());
     ui.ctx().data_mut(|d| d.remove::<Vec<(Rect, PathBuf)>>(egui::Id::unique(("minos-item-rects", cx.pi))));
     let read_only = in_pc || in_archive;
@@ -2101,12 +2128,13 @@ fn draw_pane(
             ui.close();
         }
         ui.separator();
-        if ui.selectable_label(st.view == ViewMode::Details, "Details view").clicked() {
-            actions.push(Action::SetView(ViewMode::Details));
+        let view = st.view_in(&dir);
+        if ui.selectable_label(view == ViewMode::Details, "Details view").clicked() {
+            actions.push(Action::SetView(cx.pi, ViewMode::Details));
             ui.close();
         }
-        if ui.selectable_label(st.view == ViewMode::Gallery, "Gallery view").clicked() {
-            actions.push(Action::SetView(ViewMode::Gallery));
+        if ui.selectable_label(view == ViewMode::Gallery, "Gallery view").clicked() {
+            actions.push(Action::SetView(cx.pi, ViewMode::Gallery));
             ui.close();
         }
         if ui.button("Refresh (F5)").clicked() {
@@ -2115,7 +2143,7 @@ fn draw_pane(
         }
     });
 
-    match st.view {
+    match st.view_in(&dir) {
         ViewMode::Details => {
             // The row, not the name, takes the clicks and drags (see entry_interact below).
             let ectx = ui.ctx().clone();
@@ -2433,8 +2461,7 @@ fn draw_pane(
         }
     }
     if new_sort.key != sort.key || new_sort.descending != sort.descending {
-        actions.push(Action::Reload);
-        pane.sort = new_sort;
+        actions.push(Action::SetSort(pi, new_sort));
     }
     ui.add_space(4.0);
     // how many items and selected: the window's bottom bar (statusbar.rs)
@@ -2465,14 +2492,17 @@ struct PreviewState {
     /// Since when the one for `key` is awaited, and where it comes in.
     rx: Option<(Instant, Receiver<Arc<PreviewData>>)>,
     cache: Previews,
+    /// The longest side a picture is read with, and how many previews are kept.
+    px: u32,
+    keep: usize,
 }
 
 /// The previews made so far, by the file and when it was changed.
 type Previews = Arc<std::sync::Mutex<HashMap<(PathBuf, u64), Arc<PreviewData>>>>;
 
 impl PreviewState {
-    fn new() -> Self {
-        Self { key: None, data: None, texture: None, loading: false, rx: None, cache: Default::default() }
+    fn new(px: u32, keep: usize) -> Self {
+        Self { key: None, data: None, texture: None, loading: false, rx: None, cache: Default::default(), px, keep }
     }
 
     fn set(&mut self, ctx: &egui::Context, d: Arc<PreviewData>) {
@@ -2511,10 +2541,10 @@ impl PreviewState {
                 return;
             }
         }
-        let (cache, proton, c) = (self.cache.clone(), proton.map(Path::to_path_buf), ctx.clone());
+        let (cache, proton, c, size) = (self.cache.clone(), proton.map(Path::to_path_buf), ctx.clone(), (self.px, self.keep));
         // a summary is made quickly, and shown without a moment of the preview before it
         let wait = if want.len() > 1 { later::MOMENT } else { Duration::ZERO };
-        match later::ask(wait, move || Self::make(&want, proton.as_deref(), &cache), move || c.request_repaint()) {
+        match later::ask(wait, move || Self::make(&want, proton.as_deref(), &cache, size), move || c.request_repaint()) {
             Ok(d) => self.set(ctx, d),
             Err(rx) => (self.loading, self.rx) = (true, Some((Instant::now(), rx))),
         }
@@ -2524,7 +2554,7 @@ impl PreviewState {
         cache.lock().ok()?.get(key).cloned()
     }
 
-    fn make(want: &[PathBuf], proton: Option<&Path>, cache: &Previews) -> Arc<PreviewData> {
+    fn make(want: &[PathBuf], proton: Option<&Path>, cache: &Previews, (px, keep): (u32, usize)) -> Arc<PreviewData> {
         let [path] = want else { return Arc::new(preview::summarize(want)) };
         let key = (path.clone(), Self::mtime_key(path));
         if let Some(hit) = Self::made_before(cache, &key) {
@@ -2543,9 +2573,9 @@ impl PreviewState {
                 }
             }
         }
-        let made = Arc::new(preview::build(path, 640));
+        let made = Arc::new(preview::build(path, px));
         if let Ok(mut c) = cache.lock() {
-            if c.len() > 24 {
+            if c.len() >= keep {
                 c.clear();
             }
             c.insert(key, made.clone());
@@ -2738,6 +2768,10 @@ struct App {
     pv: PreviewState,
     dnd: Option<dnd::Dnd>,
     dnd_tried: bool,
+    /// Folders that open when files are held over them.
+    springs: springs::Springs,
+    drawer: drawer::Drawer,
+    look: Option<look::Look>,
     /// Where a drag from another window is hovering (logical pixels).
     ext_hover: Option<(f32, f32)>,
     /// The Properties dialog (YGG-169).
@@ -2774,6 +2808,7 @@ impl App {
             st.opacity = if c.minos_transparent { c.minos_opacity } else { 100 };
             st.layout = c.layout;
         }
+        st.own_actions = st_path.as_deref().map(own_actions::load).unwrap_or_default();
         st.follow_accent = true;
         let defaults: Vec<PathBuf> = places::favorites().into_iter().map(|p| p.path).collect();
         if st.favorites.is_empty() {
@@ -2901,9 +2936,12 @@ impl App {
             proton_tx,
             proton_rx,
             applied_theme: None,
-            pv: PreviewState::new(),
+            pv: PreviewState::new(640, 24),
             dnd: None,
             dnd_tried: false,
+            springs: Default::default(),
+            drawer: Default::default(),
+            look: None,
             ext_hover: None,
             props: None,
             cloud_drives: cloudside::CloudDrives::new(proton_added),
@@ -2991,10 +3029,7 @@ impl App {
 
     /// Drag and drop with other windows (see dnd.rs): start a drag out when the pointer leaves with files,
     /// and take what is dropped on this window.
-    fn pump_dnd(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let id = egui::Id::unique("minos-drop-rows");
-        let rows: Vec<(Rect, PathBuf)> = ctx.data_mut(|d| d.get_temp::<Vec<(Rect, PathBuf)>>(id)).unwrap_or_default();
-        ctx.data_mut(|d| d.insert_temp(id, Vec::<(Rect, PathBuf)>::new()));
+    fn pump_dnd(&mut self, ctx: &egui::Context, frame: &eframe::Frame, spots: &[Spot]) {
         if !self.dnd_tried {
             self.dnd_tried = true;
             self.dnd = dnd::init(frame, ctx);
@@ -3044,7 +3079,9 @@ impl App {
             // known until they are let go
             let ours = dnd.dragging_out().then(|| dnd.out_paths());
             let may = |dest: &Path| ours.as_ref().is_none_or(|o| fileops::drop_allowed(o, dest));
-            if let Some((rect, _)) = rows.iter().find(|(r, p)| r.contains(pt) && may(p)) {
+            if let Some(Spot { rect, .. }) =
+                springs::spot_at(spots, pt).filter(|s| s.opens == Opens::Drawer || s.opens != Opens::Not && may(&s.dest))
+            {
                 ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("minos-ext-hover"))).rect_stroke(
                     *rect,
                     6,
@@ -3056,12 +3093,14 @@ impl App {
         let width = ctx.content_rect().width();
         for (paths, at, moved) in dropped {
             let pt = pos2(at.0, at.1);
+            if springs::spot_at(spots, pt).is_some_and(|s| s.opens == Opens::Drawer) {
+                self.springs.landed = true;
+                self.keep_in_drawer(ctx, paths);
+                continue;
+            }
             let pane = if split && at.0 > width / 2.0 { 1 } else { focus };
-            let dest = rows
-                .iter()
-                .find(|(r, _)| r.contains(pt))
-                .map(|(_, p)| p.clone())
-                .unwrap_or_else(|| self.panes[pane].tabs[self.panes[pane].active].dir());
+            let dest =
+                springs::spot_at(spots, pt).map(|s| s.dest.clone()).unwrap_or_else(|| self.panes[pane].tabs[self.panes[pane].active].dir());
             if places::is_virtual(&dest) || archive::split(&dest).is_some() {
                 self.status = "Drop on a drive or a folder".into();
                 continue;
@@ -3076,6 +3115,7 @@ impl App {
                 continue;
             }
             let mv = moved && same_drive(paths.first(), &dest);
+            self.springs.landed = true;
             self.let_go(ctx, paths, dest, mv, !moved);
         }
     }
@@ -3211,6 +3251,7 @@ impl App {
                 .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - 120.0 * i as f32))
                 .default_width(380.0)
                 .show(ctx, |ui| {
+                    yggdrasil_ui::theme::edges(ui);
                     ui.set_min_width(360.0);
                     match &job.result {
                         None => {
@@ -3422,6 +3463,7 @@ impl App {
                 .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - 120.0 * (below + i) as f32))
                 .default_width(380.0)
                 .show(ctx, |ui| {
+                    yggdrasil_ui::theme::edges(ui);
                     ui.set_min_width(360.0);
                     match &job.result {
                         None => {
@@ -3526,6 +3568,8 @@ impl App {
                     for (src, new) in &gone {
                         app.st.rekey(src, new);
                     }
+                    let ways: Vec<_> = gone.into_iter().map(|(from, to)| Pair { from, to }).collect();
+                    app.drawer.moved(&ways);
                     app.dirty = true;
                 });
             }
@@ -3729,6 +3773,7 @@ impl App {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 for l in lines {
                     ui.label(l);
                 }
@@ -3788,6 +3833,7 @@ impl App {
         };
         let (mut go, mut cancel) = (false, false);
         egui::Window::new(format!("Format {}", d.display_name())).id(egui::Id::unique("minos-format")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
             ui.label(format!("{}{} ({})", if d.model.is_empty() { String::new() } else { format!("{} ", d.model) }, listing::human_size(d.size), d.name));
             ui.add_space(6.0);
             ui.label("File system");
@@ -3857,6 +3903,7 @@ impl App {
 
     fn reload_all(&mut self) {
         self.drive_trashes.changed = true;
+        self.drawer.again = true;
         self.read_disks();
         for p in &mut self.panes {
             p.reload(self.st.show_hidden, |_| true);
@@ -3908,6 +3955,21 @@ impl App {
         self.last_saved = Instant::now();
     }
 
+    /// A drive selected in "This PC" gets a usage summary instead of a folder listing.
+    fn drive_preview(&self, want: &[PathBuf]) -> Option<PreviewData> {
+        let [path] = want else { return None };
+        let p = &self.panes[self.focus];
+        let t = &p.tabs[p.active];
+        if places::is_virtual(&t.dir()) {
+            let e = t.entries.iter().find(|e| e.path == *path);
+            e.and_then(|e| e.usage.map(|(total, free)| preview::drive(&e.name, total, free)))
+        } else if places::is_this_pc(path) {
+            Some(preview::message(&places::pc_name(), "Your drives", "Select a drive to see how full it is"))
+        } else {
+            None
+        }
+    }
+
     fn selected_in_focus(&self) -> Vec<PathBuf> {
         let p = &self.panes[self.focus];
         p.tabs[p.active].selected.iter().cloned().collect()
@@ -3915,7 +3977,6 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         let hidden = self.st.show_hidden;
-        let group = self.st.group;
         let mut queue: std::collections::VecDeque<Action> = actions.into();
         while let Some(a) = queue.pop_front() {
             match a {
@@ -3952,6 +4013,15 @@ impl App {
                         continue;
                     }
                     self.ask_drive(ctx, "Making the file", move || fileops::new_file(&dir), |app, made| app.made("File", made));
+                }
+                Action::PastePicture(p, picture) => {
+                    let dir = self.panes[p].tabs[self.panes[p].active].dir();
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
+                        self.status = "Open a normal folder to paste the picture into".into();
+                        continue;
+                    }
+                    let save = move || fileops::new_picture(&dir, &png(&picture)?, std::time::SystemTime::now());
+                    self.ask_drive(ctx, "Saving the picture", save, |app, made| app.made("Picture", made));
                 }
                 Action::Go(p, path) => {
                     self.focus = p;
@@ -4043,7 +4113,8 @@ impl App {
                 }
                 Action::KeyNav(p, nav, extend) => {
                     self.focus = p;
-                    let gallery = self.st.view == ViewMode::Gallery;
+                    let dir = self.panes[p].cur().dir();
+                    let (gallery, group) = (self.st.view_in(&dir) == ViewMode::Gallery, self.st.group_in(&dir));
                     let cols =
                         if gallery { ctx.data(|d| d.get_temp::<usize>(egui::Id::unique("minos-cols"))).unwrap_or(1).max(1) } else { 1 };
                     // in the details list Left goes to the parent folder and Right into the selected folder
@@ -4105,7 +4176,7 @@ impl App {
                     buf.push_str(&typed);
                     ctx.data_mut(|d| d.insert_temp(id, (buf.clone(), now)));
                     let t = self.panes[p].cur();
-                    let order = t.order(hidden, group);
+                    let order = t.order(hidden, self.st.group_in(&t.dir()));
                     let lower = buf.to_lowercase();
                     // typing the same letter again cycles through the names that start with it
                     let start = t
@@ -4181,10 +4252,9 @@ impl App {
                     let paths = if t.selected.is_empty() { vec![dir] } else { t.selected.iter().cloned().collect() };
                     self.props = Some(topbar::PropsDlg::open(ctx, paths));
                 }
-                Action::SetGroup(g) => {
-                    self.st.group = g;
-                    self.dirty = true;
-                }
+                Action::SetGroup(p, g) => self.change_view(p, |v| v.group = g),
+                Action::SetSort(p, s) => self.change_view(p, |v| v.sort = s),
+                Action::OwnView(p, own) => self.own_view(p, own),
                 Action::ToggleColumn(c) => {
                     self.st.columns.toggle(c);
                     self.dirty = true;
@@ -4213,6 +4283,19 @@ impl App {
                     if let Err(e) = cloudside::open_settings() {
                         self.status = e;
                     }
+                }
+                Action::Own(a, files) => {
+                    let started = a.argv(&files).and_then(|argv| {
+                        let mut c = std::process::Command::new(&argv[0]);
+                        c.args(&argv[1..]);
+                        // it starts where the files are
+                        files.first().and_then(|f| f.parent()).map(|dir| c.current_dir(dir));
+                        start(c).map_err(|e| e.to_string())
+                    });
+                    self.status = match started {
+                        Ok(()) => format!("{} started", a.name.trim()),
+                        Err(e) => format!("{} was not started: {e}", a.name.trim()),
+                    };
                 }
                 Action::OpenSettings => self.settings_win = Some(settings_win::SettingsWin::open()),
                 Action::OpenEventViewer => {
@@ -4335,6 +4418,11 @@ impl App {
                     self.let_go(ctx, paths, dest, mv, m.command && !m.shift);
                 }
                 Action::RenameSeveral(paths) => self.rename_several(ctx, paths),
+                Action::IntoDrawer(paths) => self.keep_in_drawer(ctx, paths),
+                Action::OutOfDrawer(path) => self.out_of_drawer(Some(&path)),
+                Action::Look => self.open_look(ctx),
+                Action::EmptyDrawer => self.out_of_drawer(None),
+                Action::FromDrawer(mv) => self.bring_here(ctx, mv),
                 Action::Rename(path) if archive::inside(&path) => {
                     self.status = "Items inside an archive cannot be renamed".into();
                 }
@@ -4495,10 +4583,7 @@ impl App {
                     self.focus = 0;
                     self.dirty = true;
                 }
-                Action::SetView(v) => {
-                    self.st.view = v;
-                    self.dirty = true;
-                }
+                Action::SetView(p, to) => self.change_view(p, |v| v.view = to),
                 Action::ProtonConnect => {
                     let c = ctx.clone();
                     self.ask_drive(ctx, "Connecting Proton Drive", cloud::proton_configured, move |app, set_up| {
@@ -4651,7 +4736,7 @@ impl App {
             actions.push(Action::OpenTab(self.focus, path.to_path_buf()));
         }
         if !places::is_virtual(path) {
-            if let Some(p) = drop_on(&r, path) {
+            if let Some(p) = drop_on(&r, path, Opens::InFocus) {
                 actions.push(Action::Move(p, path.to_path_buf()));
             }
         }
@@ -4994,6 +5079,10 @@ impl eframe::App for App {
             self.proton_added = cloud::proton_added();
             self.read_proton();
         }
+        // one's own actions may have been changed in another window meanwhile
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            self.st.own_actions = self.st_path.as_deref().map(own_actions::load).unwrap_or_default();
+        }
         let want = (self.st.dark, self.st.accent(), self.st.opacity);
         if self.applied_theme != Some(want) {
             theme::apply_opacity(&ctx, want.0, want.1, want.2);
@@ -5004,8 +5093,10 @@ impl eframe::App for App {
         let split = self.st.split;
         for (i, p) in self.panes.iter_mut().enumerate() {
             if i == 0 || split {
+                p.settle_order(&self.st);
                 p.ensure_watch(&ctx);
                 if p.poll_watch(hidden) {
+                    self.drawer.again = true;
                     ctx.request_repaint_after(Duration::from_millis(100));
                 }
             }
@@ -5163,8 +5254,13 @@ impl eframe::App for App {
         }
 
         // Keyboard shortcuts, only when no text field has focus.
-        // (nor while the names of several are asked for: Delete there would be for the files)
-        if !ctx.egui_wants_keyboard_input() && self.renames.is_none() {
+        // (nor while the names of several are asked for: Delete there would be for the files; nor while a menu is open)
+        if self.look.is_some() {
+            self.look_keys(&ctx, &mut actions);
+        } else if !ctx.egui_wants_keyboard_input() && self.renames.is_none() && !egui::Popup::is_any_open(&ctx) {
+            if self.look_wanted(&ctx) {
+                self.open_look(&ctx);
+            }
             let sel = self.selected_in_focus();
             // Cut and Paste do nothing in the trash or a folder opened from it
             let in_bin = fileops::in_trash_tree(&self.panes[self.focus].tabs[self.panes[self.focus].active].dir());
@@ -5243,8 +5339,16 @@ impl eframe::App for App {
                     // nothing is pasted into the trash
                 } else if let Some(t) = paste_text {
                     paste_req = Some(Some(t));
+                } else if let Some(p) =
+                    i.events.iter().find_map(|e| if let egui::Event::PasteImage(p) = e { Some(p.clone()) } else { None })
+                {
+                    // it comes only when there is no text, so what Minos copied before is not in the clipboard any more
+                    actions.push(Action::PastePicture(f, p));
                 } else if cmd(egui::Key::V) {
                     paste_req = Some(None);
+                }
+                if with_ctrl(i, egui::Key::D).is_some() && !sel.is_empty() && !in_bin {
+                    actions.push(Action::IntoDrawer(sel.clone()));
                 }
                 if i.key_pressed(egui::Key::F2) && !sel.is_empty() {
                     actions.push(Action::rename(sel.clone()));
@@ -5308,13 +5412,14 @@ impl eframe::App for App {
                         actions.push(Action::RecentChanges);
                     }
                     ui.separator();
-                    if ui.selectable_label(self.st.view == ViewMode::Details, "Details view").clicked() {
-                        actions.push(Action::SetView(ViewMode::Details));
+                    let view = self.st.view_in(&self.panes[self.focus].cur().dir());
+                    if ui.selectable_label(view == ViewMode::Details, "Details view").clicked() {
+                        actions.push(Action::SetView(self.focus, ViewMode::Details));
                     }
-                    if ui.selectable_label(self.st.view == ViewMode::Gallery, "Gallery view").clicked() {
-                        actions.push(Action::SetView(ViewMode::Gallery));
+                    if ui.selectable_label(view == ViewMode::Gallery, "Gallery view").clicked() {
+                        actions.push(Action::SetView(self.focus, ViewMode::Gallery));
                     }
-                    if self.st.view == ViewMode::Gallery {
+                    if view == ViewMode::Gallery {
                         let mut s = self.st.gallery_size as u8;
                         if ui.add(egui::Slider::new(&mut s, 0..=3).text("Thumbnail size")).changed() {
                             self.st.gallery_size = s as usize;
@@ -5396,6 +5501,11 @@ impl eframe::App for App {
             }
         }
 
+        // back in this window: another program can have changed something
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) || std::mem::take(&mut self.drawer.again) {
+            self.look_in_drawer(&ctx);
+        }
+        self.drawer_bar(ui, &pal, &mut actions);
         if !self.st.sidebar_hidden {
             // the width it was last dragged to, kept for next time once the drag ends
             let shown = egui::Panel::left("sidebar")
@@ -5431,20 +5541,7 @@ impl eframe::App for App {
             if self.pv.key.as_ref() != Some(&want) && !reading {
                 self.pv.key = Some(want.clone());
                 // A drive selected in "This PC" gets a usage summary instead of a folder listing.
-                let drive = {
-                    let p = &self.panes[self.focus];
-                    let t = &p.tabs[p.active];
-                    if want.len() == 1 && places::is_virtual(&t.dir()) {
-                        t.entries
-                            .iter()
-                            .find(|e| e.path == want[0])
-                            .and_then(|e| e.usage.map(|(total, free)| preview::drive(&e.name, total, free)))
-                    } else if want.len() == 1 && places::is_this_pc(&want[0]) {
-                        Some(preview::message(&places::pc_name(), "Your drives", "Select a drive to see how full it is"))
-                    } else {
-                        None
-                    }
-                };
+                let drive = self.drive_preview(&want);
                 self.pv.request(&ctx, want, drive, self.st.proton_mount.as_deref());
             }
             self.pv.poll(&ctx);
@@ -5645,6 +5742,7 @@ impl eframe::App for App {
                         match renamed {
                             Ok(new) => {
                                 app.st.rekey(&path, &new);
+                                app.drawer.follow(&[Pair { from: path.clone(), to: new.clone() }]);
                                 app.dirty = true;
                                 app.status = format!("Renamed to {name}");
                                 app.journal.add(Deed::renamed(&path, &new));
@@ -5661,6 +5759,7 @@ impl eframe::App for App {
         self.trash_ask_dialog(&ctx);
         self.disk_ask_dialog(&ctx);
         self.renames_dialog(&ctx, &pal);
+        self.show_look(&ctx, &pal, &mut actions);
         self.recent_changes(&ctx, &mut actions);
         if let Some(d) = &mut self.props {
             if !d.show(&ctx, &pal) {
@@ -5672,8 +5771,15 @@ impl eframe::App for App {
         let mut proton_cancel = false;
         if let Some(w) = &mut self.settings_win {
             let mut manage = false;
-            if !w.show(&ctx, &pal, self.proton_added, &mut manage) {
+            let mut own = self.st.own_actions.clone();
+            if !w.show(&ctx, &pal, self.proton_added, &mut manage, &mut own) {
                 self.settings_win = None;
+            }
+            if own != self.st.own_actions {
+                self.st.own_actions = own;
+                if let Some(Err(e)) = self.st_path.as_deref().map(|p| own_actions::save(p, &self.st.own_actions)) {
+                    self.status = format!("Your actions were not saved: {e}");
+                }
             }
             if manage {
                 if let Err(e) = cloudside::open_settings() {
@@ -5684,6 +5790,7 @@ impl eframe::App for App {
         if let Some(f) = &mut self.proton_form {
             let busy = self.proton_busy;
             egui::Window::new("Connect Proton Drive").collapsible(false).show(&ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.label("Proton email or username");
                 ui.text_edit_singleline(&mut f[0]);
                 ui.label("Password");
@@ -5728,7 +5835,10 @@ impl eframe::App for App {
         self.poll_scrubs(&ctx);
         self.poll_strips(&ctx);
         self.poll_compress();
-        self.pump_dnd(&ctx, _frame);
+        self.drawer_target(&ctx, &pal);
+        let spots = springs::take_spots(&ctx);
+        self.pump_dnd(&ctx, _frame, &spots);
+        self.spring(&ctx, &spots, &mut actions);
         if let Some(p) = egui::DragAndDrop::payload::<DragPaths>(&ctx) {
             if let Some(pos) = ctx.pointer_latest_pos() {
                 egui::Area::new(egui::Id::unique("minos-drag-ghost"))
@@ -5941,6 +6051,7 @@ mod out_of_archive_tests {
         std::fs::write(d.join("huge.7z"), listing).unwrap();
         let pictures = d.join("huge.7z/pictures");
         quick(&mut app, Action::Go(0, pictures.clone()));
+        app.panes[0].usual.descending = true;
         app.panes[0].sort.descending = true;
         app.panes[0].cur().selected = [pictures.join("00007.jpg"), pictures.join("gone.jpg")].into();
         quick(&mut app, Action::Reload);
@@ -6675,8 +6786,14 @@ mod drop_tests {
         let ctx = egui::Context::default();
         let pal = yggdrasil_ui::theme::palette_with(true, None, false);
         let tab = |dir: &str| TabView::new(PathBuf::from(dir), false, Sort::default(), false);
-        let pane =
-            Pane { tabs: vec![tab("/none/here"), tab("/none/there")], active: 0, sort: Sort::default(), watch: None, unwatched: None };
+        let pane = Pane {
+            tabs: vec![tab("/none/here"), tab("/none/there")],
+            active: 0,
+            sort: Sort::default(),
+            usual: Sort::default(),
+            watch: None,
+            unwatched: None,
+        };
         let frame = |events: Vec<egui::Event>| {
             let (mut actions, mut at) = (vec![], None);
             let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 200.0)));
