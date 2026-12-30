@@ -71,6 +71,8 @@ pub struct CState {
     pub offset: i32,
     /// The quiet hours, read when it opened.
     pub rules: NotifyRules,
+    /// Which of its own buttons the keyboard is on. None: on none of them (it can be in the list, `Store::focus`).
+    pub on: Option<CAct>,
 }
 
 impl CState {
@@ -103,6 +105,97 @@ pub enum CAct {
 pub struct CHit {
     pub rect: Rect,
     pub act: CAct,
+}
+
+/// Where one of the centre's own buttons is for the keyboard: its line, and its place there. The list lies between lines 1 and 2.
+fn place(a: &CAct) -> Option<(u8, u8)> {
+    Some(match a {
+        CAct::N(NAct::ClearAll) => (0, 0),
+        CAct::N(NAct::ToggleDnd) => (0, 1),
+        CAct::Settings => (1, 0),
+        CAct::Today => (2, 0),
+        CAct::Calendar => (2, 1),
+        CAct::Month(by) => (3, u8::from(*by > 0)),
+        CAct::Minutes(up) => (4, u8::from(*up)),
+        CAct::Focus(_) | CAct::EndFocus => (4, 2),
+        CAct::N(_) => return None,
+    })
+}
+const LIST: u8 = 2;
+
+/// The centre's own buttons (what of it is not in the list) in the order the keyboard goes through them.
+pub fn own(hits: &[CHit]) -> Vec<CAct> {
+    let mut v: Vec<CAct> = hits.iter().filter(|h| place(&h.act).is_some()).map(|h| h.act.clone()).collect();
+    v.sort_by_key(place);
+    v
+}
+
+/// The button the keyboard is on, or what has its place now: End focus where Focus was, or the nearest one on the same side of the list. Never Clear all, which
+/// nobody chose.
+pub fn still(own: &[CAct], on: &CAct) -> Option<CAct> {
+    let at = place(on)?;
+    let far = |a: &&CAct| place(a).map(|p| ((p.0 < LIST) != (at.0 < LIST), p.0.abs_diff(at.0), p.1.abs_diff(at.1)));
+    let other = || own.iter().filter(|a| **a != CAct::N(NAct::ClearAll)).min_by_key(far);
+    own.iter().find(|a| *a == on).or_else(other).cloned()
+}
+
+/// Where a key leads from one of the centre's own buttons, or out of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Go {
+    To(CAct),
+    /// Into the list, to its first place or its last.
+    List {
+        last: bool,
+    },
+    Press,
+    Stay,
+    /// The key is not for the buttons.
+    Not,
+}
+
+/// The key (an evdev code) with the keyboard on `on`, one of its `own` buttons: Tab and Shift+Tab go through all of them, the list
+/// between them (`list`: it has something to stop at), and round; Up and Down go a line at a time, Left and Right stay in the line;
+/// Enter or Space presses.
+pub fn step(own: &[CAct], on: &CAct, key: u32, shift: bool, list: bool) -> Go {
+    use crate::fylgja::{DOWN, ENTER, KP_ENTER, LEFT, RIGHT, SPACE, TAB, UP};
+    let (Some(i), Some((line, along))) = (own.iter().position(|a| a == on), place(on)) else { return Go::Not };
+    let line_of = |a: &CAct| place(a).map_or(0, |p| p.0);
+    let above = line < LIST;
+    let to = |a: Option<&CAct>| a.cloned().map_or(Go::Stay, Go::To);
+    // the button in the line of `next` that is as far along as this one
+    let there = |next: Option<&CAct>| {
+        let of = next.map(line_of);
+        to(own.iter().filter(|a| Some(line_of(a)) == of).min_by_key(|a| place(a).map(|p| p.1.abs_diff(along))))
+    };
+    match key {
+        TAB if shift => match i.checked_sub(1).map(|i| &own[i]) {
+            before if list && !above && before.is_none_or(|a| line_of(a) < LIST) => Go::List { last: true },
+            before => to(before.or(own.last())),
+        },
+        TAB => match own.get(i + 1) {
+            after if list && above && after.is_none_or(|a| line_of(a) >= LIST) => Go::List { last: false },
+            after => to(after.or(own.first())),
+        },
+        UP => match own.iter().rfind(|a| line_of(a) < line) {
+            before if list && !above && before.is_none_or(|a| line_of(a) < LIST) => Go::List { last: true },
+            before => there(before),
+        },
+        DOWN => match own.iter().find(|a| line_of(a) > line) {
+            after if list && above && after.is_none_or(|a| line_of(a) >= LIST) => Go::List { last: false },
+            after => there(after),
+        },
+        LEFT => to(i.checked_sub(1).map(|i| &own[i]).filter(|a| line_of(a) == line)),
+        RIGHT => to(own.get(i + 1).filter(|a| line_of(a) == line)),
+        ENTER | KP_ENTER | SPACE => Go::Press,
+        _ => Go::Not,
+    }
+}
+
+/// Out of the list: `back` to the button over it, or on to the first one under it. With none there Tab (`round`) goes round.
+pub fn out(own: &[CAct], back: bool, round: bool) -> Go {
+    let above = |a: &&CAct| place(a).is_some_and(|p| p.0 < LIST);
+    let next = if back { own.iter().rfind(above) } else { own.iter().find(|a| !above(a)).or(own.first().filter(|_| round)) };
+    next.cloned().map_or(Go::Stay, Go::To)
 }
 
 /// The next of Focus's lengths up or down from `minutes`, staying within `FOCUS_STEPS`.
@@ -194,8 +287,13 @@ fn look(n: &Notif) -> Look {
 fn lines(rows: &[Row], groups: &[Group], store: &Store) -> Vec<Line> {
     let line = |(i, r): (usize, &Row)| match r {
         Row::Head(_) => Line { height: GROUP_H, ..Line::default() },
-        Row::Item(g, n) => Line { headed: i > 0 && matches!(rows[i - 1], Row::Head(_)), ..store.line(&groups[*g].items[*n], ITEM_H) },
-        Row::More(..) | Row::Fewer(_) => Line { height: MORE_H, ..Line::default() },
+        Row::Item(g, n) => {
+            let n = &groups[*g].items[*n];
+            let headed = i > 0 && matches!(rows[i - 1], Row::Head(_));
+            Line { headed, opens: matches!(n.row_act(), NAct::Open(_)), ..store.line(n, ITEM_H) }
+        }
+        // (known by its oldest notification: a new one that comes does not take the keyboard away)
+        Row::More(g, _) | Row::Fewer(g) => Line { height: MORE_H, fold: groups[*g].items.last().map(|n| n.id), ..Line::default() },
     };
     rows.iter().enumerate().map(line).collect()
 }
@@ -435,6 +533,18 @@ pub fn paint(
     if let Some(cal) = l.cal {
         calendar(pix, s, m, st, cal, (l.month, l.caret), pointer, now, fonts, &p, &mut hits);
     }
+    if let Some(on) = st.on.as_ref().and_then(|on| still(&own(&hits), on)) {
+        if let Some((x, y, w, h)) = hits.iter().find(|h| h.act == on).map(|h| h.rect) {
+            // round the outside of a pill, whose ground can be the accent itself; just inside of the others
+            let (by, round) = match on {
+                CAct::N(_) | CAct::Focus(_) | CAct::EndFocus => (3.0, h / 2.0 + 3.0),
+                CAct::Today => (-6.0, 8.0),
+                _ => (0.0, 8.0),
+            };
+            let r = ((x - by) * s, (y - by) * s, (w + 2.0 * by) * s, (h + 2.0 * by) * s);
+            crate::barkeys::ring(pix, s, r, round * s, p.accent);
+        }
+    }
     CPaint { card: l.card, list: (l.top.0, l.list_y, l.top.2, l.list_h), month: l.cal.filter(|_| l.month), hits }
 }
 
@@ -612,6 +722,9 @@ fn paint_row(
             notify::paint_lines(pix, s, (&fonts.bold, 12.5), (tx, r.1 + 19.0), &text.title, p.text, sight);
             notify::paint_lines(pix, s, (&fonts.regular, 11.5), (tx, under), &text.text, p.dim, sight);
             let focus = store.focus.filter(|f| f.0 == n.id).map(|f| f.1);
+            if focus == Some(On::Row) {
+                crate::barkeys::ring(pix, s, (r.0 * s, r.1 * s, r.2 * s, r.3 * s), 10.0 * s, p.accent);
+            }
             if text.long {
                 let (at, whole) = ((right - 5.0, r.1 + 42.0), store.is_whole(n.id) == Some(true));
                 hits.push((notify::paint_caret(pix, s, at, whole, p, pointer, focus == Some(On::Caret)), NAct::Whole(n.id)));
@@ -627,6 +740,9 @@ fn paint_row(
             let lw = paint::text_width(&fonts.regular, 12.0 * s, &label) / s;
             let r = (x + 14.0, y + 2.0, lw + 16.0, MORE_H - 6.0);
             ground(pix, s, r, over(pointer, r), p);
+            if groups[*g].items.last().is_some_and(|n| store.focus == Some((n.id, On::Fold))) {
+                crate::barkeys::ring(pix, s, (r.0 * s, r.1 * s, r.2 * s, r.3 * s), 8.0 * s, p.accent);
+            }
             let ink = paint::accent_words(p.text, &[paint::seen(p.tile, p.bg), paint::seen(p.hot, p.bg)]);
             paint::draw_text(pix, &fonts.regular, 12.0 * s, (r.0 + 8.0) * s, (r.1 + r.3 / 2.0) * s, ink, &label);
             hits.push((r, NAct::Toggle(groups[*g].key.clone())));
@@ -893,6 +1009,128 @@ mod tests {
         }
         m.notifs.sender_gone(":1.5");
         assert_eq!(list(&m), [Row::Head(0), Row::Item(0, 0), Row::More(0, 3)]);
+    }
+
+    /// YGG-247: Tab goes through all of the centre's buttons with the list between them, and round; Up and Down go by lines, Left and
+    /// Right stay in one; a button that is gone leaves the keyboard on what has its place.
+    #[test]
+    fn keys_go_through_the_buttons_and_the_list() {
+        use crate::fylgja::{DOWN, ENTER, LEFT, RIGHT, SPACE, TAB, UP};
+        let hit = |act: CAct| CHit { rect: (0.0, 0.0, 1.0, 1.0), act };
+        let (clear, dnd) = (CAct::N(NAct::ClearAll), CAct::N(NAct::ToggleDnd));
+        let all = [
+            clear.clone(),
+            dnd.clone(),
+            CAct::Settings,
+            CAct::Today,
+            CAct::Calendar,
+            CAct::Month(-1),
+            CAct::Month(1),
+            CAct::Minutes(false),
+            CAct::Minutes(true),
+            CAct::Focus(30),
+        ];
+        // as they are drawn: in another order, and with the list's own
+        let mut hits: Vec<CHit> = all.iter().rev().cloned().map(hit).collect();
+        hits.push(hit(CAct::N(NAct::Open(1))));
+        let own = own(&hits);
+        assert_eq!(own, all);
+        let to = |a: &CAct| Go::To(a.clone());
+        for (i, a) in all.iter().enumerate() {
+            let next = if i == 2 { Go::List { last: false } } else { to(&all[(i + 1) % all.len()]) };
+            let before = if i == 3 { Go::List { last: true } } else { to(&all[(i + all.len() - 1) % all.len()]) };
+            assert_eq!((step(&own, a, TAB, false, true), step(&own, a, TAB, true, true)), (next, before), "{a:?}");
+            assert_eq!(step(&own, a, TAB, false, false), to(&all[(i + 1) % all.len()]), "{a:?} with an empty list");
+            assert_eq!((step(&own, a, ENTER, false, true), step(&own, a, SPACE, false, true)), (Go::Press, Go::Press));
+            assert_eq!(step(&own, a, 30, false, true), Go::Not);
+        }
+        let go = |a: &CAct, key| step(&own, a, key, false, true);
+        assert_eq!((go(&clear, RIGHT), go(&dnd, RIGHT), go(&dnd, LEFT)), (to(&dnd), Go::Stay, to(&clear)));
+        assert_eq!((go(&dnd, DOWN), go(&CAct::Settings, DOWN)), (to(&CAct::Settings), Go::List { last: false }));
+        assert_eq!((go(&CAct::Today, UP), go(&clear, UP)), (Go::List { last: true }, Go::Stay));
+        assert_eq!((go(&CAct::Month(1), DOWN), go(&CAct::Focus(30), UP)), (to(&CAct::Minutes(true)), to(&CAct::Month(1))));
+        assert_eq!((go(&CAct::Focus(30), DOWN), go(&CAct::Focus(30), RIGHT)), (Go::Stay, Go::Stay));
+        // out of the list: over it, under it, and where nothing is under it only Tab goes round
+        assert_eq!((out(&own, true, true), out(&own, false, false)), (to(&CAct::Settings), to(&CAct::Today)));
+        assert_eq!((out(&own[..2], false, true), out(&own[..2], false, false)), (to(&clear), Go::Stay));
+
+        let now = [dnd.clone(), CAct::Today, CAct::Calendar, CAct::Minutes(false), CAct::EndFocus];
+        for (on, is) in [
+            (CAct::Focus(30), CAct::EndFocus),
+            (clear.clone(), dnd.clone()),
+            (CAct::Minutes(true), CAct::Minutes(false)),
+            (CAct::Settings, dnd.clone()),
+            (CAct::Today, CAct::Today),
+        ] {
+            assert_eq!(still(&now, &on), Some(is), "{on:?}");
+        }
+        assert_eq!(still(&[clear, dnd.clone()], &CAct::Settings), Some(dnd), "never on Clear all by itself");
+    }
+
+    /// YGG-247: in the list the keyboard stops on each notification and on what opens a group out or folds it, and what it is on is
+    /// ringed and in view.
+    #[test]
+    fn the_list_has_a_place_for_every_notification_and_group() {
+        use crate::fylgja::{DOWN, ENTER, LEFT, RIGHT, UP};
+        use crate::notify::ListKey;
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut m = model_with(&[(1, "Mail", 10), (2, "Mail", 20), (3, "Chat", 5)]);
+        m.hang = Some(crate::taskbar::Hang { edge: TaskbarEdge::Bottom, along: 1500.0, inset: 0.0 });
+        let mut draw = |m: &mut Model, st: &CState, name: &str| {
+            let mut pix = Pixmap::new(1600, 852).unwrap();
+            let out = paint(&mut pix, 1.0, m, st, (0.0, 0.0), &Moment { secs: 100, ..Moment::now() }, &fonts, &mut icons);
+            if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
+                pix.save_png(std::path::Path::new(&dir).join(format!("centre-keys-{name}.png"))).unwrap();
+            }
+            (out, pix)
+        };
+        let (_, plain) = draw(&mut m, &CState::default(), "none");
+        let (row, fold) = ((2, On::Row), (1, On::Fold));
+        assert_eq!((m.notifs.end(false), m.notifs.end(true)), (Some(row), Some((3, On::Row))));
+        m.notifs.go(2, On::Row);
+        let (_, ringed) = draw(&mut m, &CState::default(), "row");
+        assert!(ringed.data() != plain.data(), "a ring round the notification");
+        assert_eq!(m.notifs.key(ENTER, false), ListKey::Press(2, On::Row));
+        assert_eq!(m.notifs.key(DOWN, false), ListKey::Focus(fold.0, fold.1));
+        m.notifs.go(fold.0, fold.1);
+        let (_, folded) = draw(&mut m, &CState::default(), "fold");
+        assert!(folded.data() != ringed.data() && folded.data() != plain.data(), "and round +1 notification");
+        assert_eq!(m.notifs.key(ENTER, false), ListKey::Press(1, On::Fold));
+        // opened out, "Show fewer" is where the keyboard is, and the oldest notification over it another place
+        m.notifs.toggle_group("mail");
+        m.notifs.go(1, On::Fold);
+        draw(&mut m, &CState::default(), "fewer");
+        assert_eq!((m.notifs.focus, m.notifs.key(UP, false)), (Some(fold), ListKey::Focus(1, On::Row)));
+        assert_eq!((m.notifs.key(LEFT, false), m.notifs.key(DOWN, false)), (ListKey::Focus(1, On::Fold), ListKey::Focus(3, On::Row)));
+        m.notifs.go(1, On::Row);
+        assert_eq!(m.notifs.key(RIGHT, false), ListKey::Focus(1, On::Row));
+        // a new one in the group leaves the keyboard on what folds it
+        m.notifs.go(1, On::Fold);
+        m.notifs.add(n(4, "Mail", 60));
+        draw(&mut m, &CState::default(), "new");
+        assert_eq!(m.notifs.focus, Some(fold));
+        // put away: the keyboard goes to what is in its place, at once and once the list is laid out without it
+        m.notifs.toggle_group("mail");
+        draw(&mut m, &CState::default(), "folded");
+        m.notifs.go(4, On::Row);
+        let row = m.notifs.row().unwrap();
+        m.notifs.remove(4);
+        assert!(m.notifs.fall(row));
+        assert_eq!(m.notifs.focus, Some(fold), "the first of what was in the list");
+        draw(&mut m, &CState::default(), "gone");
+        assert_eq!(m.notifs.focus, Some((2, On::Row)), "and the next one, which was folded away");
+        let row = m.notifs.row().unwrap();
+        [1, 2, 3].iter().for_each(|id| _ = m.notifs.remove(*id));
+        assert!(!m.notifs.fall(row) && m.notifs.focus.is_none(), "nothing left");
+        [n(1, "Mail", 10), n(2, "Mail", 20), n(3, "Chat", 5)].into_iter().for_each(|n| _ = m.notifs.add(n));
+        // the centre's own buttons, each with a ring of its own
+        m.notifs.leave();
+        let (out, plain) = draw(&mut m, &CState::default(), "again");
+        for (i, act) in own(&out.hits).into_iter().enumerate() {
+            let (_, pix) = draw(&mut m, &CState { on: Some(act.clone()), ..CState::default() }, &format!("own-{i}"));
+            assert!(pix.data() != plain.data(), "no ring round {act:?}");
+        }
     }
 
     /// On a small screen with large text a question that waits still has room, with its buttons, wherever it is in the list: the

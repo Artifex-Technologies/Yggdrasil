@@ -4196,6 +4196,7 @@ impl State {
     fn notch_mouse(&mut self) {
         let title = match &mut self.popup {
             Some(Popup { kind: PopupKind::Fylgja(st), .. }) => st.focus.take().is_some(),
+            Some(Popup { kind: PopupKind::Centre(st), .. }) => st.on.take().is_some(),
             _ => false,
         };
         if self.model.notifs.leave() || title {
@@ -5155,6 +5156,13 @@ impl State {
             ListKey::Nothing => return false,
             ListKey::Turn(by) => self.model.notifs.turn(by),
             ListKey::Focus(id, on) => self.model.notifs.go(id, on),
+            ListKey::Press(id, On::Row) => self.notif_act(NAct::Open(id)),
+            ListKey::Press(id, On::Fold) => {
+                if let Some(key) = self.model.notifs.get(id).map(|n| n.group_key()) {
+                    self.notif_act(NAct::Toggle(key));
+                    self.model.notifs.go(id, On::Fold);
+                }
+            }
             ListKey::Press(id, On::Caret) => self.notif_act(NAct::Whole(id)),
             // a button that is out of sight, or only just came there, is not pressed: the list shows it, with the keyboard on it
             ListKey::Press(id, on @ On::Button(i)) if !self.shows(&NAct::Button(id, i), at) => self.model.notifs.go(id, on),
@@ -5175,6 +5183,104 @@ impl State {
         }
         self.dirty = true;
         true
+    }
+
+    /// A key while the notification centre shows: its own buttons and the list between them are gone through as one (`centre::step`,
+    /// `notify::Store::key`), and Delete puts away what the keyboard is on in the list. Whether the key, pressed at `at`, was for it.
+    fn centre_key(&mut self, key: u32, shift: bool, at: Instant) -> bool {
+        use centre::{CAct, Go};
+        use fylgja::{DOWN, TAB, UP};
+        use notify::ListKey;
+        if !matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. })) {
+            return false;
+        }
+        // what is there now counts
+        if self.dirty {
+            self.redraw();
+        }
+        let Some(Popup { kind: PopupKind::Centre(st), .. }) = &self.popup else { return false };
+        let own = centre::own(&self.centre_hits);
+        let on = st.on.as_ref().and_then(|on| centre::still(&own, on));
+        let list = self.model.notifs.end(false).is_some();
+        let back = shift || key == UP;
+        let go = match &on {
+            Some(on) => centre::step(&own, on, key, shift, list),
+            None => {
+                let was = self.model.notifs.focus;
+                match self.model.notifs.key(key, shift) {
+                    // from nowhere: the list first, from the other end the last button
+                    _ if was.is_none() && matches!(key, TAB | UP | DOWN) && (back || !list) => {
+                        let first = if back { own.last() } else { own.first() };
+                        first.cloned().map_or(Go::Stay, Go::To)
+                    }
+                    ListKey::Leave => centre::out(&own, back, key == TAB),
+                    ListKey::Focus(id, on) if key == DOWN && was == Some((id, on)) => centre::out(&own, false, false),
+                    _ if key == fylgja::DELETE && was.is_some() => return self.centre_delete(at),
+                    _ => return self.list_key(key, shift, at),
+                }
+            }
+        };
+        let on = match go {
+            Go::To(act) => {
+                self.model.notifs.leave();
+                Some(act)
+            }
+            Go::List { last } => {
+                if let Some((id, on)) = self.model.notifs.end(last) {
+                    self.model.notifs.go(id, on);
+                }
+                None
+            }
+            Go::Press => {
+                if let Some(act) = on.filter(|a| !matches!(a, CAct::N(a) if !self.shows(a, at))) {
+                    self.centre_act(act);
+                }
+                return true;
+            }
+            Go::Stay => return true,
+            Go::Not => return false,
+        };
+        if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
+            st.on = on;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Delete in the notification centre's list: the notification the keyboard is on goes, or on "+N notifications" all of that app's.
+    /// A question is answered, not put away unread. The keyboard goes on to what is there then.
+    fn centre_delete(&mut self, at: Instant) -> bool {
+        use notify::{NAct, On};
+        let Some((id, on)) = self.model.notifs.focus else { return false };
+        let Some(n) = self.model.notifs.get(id) else { return false };
+        let act = if on == On::Fold { NAct::ClearGroup(n.group_key()) } else { NAct::Dismiss(id) };
+        let list = self.surfs.iter().position(|s| s.kind == Kind::Popup);
+        if (on != On::Fold && n.asks.is_some()) || !list.is_some_and(|i| self.takes(i, &act, at)) {
+            return true;
+        }
+        let row = self.model.notifs.row().unwrap_or(0);
+        self.notif_act(act);
+        if !self.model.notifs.fall(row) {
+            if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
+                st.on = Some(centre::CAct::N(NAct::ToggleDnd));
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// What the keyboard is on in the notification centre, for a screen reader: one of its own buttons, a notification, or what folds a
+    /// group.
+    fn centre_on(&self) -> Option<Action> {
+        use notify::{NAct, On};
+        let Some(Popup { kind: PopupKind::Centre(st), .. }) = &self.popup else { return None };
+        let own = st.on.as_ref().and_then(|on| centre::still(&centre::own(&self.centre_hits), on));
+        let listed = || match self.model.notifs.focus? {
+            (id, On::Row) => Some(centre::CAct::N(NAct::Open(id))),
+            (id, On::Fold) => Some(centre::CAct::N(NAct::Toggle(self.model.notifs.get(id)?.group_key()))),
+            _ => None,
+        };
+        own.or_else(listed).map(Action::Centre)
     }
 
     /// A list of the kept notifications is open: the notch, by its key or a click, the notification centre or the calendar's pane.
@@ -5259,6 +5365,10 @@ impl State {
             if self.list_reply_key(id, key, at) {
                 return;
             }
+        }
+        // the notification centre's buttons and its list
+        if self.centre_key(key, shift, at) {
+            return;
         }
         // the carets, buttons and reply fields in the notification list
         if self.list_key(key, shift, at) {
@@ -6081,7 +6191,7 @@ impl State {
             let open = menu.as_ref().is_some_and(|m| m.key == foldlist::MENU);
             foldlist::arrow(&self.rows_behind(s.id), &self.model, open)
         });
-        let on = self.keys.as_ref().and_then(|k| k.on.clone());
+        let on = self.keys.as_ref().and_then(|k| k.on.clone()).or_else(|| self.centre_on());
         let Some(a) = self.a11y.as_mut() else { return };
         a.on = on;
         let mut parts: Vec<(a11y::Part, Vec<Hit>)> = vec![];
