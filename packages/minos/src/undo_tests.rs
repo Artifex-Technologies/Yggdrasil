@@ -34,6 +34,8 @@ pub struct Window {
     pub home: PathBuf,
     pub app: App,
     pub ctx: egui::Context,
+    /// How tall it is.
+    pub tall: f32,
     since: Instant,
     /// The words in it and where they are, as it was drawn last.
     words: Vec<(String, Rect)>,
@@ -45,7 +47,7 @@ impl Window {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let mut w = Window { app: App::new(), ctx, since: Instant::now(), words: vec![], home };
+        let mut w = Window { app: App::new(), ctx, tall: 760.0, since: Instant::now(), words: vec![], home };
         w.act(vec![Action::Go(0, w.home.join("Documents"))]);
         w
     }
@@ -63,7 +65,7 @@ impl Window {
         for _ in 0..4 {
             let events = now.take().unwrap_or_else(|| vec![egui::Event::ModifiersChanged(Default::default())]);
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 760.0))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, self.tall))),
                 time: Some(self.since.elapsed().as_secs_f64()),
                 events,
                 ..Default::default()

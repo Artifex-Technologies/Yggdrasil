@@ -26,10 +26,17 @@ fn right_click(w: &mut Window, words: &str) {
     w.draw(Default::default(), vec![egui::Event::PointerMoved(at), button(true), button(false)]);
 }
 
+/// The tags are the last thing in the left pane that scrolls: below all the drives, of which a computer can have many.
+fn window(d: &Path) -> Window {
+    let mut w = Window::new(d);
+    w.tall = 3000.0;
+    w
+}
+
 #[test]
 fn a_tag_is_on_the_file_and_finds_it() {
     apart("tagging_tests::a_tag_is_on_the_file_and_finds_it", |d| {
-        let mut w = Window::new(d);
+        let mut w = window(d);
         let (docs, other) = (w.home.join("Documents"), w.home.join("Other"));
         let plan = w.file("Documents/plan.txt", "plan");
         let bill = w.file("Other/deep/bill.txt", "bill");
@@ -77,7 +84,7 @@ fn a_tag_is_on_the_file_and_finds_it() {
 #[test]
 fn a_tag_of_ones_own_is_made_renamed_and_deleted() {
     apart("tagging_tests::a_tag_of_ones_own_is_made_renamed_and_deleted", |d| {
-        let mut w = Window::new(d);
+        let mut w = window(d);
         let (a, b) = (w.file("Documents/a.txt", "a"), w.file("Other/b.txt", "b"));
         w.act(vec![Action::NewTag(vec![a.clone(), b.clone()])]);
         // the keyboard is in the name at once
@@ -116,7 +123,7 @@ fn the_tags_of_before_go_onto_the_files_once() {
         let state = serde_json::json!({ "tags": { a.to_str().unwrap(): ["Red", "Blue"], "/run/media/away/b.txt": ["Green"] } });
         let file = home.join(".config/minos/state.json");
         std::fs::write(&file, state.to_string()).unwrap();
-        let mut w = Window::new(d);
+        let mut w = window(d);
         w.until("they are on it", |w| tags(&a) == "Red,Blue" && w.tells("Blue") && w.app.st.old_tags.len() == 1);
         assert!(w.app.st.old_tags.contains_key(Path::new("/run/media/away/b.txt")), "what is not there now waits");
         w.app.save();
