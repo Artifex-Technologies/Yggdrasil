@@ -97,8 +97,8 @@ fn the_app_against_sarinas_own_host() {
     };
     until(&mut model, "the link", &|m| m.link == Link::Up && m.tiers.is_some());
     let (notes, others): (Vec<&str>, Vec<&str>) =
-        model.ops.iter().map(String::as_str).partition(|o| [proto::OP_NOTES, proto::OP_NOTE].contains(o));
-    assert_eq!((others.as_slice(), notes.len()), (&proto::HOST_OPS[..], 2));
+        model.ops.iter().map(String::as_str).partition(|o| [proto::OP_NOTES, proto::OP_NOTE, proto::OP_NOTE_SAVE].contains(o));
+    assert_eq!((others.as_slice(), notes.len()), (&proto::HOST_OPS[..], 3));
     until(&mut model, "the newest conversation", &|m| m.session_id == "s-voice" && !m.items.is_empty());
     assert_eq!(model.origin, Origin::Voice);
     assert_eq!(model.items[0], Item::Me("what is in the notes folder?".into()));
@@ -146,6 +146,31 @@ fn the_app_against_sarinas_own_host() {
     settle(&mut model, "a note's text", &|m| shows(m, "It spins."));
     std::fs::write(host.top.join("vault/Guides/Second disk.md"), "# Second disk\n\nIt stands still now.\n").unwrap();
     settle(&mut model, "the changed text", &|m| shows(m, "It stands still now."));
+    // changed in the window: the file has it, with the link the text names
+    let file = |name: &str| std::fs::read_to_string(host.top.join("vault").join(name)).unwrap();
+    let write = |m: &mut Model, words: &str| m.vault.draft.as_mut().unwrap().text.push_str(words);
+    model.vault.edit();
+    write(&mut model, "\nBack to [[Home]].\n");
+    model.save_note();
+    settle(&mut model, "the saved text", &|m| m.vault.draft.is_none() && shows(m, "Back to [[Home]]."));
+    assert_eq!(file("Guides/Second disk.md"), "# Second disk\n\nIt stands still now.\n\nBack to [[Home]].\n");
+    settle(&mut model, "its new link", &|m| m.vault.notes["Guides/Second disk.md"].links == ["Home.md"]);
+    // changed by somebody else in between: nothing is written until the person says so
+    model.vault.edit();
+    write(&mut model, "Mine.\n");
+    std::fs::write(host.top.join("vault/Guides/Second disk.md"), "# Second disk\n\nSomebody else's.\n").unwrap();
+    model.save_note();
+    settle(&mut model, "the refusal", &|m| m.vault.meanwhile() && shows(m, "Somebody else's."));
+    assert_eq!(file("Guides/Second disk.md"), "# Second disk\n\nSomebody else's.\n");
+    model.vault.over();
+    model.save_note();
+    settle(&mut model, "mine over it", &|m| m.vault.draft.is_none() && shows(m, "Mine."));
+    assert!(file("Guides/Second disk.md").ends_with("Back to [[Home]].\nMine.\n"));
+    // a protected note is shown, and not offered for a change
+    model.open_note("Home.md");
+    settle(&mut model, "the protected note", &|m| m.vault.shown().is_some_and(|t| t.protected && !t.editable));
+    model.vault.edit();
+    assert!(model.vault.draft.is_none());
     std::fs::remove_file(host.top.join("vault/Home.md")).unwrap();
     settle(&mut model, "the note gone", &|m| m.vault.notes.len() == 1);
 }

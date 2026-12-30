@@ -5,6 +5,7 @@
 //! host that plays scripted runs for the tests and `--demo` (`standin`).
 
 pub mod client;
+pub mod links;
 pub mod model;
 pub mod proto;
 #[cfg(feature = "demo")]

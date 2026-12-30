@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::proto::{Note, NoteText, NotesPart};
+use crate::proto::{Note, NoteText, NotesPart, WireError};
 
 /// The note that is open.
 #[derive(Clone, Debug, PartialEq)]
@@ -12,6 +12,42 @@ pub struct Open {
     pub path: String,
     /// None until its text came; Err: why there is none
     pub text: Option<Result<NoteText, String>>,
+}
+
+/// A note that is being changed here. It is in this window only until it is saved.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub path: String,
+    pub text: String,
+    /// the text it began with, and that one's version: only over this it is saved
+    was: String,
+    version: String,
+    /// the file's lines end as Windows writes them; they do so again when it is saved
+    crlf: bool,
+    /// on its way to Sarina's host
+    pub saving: bool,
+    /// why it was not saved
+    pub failed: Option<String>,
+}
+
+impl Draft {
+    fn new(path: &str, t: &NoteText) -> Draft {
+        let crlf = t.text.contains("\r\n") && t.text.matches('\n').count() == t.text.matches("\r\n").count();
+        let was = if crlf { t.text.replace("\r\n", "\n") } else { t.text.clone() };
+        Draft { path: path.to_owned(), text: was.clone(), was, version: t.version.clone(), crlf, saving: false, failed: None }
+    }
+
+    pub fn changed(&self) -> bool {
+        self.text != self.was
+    }
+
+    fn whole(&self) -> String {
+        if self.crlf {
+            self.text.replace('\n', "\r\n")
+        } else {
+            self.text.clone()
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -28,6 +64,7 @@ pub struct Vault {
     /// why they could not be read
     pub error: Option<String>,
     pub open: Option<Open>,
+    pub draft: Option<Draft>,
     /// the host's list these are from, and the last number of it that is here
     at: Option<(String, u64)>,
     /// a list that begins anew, until all of it is here: the one before is shown so long
@@ -60,6 +97,11 @@ impl Vault {
         self.behind = true;
         if let Some(Open { text: text @ None, .. }) = &mut self.open {
             *text = Some(Err("the connection to Sarina was lost".into()));
+        }
+        // (whether it was saved before is seen when the note is read again: `text`)
+        if let Some(d) = self.draft.as_mut().filter(|d| d.saving) {
+            d.saving = false;
+            d.failed = Some("the connection to Sarina was lost before the answer came".into());
         }
     }
 
@@ -105,14 +147,80 @@ impl Vault {
         self.error = Some(why);
     }
 
+    /// Another note takes the place of the open one, and a draft goes with that (the window asks before when it has changes).
     pub fn opened(&mut self, path: &str) {
+        self.draft = self.draft.take().filter(|d| d.path == path);
         self.open = Some(Open { path: path.to_owned(), text: None });
     }
 
     /// The text of the note PATH came, or why it did not; of one that is no longer open it is dropped.
     pub fn text(&mut self, path: &str, text: Result<NoteText, String>) {
         if let Some(o) = self.open.as_mut().filter(|o| o.path == path) {
+            if let (Some(d), Ok(t)) = (self.draft.as_mut().filter(|d| d.path == path && !d.saving), &text) {
+                let now = Draft::new(path, t);
+                // what nobody changed here follows the file; and a file that has this very text needs no saving any more
+                if !d.changed() || d.text == now.text {
+                    *d = now;
+                }
+            }
             o.text = Some(text);
+        }
+    }
+
+    /// The text of the open note, when it is here.
+    pub fn shown(&self) -> Option<&NoteText> {
+        self.open.as_ref()?.text.as_ref()?.as_ref().ok()
+    }
+
+    /// Begins to change the open note.
+    pub fn edit(&mut self) {
+        if let (Some(o), Some(t)) = (&self.open, self.shown().filter(|t| t.editable)) {
+            self.draft = Some(Draft::new(&o.path, t));
+        }
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.draft.as_ref().is_some_and(Draft::changed)
+    }
+
+    /// The file has another text now than the one the draft began with.
+    pub fn meanwhile(&self) -> bool {
+        matches!((&self.draft, self.shown()), (Some(d), Some(t)) if !d.saving && d.changed() && t.version != d.version)
+    }
+
+    /// The person saw that the file is another one now, and the draft goes over it all the same.
+    pub fn over(&mut self) {
+        if let Some(version) = self.shown().map(|t| t.version.clone()) {
+            if let Some(d) = &mut self.draft {
+                d.version = version;
+                d.failed = None;
+            }
+        }
+    }
+
+    /// The draft on its way: its path, the version it goes over, and its text.
+    pub fn save(&mut self) -> Option<(String, String, String)> {
+        let d = self.draft.as_mut().filter(|d| !d.saving)?;
+        d.saving = true;
+        d.failed = None;
+        Some((d.path.clone(), d.version.clone(), d.whole()))
+    }
+
+    /// The draft of the note PATH is saved, and the note is NOW this; or it is not, and why. True when the note has to be read again.
+    pub fn saved(&mut self, path: &str, now: Result<NoteText, WireError>) -> bool {
+        let Some(d) = self.draft.as_mut().filter(|d| d.path == path) else { return false };
+        d.saving = false;
+        match now {
+            Ok(t) => {
+                self.draft = None;
+                self.text(path, Ok(t));
+                false
+            }
+            Err(e) if e.code == "conflict" => true,
+            Err(e) => {
+                d.failed = Some(e.message);
+                false
+            }
         }
     }
 }
@@ -216,6 +324,79 @@ mod tests {
         assert_eq!(v.open, Some(Open { path: "b.md".into(), text: None }));
         v.link_lost();
         assert!(matches!(&v.open.as_ref().unwrap().text, Some(Err(_))), "and does not wait for ever");
+    }
+
+    fn text(text: &str, version: &str) -> Result<NoteText, String> {
+        Ok(NoteText { text: text.into(), version: version.into(), editable: true, ..NoteText::default() })
+    }
+
+    fn editing(was: &str) -> Vault {
+        let mut v = Vault::default();
+        v.opened("a.md");
+        v.text("a.md", text(was, "1"));
+        v.edit();
+        v
+    }
+
+    #[test]
+    fn a_draft_is_saved_over_what_it_began_with() {
+        let mut v = editing("one\r\ntwo\r\n");
+        assert_eq!(v.draft.as_ref().unwrap().text, "one\ntwo\n");
+        assert!(!v.unsaved());
+        v.draft.as_mut().unwrap().text.push_str("three\n");
+        assert!(v.unsaved() && !v.meanwhile());
+        assert_eq!(v.save(), Some(("a.md".into(), "1".into(), "one\r\ntwo\r\nthree\r\n".into())), "with the file's own line ends");
+        assert_eq!(v.save(), None, "once");
+        assert!(!v.saved("a.md", text("one\r\ntwo\r\nthree\r\n", "2").map_err(|_| unreachable!())));
+        assert_eq!((v.draft.as_ref(), v.shown().unwrap().version.as_str()), (None, "2"));
+        // line ends of both kinds stay as they are
+        assert_eq!(editing("a\r\nb\n").draft.unwrap().text, "a\r\nb\n");
+        // what the host would not take is not begun
+        let mut v = Vault::default();
+        v.opened("a.md");
+        v.text("a.md", Ok(NoteText { text: "x".into(), ..NoteText::default() }));
+        v.edit();
+        assert_eq!(v.draft, None);
+    }
+
+    /// Sarina wrote into the note meanwhile: nothing of either text is lost, and only the person says which one stays.
+    #[test]
+    fn a_note_that_changed_meanwhile_is_never_saved_over_unasked() {
+        let mut v = editing("old");
+        v.text("a.md", text("hers", "2"));
+        assert_eq!(v.draft.as_ref().unwrap().text, "hers", "nothing was changed here yet: the new text is taken");
+        v.draft.as_mut().unwrap().text = "mine".into();
+        v.text("a.md", text("hers too", "3"));
+        assert!(v.meanwhile() && v.draft.as_ref().unwrap().text == "mine");
+        assert_eq!(v.save().unwrap().1, "2", "still over the old one, which the host refuses");
+        let refused = |code: &str| WireError { code: code.into(), message: "why".into() };
+        assert!(v.saved("a.md", Err(refused("conflict"))), "the note is read again");
+        assert!(v.meanwhile() && v.draft.as_ref().unwrap().failed.is_none());
+        v.over();
+        assert!(!v.meanwhile());
+        assert_eq!(v.save().unwrap().1, "3");
+        assert!(!v.saved("a.md", Err(refused("refused"))));
+        assert_eq!(v.draft.as_ref().unwrap().failed.as_deref(), Some("why"));
+        assert_eq!(v.draft.as_ref().unwrap().text, "mine", "a refused text is still here");
+    }
+
+    #[test]
+    fn a_link_lost_while_saving_loses_no_text() {
+        let mut v = editing("old");
+        v.draft.as_mut().unwrap().text = "mine".into();
+        v.save();
+        v.link_lost();
+        assert!(v.unsaved() && v.draft.as_ref().unwrap().failed.is_some());
+        // it had been saved after all: the note is read again and has this text
+        v.text("a.md", text("mine", "2"));
+        let d = v.draft.as_ref().unwrap();
+        assert!(!d.changed() && d.failed.is_none());
+        // the note is gone: the text stays
+        v.draft.as_mut().unwrap().text = "more".into();
+        v.text("a.md", Err("no such note".into()));
+        assert!(v.unsaved() && !v.meanwhile());
+        v.opened("b.md");
+        assert_eq!(v.draft, None);
     }
 
     /// The answers as Sarina's vault/tools.rs writes them.

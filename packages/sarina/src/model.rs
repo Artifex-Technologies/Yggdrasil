@@ -110,6 +110,7 @@ enum Pending {
     Delete(String),
     Notes,
     Note(String),
+    NoteSave(String),
 }
 
 #[derive(Debug)]
@@ -375,6 +376,18 @@ impl Model {
         }
     }
 
+    /// Saves the draft of a note over the text it began with; what became of it is in the draft, or in the note that comes back.
+    pub fn save_note(&mut self) {
+        if !self.offers(proto::OP_NOTE_SAVE) {
+            return;
+        }
+        let Some((path, version, text)) = self.vault.save() else { return };
+        if text.len() > proto::MAX_NOTE || !self.ask(Req::NoteSave { path: path.clone(), version, text }, Pending::NoteSave(path.clone())) {
+            let message = "it is too long: a note may be at most 512 KiB".into();
+            self.vault.saved(&path, Err(WireError { code: "too_large".into(), message }));
+        }
+    }
+
     fn answered(&mut self, what: Pending, result: Result<serde_json::Value, WireError>) {
         let v = match result {
             Ok(v) => v,
@@ -461,6 +474,9 @@ impl Model {
                 self.ask_notes();
             }
             Pending::Note(path) => self.vault.text(&path, Ok(proto::parse_note(&v))),
+            Pending::NoteSave(path) => {
+                self.vault.saved(&path, Ok(proto::parse_note(&v)));
+            }
             Pending::Delete(id) => {
                 let was_current = v.get("was_current").and_then(serde_json::Value::as_bool).unwrap_or(false);
                 self.deleted(&id, was_current)
@@ -519,6 +535,11 @@ impl Model {
             }
             Pending::Notes => self.vault.failed(e.message),
             Pending::Note(path) => self.vault.text(&path, Err(e.message)),
+            Pending::NoteSave(path) => {
+                if self.vault.saved(&path, Err(e)) {
+                    self.ask(Req::Note { path: path.clone() }, Pending::Note(path));
+                }
+            }
             _ => self.notice = Some(e.message),
         }
     }

@@ -32,6 +32,8 @@ pub const MAX_LINE: usize = 16 << 20;
 /// The longest line the app may send, without its newline: the host closes the connection past 1 MiB, so a request that
 /// long is not sent at all.
 pub const MAX_REQUEST: usize = 1 << 20;
+/// The longest text of a note that Sarina's host takes, in bytes (its `MAX_NOTE_BYTES`).
+pub const MAX_NOTE: usize = 512 << 10;
 /// The time the host gives a line from its first byte to its newline; the app's writes give up after it.
 pub const LINE_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -154,6 +156,12 @@ pub enum Req {
     Note {
         path: String,
     },
+    /// a changed note: `text` in the place of what had the version `version`
+    NoteSave {
+        path: String,
+        version: String,
+        text: String,
+    },
 }
 
 /// The optional ops a view stands on: each is shown only when the host lists it in its hello's `ops`.
@@ -162,9 +170,10 @@ pub const OP_MEMORY_REVIEW: &str = "memory_review";
 pub const OP_TIERS: &str = "tiers";
 /// Hosts from before 2026-12-11 do not list it.
 pub const OP_SESSION_DELETE: &str = "session_delete";
-/// Both only when Sarina has a vault (`SARINA_VAULT`), and not by hosts from before 2026-12-30.
+/// All three only when Sarina has a vault (`SARINA_VAULT`), and not by hosts from before 2026-12-30.
 pub const OP_NOTES: &str = "notes";
 pub const OP_NOTE: &str = "note";
+pub const OP_NOTE_SAVE: &str = "note_save";
 
 /// The ops a protocol 1.0 host without a vault lists in its hello (Sarina's `app::wire::OPS`). Installed add-ons are not an op of 1.0.
 pub const HOST_OPS: [&str; 11] =
@@ -201,6 +210,11 @@ impl Req {
                 put("after", (*last).into());
             }
             Req::Note { path } => put("path", path.as_str().into()),
+            Req::NoteSave { path, version, text } => {
+                put("path", path.as_str().into());
+                put("version", version.as_str().into());
+                put("text", text.as_str().into());
+            }
             Req::MemoryReview { entry, keep } => {
                 put("entry_id", entry.as_str().into());
                 put("decision", if *keep { "approve" } else { "reject" }.into());
@@ -225,6 +239,7 @@ impl Req {
             Req::DeleteSession { .. } => OP_SESSION_DELETE,
             Req::Notes { .. } => OP_NOTES,
             Req::Note { .. } => OP_NOTE,
+            Req::NoteSave { .. } => OP_NOTE_SAVE,
         }
     }
 }
@@ -706,6 +721,14 @@ pub struct NoteText {
     /// each link as it is written, and the path it means
     pub targets: Vec<(String, String)>,
     pub linked_from: Vec<String>,
+    /// one of the notes that Sarina's programs never change
+    pub protected: bool,
+    /// the host takes a changed text of it
+    pub editable: bool,
+    /// what tells this content from any other
+    pub version: String,
+    /// where its file is
+    pub file: String,
 }
 
 pub fn parse_note(v: &Value) -> NoteText {
@@ -719,6 +742,10 @@ pub fn parse_note(v: &Value) -> NoteText {
             .map(|o| o.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_owned()))).collect())
             .unwrap_or_default(),
         linked_from: strs(v, "linked_from"),
+        protected: b(v, "protected"),
+        editable: b(v, "editable"),
+        version: s(v, "version"),
+        file: s(v, "file"),
     }
 }
 
