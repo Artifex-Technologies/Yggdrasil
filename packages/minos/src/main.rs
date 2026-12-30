@@ -3773,9 +3773,11 @@ impl App {
         self.ask_drive(
             ctx,
             &format!("Looking into the {name}"),
-            move || fileops::trash_items(&at),
-            move |app, items| {
-                if items.is_empty() {
+            move || (fileops::trash_items(&at), fileops::refused(&at)),
+            move |app, (items, refused)| {
+                if items.is_empty() && !refused.is_empty() {
+                    app.status = refused.join("; ");
+                } else if items.is_empty() {
                     app.status = format!("The {name} is already empty");
                 } else {
                     app.trash_ask = Some(TrashAsk::Empty(root, items));

@@ -595,16 +595,55 @@ fn a_drives_trash_that_is_a_link_or_open_to_others_is_left_alone() {
 fn a_drives_trash_that_is_someone_elses_is_left_alone() {
     use std::os::unix::fs::MetadataExt;
     let t = Tmp::new("drive-foreign");
-    let theirs = if fs::metadata("/usr").unwrap().uid() == uid() {
+    let theirs = someone_elses(&t);
+    let e = Dir::root(&theirs).unwrap().mine(&t.dir("")).unwrap_err();
+    assert!(e.to_string().starts_with("owned by ") && e.to_string().contains(", not by you"), "{e}");
+    // nor does it get the rights that are missing for what is in it
+    let before = fs::metadata(&theirs).unwrap().mode();
+    let e = Dir::root(&theirs).unwrap().own().unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+    assert!(e.to_string().starts_with("owned by ") && e.to_string().ends_with(", not by you, so it cannot be changed"), "{e}");
+    assert_eq!(fs::metadata(&theirs).unwrap().mode(), before);
+}
+
+fn someone_elses(t: &Tmp) -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    if fs::metadata("/usr").unwrap().uid() == uid() {
         let p = t.0.join("theirs");
         fs::create_dir(&p).unwrap();
         std::os::unix::fs::chown(&p, Some(uid() + 1), None).unwrap();
         p
     } else {
         "/usr".into()
-    };
-    let e = Dir::root(&theirs).unwrap().mine(&t.dir("")).unwrap_err();
-    assert!(e.to_string().starts_with("owned by ") && e.to_string().contains(", not by you"), "{e}");
+    }
+}
+
+/// YGG-376: a home trash whose `files` is a link has nothing to empty, and says why.
+#[test]
+fn a_trash_that_is_not_used_says_why() {
+    let t = Tmp::new("refused");
+    let root = t.0.join("Trash");
+    assert_eq!(refused(&root), Vec::<String>::new(), "none at all is nothing to say");
+    t.file("Trash/info/a.txt.trashinfo", 1);
+    t.file("elsewhere/a.txt", 1);
+    symlink(t.0.join("elsewhere"), root.join("files")).unwrap();
+    assert!(trash_items(&root).is_empty());
+    assert_eq!(refused(&root), ["The trash's \"files\" folder is left alone: it is a link to somewhere else"]);
+    fs::remove_file(root.join("files")).unwrap();
+    assert_eq!(refused(&root), Vec::<String>::new());
+}
+
+/// YGG-376: how far it is can be seen meanwhile.
+#[test]
+fn emptying_tells_how_far_it_is() {
+    let t = Tmp::new("work");
+    let root = t.0.join("Trash");
+    for i in 0..3 {
+        (0..4).for_each(|f| _ = t.file(&format!("Trash/files/d{i}/{f}"), 1));
+    }
+    let (asked, work) = (trash_items(&root), Work::default());
+    assert_eq!(empty_trash_seen(&root, &asked, &work), Emptied { removed: 3, failed: vec![] });
+    assert_eq!((work.items.into_inner(), work.entries.into_inner()), (3, 3 * 5), "each folder and what was in it");
 }
 
 /// A drive whose file system knows no rights (NTFS, FAT) can show everything on it as open to all. Its trash is no more open
