@@ -488,7 +488,7 @@ fn run_nested(
                 let Ok((renderer, mut fb)) = backend.bind() else { return };
                 // While the session is locked only the locker's own picture is drawn: nothing of the session shows.
                 let (elements, clear): (Vec<state::Elem>, [f32; 4]) = if app.locked {
-                    (app.lock_elements(renderer, &output).into_iter().map(Into::into).collect(), [0.0, 0.0, 0.0, 1.0])
+                    (app.lock_elements(renderer, &output), [0.0, 0.0, 0.0, 1.0])
                 } else {
                     (app.scene(renderer, &output), [0.05, 0.05, 0.08, 1.0])
                 };

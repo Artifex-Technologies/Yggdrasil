@@ -186,7 +186,8 @@ off they are the program's too. What a gesture is for is settled when it begins,
 ([SHORTCUTS.md](SHORTCUTS.md) is generated from it, and a unit test fails when that file is stale), with their words and command
 lines, taps on a modifier (Super for the start menu, Ctrl for Find my mouse) and repeat for held volume, brightness and magnifier
 keys; Super+Shift+M shows the minimized windows. Windows get the desktop's look: the accent border, corners rounded at 10, the
-shadow, the gaps (a maximized window keeps 8 and its border, 9 in all, all round), and the open, close and move animations (800 ms, quick at first and
+shadow and the gaps, but for a maximized one, which goes from side to side with square corners and is as far from the bar's
+pills and from the dock as the pills are from the screen's edge, and the open, close and move animations (800 ms, quick at first and
 easing out), none with "reduce motion". `tests/keys.rs` (stand-ins on the compositor's PATH) and `tests/look.rs` (PNG snapshots, a stopped clock for the
 frames in an animation) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`.
 
@@ -338,6 +339,8 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
   switcher would use, for 1.5 s. Win + Tab shows the hint "Task view is not available yet" the same way. A hint is one picture
   drawn when it appears, ended by one timer; the screen is drawn when it appears and once more when it goes, and nothing of it
   is drawn, kept or timed while no hint shows. The control socket's `hint` gives its line while one shows.
+  The modifiers that sticky keys hold ([ACCESSIBILITY.md](ACCESSIBILITY.md)) are said the same way in the bottom left corner of every
+  screen until they are let go; `held` gives them.
 - **The look**: dark panel and cards in the colour scheme chosen in Settings > Appearance ([THEME.md](THEME.md), "Colour
   schemes"), the accent chosen there (else the scheme's, else the operating system's, else Yggdrasil's purple) as the chosen
   card's outline, rounded corners as on the windows. The icon is the one the app's desktop

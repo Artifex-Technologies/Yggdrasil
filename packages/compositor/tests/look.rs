@@ -1,6 +1,6 @@
 //! The window look of Yggdrasil's session (src/look.rs) on the headless backend, drawn in
 //! software: the 1-pixel border in the accent colour (80 % in front, faint behind), the corners rounded at 10, the shadow (18
-//! wide, the third power), the gaps (8 around a maximized or tiled window, 4 + 4 between tiled ones), nothing of it in full
+//! wide, the third power), the gaps (8 around the tiled windows, 4 + 4 between them), nothing of it maximized or in full
 //! screen; and the animations (open, close, move: 800 ms on look.rs's curve), none with "reduce motion" nor for a window
 //! moved or resized by hand (the pointer or a finger). Each is held to a snapshot (tests/snapshots/*.png) and to numbers worked
 //! out from the session's values.
@@ -139,7 +139,7 @@ fn border_corners_shadow_and_the_accent() {
 }
 
 #[test]
-fn gaps_around_maximized_and_tiled_windows_and_nothing_in_full_screen() {
+fn gaps_around_tiled_windows_and_nothing_maximized_or_in_full_screen() {
     let _l = limit(60, "gaps");
     let comp = Compositor::start_with(&["--size", "640x400"], |dir| {
         std::fs::write(dir.join("home/.config/yggdrasil/workspaces.conf"), "2 = tiling\n").unwrap();
@@ -149,15 +149,48 @@ fn gaps_around_maximized_and_tiled_windows_and_nothing_in_full_screen() {
     c.draw_layer(&bar, 0xff303040);
     let m = c.window("test.max", "Max");
     c.draw(&m, (200, 100), BLUE);
-    // maximized: the free room (0,24 640x376) less the outer gap (8) and the border (1) all round
+    // maximized: all of the free room, square corners, no border or shadow
     comp.must("key super+Up");
     let info = settle(&comp, &mut c, &m, "test.max", BLUE);
-    assert_eq!(info.rect(), (9, 33, 622, 358), "{info:?}");
+    assert_eq!(info.rect(), (0, 24, 640, 376), "{info:?}");
     let pic = comp.screenshot("HEADLESS-1");
     snapshot!(pic, "look-maximized");
-    assert!(pic.fills(info.rect(), RGB_BLUE, 10));
-    let p = pic.at(4, 200);
-    assert!(near(p, f(blend_u8((0, 0, 0), shadow(3.5), BG)), 1.0), "the gap shows the shadow over the background: {p:?}");
+    assert_eq!(pic.count(info.rect(), RGB_BLUE), 640 * 376, "every pixel under the bar, corners too");
+    // a dock comes (30 high, 6 from the edge): the window makes room for it at once, and the 3 pixels between them that the bar's
+    // pills have on both sides; at the side the same; it goes: all of the room again. No shadow or border falls on the gap
+    let dock = |c: &mut Client, side: Anchor, size, zone| {
+        let l = c.layer_with(0, Layer::Top, "test-dock", side, size, zone, KeyboardInteractivity::None);
+        c.draw_layer(&l, 0xff303040);
+        l
+    };
+    let gone = |c: &mut Client, l: LayerSurf| {
+        l.layer.destroy();
+        l.surface.destroy();
+        c.roundtrip();
+    };
+    let below = dock(&mut c, Anchor::Bottom, (200, 30), 36);
+    let info = settle(&comp, &mut c, &m, "test.max", BLUE);
+    assert_eq!(info.rect(), (0, 24, 640, 376 - 36 - 3), "{info:?}");
+    let pic = comp.screenshot("HEADLESS-1");
+    assert_eq!(pic.count(info.rect(), RGB_BLUE), 640 * 337, "square corners over the dock too");
+    assert_eq!([pic.at(20, 361), pic.at(20, 363)], [BG; 2], "nothing of the window in the gap");
+    // the bar's pills keep more room with larger text, and there are none in the Windows-style layout, whose taskbar it touches
+    let panel = comp.dir.join("home/.config/yggdrasil/panel.conf");
+    let as_it_was = std::fs::read_to_string(&panel).unwrap_or_default();
+    for (conf, gap) in [("text_scale = 175\n", 5), ("layout = windows\n", 0), ("", 3)] {
+        std::fs::write(&panel, format!("{as_it_was}{conf}")).unwrap();
+        comp.must("reload");
+        c.roundtrip();
+        let info = settle(&comp, &mut c, &m, "test.max", BLUE);
+        assert_eq!(info.rect(), (0, 24, 640, 340 - gap), "{conf:?}: {info:?}");
+    }
+    gone(&mut c, below);
+    let beside = dock(&mut c, Anchor::Left, (30, 200), 36);
+    let info = settle(&comp, &mut c, &m, "test.max", BLUE);
+    assert_eq!(info.rect(), (39, 24, 601, 376), "{info:?}");
+    gone(&mut c, beside);
+    let info = settle(&comp, &mut c, &m, "test.max", BLUE);
+    assert_eq!(info.rect(), (0, 24, 640, 376), "{info:?}");
     // full screen: the whole output, square corners, no border or shadow
     comp.must("key super+f");
     let info = settle(&comp, &mut c, &m, "test.max", BLUE);
@@ -279,13 +312,13 @@ fn a_window_opens_moves_and_closes_with_the_sessions_animations() {
     let pic = comp.screenshot("HEADLESS-1");
     snapshot!(pic, "maximize-60ms");
     assert_eq!(pic.at(320, 200), RGB_BLUE);
-    assert_ne!(pic.at(15, 200), RGB_BLUE, "not yet at the left edge");
+    assert_ne!(pic.at(5, 200), RGB_BLUE, "not yet at the left edge");
     assert_eq!(pic.at(150, 200), RGB_BLUE, "but on its way there");
     assert_eq!(pic.at(500, 300), RGB_BLUE, "its picture stretched over all of it while the program draws the new size");
     let info = settle(&comp, &mut c, &w, "test.w", BLUE);
-    assert_eq!(info.rect(), (9, 9, 622, 382));
+    assert_eq!(info.rect(), (0, 0, 640, 400));
     comp.must("clock +800");
-    assert!(comp.screenshot("HEADLESS-1").fills(info.rect(), RGB_BLUE, 10));
+    assert_eq!(comp.screenshot("HEADLESS-1").count(info.rect(), RGB_BLUE), 640 * 400);
 
     // closing: its last picture shrinks to its middle and fades
     w.toplevel.destroy();

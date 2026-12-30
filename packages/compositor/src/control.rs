@@ -219,6 +219,7 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
         ["main"] => Ok(vec![app.output.name()]),
         ["switcher"] => Ok(app.switcher_info()),
         ["hint"] => Ok(app.hint_info()),
+        ["held"] => Ok(app.held_sign.iter().flat_map(|s| s.words()).collect()),
         ["free"] => Ok(app
             .space
             .outputs()

@@ -598,6 +598,93 @@ where
     picture_element(renderer, loc, buf, src, r.size).map(R::Elem::from).into_iter().collect()
 }
 
+// ------------------------------------------------------------------ the modifiers that sticky keys hold
+
+/// The sign's text, the space round it in a key's tile, between the tiles and round them, and from the edges of the free area.
+const HELD_TEXT: f32 = 15.0;
+const HELD_PAD: i32 = 12;
+const HELD_GAP: i32 = 6;
+const HELD_H: i32 = 30;
+const HELD_EDGE: i32 = 16;
+
+/// The modifiers sticky keys hold (accesskeys.rs), in a corner of every screen for as long as they do, over everything and over
+/// the lock screen too: a password can want a Shift. One that stays says so, and is in the accent.
+pub struct HeldSign {
+    pub keys: Vec<(&'static str, bool)>,
+    /// The picture for each scale (its bits) there is a screen of.
+    art: Vec<(u64, Size<i32, Logical>, MemoryRenderBuffer)>,
+}
+
+impl HeldSign {
+    pub fn new(keys: Vec<(&'static str, bool)>) -> HeldSign {
+        HeldSign { keys, art: vec![] }
+    }
+
+    /// What each tile says.
+    pub fn words(&self) -> Vec<String> {
+        self.keys.iter().map(|(name, stays)| if *stays { format!("{name} stays") } else { name.to_string() }).collect()
+    }
+
+    /// The tiles' widths and the size of the whole.
+    fn sizes(&self, fonts: Option<&Fonts>) -> (Vec<i32>, Size<i32, Logical>) {
+        let wide = |s: &String| fonts.map_or(0.0, |f| text_width(&f.bold, HELD_TEXT, s)).ceil() as i32 + 2 * HELD_PAD;
+        let tiles: Vec<i32> = self.words().iter().map(wide).collect();
+        let w = tiles.iter().sum::<i32>() + HELD_GAP * (tiles.len() as i32 + 1);
+        (tiles, (w, HELD_H + 2 * HELD_GAP).into())
+    }
+
+    /// Where it is on a screen whose free area is `free`: the bottom left corner, where no pop-up comes.
+    pub fn rect(&self, fonts: Option<&Fonts>, free: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let size = self.sizes(fonts).1;
+        Rectangle::new((free.loc.x + HELD_EDGE, free.loc.y + free.size.h - HELD_EDGE - size.h).into(), size)
+    }
+
+    /// The sign on `output`, whose free area (from its own corner) is `free`.
+    pub fn elements<R>(&mut self, renderer: &mut R, fonts: Option<&Fonts>, output: &Output, free: Rectangle<i32, Logical>) -> Vec<R::Elem>
+    where
+        R: Draw,
+        R::TextureId: Send + Clone + 'static,
+    {
+        let s = output.current_scale().fractional_scale();
+        let r = self.rect(fonts, free);
+        if !self.art.iter().any(|a| a.0 == s.to_bits()) {
+            let art = self.picture(fonts, s, &Tones::load());
+            self.art.push((s.to_bits(), r.size, to_buffer(&art)));
+        }
+        let Some((_, size, buf)) = self.art.iter().find(|a| a.0 == s.to_bits()) else { return vec![] };
+        let px = art_px(*size, s);
+        let src = Rectangle::from_size((px.0 as f64, px.1 as f64).into());
+        let loc = RectF::of(r).physical((0, 0).into(), s).loc;
+        picture_element(renderer, loc, buf, src, *size).map(R::Elem::from).into_iter().collect()
+    }
+
+    fn picture(&self, fonts: Option<&Fonts>, scale: f64, t: &Tones) -> Pixmap {
+        let (tiles, size) = self.sizes(fonts);
+        let f = scale as f32;
+        let (pw, ph) = art_px(size, scale);
+        let mut pix = Pixmap::new(pw, ph).expect("sign size");
+        fill_rounded(&mut pix, 0.0, 0.0, pw as f32, ph as f32, 14.0 * f, t.panel);
+        let mut x = HELD_GAP as f32 * f;
+        for ((words, w), (_, stays)) in self.words().iter().zip(tiles).zip(&self.keys) {
+            let (y, w, h) = (HELD_GAP as f32 * f, w as f32 * f, HELD_H as f32 * f);
+            fill_rounded(&mut pix, x, y, w, h, 8.0 * f, if *stays { t.accent } else { t.card });
+            if let Some(fonts) = fonts {
+                draw_text(
+                    &mut pix,
+                    &fonts.bold,
+                    HELD_TEXT * f,
+                    x + HELD_PAD as f32 * f,
+                    y + h / 2.0,
+                    if *stays { t.on_accent } else { t.text },
+                    words,
+                );
+            }
+            x += w + HELD_GAP as f32 * f;
+        }
+        pix
+    }
+}
+
 // ------------------------------------------------------------------ the profile question
 
 const CHOOSER_PAD: i32 = 18;

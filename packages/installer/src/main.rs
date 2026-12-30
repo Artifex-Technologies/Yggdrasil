@@ -3621,8 +3621,10 @@ impl App {
                             ui.add_space(6.0);
                             ui.add(egui::Label::new(RichText::new(medium_problem_line(&why)).color(pal.dim)).wrap());
                         }
-                        // getting the downloads ready (quietly; nothing waits on it)
-                        for line in [self.prefetch.status.line(), self.updates.line()].iter().filter(|l| !l.is_empty()) {
+                        // getting the downloads ready (quietly; nothing waits on it): the updates' line alone while they bring
+                        // what is chosen, or a `--prefetch` stopped or failed before would contradict it
+                        let getting_ready = if self.updates.fetches() { String::new() } else { self.prefetch.status.line() };
+                        for line in [getting_ready, self.updates.line()].iter().filter(|l| !l.is_empty()) {
                             ui.add_space(6.0);
                             ui.label(RichText::new(line).color(pal.dim));
                         }
@@ -7153,6 +7155,9 @@ mod tests {
             app.poll();
             window_says(&mut app);
             assert_eq!(running(&app), goes_on, "{line}");
+            // and the Summary has one line about the downloads, not two that contradict each other
+            app.prefetch.status = prefetch::Status::NotDone("a package could not be downloaded".into());
+            assert_eq!(window_says(&mut app).iter().any(|t| t.contains("a package could not be downloaded")), goes_on, "{line}");
             app.rest_to = None;
             program.wait().unwrap();
         }

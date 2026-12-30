@@ -600,8 +600,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
   size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the
   compositor draws every screen through at once; a line says software drawing shows none), pointer size, zoom, reduce motion, calm mode,
-  "Use these at the login screen too" (the text size and high
-  contrast for the login screen, through its root helper: LOGIN_SCREEN.md), mono audio (WirePlumber's
+  "Use these at the login screen too" (the text size, high contrast and sticky, slow and bounce keys
+  for the login screen, through its root helper: LOGIN_SCREEN.md), mono audio (WirePlumber's
   `node.features.audio.mono`, through `wpctl settings`; no row where the sound server has no such setting), sticky, slow and
   bounce keys and mouse keys (`sticky_keys`, `slow_keys`, `bounce_keys` and `mouse_keys` in input.conf), and rows to key repeat
   and the on-screen keyboard. What each does and what is still missing: docs/ACCESSIBILITY.md.

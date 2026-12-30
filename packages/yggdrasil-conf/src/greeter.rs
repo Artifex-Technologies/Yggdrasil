@@ -1,16 +1,17 @@
-//! The login screen's accessibility settings (YGG-34): its own copy of the text size and high contrast of Settings >
-//! Accessibility.
+//! The login screen's accessibility settings (YGG-34): its own copy of the text size, high contrast and sticky, slow and bounce
+//! keys (YGG-689) of Settings > Accessibility.
 //!
 //! The login screen runs as the `greeter` account and cannot read anyone's home folder, so nobody's panel.conf reaches it.
-//! When someone ticks "Use these at the login screen too" there, Settings has the root helper write their text size and
-//! high contrast here (`pkexec /usr/lib/yggdrasil/greeter-display --accessibility SIZE on|off`; the same helper and polkit
-//! action as the main display: yes without a password for an account signed in at this computer, no for anyone else), again
-//! whenever either changes while it is ticked, and unticking removes the file (`--accessibility off`). The latest one wins.
+//! When someone ticks "Use these at the login screen too" there, Settings has the root helper write theirs here (`pkexec
+//! /usr/lib/yggdrasil/greeter-display --accessibility SIZE on|off [STICKY SLOW BOUNCE]`; the same helper and polkit action as the
+//! main display: yes without a password for an account signed in at this computer, no for anyone else), again whenever one of them
+//! changes while it is ticked, and unticking removes the file (`--accessibility off`). The latest one wins.
 //! Without the file the login screen looks as it always did.
 //!
 //! The login screen treats it as untrusted, as the display copy: root's, nobody else may write it, at most 256 bytes, only
-//! comments, blank lines and the two keys once each with values from the short lists below, else the whole file is ignored.
-//! It holds two values that change how big the text is and which colours are used; nothing in it names a program or a path.
+//! comments, blank lines and the five keys once each with values from the short lists below, else the whole file is ignored.
+//! Its values change how big the text is, which colours are used and what is heard of the keyboard; nothing in it names a program
+//! or a path. The keyboard's are written only when one of them is on, so a login screen from before them reads the rest.
 
 use crate::{PanelConf, TEXT_SCALE_MAX, TEXT_SCALE_MIN};
 
@@ -25,29 +26,60 @@ pub struct Access {
     /// Text and control size in percent (100 to 250, as panel.conf's `text_scale`).
     pub text_scale: u16,
     pub high_contrast: bool,
+    /// Sticky keys, and the milliseconds of slow and of bounce keys (`KEY_WAIT`, None: off), as input.conf has them.
+    pub sticky_keys: bool,
+    pub slow_keys: Option<u16>,
+    pub bounce_keys: Option<u16>,
 }
+
+/// The milliseconds slow and bounce keys may wait (as yggdrasil_wm::input::KEY_WAIT).
+pub const KEY_WAIT: std::ops::RangeInclusive<u16> = 50..=2000;
 
 impl Default for Access {
     fn default() -> Self {
-        Access { text_scale: 100, high_contrast: false }
+        Access { text_scale: 100, high_contrast: false, sticky_keys: false, slow_keys: None, bounce_keys: None }
     }
 }
 
 impl Access {
-    /// An account's own choice (its panel.conf).
+    /// An account's own look (its panel.conf); the keys are in its input.conf.
     pub fn of(c: &PanelConf) -> Access {
-        Access { text_scale: c.text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX), high_contrast: c.high_contrast }
+        Access { text_scale: c.text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX), high_contrast: c.high_contrast, ..Access::default() }
+    }
+
+    fn any_keys(&self) -> bool {
+        self.sticky_keys || self.slow_keys.is_some() || self.bounce_keys.is_some()
     }
 }
 
-/// Reads the copy strictly: `text_scale = 100..250` and `high_contrast = yes|no`, each at most once (one left out keeps its
-/// default), comment and blank lines. Anything else, and the whole file is ignored (None).
+/// Digits only (no sign, no spaces inside, no percent sign), at most `most` of them.
+fn digits(v: &str, most: usize) -> Option<u16> {
+    (!v.is_empty() && v.len() <= most && v.bytes().all(|b| b.is_ascii_digit())).then(|| v.parse().ok())?
+}
+
+fn wait(v: &str) -> Option<u16> {
+    digits(v, 4).filter(|ms| KEY_WAIT.contains(ms))
+}
+
+fn yes_no(v: &str) -> Option<bool> {
+    match v {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+const KEYS: [&str; 5] = ["text_scale", "high_contrast", "sticky_keys", "slow_keys", "bounce_keys"];
+
+/// Reads the copy strictly: `text_scale = 100..250`, `high_contrast = yes|no`, `sticky_keys = yes|no`, `slow_keys` and
+/// `bounce_keys = 50..2000`, each at most once (one left out keeps its default), comment and blank lines. Anything else, and the
+/// whole file is ignored (None).
 pub fn parse(text: &str) -> Option<Access> {
     if text.len() > SYSTEM_MAX {
         return None;
     }
     let mut a = Access::default();
-    let mut seen = [false; 2];
+    let mut seen = [false; KEYS.len()];
     for line in text.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.trim_matches(' ').is_empty() || line.starts_with('#') {
@@ -55,25 +87,16 @@ pub fn parse(text: &str) -> Option<Access> {
         }
         let (k, v) = line.split_once('=')?;
         let (k, v) = (k.trim_matches(' '), v.trim_matches(' '));
-        let i = ["text_scale", "high_contrast"].iter().position(|x| *x == k)?;
+        let i = KEYS.iter().position(|x| *x == k)?;
         if std::mem::replace(&mut seen[i], true) {
             return None;
         }
         match i {
-            0 => {
-                // digits only: no sign, no spaces inside, no percent sign
-                if v.is_empty() || v.len() > 3 || !v.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                a.text_scale = v.parse().ok().filter(|n| (TEXT_SCALE_MIN..=TEXT_SCALE_MAX).contains(n))?;
-            }
-            _ => {
-                a.high_contrast = match v {
-                    "yes" => true,
-                    "no" => false,
-                    _ => return None,
-                }
-            }
+            0 => a.text_scale = digits(v, 3).filter(|n| (TEXT_SCALE_MIN..=TEXT_SCALE_MAX).contains(n))?,
+            1 => a.high_contrast = yes_no(v)?,
+            2 => a.sticky_keys = yes_no(v)?,
+            3 => a.slow_keys = Some(wait(v)?),
+            _ => a.bounce_keys = Some(wait(v)?),
         }
     }
     Some(a)
@@ -81,12 +104,20 @@ pub fn parse(text: &str) -> Option<Access> {
 
 /// The copy's text; None for values `parse` would not read back (they are not written).
 pub fn text(a: &Access) -> Option<String> {
-    let t = format!(
-        "# The login screen's text size and contrast, from Settings > Accessibility (written by /usr/lib/yggdrasil/greeter-display)\n\
+    let mut t = format!(
+        "# From Settings > Accessibility, for the login screen (written by /usr/lib/yggdrasil/greeter-display)\n\
          text_scale = {}\nhigh_contrast = {}\n",
         a.text_scale,
         if a.high_contrast { "yes" } else { "no" }
     );
+    if a.sticky_keys {
+        t += "sticky_keys = yes\n";
+    }
+    for (key, ms) in [("slow_keys", a.slow_keys), ("bounce_keys", a.bounce_keys)] {
+        if let Some(ms) = ms {
+            t += &format!("{key} = {ms}\n");
+        }
+    }
     (parse(&t).as_ref() == Some(a)).then_some(t)
 }
 
@@ -98,7 +129,15 @@ pub fn load(path: &std::path::Path, owner: u32) -> Option<Access> {
 /// The helper's arguments (after pkexec and its path): this account's choice for the login screen, or None to stop sharing.
 pub fn helper_args(a: Option<&Access>) -> Vec<String> {
     match a {
-        Some(a) => vec!["--accessibility".into(), a.text_scale.to_string(), if a.high_contrast { "on" } else { "off" }.into()],
+        Some(a) => {
+            let on = |b: bool| if b { "on" } else { "off" }.to_string();
+            let wait = |ms: Option<u16>| ms.map_or("off".into(), |ms| ms.to_string());
+            let mut args = vec!["--accessibility".into(), a.text_scale.to_string(), on(a.high_contrast)];
+            if a.any_keys() {
+                args.extend([on(a.sticky_keys), wait(a.slow_keys), wait(a.bounce_keys)]);
+            }
+            args
+        }
         None => vec!["--accessibility".into(), "off".into()],
     }
 }
@@ -108,14 +147,16 @@ pub fn helper_args(a: Option<&Access>) -> Vec<String> {
 pub fn from_helper_args(args: &[String]) -> Option<Option<Access>> {
     match args {
         [flag, off] if flag == "--accessibility" && off == "off" => Some(None),
-        [flag, size, contrast] if flag == "--accessibility" => {
-            let high_contrast = match contrast.as_str() {
-                "on" => true,
-                "off" => false,
+        [flag, size, contrast, keys @ ..] if flag == "--accessibility" => {
+            let on = |v: &str| ["off", "on"].iter().position(|x| *x == v).map(|i| i == 1);
+            let ms = |v: &str| if v == "off" { Some(None) } else { wait(v).map(Some) };
+            let (sticky_keys, slow_keys, bounce_keys) = match keys {
+                [] => (false, None, None),
+                [sticky, slow, bounce] => (on(sticky)?, ms(slow)?, ms(bounce)?),
                 _ => return None,
             };
             let a = parse(&format!("text_scale = {size}\n"))?;
-            Some(Some(Access { high_contrast, ..a }))
+            Some(Some(Access { high_contrast: on(contrast)?, sticky_keys, slow_keys, bounce_keys, ..a }))
         }
         _ => None,
     }
@@ -127,14 +168,26 @@ mod tests {
 
     #[test]
     fn the_copy_reads_back_what_was_written() {
-        for a in [Access::default(), Access { text_scale: 150, high_contrast: true }, Access { text_scale: 250, high_contrast: false }] {
+        let keys = Access { sticky_keys: true, slow_keys: Some(2000), bounce_keys: Some(2000), ..Access::default() };
+        for a in [
+            Access::default(),
+            Access { text_scale: 150, high_contrast: true, ..Access::default() },
+            Access { text_scale: 250, ..Access::default() },
+            Access { bounce_keys: Some(50), ..Access::default() },
+            Access { text_scale: 250, high_contrast: true, ..keys },
+        ] {
+            assert!(text(&a).unwrap().len() <= SYSTEM_MAX);
             assert_eq!(parse(&text(&a).unwrap()), Some(a));
             assert_eq!(from_helper_args(&helper_args(Some(&a))), Some(Some(a)));
         }
         assert_eq!(from_helper_args(&helper_args(None)), Some(None));
         assert_eq!(parse("# nothing chosen\n\n"), Some(Access::default()));
-        assert_eq!(parse("high_contrast = yes\r\n"), Some(Access { text_scale: 100, high_contrast: true }));
-        assert_eq!(text(&Access { text_scale: 90, high_contrast: false }), None, "never written: it would not be read");
+        assert_eq!(parse("high_contrast = yes\r\n"), Some(Access { high_contrast: true, ..Access::default() }));
+        assert_eq!(text(&Access { text_scale: 90, ..Access::default() }), None, "never written: it would not be read");
+        assert_eq!(text(&Access { slow_keys: Some(5000), ..Access::default() }), None);
+        // a helper and a login screen from before the keys know what is written without them
+        assert_eq!(helper_args(Some(&Access::default())), ["--accessibility", "100", "off"]);
+        assert!(!text(&Access::default()).unwrap().contains("keys"));
     }
 
     #[test]
@@ -154,13 +207,27 @@ mod tests {
             "text_scale 125\n",
             "\ttext_scale = 125\n",
             "text_scale = 125 # big\n",
+            "sticky_keys = on\n",
+            "slow_keys = 0\n",
+            "slow_keys = 49\n",
+            "bounce_keys = 2001\n",
+            "bounce_keys = 300ms\n",
+            "mouse_keys = yes\n",
         ] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
         assert_eq!(parse(&format!("#{}\n", "x".repeat(SYSTEM_MAX))), None, "too long");
-        for bad in
-            [&["--accessibility", "150"][..], &["--accessibility", "150", "yes"], &["--accessibility", "150%", "on"], &["--display", "off"]]
-        {
+        for bad in [
+            &["--accessibility", "150"][..],
+            &["--accessibility", "150", "yes"],
+            &["--accessibility", "150%", "on"],
+            &["--display", "off"],
+            &["--accessibility", "150", "on", "on"],
+            &["--accessibility", "150", "on", "on", "300"],
+            &["--accessibility", "150", "on", "yes", "300", "off"],
+            &["--accessibility", "150", "on", "on", "3", "off"],
+            &["--accessibility", "150", "on", "on", "300", "off", "off"],
+        ] {
             let args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
             assert_eq!(from_helper_args(&args), None, "{bad:?}");
         }
@@ -173,7 +240,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("accessibility.conf");
-        let a = Access { text_scale: 200, high_contrast: true };
+        let a = Access { text_scale: 200, high_contrast: true, ..Access::default() };
         std::fs::write(&f, text(&a).unwrap()).unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
         let me = unsafe { libc::geteuid() };

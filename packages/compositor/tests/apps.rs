@@ -177,6 +177,10 @@ fn the_panel_draws_its_bar_dock_and_wallpaper_and_windows_keep_clear_of_them() {
     assert_eq!(dock.layer, "Top");
     assert!(dock.at.1 + dock.size.1 <= 900 && dock.at.1 > 450, "the dock at the bottom: {dock:?}");
     let room = free_room(&comp, "HEADLESS-1");
+    // the room ends where the dock's shelf begins (its surface is higher: room for the icons to grow): its distance from the edge
+    // is counted once
+    let conf = yggdrasil_conf::PanelConf::default();
+    assert_eq!(room.1 + room.3, 900 - (conf.dock_icon + 24 + conf.dock_gap) as i32, "{dock:?}");
 
     // drawn: the bar, the dock and the wallpaper are pictures, not the compositor's empty background
     std::thread::sleep(Duration::from_millis(500));
@@ -193,7 +197,7 @@ fn the_panel_draws_its_bar_dock_and_wallpaper_and_windows_keep_clear_of_them() {
     }
 
     // a window (the terminal stand-in) opens centred in the room the bar and the dock leave, and maximizes to that room (less
-    // the session's gap)
+    // the bar's gap over the dock)
     let mut c = comp.connect();
     let (_k, _p) = c.input();
     let t = c.window("test.terminal", "Terminal");
@@ -203,7 +207,7 @@ fn the_panel_draws_its_bar_dock_and_wallpaper_and_windows_keep_clear_of_them() {
     assert!((info.at.0 - want.0).abs() <= 1 && (info.at.1 - want.1).abs() <= 1, "centred in {room:?}: {info:?}");
     comp.must("key super+Up");
     let info = settle(&comp, &mut c, &t, "test.terminal", BLUE);
-    assert_eq!(info.rect(), maximized_in(room), "maximized to the room the bar and dock leave");
+    assert_eq!(info.rect(), maximized_over_dock(room), "maximized to the room the bar and dock leave");
     comp.must("key super+Up");
     settle(&comp, &mut c, &t, "test.terminal", BLUE);
 
@@ -1107,10 +1111,10 @@ fn settings_opens_centred_maximizes_and_closes() {
     }
     assert!(colours.len() > 8, "Settings drew its page ({} colours)", colours.len());
 
-    // Super+Up: maximized to the free room (less the session's gap); again: back at its size, centred
+    // Super+Up: maximized to the free room (less the gap over the dock); again: back at its size, centred
     comp.must("key super+Up");
     wait_for(&comp, &mut s, 30, "Settings maximized", |c| {
-        c.window("yggdrasil-settings").is_some_and(|w| w.rect() == maximized_in(room) && w.has("maximized"))
+        c.window("yggdrasil-settings").is_some_and(|w| w.rect() == maximized_over_dock(room) && w.has("maximized"))
     });
     comp.must("key super+Up");
     wait_for(&comp, &mut s, 30, "Settings back at its size", |c| {
@@ -1187,7 +1191,7 @@ fn settings_under_a_finger(mouse: Option<(i32, i32)>) {
 
     // maximized: a touch alone leaves it; dragged, it has the size it had, the finger still 70 % along it and as far below its top
     comp.must("key super+Up");
-    let max = maximized_in((0, 0, 1600, 900));
+    let max = (0, 0, 1600, 900);
     wait_for(&comp, &mut s, 30, "Settings maximized", |c| rect(c) == Some(max));
     still();
     let at = (max.0 + max.2 * 7 / 10, max.1 + 20);
@@ -1828,6 +1832,63 @@ fn the_screensaver_shows_the_chosen_scene() {
     }
 }
 
+/// The login screen has the sticky and slow keys an account shared with it (YGG-689): a password typed one key at a time, and
+/// which modifier is held is said under the field.
+#[test]
+fn a_password_is_typed_at_the_login_screen_one_key_at_a_time() {
+    use std::io::{Read, Write};
+    let Some(bin) = program("YGGDRASIL_TEST_GREETER") else { return };
+    let _l = limit(120, "the login screen's keys");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let copy = comp.dir.join("accessibility.conf");
+    std::fs::write(&copy, "sticky_keys = yes\nslow_keys = 200\n").unwrap();
+    std::fs::set_permissions(&copy, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    // a stand-in for greetd: asks for the password, and hands on the answer
+    let sock = comp.dir.join("greetd.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let (tx, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok((mut s, _)) = listener.accept() else { return };
+        let read = |s: &mut std::os::unix::net::UnixStream| {
+            let mut len = [0u8; 4];
+            s.read_exact(&mut len).ok()?;
+            let mut body = vec![0u8; u32::from_ne_bytes(len) as usize];
+            s.read_exact(&mut body).ok()?;
+            String::from_utf8(body).ok()
+        };
+        let _ = read(&mut s);
+        let ask = r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password: "}"#;
+        let _ = s.write_all(&(ask.len() as u32).to_ne_bytes()).and_then(|_| s.write_all(ask.as_bytes()));
+        let _ = tx.send(read(&mut s).unwrap_or_default());
+    });
+    let nowhere = format!("unix:path={}/no-bus", comp.dir.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("DBUS_SYSTEM_BUS_ADDRESS", nowhere.as_str()),
+        ("YGGDRASIL_GREETER_USERS", "robin:Robin Reed"),
+        ("YGGDRASIL_GREETER_ACCESSIBILITY", copy.to_str().unwrap()),
+        ("GREETD_SOCK", sock.to_str().unwrap()),
+    ];
+    let mut p = App::start_with(&comp, &bin, None, &env, &[]);
+    wait_for(&comp, &mut p, 60, "it shows", |c| c.window("yggdrasil-greeter").is_some_and(|w| w.size.0 > 0));
+    comp.wait(20, "the keyboard", |c| c.focus().contains("yggdrasil-greeter"));
+    // each key held for longer than slow keys want, but for the brushed one
+    let press = |key: &str| {
+        comp.must(&format!("key-down {key}"));
+        std::thread::sleep(Duration::from_millis(400));
+        comp.must(&format!("key-up {key}"));
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    press("shift");
+    keep_shot(&comp.screenshot("HEADLESS-1"), "greeter-held");
+    comp.must("key x");
+    for key in ["a", "b", "shift", "shift", "c", "d", "Return"] {
+        press(key);
+    }
+    let got = answer.recv_timeout(Duration::from_secs(20)).expect("the password sent");
+    assert!(got.contains(r#""response":"AbCD""#), "{got}");
+}
+
 #[test]
 fn the_login_screen_ends_after_a_protocol_error() {
     ends_after_a_protocol_error("YGGDRASIL_TEST_GREETER", "yggdrasil-greeter", &[], 1);
@@ -2037,7 +2098,7 @@ fn the_session_keys_snap_and_close_windows_on_it() {
     // Super+Up: maximized into that room, again: back
     assert_eq!(session_key(&comp, &snap, Some("up")), 0);
     let info = settle(&comp, &mut c, &t, "test.terminal", BLUE);
-    assert!(info.has("maximized") && info.rect() == maximized_in((0, 32, 1600, 804)), "{info:?}");
+    assert!(info.has("maximized") && info.rect() == maximized_over_dock((0, 32, 1600, 804)), "{info:?}");
     assert_eq!(session_key(&comp, &snap, Some("up")), 0);
     assert!(!settle(&comp, &mut c, &t, "test.terminal", BLUE).has("maximized"));
     // Super+Down: minimized

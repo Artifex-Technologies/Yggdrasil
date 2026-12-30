@@ -7,8 +7,9 @@
 //! not accept are refused here already (yggdrasil_conf::display::system_text). An empty maker and model with a connector is a
 //! choice by connector alone.
 //!
-//! /usr/lib/yggdrasil/greeter-display --accessibility SIZE on|off: the login screen's text size (100 to 250 percent) and high
-//! contrast, from Settings > Accessibility when "Use these at the login screen too" is ticked (YGG-34), written to
+//! /usr/lib/yggdrasil/greeter-display --accessibility SIZE on|off [STICKY SLOW BOUNCE]: the login screen's text size (100 to 250
+//! percent), high contrast, and sticky (on|off), slow and bounce keys (off, or 50 to 2000 milliseconds), from Settings >
+//! Accessibility when "Use these at the login screen too" is ticked (YGG-34), written to
 //! /var/lib/yggdrasil/greeter/accessibility.conf (yggdrasil_conf::greeter); `--accessibility off` removes that file (unticked).
 //! The same polkit action: it never asks.
 //!
@@ -45,10 +46,13 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     done
 }
 
-/// `--accessibility SIZE on|off` (write) or `--accessibility off` (remove).
+/// `--accessibility SIZE on|off [STICKY SLOW BOUNCE]` (write) or `--accessibility off` (remove).
 fn accessibility(a: &[String]) -> ! {
     let Some(choice) = greeter::from_helper_args(a) else {
-        eprintln!("usage: greeter-display --accessibility SIZE on|off   (SIZE 100 to 250), or --accessibility off");
+        eprintln!(
+            "usage: greeter-display --accessibility SIZE on|off [STICKY SLOW BOUNCE]   (SIZE 100 to 250; STICKY on|off; SLOW and \
+             BOUNCE off or 50 to 2000), or --accessibility off"
+        );
         std::process::exit(2);
     };
     if unsafe { libc::geteuid() } != 0 {
@@ -117,7 +121,7 @@ mod tests {
         assert_eq!(yggdrasil_conf::display::load_system(&f, me), Some(c2));
         assert_eq!(std::fs::read_dir(f.parent().unwrap()).unwrap().count(), 1);
         // the accessibility copy goes beside it, by the same writing
-        let acc = greeter::Access { text_scale: 150, high_contrast: true };
+        let acc = greeter::Access { text_scale: 150, high_contrast: true, sticky_keys: true, ..Default::default() };
         let g = f.with_file_name("accessibility.conf");
         write(&g, &greeter::text(&acc).unwrap()).unwrap();
         assert_eq!(std::fs::metadata(&g).unwrap().mode() & 0o777, 0o644);
