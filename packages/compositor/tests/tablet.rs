@@ -480,8 +480,8 @@ fn the_compositors_own_moves_and_grips_take_the_pen() {
 }
 
 /// A menu (xdg_popup) the program opens with the tip's serial, as with a button's: it shows, the pen on it is the menu's, and a tap
-/// elsewhere is what is there's: in the program's own window its own, and in another program's that one's, with the keyboard, by
-/// which the program with the menu knows to close it (toolkits do; the compositor has no menu grab, for the mouse neither).
+/// elsewhere is what is there's: in the program's own window its own, and in another program's that one's, with the keyboard (that
+/// the menu's program is told it is over: tests/menus.rs).
 #[test]
 fn a_menu_opened_with_the_pen_goes_with_a_tap_elsewhere() {
     let _l = limit(60, "a menu opened with the pen");
