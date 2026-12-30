@@ -116,6 +116,7 @@ Each app's main keys; the link has all of them.
 | Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries, Enter and Escape open a problem and go back | [keys/events.md](keys/events.md) |
 | Calculator | type the sum, Enter works it out, Esc clears | [keys/calculator.md](keys/calculator.md) |
 | Notes | Ctrl + N / T new tab, Ctrl + W close tab, Ctrl + Tab next tab, Ctrl + S save, Ctrl + F find, Ctrl + H replace, Ctrl + Alt + Enter replace all, Ctrl + E Markdown formatted / source, Ctrl + Shift + E both views, Ctrl + \ tab to the side, Ctrl + Shift + D draw on a Markdown or .txt page, Ctrl + Z / Ctrl + Shift + Z undo / redo ink on a page, Alt + ← back after a link, Alt + Z word wrap, Ctrl + + / − / 0 text size, Ctrl + Shift + L sidebar | [keys/notes.md](keys/notes.md) |
+| Picture Viewer | ← → step, + / − zoom, 0 whole, 1 real size, R turn, F full screen, I details, Delete trash, Ctrl + Z bring back | [keys/pictures.md](keys/pictures.md) |
 | Video player | Space or K play / pause, ← → or J / L step, ↑ ↓ volume, M mute, F full screen, O open | [keys/player.md](keys/player.md) |
 | 2048 | arrows, WASD or HJKL slide, U undo, N new game | [keys/2048.md](keys/2048.md) |
 | Sudoku | arrows or HJKL move, 1-9 place, N notes, U undo, Shift + H hint, P pause | [keys/sudoku.md](keys/sudoku.md) |
