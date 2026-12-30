@@ -11,6 +11,11 @@ A drag from empty space (between or below the files, in both views) draws a box 
 with Ctrl held it adds to what was selected. With a finger: tap twice and drag on the second tap to draw the box (one finger
 dragging scrolls, as before). A drag that starts on a file still moves or copies it: let go on a folder, a tab, a favorite, a
 drive or a part of the address bar, it goes there; let go on the Trash, it is deleted as with Delete.
+Held over a folder, a place in the sidebar or a part of the address bar for a moment (0.8 seconds), the file opens it, and so on as
+deep as wanted; a tab comes to the front after half a second. Let go on the empty space of the list, it goes into the folder that is
+open. Escape, or letting go where nothing takes files, brings back the folder and the selection from before the drag. The Trash,
+an archive, a disk that is not open yet and the dragged folder itself do not open this way. The same holds for a finger and for
+files dragged in from another window, which can also be let go on the sidebar, a tab and the address bar. Code: `src/springs.rs`.
 
 **Moving:** arrows, Home, End, PageUp, PageDown move the selection (Shift extends it). In the details list Left goes to the parent folder and Right enters the selected folder; in the gallery the arrows move across the grid. Enter opens (a file opens in its default app; on Labyrinth OS through its app launcher, so the app's own rules, such as a viewer's network on "ask", apply as they do from the dock). Alt+Left / Alt+Right back and forward, Alt+Up or Backspace up. Tab switches between the two panes.
 

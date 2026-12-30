@@ -16,6 +16,9 @@ mod renames;
 mod settings_win;
 #[cfg(test)]
 mod slow_tests;
+#[cfg(test)]
+mod spring_tests;
+mod springs;
 mod statusbar;
 mod topbar;
 mod transfers;
@@ -51,6 +54,7 @@ use minos_core::state::{
 use minos_core::undo::{Deed, Journal, Side, Step};
 use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use springs::{Opens, Spot};
 use theme::{palette_for, Palette};
 use yggdrasil_ui::sysicon;
 use yggdrasil_ui::{chrome, theme};
@@ -253,8 +257,10 @@ struct DragPaths(Vec<PathBuf>);
 
 /// A place dragged files can be let go on (a folder row, a tab, a part of the path bar, a sidebar place), standing for the
 /// folder `dest`. Where they may not go (a folder over itself or one of its own subfolders, or over the folder they are
-/// already in) the pointer says so and letting go does nothing; where they may, letting go returns them.
-fn drop_on(r: &egui::Response, dest: &Path) -> Option<Vec<PathBuf>> {
+/// already in) the pointer says so and letting go does nothing; where they may, letting go returns them. Held over it for a
+/// moment, they open it (springs.rs).
+fn drop_on(r: &egui::Response, dest: &Path, opens: Opens) -> Option<Vec<PathBuf>> {
+    springs::here(&r.ctx, Spot { rect: r.interact_rect, dest: dest.to_path_buf(), opens });
     if r.dnd_hover_payload::<DragPaths>().is_some_and(|p| !fileops::drop_allowed(&p.0, dest)) {
         r.ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
         return None;
@@ -1104,10 +1110,6 @@ fn entry_interact(
         egui::DragAndDrop::set_payload(ctx, DragPaths(selected.iter().cloned().collect()));
     }
     if e.is_dir {
-        // folders on screen this frame, for drops that arrive from other windows
-        ctx.data_mut(|d| {
-            d.get_temp_mut_or_default::<Vec<(Rect, PathBuf)>>(egui::Id::unique("minos-drop-rows")).push((r.interact_rect, e.path.clone()))
-        });
         if r.dnd_hover_payload::<DragPaths>().is_some_and(|p| fileops::drop_allowed(&p.0, &e.path)) {
             ctx.layer_painter(r.layer_id).rect_stroke(
                 r.interact_rect,
@@ -1116,7 +1118,7 @@ fn entry_interact(
                 egui::StrokeKind::Inside,
             );
         }
-        if let Some(p) = drop_on(r, &e.path) {
+        if let Some(p) = drop_on(r, &e.path, Opens::In(cx.pi)) {
             actions.push(Action::Move(p, e.path.clone()));
         }
     }
@@ -1663,24 +1665,8 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: y
             } else if resp.clicked() {
                 actions.push(Action::SelectTab(pi, i));
             }
-            if let Some(p) = drop_on(&resp, &dir) {
+            if let Some(p) = drop_on(&resp, &dir, Opens::Tab(pi, i)) {
                 actions.push(Action::Move(p, dir.clone()));
-            }
-            // Holding files over another tab for a moment opens it, so they can go into one of its folders.
-            if !active && egui::DragAndDrop::has_payload_of_type::<DragPaths>(ui.ctx()) {
-                let key = egui::Id::unique(("minos-tab-hover", pi, i));
-                if resp.contains_pointer() {
-                    let now = ui.input(|inp| inp.time);
-                    let since: f64 = ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(key, || now));
-                    if now - since > 0.5 {
-                        actions.push(Action::SelectTab(pi, i));
-                        ui.ctx().data_mut(|d| d.remove::<f64>(key));
-                    } else {
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-                    }
-                } else {
-                    ui.ctx().data_mut(|d| d.remove::<f64>(key));
-                }
             }
             let pinned = t.tab.pinned;
             resp.context_menu(|ui| {
@@ -1823,7 +1809,7 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
         if r.clicked() {
             actions.push(Action::Go(pi, segs[i].1.clone()));
         }
-        if let Some(p) = drop_on(&r, &segs[i].1) {
+        if let Some(p) = drop_on(&r, &segs[i].1, Opens::In(pi)) {
             actions.push(Action::Move(p, segs[i].1.clone()));
         }
         x += w;
@@ -2067,6 +2053,9 @@ fn draw_pane(
                            // a drag on it draws a box that selects what it covers (YGG-77)
                            // for the pointer only: no stop for Tab, nothing to screen readers (the items are the list)
     let bg = ui.interact(bg_area, ui.scope_id().with(("minos-list-bg", cx.pi)), Sense::CLICK | Sense::DRAG);
+    if !searching {
+        springs::list(ui.ctx(), bg_area, &dir);
+    }
     let drag_scroll = drag_scrolls(ui.ctx());
     ui.ctx().data_mut(|d| d.remove::<Vec<(Rect, PathBuf)>>(egui::Id::unique(("minos-item-rects", cx.pi))));
     let read_only = in_pc || in_archive;
@@ -2738,6 +2727,8 @@ struct App {
     pv: PreviewState,
     dnd: Option<dnd::Dnd>,
     dnd_tried: bool,
+    /// Folders that open when files are held over them.
+    springs: springs::Springs,
     /// Where a drag from another window is hovering (logical pixels).
     ext_hover: Option<(f32, f32)>,
     /// The Properties dialog (YGG-169).
@@ -2904,6 +2895,7 @@ impl App {
             pv: PreviewState::new(),
             dnd: None,
             dnd_tried: false,
+            springs: Default::default(),
             ext_hover: None,
             props: None,
             cloud_drives: cloudside::CloudDrives::new(proton_added),
@@ -2991,10 +2983,7 @@ impl App {
 
     /// Drag and drop with other windows (see dnd.rs): start a drag out when the pointer leaves with files,
     /// and take what is dropped on this window.
-    fn pump_dnd(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let id = egui::Id::unique("minos-drop-rows");
-        let rows: Vec<(Rect, PathBuf)> = ctx.data_mut(|d| d.get_temp::<Vec<(Rect, PathBuf)>>(id)).unwrap_or_default();
-        ctx.data_mut(|d| d.insert_temp(id, Vec::<(Rect, PathBuf)>::new()));
+    fn pump_dnd(&mut self, ctx: &egui::Context, frame: &eframe::Frame, spots: &[Spot]) {
         if !self.dnd_tried {
             self.dnd_tried = true;
             self.dnd = dnd::init(frame, ctx);
@@ -3044,7 +3033,7 @@ impl App {
             // known until they are let go
             let ours = dnd.dragging_out().then(|| dnd.out_paths());
             let may = |dest: &Path| ours.as_ref().is_none_or(|o| fileops::drop_allowed(o, dest));
-            if let Some((rect, _)) = rows.iter().find(|(r, p)| r.contains(pt) && may(p)) {
+            if let Some(Spot { rect, .. }) = springs::spot_at(spots, pt).filter(|s| s.opens != Opens::Not && may(&s.dest)) {
                 ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("minos-ext-hover"))).rect_stroke(
                     *rect,
                     6,
@@ -3057,11 +3046,8 @@ impl App {
         for (paths, at, moved) in dropped {
             let pt = pos2(at.0, at.1);
             let pane = if split && at.0 > width / 2.0 { 1 } else { focus };
-            let dest = rows
-                .iter()
-                .find(|(r, _)| r.contains(pt))
-                .map(|(_, p)| p.clone())
-                .unwrap_or_else(|| self.panes[pane].tabs[self.panes[pane].active].dir());
+            let dest =
+                springs::spot_at(spots, pt).map(|s| s.dest.clone()).unwrap_or_else(|| self.panes[pane].tabs[self.panes[pane].active].dir());
             if places::is_virtual(&dest) || archive::split(&dest).is_some() {
                 self.status = "Drop on a drive or a folder".into();
                 continue;
@@ -3076,6 +3062,7 @@ impl App {
                 continue;
             }
             let mv = moved && same_drive(paths.first(), &dest);
+            self.springs.landed = true;
             self.let_go(ctx, paths, dest, mv, !moved);
         }
     }
@@ -4651,7 +4638,7 @@ impl App {
             actions.push(Action::OpenTab(self.focus, path.to_path_buf()));
         }
         if !places::is_virtual(path) {
-            if let Some(p) = drop_on(&r, path) {
+            if let Some(p) = drop_on(&r, path, Opens::InFocus) {
                 actions.push(Action::Move(p, path.to_path_buf()));
             }
         }
@@ -5728,7 +5715,9 @@ impl eframe::App for App {
         self.poll_scrubs(&ctx);
         self.poll_strips(&ctx);
         self.poll_compress();
-        self.pump_dnd(&ctx, _frame);
+        let spots = springs::take_spots(&ctx);
+        self.pump_dnd(&ctx, _frame, &spots);
+        self.spring(&ctx, &spots, &mut actions);
         if let Some(p) = egui::DragAndDrop::payload::<DragPaths>(&ctx) {
             if let Some(pos) = ctx.pointer_latest_pos() {
                 egui::Area::new(egui::Id::unique("minos-drag-ghost"))

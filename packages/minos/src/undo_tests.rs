@@ -6,17 +6,19 @@ use std::collections::BTreeMap;
 const APART: &str = "MINOS_UNDO_TEST";
 
 /// Runs `test` in a process of its own, with a home, a trash and a session of its own.
-fn apart(name: &str, test: impl FnOnce(&Path)) {
+/// (`name`: with its module, when that is another one)
+pub fn apart(name: &str, test: impl FnOnce(&Path)) {
     if let Some(d) = std::env::var_os(APART) {
         return test(Path::new(&d));
     }
-    let d = std::env::temp_dir().join(format!("minos-{name}-{}", std::process::id()));
+    let name = if name.contains("::") { name.into() } else { format!("undo_tests::{name}") };
+    let d = std::env::temp_dir().join(format!("minos-{}-{}", name.replace(':', ""), std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     for dir in ["home/Documents", "home/Other", "home/.config/minos", "run", "tmp", "bin"] {
         std::fs::create_dir_all(d.join(dir)).unwrap();
     }
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([&format!("undo_tests::{name}"), "--exact", "--nocapture", "--test-threads=1"])
+        .args([&name, "--exact", "--nocapture", "--test-threads=1"])
         .env_clear()
         .env(APART, &d)
         .envs([("HOME", "home"), ("XDG_RUNTIME_DIR", "run"), ("TMPDIR", "tmp"), ("PATH", "bin")].map(|(k, v)| (k, d.join(v))))
@@ -28,17 +30,17 @@ fn apart(name: &str, test: impl FnOnce(&Path)) {
 }
 
 /// Minos's window, at the home's Documents.
-struct Window {
-    home: PathBuf,
-    app: App,
-    ctx: egui::Context,
+pub struct Window {
+    pub home: PathBuf,
+    pub app: App,
+    pub ctx: egui::Context,
     since: Instant,
     /// The words in it and where they are, as it was drawn last.
     words: Vec<(String, Rect)>,
 }
 
 impl Window {
-    fn new(d: &Path) -> Self {
+    pub fn new(d: &Path) -> Self {
         let home = d.join("home");
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
@@ -48,7 +50,7 @@ impl Window {
         w
     }
 
-    fn draw(&mut self, modifiers: egui::Modifiers, events: Vec<egui::Event>) {
+    pub fn draw(&mut self, modifiers: egui::Modifiers, events: Vec<egui::Event>) {
         fn read(s: &egui::Shape, words: &mut Vec<(String, Rect)>) {
             match s {
                 egui::Shape::Text(t) => words.push((t.galley.text().into(), t.visual_bounding_rect())),
@@ -73,16 +75,16 @@ impl Window {
         }
     }
 
-    fn act(&mut self, actions: Vec<Action>) {
+    pub fn act(&mut self, actions: Vec<Action>) {
         self.app.apply(&self.ctx, actions);
         self.draw(Default::default(), vec![]);
     }
 
-    fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+    pub fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         self.draw(modifiers, vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
     }
 
-    fn undo(&mut self) {
+    pub fn undo(&mut self) {
         self.press(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::CTRL);
     }
 
@@ -96,17 +98,22 @@ impl Window {
         self.draw(modifiers, vec![event(true), event(false), egui::Event::ModifiersChanged(Default::default())]);
     }
 
-    fn says(&self, words: &str) -> bool {
+    pub fn says(&self, words: &str) -> bool {
         self.words.iter().any(|(w, _)| w.contains(words))
     }
 
     /// The bottom bar has this message.
-    fn tells(&self, message: &str) -> bool {
+    pub fn tells(&self, message: &str) -> bool {
         self.words.iter().any(|(w, _)| w == message)
     }
 
+    /// Where these words are.
+    pub fn at(&self, words: &str) -> egui::Pos2 {
+        self.words.iter().rfind(|(w, _)| w == words).unwrap_or_else(|| panic!("no {words}: {:?}", self.words)).1.center()
+    }
+
     fn click(&mut self, words: &str) {
-        let at = self.words.iter().rfind(|(w, _)| w == words).unwrap_or_else(|| panic!("no {words}")).1.center();
+        let at = self.at(words);
         // a click soon after another one would be a double click
         std::thread::sleep(Duration::from_millis(400));
         let button =
@@ -114,7 +121,7 @@ impl Window {
         self.draw(Default::default(), vec![egui::Event::PointerMoved(at), button(true), button(false)]);
     }
 
-    fn until(&mut self, what: &str, is: impl Fn(&Self) -> bool) {
+    pub fn until(&mut self, what: &str, is: impl Fn(&Self) -> bool) {
         let t = Instant::now();
         while !is(self) {
             let words: Vec<&str> = self.words.iter().map(|(w, _)| w.as_str()).collect();
@@ -131,7 +138,7 @@ impl Window {
     }
 
     /// Everything in Documents and Other, with the words in it.
-    fn files(&self) -> BTreeMap<String, String> {
+    pub fn files(&self) -> BTreeMap<String, String> {
         fn look(top: &Path, dir: &Path, all: &mut BTreeMap<String, String>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 all.insert(
@@ -148,7 +155,7 @@ impl Window {
         all
     }
 
-    fn file(&self, at: &str, text: &str) -> PathBuf {
+    pub fn file(&self, at: &str, text: &str) -> PathBuf {
         let p = self.home.join(at);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, text).unwrap();
