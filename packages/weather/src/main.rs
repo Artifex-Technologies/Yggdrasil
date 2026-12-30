@@ -14,6 +14,7 @@ use yggdrasil_weather::place;
 use yggdrasil_weather::report::{self, BarInput};
 use yggdrasil_weather::timeutil::{now_epoch, parse_local};
 use yggdrasil_weather::verify::{self, Obs, Record};
+use yggdrasil_weather::warnings::{self, Clock, Service, Told, Warning};
 
 /// Finds the place from the IP address (beaconDB; not while a VPN is on) and saves it as the automatic place, keeping the rest
 /// of `base`.
@@ -35,6 +36,7 @@ fn cmd_locate() -> ExitCode {
         detected_at: 0,
         chosen: None,
         kp: Default::default(),
+        warnings: Default::default(),
     });
     match detect_and_save(base) {
         Ok(c) => {
@@ -111,6 +113,12 @@ fn cmd_panel() -> ExitCode {
             kp::add(&mut v, cfg.kp, kp::Reading { peak: r.peak.filter(|_| offset.is_some()), ..r }, offset.unwrap_or(0));
         }
     }
+    if cfg.warnings != warnings::Show::Off {
+        let offset = fetched.as_ref().map(|f| f.forecast.utc_offset_s);
+        let all = warnings::fetch(cfg.lat, cfg.lon, now_epoch(), &|url| get_cached(url, PANEL_CACHE_S)).unwrap_or_default();
+        warnings::add(&mut v, &all, now_epoch(), clock(offset));
+    }
+    report::fit(&mut v);
     if st.view == "settings" {
         // the settings take the card's room: the weather stays in the pill
         v["lines"] = serde_json::json!([]);
@@ -225,6 +233,53 @@ fn cmd_watch() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn clock(offset: Option<i64>) -> Clock {
+    Clock { offset, h24: yggdrasil_conf::PanelConf::load().clock_24h }
+}
+
+/// Run every 10 minutes beside the rain watch, also during a game: one notification for each new severe warning.
+fn cmd_warnings() -> ExitCode {
+    let cfg = match load_config() {
+        Ok(c) => c,
+        Err(e) => return die(&e),
+    };
+    if cfg.warnings != warnings::Show::Notify || warnings::services(cfg.lat, cfg.lon).is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    let now = now_epoch();
+    let Some(all) = warnings::fetch(cfg.lat, cfg.lon, now, &|url| get_cached(url, 300)) else { return die("no answer about warnings") };
+    let Some(path) = config::data_dir().map(|d| d.join("warnings-told.json")) else { return die("no data directory") };
+    let mut told: Told = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let before = told.clone();
+    let new: Vec<Warning> = told.new_ones(&all, now).into_iter().cloned().collect();
+    if !new.is_empty() {
+        // Environment Canada gives its times in UTC; the forecast knows the place's own
+        let utc = new.iter().any(|w| w.by == Service::Canada);
+        let offset = utc.then(|| fetch(&cfg, 3600).ok()).flatten().map(|f| f.forecast.utc_offset_s);
+        for w in &new {
+            let (title, text) = w.told(now, clock(offset));
+            // (the panel reads a notification's text as markup)
+            let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let urgency = if w.level == warnings::Level::Extreme { "critical" } else { "normal" };
+            let sent = std::process::Command::new("notify-send")
+                .args(["-a", "Weather", "-i", "weather-severe-alert-symbolic", "-u", urgency, &title, &text])
+                .stdin(std::process::Stdio::null())
+                .status();
+            if !sent.is_ok_and(|s| s.success()) {
+                return die("notify-send failed");
+            }
+            println!("{title}: {text}");
+        }
+    }
+    if told != before {
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        if let Err(e) = std::fs::write(&path, serde_json::to_string(&told).unwrap_or_default()) {
+            return die(&e.to_string());
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn cmd_forecast(n_hours: usize) -> ExitCode {
     let cfg = match load_config() {
         Ok(c) => c,
@@ -271,6 +326,7 @@ fn cmd_set_location(args: &[String]) -> ExitCode {
         detected_at: 0,
         chosen: None,
         kp: Default::default(),
+        warnings: Default::default(),
     });
     let cfg = if args.first().map(String::as_str) == Some("--coords") {
         let (Some(lat), Some(lon)) = (args.get(1).and_then(|s| s.parse().ok()), args.get(2).and_then(|s| s.parse().ok())) else {
@@ -415,6 +471,7 @@ fn main() -> ExitCode {
         Some("press") => cmd_press(&args[1..]),
         Some("place") => cmd_place(&args[1..]),
         Some("watch") => cmd_watch(),
+        Some("warnings") => cmd_warnings(),
         Some("forecast") => cmd_forecast(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(24)),
         Some("set-location") => cmd_set_location(&args[1..]),
         Some("units") if args.len() == 2 => cmd_units(&args[1]),
@@ -422,7 +479,7 @@ fn main() -> ExitCode {
         Some("locate") => cmd_locate(),
         Some("score") => cmd_score(),
         _ => {
-            eprintln!("usage: yggdrasil-weather bar | panel | press ID [TEXT] | place [...] | watch | forecast [HOURS] | set-location CITY | set-location --coords LAT LON [NAME] | units metric|us | locate | record | score");
+            eprintln!("usage: yggdrasil-weather bar | panel | press ID [TEXT] | place [...] | watch | warnings | forecast [HOURS] | set-location CITY | set-location --coords LAT LON [NAME] | units metric|us | locate | record | score");
             ExitCode::from(2)
         }
     }

@@ -15,7 +15,8 @@ pub fn to_units(c: f64, units: &str) -> f64 {
 }
 
 fn deg(c: f64, units: &str) -> String {
-    format!("{:.0}\u{00B0}", to_units(c, units))
+    // (a little below zero is 0 and not "-0")
+    format!("{:.0}\u{00B0}", to_units(c, units).round() + 0.0)
 }
 
 /// Index of the hour to treat as "now": the first forecast hour not before this local hour.
@@ -192,6 +193,17 @@ pub fn panel_json(i: Option<&BarInput>, o: Option<&Outlook>, sky: Option<(i64, b
     })
 }
 
+/// The panel shows sixteen lines and drops the last ones, where the place stands: the steps of the rain farthest away go instead.
+pub fn fit(v: &mut serde_json::Value) {
+    const MOST: usize = 16;
+    let Some(lines) = v["lines"].as_array_mut() else { return };
+    let step = |l: &serde_json::Value| l["title"].as_str().is_some_and(|t| t.len() == 5 && t.as_bytes()[2] == b':');
+    while lines.len() > MOST {
+        let Some(i) = lines.iter().rposition(step) else { return };
+        lines.remove(i);
+    }
+}
+
 fn short(mm_h: f64) -> String {
     if mm_h < 1.0 {
         format!("{mm_h:.2}")
@@ -203,6 +215,23 @@ fn short(mm_h: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_has_no_sign() {
+        assert_eq!([-0.4, 0.4, -0.6, -17.9].map(|c| deg(c, "metric")), ["0\u{00B0}", "0\u{00B0}", "-1\u{00B0}", "-18\u{00B0}"]);
+        assert_eq!(deg(-17.9, "us"), "0\u{00B0}");
+    }
+
+    #[test]
+    fn a_full_card_gives_up_the_rain_farthest_away() {
+        let steps = (0..8).map(|i| json!({"title": format!("1{}:15", i)}));
+        let mut lines: Vec<_> = (0..9).map(|i| json!({"title": format!("Line {i}")})).chain(steps).collect();
+        lines.push(json!({"title": "Place"}));
+        let mut v = json!({"lines": lines});
+        fit(&mut v);
+        let l = v["lines"].as_array().unwrap();
+        assert_eq!((l.len(), &l[14]["title"], &l[15]["title"]), (16, &json!("15:15"), &json!("Place")));
+    }
     use crate::consensus::Confidence;
     use crate::timeutil::parse_local;
 

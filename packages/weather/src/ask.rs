@@ -124,6 +124,7 @@ pub fn load_config() -> Result<Config, String> {
         detected_at: 0,
         chosen: None,
         kp: Default::default(),
+        warnings: Default::default(),
     });
     Ok(Config { name: f.name, lat: f.lat, lon: f.lon, mode: "timezone".into(), detected_at: 0, ..base })
 }

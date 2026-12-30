@@ -1,6 +1,8 @@
 //! Yggdrasil weather: several independent forecasts combined into one answer with an
 //! honest uncertainty, scored against measured temperatures over time.
 //!
+//! Official warnings: the National Weather Service (US) and Environment Canada, free and without a key (`warnings`).
+//!
 //! Rain nowcast: Open-Meteo's 15-minute precipitation for the next two hours (`nowcast`).
 //!
 //! Sources: Open-Meteo (free for non-commercial use, no key): GFS, ECMWF and ICON
@@ -30,3 +32,4 @@ pub mod place;
 pub mod report;
 pub mod timeutil;
 pub mod verify;
+pub mod warnings;

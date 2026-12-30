@@ -40,5 +40,7 @@ package() {
   # the 10-minute rain check (one notification before a shower) and the top bar pill
   install -Dm644 "$_src/systemd/yggdrasil-weather-nowcast.service" "$pkgdir/usr/lib/systemd/user/yggdrasil-weather-nowcast.service"
   install -Dm644 "$_src/systemd/yggdrasil-weather-nowcast.timer" "$pkgdir/usr/lib/systemd/user/yggdrasil-weather-nowcast.timer"
+  # severe weather warnings, started with the rain check
+  install -Dm644 "$_src/systemd/yggdrasil-weather-warnings.service" "$pkgdir/usr/lib/systemd/user/yggdrasil-weather-warnings.service"
   install -Dm644 "$_src/weather.conf" "$pkgdir/usr/share/yggdrasil/integrations/weather.conf"
 }

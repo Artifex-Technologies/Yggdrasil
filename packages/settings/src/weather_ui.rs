@@ -28,7 +28,15 @@ pub struct Weather {
     pub results: Vec<Found>,
     #[serde(default)]
     pub kp: Kp,
+    /// where the official warnings go: "off", "card" or "notify"
+    #[serde(default)]
+    pub warnings: String,
+    /// who warns at this place; None where no such service is asked, or with a weather from before it asked any
+    #[serde(default)]
+    pub warned_by: Option<String>,
 }
+
+const WARNINGS: [&str; 3] = ["off", "card", "notify"];
 
 /// When the top bar shows the Kp index (packages/weather/src/kp.rs): "off", "always" or "from", and from which level.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -208,6 +216,21 @@ impl App {
                 }
             });
         });
+        // (at a place that nobody warns for there is nothing to choose)
+        if let Some(by) = &w.warned_by {
+            ui::group(ui, pal, Some("Severe weather"), |ui| {
+                let about =
+                    format!("From the {by}. The weather's card lists them; a notification comes once for a severe one, also during a game");
+                let now = WARNINGS.iter().position(|s| *s == w.warnings).unwrap_or(2);
+                ui::row(ui, pal, true, "Official warnings", Some(&about), |ui| {
+                    if let Some(i) = ui::segmented(ui, pal, &["Off", "On the card", "Notify me"], now) {
+                        if !st.busy {
+                            call = words(&["warnings", WARNINGS[i]]);
+                        }
+                    }
+                });
+            });
+        }
         ui::group(ui, pal, Some("Northern and southern lights"), |ui| {
             let about =
                 "Right of the weather. It says how disturbed the Earth's magnetic field is, from 0 to 9: the higher, the farther from \
@@ -274,7 +297,7 @@ mod tests {
         let w = weather(r#"{"mode":null,"name":null,"units":"metric"}"#);
         assert_eq!(w.short(), "No place yet");
         assert_eq!(weather(r#"{"mode":"auto","name":"Oslo","units":"us"}"#).short(), "Follows this computer");
-        assert_eq!(w.kp, Kp::default());
+        assert_eq!((&w.kp, &w.warned_by), (&Kp::default(), &None));
         assert_eq!(weather(r#"{"mode":"auto","name":"Oslo","units":"us","kp":{"show":"from","from":7}}"#).kp.from, 7);
     }
 

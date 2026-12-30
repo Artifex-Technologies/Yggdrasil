@@ -47,6 +47,7 @@ never on a timer. What it runs is `rest` in the assistant's integration file ([I
 | `heimdall` (heimdalld) | the security watcher itself: alerts, detectors and responses never wait. Its own 6-hourly audits (packages, kernel, hardening) ask `yggdrasil-gametime status` first and wait like the chores (Heimdall `685c2dd`) |
 | `heimdall-lan-scan` | who is on the home network; an intruder doesn't wait for my game to end |
 | `labyrinth-sarina-held` | tells me when a program is broken because Heimdall holds its file |
+| `yggdrasil-weather-warnings` | a tornado or a flash flood does not wait for my game to end; it asks one small question every 10 minutes |
 | `snapper-timeline` | the hourly restore points: small, and the thing that saves me after a bad change |
 | `sarina-night`, `labyrinth-sarina-reflect` | they already wait for games themselves |
 

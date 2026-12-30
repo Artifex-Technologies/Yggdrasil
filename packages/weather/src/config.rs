@@ -24,12 +24,19 @@ pub struct Config {
     /// When the top bar shows the Kp index, off by default.
     #[serde(default, deserialize_with = "kp_or_off")]
     pub kp: crate::kp::Choice,
+    /// Where the official warnings go: a notification for the severe ones, too, by default.
+    #[serde(default, deserialize_with = "warnings_or_all")]
+    pub warnings: crate::warnings::Show,
 }
 
 /// A choice that cannot be read is no choice: it must not cost the place.
 fn kp_or_off<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::kp::Choice, D::Error> {
     let c: crate::kp::Choice = serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default();
     Ok(crate::kp::Choice { from: c.from.clamp(1, 9), ..c })
+}
+
+fn warnings_or_all<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::warnings::Show, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -117,6 +124,7 @@ mod tests {
             detected_at: 5,
             chosen: Some(Chosen { name: "Home".into(), lat: 1.0, lon: 2.0 }),
             kp: crate::kp::Choice { show: crate::kp::Show::From, from: 6 },
+            warnings: crate::warnings::Show::Card,
         };
         save(&f, &c).unwrap();
         assert_eq!(load(&f), Some(c));
@@ -130,7 +138,8 @@ mod tests {
                 mode: "manual".into(),
                 detected_at: 0,
                 chosen: None,
-                kp: Default::default()
+                kp: Default::default(),
+                warnings: Default::default(),
             }
         )
         .is_err());
@@ -144,6 +153,10 @@ mod tests {
         ] {
             std::fs::write(&f, format!(r#"{{"name":"x","lat":1.0,"lon":2.0,"kp":{text}}}"#)).unwrap();
             assert_eq!(load(&f).unwrap().kp, want, "{text} does not cost the place");
+        }
+        for (text, want) in [("\"off\"", crate::warnings::Show::Off), ("\"loud\"", Default::default()), ("[]", Default::default())] {
+            std::fs::write(&f, format!(r#"{{"name":"x","lat":1.0,"lon":2.0,"warnings":{text}}}"#)).unwrap();
+            assert_eq!(load(&f).unwrap().warnings, want, "{text}");
         }
         std::fs::write(&f, r#"{"name":"x","lat":200.0,"lon":2.0}"#).unwrap();
         assert!(load(&f).is_none());

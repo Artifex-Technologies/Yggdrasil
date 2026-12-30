@@ -12,7 +12,9 @@ measurements which to trust at your location.
 | --- | --- | --- |
 | [Open-Meteo](https://open-meteo.com/en/docs) | **Yes** | Free for non-commercial use, no key. Serves NOAA GFS, ECMWF IFS and DWD ICON, plus a 30-member ensemble and place search. Their terms are theirs; commercial use needs a paid key |
 | [aviationweather.gov](https://aviationweather.gov) METAR | **Yes**, for measurements | Free, no key, worldwide airport observations; the "truth" forecasts are scored against |
-| [api.weather.gov](https://www.weather.gov/documentation/services-web-api) (NWS) | No | Free, no key, needs a User-Agent; `/points` -> grid forecast and alerts. Verified reachable. US coverage is the likely limit (the page does not state it). The natural next addition: official alerts |
+| [api.weather.gov](https://www.weather.gov/documentation/services-web-api) (NWS) | **Yes**, for warnings in the US | Free, no key, public domain. Answers for one point; a place outside of the United States is refused |
+| [api.weather.gc.ca](https://api.weather.gc.ca/collections/weather-alerts) (Environment Canada) | **Yes**, for warnings in Canada | Free, no key |
+| [MeteoAlarm](https://feeds.meteoalarm.org/) (Europe) | Not yet | Free feeds without a key, but one for each country (Germany's had 694 entries on 2026-12-30), and several name their areas by a code without an outline, so the code of a place has to be known first |
 | [NOAA SWPC](https://www.swpc.noaa.gov/) | **Only when switched on** | Free, no key, public domain. The Kp index for the northern lights, measured and forecast; the file is the same for everybody, so no place is sent |
 | AccuWeather, The Weather Company / Weather Channel, OpenWeather, Tomorrow.io | No | Need an account or paid key, and the free tiers are rate-limited and restrict redistribution. A `Provider` trait is where they would go if you bring a key. Not looked into in detail |
 
@@ -29,6 +31,8 @@ information about how uncertain the forecast is.
 - **Ensemble:** the 30-member GFS ensemble contributes the uncertainty width. It is a
   different model run from the three, so its absolute range can sit off to one side of
   their average; only its width is shown (as "+/-").
+- **Official warnings** (US and Canada): the card lists what is in force or coming, and a severe one comes once as a notification,
+  also while a game runs. Settings > General > Weather has them on the card only, or off.
 - **Learning:** `yggdrasil-weather record` (hourly, via a systemd user timer) stores each
   model's predictions for the next 24 hours and the nearest station's measured
   temperature. `yggdrasil-weather score` compares them: average error and bias per model.
@@ -67,5 +71,5 @@ information about how uncertain the forecast is.
 
 ## Known limitations
 
-No NWS alerts and no radar view. A window with ten days, the northern lights and a map of the clouds is an app of its own,
+Official warnings only in the United States and Canada, and no radar view. A window with ten days, the northern lights and a map of the clouds is an app of its own,
 [Boreas](https://github.com/Artifex-Technologies/Boreas); while it is installed the card has a button that opens it.
