@@ -1022,6 +1022,19 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             let at = "ipp://Example%20OfficeJet%20Pro%209010%20series%20%5B5A0010%5D._ipp._tcp.local/";
             printers.found = vec![("Example OfficeJet Pro 9010 series [5A0010]".into(), at.into())];
         }),
+        ("laptop", Page::Weather, "follows the computer", "Rough: the city or the region", |_| {}),
+        ("system", Page::Weather, "a search with long names, after a failure", "Truth or Consequences", |r| {
+            press(r, &["Chosen place"]);
+            let place = |name: &str| crate::weather_ui::Found { name: name.into(), lat: 53.22, lon: -4.2 };
+            r.app.weather_answered(Ok(crate::weather_ui::Weather {
+                mode: Some("timezone".into()),
+                name: Some("Denver".into()),
+                units: "metric".into(),
+                results: vec![place("Truth or Consequences, New Mexico, United States"), place("Oslo, Norway")],
+                ..Default::default()
+            }));
+            r.app.weather_answered(Err("The weather did not answer.".into()));
+        }),
         ("system", Page::Restore, "not allowed", "Allow", |r| r.app.data.restore = Some(crate::restore::State::NoPermission)),
         ("system", Page::Users, "a password that was refused", "the current password is not right", |r| {
             press(r, &["Change…"]);

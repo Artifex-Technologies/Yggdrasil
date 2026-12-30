@@ -24,6 +24,7 @@ pub mod locate;
 pub mod nowcast;
 pub mod observe;
 pub mod openmeteo;
+pub mod place;
 pub mod report;
 pub mod timeutil;
 pub mod verify;

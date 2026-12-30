@@ -99,3 +99,58 @@ fn a_tzdir_without_tables_does_not_count() {
     std::fs::remove_dir_all(m.zones()).unwrap();
     assert_eq!(m.press("America/Denver").1, "Using Denver, from your time zone.");
 }
+
+impl Made {
+    /// `yggdrasil-weather place ...`, with the computer in Denver's zone: its answer, or None when it was refused.
+    fn place(&self, args: &[&str]) -> Option<serde_json::Value> {
+        let o = Command::new(env!("CARGO_BIN_EXE_yggdrasil-weather"))
+            .arg("place")
+            .args(args)
+            .env("TZ", "America/Denver")
+            .env("TZDIR", self.zones())
+            .env("HOME", &self.0)
+            .env_remove("XDG_CACHE_HOME")
+            .env("YGGDRASIL_WEATHER_CONFIG", self.0.join("weather.json"))
+            .env("YGGDRASIL_WEATHER_RUNTIME", self.0.join("run"))
+            .output()
+            .unwrap();
+        o.status.success().then(|| serde_json::from_slice(&o.stdout).unwrap())
+    }
+
+    fn told(&self) -> bool {
+        self.0.join(".cache/yggdrasil/weather-place/changed").exists()
+    }
+}
+
+/// What Settings > Weather asks, end to end and offline: what is so, a place out of a search, the units, back to the time zone.
+#[test]
+fn another_program_reads_and_changes_the_place() {
+    let m = Made::new("place");
+    let v = m.place(&[]).unwrap();
+    assert_eq!((v["mode"].as_str(), v["name"].as_str(), v["units"].as_str()), (Some("timezone"), Some("Denver"), Some("metric")));
+    assert!(!m.told() && !m.0.join("weather.json").exists(), "asking writes nothing");
+
+    let v = m.place(&["chosen"]).unwrap();
+    assert_eq!((v["failed"].as_bool(), v["mode"].as_str()), (Some(true), Some("timezone")), "nothing was ever chosen: {v}");
+    assert!(!m.told());
+
+    let v = m.place(&["at", "59.913", "10.746", "Oslo, Norway"]).unwrap();
+    assert_eq!((v["mode"].as_str(), v["name"].as_str(), v["failed"].as_bool()), (Some("manual"), Some("Oslo, Norway"), Some(false)));
+    assert!(m.told(), "the pill hears of it");
+    assert_eq!(m.place(&["units", "us"]).unwrap()["units"], "us");
+
+    let v = m.place(&["timezone"]).unwrap();
+    assert_eq!((v["name"].as_str(), v["chosen"].as_str(), v["units"].as_str()), (Some("Denver"), Some("Oslo, Norway"), Some("us")));
+    assert_eq!(m.place(&["chosen"]).unwrap()["name"], "Oslo, Norway");
+
+    assert!(m.place(&["at", "95", "0", "Nowhere"]).is_none() && m.place(&["units", "kelvin"]).is_none());
+    assert_eq!(m.place(&[]).unwrap()["name"], "Oslo, Norway", "a refused call changes nothing");
+    assert!(!m.0.join("run").exists(), "the card's own state is left alone");
+}
+
+/// The pill's add-on watches the folder that a change of the place writes in.
+#[test]
+fn the_panel_watches_where_a_change_is_told() {
+    let conf = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/weather.conf")).unwrap();
+    assert!(conf.lines().any(|l| l == "watch = %h/.cache/yggdrasil/weather-place"), "{conf}");
+}

@@ -33,7 +33,7 @@ information about how uncertain the forecast is.
   A model needs at least ~24 scored predictions before its weight changes anything, and
   weights only apply when at least two models qualify. Weight = 1 / (error + 0.5),
   scaled to average 1.
-- **Your place, your choice.** The time zone's main city (the default, offline), a city you
+- **Your place, your choice**, in Settings > General > Weather or on the card in the top bar. The time zone's main city (the default, offline), a city you
   pick (`set-location "City"` uses Open-Meteo's place search; `set-location --coords LAT LON`),
   or Automatic (`locate`): your IP address only, looked up at beaconDB, and nothing while a
   VPN is on (the address would be the VPN server's). No Wi-Fi networks or hardware IDs are
@@ -57,18 +57,13 @@ information about how uncertain the forecast is.
 
     yggdrasil-weather set-location "Your city"      # or: --coords LAT LON [NAME]
     yggdrasil-weather units metric|us
+    yggdrasil-weather place                          # the place and units as JSON (Settings asks this)
     yggdrasil-weather forecast [HOURS]               # table, every 3 hours
     yggdrasil-weather bar                            # one line of Waybar JSON
     yggdrasil-weather record                         # what the hourly timer runs
     yggdrasil-weather score                          # accuracy per model
 
-## Status
+## Known limitations
 
-34 unit tests, including parsing of **real** API responses (saved in `tests/fixtures/`;
-the ensemble and multi-model fixtures were trimmed to a few hours). Run live on Windows
-against the real services at a neutral test point: forecast, bar output, recording and
-the no-location path all worked. Not built on Linux; no PKGBUILD run; the recording
-timer and the bar have never run together; the learning has never seen real history.
-
-Known limitations: no graphical weather window (the bar tooltip and the `forecast` table are the
+No graphical weather window (the bar tooltip and the `forecast` table are the
 display), no NWS alerts, no radar view, and no provider beyond the two above.
