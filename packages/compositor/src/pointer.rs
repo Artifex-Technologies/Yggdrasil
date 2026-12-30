@@ -162,6 +162,14 @@ pub fn arrow(px: u32) -> Picture {
     Picture { w, h, hot: (0, 0), data }
 }
 
+/// Whether a guest's pointer picture is one it may have (guests.rs).
+fn taken(st: &smithay::wayland::compositor::SurfaceData) -> bool {
+    use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+    let hot = st.data_map.get::<CursorImageSurfaceData>().map(|d| d.lock().unwrap().hotspot).unwrap_or_default();
+    let size = st.data_map.get::<RendererSurfaceStateUserData>().and_then(|d| d.lock().unwrap().view()).map(|v| v.dst);
+    size.is_none_or(|z| crate::guests::pointer_taken(z, hot))
+}
+
 /// A program's own cursor surface (wl_pointer.set_cursor): its shared-memory picture at `scale`, with its hotspot. A picture
 /// drawn for another scale is stretched to it (nearest pixel).
 pub fn from_surface(surface: &WlSurface, scale: f64) -> Option<Picture> {
@@ -244,13 +252,24 @@ impl App {
         self.cursor_theme.clone().unwrap_or_else(|| self.cursor.configured.clone())
     }
 
+    /// What the pointer is to look like: as the program under it asked, but for a guest's picture that is too large or lies away
+    /// from the pointer (guests.rs), which could be taken for something of this computer's: the arrow then.
+    fn pointer_as_shown(&self) -> CursorImageStatus {
+        if let CursorImageStatus::Surface(s) = &self.cursor.status {
+            if crate::guests::Guest::of(s).is_some() && !with_states(s, taken) {
+                return CursorImageStatus::default_named();
+            }
+        }
+        self.cursor.status.clone()
+    }
+
     /// The screens the pointer's picture may be drawn on with its hotspot at `at` (`pointer_picture` draws it on each one it
     /// overlaps): the one under it, and any other within the picture's reach, so a pointer near an edge is drawn, and taken
     /// away, on both sides.
     pub fn pointer_screens(&self, at: Point<f64, Logical>) -> Vec<Output> {
         // how far the picture reaches from its hotspot, in logical pixels: a theme's pictures come at up to about twice their
         // size; a program's own is its size plus its hotspot (which may lie outside it)
-        let reach = match &self.cursor.status {
+        let reach = match &self.pointer_as_shown() {
             CursorImageStatus::Hidden => 0.0,
             CursorImageStatus::Named(_) => 2.0 * self.pointer_theme().1 as f64,
             CursorImageStatus::Surface(s) => with_states(s, |st| {
@@ -292,7 +311,7 @@ impl App {
             return None;
         }
         let scale = output.current_scale().fractional_scale();
-        let pic = match self.cursor.status.clone() {
+        let pic = match self.pointer_as_shown() {
             CursorImageStatus::Hidden => return None,
             CursorImageStatus::Surface(s) => Arc::new(from_surface(&s, scale)?),
             CursorImageStatus::Named(icon) => {
@@ -326,7 +345,7 @@ impl App {
         if self.pointer_resting() {
             return "hidden\tresting".into();
         }
-        match &self.cursor.status {
+        match &self.pointer_as_shown() {
             CursorImageStatus::Hidden => "hidden\tprogram".into(),
             CursorImageStatus::Named(icon) => {
                 let (t, s) = self.pointer_theme();

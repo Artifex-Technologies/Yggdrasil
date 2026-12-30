@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::deco::{self, Bar, Hit, Key as BarKey};
 use crate::draw::Fonts;
 use crate::grabs::{ByButton, ByFinger, ByPen, DragGrab, Follow, Move, Resize};
+use crate::guests::{self, Guest};
 use crate::shortcuts::{self, Action, Binding, Mods};
 use crate::switcher;
 use crate::tiling::{self, Profile};
@@ -426,6 +427,9 @@ pub struct App {
     decorated: Vec<WlSurface>,
     decorate_all: bool,
     bar_hover: Option<(WlSurface, Hit)>,
+    /// The guest's window whose tag the pointer is on (guests.rs), and the tags' pictures.
+    tag_hover: Option<WlSurface>,
+    tags: guests::Tags,
     last_click: Option<(Duration, WlSurface)>,
     pub _decoration_state: XdgDecorationState,
     /// Windows, most recently used first (for the switcher).
@@ -588,7 +592,9 @@ pub struct App {
     /// The session's window look (look.rs): border, rounding, shadow, gaps, animations; its pictures per scale; the clock the
     /// animations run on; closing windows still shrinking away.
     pub look: crate::look::Look,
-    art: Vec<(u64, crate::look::Look, std::sync::Arc<crate::look::Art>)>,
+    art: crate::look::ArtCache,
+    /// The same for the windows of Limbo's guests, by their colour (guests.rs).
+    guest_art: HashMap<[u8; 3], crate::look::ArtCache>,
     /// appearance.conf's and panel.conf's stamps as last read (configs.rs)
     look_stamps: [crate::configs::Stamp; 2],
     pub clock: crate::look::Clock,
@@ -1140,11 +1146,20 @@ pub fn full_screen_ahead(w: &Window) -> bool {
     w.toplevel().map_or_else(|| win_has(w, full), |t| t.with_pending_state(|p| p.states.contains(full)))
 }
 
-/// A window's title and app id (for an X11 window: its WM_CLASS class, which is what desktop files match).
+/// Logical pixels in the pixels of a screen, `s` of them for each.
+fn in_px(p: Point<i32, Logical>, s: f64) -> Point<i32, smithay::utils::Physical> {
+    (((p.x as f64) * s).round() as i32, ((p.y as f64) * s).round() as i32).into()
+}
+
+/// A window's title and app id (for an X11 window: its WM_CLASS class, which is what desktop files match). The title of a guest's
+/// window begins with the guest's name (guests.rs).
 pub fn title_app(w: &Window) -> (String, String) {
     match (w.x11_surface(), w.toplevel()) {
         (Some(x), _) => (x.title(), x.class()),
-        (_, Some(t)) => xdg_title_app(t.wl_surface()),
+        (_, Some(t)) => {
+            let (title, app_id) = xdg_title_app(t.wl_surface());
+            (Guest::of(t.wl_surface()).map(|g| g.titled(&title)).unwrap_or(title), app_id)
+        }
         _ => Default::default(),
     }
 }
@@ -1424,6 +1439,8 @@ impl App {
             decorated: vec![],
             decorate_all: std::env::var("YGGDRASIL_COMPOSITOR_DECORATE").map(|v| v == "all").unwrap_or(false),
             bar_hover: None,
+            tag_hover: None,
+            tags: guests::Tags::default(),
             last_click: None,
             _decoration_state: XdgDecorationState::new::<Self>(dh),
             focus_order: vec![],
@@ -1507,6 +1524,7 @@ impl App {
             heads: Default::default(),
             look: crate::look::Look::load(),
             art: vec![],
+            guest_art: HashMap::new(),
             look_stamps: [None, None],
             clock: Default::default(),
             ctm: Default::default(),
@@ -3465,6 +3483,7 @@ impl App {
                 els.into_iter().map(|e| R::Elem::from(crate::look::Clipped::new(e, shape))).collect()
             }
         };
+        let s = cam.s();
         let primary = output == &self.output;
         let layer_els = |renderer: &mut R, layers: &[Layer], out: &mut Vec<R::Elem>| {
             let map = layer_map_for_output(output);
@@ -3490,10 +3509,21 @@ impl App {
                 continue;
             }
             let p = at(held.to_i32_round() + offset).to_i32_round();
-            out.extend(lift(
-                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(renderer, icon, p, scale, 1.0, Kind::Unspecified),
-                p,
-            ));
+            let els =
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(renderer, icon, p, scale, 1.0, Kind::Unspecified);
+            match Guest::of(icon) {
+                Some(g) => {
+                    let all = smithay::desktop::utils::bbox_from_surface_tree(icon, (0, 0));
+                    let room = Rectangle::new(all.loc, (all.size.w.min(guests::ICON_MAX), all.size.h.min(guests::ICON_MAX)).into());
+                    let rect = Rectangle::new(p + in_px(room.loc, s), in_px(room.size.to_point(), s).to_size());
+                    out.extend(
+                        guests::frame(icon, rect, in_px((guests::FRAME, 0).into(), s).x, g.colour, false).into_iter().map(R::Elem::from),
+                    );
+                    let shape = crate::look::Shape { scale, clip: Some((rect, 0)), origin: p, rescale: Scale::from(cam.zoom) };
+                    out.extend(els.into_iter().map(|e| R::Elem::from(crate::look::Clipped::new(e, shape))));
+                }
+                None => out.extend(lift(els, p)),
+            }
         }
         out.extend(self.held_elements(renderer, output));
         if let Some(h) = self.hint.as_mut().filter(|h| h.output == *output) {
@@ -3548,7 +3578,6 @@ impl App {
         let full_front = self.fullscreen_in_front(output);
         layer_els(renderer, if full_front { &[Layer::Overlay][..] } else { &[Layer::Overlay, Layer::Top][..] }, &mut out);
         let now = self.clock.now();
-        let s = cam.s();
         let art = crate::look::art(&mut self.art, &self.look, s);
         // closed windows shrinking away, over the windows
         self.closing.retain(|c| crate::look::closing_place(c, now).is_some());
@@ -3564,6 +3593,7 @@ impl App {
         }
         let front = self.front_window();
         let windows: Vec<Window> = self.space.elements().rev().cloned().collect();
+        let front_full = full_front.then(|| windows.iter().find(|w| self.window_output(w) == *output).cloned()).flatten();
         for w in windows {
             let Some(loc) = self.space.element_location(&w) else { continue };
             let geo = window_geometry(&w);
@@ -3583,6 +3613,21 @@ impl App {
             // anywhere else stops no other window's animation (YGG-144)
             let by_hand = self.by_hand.as_ref() == Some(&w);
             let (rect, alpha) = crate::look::place(&mut wl.borrow_mut(), goal, asked.is_some(), self.look.animate, by_hand, now);
+            let guest = Guest::of_window(&w);
+            if let Some(g) = &guest {
+                // (every screen draws every window: only its own says whether it is in front)
+                let on_its_screen = self.window_output(&w) == *output;
+                out.extend(self.guest_tag(
+                    renderer,
+                    &w,
+                    g,
+                    rect,
+                    &cam,
+                    on_its_screen.then_some(full && front_full.as_ref() == Some(&w)),
+                    full,
+                    now,
+                ));
+            }
             // the controls sit on top of the program's own picture, so they come first in a front-to-back list
             if let (Some(r), Some(surface)) = (self.bar_rect(&w), surface_of(&w)) {
                 let key = self.bar_key(&w, &surface);
@@ -3619,22 +3664,38 @@ impl App {
                 corner - Point::from(((geo.loc.x as f64 * s0).round() as i32, (geo.loc.y as f64 * s0).round() as i32));
             let main: Vec<WaylandSurfaceRenderElement<R>> = match w.toplevel() {
                 Some(t) => {
-                    // its menus (xdg popups) in front, not clipped
+                    let shape = crate::look::Shape { scale: Scale::from(s0), clip: None, origin: corner, rescale: stretch };
+                    // its menus (xdg popups) in front, not clipped (a guest's: each to its own size, in a frame)
                     let mut menus = vec![];
                     // (from the program's own picture: a bar above it is not part of its surface)
                     let own = picture_geometry(&w).loc;
                     for (popup, offset) in PopupManager::popups_for_surface(t.wl_surface()) {
+                        let size = popup.geometry().size;
                         let o = (own + offset - popup.geometry().loc).to_physical_precise_round(s0);
-                        menus.extend(render_elements_from_surface_tree::<R, WaylandSurfaceRenderElement<R>>(
+                        let els = render_elements_from_surface_tree::<R, WaylandSurfaceRenderElement<R>>(
                             renderer,
                             popup.wl_surface(),
                             draw_at + o,
                             s0,
                             alpha,
                             Kind::Unspecified,
-                        ));
+                        );
+                        let Some(g) = &guest else {
+                            menus.extend(els);
+                            continue;
+                        };
+                        let from = own + offset - geo.loc;
+                        let place = crate::look::RectF {
+                            x: rect.x + from.x as f64 * sx,
+                            y: rect.y + from.y as f64 * sy,
+                            w: size.w as f64 * sx,
+                            h: size.h as f64 * sy,
+                        };
+                        let place = place.seen(&cam);
+                        let px = in_px((guests::FRAME, 0).into(), s).x;
+                        out.extend(guests::frame(popup.wl_surface(), place, px, g.colour, false).into_iter().map(R::Elem::from));
+                        out.extend(R::window_elements(self, renderer, els, false, crate::look::Shape { clip: Some((place, 0)), ..shape }));
                     }
-                    let shape = crate::look::Shape { scale: Scale::from(s0), clip: None, origin: corner, rescale: stretch };
                     out.extend(R::window_elements(self, renderer, menus, false, shape));
                     render_elements_from_surface_tree(renderer, t.wl_surface(), draw_at, s0, alpha, Kind::Unspecified)
                 }
@@ -3645,8 +3706,22 @@ impl App {
             // the border in front of the picture, the shadow behind it; neither in full screen nor maximized
             let around = (!square).then(|| {
                 let active = front.as_ref().is_some_and(|f| is_window_of(&w, f));
-                crate::look::deco(renderer, &art, &wl.borrow(), clip.0, active, alpha, &self.look)
+                match &guest {
+                    Some(g) => {
+                        let look = g.look(&self.look);
+                        let art = crate::look::art(self.guest_art.entry(g.colour).or_default(), &look, s);
+                        crate::look::deco(renderer, &art, &wl.borrow(), clip.0, active, alpha, &look)
+                    }
+                    None => crate::look::deco(renderer, &art, &wl.borrow(), clip.0, active, alpha, &self.look),
+                }
             });
+            // a guest's window is never without its frame: there inside its edges, and round one too small for the other
+            if let (Some(g), Some(t)) = (&guest, w.toplevel()) {
+                if around.as_ref().is_none_or(|d| d.strips.is_empty()) {
+                    let px = in_px((guests::FRAME, 0).into(), s).x;
+                    out.extend(guests::frame(t.wl_surface(), clip.0, px, g.colour, square).into_iter().map(R::Elem::from));
+                }
+            }
             let mut back = vec![];
             if let Some(d) = around {
                 out.extend(d.front.into_iter().map(R::Elem::from));
@@ -3667,6 +3742,63 @@ impl App {
             &mut out,
         );
         out
+    }
+
+    /// The tag of a guest's window drawn at `rect` (guests.rs): none while the pointer is on it, and in full screen only for the
+    /// first seconds in front.
+    #[allow(clippy::too_many_arguments)]
+    fn guest_tag<R: Draw>(
+        &mut self,
+        renderer: &mut R,
+        w: &Window,
+        guest: &Guest,
+        rect: crate::look::RectF,
+        cam: &crate::look::Camera,
+        in_front: Option<bool>,
+        full: bool,
+        now: Duration,
+    ) -> Option<R::Elem>
+    where
+        R::TextureId: Send + Clone + 'static,
+    {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let surface = surface_of(w)?;
+        if let Some(since) = in_front.and_then(|front| guests::full_since(&surface, front, now)) {
+            if since == now {
+                // one more frame when its time is over
+                let _ = self.loop_handle.insert_source(Timer::from_duration(guests::TAG_FULL), |_, _, app| {
+                    app.wake();
+                    TimeoutAction::Drop
+                });
+            }
+        }
+        if !self.tag_shown(&surface, full, now) || self.tag_hover.as_ref() == Some(&surface) {
+            return None;
+        }
+        let fonts = self.fonts.as_ref()?;
+        let at =
+            Rectangle::new((rect.x.round() as i32, rect.y.round() as i32).into(), (rect.w.round() as i32, rect.h.round() as i32).into());
+        let r = guests::tag_rect(fonts, &guest.name, at);
+        let s = cam.s();
+        let px = switcher::art_px(r.size, s);
+        let buf = self.tags.picture(fonts, guest, s);
+        let src = Rectangle::from_size((px.0 as f64, px.1 as f64).into());
+        let size = if cam.zoom == 1.0 { r.size } else { r.size.to_f64().upscale(cam.zoom).to_i32_round() };
+        switcher::picture_element(renderer, crate::look::RectF::of(r).seen(cam).loc, buf, src, size).map(R::Elem::from)
+    }
+
+    /// Whether the tag of a guest's window has its time: always but in full screen.
+    fn tag_shown(&self, surface: &WlSurface, full: bool, now: Duration) -> bool {
+        !full || guests::shown_since(surface).is_some_and(|t| now.saturating_sub(t) < guests::TAG_FULL)
+    }
+
+    /// The guest's window whose tag is at `pos`, when nothing lies over it there.
+    fn tag_at(&self, pos: Point<f64, Logical>) -> Option<WlSurface> {
+        let w = self.under(pos)?.window()?.clone();
+        let guest = Guest::of_window(&w)?;
+        let shown =
+            Rectangle::new(self.space.element_location(&w)?, window_geometry(&w).size.to_f64().upscale(self.fit_scale(&w)).to_i32_round());
+        guests::tag_rect(self.fonts.as_ref()?, &guest.name, shown).to_f64().contains(pos).then(|| surface_of(&w)).flatten()
     }
 
     /// The window whose border shows the accent: the one with the keyboard, or, while a panel has it (the start menu), the one
@@ -4160,7 +4292,7 @@ impl App {
 
     /// The pointer moved to `pos` (in the space's coordinates): input, so it shows again if it was resting. Only the screens
     /// it left and reached are drawn again, unless something that shows elsewhere follows it: a grab (a window resized), a
-    /// drag, a window being moved, the magnifier, or a window bar's hover changing.
+    /// drag, a window being moved, the magnifier, or a window bar's hover changing (a guest's tag's, too).
     pub fn pointer_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         if self.waits(None) {
             return self.later(move |app| app.pointer_to(pos, time));
@@ -4174,7 +4306,7 @@ impl App {
     pub fn pointer_goes(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         self.idle_state.notify_activity(&self.seat);
         let mut screens = self.pointer_screens(self.pointer_location);
-        let hover = self.bar_hover.clone();
+        let hover = (self.bar_hover.clone(), self.tag_hover.clone());
         self.pointer_motion_seen();
         self.motion(pos, time, true);
         let wide = self.pointer.is_grabbed()
@@ -4182,7 +4314,7 @@ impl App {
             || self.finger_drag.is_some()
             || self.by_hand.is_some()
             || self.zoom != 1.0
-            || hover != self.bar_hover;
+            || hover != (self.bar_hover.clone(), self.tag_hover.clone());
         if wide {
             self.wake();
         } else {
@@ -4390,6 +4522,7 @@ impl App {
         if hover != self.bar_hover {
             self.bar_hover = hover;
         }
+        self.tag_hover = self.tag_at(pos);
         let under = self.pointer_target();
         let on_program = under.is_some();
         let held = pointer.is_grabbed() || self.pen.holds();

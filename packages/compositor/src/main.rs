@@ -31,6 +31,7 @@ mod filter;
 mod frametimes;
 mod gestures;
 mod grabs;
+mod guests;
 mod headless;
 mod icons;
 mod input;
