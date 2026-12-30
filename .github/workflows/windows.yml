@@ -1,0 +1,26 @@
+# The apps' look (packages/yggdrasil-ui, with packages/yggdrasil-conf below it) builds on Windows, where Icarus uses it. Only when one of
+# the two changes: tests/file_names.sh in checks.yml sees to it for every change that Windows can check the repository out.
+name: windows
+on:
+  push:
+    branches: [main]
+    paths: ["packages/yggdrasil-ui/**", "packages/yggdrasil-conf/**", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["packages/yggdrasil-ui/**", "packages/yggdrasil-conf/**", ".github/workflows/windows.yml"]
+# the token can read the repository and nothing else
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      # (the libraries alone: their tests are the desktop's and run in checks.yml)
+      - name: The settings
+        run: cargo +stable clippy --locked --manifest-path packages/yggdrasil-conf/Cargo.toml -- -D warnings
+      - name: The look
+        run: cargo +stable clippy --locked --manifest-path packages/yggdrasil-ui/Cargo.toml -- -D warnings

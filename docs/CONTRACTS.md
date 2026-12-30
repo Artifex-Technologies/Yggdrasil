@@ -417,6 +417,11 @@ eframe/egui 0.38, so a program moving its pin to a commit with 0.38 moves to efr
 `packages/yggdrasil-ui/Cargo.toml`). `fonts::install` and every reload of the fonts set the context's font providers to
 yggdrasil-ui's own (Chinese, Japanese, Korean and Arabic from the installed Noto fonts, looked up only when such a letter is
 drawn), in place of eframe's.
+
+It also builds for Windows (`.github/workflows/windows.yml`), with the look, the title bar, the controls and tables. There it reads no
+settings, writes none and starts no program: a window has the built-in settings and egui's own fonts. The modules `contained`, `dnd`,
+`privacy_prefs`, `single`, `sysicon`, `touchmove` and `winsize` are not there. For the same reason no file in this repository has a name
+that Windows does not allow (`tests/file_names.sh`): Cargo fetches all of it.
 Used by: Icarus (`crates/icarus-app`), Saga (Notes, its own repository), and every egui app here.
 
 ### The compositor's headless mode and control socket (`yggdrasil-compositor --headless`)

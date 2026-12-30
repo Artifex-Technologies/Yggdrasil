@@ -328,8 +328,15 @@ sandbox() {
     else
         # made-up graphics instead of the real ones (tests/screenshots/drm: the processor's UHD Graphics 630 and a GeForce RTX
         # 2080 Ti, whose numbers come from the stand-ins for nvidia-smi and NVML: /dev has no NVIDIA nodes, so the real ones
-        # find nothing) and an Intel Core i9-9900K
-        args+=(--ro-bind "$data/drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo)
+        # find nothing) and an Intel Core i9-9900K. The kernel names a card's folder with colons, 0000:01:00.0, which no file may
+        # have on Windows: the repository has underscores there
+        drm=$(mktemp -d)
+        trap 'rm -rf "$drm"' EXIT
+        cp -a "$data/drm/." "$drm"
+        local f
+        for f in "$drm"/.pci/*; do mv "$f" "$drm/.pci/$(basename "$f" | tr _ :)"; done
+        for f in "$drm"/*/device; do ln -sfn "$(readlink "$f" | tr _ :)" "$f"; done
+        args+=(--ro-bind "$drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo)
     fi
     bwrap "${args[@]}" --setenv PATH /usr/bin --setenv OUT /run/ygg/out --setenv ONLY "$only" --setenv REPO /run/ygg/src \
         /usr/bin/bash /run/ygg/src/scripts/screenshots.sh --inside "$machine"

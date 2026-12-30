@@ -260,6 +260,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
+      - name: Windows can check out every file
+        run: tests/file_names.sh
       - name: Package recipes parse
         run: |
           useradd -m ci && chown -R ci "$GITHUB_WORKSPACE"

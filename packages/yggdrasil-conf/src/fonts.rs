@@ -233,6 +233,7 @@ pub fn load() -> Prefs {
 
 /// Writes `p` to `path` whole (a new file renamed over the old one; the folder is made when missing), or removes the file when
 /// `p` sets nothing. Never writes through a link: the rename replaces the name itself.
+#[cfg(unix)]
 pub fn save_to(path: &Path, p: &Prefs) -> std::io::Result<()> {
     match render(p) {
         None => match std::fs::remove_file(path) {
@@ -259,6 +260,7 @@ pub fn save_to(path: &Path, p: &Prefs) -> std::io::Result<()> {
 }
 
 /// Your own choice (Settings > Appearance > Fonts).
+#[cfg(unix)]
 pub fn save_user(p: &Prefs) -> std::io::Result<()> {
     save_to(&user_path(), p)
 }
@@ -278,7 +280,10 @@ pub fn signature_of(paths: &[PathBuf]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for p in paths {
         match std::fs::metadata(p) {
+            #[cfg(unix)]
             Ok(m) => (m.len(), m.modified().ok(), std::os::unix::fs::MetadataExt::ino(&m)).hash(&mut h),
+            #[cfg(not(unix))]
+            Ok(m) => (m.len(), m.modified().ok()).hash(&mut h),
             Err(_) => 0u8.hash(&mut h),
         }
     }
