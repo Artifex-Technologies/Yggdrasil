@@ -14,6 +14,7 @@ mod apps;
 mod appwatch;
 mod assist;
 mod assistant;
+mod barkeys;
 mod barplan;
 mod bus;
 mod calendar;
@@ -191,6 +192,8 @@ enum BusMsg {
     AskKey(bool),
     ToggleCalendar,
     FylgjaSection(u32),
+    /// Win + B: the keyboard goes to the pop-ups, the dock and the bar (barkeys.rs).
+    Keys,
     /// Ctrl tapped on its own (Find my mouse), and Win + / (the shortcuts card).
     CursorTap,
     ToggleShortcuts,
@@ -253,6 +256,12 @@ impl PanelBus {
     /// Open Fylgja on a section (0 Controls, 1 Today, 2 Stats, 3 Notifications, 4 Wallpaper, 5 Power), or close it.
     fn show_fylgja(&self, section: u32) {
         let _ = self.0.send(BusMsg::FylgjaSection(section));
+    }
+
+    /// The keyboard goes to the desktop's own parts: a pop-up when there is one, else the dock or taskbar, else the bar; again: to the
+    /// next of them.
+    fn keyboard(&self) {
+        let _ = self.0.send(BusMsg::Keys);
     }
 
     /// Ctrl was tapped on its own (the compositor's release bind): two taps in a row put a spotlight on the pointer.
@@ -626,6 +635,9 @@ struct State {
     key_row: Option<trayui::RowAct>,
     /// The app whose menu was asked for in the arrow's list: it goes on with the keyboard, which the list had.
     menu_from_list: Option<String>,
+    /// The keyboard is on a pop-up, the dock, the taskbar or the bar (barkeys.rs), and the menu that was opened from there with a key.
+    keys: Option<barkeys::At>,
+    keys_menu: Option<String>,
     tray_tx: Option<calloop::channel::Sender<tray::TrayMsg>>,
     /// The menu entries of the tray icons a bar add-on stands in for, as its card's buttons, by the icon's key (an empty
     /// list: asked for and not read yet).
@@ -1195,6 +1207,7 @@ impl State {
         let Some(cursor) = zones::cursor() else { return };
         let peeking = self.dock_peek.is_some();
         let want = shell::dock_peeks(edge, (x as f32, y as f32, w as f32, h as f32), reach, (cursor.0 as f32, cursor.1 as f32), peeking)
+            || (peeking && self.keys.is_some())
             || (self.windows_layout() && (self.popup.is_some() || self.bar_move.is_some()))
             || (!self.windows_layout() && peeking && (self.popup.is_some() || self.dock_press.is_some()));
         match (peeking, want) {
@@ -1737,7 +1750,9 @@ impl State {
         layer.set_size(want.0, want.1);
         layer.set_exclusive_zone(if self.dock_peek.is_some() || self.model.conf.dock_autohide { 0 } else { zone });
         layer.set_margin(margin.0, margin.1, margin.2, margin.3);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // (a dock that gets another size while the keyboard is on it keeps it)
+        let keys = self.keys_at().is_some_and(|i| self.surfs[i].kind == Kind::Dock);
+        layer.set_keyboard_interactivity(if keys { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None });
     }
 
     fn toggle_calendar(&mut self) {
@@ -3360,7 +3375,9 @@ impl State {
             return;
         }
         // it stays while a reply is typed into it, or the pointer holds it (`let_toasts_go` then)
-        if self.reply.as_ref().is_some_and(|r| r.id == id && r.typing) || self.toasts.held(id, self.toast_held) {
+        // (nor while the keyboard is on the pop-ups)
+        let keys = self.keys_at().is_some_and(|i| self.surfs[i].kind == Kind::Toast);
+        if keys || self.reply.as_ref().is_some_and(|r| r.id == id && r.typing) || self.toasts.held(id, self.toast_held) {
             return;
         }
         self.toasts.time_up(id, &self.model.notifs);
@@ -3425,7 +3442,12 @@ impl State {
     /// and then on demand: a click on a window takes it back as from any window. Given back, the compositor returns it to the
     /// window that had it.
     fn toast_keyboard(&mut self, on: bool) {
-        let Some(s) = self.surfs.iter().find(|s| s.kind == Kind::Toast) else { return };
+        if let Some(s) = self.surfs.iter().find(|s| s.kind == Kind::Toast) {
+            self.surf_keyboard(s, on);
+        }
+    }
+
+    fn surf_keyboard(&self, s: &Surf, on: bool) {
         let Some(layer) = &s.layer else { return };
         if on {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
@@ -3436,6 +3458,172 @@ impl State {
         }
         s.wl.commit();
         let _ = self.conn.flush();
+    }
+
+    /// The surface the keyboard is on (barkeys.rs).
+    fn keys_at(&self) -> Option<usize> {
+        let at = self.keys.as_ref()?;
+        self.surfs.iter().position(|s| s.id == at.surf)
+    }
+
+    /// The parts the keyboard goes to, in this order: the pop-ups, the dock or taskbar, and the bar, on the screen that is in use
+    /// where there are several.
+    fn keys_parts(&self) -> Vec<usize> {
+        let here = self.focused_output().or_else(|| self.dock_output());
+        let find = |of: fn(Kind) -> bool| {
+            let all = || self.surfs.iter().enumerate().filter(|(_, s)| of(s.kind));
+            all().find(|(_, s)| Some(s.output) == here).or_else(|| all().next()).map(|(i, _)| i)
+        };
+        let kinds: [fn(Kind) -> bool; 3] =
+            [|k| k == Kind::Toast, |k| matches!(k, Kind::Dock | Kind::Taskbar), |k| matches!(k, Kind::Bar { .. })];
+        kinds.into_iter().filter_map(find).collect()
+    }
+
+    /// Win + B: the keyboard goes to the first part there is, or from the one it is on to the next.
+    fn keys_start(&mut self) {
+        if self.keys_at().is_some() {
+            self.keys_part(false);
+            return;
+        }
+        if self.popup.is_some() {
+            self.close_popup();
+        }
+        self.reply_leave();
+        // a dock or taskbar that hides comes out, and stays while the keyboard is on it (`check_dock_peek`)
+        let there = self.surfs.iter().any(|s| matches!(s.kind, Kind::Dock | Kind::Taskbar));
+        let may = |o: &u32| !self.windows_layout() || !self.covered.contains(o);
+        if let Some(out) = self.dock_output().filter(|o| !there && may(o)) {
+            self.dock_peek = Some((out, None));
+            self.build_surfaces();
+        }
+        if let Some(i) = self.keys_parts().first() {
+            self.keys_go(*i);
+        }
+    }
+
+    fn keys_part(&mut self, back: bool) {
+        let parts = self.keys_parts();
+        let Some(at) = self.keys_at().and_then(|i| parts.iter().position(|p| *p == i)) else { return };
+        self.keys_go(parts[(at + if back { parts.len() - 1 } else { 1 }) % parts.len()]);
+        if let Some(k) = self.keys.as_mut().filter(|_| back) {
+            k.place = usize::MAX; // from behind: its last one
+        }
+    }
+
+    fn keys_go(&mut self, i: usize) {
+        let old = self.keys_at().filter(|o| *o != i);
+        // (first, so that the old surface's leaving is not the end of it)
+        self.keys = Some(barkeys::At::new(self.surfs[i].id));
+        self.surf_keyboard(&self.surfs[i], true);
+        if let Some(o) = old {
+            self.surf_keyboard(&self.surfs[o], false);
+            self.relight(o);
+        }
+        self.dirty = true;
+    }
+
+    /// The keyboard goes back to the window that had it.
+    fn keys_end(&mut self) {
+        if let Some(i) = self.keys_at() {
+            self.surf_keyboard(&self.surfs[i], false);
+            self.relight(i);
+        }
+        if self.keys.take().is_some() {
+            self.dirty = true;
+            self.let_toasts_go();
+        }
+    }
+
+    /// What the keys stop at on surface `i`, in order.
+    fn keys_stops(&self, i: usize) -> Vec<Action> {
+        use barkeys::Along;
+        let c = &self.model.conf;
+        let down = match self.surfs[i].kind {
+            Kind::Dock => c.dock_pos.vertical(),
+            Kind::Taskbar => c.taskbar_edge.vertical(),
+            Kind::Toast => return barkeys::stops(&self.surfs[i].hits, Along::Cards),
+            _ => false,
+        };
+        barkeys::stops(&self.surfs[i].hits, if down { Along::Down } else { Along::Across })
+    }
+
+    /// After the surfaces were drawn: the keyboard stands on something that is there. Its surface may be new, or what it was on went.
+    fn keys_follow(&mut self) {
+        let Some(at) = self.keys.clone() else { return };
+        let Some(i) = self.keys_at() else {
+            self.keys = None;
+            return;
+        };
+        let stops = self.keys_stops(i);
+        let place = match at.on.as_ref().and_then(|on| stops.iter().position(|a| a == on)) {
+            Some(place) => place,
+            None if stops.is_empty() => return,
+            None => at.place.min(stops.len() - 1),
+        };
+        let now = barkeys::At { surf: at.surf, on: Some(stops[place].clone()), place };
+        if now != at {
+            // (one that has just come out was not on the screen when it asked for the keyboard)
+            if at.on.is_none() {
+                self.surf_keyboard(&self.surfs[i], true);
+            }
+            self.keys = Some(now);
+            self.relight(i);
+            self.dirty = true;
+        }
+    }
+
+    /// A key (pressed at `at`) with the keyboard on a pop-up, the dock or the bar.
+    fn keys_key(&mut self, key: u32, shift: bool, at: Instant) {
+        let (Some(i), Some(now)) = (self.keys_at(), self.keys.clone()) else { return };
+        let stops = self.keys_stops(i);
+        match barkeys::step(key, shift, now.place, stops.len()) {
+            barkeys::Step::To(place) => {
+                self.keys = stops.get(place).map(|on| barkeys::At { on: Some(on.clone()), place, ..now });
+                self.relight(i);
+                self.dirty = true;
+            }
+            barkeys::Step::Part { back } => self.keys_part(back),
+            barkeys::Step::Press => self.keys_press(i, now.on, false, at),
+            barkeys::Step::Menu => self.keys_press(i, now.on, true, at),
+            barkeys::Step::Leave => self.keys_end(),
+            barkeys::Step::Nothing => {}
+        }
+    }
+
+    /// Presses what the keyboard is on, or opens its menu, as the pointer's left and right buttons do.
+    fn keys_press(&mut self, i: usize, on: Option<Action>, menu: bool, at: Instant) {
+        let Some(h) = on.and_then(|on| self.surfs[i].hits.iter().position(|h| h.action == on)) else { return };
+        let hit = self.surfs[i].hits[h].clone();
+        // a question takes a key as it takes a click: only once it could be read where it is
+        if notify::toast_part(&hit.action).is_some_and(|part| !self.takes(i, &part, at)) {
+            return;
+        }
+        let out = self.surfs[i].output;
+        let along = (hit.rect.0 + hit.rect.2 / 2.0) / self.scale_of(&self.surfs[i]);
+        let app = self.dock_item_at(i, Some(h));
+        if menu && app.is_none() && !matches!(hit.action, Action::Workspace(_) | Action::Desktops | Action::Tray(_)) {
+            return;
+        }
+        self.keys_end();
+        self.click_output = Some(out);
+        match hit.action {
+            Action::Tray(key) => self.tray_click(&key, if menu { "ContextMenu" } else { "Activate" }, along),
+            action if !menu => self.click(action),
+            action => {
+                // (the menu has the keyboard, which a menu opened with the pointer leaves to the window)
+                let key = match (&action, &app) {
+                    (_, Some((id, _))) => format!("dock:{id}"),
+                    (Action::Workspace(w), _) => format!("ws:{w}"),
+                    _ => format!("ws:{}", self.model.status.current),
+                };
+                (self.menu_from_list, self.keys_menu) = (Some(key.clone()), Some(key));
+                match (action, app) {
+                    (_, Some((id, along))) => self.open_dock_menu(&id, along, out),
+                    (Action::Workspace(w), _) => self.open_workspace_menu(w, along, out),
+                    _ => self.open_workspace_menu(self.model.status.current, along, out),
+                }
+            }
+        }
     }
 
     /// The reply field of pop-up `id` was clicked: typing goes there (what was typed before is kept).
@@ -4937,6 +5125,11 @@ impl State {
             return;
         }
         let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
+        // a pop-up, the dock or the bar
+        if self.keys.is_some() {
+            self.keys_key(key, shift, at);
+            return;
+        }
         // a reply field in the notification list
         if let Some(id) = self.model.notifs.typing() {
             if self.list_reply_key(id, key, at) {
@@ -4988,7 +5181,9 @@ impl State {
             self.close_popup(); // Escape
             return;
         }
-        if matches!(&self.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys()) {
+        let from_keys =
+            |mode: &trayui::TrayMode| matches!(mode, trayui::TrayMode::Menu { key, .. } if self.keys_menu.as_ref() == Some(key));
+        if matches!(&self.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys() || from_keys(&p.mode)) {
             self.row_key(key, shift);
             return;
         }
@@ -5091,6 +5286,7 @@ impl State {
         {
             self.close_popup();
         }
+        self.keys_follow();
         // what a screen reader is told follows what was drawn (it sends only what changed)
         self.a11y_sync();
     }
@@ -5332,7 +5528,7 @@ impl State {
         k.add((surf.kind, size, scales, surf.w, surf.h, m.dark, tones::in_use()));
         // (high contrast and reduce motion are among the settings)
         k.add((paint::accent(255), paint::night_accent(255), self.assets.fonts.id, self.assets.icons.id, surf.drawn.icons, &m.conf));
-        k.add(self.under(surf));
+        k.add((self.under(surf), self.keys_on(surf)));
         match surf.kind {
             Kind::Confirm => _ = k.add((self.confirm, self.confirm_at, surf.hover)),
             Kind::Finder => _ = k.add(self.finder.as_ref().map(|f| (f.x, f.y, self.now.at.saturating_duration_since(f.start)))),
@@ -5347,6 +5543,11 @@ impl State {
             Kind::Identify(_) | Kind::TaskbarDrop | Kind::AutohideEdge | Kind::Wallpaper => {}
         }
         key.done()
+    }
+
+    /// What the keyboard is on, on this surface.
+    fn keys_on(&self, surf: &Surf) -> Option<&Action> {
+        self.keys.as_ref().filter(|k| k.surf == surf.id)?.on.as_ref()
     }
 
     fn popup_key(&self, k: &mut drawn::Key, meanwhile: &fylgja::Meanwhile) {
@@ -5656,6 +5857,23 @@ impl State {
                 shell::paint_dock(pix, s, &self.model, &items, &layout, &self.assets.fonts, &mut self.assets.icons, hover)
             }
         };
+        if let Some(hit) = self.keys_on(&self.surfs[i]).and_then(|on| hits.iter().find(|h| h.action == *on)) {
+            // (the notch is black in both styles)
+            let c = if hit.action == Action::Notch { paint::night_accent(255) } else { paint::accent(255) };
+            match (&hit.action, kind) {
+                // round what is lit under the pointer: an icon at the dock's end takes clicks up to the end
+                (Action::Dock(id), Kind::Dock) => {
+                    let (items, layout) = self.dock_layout(self.surfs[i].output);
+                    let place = layout.places().find(|(_, item)| items[*item].app_id == *id).map(|(place, _)| place);
+                    if let Some(place) = place {
+                        let (x, y, w, h) = layout.tile(place);
+                        barkeys::ring(pix, s, (x * s, y * s, w * s, h * s), 12.0 * s, c);
+                    }
+                }
+                (Action::ToastButton(..), _) => barkeys::ring(pix, s, hit.rect, hit.rect.3 / 2.0, c),
+                _ => barkeys::ring(pix, s, hit.rect, 8.0 * s, c),
+            }
+        }
         hits
     }
 
@@ -5734,7 +5952,9 @@ impl State {
             let open = menu.as_ref().is_some_and(|m| m.key == foldlist::MENU);
             foldlist::arrow(&self.rows_behind(s.id), &self.model, open)
         });
+        let on = self.keys.as_ref().and_then(|k| k.on.clone());
         let Some(a) = self.a11y.as_mut() else { return };
+        a.on = on;
         let mut parts: Vec<(a11y::Part, Vec<Hit>)> = vec![];
         for s in &self.surfs {
             let part = match s.kind {
@@ -6555,6 +6775,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                 if state.repeat.map(|r| r.0) == Some(key) =>
             {
                 state.repeat = None;
+            }
+            // the keyboard went from where Win + B had put it: to a window, or to what was opened there
+            wl_keyboard::Event::Leave { surface, .. } if state.surf_index(&surface).is_some_and(|i| state.keys_at() == Some(i)) => {
+                state.keys_end();
             }
             // the keyboard went from the pop-ups to a window (a click on it): typing no longer goes to the reply field
             wl_keyboard::Event::Leave { surface, .. } if state.surf_index(&surface).is_some_and(|i| state.surfs[i].kind == Kind::Toast) => {
@@ -7578,6 +7802,8 @@ fn main() {
         toasts_stale: false,
         list_shown: false,
         reply: None,
+        keys: None,
+        keys_menu: None,
         tray_hits: vec![],
         key_row: None,
         menu_from_list: None,
@@ -7698,6 +7924,7 @@ fn main() {
                     }
                     BusMsg::ToggleCalendar => st.toggle_calendar(),
                     BusMsg::FylgjaSection(n) => st.show_fylgja_section(n as usize),
+                    BusMsg::Keys => st.keys_start(),
                     BusMsg::CursorTap => st.cursor_tap(),
                     BusMsg::Identify(list) => st.show_identify(&list),
                     BusMsg::ToggleQuick => st.toggle_quick(),

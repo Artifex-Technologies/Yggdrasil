@@ -62,8 +62,8 @@ notch or over another, everything on the bar or in the list), `foldlist.rs` (the
 finger and keys, `a_crowded_bar_keeps_the_sign_and_lists_the_rest`, `a_crowded_taskbar_keeps_the_sign_and_lists_the_rest` and
 `a_tiling_screens_bar_shows_the_sign` (`packages/compositor/tests/apps.rs`).
 
-Known limitations: no key opens the list, since the bar itself takes no keyboard (a screen reader's click does open it). An add-on
-that has only a text, such as Agents, cannot get smaller and goes behind the arrow at once.
+With the keyboard, Win + B leads to the arrow (below). Known limitation: an add-on that has only a text, such as Agents, cannot get
+smaller and goes behind the arrow at once.
 
 ## Apps and icons appear at once
 
@@ -397,6 +397,26 @@ only a small pop-up with the question ("Delete N items for good? This cannot be 
 empty, Cancel deletes nothing. It works with no Minos open. The icon and its menu are about the home trash only: what was deleted
 on another drive lies in that drive's trash, which Minos shows. The words follow the layout (**Empty Recycle Bin** in the
 Windows-style layout, which has no trash icon on its taskbar; Minos still words its button and tab that way).
+
+## The keyboard on the pop-ups, the dock and the bar
+
+**Win + B** (`yggdrasil-panelctl keyboard`) moves the keyboard to the newest pop-up when there is one, else to the dock or the taskbar, else to
+the bar; again, it goes to the next of them. A ring in the accent colour is round what it is on.
+
+| Key | What it does |
+| --- | --- |
+| Tab, Shift + Tab | the next or previous button, and from the last one on to the next part |
+| the arrows, Home, End | another button of the same part |
+| Enter, Space | presses it, as a click does |
+| Menu, Shift + F10 | its menu, as a right click opens (an app in the dock, a desktop, a tray icon) |
+| Escape | the keyboard goes back to the window that had it |
+
+What can be reached is what can be clicked (`Surf::hits`), so a new button needs nothing of its own. A question (Allow, Deny) takes a
+key on the same terms as a click: not before it could be read where it is. A pop-up stays for as long as the keyboard is on it, and a
+dock or taskbar that hides comes out for it. A click on a window takes the keyboard back. A screen reader is told what the
+keyboard is on. `barkeys.rs` says where a key leads; `the_dock_and_the_bar_with_the_keyboard_alone`,
+`a_hidden_dock_comes_out_for_the_keyboard` and `a_question_is_answered_with_the_keyboard_alone` (`packages/compositor/tests/apps.rs`
+and `apps/dock_keys.rs`) check it with the real panel.
 
 ## The dock with a finger
 
