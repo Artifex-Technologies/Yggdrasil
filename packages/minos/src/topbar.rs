@@ -518,8 +518,12 @@ impl PropsDlg {
                                 row(ui, "Contains", contains);
                             }
                             row(ui, "Location", self.location.clone());
-                            row(ui, "Created", f.created.map(fmt_time).unwrap_or_else(|| "Not recorded by this drive".into()));
-                            row(ui, "Modified", f.modified.map(fmt_time).unwrap_or_default());
+                            row(
+                                ui,
+                                "Created",
+                                f.created.map(minos_core::fmt::local).unwrap_or_else(|| "Not recorded by this drive".into()),
+                            );
+                            row(ui, "Modified", f.modified.map(minos_core::fmt::local).unwrap_or_default());
                             row(ui, "Permissions", format!("{}\n{}", f.mode, f.access));
                             row(ui, "Owner", f.owner.clone());
                         }
