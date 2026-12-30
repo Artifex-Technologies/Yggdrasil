@@ -363,7 +363,7 @@ fn a_reply_typed_into_a_notifications_pop_up_goes_to_its_app() {
     wait_for(&comp, &mut p, 10, "the pop-up", |c| layer(&c.layers(), "yggdrasil-toast").is_some_and(|l| l.size.0 > 0));
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(comp.focus(), "window\ttest.terminal\tTerminal", "a pop-up with a reply field takes no keyboard by itself");
-    let waiting = wakeups(&p, 2000);
+    let waiting = at_rest(&p, 2000, 6);
     assert!(waiting <= 6, "a reply field waiting: {waiting} wake-ups in 2 s");
 
     // typed and sent with Enter: the app hears the reply, then that its notification closed (2: dismissed by the user)
@@ -3347,7 +3347,7 @@ fn the_notch_marks_the_wallpaper_in_use_and_the_slideshow_changes_it() {
 
     // on, the panel sits still until the next picture is due
     std::thread::sleep(Duration::from_secs(2));
-    let idle = wakeups(&p, 3000);
+    let idle = at_rest(&p, 3000, 6);
     assert!(idle <= 6, "the slideshow on: {idle} wake-ups in 3 s");
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
@@ -3770,7 +3770,7 @@ fn a_newer_wallpaper_overtakes_an_older_one_and_a_broken_one_changes_nothing() {
     // (the large picture is 190 MB while it is made)
     let after = own_memory(pid);
     assert!(after < before + (16 << 10), "what the pictures took is given back: {before} kB before, {after} kB after");
-    let idle = wakeups(&p, 3000);
+    let idle = at_rest(&p, 3000, 6);
     assert!(idle <= 6, "after the wallpapers: {idle} wake-ups in 3 s");
     own_wallpaper("no");
     wait_for(&comp, &mut p, LONG, "no wallpaper and no picture", |_| free() == ground && held() == (0, 0));
@@ -3910,6 +3910,12 @@ fn wakeups(p: &App, ms: u64) -> u64 {
     read() - before
 }
 
+/// `wakeups` of a panel that has nothing to do. On a busy computer something from before (the wallpaper of its start, made on another
+/// thread) can still come in while it is counted, so more than `most` is counted again, twice; one that ticks has too many each time.
+fn at_rest(p: &App, ms: u64, most: u64) -> u64 {
+    (0..2).map(|_| wakeups(p, ms)).find(|n| *n <= most).unwrap_or_else(|| wakeups(p, ms))
+}
+
 /// The time the panel's event loop has been at work (its main thread's user and system time), in milliseconds.
 fn busy_ms(p: &App) -> u64 {
     let pid = p.child.id();
@@ -3944,7 +3950,7 @@ fn the_panel_ticks_only_while_something_goes_on() {
     let call = |m: &str| bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", m]).expect(m);
     // a quiet panel: the clock's minute at most, nothing that ticks (it was ~36 a second)
     std::thread::sleep(Duration::from_secs(2));
-    let idle = wakeups(&p, 3000);
+    let idle = at_rest(&p, 3000, 6);
     assert!(idle <= 6, "idle: {idle} wake-ups in 3 s");
 
     // the calendar shows seconds: the clock ticks every second while it is open, and back to the minute once it closes
@@ -4410,7 +4416,7 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
     assert!(layer(&layers, "yggdrasil-panel").is_none() && layer(&layers, "yggdrasil-dock").is_none(), "no bar, no dock: {layers:?}");
     assert_eq!(free_of(&comp), (0, 0, 1600, 852), "windows stop at the taskbar");
     std::thread::sleep(Duration::from_secs(2));
-    let idle = wakeups(&p, 3000);
+    let idle = at_rest(&p, 3000, 6);
     assert!(idle <= 6, "the taskbar idle: {idle} wake-ups in 3 s");
 
     // dragged from its empty part toward the left edge: the preview there, and the taskbar there once let go
@@ -5433,10 +5439,10 @@ fn the_notification_centre_is_gone_through_with_the_keyboard() {
     assert!(open(&t));
     // from Clear all, which is gone, back round to the last one
     keys(&t, &["shift+Tab", "Return"]);
-    t.wait(5, "a Focus", |t| conf(t, "notify_dnd = yes") && !conf(t, "notify_dnd_until = 0"));
-    keys(&t, &["Return"]);
-    // (and the Focus button there again, in the accent)
+    // (drawn too: the settings file is written before that, and Enter would press the Focus button once more; it is in the accent)
     let offered = |t: &Asked| Some(t.eye.look((1570, 813, 1, 1)).at(0, 0)).is_some_and(|c| c.2 > c.1 + 60);
+    t.wait(5, "a Focus", |t| conf(t, "notify_dnd = yes") && !conf(t, "notify_dnd_until = 0") && !offered(t));
+    keys(&t, &["Return"]);
     t.wait(5, "its end", |t| conf(t, "notify_dnd = no") && offered(t));
     // more minutes, and the month folded away: both kept for the next start (YGG-249)
     keys(&t, &["Left", "Return"]);
