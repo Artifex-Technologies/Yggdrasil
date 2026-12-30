@@ -17,6 +17,7 @@ use crate::apps::App;
 use crate::centre::CAct;
 use crate::fylgja::{self, FAct};
 use crate::notify::{NAct, On};
+use crate::reminders::{self, Act};
 use crate::shell::{self, Action, Hit, Model, StartAct, StartFocus};
 use crate::startmenu::{self, StartState};
 
@@ -64,6 +65,7 @@ const MENU: NodeId = NodeId(8);
 const CENTRE: NodeId = NodeId(9);
 const QUICK: NodeId = NodeId(10);
 const STATS: NodeId = NodeId(11);
+const TODAY: NodeId = NodeId(16);
 const LEAVING: NodeId = NodeId(12);
 const LEFT: NodeId = NodeId(13);
 const START: NodeId = NodeId(14);
@@ -571,12 +573,28 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
         nodes.push((STATS, part_node(Role::Group, "Fylgja, Stats", vec![id], false)));
         kids.push(STATS);
     }
+    if m.notch_tab == Some(fylgja::TODAY) {
+        let parts = today(m);
+        let ids = parts.iter().map(|(id, _, _)| *id).collect();
+        for (id, node, action) in parts {
+            nodes.push((id, node));
+            table.insert(id.0, action);
+        }
+        nodes.push((TODAY, part_node(Role::Group, "Fylgja, Today", ids, false)));
+        kids.push(TODAY);
+    }
     let mut root = Node::new(Role::Window);
     root.set_label("Desktop");
     root.set_children(kids);
     nodes.push((ROOT, root));
     let in_menu = menu.and_then(|v| Some(id_of(&Action::MenuEntry(v.key.to_string(), v.focus?))));
-    let in_list = in_menu.or_else(|| m.notifs.focus.and_then(|(id, on)| kept_part_id(m, id, on)));
+    let in_today = m.fylgja.reminders.on.map(|on| {
+        id_of(&remind(match on {
+            reminders::On::Field => Act::Field,
+            reminders::On::Row(id) => Act::Change(id),
+        }))
+    });
+    let in_list = in_menu.or(in_today).or_else(|| m.notifs.focus.and_then(|(id, on)| kept_part_id(m, id, on)));
     let focus = focus_of(m.notch_focus, in_list, |id| nodes.iter().any(|(i, _)| *i == id));
     let mut t = TreeInfo::new(ROOT);
     t.toolkit_name = Some("yggdrasil-panel".into());
@@ -607,6 +625,39 @@ fn wallpaper_list(m: &Model) -> Vec<(NodeId, Node, Action)> {
             (id_of(&action), n, action)
         })
         .collect()
+}
+
+fn remind(act: Act) -> Action {
+    Action::Quick(FAct::Remind(act))
+}
+
+/// The reminders in the notch's Today for a reader: the field, which says what the line is understood as, and each of those on the
+/// page shown, with a button that removes it.
+fn today(m: &Model) -> Vec<(NodeId, Node, Action)> {
+    let r = &m.fylgja.reminders;
+    let part = |role, act, label: String, says: String| {
+        let mut n = Node::new(role);
+        n.set_label(label);
+        n.set_description(says);
+        n.add_action(AkAction::Click);
+        (id_of(&remind(act)), n, remind(act))
+    };
+    let (now, h24) = (m.now_secs, m.conf.clock_24h);
+    let (label, keep) = if r.changes.is_some() { ("Change the reminder", "Save") } else { ("New reminder", "Add") };
+    let mut field = part(Role::TextInput, Act::Field, label.into(), reminders::words(r, now, h24).0);
+    field.1.set_value(r.line.as_str());
+    let mut all = vec![field, part(Role::Button, Act::Keep, keep.into(), String::new())];
+    for one in r.shown() {
+        let when = reminders::said(one.at, now, h24);
+        all.push(part(Role::Button, Act::Change(one.id), format!("{}, {when}", one.text), "Changes it".into()));
+        all.push(part(Role::Button, Act::Remove(one.id), format!("Remove {}", one.text), String::new()));
+    }
+    if r.pages() > 1 {
+        let says = format!("Page {} of {}", r.page() + 1, r.pages());
+        all.push(part(Role::Button, Act::Page(-1), "Earlier reminders".into(), says.clone()));
+        all.push(part(Role::Button, Act::Page(1), "Later reminders".into(), says));
+    }
+    all
 }
 
 /// Where the reader's focus is: on the row of a menu, the caret or button of the notification list (`Store::focus`) or the notch's

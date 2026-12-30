@@ -2691,10 +2691,86 @@ fn the_dock_shows_an_x11_programs_own_icon() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// A reminder is told of once: one whose time passed before the panel started, one whose time comes, and none of them a second time.
+/// One is typed in Fylgja with the keyboard, and with Do not disturb nothing pops up.
+#[test]
+fn a_reminder_is_told_of_once_and_typed_in_the_notch() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "the reminders");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    let (state, conf) = (home.join(".local/state/yggdrasil"), home.join(".config/yggdrasil/panel.conf"));
+    std::fs::create_dir_all(&state).unwrap();
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let file = state.join("reminders.json");
+    let started = now();
+    std::fs::write(
+        &file,
+        format!(r#"[{{"id":1,"text":"made-up milk","at":{}}},{{"id":2,"text":"made-up tea","at":{}}}]"#, started - 7200, started + 12),
+    )
+    .unwrap();
+    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")];
+    let up = |c: &Compositor| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0);
+    let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).cloned();
+    let kept = |text: &str| std::fs::read_to_string(state.join("notifications.json")).unwrap_or_default().matches(text).count();
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", up);
+    wait_for(&comp, &mut p, 10, "the one from before", |_| kept("made-up milk") == 1);
+    assert_eq!(kept("This was for "), 1, "it says when it was for");
+    wait_for(&comp, &mut p, 10, "its pop-up", |c| toast(c).is_some());
+    wait_for(&comp, &mut p, 30, "the one whose time comes", |_| kept("made-up tea") == 1);
+    assert!((started + 12..started + 17).contains(&now()), "{} s after the start", now() - started);
+    assert_eq!(kept("This was for "), 1, "on time");
+    std::thread::sleep(Duration::from_millis(500));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "reminders-told");
+    wait_for(&comp, &mut p, 5, "both out of the file", |_| std::fs::read_to_string(&file).unwrap() == "[]");
+
+    // the next sign-in tells of neither again; one that comes with Do not disturb waits in the list
+    drop(p);
+    comp.wait(10, "the first panel gone", |c| layer(&c.layers(), "yggdrasil-panel").is_none());
+    let before = std::fs::read_to_string(&conf).unwrap_or_default();
+    std::fs::write(&conf, format!("{before}\nnotify_dnd = yes\n")).unwrap();
+    std::fs::write(&file, format!(r#"[{{"id":3,"text":"made-up bread","at":{}}}]"#, now() + 6)).unwrap();
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar again", up);
+    wait_for(&comp, &mut p, 20, "the third", |_| kept("made-up bread") == 1);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(toast(&comp).is_none(), "Do not disturb: {}", p.log());
+    assert_eq!((kept("made-up milk"), kept("made-up tea")), (1, 1));
+
+    // typed: a letter goes to the field at once, Enter keeps it, and the notch stays open for the next one
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !bus.has("org.yggdrasil.Panel") {
+        assert!(Instant::now() < deadline, "the panel's bus name: {}", p.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "ShowFylgja", "u", "1"]).expect("ShowFylgja");
+    wait_for(&comp, &mut p, 10, "the notch with the keyboard", |c| c.focus().starts_with("layer\tyggdrasil-popup\t"));
+    comp.must("type walk in 5 hours");
+    std::thread::sleep(Duration::from_millis(700));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "reminders-typed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]", "shown before it is kept");
+    comp.must("key Return");
+    wait_for(&comp, &mut p, 5, "the typed one kept", |_| std::fs::read_to_string(&file).unwrap().contains(r#""text":"walk""#));
+    comp.must("type dentist on friday 15:00");
+    comp.must("key Return");
+    wait_for(&comp, &mut p, 5, "another one", |_| std::fs::read_to_string(&file).unwrap().contains(r#""text":"dentist""#));
+    comp.must("type call mom");
+    std::thread::sleep(Duration::from_millis(700));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "reminders-listed");
+    // Escape: the line, the field, the notch
+    comp.must("key Escape");
+    comp.must("key Escape");
+    comp.must("key Escape");
+    wait_for(&comp, &mut p, 10, "the notch closed", |c| !c.focus().contains("yggdrasil-popup"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap().matches("\"id\"").count(), 2);
+}
+
 /// Fylgja by the keyboard alone (YGG-215). Opened by its shortcut (`yggdrasil-panelctl fylgja N`, here on the bus) it takes the
 /// keyboard; the arrows ring a section title in the accent without opening it, Enter (and Space) opens the ringed one, Left
 /// wraps round from the first title to the last, a click hides the ring, and Escape closes the notch. What opened is told by
-/// the card's height: Today and Wallpaper hang 192 px, Notifications 372.
+/// the card's height: Today hangs 222 px, Wallpaper 192, Notifications 372.
 #[test]
 fn the_notch_is_used_with_the_keyboard_alone() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
@@ -2793,12 +2869,12 @@ fn the_notch_is_used_with_the_keyboard_alone() {
     assert!(card_h(&ringed) > today_h + 100, "still Notifications");
     let at_wall = mid(&ring(&ringed));
     comp.must("key space");
-    shot_when("Wallpaper open after Space", &|pic: &Picture| card_h(pic) == today_h);
+    let wall = shot_when("Wallpaper open after Space", &|pic: &Picture| (150..today_h - 20).contains(&card_h(pic)));
 
     // Left from the first title wraps round to the last (Power, right of Wallpaper)
     comp.must("key Home");
     let first = shot_when("the ring on Controls", &|pic: &Picture| (1..at_stats.saturating_sub(20)).contains(&mid(&ring(pic))));
-    assert_eq!(card_h(&first), today_h, "Home opens nothing");
+    assert_eq!(card_h(&first), card_h(&wall), "Home opens nothing");
     comp.must("key Left");
     shot_when("the ring wrapped round to Power", &|pic: &Picture| mid(&ring(pic)) > at_wall + 20);
 
