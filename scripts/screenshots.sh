@@ -178,6 +178,8 @@ shots() {
     shot events-setup-light             desktop app yggdrasil-events --demo setup
     shot events-problems                desktop app yggdrasil-events --demo problems
     shot sarina                         desktop app yggdrasil-sarina --demo
+    shot sarina-notes                   desktop app yggdrasil-sarina --demo notes
+    shot sarina-notes-light             desktop app yggdrasil-sarina --demo notes
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome

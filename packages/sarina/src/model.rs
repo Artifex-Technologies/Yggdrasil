@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 use crate::client::{Down, Inbound};
 use crate::proto::{self, Approval, Effect, Event, Incoming, MemoryEntry, Message, Origin, Req, SessionRow, Tiers, WireError};
+use crate::vault::Vault;
 
 /// The link as the window shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +108,8 @@ enum Pending {
     MemoryReview(String),
     Tiers,
     Delete(String),
+    Notes,
+    Note(String),
 }
 
 #[derive(Debug)]
@@ -157,6 +160,10 @@ pub struct Model {
     pub memory: Vec<MemoryEntry>,
     pub memory_error: Option<String>,
     pub tiers: Option<Tiers>,
+    /// Sarina's notes, once a page asked for them
+    pub vault: Vault,
+    /// the notes Sarina found, read or wrote in the last run, as its tools named them, each once
+    pub used: Vec<String>,
     /// a short line about the last thing that did not work (shown under the message field)
     pub notice: Option<String>,
 }
@@ -200,6 +207,8 @@ impl Model {
             memory: Vec::new(),
             memory_error: None,
             tiers: None,
+            vault: Vault::default(),
+            used: Vec::new(),
             notice: None,
         }
     }
@@ -273,6 +282,7 @@ impl Model {
                 self.pending.clear();
                 self.outbox.clear();
                 self.starting = false;
+                self.vault.link_lost();
             }
             Inbound::Line(Incoming::Answer { id: Some(id), result }) => {
                 if let Some(what) = self.pending.remove(&id) {
@@ -327,6 +337,7 @@ impl Model {
     pub fn refresh_lists(&mut self) {
         self.ask_sessions();
         self.ask_memory();
+        self.ask_notes();
         if self.offers(proto::OP_TIERS) {
             self.ask(Req::Tiers, Pending::Tiers);
         }
@@ -339,6 +350,28 @@ impl Model {
     fn ask_memory(&mut self) {
         if self.offers(proto::OP_MEMORY) {
             self.ask(Req::Memory, Pending::Memory);
+        }
+    }
+
+    /// Sarina's notes are wanted from now on: they are read once, and what changes after that comes by itself. Again after an error.
+    pub fn want_notes(&mut self) {
+        self.vault.wanted = true;
+        self.ask_notes();
+    }
+
+    fn ask_notes(&mut self) {
+        if self.vault.wanted && self.offers(proto::OP_NOTES) {
+            if let Some(after) = self.vault.question() {
+                self.ask(Req::Notes { after }, Pending::Notes);
+            }
+        }
+    }
+
+    /// Opens a note; its text comes with the answer.
+    pub fn open_note(&mut self, path: &str) {
+        if self.offers(proto::OP_NOTE) {
+            self.vault.opened(path);
+            self.ask(Req::Note { path: path.to_owned() }, Pending::Note(path.to_owned()));
         }
     }
 
@@ -418,6 +451,16 @@ impl Model {
                 self.ask_memory();
             }
             Pending::Tiers => self.tiers = Some(proto::parse_tiers(&v)),
+            Pending::Notes => {
+                if self.vault.take(proto::parse_notes(&v)) {
+                    // the open note is another one now
+                    if let Some(path) = self.vault.open.as_ref().map(|o| o.path.clone()) {
+                        self.ask(Req::Note { path: path.clone() }, Pending::Note(path));
+                    }
+                }
+                self.ask_notes();
+            }
+            Pending::Note(path) => self.vault.text(&path, Ok(proto::parse_note(&v))),
             Pending::Delete(id) => {
                 let was_current = v.get("was_current").and_then(serde_json::Value::as_bool).unwrap_or(false);
                 self.deleted(&id, was_current)
@@ -474,6 +517,8 @@ impl Model {
                 self.notice = Some(format!("The conversation could not be deleted: {}.", e.message.trim_end_matches('.')));
                 self.ask_sessions();
             }
+            Pending::Notes => self.vault.failed(e.message),
+            Pending::Note(path) => self.vault.text(&path, Err(e.message)),
             _ => self.notice = Some(e.message),
         }
     }
@@ -698,6 +743,7 @@ impl Model {
         match ev {
             Event::RunStart { prompt, session_id, access_tier } => {
                 self.starting = false;
+                self.used.clear();
                 self.run = Some(run_id.to_owned());
                 if !session_id.is_empty() && session_id != self.session_id {
                     // a run in another conversation (by voice, or another window): it is shown here from now on
@@ -751,6 +797,13 @@ impl Model {
                 }
             }
             Event::ToolResult { id, ok, content } => {
+                if let (Some(Item::Tool { name, .. }), true) = (self.tool_mut(&id), ok != Some(false)) {
+                    for path in crate::vault::named(name, &content) {
+                        if !self.used.contains(&path) {
+                            self.used.push(path);
+                        }
+                    }
+                }
                 if let Some(Item::Tool { output, ok: o, running, .. }) = self.tool_mut(&id) {
                     if !content.is_empty() || output.is_empty() {
                         *output = content;
@@ -817,6 +870,10 @@ impl Model {
                 self.ask_memory();
             }
             Event::SessionsChanged => self.ask_sessions(),
+            Event::NotesChanged => {
+                self.vault.changed();
+                self.ask_notes();
+            }
             Event::Resync => self.resync(),
             Event::Quiet => {}
         }

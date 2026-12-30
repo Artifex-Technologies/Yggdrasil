@@ -146,6 +146,14 @@ pub enum Req {
     DeleteSession {
         id: String,
     },
+    /// which notes Sarina has: what changed after number `after` of the list `index` (None: all of them)
+    Notes {
+        after: Option<(String, u64)>,
+    },
+    /// one note with its text
+    Note {
+        path: String,
+    },
 }
 
 /// The optional ops a view stands on: each is shown only when the host lists it in its hello's `ops`.
@@ -154,8 +162,11 @@ pub const OP_MEMORY_REVIEW: &str = "memory_review";
 pub const OP_TIERS: &str = "tiers";
 /// Hosts from before 2026-12-11 do not list it.
 pub const OP_SESSION_DELETE: &str = "session_delete";
+/// Both only when Sarina has a vault (`SARINA_VAULT`), and not by hosts from before 2026-12-30.
+pub const OP_NOTES: &str = "notes";
+pub const OP_NOTE: &str = "note";
 
-/// The ops a protocol 1.0 host lists in its hello (Sarina's `app::wire::OPS`). Installed add-ons are not an op of 1.0.
+/// The ops a protocol 1.0 host without a vault lists in its hello (Sarina's `app::wire::OPS`). Installed add-ons are not an op of 1.0.
 pub const HOST_OPS: [&str; 11] =
     ["state", "sessions", "session", OP_SESSION_DELETE, "start", "cancel", "approve", "events", OP_MEMORY, OP_MEMORY_REVIEW, OP_TIERS];
 
@@ -185,6 +196,11 @@ impl Req {
                 }
             }
             Req::Events { after: Some(a) } => put("after", (*a).max(0).into()),
+            Req::Notes { after: Some((index, last)) } => {
+                put("index", index.as_str().into());
+                put("after", (*last).into());
+            }
+            Req::Note { path } => put("path", path.as_str().into()),
             Req::MemoryReview { entry, keep } => {
                 put("entry_id", entry.as_str().into());
                 put("decision", if *keep { "approve" } else { "reject" }.into());
@@ -207,6 +223,8 @@ impl Req {
             Req::MemoryReview { .. } => "memory_review",
             Req::Tiers => "tiers",
             Req::DeleteSession { .. } => OP_SESSION_DELETE,
+            Req::Notes { .. } => OP_NOTES,
+            Req::Note { .. } => OP_NOTE,
         }
     }
 }
@@ -618,6 +636,92 @@ pub fn parse_tiers(v: &Value) -> Tiers {
     }
 }
 
+/// One of Sarina's notes, without its text (`notes`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    /// inside the vault, with `.md`; what `note` is asked with
+    pub path: String,
+    /// "" at the top
+    pub folder: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    /// seconds since 1970
+    pub modified: i64,
+    /// the paths of the notes it links to, each once
+    pub links: Vec<String>,
+    /// how many links more it has than are listed
+    pub more_links: i64,
+}
+
+impl Note {
+    fn parse(v: &Value) -> Note {
+        Note {
+            path: s(v, "path"),
+            folder: s(v, "folder"),
+            title: s(v, "title"),
+            tags: strs(v, "tags"),
+            modified: i(v, "modified_at"),
+            links: strs(v, "links"),
+            more_links: i(v, "more_links"),
+        }
+    }
+}
+
+fn strs(v: &Value, k: &str) -> Vec<String> {
+    v.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
+}
+
+/// A part of the changes in Sarina's notes (`notes`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NotesPart {
+    pub index: String,
+    /// this part begins anew: what the window has is dropped
+    pub reset: bool,
+    pub last: u64,
+    pub more: bool,
+    pub total: i64,
+    pub notes: Vec<Note>,
+    pub removed: Vec<String>,
+}
+
+pub fn parse_notes(v: &Value) -> NotesPart {
+    NotesPart {
+        index: s(v, "index"),
+        reset: b(v, "reset"),
+        last: v.get("last").and_then(Value::as_u64).unwrap_or(0),
+        more: b(v, "more"),
+        total: i(v, "total"),
+        notes: v.get("notes").and_then(Value::as_array).map(|a| a.iter().map(Note::parse).collect()).unwrap_or_default(),
+        removed: strs(v, "removed"),
+    }
+}
+
+/// One note with its text (`note`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NoteText {
+    pub note: Note,
+    pub text: String,
+    /// something secret was taken out of `text`
+    pub redacted: bool,
+    /// each link as it is written, and the path it means
+    pub targets: Vec<(String, String)>,
+    pub linked_from: Vec<String>,
+}
+
+pub fn parse_note(v: &Value) -> NoteText {
+    NoteText {
+        note: Note::parse(v),
+        text: s(v, "text"),
+        redacted: b(v, "redacted"),
+        targets: v
+            .get("targets")
+            .and_then(Value::as_object)
+            .map(|o| o.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_owned()))).collect())
+            .unwrap_or_default(),
+        linked_from: strs(v, "linked_from"),
+    }
+}
+
 /// A run's event.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -676,6 +780,8 @@ pub enum Event {
     },
     /// a saved conversation changed (by a run, or by the voice path; its `run_id` is ""): the list is read again
     SessionsChanged,
+    /// Sarina's notes changed: there is more to ask for
+    NotesChanged,
     /// events were missed (the host's ring moved on): what is shown must be read again
     Resync,
     /// an event this app shows nothing for (`usage`, `info`, one it does not know)
@@ -718,6 +824,7 @@ impl Event {
             "error" => Event::Error(s(v, "error")),
             "done" => Event::Done { session_id: s(v, "session_id"), ok: b(v, "ok"), cancelled: b(v, "cancelled") },
             "sessions_changed" => Event::SessionsChanged,
+            "notes_changed" => Event::NotesChanged,
             "resync" => Event::Resync,
             _ => Event::Quiet,
         }
