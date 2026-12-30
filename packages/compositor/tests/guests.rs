@@ -51,6 +51,16 @@ fn guest(comp: &Compositor, app_id: &str) -> (Client, std::io::PipeWriter) {
     (Client::connect(&path), close_write)
 }
 
+/// The tag is a word: without a font on the computer (a bare one in CI) there is none, and what is about it is not looked at.
+fn has_font() -> bool {
+    let said = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans-serif:bold"]).output();
+    let has = said.is_ok_and(|o| std::path::Path::new(String::from_utf8_lossy(&o.stdout).trim()).is_file());
+    if !has {
+        eprintln!("no font here: the tag is not looked at");
+    }
+    has
+}
+
 const SCREEN: &str = "HEADLESS-1";
 const WHITE: u32 = 0xffffffff;
 const RGB_WHITE: (u8, u8, u8) = (255, 255, 255);
@@ -94,6 +104,9 @@ fn shows(comp: &Compositor, what: &str, ok: impl Fn(&Picture) -> bool) -> Pictur
 
 #[test]
 fn a_guests_window_has_its_frame_and_name_whatever_it_does() {
+    if !has_font() {
+        return;
+    }
     let _l = limit(120, "a guest's window");
     let comp = start();
     let mut own = comp.connect();
@@ -249,6 +262,9 @@ fn a_guests_pointer_and_what_it_drags_cannot_cover_the_screen() {
 /// The second screen draws the same windows: it does not start the tag's time anew.
 #[test]
 fn the_tag_goes_in_full_screen_with_a_second_screen_too() {
+    if !has_font() {
+        return;
+    }
     let _l = limit(60, "a guest on two screens");
     let comp = Compositor::start(&["--outputs", "2", "--size", "800x600"]);
     comp.must("pointer 5 590");
