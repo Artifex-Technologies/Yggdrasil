@@ -514,6 +514,10 @@ impl eframe::App for App {
                 });
             });
         chrome::outline(&ctx, &pal);
+        // (in the lists the search line keeps the keyboard, and the chosen entry is lit)
+        if self.editor.is_some() {
+            focus::ring(&ctx, &pal);
+        }
     }
 }
 

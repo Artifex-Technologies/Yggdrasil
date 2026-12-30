@@ -62,6 +62,13 @@ fn window(ctx: &egui::Context, app: &mut App, events: Vec<Vec<egui::Event>>) -> 
     nodes
 }
 
+#[test]
+fn an_open_drop_down_closes_when_tab_leaves_it() {
+    let mut app = agora();
+    app.page = Page::Sources;
+    yggdrasil_ui::testing::Window::open(app, SCREEN).drop_down_closes("Type");
+}
+
 fn pages() -> Vec<Page> {
     let detail = (0..own().len()).map(Page::Detail);
     let mut all = vec![
@@ -166,6 +173,42 @@ fn a_page_is_opened_with_the_keyboard() {
         }
     }
     panic!("Tab never comes to it");
+}
+
+/// What comes with a caution is installed only after a yes, whether the list or its page asked, and nothing is asked twice.
+#[test]
+fn an_app_with_a_caution_is_installed_after_a_yes() {
+    let ctx = egui::Context::default();
+    let mut app = agora();
+    app.installed.pacman.clear();
+    app.apps[0].caution = "It tells its makers what you do in it.".into();
+    let press = |nodes: &[Node], name: &str| {
+        let b = nodes.iter().filter(|n| n.role() == Role::Button && n.label() == Some(name)).filter_map(|n| n.bounds()).next_back();
+        let b = b.unwrap_or_else(|| panic!("no button {name}"));
+        let pos = pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+        let button =
+            |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        vec![vec![egui::Event::PointerMoved(pos), button(true)], vec![button(false)], vec![], vec![]]
+    };
+    let says = |nodes: &[Node]| nodes.iter().filter(|n| n.value() == Some("It tells its makers what you do in it.")).count();
+    app.page = Page::Detail(0);
+    let nodes = window(&ctx, &mut app, vec![vec![]; 3]);
+    assert_eq!(says(&nodes), 1, "its page says it before anything is pressed");
+    app.do_pill(&ctx, 0, "get");
+    app.do_pill(&ctx, 0, "get");
+    let nodes = window(&ctx, &mut app, vec![vec![]; 3]);
+    assert_eq!(says(&nodes), 2, "and so does the question");
+    assert!(app.job_snapshot("painter").is_none(), "nothing begins before the answer");
+    let nodes = window(&ctx, &mut app, press(&nodes, "Cancel"));
+    assert_eq!((says(&nodes), app.cautions.len()), (1, 0), "asked once");
+    assert!(app.job_snapshot("painter").is_none());
+
+    app.page = Page::Discover;
+    app.do_pill(&ctx, 0, "get");
+    let nodes = window(&ctx, &mut app, vec![vec![]; 3]);
+    window(&ctx, &mut app, press(&nodes, "Install"));
+    assert_eq!(app.job_snapshot("painter").map(|j| j.status), Some(install::Status::Queued));
+    assert!(app.cautions.is_empty());
 }
 
 #[test]

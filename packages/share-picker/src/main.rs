@@ -3,6 +3,9 @@
 //! Share prints their names, one a line, for the portal. Cancel, Escape or closing the window prints nothing and exits 1:
 //! nothing is shared.
 //!
+//! By keyboard: 1 to 9 or Space picks a screen, Enter picks the one that has the keyboard and, when it is picked already, shares.
+//! The window comes when a program asks, perhaps in the middle of a line somebody types, so for a moment nothing in it shares.
+//!
 //!   yggdrasil-share-picker [--app APP_ID] [--multiple]
 //!
 //! The program is named by its menu entry (Name= in APP_ID.desktop) when the portal knows its app id, else "A program": the
@@ -11,8 +14,11 @@
 use std::io::Write;
 
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
-use yggdrasil_ui::{chrome, theme};
+use yggdrasil_ui::{chrome, focus, theme};
 use yggdrasil_wm::Screen;
+
+/// How long Share takes no press after the window came, and no Enter after it got the keyboard: that one was meant for something else.
+const WAIT: f64 = 0.7;
 
 #[derive(Debug, PartialEq)]
 struct Opts {
@@ -85,21 +91,24 @@ struct App {
     question: String,
     screens: Vec<Screen>,
     choice: Choice,
+    /// when the window was first drawn, and when it got the keyboard (egui's clock)
+    came: Option<f64>,
+    keyboard: Option<f64>,
+    /// the names of the screens to share, once the person has answered; none of them: nothing is shared
+    answer: Option<Vec<String>>,
 }
 
 /// The answer: the names printed (Share) and exit 0, or nothing and exit 1.
-fn finish(names: Option<Vec<&str>>) -> ! {
-    match names {
-        Some(n) if !n.is_empty() => {
-            let mut out = std::io::stdout().lock();
-            for name in n {
-                let _ = writeln!(out, "{name}");
-            }
-            let _ = out.flush();
-            std::process::exit(0)
-        }
-        _ => std::process::exit(1),
+fn finish(names: &[String]) -> ! {
+    if names.is_empty() {
+        std::process::exit(1);
     }
+    let mut out = std::io::stdout().lock();
+    for name in names {
+        let _ = writeln!(out, "{name}");
+    }
+    let _ = out.flush();
+    std::process::exit(0)
 }
 
 /// A screen on a stand, in a rounded accent square.
@@ -118,6 +127,19 @@ fn screen_icon(ui: &mut egui::Ui, pal: &theme::Palette, size: f32) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+        if let Some(names) = &self.answer {
+            finish(names);
+        }
+    }
+}
+
+impl App {
+    fn new(question: String, screens: Vec<Screen>, multiple: bool) -> App {
+        App { question, choice: Choice::new(screens.len(), multiple), screens, came: None, keyboard: None, answer: None }
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         let dark = theme::system_dark();
@@ -125,8 +147,15 @@ impl eframe::App for App {
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
         if ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape)) {
-            finish(None);
+            self.answer = Some(vec![]);
+            return;
         }
+        let (now, focused) = ui.input(|i| (i.time, i.focused));
+        let came = *self.came.get_or_insert(now);
+        self.keyboard = if focused { self.keyboard.or(Some(now)) } else { None };
+        // (a key held down since before is a press again and again)
+        let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, .. });
+        let enter = ui.input(|i| i.events.iter().any(enter)) && self.keyboard.is_some_and(|t| now - t >= WAIT);
         // 1 to 9 pick a screen from the keyboard
         for (k, key) in
             [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9].iter().enumerate()
@@ -135,7 +164,9 @@ impl eframe::App for App {
                 self.choice.click(k);
             }
         }
-        let mut share = false;
+        let (mut share, mut cancel) = (false, false);
+        // the control that has the keyboard has a use for Enter of its own
+        let mut taken = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 26, right: 26, top: 6, bottom: 20 }))
             .show(ui, |ui| {
@@ -143,9 +174,8 @@ impl eframe::App for App {
                     chrome::drag_area(ui, ui.available_width() - 26.0);
                     let (r, resp) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::click());
                     ui.painter().circle_filled(r.center(), 6.5, Color32::from_rgb(255, 95, 87));
-                    if resp.on_hover_text("Cancel").clicked() {
-                        finish(None);
-                    }
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close window"));
+                    cancel |= resp.on_hover_text("Cancel").clicked();
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -163,7 +193,7 @@ impl eframe::App for App {
                 for (i, s) in self.screens.iter().enumerate() {
                     let picked = self.choice.picked[i];
                     let (title, detail) = screen_label(s);
-                    let resp = egui::Frame::new()
+                    let row = egui::Frame::new()
                         .fill(if picked { pal.select } else { pal.field })
                         .stroke(Stroke::new(if picked { 2.0 } else { 1.0 }, if picked { pal.accent } else { pal.border }))
                         .corner_radius(CornerRadius::same(8))
@@ -173,8 +203,8 @@ impl eframe::App for App {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.label(RichText::new(title).size(14.5).strong());
-                                    ui.label(RichText::new(detail).size(12.5).color(pal.dim));
+                                    ui.label(RichText::new(&title).size(14.5).strong());
+                                    ui.label(RichText::new(&detail).size(12.5).color(pal.dim));
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if picked {
@@ -185,10 +215,16 @@ impl eframe::App for App {
                                 });
                             });
                         })
-                        .response
-                        .interact(Sense::click());
-                    if resp.clicked() {
+                        .response;
+                    // (a control of its own: from a frame that is made one egui takes the keyboard away again)
+                    let resp = ui.interact(row.rect, row.id.with("screen"), Sense::click());
+                    let role = if self.choice.multiple { egui::Role::CheckBox } else { egui::Role::RadioButton };
+                    resp.widget_info(|| egui::WidgetInfo::selected(role, true, picked, format!("{title}, {detail}")));
+                    // Enter shares what is seen to be picked: it takes no screen away, and one that it picks waits for the next Enter
+                    let by_enter = resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if resp.clicked() && !(by_enter && picked) {
                         self.choice.click(i);
+                        taken |= by_enter;
                     }
                     ui.add_space(6.0);
                 }
@@ -199,24 +235,20 @@ impl eframe::App for App {
                         .fill(pal.accent)
                         .corner_radius(CornerRadius::same(8))
                         .min_size(vec2(120.0, 36.0));
-                    if ui.add_enabled(ready, go).clicked() || (ready && ui.input(|i| i.key_pressed(Key::Enter))) {
-                        share = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Cancel").size(14.5))
-                                .corner_radius(CornerRadius::same(8))
-                                .min_size(vec2(96.0, 36.0)),
-                        )
-                        .clicked()
-                    {
-                        finish(None);
-                    }
+                    share = ui.add_enabled(ready, go).clicked() && now - came >= WAIT;
+                    let no = egui::Button::new(RichText::new("Cancel").size(14.5))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(vec2(96.0, 36.0));
+                    cancel |= ui.add(no).clicked();
+                    share |= ready && enter && !taken;
                 });
             });
         chrome::outline(&ctx, &pal);
-        if share {
-            finish(Some(self.choice.chosen(&self.screens)));
+        focus::ring(&ctx, &pal);
+        if cancel {
+            self.answer = Some(vec![]);
+        } else if share {
+            self.answer = Some(self.choice.chosen(&self.screens).into_iter().map(String::from).collect());
         }
     }
 }
@@ -235,7 +267,7 @@ fn main() -> eframe::Result {
         yggdrasil_wm::Desk::detect().map(|d| d.screens()).unwrap_or_default().into_iter().filter(|s| !s.disabled).collect();
     screens.sort_by_key(|s| (s.x, s.y));
     let height = (208.0 + 64.0 * screens.len().max(1) as f32).min(660.0);
-    let app = App { question: summary(name.as_deref(), opts.multiple), choice: Choice::new(screens.len(), opts.multiple), screens };
+    let app = App::new(summary(name.as_deref(), opts.multiple), screens, opts.multiple);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([500.0, height])
@@ -259,6 +291,9 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::accesskit::{Role, Toggled};
+    use egui::Event;
+    use yggdrasil_ui::testing::Window;
 
     fn screen(name: &str, make: &str, model: &str, transform: u32) -> Screen {
         Screen {
@@ -278,6 +313,83 @@ mod tests {
             active_workspace: None,
             refresh: None,
             modes: vec![],
+        }
+    }
+
+    /// The window as it is, but for the program's end after the answer.
+    struct Open(App);
+
+    impl eframe::App for Open {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            self.0.draw(ui);
+        }
+    }
+
+    fn open(n: usize, multiple: bool) -> Window<Open> {
+        let screens = (1..=n).map(|k| screen(&format!("DP-{k}"), "", "", 0)).collect();
+        Window::open(Open(App::new(summary(None, multiple), screens, multiple)), vec2(500.0, 400.0))
+    }
+
+    fn a_moment_later(w: &mut Window<Open>) {
+        for _ in 0..60 {
+            w.frame(vec![]);
+        }
+    }
+
+    const ONE: &str = "DP-1, 2560 × 1440";
+    const TWO: &str = "DP-2, 2560 × 1440";
+
+    #[test]
+    fn an_enter_meant_for_something_else_shares_nothing() {
+        let mut w = open(1, false);
+        let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        w.frame(vec![enter(true)]);
+        assert_eq!(w.app.0.answer, None, "the window has only just come");
+        a_moment_later(&mut w);
+        w.frame(vec![enter(true)]);
+        assert_eq!(w.app.0.answer, None, "still the same press");
+        w.frame(vec![enter(false)]);
+        w.press(Key::Enter);
+        assert_eq!(w.app.0.answer, Some(vec!["DP-1".into()]));
+    }
+
+    #[test]
+    fn enter_shares_only_what_is_seen_to_be_picked() {
+        // one at a time
+        let mut w = open(2, false);
+        a_moment_later(&mut w);
+        w.press(Key::Enter);
+        assert_eq!(w.app.0.answer, None, "nothing is picked");
+        w.tab_to(TWO);
+        w.press(Key::Enter);
+        assert_eq!((w.app.0.choice.picked.clone(), &w.app.0.answer), (vec![false, true], &None), "picked first");
+        w.press(Key::Enter);
+        assert_eq!(w.app.0.answer, Some(vec!["DP-2".into()]));
+        // several: Enter on one that is picked takes it not away
+        let mut w = open(3, true);
+        a_moment_later(&mut w);
+        for name in [ONE, TWO] {
+            w.tab_to(name);
+            w.press(Key::Space);
+        }
+        w.press(Key::Enter);
+        assert_eq!(w.app.0.answer, Some(vec!["DP-1".into(), "DP-2".into()]));
+        // and on Cancel it cancels
+        let mut w = open(1, false);
+        a_moment_later(&mut w);
+        w.tab_to("Cancel");
+        w.press(Key::Enter);
+        assert_eq!(w.app.0.answer, Some(vec![]));
+    }
+
+    #[test]
+    fn a_screen_reader_finds_every_control_and_what_is_picked() {
+        for (multiple, role) in [(false, Role::RadioButton), (true, Role::CheckBox)] {
+            let mut w = open(2, multiple);
+            w.all_named();
+            w.press(Key::Num2);
+            assert_eq!((w.node(ONE).role(), w.node(ONE).toggled()), (role, Some(Toggled::False)));
+            assert_eq!((w.node(TWO).role(), w.node(TWO).toggled()), (role, Some(Toggled::True)));
         }
     }
 

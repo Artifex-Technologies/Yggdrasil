@@ -712,5 +712,6 @@ mod reader_tests {
         w.press(egui::Key::Enter);
         w.press(egui::Key::ArrowDown);
         assert_eq!(w.app.game.moves, 1);
+        open().drop_down_closes("Mode");
     }
 }

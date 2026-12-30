@@ -51,6 +51,17 @@ fn around(w: &mut Window<App>, key: Modifiers) -> Vec<String> {
     panic!("Tab does not come around: {seen:?}");
 }
 
+/// The menus over the files, too (YGG-554).
+#[test]
+fn an_open_menu_closes_when_tab_leaves_it() {
+    apart("stop_tests::an_open_menu_closes_when_tab_leaves_it", |d| {
+        let mut w = open(d);
+        for name in ["Sort", "Group by", "New folder or file"] {
+            w.drop_down_closes(name);
+        }
+    });
+}
+
 /// The files are one stop, in both layouts; it is the file that the arrow keys are on.
 #[test]
 fn the_files_are_one_stop_for_tab() {

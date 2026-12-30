@@ -18,6 +18,9 @@ yggdrasil-conf = { path = "../yggdrasil-conf" }
 # the screens, from the compositor
 yggdrasil-wm = { path = "../wm" }
 
+[dev-dependencies]
+yggdrasil-ui = { path = "../yggdrasil-ui", features = ["testing"] }
+
 [profile.release]
 opt-level = 2
 lto = "thin"

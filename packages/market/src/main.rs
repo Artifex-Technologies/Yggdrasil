@@ -127,6 +127,8 @@ struct App {
     pending_add: Option<Repo>,
     /// The app whose REMOVE waits for a yes, because add-ons of it are installed and go with it: its index and id.
     confirm_remove: Option<(usize, String)>,
+    /// Apps with a caution whose install waits for a yes, by id: asked about one after the other (`caution_dialog`).
+    cautions: Vec<String>,
     status: String,
     // more about the app being looked at
     details: HashMap<String, Option<details::Details>>,
@@ -257,6 +259,7 @@ impl App {
             add_confirm: false,
             pending_add: None,
             confirm_remove: None,
+            cautions: vec![],
             status: String::new(),
             details: HashMap::new(),
             details_loading: HashSet::new(),
@@ -632,6 +635,18 @@ impl App {
         if op == install::Op::Remove && self.remove_with_addons(ctx, idx) {
             return;
         }
+        // what comes with a caution is installed after a yes, whatever asked for it
+        if op == install::Op::Install && !e.caution.is_empty() {
+            if !self.cautions.contains(&e.id) {
+                self.cautions.push(e.id);
+            }
+            return;
+        }
+        self.start_op(ctx, e, op);
+    }
+
+    /// Install, reinstall or remove an entry now: nothing is asked any more.
+    fn start_op(&mut self, ctx: &egui::Context, e: Entry, op: install::Op) {
         if e.reviewed {
             if let Some(steps) = install::steps(&e, op) {
                 // what to remove again if it is cancelled: an AUR build's folders, a Flatpak that was not there before
@@ -1710,6 +1725,10 @@ impl App {
             );
             ui.add_space(10.0);
         }
+        if !e.caution.is_empty() {
+            caution_panel(ui, &self.pal, "Before you install it", &e.caution);
+            ui.add_space(10.0);
+        }
         if !e.note.is_empty() {
             self.section(ui, if e.reviewed { "Review notes" } else { "Notes" }, None);
             ui.label(RichText::new(&e.note).color(self.pal.dim));
@@ -2065,6 +2084,37 @@ impl App {
                 });
             });
     }
+
+    /// The question before an app with a caution is installed. Only a click on Install begins it; several wait their turn.
+    fn caution_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.cautions.first().cloned() else { return };
+        // the list of apps was read again meanwhile, or the app came another way: nothing to ask
+        let Some(e) = self.apps.iter().find(|a| a.id == id && !a.caution.is_empty()).filter(|a| !self.installed.has_own(a)).cloned() else {
+            self.cautions.remove(0);
+            self.bring_the_rest(ctx);
+            return;
+        };
+        egui::Window::new(format!("Install {}?", e.name))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
+                ui.set_max_width(440.0);
+                ui.label(&e.caution);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Install").clicked() {
+                        self.cautions.remove(0);
+                        self.start_op(ctx, e, install::Op::Install);
+                        self.bring_the_rest(ctx);
+                    } else if ui.button("Cancel").clicked() {
+                        self.cautions.remove(0);
+                        self.bring_the_rest(ctx);
+                    }
+                });
+            });
+    }
 }
 
 /// A rounded rectangle filled with a smooth gradient: a triangle fan whose corner colours come from `color_at`, so the colour
@@ -2374,6 +2424,7 @@ impl eframe::App for App {
             });
         self.confirm_dialog(&ctx);
         self.remove_dialog(&ctx);
+        self.caution_dialog(&ctx);
         chrome::outline(&ctx, &pal);
         yggdrasil_ui::focus::ring(&ctx, &pal);
         if !self.busy.is_empty() {

@@ -50,6 +50,9 @@ pub enum Icon {
     Rename,
     Share,
     Trash,
+    /// With something in it.
+    TrashFull,
+    Settings,
     /// Put back: a counter-clockwise arrow (the trash's Restore).
     Restore,
     Properties,
@@ -319,12 +322,25 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(p, &f, &[(0.5, 0.64), (0.5, 0.1)], color);
             line(p, &f, &[(0.32, 0.28), (0.5, 0.1), (0.68, 0.28)], color);
         }
-        Icon::Trash => {
+        Icon::Trash | Icon::TrashFull => {
+            if icon == Icon::TrashFull {
+                let inside = [(0.24, 0.42), (0.76, 0.42), (0.72, 0.86), (0.28, 0.86)].map(|(x, y)| f.p(x, y));
+                p.add(Shape::convex_polygon(inside.to_vec(), color.gamma_multiply(0.45), Stroke::NONE));
+            }
             line(p, &f, &[(0.12, 0.24), (0.88, 0.24)], color);
             line(p, &f, &[(0.38, 0.24), (0.38, 0.12), (0.62, 0.12), (0.62, 0.24)], color);
             line(p, &f, &[(0.2, 0.24), (0.26, 0.9), (0.74, 0.9), (0.8, 0.24)], color);
             line(p, &f, &[(0.42, 0.4), (0.42, 0.74)], color);
             line(p, &f, &[(0.58, 0.4), (0.58, 0.74)], color);
+        }
+        Icon::Settings => {
+            // a gear: a ring with eight teeth and its hole
+            p.circle_stroke(f.p(0.5, 0.5), 0.27 * f.size, s);
+            p.circle_stroke(f.p(0.5, 0.5), 0.1 * f.size, s);
+            for i in 0..8 {
+                let (y, x) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                line(p, &f, &[(0.5 + 0.29 * x, 0.5 + 0.29 * y), (0.5 + 0.42 * x, 0.5 + 0.42 * y)], color);
+            }
         }
         Icon::Restore => {
             // a circle running counter-clockwise (↺), the arrow head at its end

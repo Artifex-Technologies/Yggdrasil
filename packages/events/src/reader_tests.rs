@@ -46,6 +46,14 @@ fn every_control_has_a_name() {
     open(Log::Problems).all_named();
 }
 
+#[test]
+fn an_open_drop_down_closes_when_tab_leaves_it() {
+    let mut w = open(Log::System);
+    for name in ["Which start of the computer", "Since when"] {
+        w.drop_down_closes(name);
+    }
+}
+
 /// The list is one stop for Tab, and the arrows choose in it; a filter that takes the chosen entry away leaves the keyboard there.
 #[test]
 fn the_entries_are_gone_through_with_the_keyboard() {

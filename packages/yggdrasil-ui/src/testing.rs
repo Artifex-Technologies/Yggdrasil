@@ -81,6 +81,23 @@ impl<A: eframe::App> Window<A> {
         panic!("Tab never comes to {name:?}: {seen:?}");
     }
 
+    /// The drop-down called `name` opens with the keyboard and closes when Tab goes on from it: open, it would lie over what has the
+    /// keyboard then (YGG-554).
+    pub fn drop_down_closes(&mut self, name: &str) {
+        let open = |w: &Self| w.ctx.viewport(|v| v.prev_pass.layers.values().any(|l| !l.open_popups.is_empty()));
+        self.tab_to(name);
+        self.press(Key::Enter);
+        assert!(open(self), "{name} does not open");
+        for _ in 0..80 {
+            self.press(Key::Tab);
+            // (Tab goes through its own lines first)
+            if !open(self) {
+                return;
+            }
+        }
+        panic!("{name} stays open, with the keyboard at {:?}", self.at());
+    }
+
     /// Nothing that can be pressed or typed into stands nearer to the window's sides than `margin`, and something reaches as far at each.
     pub fn margins(&self, margin: f64) {
         let of = |n: &Node| (n.bounds(), n.label().unwrap_or_default().to_string());
