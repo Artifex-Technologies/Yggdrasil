@@ -1468,7 +1468,11 @@ pub fn keep_output(job: &Job, dir: &Path, at: i64) {
         text.push_str(l);
         text.push('\n');
     }
-    let _ = std::fs::write(dir.join(format!("{at}-{safe}.log")), text);
+    // (written beside it: another window reads the list meanwhile, and would show a job without a name)
+    let (file, part) = (dir.join(format!("{at}-{safe}.log")), dir.join(format!("{at}-{safe}.part-{}", std::process::id())));
+    if std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &file)).is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
     let mut kept = kept_outputs(dir);
     while kept.len() > KEEP_JOBS {
         if let Some(old) = kept.pop() {
@@ -2893,6 +2897,28 @@ log '[ALPM] transaction started'
         assert_eq!(k[0].at, 1000 + KEEP_JOBS as i64, "newest first");
         assert!(k.iter().all(|x| x.at > 1000), "the oldest went");
         let _ = std::fs::remove_file(&g.cancel_file);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// YGG-737: another window that reads the list while an output is written finds it whole or not at all.
+    #[test]
+    fn a_list_read_while_an_output_is_written_has_every_name() {
+        let d = std::env::temp_dir().join(format!("agora-jobs-meanwhile-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut g = queued("krita", "Krita", Op::Install).lock().unwrap().clone();
+        g.status = Status::Done;
+        let (writes, dir) = (std::sync::atomic::AtomicBool::new(true), &d);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                (0..2000).for_each(|n| keep_output(&g, dir, 1000 + n % 3));
+                writes.store(false, std::sync::atomic::Ordering::SeqCst);
+            });
+            while writes.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(kept_outputs(dir).iter().all(|k| k.title == "Krita (installing), finished"), "{:?}", kept_outputs(dir));
+            }
+        });
+        let files = std::fs::read_dir(&d).unwrap().count();
+        assert_eq!((files, kept_outputs(&d).len()), (3, 3), "and nothing else is left there");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

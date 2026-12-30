@@ -198,7 +198,7 @@ which the login screen's start reads too), taken again when it changes.
 The screens follow Settings > Displays' `~/.config/yggdrasil/monitors.lua` (modes, scales, places, screens off), and the standard wlr-output-management protocol lists and changes them; headless, screens are plugged in and out while it
 runs, and the windows on a screen that goes move to the first one. Windows come back where a program's last one closed (the
 session's `window-places` file), windows opening on a screen set to tile
-(`~/.config/yggdrasil/tiling`) tile there, and Steam's own maximize request is ignored. `tests/outputs.rs` and `tests/places.rs`
+(`~/.config/yggdrasil/tiling`) tile there. `tests/outputs.rs` and `tests/places.rs`
 (with two PNG snapshots) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`. Settings lists and changes the
 screens through it (packages/compositor/README.md, item 1).
 
@@ -584,8 +584,7 @@ connects (below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it out. What is writt
 - **What a window asked for before it was shown**: a game that wants to start full screen, or a program that wants
   to start maximized, sets `_NET_WM_STATE` before its window is shown. Smithay's window manager reads it when the window is
   mapped (on Smithay main), and the window is full screen or maximized from its first frame (`src/xwayland.rs`,
-  map_window_request); when that ends, it goes back to the place it would have had. Steam's is ignored, as its maximize requests
-  are (below). A window that asks to start minimized (WM_HINTS' initial state) is minimized as soon as XWayland has made its surface: never drawn, the keyboard left where it was, and told Iconic from the start (WM_STATE), never Normal first, which Wine would take as restored. A game (below) as big as
+  map_window_request); when that ends, it goes back to the place it would have had. A window that asks to start minimized (WM_HINTS' initial state) is minimized as soon as XWayland has made its surface: never drawn, the keyboard left where it was, and told Iconic from the start (WM_STATE), never Normal first, which Wine would take as restored. A game (below) as big as
   the screen that said nothing is still taken as going full screen; other programs no longer are (`tests/x11.rs`).
 - Clipboard and middle-click selection both ways between X11 and Wayland programs; an X11 program can read them only while one of
   its windows has the keyboard. The program with the keyboard is now the one offered the clipboard (this was missing for Wayland

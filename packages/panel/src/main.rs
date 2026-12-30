@@ -1336,7 +1336,6 @@ impl State {
             Kind::Popup if !matches!(self.popup, Some(Popup { kind: PopupKind::Zones(_) })) => {
                 return vec![self.place_from_corner(s, self.popup_card)];
             }
-            Kind::Voice if self.viz.is_none() => return vec![],
             _ => {}
         }
         let Some((_, _, sw, sh)) = self.area_of(s.output) else { return vec![] };
@@ -1467,7 +1466,8 @@ impl State {
                 }
             }
         }
-        if Self::keep_voice_surface() {
+        if self.viz.is_some() {
+            // (it went with the others while the assistant listens or speaks)
             self.ensure_voice_surface();
         }
         if self.confirm.is_some() {
@@ -1886,8 +1886,7 @@ impl State {
         self.next_surf += 1;
         let wl = self.compositor.create_surface(&self.qh, ());
         let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Overlay, "yggdrasil-popup".into(), &self.qh, id);
-        // KWin puts a surface that fits the free room (under the bar, above the dock's strip) at the top of that
-        // room, and lifts one that is taller up by the overhang. So ask for exactly that room: then the
+        // The surface lies in the free room (under the bar, above the dock's strip), at its top, and is as high as that room: the
         // menus start just under the bar, where Fylgja's section titles stay in view.
         let full_h = self.area_of(output).map(|(_, _, _, h)| h).unwrap_or(0);
         // (a side taskbar or dock takes from the width, which the compositor gives; an auto-hidden one reserves nothing, and the
@@ -2433,14 +2432,8 @@ impl State {
         );
     }
 
-    /// Under KWin the voice island's surface is made once, when the bars are, and stays (empty and see-through) until it is needed:
-    /// a surface made on demand showed up in the wrong place for a moment (below the bar) before KWin put it at the top. In
-    /// Yggdrasil's own session it exists only while the island shows: an idle surface above a full-screen game makes the compositor
-    /// draw every frame of the game itself instead of handing it straight to the monitor (more input delay).
-    fn keep_voice_surface() -> bool {
-        !yggdrasil_conf::own_session()
-    }
-
+    /// The voice island's surface. It is there only while the island shows: an idle surface above a full-screen game makes the
+    /// compositor draw every frame of the game itself instead of handing it straight to the monitor (more input delay).
     fn ensure_voice_surface(&mut self) {
         if self.surfs.iter().any(|s| s.kind == Kind::Voice) {
             return;
@@ -2455,8 +2448,7 @@ impl State {
         self.next_surf += 1;
         let wl = self.compositor.create_surface(&self.qh, ());
         let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Overlay, "yggdrasil-voice".into(), &self.qh, id);
-        // A surface that spans the screen's top edge sits flush against it (a small centred one is pushed down below the bar's
-        // reserved strip by KWin), so it spans the width, is see-through and takes no clicks, and the pill is drawn in its middle.
+        // It spans the screen's top edge, is see-through and takes no clicks, and the pill is drawn in its middle.
         layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
         // as much bigger as the notch it grows out of
         let (vw, vh) = self.zoomed(voicewave::WIDTH, voicewave::HEIGHT);
@@ -2556,12 +2548,7 @@ impl State {
             }
             self.viz = None;
             if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Voice) {
-                if Self::keep_voice_surface() {
-                    // one last, empty frame: the surface stays, see-through
-                    self.draw(i);
-                } else {
-                    self.take_surf(i).destroy();
-                }
+                self.take_surf(i).destroy();
                 let _ = self.conn.flush();
             }
             return;
@@ -2762,8 +2749,8 @@ impl State {
 
     /// How far the volume pop-up is from the bottom of the free room.
     fn osd_margin(&self) -> i32 {
-        // KWin puts a surface anchored to the bottom above the dock's reserved room; with the dock
-        // on a side there is none, so the margin has to make the room
+        // the compositor puts a surface at the bottom above the dock's reserved room; with the dock on a side there is none, so
+        // the margin has to make the room
         let bottom_taken = match self.model.conf.layout {
             DesktopLayout::MacOs => self.model.conf.dock_pos == DockPos::Bottom,
             DesktopLayout::Windows => self.model.conf.taskbar_edge == TaskbarEdge::Bottom,

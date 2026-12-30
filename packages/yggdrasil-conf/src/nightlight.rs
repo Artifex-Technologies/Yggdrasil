@@ -1,5 +1,4 @@
-//! Night Light: the screen's warm tint, in Yggdrasil's own code (YGG-219: hyprsunset, of the Hyprland project, did it until
-//! 2026-12-01). The notch's Controls tile turns it on and off and drops down its settings; Settings > Displays has the same
+//! Night Light: the screen's warm tint. The notch's Controls tile turns it on and off and drops down its settings; Settings > Displays has the same
 //! ones. Both run the same code from here.
 //!
 //! What it shows at any moment is worked out from the settings and the clock (`shown`): without a schedule the light is on or
