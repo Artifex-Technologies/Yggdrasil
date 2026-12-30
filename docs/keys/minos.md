@@ -17,7 +17,17 @@ drive or a part of the address bar, it goes there; let go on the Trash, it is de
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address. `minos --search TEXT` opens a window
 of its own with the home folder and everything in it searched for TEXT.
 
-**Files:** Ctrl+C / X / V, Ctrl+A, F2 rename (not in the trash), Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename (not in the trash), Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+
+**Undo:** Ctrl+Z takes back what was done last: moving, copying, renaming, a new file or folder, unpacking, deleting to the Trash and
+restoring from it. What was moved goes back to its place, what was copied or made goes to the Trash. The same two entries, with what
+they are about, are in the Menu and in the right-click menu of an empty place in the list. Menu > Recent changes lists the last 50 and
+has buttons for Undo, Redo and Forget. All Minos windows share the list; it is empty again after signing out, and is never written to a
+disk. Changes are taken back one after the other, the last one first, and something new ends what could be done again.
+- Nothing is replaced on the way back: when something else has the place by now, Minos asks (Skip, Keep both, Replace). A file that
+  was replaced when the change was made is gone: the question says so beforehand, and Undo says it again.
+- What was deleted for good cannot be undone; the list says so. A change on a drive that is not connected waits until it is.
+- After a change of more than 50,000 files and folders at once, the list says that it cannot be undone. A folder counts as one.
 
 **The top of the window** (laid out like the Files app's): the tabs in the title strip (+ for a new tab); under them the
 navigation row: back, forward, up, refresh, the address bar (click it to type a path: Enter goes there, Esc cancels), the

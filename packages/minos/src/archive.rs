@@ -1012,6 +1012,14 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
         put_down(prog, x, &stage, items, list.stream(), &mut moved).map(|at| (at, u.unscanned))
     });
     let _ = std::fs::remove_dir_all(&stage);
+    if let Ok(mut slot) = prog.unpacked.lock() {
+        // some of it can be there though it ended early
+        *slot = match &r {
+            Ok((at, _)) if at != dest => vec![at.clone()],
+            _ if made && !moved.is_empty() => vec![dest.to_path_buf()],
+            _ => moved.values().cloned().collect(),
+        };
+    }
     match &r {
         Ok((_, unscanned)) => {
             if let Ok(mut slot) = prog.unscanned.lock() {

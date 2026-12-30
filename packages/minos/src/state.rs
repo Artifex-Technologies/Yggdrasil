@@ -155,6 +155,11 @@ pub struct State {
     /// Where rclone has Proton Drive mounted now (not saved here): only the files in there are marked.
     #[serde(skip)]
     pub proton_mount: Option<PathBuf>,
+    /// What Ctrl+Z takes back and Ctrl+Shift+Z does again now, for the menus (not saved here).
+    #[serde(skip)]
+    pub undo: Option<String>,
+    #[serde(skip)]
+    pub redo: Option<String>,
 }
 
 impl State {
@@ -202,6 +207,8 @@ impl Default for State {
             opacity: 100,
             layout: yggdrasil_conf::DesktopLayout::MacOs,
             proton_mount: None,
+            undo: None,
+            redo: None,
         }
     }
 }

@@ -31,6 +31,7 @@ pub mod run;
 pub mod search;
 pub mod state;
 pub mod trash;
+pub mod undo;
 
 use std::path::{Path, PathBuf};
 

@@ -547,7 +547,26 @@ fn with_a_slow_drive(d: &Path) {
         |w| w.act(vec![Action::Copy(vec![one.clone()]), Action::Go(0, photos.clone()), Action::Paste(0)]),
         |w| w.says("Done: copied 1") && w.lists(&["a.png", "one.txt"]),
     );
+    // taken back and done again (YGG-703): by the trash, and by moves on the drive and off it
+    let step = |side| vec![Action::Step(side)];
+    w.step("the copy undone", |w| w.act(step(Side::Undo)), |w| w.says("Undone: one.txt copied to photos") && w.lists(&["a.png"]));
+    w.step(
+        "the copy done again",
+        |w| w.act(step(Side::Redo)),
+        |w| w.says("Done again: one.txt copied to photos") && w.lists(&["a.png", "one.txt"]),
+    );
     w.step("Back again", |w| w.act(vec![Action::Back(0)]), |w| w.lists(&all));
+    let less = ["letters", "photos", "one.txt", "two.txt"];
+    for to in [photos.clone(), home.join("Documents")] {
+        let what = format!("start.sh moved to {}", to.file_name().unwrap().display());
+        // (dropped on another drive it would be copied)
+        let mv = [Action::Cut(vec![start.clone()]), Action::Go(0, to), Action::Paste(0), Action::Back(0)];
+        w.step(&what, |w| w.act(mv.into()), |w| w.says("Done: moved 1") && w.lists(&less));
+        for (side, word, files) in [(Side::Undo, "Undone", &all[..]), (Side::Redo, "Done again", &less), (Side::Undo, "Undone", &all)] {
+            let line = format!("{word}: {what}");
+            w.step(&line, |w| w.act(step(side)), |w| w.says(&line) && w.lists(files));
+        }
+    }
     w.step(
         "a file dragged onto a folder",
         |w| {
@@ -597,6 +616,9 @@ fn with_a_slow_drive(d: &Path) {
         },
         |w| w.says("Renamed to trips") && w.tab().entries.iter().any(|e| e.name == "trips"),
     );
+    let has = |w: &Window, name: &str| w.tab().pending.is_none() && w.tab().entries.iter().any(|e| e.name == name);
+    w.step("the name undone", |w| w.act(step(Side::Undo)), |w| w.says("Undone: New folder renamed to trips") && has(w, "New folder"));
+    w.step("the name done again", |w| w.act(step(Side::Redo)), |w| w.says("Done again: New folder renamed to trips") && has(w, "trips"));
     w.step("New file", |w| w.act(vec![Action::NewFile(0)]), |w| w.app.rename.is_some() && w.app.rename_unseen == 0);
     let new = w.app.rename.as_ref().unwrap().path.clone();
     w.step("its name kept", |w| w.draw(vec![key(egui::Key::Escape)]), |w| w.app.rename.is_none());
@@ -608,6 +630,10 @@ fn with_a_slow_drive(d: &Path) {
         },
         |w| w.says("Moved 2 items to the Trash") && w.lists(&all),
     );
+    w.step("deleting undone", |w| w.act(step(Side::Undo)), |w| w.says("Undone: 2 items deleted") && has(w, "trips") && has(w, "New file"));
+    w.step("deleted again", |w| w.act(step(Side::Redo)), |w| w.says("Done again: 2 items deleted") && w.lists(&all));
+    w.step("the list of changes", |w| w.act(vec![Action::RecentChanges]), |w| w.says("one.txt copied to photos") && w.says("Undo"));
+    w.app.recent = false;
     let bin = yggdrasil_trash::drive_roots(&at)[1].join("files");
     w.step("Empty Trash on the drive", |w| w.act(vec![Action::EmptyTrash(bin.clone())]), |w| w.says("Delete the 2 items"));
     w.app.trash_ask = None;

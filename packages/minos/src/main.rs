@@ -19,6 +19,9 @@ mod statusbar;
 mod topbar;
 mod transfers;
 mod trashask;
+#[cfg(test)]
+mod undo_tests;
+mod undoing;
 
 use diskask::DiskAsk;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, UiBuilder};
@@ -44,6 +47,7 @@ use minos_core::search::{display_relative, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
+use minos_core::undo::{Deed, Journal, Side, Step};
 use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use theme::{palette_for, Palette};
@@ -285,6 +289,12 @@ enum Nav {
 }
 
 enum Action {
+    /// Take back what was done last, or do again what was taken back.
+    Step(Side),
+    /// Off the list of recent changes.
+    Forget(u64),
+    /// The list itself.
+    RecentChanges,
     Focus(usize),
     Up(usize),
     TogglePreview,
@@ -411,8 +421,8 @@ enum TrashAsk {
     Empty(PathBuf, Vec<Asked>),
     /// Chosen items of the trash at this place.
     Items(PathBuf, Vec<Asked>),
-    /// What no trash takes, and why.
-    NoTrash(String, Vec<Asked>),
+    /// What no trash takes, and why; and the step (undo.rs) that is over once it is gone.
+    NoTrash(String, Vec<Asked>, Option<u64>),
 }
 
 /// Said when what is inside an archive is to be deleted.
@@ -2056,6 +2066,7 @@ fn draw_pane(
                 actions.push(Action::EmptyTrash(dir.clone()));
                 ui.close();
             }
+            undoing::menu(ui, st, actions);
             if ui.button("Refresh (F5)").clicked() {
                 actions.push(Action::Reload);
                 ui.close();
@@ -2066,6 +2077,7 @@ fn draw_pane(
             actions.push(Action::Paste(cx.pi));
             ui.close();
         }
+        undoing::menu(ui, st, actions);
         ui.separator();
         if ui.add_enabled(!read_only, egui::Button::new("New folder")).clicked() {
             actions.push(Action::NewFolder(cx.pi));
@@ -2719,6 +2731,12 @@ struct App {
     cloud_drives: cloudside::CloudDrives,
     /// What slow drives were asked and have not answered (`ask_drive`).
     asked: Vec<Receiver<Then>>,
+    /// What was done in all windows, and how it is as this one read it last (undoing.rs).
+    journal: Journal,
+    steps: Vec<Step>,
+    steps_as_of: Option<(u64, u64, i64)>,
+    /// The list of it is open.
+    recent: bool,
 }
 
 /// What the window does once a drive has answered.
@@ -2855,6 +2873,10 @@ impl App {
             seen_disks: BTreeSet::new(),
             arriving: vec![],
             format_form: None,
+            journal: Journal::shared(),
+            steps: vec![],
+            steps_as_of: None,
+            recent: false,
             trash_ask: None,
             disk_ask: None,
             open_disk: None,
@@ -3080,19 +3102,22 @@ impl App {
             return;
         };
         let what = format!("Moving to the {}", self.st.layout.trash_name());
-        self.ask_drive(ctx, &what, move || trash::to_trash(&paths, &home), Self::trashed);
+        self.ask_drive(ctx, &what, move || trash::to_trash(&paths, &home), |app, t| app.trashed(t, None));
     }
 
-    /// What became of things that were to go to the trash.
-    fn trashed(&mut self, t: trash::Trashed) {
+    /// What became of things that were to go to the trash, by a step that is gone (its number) when they go for good.
+    fn trashed(&mut self, t: trash::Trashed, of: Option<u64>) {
         let trash = self.st.layout.trash_name();
         let said = trash::status(&t, trash);
         if !said.is_empty() {
             self.status = said;
         }
+        if of.is_none() {
+            self.journal.add(Deed::trashed(t.items));
+        }
         if !t.refused.is_empty() {
             let why = trash::why_asked(&t.refused, trash);
-            self.trash_ask = Some(TrashAsk::NoTrash(why, t.refused.into_iter().flat_map(|(_, items)| items).collect()));
+            self.trash_ask = Some(TrashAsk::NoTrash(why, t.refused.into_iter().flat_map(|(_, items)| items).collect(), of));
         }
         self.reload_all();
     }
@@ -3457,7 +3482,7 @@ impl App {
     /// Take what the transfers report (the "already exists" dialog shows while one waits for an answer); when one has ended,
     /// moved items' tags follow them and the folders are read again.
     fn poll_transfer(&mut self, ctx: &egui::Context) {
-        for transfers::Finished { stats, done, mv, stopped, dest, extracted } in self.transfers.poll(ctx) {
+        for transfers::Finished { out, mv, dest, going, extracted } in self.transfers.poll(ctx) {
             if let Some(x) = extracted {
                 self.status = x.said();
                 let opening = x.spec.put == Put::Open;
@@ -3467,11 +3492,18 @@ impl App {
                     _ => {}
                 }
                 if !opening {
+                    self.journal.add(Deed::made("unpacked", x.unpacked));
                     self.dirty = true;
                     self.reload_all();
                 }
                 continue;
             }
+            if let Some(going) = going {
+                self.went(ctx, going, out);
+                continue;
+            }
+            self.journal.add(Deed::transfer(mv, &dest, &out.done, &out.placed));
+            let fileops::Outcome { stats, done, stopped, .. } = out;
             if mv {
                 let gone = move || done.into_iter().filter(|(src, _)| !src.exists()).collect::<Vec<_>>();
                 self.ask_drive(ctx, "", gone, |app, gone| {
@@ -3672,7 +3704,7 @@ impl App {
                 (self.st.layout.empty_trash_label(), lines)
             }
             TrashAsk::Items(_, items) => ("Delete for good", vec![chosen(items)]),
-            TrashAsk::NoTrash(why, items) => ("Delete for good", vec![why.clone(), chosen(items)]),
+            TrashAsk::NoTrash(why, items, _) => ("Delete for good", vec![why.clone(), chosen(items)]),
         };
         let (mut go, mut cancel) = (false, false);
         egui::Window::new(title)
@@ -3707,16 +3739,24 @@ impl App {
             self.trash_ask = None;
         }
         if go {
-            let done = |r: fileops::Emptied| DevEvent::Done(fileops::emptied_status(&r), None);
+            let journal = self.journal.clone();
+            let done = move |r: fileops::Emptied, of: Option<u64>| {
+                match of {
+                    Some(step) => journal.end(step, None),
+                    None => journal.add(Deed::deleted_for_good(r.removed)),
+                }
+                DevEvent::Done(fileops::emptied_status(&r), None)
+            };
             match self.trash_ask.take() {
-                Some(TrashAsk::Empty(root, items)) => self
-                    .dev_job(ctx, format!("Emptying the {}", trash::name(&root, trash)), move || done(fileops::empty_trash(&root, &items))),
+                Some(TrashAsk::Empty(root, items)) => self.dev_job(ctx, format!("Emptying the {}", trash::name(&root, trash)), move || {
+                    done(fileops::empty_trash(&root, &items), None)
+                }),
                 Some(TrashAsk::Items(root, items)) => {
                     let what = format!("Deleting from the {}", trash::name(&root, trash));
-                    self.dev_job(ctx, what, move || done(fileops::delete_from_trash(&root, &items)))
+                    self.dev_job(ctx, what, move || done(fileops::delete_from_trash(&root, &items), None))
                 }
-                Some(TrashAsk::NoTrash(_, items)) => {
-                    self.dev_job(ctx, "Deleting for good".into(), move || done(fileops::delete_for_good(&items)))
+                Some(TrashAsk::NoTrash(_, items, of)) => {
+                    self.dev_job(ctx, "Deleting for good".into(), move || done(fileops::delete_for_good(&items), of))
                 }
                 None => {}
             }
@@ -3812,6 +3852,7 @@ impl App {
         match made {
             Ok(new) => {
                 self.status = format!("{what} created");
+                self.journal.add(Deed::made("made", vec![new.clone()]));
                 self.reload_all();
                 self.rename = Some(RenameDlg { text: new.file_name().unwrap().to_string_lossy().into_owned(), path: new, fresh: true });
             }
@@ -3862,6 +3903,9 @@ impl App {
         let mut queue: std::collections::VecDeque<Action> = actions.into();
         while let Some(a) = queue.pop_front() {
             match a {
+                Action::Step(side) => self.step(ctx, side),
+                Action::Forget(step) => self.journal.end(step, None),
+                Action::RecentChanges => self.recent = !self.recent,
                 Action::Focus(p) => self.focus = p,
                 Action::TogglePreview => {
                     self.st.preview = !self.st.preview;
@@ -4291,8 +4335,12 @@ impl App {
                 Action::Restore(paths) => {
                     if let Some(root) = paths.first().and_then(|p| fileops::trash_of(p)) {
                         let what = format!("Restoring from the {}", trash::name(&root, self.st.layout.trash_name()));
+                        let (journal, trash) = (self.journal.clone(), self.st.layout.trash_name());
                         self.dev_job(ctx, what, move || {
-                            DevEvent::Done(fileops::restored_status(&fileops::restore_from_trash(&root, &paths)), None)
+                            let r = fileops::restore_from_trash(&root, &paths);
+                            let said = fileops::restored_status(&r);
+                            journal.add(Deed::restored(r.back, trash, paths));
+                            DevEvent::Done(said, None)
                         });
                     }
                 }
@@ -4874,6 +4922,19 @@ impl Drop for App {
     }
 }
 
+/// Whether Shift was held too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Shift(bool);
+
+/// Whether `key` was pressed with Ctrl. The key press says it: when the frame ends Ctrl can be up again already, and a quick Ctrl+Z
+/// would be none (keys that a program or a remote session sends are as quick as that).
+fn with_ctrl(i: &egui::InputState, key: egui::Key) -> Option<Shift> {
+    i.events.iter().find_map(|e| match e {
+        egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && modifiers.command => Some(Shift(modifiers.shift)),
+        _ => None,
+    })
+}
+
 impl eframe::App for App {
     /// Fully see-through behind everything, so the translucent panels show the desktop (the default is a dark grey that would tint it).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -4939,6 +5000,7 @@ impl eframe::App for App {
             }
         }
         self.poll_asked();
+        self.read_steps();
         let first = self.dev_ctx.lock().map(|mut g| g.replace(ctx.clone()).is_none()).unwrap_or(false);
         if first {
             self.ask_drives();
@@ -5130,7 +5192,7 @@ impl eframe::App for App {
                 }
             });
             ctx.input(|i| {
-                let cmd = i.modifiers.command;
+                let cmd = |key| with_ctrl(i, key).is_some();
                 // egui turns Ctrl+C / Ctrl+X / Ctrl+V into dedicated events and does NOT also
                 // deliver them as key presses, so key_pressed(C) alone never fires.
                 let copy_ev = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
@@ -5142,19 +5204,19 @@ impl eframe::App for App {
                 if i.key_pressed(egui::Key::F3) {
                     actions.push(Action::TogglePreview);
                 }
-                if cmd && i.key_pressed(egui::Key::F) {
+                if cmd(egui::Key::F) {
                     open_search = true;
                 }
-                if cmd && i.key_pressed(egui::Key::L) {
+                if cmd(egui::Key::L) {
                     actions.push(Action::EditAddress(f));
                 }
                 if i.key_pressed(egui::Key::F5) {
                     actions.push(Action::Reload);
                 }
-                if (cut_ev || (cmd && i.key_pressed(egui::Key::X))) && !sel.is_empty() && !in_bin {
+                if (cut_ev || cmd(egui::Key::X)) && !sel.is_empty() && !in_bin {
                     actions.push(Action::Cut(sel.clone()));
                 }
-                if (copy_ev || (cmd && i.key_pressed(egui::Key::C))) && !sel.is_empty() {
+                if (copy_ev || cmd(egui::Key::C)) && !sel.is_empty() {
                     actions.push(Action::Copy(sel.clone()));
                 }
                 // Ctrl+V comes only as a paste event, and only when the system clipboard holds text: Minos's copy and cut put the
@@ -5163,7 +5225,7 @@ impl eframe::App for App {
                     // nothing is pasted into the trash
                 } else if let Some(t) = paste_text {
                     paste_req = Some(Some(t));
-                } else if cmd && i.key_pressed(egui::Key::V) {
+                } else if cmd(egui::Key::V) {
                     paste_req = Some(None);
                 }
                 if i.key_pressed(egui::Key::F2) && sel.len() == 1 {
@@ -5172,8 +5234,15 @@ impl eframe::App for App {
                 if i.key_pressed(egui::Key::Delete) && !sel.is_empty() {
                     actions.push(Action::Trash(sel.clone()));
                 }
-                if cmd && i.modifiers.shift && i.key_pressed(egui::Key::N) {
+                if with_ctrl(i, egui::Key::N) == Some(Shift(true)) {
                     actions.push(Action::NewFolder(f));
+                }
+                if let Some(Shift(shift)) = with_ctrl(i, egui::Key::Z) {
+                    actions.push(Action::Step(if shift { Side::Redo } else { Side::Undo }));
+                }
+                // as other programs have it too
+                if cmd(egui::Key::Y) {
+                    actions.push(Action::Step(Side::Redo));
                 }
             });
             if let Some(text) = paste_req {
@@ -5200,7 +5269,7 @@ impl eframe::App for App {
                 t.search_focus = true;
             }
             // Ctrl+A selects everything visible in the focused tab.
-            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) {
+            if ctx.input(|i| with_ctrl(i, egui::Key::A).is_some()) {
                 let t = self.panes[self.focus].cur();
                 let all: Vec<PathBuf> = t.order(hidden, GroupBy::None).into_iter().map(|i| t.shown()[i].path.clone()).collect();
                 t.selected = all.into_iter().collect();
@@ -5216,6 +5285,10 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 let menu = icon_button(ui, &pal, Icon::Menu, "Menu", true, false);
                 egui::Popup::menu(&menu).show(|ui| {
+                    undoing::menu(ui, &self.st, &mut actions);
+                    if ui.button("Recent changes...").clicked() {
+                        actions.push(Action::RecentChanges);
+                    }
                     ui.separator();
                     if ui.selectable_label(self.st.view == ViewMode::Details, "Details view").clicked() {
                         actions.push(Action::SetView(ViewMode::Details));
@@ -5556,6 +5629,7 @@ impl eframe::App for App {
                                 app.st.rekey(&path, &new);
                                 app.dirty = true;
                                 app.status = format!("Renamed to {name}");
+                                app.journal.add(Deed::renamed(&path, &new));
                             }
                             Err(e) => app.status = format!("Rename failed: {e}"),
                         }
@@ -5568,6 +5642,7 @@ impl eframe::App for App {
         self.format_dialog(&ctx);
         self.trash_ask_dialog(&ctx);
         self.disk_ask_dialog(&ctx);
+        self.recent_changes(&ctx, &mut actions);
         if let Some(d) = &mut self.props {
             if !d.show(&ctx, &pal) {
                 self.props = None;
@@ -5743,6 +5818,7 @@ mod out_of_archive_tests {
         }
         let mut app = App::new();
         app.st_path = None;
+        app.journal = Journal::at(None);
         app.panes[0].tabs = vec![TabView::new(d.clone(), false, Sort::default(), false)];
         Some((d, app))
     }
@@ -5880,6 +5956,7 @@ mod out_of_archive_tests {
         std::fs::write(deep.join("--big \"one\".txt"), "").unwrap();
         std::fs::write(d.join("other.txt"), "").unwrap();
         let mut app = App::new();
+        app.journal = Journal::at(None);
         app.show_search(&egui::Context::default(), d.clone(), "--BIG \"one".into());
         assert!(app.detached && app.panes[0].tabs.len() == 1);
         let t = app.panes[0].cur();

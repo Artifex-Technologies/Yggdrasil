@@ -22,20 +22,14 @@ use minos_core::later;
 use minos_core::listing;
 use minos_core::places;
 use minos_core::queue::{Phase, Queue, Slot};
+use minos_core::undo::{Pair, Side, Step};
 use yggdrasil_ui::theme::Palette;
 
 use crate::icons::{self, Icon};
 
-/// What a transfer did: (source, where it went) for each item.
-pub type Done = Vec<(PathBuf, PathBuf)>;
-
 enum TEvent {
     Conflict(PathBuf, PathBuf, Sender<Option<fileops::Decision>>),
-    Done {
-        stats: fileops::Stats,
-        done: Done,
-        stopped: bool,
-    },
+    Done(fileops::Outcome),
     /// An extraction ended: where it went, or why not (`archive::STOPPED` when Cancel stopped it).
     Extracted(Result<Out, String>),
 }
@@ -46,6 +40,19 @@ pub struct Extracted {
     pub result: Result<Out, String>,
     /// Heimdall's file guard refused the archive: why, for the pop-up.
     pub refusal: Option<archive::Refusal>,
+    /// What is new now.
+    pub unpacked: Vec<PathBuf>,
+}
+
+/// A step that is taken back or done again by a move.
+pub struct Going {
+    pub step: Step,
+    pub side: Side,
+    /// Folders that go when nothing is left in them.
+    pub made: Vec<PathBuf>,
+    /// What came out of the trash already, and why other things did not.
+    pub back: Vec<PathBuf>,
+    pub failed: Vec<String>,
 }
 
 impl Extracted {
@@ -82,11 +89,11 @@ impl Extracted {
 
 /// A transfer that has just ended, for the window to act on (moved items' tags follow them, the folders are read again).
 pub struct Finished {
-    pub stats: fileops::Stats,
-    pub done: Done,
+    pub out: fileops::Outcome,
     pub mv: bool,
-    pub stopped: bool,
     pub dest: PathBuf,
+    /// Set when it took back a step, or did it again.
+    pub going: Option<Going>,
     /// Set when it was an extraction (the other fields are then empty).
     pub extracted: Option<Extracted>,
 }
@@ -142,6 +149,8 @@ pub struct Job {
     stopped: bool,
     /// An extraction instead of a copy or move.
     extract: Option<ExtractSpec>,
+    /// A move of each of these to its own place, for a step.
+    going: Option<(Vec<Pair>, Going)>,
     /// Who is asked about the drives (a stand-in in the tests).
     drive: Arc<dyn Drive>,
 }
@@ -172,8 +181,16 @@ impl Job {
             all: false,
             stopped: false,
             extract: None,
+            going: None,
             drive: Arc::new(Drives),
         }
+    }
+
+    fn back(ways: Vec<Pair>, going: Going) -> Self {
+        let mut job = Self::new(ways.iter().map(|w| w.from.clone()).collect(), PathBuf::new(), true);
+        job.what = format!("{}: {}", if going.side == Side::Undo { "Undoing" } else { "Doing again" }, going.step.what);
+        job.going = Some((ways, going));
+        job
     }
 
     fn extraction(spec: ExtractSpec) -> Self {
@@ -294,6 +311,7 @@ impl Job {
             std::thread::spawn(move || fileops::scan(&srcs, &p));
         }
         let (wp, dest, mv, drive) = (self.prog.clone(), self.dest.clone(), self.mv, self.drive.clone());
+        let ways = self.going.as_mut().map(|(ways, going)| (std::mem::take(ways), std::mem::take(&mut going.made)));
         std::thread::spawn(move || {
             let mut ask = |a: &Path, b: &Path| {
                 let (rt, rr) = channel();
@@ -301,8 +319,11 @@ impl Job {
                 c.request_repaint();
                 rr.recv().ok().flatten()
             };
-            let fileops::Outcome { stats, done, stopped } = fileops::transfer(&paths, &dest, mv, &mut ask, &wp, drive);
-            let _ = tx.send(TEvent::Done { stats, done, stopped });
+            let out = match ways {
+                Some((ways, made)) => fileops::put_back_at(&ways, &made, &mut ask, &wp, drive),
+                None => fileops::transfer(&paths, &dest, mv, &mut ask, &wp, drive),
+            };
+            let _ = tx.send(TEvent::Done(out));
             c.request_repaint();
         });
         self.rx = Some(rx);
@@ -445,6 +466,12 @@ impl Transfers {
         ahead
     }
 
+    /// The moves that take back a step, or do it again.
+    pub fn push_back(&mut self, ctx: &egui::Context, ways: Vec<Pair>, going: Going) {
+        self.q.push(Job::back(ways, going));
+        ctx.request_repaint();
+    }
+
     /// What there is to see.
     fn shown(&self) -> impl Iterator<Item = &Slot<Job>> {
         self.q.listed().filter(|s| !hushed(s))
@@ -511,9 +538,7 @@ impl Transfers {
                         Ok(TEvent::Conflict(_, _, reply)) => {
                             let _ = reply.send(None);
                         }
-                        Ok(TEvent::Done { .. } | TEvent::Extracted(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            break true
-                        }
+                        Ok(TEvent::Done(_) | TEvent::Extracted(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break true,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break false,
                     }
                 },
@@ -544,7 +569,7 @@ impl Transfers {
         let running: Vec<u64> = self.q.running().map(|s| s.id).collect();
         for id in running {
             let Some(Slot { job, aside, .. }) = self.q.get_mut(id) else { continue };
-            let mut finished: Option<(fileops::Stats, Done, bool)> = None;
+            let mut finished: Option<fileops::Outcome> = None;
             let mut extracted: Option<Result<Out, String>> = None;
             if let Some(rx) = &job.rx {
                 while let Ok(ev) = rx.try_recv() {
@@ -555,27 +580,29 @@ impl Transfers {
                             }
                             None => job.ask = Some(Question::new(ctx, a, b, reply)),
                         },
-                        TEvent::Done { stats, done, stopped } => finished = Some((stats, done, stopped)),
+                        TEvent::Done(out) => finished = Some(out),
                         TEvent::Extracted(r) => {
                             let stopped = r.as_ref().is_err_and(|m| ended_early(m));
-                            finished = Some((fileops::Stats::default(), vec![], stopped));
+                            finished = Some(fileops::Outcome { stopped, ..Default::default() });
                             extracted = Some(r);
                         }
                     }
                 }
             }
             match finished {
-                Some((stats, done, stopped)) => {
-                    job.stopped = stopped;
+                Some(ended) => {
+                    job.stopped = ended.stopped;
                     job.rx = None;
                     job.ask = None;
                     job.speed = 0.0;
                     let extracted = extracted.zip(job.extract.clone()).map(|(result, spec)| {
                         let refusal = job.prog.refused.lock().ok().and_then(|mut r| r.take());
                         job.finish_extract(&result, refusal.is_some());
-                        Extracted { spec, result, refusal }
+                        let unpacked = job.prog.unpacked.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
+                        Extracted { spec, result, refusal, unpacked }
                     });
-                    out.push(Finished { stats, done, mv: job.mv, stopped, dest: job.dest.clone(), extracted });
+                    let going = job.going.take().map(|(_, going)| going);
+                    out.push(Finished { out: ended, mv: job.mv, dest: job.dest.clone(), going, extracted });
                     // an open file needs no line, unless there is something to say of it
                     let over = *aside && job.prog.log.lock().is_ok_and(|l| l.failures == 0 && l.unscanned == 0);
                     self.q.finish(id);
@@ -1142,7 +1169,7 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
             ui.checkbox(&mut all, "Do this for all remaining files that already exist");
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button("Replace").clicked() {
+                if ui.button("Replace").on_hover_text("The one that is there now cannot be brought back").clicked() {
                     answer = Some(Some(fileops::Decision::Replace));
                 }
                 if ui.button("Skip").clicked() {
@@ -1268,7 +1295,7 @@ pub(crate) mod tests {
         assert!(!panel.iter().any(|(s, _)| s == "Done" || s.contains("transfers done")), "{panel:?}");
         drop(answer);
         let ended = run_all(&mut t, &ctx);
-        assert_eq!((ended.len(), ended[0].stats.copied, ended[0].stopped), (2, 1, false));
+        assert_eq!((ended.len(), ended[0].out.stats.copied, ended[0].out.stopped), (2, 1, false));
         assert!(!d.join("a.txt").exists() && d.join("stick/a.txt").exists() && d.join("stick/b.txt").exists());
         assert_eq!(t.title(&t.totals()), "All transfers done");
         let _ = std::fs::remove_dir_all(&d);
@@ -1301,7 +1328,7 @@ pub(crate) mod tests {
             assert!(lines.iter().any(|(s, _)| s == "Waiting for the drive, which another job uses…"), "{lines:?}");
         }
         cancel(&mut t);
-        assert!(run_all(&mut t, &ctx)[0].stopped);
+        assert!(run_all(&mut t, &ctx)[0].out.stopped);
         drop(turn);
         assert!(!to.join("a.txt").exists());
         let _ = std::fs::remove_dir_all(&to);
@@ -1317,7 +1344,7 @@ pub(crate) mod tests {
         std::fs::create_dir(d.join("next")).unwrap();
         cancel(&mut t);
         let ended = run_all(&mut t, &ctx);
-        assert_eq!((ended.len(), ended[0].stopped, ended[0].stats.kept), (2, true, 1));
+        assert_eq!((ended.len(), ended[0].out.stopped, ended[0].out.stats.kept), (2, true, 1));
         assert!(d.join("a.txt").exists() && d.join("stick/a.txt").exists());
         let line = t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state.clone();
         assert_eq!(line, FileState::Kept);
@@ -1424,7 +1451,7 @@ pub(crate) mod tests {
         let mut t = Transfers::default();
         t.push(&ctx, vec![d.join("gone.txt")], d.join("dest"), false);
         let ended = run_all(&mut t, &ctx);
-        assert_eq!(ended[0].stats.errors.len(), 1);
+        assert_eq!(ended[0].out.stats.errors.len(), 1);
         let tot = t.totals();
         assert_eq!(tot.failures, 1);
         assert_eq!(t.title(&tot), "Some items failed");
@@ -1544,7 +1571,13 @@ pub(crate) mod tests {
         let copy = "readme.txt is a read-only copy out of a.zip: to keep changes, save them as a file of your own";
         let say = |put, inner: &[&str], result, refusal| {
             let inner = inner.iter().map(|i| i.to_string()).collect();
-            Extracted { spec: ExtractSpec { inner, put, dest: "/c/open".into(), ..spec(Path::new("/x"), "a.zip") }, result, refusal }.said()
+            Extracted {
+                spec: ExtractSpec { inner, put, dest: "/c/open".into(), ..spec(Path::new("/x"), "a.zip") },
+                result,
+                refusal,
+                unpacked: vec![],
+            }
+            .said()
         };
         let one = &["docs/readme.txt"][..];
         assert_eq!(say(Put::Here, &[], out("/x", &[]), None), "Extracted a.zip");
@@ -1772,7 +1805,7 @@ pub(crate) mod tests {
         assert_eq!(out.len(), 1);
         let x = out[0].extracted.as_ref().expect("an extraction");
         assert!(x.result.is_ok(), "{:?}", x.result);
-        assert!(!out[0].stopped);
+        assert!(!out[0].out.stopped);
         assert_eq!(std::fs::metadata(d.join("out/f3.bin")).unwrap().len(), 1000);
         assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Done);
         t.q.dismiss_finished();
@@ -1788,7 +1821,7 @@ pub(crate) mod tests {
             }
             cancel(&mut t);
             let out = run_all(&mut t, &ctx);
-            assert!(out[0].stopped && dest.join("f3.bin").exists());
+            assert!(out[0].out.stopped && dest.join("f3.bin").exists());
             assert!(out[0].extracted.as_ref().unwrap().said().ends_with(fileops::EJECT_FIRST));
             assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Unwritten);
             drop(answer);
@@ -1812,7 +1845,7 @@ pub(crate) mod tests {
         }
         cancel(&mut t);
         let out = run_all(&mut t, &ctx);
-        assert!(out[0].stopped);
+        assert!(out[0].out.stopped);
         assert_eq!(out[0].extracted.as_ref().unwrap().result, Err(archive::STOPPED.to_string()));
         assert!(!d.join("fresh").exists(), "the folder it made is gone");
         assert_eq!(std::fs::read_to_string(d.join("mine.txt")).unwrap(), "mine");
@@ -1845,7 +1878,7 @@ pub(crate) mod tests {
         t.push_extract(&ctx, big);
         let out = run_all(&mut t, &ctx);
         let x = out[0].extracted.as_ref().unwrap();
-        assert!(x.result.is_err() && !out[0].stopped);
+        assert!(x.result.is_err() && !out[0].out.stopped);
         let refusal = x.refusal.clone().expect("the guard's refusal");
         assert!(!d.join("bigout").exists(), "nothing left behind, not even the folder");
         let row = t.q.iter().last().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state.clone();

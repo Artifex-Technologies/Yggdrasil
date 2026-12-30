@@ -705,7 +705,7 @@ fn what_goes_into_the_trash_and_out_of_it_waits_for_its_turn() {
         t.file(&format!("Trash/info/{i}.txt.trashinfo"), 1);
     }
     let ways: [(&str, &(dyn Fn() + Sync)); 4] = [
-        ("put", &|| bin.put(&t.dir(""), n("new.txt"), &t.0.join("new.txt")).unwrap()),
+        ("put", &|| drop(bin.put(&t.dir(""), n("new.txt"), &t.0.join("new.txt")).unwrap())),
         ("forget", &|| forget(&t.dir("").turn().unwrap(), &t.0.join("Trash"), n("left.txt"))),
         ("put back", &|| bin.put_back(n("old.txt"), &t.dir(""), Path::new("old.txt")).unwrap()),
         ("delete", &|| assert_eq!(delete_from_trash(&t.0.join("Trash"), &[Asked::about(t.0.join("Trash/files/new.txt"))]).removed, 1)),
