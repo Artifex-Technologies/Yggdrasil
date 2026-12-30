@@ -23,6 +23,7 @@ it within 5 minutes of the game ending. Nothing stays running.
 | `snapper-cleanup.service` | system | deleting old restore points | btrfs deletions are heavy disk work |
 | `yggdrasil-weather-record.service` | user | the hourly forecast recording | a late record is still a record |
 | `yggdrasil-weather-nowcast.service` | user | the rain warning, every 10 minutes | no rain pop-ups over a game; it checks again right after |
+| `boreas-watch.service` | user | Boreas' look at the northern lights, every 20 minutes (off until switched on) | no pop-ups over a game; it looks again right after |
 | `labyrinth-publish.service` | user | building and publishing Labyrinth's packages | hours of compiling. Only its start waits: a build already running when a game starts keeps going (at nice 15 and idle disk priority) |
 | `labyrinth-sarina-checkup.service` | user | Sarina's daily check-up | it would load the model onto the graphics card |
 | the wallpaper slideshow | the panel | the next picture (every 5 minutes to once a day; [FYLGJA.md](FYLGJA.md), "Wallpaper") | it loads and scales a whole picture for a wallpaper the game covers. The panel looks through /proc itself (the same check, `yggdrasil-gametime`'s library) and tries again every 5 minutes |

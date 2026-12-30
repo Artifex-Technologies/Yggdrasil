@@ -36,6 +36,7 @@ _wait_system=(
 _wait_user=(
   yggdrasil-weather-record.service   # hourly forecast recording
   yggdrasil-weather-nowcast.service  # the rain warning, every 10 minutes
+  boreas-watch.service               # the look at the northern lights, every 20 minutes (Boreas, off until switched on)
   labyrinth-publish.service          # building and publishing Labyrinth's packages
   labyrinth-sarina-checkup.service   # Sarina's daily check-up
 )

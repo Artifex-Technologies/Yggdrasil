@@ -58,10 +58,15 @@ pub fn save_state(st: &CardState) {
     }
 }
 
-/// The card's blocks. `cfg` is the place in use (None when there is none at all).
-pub fn blocks(cfg: Option<&Config>, st: &CardState) -> Value {
+/// Boreas, the weather app (from Agora): the button that opens it, there only while it is installed.
+pub const OPEN: &str = "open:boreas";
+
+/// The card's blocks. `cfg` is the place in use (None when there is none at all); `app`: Boreas is installed.
+pub fn blocks(cfg: Option<&Config>, st: &CardState, app: bool) -> Value {
     if st.view != "settings" {
-        return json!([{"buttons": [{"id": "view:settings", "label": "Settings"}]}]);
+        let settings = json!({"id": "view:settings", "label": "Settings"});
+        let open = app.then(|| json!({"id": OPEN, "label": "More weather", "close": true}));
+        return json!([{"buttons": open.into_iter().chain([settings]).collect::<Vec<_>>()}]);
     }
     let mode = cfg.map(|c| c.mode.as_str()).unwrap_or("");
     let chosen = cfg.and_then(|c| c.chosen.as_ref().map(|x| x.name.clone()).or_else(|| (c.mode == "manual").then(|| c.name.clone())));
@@ -286,9 +291,13 @@ mod tests {
     #[test]
     fn the_card_opens_on_the_weather_and_settings_list_the_choices() {
         let st = CardState::default();
-        assert_eq!(blocks(Some(&cfg("timezone")), &st)[0]["buttons"][0]["id"], "view:settings");
+        assert_eq!(blocks(Some(&cfg("timezone")), &st, false)[0]["buttons"][0]["id"], "view:settings");
+        // with the weather app installed there is a way to it, before that
+        let b = blocks(Some(&cfg("timezone")), &st, true);
+        assert_eq!((&b[0]["buttons"][0]["id"], &b[0]["buttons"][0]["close"]), (&json!(OPEN), &json!(true)));
+        assert_eq!((b[0]["buttons"].as_array().unwrap().len(), &b[0]["buttons"][1]["id"]), (2, &json!("view:settings")));
         let st = CardState { view: "settings".into(), query: "boz".into(), results: vec![place("Bozeman")], ..Default::default() };
-        let b = blocks(Some(&cfg("timezone")), &st);
+        let b = blocks(Some(&cfg("timezone")), &st, false);
         let rows = &b[1]["list"];
         assert_eq!((rows[0]["on"].as_bool(), rows[1]["on"].as_bool()), (Some(false), Some(true)));
         assert!(rows[1]["note"].as_str().unwrap().contains("now Denver"));

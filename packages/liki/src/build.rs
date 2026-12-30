@@ -75,6 +75,7 @@ const NATIVE: &[(&str, &[(&str, &str)])] = &[
     ("sarina", &[("apps", "sarina"), ("apps", "labyrinth-sarina")]),
     ("daedalus", &[("apps", "daedalus-cad")]),
     ("icarus", &[("apps", "icarus")]),
+    ("boreas", &[("apps", "boreas")]),
     ("heimdall", &[("apps", "heimdall")]),
     ("limbo", &[("apps", "limbo")]),
     ("marketplace", &[("apps", "agora"), ("apps", "applications-all")]),
