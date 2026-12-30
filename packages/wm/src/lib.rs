@@ -4,8 +4,7 @@
 //! The compositor is Yggdrasil's own (packages/compositor), found by `Desk::detect`: its control socket,
 //! `$XDG_RUNTIME_DIR/yggdrasil-compositor-$WAYLAND_DISPLAY.ctl`, the one that belongs to the display this program is on. Its
 //! window list for the panel is the standard wlr-foreign-toplevel protocol (the panel's own code); the rest goes through the
-//! socket (own.rs). Some fields below are wider than this compositor fills (a screen's number, a hidden workspace, a mirrored
-//! screen): they are from a second backend, for Hyprland, that went on 2026-11-29.
+//! socket (own.rs). A field that is None is one that it does not tell (a screen's number).
 //!
 //! Every exchange is bounded in time and size (sock.rs), and a socket is only spoken to when it is this user's own.
 

@@ -735,7 +735,7 @@ impl XwmHandler for App {
         // window whose state is still pending (YGG-164): it is told only that place (fit_window, below), never this floating one
         // first; `place` is kept as where it goes back to.
         let full = game_full || window.is_fullscreen();
-        let maximized = !full && window.is_maximized() && !crate::state::ignores_maximize(&w);
+        let maximized = !full && window.is_maximized();
         if !full && !maximized {
             state::x11_place(&w, place.loc, place.size);
         }
@@ -746,12 +746,9 @@ impl XwmHandler for App {
         }
         // What it asked for before it was shown (`_NET_WM_STATE`, which Smithay reads before this), from its first frame: full
         // screen or maximized. A game the size of the screen that did not say so is taken as going full screen (a guess, so only
-        // for games). Steam's maximize is ignored, as its maximize requests are, and it is told so: a window marked maximized is
-        // held at its place and size. Leaving full screen or maximized, it goes back to `place` (adopt keeps it for that, once
-        // XWayland has made the surface the compositor keeps places by).
-        if !full && !maximized && window.is_maximized() {
-            let _ = window.set_maximized(false);
-        } else if full || maximized {
+        // for games). Leaving full screen or maximized, it goes back to `place` (adopt keeps it for that, once XWayland has made the
+        // surface the compositor keeps places by).
+        if full || maximized {
             w.user_data().insert_if_missing(|| PlaceBefore(std::cell::Cell::new(Some(place))));
             if full {
                 self.fullscreen(&w);
@@ -891,9 +888,6 @@ impl XwmHandler for App {
 
     fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(w) = self.x11_window(&window) {
-            if crate::state::ignores_maximize(&w) {
-                return;
-            }
             self.maximize(&w);
         }
     }
