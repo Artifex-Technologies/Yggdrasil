@@ -112,6 +112,12 @@ impl Window {
         self.words.iter().rfind(|(w, _)| w == words).unwrap_or_else(|| panic!("no {words}: {:?}", self.words)).1.center()
     }
 
+    /// Where these words are highest up: in the path bar, when a drive in the side bar is called the same.
+    pub fn highest(&self, words: &str) -> egui::Pos2 {
+        let all = self.words.iter().filter(|(w, _)| w == words).map(|(_, r)| r.center());
+        all.min_by(|a, b| a.y.total_cmp(&b.y)).unwrap_or_else(|| panic!("no {words}: {:?}", self.words))
+    }
+
     pub fn click(&mut self, words: &str) {
         let at = self.at(words);
         // a click soon after another one would be a double click
