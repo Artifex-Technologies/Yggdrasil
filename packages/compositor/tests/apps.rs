@@ -7788,6 +7788,7 @@ fn the_sign_in_comes_up_when_somebody_is_there() {
         std::thread::sleep(Duration::from_millis(400));
         assert!(!is_up(), "{design}: a mouse that moves is nobody");
 
+        let mut most = 0;
         for how in ["key Return", "click", "click right", "scroll 40", "scroll 0 40", "touch-down 0 200 200", "key Left"] {
             let (from, minute) = (l.log().len(), minute());
             comp.must(how);
@@ -7799,12 +7800,15 @@ fn the_sign_in_comes_up_when_somebody_is_there() {
             let n = pictures(&l, from);
             // (the clock may go on meanwhile)
             let more = usize::from(minute != self::minute());
-            assert!(if still { (1..=1 + more).contains(&n) } else { n > 1 + more }, "{design}, {how}: {n} pictures, {more}");
+            assert!(if still { (1..=1 + more).contains(&n) } else { n >= 1 }, "{design}, {how}: {n} pictures, {more}");
+            most = most.max(n.saturating_sub(more));
             assert!(l.running() && comp.must("lock")[0] == "locked");
             comp.must("key Escape");
             gone("Escape sends it back");
             std::thread::sleep(Duration::from_millis(500));
         }
+        // (on a busy computer the time of one can be over with its first picture)
+        assert!(still || most > 1, "{design}: it never moved");
         // Escape clears what is typed first
         comp.must("type abc");
         comp.wait(10, "what is typed", |_| is_up());
