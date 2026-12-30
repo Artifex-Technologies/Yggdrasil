@@ -11,10 +11,13 @@ use game::{Game, Mode, Outcome, Stats};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
+use yggdrasil_ui::{chrome, focus};
 
 fn data_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None; // (it has the player's own games)
+    }
     Some(dirs::data_dir()?.join("yggdrasil").join("sudoku"))
 }
 
@@ -236,7 +239,18 @@ impl App {
                     .collect(),
             )
         });
+        // the arrows go over the board whatever has the keyboard, and on a button that Tab went to Space presses that button only
+        if pressed.iter().any(|k| matches!(k, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown)) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        let on_button = ctx.memory(|m| m.focused()).is_some_and(|f| f != board_id());
+        if !on_button {
+            ctx.input_mut(|i| i.consume_key(mods, Key::Space));
+        }
         for key in pressed {
+            if key == Key::Space && on_button {
+                continue;
+            }
             if matches!(key, Key::P | Key::Space) {
                 self.paused = !self.paused;
                 continue;
@@ -294,6 +308,25 @@ impl App {
     }
 }
 
+fn board_id() -> egui::Id {
+    egui::Id::unique("board")
+}
+
+/// What a screen reader says of cell `i`.
+fn cell_said(g: &Game, i: usize) -> String {
+    let what = match g.values[i] {
+        0 if g.notes[i] == 0 => "empty".to_string(),
+        0 => {
+            let notes: Vec<String> = (1..=9).filter(|d| g.notes[i] & (1 << d) != 0).map(|d: u8| d.to_string()).collect();
+            format!("notes {}", notes.join(" "))
+        }
+        v if g.conflict(i) => format!("{v}, clashes with another"),
+        v if g.given(i) => format!("{v}, given"),
+        v => v.to_string(),
+    };
+    format!("Row {}, column {}: {what}", i / 9 + 1, i % 9 + 1)
+}
+
 fn button(ui: &mut egui::Ui, label: &str, on: bool, enabled: bool) -> egui::Response {
     ui.add_enabled(enabled, egui::Button::new(RichText::new(label).size(13.0)).selected(on).min_size(vec2(0.0, 30.0)))
 }
@@ -328,7 +361,8 @@ impl App {
                 ui.label(RichText::new(clock(g.elapsed_ms)).monospace().size(15.0).color(pal.text));
                 if g.mode == Mode::Survival {
                     let n = g.lives.min(12);
-                    let (r, _) = ui.allocate_exact_size(vec2(n as f32 * 18.0 + 8.0, 20.0), Sense::hover());
+                    let (r, lives) = ui.allocate_exact_size(vec2(n as f32 * 18.0 + 8.0, 20.0), Sense::hover());
+                    lives.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Lives: {}", g.lives)));
                     for k in 0..n {
                         heart(ui.painter(), pos2(r.left() + 9.0 + k as f32 * 18.0, r.center().y), 7.0, pal.red);
                     }
@@ -374,7 +408,13 @@ impl App {
     }
 
     fn board(&mut self, ui: &mut egui::Ui, pal: &Palette, size: f32) {
-        let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+        // one stop for Tab: a screen reader says the chosen cell, and the next one when the arrow keys go there
+        let resp = ui.interact(rect, board_id(), Sense::click());
+        resp.widget_info(|| match &self.game {
+            Some(g) if !self.paused => egui::WidgetInfo::labeled(egui::Role::GridCell, true, cell_said(g, self.sel)),
+            _ => egui::WidgetInfo::labeled(egui::Role::Button, true, "Paused, go on"),
+        });
         let p = ui.painter_at(rect.expand(2.0));
         p.rect_filled(rect, CornerRadius::same(8), pal.field);
         let cell = size / 9.0;
@@ -468,6 +508,8 @@ impl App {
                 let left = self.game.as_ref().map(|g| g.remaining(d)).unwrap_or(9);
                 let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
                 let on = self.brush == Some(d);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, d));
+                resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(format!("{left} left")));
                 let fill = if on {
                     pal.accent
                 } else if resp.hovered() {
@@ -702,6 +744,7 @@ impl eframe::App for App {
                 self.end_card(ui, &pal, board_rect);
             });
         chrome::outline(&ctx, &pal);
+        focus::ring(&ctx, &pal);
         if self.playing() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -727,4 +770,55 @@ fn main() -> eframe::Result {
             Ok(Box::new(App::new()))
         }),
     )
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use yggdrasil_ui::testing::Window;
+
+    fn open() -> Window<App> {
+        let (puzzle, solution) = engine::generate(Difficulty::Easy, &mut Rng::from_time());
+        let mut app = App::new();
+        let mut game = Game::new(Mode::Classic, Difficulty::Easy, puzzle, solution);
+        // the first two cells are for the tests
+        (game.puzzle[0], game.values[0], game.puzzle[1], game.values[1]) = (0, 0, 0, 0);
+        (app.game, app.sel, app.menu) = (Some(game), 0, false);
+        Window::open(app, vec2(560.0, 720.0))
+    }
+
+    #[test]
+    fn the_chosen_cell_is_read_out() {
+        let mut w = open();
+        w.all_named();
+        w.tab_to("Row 1, column 1: empty");
+        w.press(Key::ArrowRight);
+        assert_eq!(w.at(), "Row 1, column 2: empty");
+        w.press(Key::N);
+        w.press(Key::Num3);
+        w.press(Key::Num7);
+        assert_eq!(w.at(), "Row 1, column 2: notes 3 7");
+        w.press(Key::N);
+        let right = w.app.game.as_ref().unwrap().solution[1];
+        let key = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9][right as usize - 1];
+        w.press(key);
+        assert_eq!(w.at(), format!("Row 1, column 2: {right}"));
+    }
+
+    /// Space pauses once, on the board and on the button.
+    #[test]
+    fn space_does_one_thing() {
+        let mut w = open();
+        w.press(Key::Space);
+        assert!(w.app.paused, "nothing has the keyboard");
+        w.press(Key::Space);
+        w.tab_to("Row 1, column 1: empty");
+        w.press(Key::Space);
+        assert_eq!((w.app.paused, w.at().as_str()), (true, "Paused, go on"));
+        w.press(Key::Enter);
+        assert!(!w.app.paused);
+        w.tab_to("Pause");
+        w.press(Key::Space);
+        assert_eq!((w.app.paused, w.at().as_str()), (true, "Resume"));
+    }
 }

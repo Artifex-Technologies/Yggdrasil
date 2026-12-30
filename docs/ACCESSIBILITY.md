@@ -33,6 +33,14 @@ session yet. Without names: Settings' fan-curve editor and display arrangement (
 handles of Minos's details list (egui_extras'), and the hand-drawn controls of the other egui apps (Agora, the Task Manager and
 the rest were not gone through).
 
+**The small apps** by a screen reader and the keyboard (YGG-239): the password box, Clipboard, Authenticator, Calculator, the
+video player, Sudoku and 2048. Every button that shows a sign says what it does ("Mute (M)", "Square root"), Tab reaches it and
+a ring shows where the keyboard is. In Clipboard and Authenticator the search line keeps the keyboard and a reader is told of the
+entry that ↑ and ↓ choose. Sudoku's board is one stop for Tab that says the chosen cell ("Row 1, column 2: notes 3 7"), 2048's
+board is read out row by row, the player's position and volume are sliders. Space and Enter on a button press that button and do
+nothing else. What is typed into the password box is never in what a reader gets. Proof: `reader_tests` in each app, over the
+window in `packages/yggdrasil-ui/src/testing.rs`. Not heard with Orca on a real session yet.
+
 **The egui apps** (Settings, Minos, Agora, the installer, the Task Manager, Notes, the password box, Calculator and the
 rest) speak to screen readers. Every egui app is on eframe/egui 0.38, whose `accesskit_unix` 0.24 watches at-spi2-core's
 `IsEnabled` (below), as the panel and the lock screen do. With it each window is named after its

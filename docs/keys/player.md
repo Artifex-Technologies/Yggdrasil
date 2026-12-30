@@ -2,7 +2,8 @@
 
 | Keys | What it does |
 | --- | --- |
-| Space or K | Play / pause |
+| Space or K | Play / pause (on a button that Tab went to, Space presses it) |
+| Tab | Go through the buttons, which come back for it |
 | ← or J | Back a step |
 | → or L | Forward a step |
 | ↑ / ↓ | Volume up / down |

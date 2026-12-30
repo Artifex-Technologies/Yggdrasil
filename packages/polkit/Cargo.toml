@@ -22,6 +22,9 @@ yggdrasil-ui = { path = "../yggdrasil-ui" }
 # the on-screen keyboard's program, for the box's Keyboard button (YGG-32)
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 
+[dev-dependencies]
+yggdrasil-ui = { path = "../yggdrasil-ui", features = ["testing"] }
+
 [profile.release]
 opt-level = 2
 lto = "thin"

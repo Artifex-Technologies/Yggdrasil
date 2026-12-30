@@ -217,6 +217,12 @@ pub fn line(r: &egui::Response, at: usize, len: usize) -> Option<usize> {
     (to != at).then_some(to)
 }
 
+/// A list whose search field keeps the keyboard while the arrow keys choose in the list: a screen reader says the chosen `line` as if
+/// the keyboard were on it. Not while something is typed, or the field would not be heard.
+pub fn stands_for(field: &egui::Response, line: &egui::Response) {
+    field.ctx.accesskit_node_builder(field.id, |node| node.set_active_descendant(line.id.accesskit_id()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

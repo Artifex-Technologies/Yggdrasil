@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, Align, CornerRadius, FontId, Layout, Margin, RichText, Sense};
 use serde_json::Value;
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
+use yggdrasil_ui::{chrome, focus};
 
 mod bar;
 
@@ -134,6 +134,8 @@ struct App {
     rx: Option<Receiver<(bool, String)>>,
     copied: Option<(Instant, String)>,
     note: String,
+    /// The arrow keys chose the line, and nothing was typed since.
+    chose: bool,
 }
 
 impl App {
@@ -148,6 +150,7 @@ impl App {
             rx: None,
             copied: None,
             note: String::new(),
+            chose: false,
         };
         a.fetch(false);
         a
@@ -220,6 +223,12 @@ fn row(ui: &mut egui::Ui, pal: &Palette, e: &Entry, left: u64, selected: bool) -
         p.rect_filled(rect, CornerRadius::same(10), if selected { pal.select } else { pal.hover });
     }
     let title = if e.issuer.is_empty() { e.account.clone() } else { e.issuer.clone() };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, true, &title));
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_selected(selected);
+        let account = if e.issuer.is_empty() { "" } else { e.account.as_str() };
+        node.set_description(format!("{account} {}", spaced(&e.code)).trim());
+    });
     p.text(rect.left_top() + vec2(14.0, 10.0), egui::Align2::LEFT_TOP, &title, FontId::proportional(14.0), pal.text);
     if !e.issuer.is_empty() && !e.account.is_empty() {
         p.text(rect.left_top() + vec2(14.0, 30.0), egui::Align2::LEFT_TOP, &e.account, FontId::proportional(11.5), pal.dim);
@@ -311,13 +320,15 @@ impl eframe::App for App {
                                 .desired_width(f32::INFINITY)
                                 .margin(vec2(10.0, 8.0)),
                         );
+                        let resp = resp.accessible_name("Search accounts");
                         if !resp.has_focus() && self.copied.is_none() {
                             resp.request_focus();
                         }
                         if resp.changed() {
-                            self.sel = 0;
+                            (self.sel, self.chose) = (0, false);
                         }
                         let shown: Vec<Entry> = search(&self.entries, &self.query).into_iter().cloned().collect();
+                        self.chose |= ctx.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp));
                         if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) && self.sel + 1 < shown.len() {
                             self.sel += 1;
                         }
@@ -348,7 +359,11 @@ impl eframe::App for App {
                                 }
                                 for (i, e) in shown.iter().enumerate() {
                                     let left = e.remaining.saturating_sub(elapsed).max(1);
-                                    if row(ui, &pal, e, left, i == self.sel).clicked() {
+                                    let line = row(ui, &pal, e, left, i == self.sel);
+                                    if i == self.sel && self.chose {
+                                        focus::stands_for(&resp, &line);
+                                    }
+                                    if line.clicked() {
                                         to_copy = Some(e.clone());
                                     }
                                 }
@@ -438,5 +453,45 @@ mod tests {
         assert_eq!(search(&es, "git work").len(), 2);
         assert_eq!(search(&es, "ada git").iter().map(|x| x.issuer.as_str()).collect::<Vec<_>>(), ["GitHub"]);
         assert_eq!(search(&es, "").len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use yggdrasil_ui::testing::Window;
+
+    #[test]
+    fn an_account_and_its_code_are_read_out() {
+        let entry = |issuer: &str, account: &str| Entry {
+            id: account.into(),
+            issuer: issuer.into(),
+            account: account.into(),
+            code: "123456".into(),
+            next: String::new(),
+            period: 30,
+            remaining: 3600,
+        };
+        // (never the helper: it has the codes of the person at this computer)
+        let app = App {
+            demo: true,
+            state: State::Ready,
+            entries: vec![entry("Forge", "ada"), entry("", "bob")],
+            fetched: Instant::now(),
+            query: String::new(),
+            sel: 0,
+            rx: None,
+            copied: None,
+            note: String::new(),
+            chose: false,
+        };
+        let mut w = Window::open(app, vec2(420.0, 520.0));
+        w.all_named();
+        assert_eq!(w.at(), "Search accounts");
+        assert_eq!(w.node("Forge").description(), Some("ada 123 456"));
+        w.press(egui::Key::ArrowDown);
+        assert_eq!((w.at().as_str(), w.node("bob").description(), w.node("bob").is_selected()), ("bob", Some("123 456"), Some(true)));
+        w.type_text("a");
+        assert_eq!(w.at(), "Search accounts");
     }
 }

@@ -18,6 +18,8 @@ pub mod marquee;
 pub mod privacy_prefs;
 pub mod single;
 pub mod sysicon;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod theme;
 pub mod touchmove;
 pub mod widgets;

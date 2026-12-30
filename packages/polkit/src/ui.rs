@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, Key, Layout, Margin, Rect, RichText, Sense, Stroke, TextEdit};
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme;
+use yggdrasil_ui::{chrome, focus};
 use zeroize::Zeroize;
 
 use crate::agent::UiMsg;
@@ -160,6 +160,12 @@ impl App {
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 26, right: 26, top: 6, bottom: 20 }))
             .show(ui, |ui| draw(ui, d, &pal, early, &mut answer));
         chrome::outline(&ctx, &pal);
+        // (a password's field always has the keyboard and shows it itself)
+        if d.confirming.is_some() {
+            focus::ring(&ctx, &pal);
+        } else {
+            focus::watch(&ctx);
+        }
         if let Some(a) = answer {
             if let Some((_, _, reply)) = d.asking.take() {
                 let _ = reply.send(a);
@@ -244,6 +250,7 @@ pub fn strip(ui: &mut egui::Ui) -> bool {
             ui.painter().line_segment([c - vec2(2.6, 2.6), c + vec2(2.6, 2.6)], ink);
             ui.painter().line_segment([c + vec2(-2.6, 2.6), c + vec2(2.6, -2.6)], ink);
         }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close, which cancels"));
         close |= resp.on_hover_text("Cancel").clicked();
     });
     close
@@ -272,15 +279,14 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early, 
     });
     ui.add_space(4.0);
     // the details are polkit's own words and action; the other questions say everything in their summary
-    if d.kind == "admin"
-        && ui
-            .add(
-                egui::Label::new(RichText::new(if d.show_details { "Hide details" } else { "Show details" }).size(12.5).color(pal.accent))
-                    .sense(Sense::click()),
-            )
-            .clicked()
-    {
-        d.show_details = !d.show_details;
+    if d.kind == "admin" {
+        let words = if d.show_details { "Hide details" } else { "Show details" };
+        let link = ui.add(egui::Label::new(RichText::new(words).size(12.5).color(pal.accent)).sense(Sense::click()));
+        link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+        ui.ctx().accesskit_node_builder(link.id, |node| node.clear_value());
+        if link.clicked() {
+            d.show_details = !d.show_details;
+        }
     }
     if d.show_details && d.kind == "admin" {
         egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
@@ -329,15 +335,15 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early, 
         });
     } else if let Some((prompt, echo, _)) = &d.asking {
         let label = if d.kind == "admin" {
-            format!("{} for {}", prompt.trim_end_matches(':'), d.user)
+            format!("{} for {}", prompt.trim().trim_end_matches(':'), d.user)
         } else {
-            prompt.trim_end_matches(':').to_string()
+            prompt.trim().trim_end_matches(':').to_string()
         };
-        ui.label(RichText::new(label).size(13.0).color(pal.dim));
+        ui.label(RichText::new(label.as_str()).size(13.0).color(pal.dim));
         ui.add_space(4.0);
         let hint = if early.left_out { "What you typed before was not used" } else { "" };
         let field = TextEdit::singleline(&mut d.input).password(!*echo).hint_text(hint);
-        let resp = ui.add(field.desired_width(f32::INFINITY).margin(vec2(12.0, 9.0)));
+        let resp = ui.add(field.desired_width(f32::INFINITY).margin(vec2(12.0, 9.0))).accessible_name(label);
         resp.request_focus();
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -566,5 +572,59 @@ mod early_tests {
         d.ask.send(UiMsg::Confirm { button: "Pair".into(), reply }).unwrap();
         d.frame(Duration::ZERO, vec![enter()]);
         assert_eq!(answer.try_recv(), Ok(true), "Enter counts once the box listens");
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use eframe::egui::accesskit::Role;
+    use std::sync::mpsc::channel;
+    use yggdrasil_ui::testing::Window;
+
+    fn open(kind: &str, then: UiMsg) -> Window<App> {
+        let (ask, rx) = channel();
+        let text = String::new;
+        let begin = UiMsg::Begin {
+            kind: kind.into(),
+            title: text(),
+            message: "Authentication is needed".into(),
+            action_id: "org.example.action".into(),
+            user: "tester".into(),
+            program: "/usr/bin/true".into(),
+            command_line: text(),
+        };
+        ask.send(begin).unwrap();
+        ask.send(then).unwrap();
+        Window::open(App::new(rx, Arc::new(Mutex::new(None)), &Default::default()), vec2(480.0, 330.0))
+    }
+
+    /// The box is read out whole, and what is typed into it is not.
+    #[test]
+    fn a_password_is_asked_for_by_name_and_never_read_out() {
+        let (reply, _answer) = channel();
+        let mut w = open("admin", UiMsg::Prompt { text: "Password: ".into(), echo: false, reply });
+        w.all_named();
+        assert_eq!(w.at(), "Password for tester");
+        std::thread::sleep(crate::early::PAUSE * 2);
+        w.rest();
+        w.type_text("hunter2");
+        assert_eq!(w.app.dialog.as_ref().unwrap().input, "hunter2");
+        assert_eq!(w.node("Password for tester").role(), Role::PasswordInput);
+        for n in w.nodes() {
+            assert!(!format!("{n:?}").contains("hunter"), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_and_its_details_have_names() {
+        let (reply, _answer) = channel();
+        let mut w = open("admin", UiMsg::Confirm { button: "Pair".into(), reply });
+        w.all_named();
+        std::thread::sleep(crate::early::PAUSE * 2);
+        w.rest();
+        w.tab_to("Show details");
+        w.press(Key::Space);
+        assert_eq!(w.at(), "Hide details");
     }
 }
