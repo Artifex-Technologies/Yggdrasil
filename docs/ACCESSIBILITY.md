@@ -91,7 +91,7 @@ notification pop-ups, tray and dock menus, the window lists, add-on cards, the v
 and the voice island are drawn as many times bigger as the text size says, up to 1.75 times (`paint::ZOOM_MAX`: past it the
 bar's pills no longer fit beside the notch on a small screen; the egui apps go on to 2.5): text, pills, icons and the room
 around them, and the bar's height with them (28 pixels at 100 %, 42 at 150 %, and windows keep clear of it). The dock keeps its
-own icon size (Settings > Dock) and has no text; its menus and window lists grow. High contrast makes them black and white
+own icon size (Settings > Dock) and has no text; the name beside an icon, its menus and window lists grow. High contrast makes them black and white
 whatever the style and the bar's and dock's opacity: opaque black pills and cards, white text, dim text and lines light enough
 for the levels of the egui apps' high contrast (text and dim text 7:1, lines 3:1, status colours 4.5:1; one check for all of
 them, `yggdrasil_conf::contrast`), the accent brightened until it reads at 7:1 on black with black or white on it, tiles and

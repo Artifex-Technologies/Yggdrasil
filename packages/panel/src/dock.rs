@@ -337,6 +337,16 @@ impl Layout {
         self.icons[place] as f32 + self.icon as f32 / 2.0
     }
 
+    /// Where a name stands beside an item's icon as it is now: the middle of the icon along the dock, on the side toward the middle of
+    /// the screen, as far out as the largest icon reaches. None for one that is left out.
+    pub fn beside(&self, item: usize) -> Option<(f32, f32)> {
+        let place = self.items.iter().position(|i| *i == item)?;
+        let (thick, icon) = (thickness(self.icon) as f32, self.icon(place));
+        let middle = self.along((icon.0 + icon.2 / 2.0, icon.1 + icon.3 / 2.0));
+        let (x, y, _, _) = self.rect((middle, middle), if self.pos == DockPos::Left { thick + self.rise() } else { -self.rise() }, 0.0);
+        Some((x, y))
+    }
+
     /// The lines between the parts, a little shorter than an icon.
     pub fn lines(&self) -> impl Iterator<Item = Rect> + '_ {
         let short = self.icon / 8;
@@ -614,6 +624,28 @@ mod tests {
                 assert!((foot(l, l.icon(place)) - foot(&rest, rest.icon(place))).abs() < 0.01, "{what}");
                 assert_eq!(l.turned((rest.icon(place).2, l.icon as f32)).0.min(l.icon as f32), l.icon as f32, "{what}");
             }
+        });
+    }
+
+    /// The name goes along with its icon, and no icon ever reaches it.
+    #[test]
+    fn a_name_stands_clear_of_the_grown_icons_beside_the_middle_of_its_own() {
+        every_grown(|l, _, what| {
+            for (place, item) in l.places() {
+                let (name, icon) = (l.beside(item).unwrap(), l.icon(place));
+                let middle = l.turned((icon.0 + icon.2 / 2.0, icon.1 + icon.3 / 2.0)).0;
+                assert!((l.turned(name).0 - middle).abs() < 0.01, "{what}: {name:?} beside {icon:?}");
+                for (other, _) in l.places() {
+                    let (x, y, w, h) = l.icon(other);
+                    let clear = match l.pos {
+                        DockPos::Bottom => name.1 <= y + 0.01,
+                        DockPos::Left => name.0 >= x + w - 0.01,
+                        DockPos::Right => name.0 <= x + 0.01,
+                    };
+                    assert!(clear, "{what}: {name:?} on {:?}", (x, y, w, h));
+                }
+            }
+            assert_eq!(l.beside(l.items.len() + 100), None, "{what}");
         });
     }
 

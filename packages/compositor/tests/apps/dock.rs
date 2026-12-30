@@ -207,7 +207,7 @@ impl Dock {
 }
 
 /// Thirty apps on a small screen (until YGG-589 the dock was cut off there, the Trash first): all are to be seen, as large as each
-/// other, and the Trash opens. The pointer on one of them draws the dock and nothing else.
+/// other, and the Trash opens. The pointer on one of them draws the dock and the app's name, each once, and nothing else.
 #[test]
 fn thirty_apps_fit_and_the_trash_is_there() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
@@ -226,9 +226,9 @@ fn thirty_apps_fit_and_the_trash_is_there() {
 
     let y = icons[0].middle().1;
     let at = |t: &Drawn, x: i32| _ = t.comp.must(&format!("pointer {x} {y}"));
-    t.d.once("the pointer comes to an app", &["dock HEADLESS-1"], |d| at(d, icons[4].middle().0));
+    t.d.once("the pointer comes to an app", &["dock HEADLESS-1", "dock-name HEADLESS-1"], |d| at(d, icons[4].middle().0));
     t.d.once("it moves on it", &[], |d| at(d, icons[4].middle().0 + 3));
-    t.d.once("it goes to the next", &["dock HEADLESS-1"], |d| at(d, icons[5].middle().0));
+    t.d.once("it goes to the next", &["dock HEADLESS-1", "dock-name HEADLESS-1"], |d| at(d, icons[5].middle().0));
 
     t.ctl("pointer", (s.at.0 + s.size.0 - 14 - size.0 / 2, y));
     t.d.comp.must("click");
@@ -391,6 +391,88 @@ fn cards_stand_beside_their_icon_on_every_edge() {
             }
             assert!(t.d.p.running(), "{}", t.d.p.log());
         }
+    }
+}
+
+/// The name of the app under the pointer stands beside its icon on every edge without a wait, goes along from icon to icon, and goes when
+/// the window list or a menu opens, and with the pointer. A finger has none.
+#[test]
+fn a_name_stands_beside_the_icon_under_the_pointer() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(300, "the dock's names");
+    for (edge, text, moves) in [("bottom", 100, "yes"), ("left", 150, "yes"), ("right", 100, "yes"), ("bottom", 100, "no")] {
+        let conf = format!("dock_pos = {edge}\ntext_scale = {text}\nreduce_motion = {moves}\n");
+        let mut t = Dock::start(&["--size", "1280x720"], &panel, 5, &conf);
+        let (what, away) = (format!("{edge}, {text} %, reduce motion {moves}"), (640, 200));
+        let name = |t: &Dock| layer(&t.d.comp.layers(), "yggdrasil-dock-name").filter(|l| l.size.0 > 0).cloned();
+        let _w = t.open(3);
+        t.ctl("pointer", away);
+        t.d.at_rest();
+        let rest = t.icons();
+        assert_eq!(rest.len(), 5, "{what}: {rest:?}");
+        assert!(name(&t).is_none(), "{what}: the pointer is not on it");
+        let mut places = vec![];
+        for app in [0, 1, 4] {
+            t.ctl("pointer", rest[app].middle());
+            // (beside its icon: that it is there says nothing yet about whose name it is)
+            t.d.comp.wait(LONG, &format!("{what}: the name of {app}"), |c| {
+                let Some(n) = layer(&c.layers(), "yggdrasil-dock-name").cloned() else { return false };
+                let (icon, at) = (rest[app].middle(), (n.at.0 + n.size.0 / 2, n.at.1 + n.size.1 / 2));
+                n.size == (280 * text / 100, 28 * text / 100)
+                    && if edge == "bottom" { (at.0 - icon.0).abs() <= 1 } else { (at.1 - icon.1).abs() <= 1 }
+            });
+            t.d.at_rest();
+            let (n, icon, pic) = (name(&t).unwrap(), t.icon(app), t.picture());
+            let gap = match edge {
+                "left" => n.at.0 - (icon.at.0 + icon.size.0),
+                "right" => icon.at.0 - (n.at.0 + n.size.0),
+                _ => icon.at.1 - (n.at.1 + n.size.1),
+            };
+            assert!((8..=18).contains(&gap), "{what}: {gap} px from the icon: {n:?} {icon:?}");
+            // its card is there: what is at the side of the surface that is at the icon is not the wallpaper
+            let (x, y) = match edge {
+                "left" => (n.at.0 + 5, n.at.1 + n.size.1 / 2),
+                "right" => (n.at.0 + n.size.0 - 6, n.at.1 + n.size.1 / 2),
+                _ => (n.at.0 + n.size.0 / 2 - 24, n.at.1 + 5),
+            };
+            assert_ne!(pic.at(x as usize, y as usize), pic.at(away.0 as usize, away.1 as usize), "{what}: nothing at {x}, {y}");
+            if app == 1 {
+                keep_shot(&pic, &format!("dock-name-{edge}-{text}-{moves}"));
+            }
+            places.push(n.at);
+        }
+        assert!(places[0] != places[1] && places[1] != places[2], "{what}: {places:?}");
+        assert!(!t.popup(), "{what}: an app without a window has no list");
+
+        // an open app: its window list comes and has the name itself
+        t.ctl("pointer", rest[3].middle());
+        t.wait_popup(&format!("{what}: the list"), true);
+        t.d.at_rest();
+        assert!(name(&t).is_none(), "{what}: the list is open");
+        // on to the next icon: the list goes, and the name is back
+        t.ctl("pointer", rest[4].middle());
+        t.d.comp.wait(LONG, "the next one's name", |c| layer(&c.layers(), "yggdrasil-dock-name").is_some());
+        t.d.comp.must("click right");
+        t.wait_popup(&format!("{what}: the menu"), true);
+        t.d.at_rest();
+        assert!(name(&t).is_none(), "{what}: the menu is open");
+        t.ctl("pointer", away);
+        t.d.comp.must("click");
+        t.wait_popup(&format!("{what}: the menu goes"), false);
+
+        t.ctl("pointer", rest[0].middle());
+        t.d.comp.wait(LONG, "the name again", |c| layer(&c.layers(), "yggdrasil-dock-name").is_some());
+        t.ctl("pointer", away);
+        t.d.comp.wait(LONG, "the name goes with the pointer", |c| layer(&c.layers(), "yggdrasil-dock-name").is_none());
+        t.ctl("touch-down 0", rest[0].middle());
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(name(&t).is_none(), "{what}: a finger is on it");
+        }
+        t.d.comp.must("touch-up 0");
+        t.d.at_rest();
+        assert!(name(&t).is_none(), "{what}: a finger was on it");
+        assert!(t.d.p.running(), "{}", t.d.p.log());
     }
 }
 

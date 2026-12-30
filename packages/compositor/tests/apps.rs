@@ -8133,9 +8133,9 @@ fn only_what_changed_is_drawn() {
     let icon = dock.size.1 - 24;
     let (x, y) = (dock.at.0 + 14 + icon / 2, dock.at.1 + 9 + icon / 2);
 
-    d.once("the pointer comes to an app in the dock", &[DOCK], |d| at(d, x, y));
+    d.once("the pointer comes to an app in the dock", &[DOCK, "dock-name HEADLESS-1"], |d| at(d, x, y));
     d.once("it moves on the same one", &[], |d| (1..8).for_each(|i| at(d, x + i, y + i)));
-    d.once("it goes to the next", &[DOCK], |d| at(d, x + icon + 10, y));
+    d.once("it goes to the next", &[DOCK, "dock-name HEADLESS-1"], |d| at(d, x + icon + 10, y));
     d.once("it leaves the dock", &[DOCK], |d| at(d, 800, 300));
     d.once("it comes to the start button", &[BAR], |d| at(d, 20, 14));
     d.once("it leaves the bar", &[BAR], |d| at(d, 800, 300));
@@ -8155,7 +8155,7 @@ fn only_what_changed_is_drawn() {
     at(&d, 800, 300);
 
     // the menu of an app in the dock: a row lights up, and goes dark as the pointer goes back to the dock
-    d.once("the pointer comes back to the app", &[DOCK], |d| at(d, x, y));
+    d.once("the pointer comes back to the app", &[DOCK, "dock-name HEADLESS-1"], |d| at(d, x, y));
     d.alone("the app's menu opens", &["menu HEADLESS-1"], |d| _ = d.comp.must("click right"));
     d.once("the pointer on its last row", &["menu HEADLESS-1", DOCK], |d| at(d, x, dock.at.1 - 24));
     d.once("the pointer back in the dock", &["menu HEADLESS-1", DOCK], |d| at(d, x, y));
