@@ -20,13 +20,16 @@ use std::collections::HashSet;
 use crate::catalog;
 use crate::conf::Os;
 use crate::install::Ctx;
-use crate::py::{self, R};
+use crate::py::{self, Fail, R};
 use crate::pyjson::Py;
+use crate::updates::unfinished;
 
 /// Where it keeps its database, its pacman.conf and the packages (the live system's /run: memory, gone at shutdown).
 pub const DIR: &str = "/run/yggdrasil-install/prefetch";
 /// Room left free on the live system beside the packages.
 const MARGIN: i128 = 256 << 20;
+/// How often it looks whether to stop while a package comes in.
+const STOP_MS: u64 = 200;
 
 /// The packages the install would download for these choices (before dependencies), less those the medium has (`installed`).
 pub fn wanted(choices: &Py, os: &Os, installed: &mut dyn FnMut(&str) -> bool) -> Vec<String> {
@@ -150,8 +153,24 @@ impl Ctx<'_> {
             if stop() {
                 return Ok(Got::Stopped);
             }
-            if self.sys.run(&self.pacman(dir, &["-Swdd", name]), None)?.code != 0 {
-                return Ok(Got::Failed);
+            // stopped in the middle of a package, too: the updates' download begins then, and would share the line with it.
+            // pacman's downloader goes on after a pacman that is ended, so both have a process namespace that ends with them
+            let mut argv = self.pacman(dir, &["-Swdd", name]);
+            let at = argv.iter().position(|a| a == "pacman").unwrap_or(0);
+            argv.splice(at..at, ["unshare", "--pid", "--fork", "--kill-child", "--mount-proc"].map(String::from));
+            let done = self.sys.stream(&argv, Some(STOP_MS), &mut |_| if stop() { Err(Fail::Stop(String::new())) } else { Ok(None) });
+            match done {
+                Ok((0, _)) => {}
+                Ok(_) => return Ok(Got::Failed),
+                Err(Fail::Stop(_)) => {
+                    // what the ended pacman leaves: its lock, and the half package (in memory)
+                    let _ = std::fs::remove_file(py::join(dir, "db/db.lck"));
+                    for left in unfinished(&py::join(dir, "pkg")) {
+                        let _ = std::fs::remove_dir_all(left);
+                    }
+                    return Ok(Got::Stopped);
+                }
+                Err(e) => return Err(e),
             }
             self.say("PREFETCH", &format!("{} {}", i + 1, list.len()))?;
         }
@@ -176,6 +195,11 @@ impl Ctx<'_> {
             self.say("PREFETCH", "0 0")?;
             self.say("DONE", "")?;
             return Ok(0);
+        }
+        // the choices may still change, and fresh lists bring all the updates: nothing before the click over such a connection
+        if self.metered()? {
+            self.say("WARN", "the connection is metered")?;
+            return Ok(3);
         }
         self.private_db(dir, &one_download)?;
         let names: Vec<&str> = names.iter().map(String::as_str).collect();

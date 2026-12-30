@@ -120,7 +120,7 @@ fn file_length(path: &str) -> Option<i128> {
 }
 
 /// pacman's own folders for a running download, in the package folder.
-fn unfinished(pkg: &str) -> Vec<String> {
+pub(crate) fn unfinished(pkg: &str) -> Vec<String> {
     py::listdir(pkg).unwrap_or_default().into_iter().filter(|f| f.starts_with("download-")).map(|f| py::join(pkg, &f)).collect()
 }
 
@@ -229,11 +229,21 @@ impl Ctx<'_> {
         Ok(false)
     }
 
-    /// NetworkManager's word on the connection: 1 metered, 3 probably (2 and 4: not; without an answer: not).
-    fn metered(&mut self) -> R<bool> {
+    /// A property of NetworkManager's (a number, as busctl prints it); empty without an answer.
+    fn network_manager(&mut self, property: &str) -> R<String> {
         let nm = "org.freedesktop.NetworkManager";
-        let argv = ["busctl", "get-property", nm, "/org/freedesktop/NetworkManager", nm, "Metered"].map(String::from);
-        Ok(matches!(self.sys.run(&argv, None)?.stdout.trim(), "u 1" | "u 3"))
+        let argv = ["busctl", "get-property", nm, "/org/freedesktop/NetworkManager", nm, property].map(String::from);
+        Ok(self.sys.run(&argv, None)?.stdout.trim().to_string())
+    }
+
+    /// NetworkManager's word on the connection: 1 metered, 3 probably (2 and 4: not; without an answer: not).
+    pub(crate) fn metered(&mut self) -> R<bool> {
+        Ok(matches!(self.network_manager("Metered")?.as_str(), "u 1" | "u 3"))
+    }
+
+    /// Whether NetworkManager says that there is no network: 10 switched off, 20 not connected, 30 disconnecting.
+    fn offline(&mut self) -> R<bool> {
+        Ok(matches!(self.network_manager("State")?.as_str(), "u 10" | "u 20" | "u 30"))
     }
 
     /// The private copy of the live system's keyring.
@@ -344,6 +354,10 @@ impl Ctx<'_> {
     fn updates_run(&mut self, mut choices: Py, dir: &str, news_in: &Receiver<News>) -> R<Off> {
         if self.sys.euid() != 0 {
             return Ok(Some("it needs root"));
+        }
+        // known at once: an Install click during the tries would ask whether to wait for the updates
+        if self.offline()? {
+            return Ok(Some("the computer is offline"));
         }
         if choices.at("updates") != &Py::Bool(true) && self.metered()? {
             return Ok(Some("the connection is metered"));
@@ -542,6 +556,7 @@ impl Ctx<'_> {
             Took::All(packages) => match if started { self.after_updates(work, secure_boot, from) } else { Ok(()) } {
                 Ok(()) => {
                     self.synced = true;
+                    self.forget_used_prefetched();
                     self.keep_for_later(p)?;
                     self.say("INFO", &format!("the updates are installed ({packages} packages)"))?;
                     self.say("UPDATES", "INSTALLED")?;
@@ -686,6 +701,15 @@ impl Ctx<'_> {
             }
         }
         Ok(())
+    }
+
+    /// What was fetched beforehand and came with the updates is in the new system: not into its package cache as well
+    /// (`use_prefetched`).
+    fn forget_used_prefetched(&self) {
+        let (memory, used) = (py::join(&self.host.prefetch, "pkg"), self.t(&format!("{FOLDER}/pkg")));
+        for f in py::listdir(&used).unwrap_or_default() {
+            let _ = std::fs::remove_file(py::join(&memory, &f));
+        }
     }
 
     /// The fetched lists out of the new system again: with them `pacman -S` would be a partial upgrade.

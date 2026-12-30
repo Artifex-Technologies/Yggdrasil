@@ -132,7 +132,7 @@ pub fn secure_boot_enroll_main(host: &Host, sys: &mut dyn System) -> i32 {
 }
 
 /// `--prefetch`: the choices on the first line of `stdin`; the rest of it is watched on a thread of its own, and its end (the
-/// window closing it, or going away) stops the fetching between two packages. Returns the exit code.
+/// window closing it, or going away) stops the fetching. Returns the exit code.
 pub fn prefetch_main(stdin: Box<dyn std::io::BufRead + Send>, env: &Env, host: Host, sys: &mut dyn System) -> i32 {
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut stdin = stdin;
