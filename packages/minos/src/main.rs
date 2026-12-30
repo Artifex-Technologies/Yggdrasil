@@ -17,6 +17,9 @@ mod icons;
 mod look;
 #[cfg(test)]
 mod look_tests;
+mod menu;
+#[cfg(test)]
+mod menu_tests;
 mod refused;
 mod renames;
 mod settings_win;
@@ -52,6 +55,7 @@ use minos_core::hibernated::{self, Doubt};
 use minos_core::hidden::Draft;
 use minos_core::later;
 use minos_core::listing::{self, Entry, Sort, SortKey};
+use minos_core::own_actions::{self, OwnAction};
 use minos_core::places::{self, CloudPlace, CloudState};
 use minos_core::preview::{self, Body, PreviewData};
 use minos_core::privacy;
@@ -144,7 +148,7 @@ fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::Sy
 
 /// The Privacy part of a file's menu (privacy.rs): nothing is read until the menu is open on the file; then its first bytes, and
 /// for a video ffprobe (3 s at most), and heimdall-strip --can, on threads. While those run the entries show greyed.
-fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
+fn privacy_menu(ui: &mut menu::Menu, e: &Entry, actions: &mut Vec<Action>) {
     let scrub = privacy::on_path(privacy::SCRUB_TOOL);
     let strip = privacy::on_path(privacy::STRIP_TOOL) && yggdrasil_ui::privacy_prefs::get(yggdrasil_ui::privacy_prefs::REMOVE_HIDDEN_INFO);
     if !scrub && !strip {
@@ -152,9 +156,9 @@ fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
     }
     let stamp = (e.size, e.modified);
     let has_audio =
-        if scrub { probe(ui, AUDIO_PROBES_ID, &e.path, stamp, |p| privacy::has_audio(p, Duration::from_secs(3))) } else { Some(false) };
+        if scrub { probe(ui.ui, AUDIO_PROBES_ID, &e.path, stamp, |p| privacy::has_audio(p, Duration::from_secs(3))) } else { Some(false) };
     let strippable =
-        if strip { probe(ui, STRIP_PROBES_ID, &e.path, stamp, |p| privacy::can_strip(p, Duration::from_secs(3))) } else { Some(false) };
+        if strip { probe(ui.ui, STRIP_PROBES_ID, &e.path, stamp, |p| privacy::can_strip(p, Duration::from_secs(3))) } else { Some(false) };
     let facts = privacy::Facts {
         scrub_installed: scrub,
         has_audio: has_audio.unwrap_or(false),
@@ -172,15 +176,14 @@ fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
     if list.is_empty() && waiting.is_empty() {
         return;
     }
-    ui.separator();
+    ui.line();
     for entry in [privacy::Entry::ScrubSounds, privacy::Entry::RemoveHidden] {
         if list.contains(&entry) {
-            if ui.button(entry.label()).on_hover_text(entry.hint()).clicked() {
+            if ui.entry_if(true, entry.label(), entry.hint()) {
                 actions.push(Action::Privacy(entry, e.path.clone()));
-                ui.close();
             }
         } else if let Some((_, why)) = waiting.iter().find(|(w, _)| *w == entry) {
-            ui.add_enabled(false, egui::Button::new(entry.label())).on_disabled_hover_text(*why);
+            ui.entry_if(false, entry.label(), why);
         }
     }
 }
@@ -415,6 +418,8 @@ enum Action {
     CloudUnmount(String),
     /// Settings > Cloud Storage.
     ManageCloud,
+    /// One's own action (own_actions.rs) with these files.
+    Own(OwnAction, Vec<PathBuf>),
     /// Menu > Settings...: Minos's own settings window (settings_win.rs).
     OpenSettings,
     /// Menu > Event Viewer: the system's logs (yggdrasil-events), in a window of its own.
@@ -437,14 +442,17 @@ const EVENT_VIEWER: &str = "/usr/bin/yggdrasil-events";
 /// Starts the Event Viewer in a process group of its own (it stays open when Minos closes); a thread waits for it, so it never
 /// lingers as a zombie.
 fn open_event_viewer() -> Result<(), String> {
+    start(std::process::Command::new(EVENT_VIEWER)).map_err(|e| format!("Could not open the Event Viewer: {e}"))
+}
+
+fn start(mut program: std::process::Command) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let mut child = std::process::Command::new(EVENT_VIEWER)
+    let mut child = program
         .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Could not open the Event Viewer: {e}"))?;
+        .spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -1149,159 +1157,148 @@ fn entry_interact(
 
     let targets: Vec<PathBuf> = if selected.contains(&e.path) { selected.iter().cloned().collect() } else { vec![e.path.clone()] };
     r.context_menu(|ui| {
-        // nothing is cut out of the trash, and nothing pasted or made in it; what is in it keeps its name: its record is found by that
-        let in_bin = in_trash_tree(&e.path);
-        if e.is_dir {
-            if ui.button("Open").clicked() {
-                actions.push(Action::Go(cx.pi, e.path.clone()));
-                ui.close();
-            }
-            if ui.button("Open in new tab").clicked() {
-                actions.push(Action::OpenTab(cx.pi, e.path.clone()));
-                ui.close();
-            }
-        } else {
-            if ui.button("Open").clicked() {
-                actions.push(Action::OpenFile(e.path.clone()));
-                ui.close();
-            }
-            // only for a file you have marked as runnable (double-click never runs anything)
-            let runnable = || match places::may_stall(&e.path) {
-                true => probe(ui, RUN_PROBES_ID, &e.path, (e.size, e.modified), run::runnable).unwrap_or(false),
-                false => run::runnable(&e.path),
-            };
-            if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.button("Run in terminal").clicked() {
-                actions.push(Action::RunInTerminal(e.path.clone()));
-                ui.close();
-            }
-            // Privacy: one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
-            let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
-            if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local && !in_bin {
-                privacy_menu(ui, e, actions);
-            }
-        }
-        if ui.button("Look at it large").on_hover_text("Space").clicked() {
-            actions.push(Action::Look);
-            ui.close();
-        }
-        ui.separator();
-        if !in_bin && ui.button("Cut").clicked() {
-            actions.push(Action::Cut(targets.clone()));
-            ui.close();
-        }
-        if ui.button("Copy").clicked() {
-            actions.push(Action::Copy(targets.clone()));
-            ui.close();
-        }
-        if !in_bin && ui.add_enabled(cx.clip_has, egui::Button::new("Paste")).clicked() {
-            actions.push(Action::Paste(cx.pi));
-            ui.close();
-        }
-        if !in_bin && ui.button(if targets.len() == 1 { "Rename" } else { "Rename..." }).clicked() {
-            actions.push(Action::rename(targets.clone()));
-            ui.close();
-        }
-        if in_bin {
-            if in_trash(&e.path) && ui.button("Restore").clicked() {
-                actions.push(Action::Restore(targets.clone()));
-                ui.close();
-            }
-            if ui.button("Delete").clicked() {
-                actions.push(Action::DeleteForGood(targets.clone()));
-                ui.close();
-            }
-        } else if ui.button("Move to trash").clicked() {
-            actions.push(Action::Trash(targets.clone()));
-            ui.close();
-        }
-        if !in_bin && e.usage.is_none() && ui.button("Put in the drawer").on_hover_text("Ctrl+D").clicked() {
-            actions.push(Action::IntoDrawer(targets.clone()));
-            ui.close();
-        }
-        if ui.button("Copy path").clicked() {
-            actions.push(Action::CopyPath(e.path.clone()));
-            ui.close();
-        }
-        if e.usage.is_none() && !archive::inside(&e.path) && ui.button("Properties").clicked() {
-            actions.push(Action::Properties(cx.pi));
-            ui.close();
-        }
-        let avail = drive_avail(cx.st, e);
-        if matches!(avail, Some(cloud::Avail::Failed)) && ui.button("Retry sync").clicked() {
-            actions.push(Action::RetrySync(e.path.clone()));
-            ui.close();
-        }
-        if matches!(avail, Some(cloud::Avail::Cloud | cloud::Avail::Partial))
-            && ui.button("Download to this computer").on_hover_text("Keep a copy here, so it opens at once and works offline").clicked()
-        {
-            actions.push(Action::Download(targets.clone()));
-            ui.close();
-        }
-        // Archives (7-Zip): extract from one, or compress the selection into one.
-        if e.usage.is_none() && !places::is_this_pc(&e.path) && !in_bin {
-            let inside = archive::inside(&e.path);
-            if !e.is_dir && archive::opens(&e.path) {
-                ui.separator();
-                if ui.button("Extract here").clicked() {
-                    actions.push(Action::ExtractHere(targets.clone()));
-                    ui.close();
+        menu::show(ui, r.id, |ui| {
+            // nothing is cut out of the trash, and nothing pasted or made in it; what is in it keeps its name: its record is found by that
+            let in_bin = in_trash_tree(&e.path);
+            if e.is_dir {
+                if ui.entry("Open") {
+                    actions.push(Action::Go(cx.pi, e.path.clone()));
                 }
-                if ui.button("Extract to a new folder").clicked() {
-                    actions.push(Action::ExtractTo(targets.clone()));
-                    ui.close();
-                }
-            } else if inside {
-                ui.separator();
-                if ui.button("Extract to a new folder").clicked() {
-                    actions.push(Action::ExtractTo(targets.clone()));
-                    ui.close();
+                if ui.entry("Open in new tab") {
+                    actions.push(Action::OpenTab(cx.pi, e.path.clone()));
                 }
             } else {
-                ui.separator();
-                ui.menu_button("Compress to", |ui| {
-                    if ui.button("ZIP").clicked() {
-                        actions.push(Action::Compress(targets.clone(), Format::Zip));
-                        ui.close();
+                if ui.entry("Open") {
+                    actions.push(Action::OpenFile(e.path.clone()));
+                }
+                // only for a file you have marked as runnable (double-click never runs anything)
+                let runnable = || match places::may_stall(&e.path) {
+                    true => probe(ui.ui, RUN_PROBES_ID, &e.path, (e.size, e.modified), run::runnable).unwrap_or(false),
+                    false => run::runnable(&e.path),
+                };
+                if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.entry("Run in terminal") {
+                    actions.push(Action::RunInTerminal(e.path.clone()));
+                }
+                // Privacy: one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
+                let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
+                if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local && !in_bin {
+                    privacy_menu(ui, e, actions);
+                }
+            }
+            if ui.entry_if(true, "Look at it large", "Space") {
+                actions.push(Action::Look);
+            }
+            ui.line();
+            if !in_bin && ui.entry("Cut") {
+                actions.push(Action::Cut(targets.clone()));
+            }
+            if ui.entry("Copy") {
+                actions.push(Action::Copy(targets.clone()));
+            }
+            if !in_bin && ui.entry_if(cx.clip_has, "Paste", "") {
+                actions.push(Action::Paste(cx.pi));
+            }
+            if !in_bin && ui.entry(if targets.len() == 1 { "Rename" } else { "Rename..." }) {
+                actions.push(Action::rename(targets.clone()));
+            }
+            if in_bin {
+                if in_trash(&e.path) && ui.entry("Restore") {
+                    actions.push(Action::Restore(targets.clone()));
+                }
+                if ui.entry("Delete") {
+                    actions.push(Action::DeleteForGood(targets.clone()));
+                }
+            } else if ui.entry("Move to trash") {
+                actions.push(Action::Trash(targets.clone()));
+            }
+            if !in_bin && e.usage.is_none() && ui.entry_if(true, "Put in the drawer", "Ctrl+D") {
+                actions.push(Action::IntoDrawer(targets.clone()));
+            }
+            if ui.entry("Copy path") {
+                actions.push(Action::CopyPath(e.path.clone()));
+            }
+            if e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Properties") {
+                actions.push(Action::Properties(cx.pi));
+            }
+            let avail = drive_avail(cx.st, e);
+            if matches!(avail, Some(cloud::Avail::Failed)) && ui.entry("Retry sync") {
+                actions.push(Action::RetrySync(e.path.clone()));
+            }
+            if matches!(avail, Some(cloud::Avail::Cloud | cloud::Avail::Partial))
+                && ui.entry_if(true, "Download to this computer", "Keep a copy here, so it opens at once and works offline")
+            {
+                actions.push(Action::Download(targets.clone()));
+            }
+            // Archives (7-Zip): extract from one, or compress the selection into one.
+            if e.usage.is_none() && !places::is_this_pc(&e.path) && !in_bin {
+                let inside = archive::inside(&e.path);
+                if !e.is_dir && archive::opens(&e.path) {
+                    ui.line();
+                    if ui.entry("Extract here") {
+                        actions.push(Action::ExtractHere(targets.clone()));
                     }
-                    if ui.button("7z").clicked() {
-                        actions.push(Action::Compress(targets.clone(), Format::SevenZ));
-                        ui.close();
+                    if ui.entry("Extract to a new folder") {
+                        actions.push(Action::ExtractTo(targets.clone()));
+                    }
+                } else if inside {
+                    ui.line();
+                    if ui.entry("Extract to a new folder") {
+                        actions.push(Action::ExtractTo(targets.clone()));
+                    }
+                } else {
+                    ui.line();
+                    ui.sub("Compress to", |ui| {
+                        if ui.entry("ZIP") {
+                            actions.push(Action::Compress(targets.clone(), Format::Zip));
+                        }
+                        if ui.entry("7z") {
+                            actions.push(Action::Compress(targets.clone(), Format::SevenZ));
+                        }
+                    });
+                }
+            }
+            // one's own actions (Menu > Settings...)
+            if e.usage.is_none() && !in_bin && !targets.iter().any(|t| archive::inside(t)) {
+                let chosen = || shown.iter().filter(|s| targets.contains(&s.path)).map(|s| (s.name.as_str(), s.is_dir));
+                let fit: Vec<&OwnAction> = cx.st.own_actions.iter().filter(|a| a.is_for(chosen())).collect();
+                if !fit.is_empty() {
+                    ui.line();
+                }
+                for a in fit {
+                    if ui.entry_if(true, a.name.trim(), &a.command) {
+                        actions.push(Action::Own(a.clone(), targets.clone()));
+                    }
+                }
+            }
+            ui.line();
+            ui.sub("Tags", |ui| {
+                for t in &cx.st.tag_defs {
+                    let on = cx.st.tags.get(&e.path).is_some_and(|v| v.contains(&t.name));
+                    let label = format!("{} {}", if on { "\u{2714}" } else { "   " }, t.name);
+                    if ui.colored(&label, rgb(t.color)) {
+                        for p in &targets {
+                            actions.push(Action::ToggleTag(p.clone(), t.name.clone()));
+                        }
+                    }
+                }
+            });
+            if e.is_dir {
+                ui.sub("Folder color", |ui| {
+                    for t in &cx.st.tag_defs {
+                        if ui.colored(&t.name, rgb(t.color)) {
+                            actions.push(Action::SetColor(e.path.clone(), Some(t.color)));
+                        }
+                    }
+                    if ui.entry("Clear") {
+                        actions.push(Action::SetColor(e.path.clone(), None));
                     }
                 });
-            }
-        }
-        ui.separator();
-        ui.menu_button("Tags", |ui| {
-            for t in &cx.st.tag_defs {
-                let on = cx.st.tags.get(&e.path).is_some_and(|v| v.contains(&t.name));
-                let label = RichText::new(format!("{} {}", if on { "\u{2714}" } else { "   " }, t.name)).color(rgb(t.color));
-                if ui.button(label).clicked() {
-                    for p in &targets {
-                        actions.push(Action::ToggleTag(p.clone(), t.name.clone()));
-                    }
-                    ui.close();
+                let fav = cx.st.favorites.contains(&e.path);
+                if ui.entry(if fav { "Remove from favorites" } else { "Add to favorites" }) {
+                    actions.push(Action::ToggleFav(e.path.clone()));
                 }
             }
         });
-        if e.is_dir {
-            ui.menu_button("Folder color", |ui| {
-                for t in &cx.st.tag_defs {
-                    if ui.button(RichText::new(&t.name).color(rgb(t.color))).clicked() {
-                        actions.push(Action::SetColor(e.path.clone(), Some(t.color)));
-                        ui.close();
-                    }
-                }
-                if ui.button("Clear").clicked() {
-                    actions.push(Action::SetColor(e.path.clone(), None));
-                    ui.close();
-                }
-            });
-            let fav = cx.st.favorites.contains(&e.path);
-            if ui.button(if fav { "Remove from favorites" } else { "Add to favorites" }).clicked() {
-                actions.push(Action::ToggleFav(e.path.clone()));
-                ui.close();
-            }
-        }
     });
 }
 
@@ -2811,6 +2808,7 @@ impl App {
             st.opacity = if c.minos_transparent { c.minos_opacity } else { 100 };
             st.layout = c.layout;
         }
+        st.own_actions = st_path.as_deref().map(own_actions::load).unwrap_or_default();
         st.follow_accent = true;
         let defaults: Vec<PathBuf> = places::favorites().into_iter().map(|p| p.path).collect();
         if st.favorites.is_empty() {
@@ -4286,6 +4284,19 @@ impl App {
                         self.status = e;
                     }
                 }
+                Action::Own(a, files) => {
+                    let started = a.argv(&files).and_then(|argv| {
+                        let mut c = std::process::Command::new(&argv[0]);
+                        c.args(&argv[1..]);
+                        // it starts where the files are
+                        files.first().and_then(|f| f.parent()).map(|dir| c.current_dir(dir));
+                        start(c).map_err(|e| e.to_string())
+                    });
+                    self.status = match started {
+                        Ok(()) => format!("{} started", a.name.trim()),
+                        Err(e) => format!("{} was not started: {e}", a.name.trim()),
+                    };
+                }
                 Action::OpenSettings => self.settings_win = Some(settings_win::SettingsWin::open()),
                 Action::OpenEventViewer => {
                     if let Err(e) = open_event_viewer() {
@@ -5068,6 +5079,10 @@ impl eframe::App for App {
             self.proton_added = cloud::proton_added();
             self.read_proton();
         }
+        // one's own actions may have been changed in another window meanwhile
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            self.st.own_actions = self.st_path.as_deref().map(own_actions::load).unwrap_or_default();
+        }
         let want = (self.st.dark, self.st.accent(), self.st.opacity);
         if self.applied_theme != Some(want) {
             theme::apply_opacity(&ctx, want.0, want.1, want.2);
@@ -5239,10 +5254,10 @@ impl eframe::App for App {
         }
 
         // Keyboard shortcuts, only when no text field has focus.
-        // (nor while the names of several are asked for: Delete there would be for the files)
+        // (nor while the names of several are asked for: Delete there would be for the files; nor while a menu is open)
         if self.look.is_some() {
             self.look_keys(&ctx, &mut actions);
-        } else if !ctx.egui_wants_keyboard_input() && self.renames.is_none() {
+        } else if !ctx.egui_wants_keyboard_input() && self.renames.is_none() && !egui::Popup::is_any_open(&ctx) {
             if self.look_wanted(&ctx) {
                 self.open_look(&ctx);
             }
@@ -5756,8 +5771,15 @@ impl eframe::App for App {
         let mut proton_cancel = false;
         if let Some(w) = &mut self.settings_win {
             let mut manage = false;
-            if !w.show(&ctx, &pal, self.proton_added, &mut manage) {
+            let mut own = self.st.own_actions.clone();
+            if !w.show(&ctx, &pal, self.proton_added, &mut manage, &mut own) {
                 self.settings_win = None;
+            }
+            if own != self.st.own_actions {
+                self.st.own_actions = own;
+                if let Some(Err(e)) = self.st_path.as_deref().map(|p| own_actions::save(p, &self.st.own_actions)) {
+                    self.status = format!("Your actions were not saved: {e}");
+                }
             }
             if manage {
                 if let Err(e) = cloudside::open_settings() {
