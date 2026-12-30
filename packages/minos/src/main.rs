@@ -2784,6 +2784,7 @@ impl App {
         };
         let st_path = State::config_path();
         let mut st = st_path.as_deref().map(State::load_from).unwrap_or_default();
+        let transfers = transfers::Transfers::left(st.transfers_open);
         st.show_hidden = yggdrasil_conf::PanelConf::load().show_hidden;
         st.drive_status = yggdrasil_conf::PanelConf::load().drive_status;
         {
@@ -2872,7 +2873,7 @@ impl App {
             clip_text: None,
             rename: None,
             rename_unseen: 0,
-            transfers: Default::default(),
+            transfers,
             refusals: Default::default(),
             bar: Default::default(),
             bar_right: Default::default(),
@@ -5481,6 +5482,10 @@ impl eframe::App for App {
                 });
             if let Some(dir) = self.transfers.panel(&ctx, &pal, statusbar::HEIGHT) {
                 actions.push(Action::Go(self.focus, dir));
+            }
+            if self.st.transfers_open != self.transfers.expanded {
+                self.st.transfers_open = self.transfers.expanded;
+                self.dirty = true;
             }
         }
 
