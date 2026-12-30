@@ -9,7 +9,7 @@
 | U or Ctrl + Z | Undo |
 | Ctrl + Y or Ctrl + Shift + Z | Redo |
 | Shift + H | Hint |
-| P or Space | Pause (hides the board) |
+| P or Space | Pause (hides the board); on a button that Tab went to, Space presses it |
 | Esc | Leave brush mode |
 
 Mouse: right-click a cell to erase it; right-click a digit on the pad for brush mode (each click on a cell places that digit).

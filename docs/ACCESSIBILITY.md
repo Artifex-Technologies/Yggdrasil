@@ -39,6 +39,13 @@ is not read out again), chosen or not, a group opened out or not. A table is one
 arrow keys, Page Up and Down, Home and End go through it, Right and Left open a group out and close it, and the Menu key or
 Shift + F10 opens the line's menu ([keys/taskmanager.md](keys/taskmanager.md)). The graphs are not read
 out: their numbers stand beside them as text, and each logical processor's says its own. Proof: `packages/taskmanager/src/reader_tests.rs`. Not heard with Orca on a real session yet.
+**The small apps** by a screen reader and the keyboard (YGG-239): the password box, Clipboard, Authenticator, Calculator, the
+video player, Sudoku and 2048. Every button that shows a sign says what it does ("Mute (M)", "Square root"), Tab reaches it and
+a ring shows where the keyboard is. In Clipboard and Authenticator the search line keeps the keyboard and a reader is told of the
+entry that ↑ and ↓ choose. Sudoku's board is one stop for Tab that says the chosen cell ("Row 1, column 2: notes 3 7"), 2048's
+board is read out row by row, the player's position and volume are sliders. Space and Enter on a button press that button and do
+nothing else. What is typed into the password box is never in what a reader gets. Proof: `reader_tests` in each app, over the
+window in `packages/yggdrasil-ui/src/testing.rs`. Not heard with Orca on a real session yet.
 
 **The egui apps** (Settings, Minos, Agora, the installer, the Task Manager, Notes, the password box, Calculator and the
 rest) speak to screen readers. Every egui app is on eframe/egui 0.38, whose `accesskit_unix` 0.24 watches at-spi2-core's
