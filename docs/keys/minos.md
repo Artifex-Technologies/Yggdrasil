@@ -17,7 +17,12 @@ open. Escape, or letting go where nothing takes files, brings back the folder an
 an archive, a disk that is not open yet and the dragged folder itself do not open this way. The same holds for a finger and for
 files dragged in from another window, which can also be let go on the sidebar, a tab and the address bar. Code: `src/springs.rs`.
 
-**Moving:** arrows, Home, End, PageUp, PageDown move the selection (Shift extends it). In the details list Left goes to the parent folder and Right enters the selected folder; in the gallery the arrows move across the grid. Enter opens (a file opens in its default app; on Labyrinth OS through its app launcher, so the app's own rules, such as a viewer's network on "ask", apply as they do from the dock). Alt+Left / Alt+Right back and forward, Alt+Up or Backspace up. Tab switches between the two panes.
+**Moving:** arrows, Home, End, PageUp, PageDown move the selection (Shift extends it). In the details list Left goes to the parent folder and Right enters the selected folder; in the gallery the arrows move across the grid. Enter opens (a file opens in its default app; on Labyrinth OS through its app launcher, so the app's own rules, such as a viewer's network on "ask", apply as they do from the dock). Alt+Left / Alt+Right back and forward, Alt+Up or Backspace up.
+
+**Tab** goes from one control of the window to the next, Shift+Tab back, with a ring around the one it is on. The files are one stop:
+the ring is around the file the arrow keys are on, and from there Tab goes on. In split view Tab goes from one pane's files to the
+other's, and Shift+Tab to what is before them. While the ring is on a button or a heading, Enter and Space press it; a click anywhere,
+or Tab back to the files, gives them the keys again. Code: `src/stop.rs`. Tests: `cargo test stop_tests` in packages/minos.
 
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address. `minos --search TEXT` opens a window
 of its own with the home folder and everything in it searched for TEXT.

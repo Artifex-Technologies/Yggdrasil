@@ -77,7 +77,7 @@ impl Renames {
                     if ui.button("Cancel").clicked() {
                         answer = Some(Answer::Cancel);
                     }
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && ctx.memory(|m| m.focused().is_none());
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && crate::stop::free(ctx);
                     if ui.add_enabled(ready, egui::Button::new("Rename")).clicked() || (enter && ready) {
                         answer = Some(Answer::Rename);
                     }

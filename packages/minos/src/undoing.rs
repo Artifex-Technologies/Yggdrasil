@@ -208,6 +208,7 @@ impl App {
                             });
                         });
                     }
+                    yggdrasil_ui::focus::follow(ui);
                 });
             });
         self.recent = open;

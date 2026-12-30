@@ -185,13 +185,13 @@ impl Window {
         let dark = theme::system_dark();
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
+        let side = if ui.available_width() < 400.0 { 8 } else { 16 };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 16, right: 8, top: 6, bottom: 12 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: side, right: side, top: 6, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.kind.title()).size(16.0).strong());
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width((ui.available_width() - 14.0).max(0.0));

@@ -40,7 +40,7 @@ fn no_space(i: &mut egui::InputState) {
 impl App {
     /// Whether Space opens it: not in the middle of a name that is being typed to find it.
     pub(crate) fn look_wanted(&self, ctx: &egui::Context) -> bool {
-        if !ctx.input(space) || ctx.memory(|m| m.focused().is_some()) || self.selected_in_focus().is_empty() {
+        if !ctx.input(space) || !crate::stop::free(ctx) || self.selected_in_focus().is_empty() {
             return false;
         }
         let typing = ctx.data(|d| d.get_temp::<(String, f64)>(egui::Id::unique("minos-typefind")));

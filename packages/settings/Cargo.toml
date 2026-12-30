@@ -66,5 +66,6 @@ yggdrasil-gametime = { path = "../gametime" }
 yggdrasil-lights = { path = "../lights" }
 
 [dev-dependencies]
+yggdrasil-ui = { path = "../yggdrasil-ui", features = ["testing"] }
 # the Razer tests talk to a made-up daemon over a socket pair (peer to peer: no bus)
 zbus = { version = "5", features = ["p2p"] }
