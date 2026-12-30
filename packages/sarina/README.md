@@ -91,7 +91,7 @@ The stand-in host and `--demo` are behind the crate's `demo` feature: `cargo tes
 dev-dependency with the feature), `scripts/screenshots.sh` builds with `--features demo`, and the package never has it (its
 PKGBUILD refuses a program that holds the demo).
 
-`src/standin.rs` is a stand-in host that speaks the same protocol 1.0 as `sarina app-host` (the hello and its refusals, the eleven
+`src/standin.rs` is a stand-in host that speaks the same protocol 1.0 as `sarina app-host` (the hello and its refusals, the thirteen
 ops, ids and `"id": null` only for a line it cannot use, the error codes, `conflict` for every answer to a card after the first,
 `too_large` with the request's id, the ring with `missed` and `resync`, `sessions_changed` with `run_id` "", at most 8 clients
 and 1 MiB a line, no bound on an event line) and plays scripted runs (a file read and a card before
