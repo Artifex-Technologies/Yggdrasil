@@ -6139,6 +6139,10 @@ fn a_chat_is_answered_in_every_list() {
         let third = chat.notify(0, ["Chat", "Friday?", ""], &CHAT, false);
         t.wait(5, "its reply field", |t| t.lists(l, 3));
         // left with Escape: the text stays, and the list open
+        // (in the notification centre the notification itself is a place for the keyboard too, before its buttons)
+        if l.conf == CENTRE.conf {
+            t.keys(&["Down"]);
+        }
         t.keys(&["Down", "Down", "Return", "o", "Escape", "Return", "k", "Return"]);
         replied(&mut chat, third, "ok");
 
@@ -7071,6 +7075,12 @@ fn a_row_higher_than_its_list_is_read_to_its_end() {
                         t.comp.must("touch-up 0");
                     }
                     (_, None) => drop(t.comp.must("key Down")),
+                    // (Down goes on from the last button to the calendar there, so from the caret with Tab, which shows the row's end)
+                    (_, Some(_)) if l.conf == CENTRE.conf => {
+                        t.keys(&["Tab"]);
+                        std::thread::sleep(2 * SEEN);
+                        t.keys(&["Return"]);
+                    }
                     // (to the row's end, and from its caret to the button)
                     (_, Some(_)) => {
                         t.keys(&["Down", "Down"]);
