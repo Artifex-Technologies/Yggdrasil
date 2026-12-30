@@ -2415,7 +2415,8 @@ log '[ALPM] transaction started'
                        blank /usr/share; blank /var/log; [ ! -e /etc/yggdrasil ] || blank /etc/yggdrasil\nexec \"$0\" \"$@\"";
             let mut again = Command::new("/usr/bin/unshare");
             again.args(["-rm", "/bin/sh", "-c", own]).arg(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]);
-            let out = again.env_clear().envs([("PATH", &d), ("HOME", &d)]).env("AGORA_MADE_UP", "1").output();
+            let out =
+                again.env_clear().envs(["PATH", "HOME", "TMPDIR", "XDG_RUNTIME_DIR"].map(|v| (v, &d))).env("AGORA_MADE_UP", "1").output();
             let _ = std::fs::remove_dir_all(&d);
             match out {
                 Ok(o) if o.status.success() => assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}"),
