@@ -1,5 +1,6 @@
 {
   "run": {
+    "wpctl settings node.features.audio.mono": "Value: false\n",
     "/usr/bin/yggdrasil-gpu-run list --json": "[{\"number\":1,\"name\":\"GeForce RTX 2080 Ti\",\"driver\":\"nvidia\",\"boot\":true,\"screens\":2},{\"number\":2,\"name\":\"UHD Graphics 630\",\"driver\":\"i915\",\"boot\":false,\"screens\":0}]\n",
     "/usr/lib/yggdrasil/game-fix list --json": "[{\"appid\":\"367520\",\"name\":\"Hollow Knight\",\"title\":\"Ultrawide\",\"about\":\"The game draws at 16:9; this lets it use the whole screen.\",\"tip\":\"\",\"state\":\"applied\",\"screen\":\"3440x1440\"},{\"appid\":\"620\",\"name\":\"Portal 2\",\"title\":\"Screen size\",\"about\":\"Sets the game to the screen size.\",\"tip\":\"\",\"state\":\"start once\",\"screen\":\"\"}]\n",
     "/usr/bin/labyrinth-sarina-setting voice list": "Amber\nRowan\nSlate\n",

@@ -13,6 +13,10 @@
 //! repeat_rate = 25           keys a second while one is held, 1 to 100
 //! repeat_delay = 600         milliseconds before a held key repeats, 100 to 2000
 //! numlock = on               Num Lock after sign-in: on (without it), off, or remember (the state it was left in)
+//! sticky_keys = 1            a modifier pressed and let go stays down for the next key (accessibility; so are the next three)
+//! slow_keys = 300            milliseconds a key must be held before it counts, 50 to 2000; 0 or without it: off
+//! bounce_keys = 300          milliseconds after a key was let go in which it is not heard again, 50 to 2000; 0: off
+//! mouse_keys = 1             the number pad moves the pointer while Num Lock is off
 //! [example-gaming-mouse]    one mouse, by the compositor's name for it (without the -1, -2 ... of its other parts)
 //! sensitivity = -0.5         what that mouse does differently (the pointer keys above)
 //! [touchpad]                 every touchpad (and [trackpoint]: every TrackPoint); a device's own section comes first
@@ -40,6 +44,9 @@ pub const DEFAULT_REPEAT_DELAY: u32 = 600;
 pub const SPEED: std::ops::RangeInclusive<f64> = -1.0..=1.0;
 pub const SCROLL: std::ops::RangeInclusive<f64> = 0.1..=5.0;
 pub const REPEAT_RATE: std::ops::RangeInclusive<u32> = 1..=100;
+/// Slow and bounce keys: what may be set, and what a switch turned on starts with.
+pub const KEY_WAIT: std::ops::RangeInclusive<u32> = 50..=2000;
+pub const DEFAULT_KEY_WAIT: u32 = 300;
 pub const REPEAT_DELAY: std::ops::RangeInclusive<u32> = 100..=2000;
 /// Button codes (BTN_LEFT is 0x110 = 272, BTN_TASK 0x117 = 279; a mouse's extra buttons go a little further).
 pub const SCROLL_BUTTON: std::ops::RangeInclusive<u32> = 0x110..=0x15f;
@@ -261,6 +268,16 @@ impl Pointer {
     }
 }
 
+/// Keys for hands that cannot hold, hit once or use a mouse (Settings > Accessibility > Keyboard).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    pub sticky: bool,
+    /// milliseconds (`KEY_WAIT`); None: off
+    pub slow: Option<u32>,
+    pub bounce: Option<u32>,
+    pub mouse: bool,
+}
+
 /// Everything in input.conf.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InputConf {
@@ -270,6 +287,7 @@ pub struct InputConf {
     pub repeat_delay: Option<u32>,
     /// None: on
     pub numlock: Option<NumLock>,
+    pub keys: Keys,
     /// One mouse's own settings, by its name (`group_name`).
     pub devices: BTreeMap<String, Pointer>,
 }
@@ -329,6 +347,21 @@ fn short(v: f64) -> String {
     }
 }
 
+#[cfg(test)]
+mod keys_tests {
+    use super::*;
+
+    #[test]
+    fn the_accessibility_keys_are_kept_in_the_file() {
+        let keys = Keys { sticky: true, slow: Some(300), bounce: Some(150), mouse: true };
+        let c = InputConf { keys, numlock: Some(NumLock::Off), ..Default::default() };
+        assert_eq!(InputConf::parse(&c.text()), c);
+        assert!(!InputConf::default().text().contains("_keys"));
+        let c = InputConf::parse("sticky_keys = perhaps\nslow_keys = 0\nbounce_keys = 9999\n[some-mouse]\nmouse_keys = 1\n");
+        assert_eq!(c.keys, Keys { bounce: Some(2000), ..Keys::default() });
+    }
+}
+
 impl InputConf {
     pub fn parse(text: &str) -> InputConf {
         let mut c = InputConf::default();
@@ -350,6 +383,10 @@ impl InputConf {
                 (None, "repeat_rate") => c.repeat_rate = whole(v, REPEAT_RATE),
                 (None, "repeat_delay") => c.repeat_delay = whole(v, REPEAT_DELAY),
                 (None, "numlock") => c.numlock = NumLock::parse(v),
+                (None, "sticky_keys") => c.keys.sticky = yes_no(v).unwrap_or(false),
+                (None, "mouse_keys") => c.keys.mouse = yes_no(v).unwrap_or(false),
+                (None, "slow_keys") => c.keys.slow = whole(v, KEY_WAIT).filter(|_| v != "0"),
+                (None, "bounce_keys") => c.keys.bounce = whole(v, KEY_WAIT).filter(|_| v != "0"),
                 (None, _) => {
                     c.all.set(k, v);
                 }
@@ -377,6 +414,16 @@ impl InputConf {
         }
         if let Some(n) = self.numlock {
             out.push_str(&format!("numlock = {}\n", n.word()));
+        }
+        for (key, on) in [("sticky_keys", self.keys.sticky), ("mouse_keys", self.keys.mouse)] {
+            if on {
+                out.push_str(&format!("{key} = 1\n"));
+            }
+        }
+        for (key, ms) in [("slow_keys", self.keys.slow), ("bounce_keys", self.keys.bounce)] {
+            if let Some(ms) = ms {
+                out.push_str(&format!("{key} = {ms}\n"));
+            }
         }
         for (name, p) in self.devices.iter().filter(|(n, p)| device_name_ok(n) && !p.is_empty()) {
             out.push_str(&format!("\n[{name}]\n"));

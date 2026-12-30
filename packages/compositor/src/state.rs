@@ -392,6 +392,8 @@ pub struct App {
     /// A modifier key with a tap binding went down and nothing else was pressed since (its key code and what letting go does):
     /// Super on its own opens the start menu, Ctrl on its own is a tap of Find my mouse.
     pub tap: Option<(u32, Action)>,
+    /// Sticky, slow, bounce and mouse keys (accesskeys.rs).
+    pub access: crate::accesskeys::AccessKeys,
     /// The panel listens on its connection to the control socket (control.rs); the lines it is to be told at the end of this pass
     /// of the loop.
     pub panel_hears: bool,
@@ -1392,6 +1394,7 @@ impl App {
                 b
             },
             tap: None,
+            access: Default::default(),
             panel_hears: false,
             for_panel: vec![],
             repeating: None,
@@ -2849,6 +2852,7 @@ impl App {
             self.input = yggdrasil_wm::input::InputConf::load();
             let (rate, delay) = crate::input::repeat(&self.input);
             self.keyboard.change_repeat_info(rate, delay);
+            self.access_keys_set();
         }
         // the screens that tile (Settings > Displays); windows opening there from now on tile
         let tl_t = stamp(yggdrasil_conf::tiling::path());
@@ -4019,6 +4023,15 @@ impl App {
         if self.waits(None) {
             return self.later(move |app| app.key(code, state, time));
         }
+        self.key_in(code, state, time);
+    }
+
+    /// A key as the seat is to hear it: from a real keyboard, after sticky, slow and bounce keys (accesskeys.rs), or one the
+    /// compositor presses itself.
+    pub fn key_heard(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: InputTime) {
+        if self.waits(None) {
+            return self.later(move |app| app.key_heard(code, state, time));
+        }
         // a real keyboard types with the configured keymap, also after a virtual one (YGG-159)
         if self.vkeys.active.is_some() {
             self.configured_keymap_back();
@@ -4385,6 +4398,9 @@ impl App {
         }
         pointer.button(self, &ButtonEvent { button, state, serial, time });
         pointer.frame(self);
+        if state == ButtonState::Released {
+            self.sticky_clicked(time);
+        }
     }
 }
 

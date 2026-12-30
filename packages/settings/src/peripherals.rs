@@ -970,7 +970,7 @@ impl State {
 }
 
 /// A slider let go, or moved by a click or a key: the moment to apply it (not on every pixel of a drag).
-fn released(r: &egui::Response) -> bool {
+pub(crate) fn released(r: &egui::Response) -> bool {
     r.drag_stopped() || (r.changed() && !r.dragged())
 }
 

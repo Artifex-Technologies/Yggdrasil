@@ -18,6 +18,7 @@
 //!
 //! See docs/COMPOSITOR.md for what is built and what is not.
 
+mod accesskeys;
 mod capture;
 mod configs;
 mod constraints;

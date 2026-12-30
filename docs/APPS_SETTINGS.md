@@ -601,8 +601,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the
   compositor draws every screen through at once; a line says software drawing shows none), pointer size, zoom, reduce motion,
   "Use these at the login screen too" (the text size and high
-  contrast for the login screen, through its root helper: LOGIN_SCREEN.md), and rows to key repeat and the on-screen
-  keyboard. What each does and what is still missing: docs/ACCESSIBILITY.md.
+  contrast for the login screen, through its root helper: LOGIN_SCREEN.md), mono audio (WirePlumber's
+  `node.features.audio.mono`, through `wpctl settings`; no row where the sound server has no such setting), sticky, slow and
+  bounce keys and mouse keys (`sticky_keys`, `slow_keys`, `bounce_keys` and `mouse_keys` in input.conf), and rows to key repeat
+  and the on-screen keyboard. What each does and what is still missing: docs/ACCESSIBILITY.md.
 
 ## The pages
 
@@ -827,7 +829,7 @@ About only when switched on, have no picture.
 
 | Page | |
 | --- | --- |
-| **Accessibility**: text and pointer size, high contrast, colour filters, zoom, reduce motion. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
+| **Accessibility**: text and pointer size, high contrast, colour filters, zoom, reduce motion, mono audio, sticky, slow, bounce and mouse keys. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
 | **General**: the page Settings opens on. | ![Settings > General](../assets/screenshots/settings-general.png) |
 | **General > Software Update**: 6 made-up updates, More options (`system.json`). | ![Settings > General > Software Update](../assets/screenshots/settings-software-update.png) |
 | **General > Software Update > Available Updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available Updates](../assets/screenshots/settings-software-update-available.png) |
