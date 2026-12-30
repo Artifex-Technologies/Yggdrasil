@@ -2102,13 +2102,13 @@ impl App {
             ui.skip_ahead_auto_ids(1);
         }
 
-        let left = if narrow { 12 } else { 32 };
+        let (left, right) = if narrow { (8, 8) } else { (32, 12) };
         if let Some(p) = self.cleanup.as_mut().filter(|_| self.free_up) {
             p.bar(ui, &pal, left);
         }
         let mut list = None;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left, right: 12, top: 6, bottom: if narrow { 6 } else { 18 } }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left, right, top: 6, bottom: if narrow { 6 } else { 18 } }))
             .show(ui, |ui| {
                 // the page's path and its Back button, above the scrolling part so they never scroll out of reach
                 let path = self.path();
