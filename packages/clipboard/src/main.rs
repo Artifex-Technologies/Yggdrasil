@@ -17,11 +17,14 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui::{self, vec2, Align, CornerRadius, FontId, Key, Layout, Margin, Modifiers, RichText, Sense};
 use snippets::Snippet;
 use store::Entry;
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
+use yggdrasil_ui::{chrome, focus};
 
 /// One request to the daemon and its answer; None when it is not running.
 fn ask(req: serde_json::Value) -> Option<String> {
+    if cfg!(test) {
+        return None; // (it has what the person at this computer copied)
+    }
     let mut s = UnixStream::connect(daemon::socket_path()).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
     writeln!(s, "{req}").ok()?;
@@ -121,6 +124,8 @@ struct App {
     editor: Option<Editor>,
     note: String,
     close: bool,
+    /// The arrow keys chose the line, and nothing was typed since.
+    chose: bool,
 }
 
 impl App {
@@ -138,6 +143,7 @@ impl App {
             editor: None,
             note: String::new(),
             close: false,
+            chose: false,
         };
         a.refresh();
         a
@@ -159,6 +165,9 @@ impl App {
 
     fn save_snippets(&mut self) {
         snippets::sort(&mut self.snippets);
+        if cfg!(test) {
+            return; // (the person's own file)
+        }
         if let Err(e) = snippets::save(&self.snippets) {
             self.note = format!("Snippets could not be saved: {e}");
         }
@@ -260,6 +269,7 @@ impl App {
         ui.label(RichText::new(if ed.index.is_some() { "Edit snippet" } else { "New snippet" }).color(pal.dim));
         ui.add_space(4.0);
         let t = ui.add(egui::TextEdit::singleline(&mut ed.title).hint_text("Title").desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)));
+        let t = t.accessible_name("Title");
         if ed.title.is_empty() && ed.text.is_empty() && !t.has_focus() && ui.memory(|m| m.focused().is_none()) {
             t.request_focus();
         }
@@ -271,7 +281,8 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .desired_rows(12)
                     .font(egui::TextStyle::Monospace),
-            );
+            )
+            .accessible_name("Text");
         });
         ui.add_space(6.0);
         let mut save = ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S));
@@ -300,6 +311,12 @@ impl App {
 
 fn row(ui: &mut egui::Ui, pal: &Palette, title: &str, meta: &str, pinned: bool, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+    let name = || if pinned { format!("{title}, pinned") } else { title.to_string() };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, true, name()));
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_selected(selected);
+        node.set_description(meta);
+    });
     let p = ui.painter();
     if selected || resp.hovered() {
         p.rect_filled(rect, CornerRadius::same(10), if selected { pal.select } else { pal.hover });
@@ -363,28 +380,32 @@ impl eframe::App for App {
                     self.tab = if self.tab == Tab::History { Tab::Snippets } else { Tab::History };
                     self.sel = 0;
                 }
+                // Delete with an empty search line removes the entry; while typing it edits the search. (Asked before the field is
+                // drawn: to it any Delete is a change, and a changed search starts at the first entry.)
+                let del = ctx.input_mut(|i| {
+                    self.query.is_empty() && i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::CTRL, Key::Delete)
+                });
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
                         .hint_text(if self.tab == Tab::History { "Search what you copied" } else { "Search snippets" })
                         .desired_width(f32::INFINITY)
                         .margin(vec2(10.0, 8.0)),
                 );
+                let resp = resp.accessible_name(if self.tab == Tab::History { "Search what you copied" } else { "Search snippets" });
                 if !resp.has_focus() {
                     resp.request_focus();
                 }
                 if resp.changed() {
-                    self.sel = 0;
+                    (self.sel, self.chose) = (0, false);
                 }
                 let shown = self.shown();
                 self.sel = self.sel.min(shown.len().saturating_sub(1));
-                let (down, up, enter, shift_enter, del, pin, edit, new) = ctx.input_mut(|i| {
+                let (down, up, enter, shift_enter, pin, edit, new) = ctx.input_mut(|i| {
                     (
                         i.consume_key(Modifiers::NONE, Key::ArrowDown),
                         i.consume_key(Modifiers::NONE, Key::ArrowUp),
                         i.consume_key(Modifiers::NONE, Key::Enter),
                         i.consume_key(Modifiers::SHIFT, Key::Enter),
-                        // Delete with an empty search line removes the entry; while typing it edits the search
-                        self.query.is_empty() && i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::CTRL, Key::Delete),
                         i.consume_key(Modifiers::CTRL, Key::P),
                         i.consume_key(Modifiers::CTRL, Key::E),
                         i.consume_key(Modifiers::CTRL, Key::N),
@@ -396,6 +417,7 @@ impl eframe::App for App {
                 if up {
                     self.sel = self.sel.saturating_sub(1);
                 }
+                self.chose |= down || up;
                 let cur = shown.get(self.sel).copied();
                 let mut picked: Option<(usize, bool)> = None;
                 if let Some(i) = cur {
@@ -416,6 +438,9 @@ impl eframe::App for App {
                     self.tab = Tab::Snippets;
                     self.edit(None);
                 }
+                // (one may be gone now, or the other list be the shown one)
+                let shown = self.shown();
+                self.sel = self.sel.min(shown.len().saturating_sub(1));
                 ui.add_space(8.0);
                 let footer_h = 28.0;
                 let t = now();
@@ -451,6 +476,9 @@ impl eframe::App for App {
                                 row(ui, &pal, if s.title.is_empty() { &first } else { &s.title }, &meta, s.pinned, n == self.sel)
                             }
                         };
+                        if n == self.sel && self.chose {
+                            focus::stands_for(&resp, &r);
+                        }
                         if n == self.sel && (down || up) {
                             r.scroll_to_me(None);
                         }
@@ -562,5 +590,72 @@ mod tests {
         assert_eq!(age(0, 3 * 86_400), "3 days ago");
         assert_eq!(summary("\n first \nsecond"), ("first".to_string(), "3 lines · 15 characters".to_string()));
         assert_eq!(summary("one").1, "3 characters");
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use yggdrasil_ui::testing::Window;
+
+    fn open() -> Window<App> {
+        let entry = |id, text: &str| Entry { id, text: text.into(), image: None, at: now() };
+        let snippet = |title: &str, pinned| Snippet { title: title.into(), text: format!("{title}, all of it"), pinned, used: 0 };
+        let app = App {
+            tab: Tab::History,
+            query: String::new(),
+            sel: 0,
+            history: vec![entry(1, "first"), Entry { image: Some((40, 30)), ..entry(2, "") }, entry(3, "third")],
+            history_on: Some(true),
+            // (never the service: it has what the person at this computer copied)
+            listed: Instant::now() + Duration::from_secs(3600),
+            snippets: vec![snippet("Address", true), snippet("Greeting", false)],
+            editor: None,
+            note: String::new(),
+            close: false,
+            chose: false,
+        };
+        Window::open(app, vec2(460.0, 560.0))
+    }
+
+    /// The search field keeps the keyboard; a reader is told of the line that the arrow keys choose, and of the field while typing.
+    #[test]
+    fn the_chosen_entry_is_read_out() {
+        let mut w = open();
+        w.all_named();
+        assert_eq!(w.at(), "Search what you copied");
+        w.press(Key::ArrowDown);
+        assert_eq!(w.at(), "Picture 40 × 30");
+        assert_eq!((w.node("Picture 40 × 30").is_selected(), w.node("first").is_selected()), (Some(true), Some(false)));
+        w.type_text("t");
+        assert_eq!(w.at(), "Search what you copied");
+        w.press(Key::Tab);
+        w.press(Key::ArrowUp);
+        w.all_named();
+        assert_eq!(w.at(), "Address, pinned", "{:?}", w.app.query);
+    }
+
+    /// The list that is drawn is the one that is left.
+    #[test]
+    fn the_last_entry_can_go() {
+        let mut w = open();
+        w.press(Key::Tab);
+        w.press(Key::ArrowDown);
+        w.press(Key::Delete);
+        let left: Vec<_> = w.app.snippets.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!((left, w.at().as_str()), (vec!["Address"], "Address, pinned"));
+        w.press(Key::Delete);
+        assert!(w.app.snippets.is_empty());
+        assert_eq!(w.at(), "Search snippets");
+    }
+
+    #[test]
+    fn a_snippets_editor_has_names() {
+        let mut w = open();
+        w.press_with(Modifiers::CTRL, Key::N);
+        w.all_named();
+        assert_eq!(w.at(), "Title");
+        w.press(Key::Tab);
+        assert_eq!(w.at(), "Text");
     }
 }

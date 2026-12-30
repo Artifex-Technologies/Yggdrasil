@@ -10,8 +10,8 @@ use game::{Dir, Game, Mode, Undo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Instant;
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
+use yggdrasil_ui::{chrome, focus};
 
 /// How long tiles take to slide, and to pop or grow after it.
 const SLIDE: f32 = 0.10;
@@ -82,6 +82,9 @@ fn load() -> Saved {
 
 /// Written to a new file and renamed over the old one, so a crash never leaves half a file.
 fn save(s: &Saved) {
+    if cfg!(test) {
+        return; // (the player's own games)
+    }
     let p = state_path();
     if let (Some(dir), Ok(text)) = (p.parent(), serde_json::to_string(s)) {
         let _ = std::fs::create_dir_all(dir);
@@ -254,6 +257,10 @@ impl App {
 
     fn keys(&mut self, ctx: &egui::Context) {
         use egui::Key;
+        // an open list of modes or sizes has the arrow keys
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
         let ctrl = ctx.input(|i| i.modifiers.command);
         if ctrl && pressed(Key::Z) {
@@ -270,6 +277,8 @@ impl App {
             ([Key::ArrowLeft, Key::A, Key::H], Dir::Left),
         ] {
             if keys.iter().any(|&k| pressed(k)) {
+                // (not to the next button as well)
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                 self.play(d);
                 return;
             }
@@ -280,6 +289,13 @@ impl App {
             self.new_game();
         }
     }
+}
+
+/// The board for a screen reader, row by row.
+fn board_said(cells: &[Vec<u32>]) -> String {
+    let cell = |v: u32| if v == 0 { "empty".to_string() } else { v.to_string() };
+    let row = |y: usize| cells.iter().map(|column| cell(column[y])).collect::<Vec<_>>().join(", ");
+    (0..cells.len()).map(|y| format!("Row {}: {}", y + 1, row(y))).collect::<Vec<_>>().join(". ")
 }
 
 fn hex(h: u32) -> Color32 {
@@ -411,7 +427,9 @@ impl App {
         }
         ui.painter().rect_filled(board, CornerRadius::same(10), pal.bg.gamma_multiply(0.82));
         let title = if won { "You win!" } else { "Game over" };
-        ui.painter().text(board.center() - vec2(0.0, 34.0), Align2::CENTER_CENTER, title, FontId::proportional(34.0), pal.text);
+        let at = ui.painter().text(board.center() - vec2(0.0, 34.0), Align2::CENTER_CENTER, title, FontId::proportional(34.0), pal.text);
+        let end = ui.interact(at, ui.scope_id().with("end"), Sense::hover());
+        end.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
         let row = Rect::from_center_size(board.center() + vec2(0.0, 22.0), vec2(250.0, 34.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
             ui.horizontal_centered(|ui| {
@@ -462,7 +480,8 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         let area = Rect::from_min_max(avail.min, avail.max - vec2(0.0, 24.0));
         // a drag across the board is a move, like a swipe
-        let resp = ui.interact(area, ui.scope_id().with("board"), Sense::drag());
+        let resp = ui.interact(area, ui.scope_id().with("board"), Sense::DRAG);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, board_said(&self.game.cells)));
         if resp.drag_started() {
             self.drag_from = resp.interact_pointer_pos();
         }
@@ -580,16 +599,19 @@ impl eframe::App for App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let (mut mode, mut size) = (self.saved.settings.mode, self.saved.settings.size);
-                    egui::ComboBox::from_id_salt("mode").selected_text(mode.label()).show_ui(ui, |ui| {
+                    let modes = egui::ComboBox::from_id_salt("mode").selected_text(mode.label()).show_ui(ui, |ui| {
                         for m in Mode::ALL {
                             ui.selectable_value(&mut mode, m, m.label());
                         }
                     });
-                    egui::ComboBox::from_id_salt("size").selected_text(format!("{size}x{size}")).width(70.0).show_ui(ui, |ui| {
+                    modes.response.accessible_name("Mode");
+                    let sizes = egui::ComboBox::from_id_salt("size").selected_text(format!("{size}x{size}")).width(70.0);
+                    let sizes = sizes.show_ui(ui, |ui| {
                         for n in game::MIN_SIZE..=game::MAX_SIZE {
                             ui.selectable_value(&mut size, n, format!("{n}x{n}"));
                         }
                     });
+                    sizes.response.accessible_name("Board size");
                     self.choose(mode, size);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         for (v, label) in [(View::Settings, "Settings"), (View::Stats, "Stats")] {
@@ -608,6 +630,7 @@ impl eframe::App for App {
                 }
             });
         chrome::outline(&ctx, &pal);
+        focus::ring(&ctx, &pal);
     }
 }
 
@@ -651,5 +674,43 @@ mod tests {
         assert_eq!(fg, Color32::WHITE);
         assert_eq!(tile_colors(11, Colors::Original, &pal).0, hex(0xedc22e));
         assert_eq!(tile_colors(14, Colors::Original, &pal).0, hex(0x3c3a32));
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use yggdrasil_ui::testing::Window;
+
+    fn open() -> Window<App> {
+        let mut app = App::new();
+        app.game = Game::new(4, Mode::Classic, "2026-01-01");
+        app.game.cells = vec![vec![2, 0, 0, 0], vec![2, 0, 0, 0], vec![0; 4], vec![0, 0, 0, 8]];
+        Window::open(app, vec2(520.0, 680.0))
+    }
+
+    #[test]
+    fn the_board_is_read_out_row_by_row() {
+        let mut w = open();
+        w.all_named();
+        let board = |w: &Window<App>| w.nodes().find_map(|n| n.value().filter(|v| v.starts_with("Row 1:")).map(String::from)).unwrap();
+        let empty = "empty, empty, empty, empty";
+        assert_eq!(board(&w), format!("Row 1: 2, 2, empty, empty. Row 2: {empty}. Row 3: {empty}. Row 4: empty, empty, empty, 8"));
+        w.app.game.over = true;
+        w.rest();
+        assert!(w.nodes().any(|n| n.value() == Some("Game over")));
+    }
+
+    /// A move leaves the keyboard on the button it was on, and an open list has the arrow keys to itself.
+    #[test]
+    fn the_arrows_move_the_board_and_nothing_else() {
+        let mut w = open();
+        w.tab_to("New game");
+        w.press(egui::Key::ArrowLeft);
+        assert_eq!((w.at().as_str(), w.app.game.moves), ("New game", 1));
+        w.tab_to("Mode");
+        w.press(egui::Key::Enter);
+        w.press(egui::Key::ArrowDown);
+        assert_eq!(w.app.game.moves, 1);
     }
 }

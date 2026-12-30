@@ -9,6 +9,10 @@ license = "MPL-2.0"
 name = "yggdrasil_ui"
 path = "src/lib.rs"
 
+[features]
+# the apps' tests: a whole window without a screen (testing.rs)
+testing = []
+
 [dependencies]
 # eframe's default features less two: system_fonts (a scan of every installed font at each start, for glyphs our fonts lack)
 # and winit's own (client-side title bars drawn by winit; Yggdrasil's compositor draws a window's controls itself).

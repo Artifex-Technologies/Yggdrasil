@@ -7,13 +7,13 @@
 
 mod eval;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, UiBuilder};
 use eval::{eval, format_number, group_thousands, Angle, EvalError};
 use serde::{Deserialize, Serialize};
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
+use yggdrasil_ui::{chrome, focus};
 
 const HISTORY_LIMIT: usize = 200;
 /// Window widths (logical px) at which the layout grows.
@@ -143,6 +143,8 @@ struct Calc {
     expr: String,
     angle: Angle,
     history: Vec<Entry>,
+    /// The file the history is kept in; None: it is not kept (the tests, which run on people's own computers too).
+    kept: Option<PathBuf>,
     memory: f64,
     /// The expression is the result of the last "=": a typed digit starts fresh, an operator continues.
     after_eval: bool,
@@ -151,19 +153,12 @@ struct Calc {
     focus_display: bool,
 }
 
-fn history_path() -> Option<PathBuf> {
-    Some(yggdrasil_conf::dirs::data().join("calculator-history.json"))
+fn history_path() -> PathBuf {
+    yggdrasil_conf::dirs::data().join("calculator-history.json")
 }
 
-fn load_history() -> Vec<Entry> {
-    history_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
-fn save_history(h: &[Entry]) {
-    if let Some(p) = history_path() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, serde_json::to_string(h).unwrap_or_default());
-    }
+fn load_history(kept: &Path) -> Vec<Entry> {
+    std::fs::read_to_string(kept).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// True when the number being typed at the end of `expr` already has a decimal point.
@@ -191,10 +186,12 @@ fn has_double_dot(expr: &str) -> bool {
 
 impl Calc {
     fn new() -> Calc {
+        let kept = history_path();
         Calc {
             expr: String::new(),
             angle: Angle::Degrees,
-            history: load_history(),
+            history: load_history(&kept),
+            kept: Some(kept),
             memory: 0.0,
             after_eval: false,
             show_history_narrow: false,
@@ -221,6 +218,13 @@ impl Calc {
         self.expr.push_str(text);
     }
 
+    fn save_history(&self) {
+        if let Some(p) = &self.kept {
+            let _ = std::fs::create_dir_all(p.parent().unwrap());
+            let _ = std::fs::write(p, serde_json::to_string(&self.history).unwrap_or_default());
+        }
+    }
+
     fn evaluate(&mut self) {
         match eval(&self.expr, self.angle) {
             Ok(v) => {
@@ -229,7 +233,7 @@ impl Calc {
                 if self.history.first() != Some(&entry) && entry.expr != entry.result {
                     self.history.insert(0, entry);
                     self.history.truncate(HISTORY_LIMIT);
-                    save_history(&self.history);
+                    self.save_history();
                 }
                 self.after_eval = true;
                 self.error = None;
@@ -284,9 +288,57 @@ impl Calc {
 
 // ---------------------------------------------------------------- drawing
 
+/// What a screen reader says of a key whose label is a sign or cut short.
+fn said(label: &'static str, angle: Angle) -> &'static str {
+    match label {
+        "(" => "open bracket",
+        ")" => "close bracket",
+        "x²" => "squared",
+        "√" => "square root",
+        "C" => "clear",
+        "DEL" => "delete the last sign",
+        "%" => "percent",
+        "÷" => "divided by",
+        "×" => "times",
+        "−" => "minus",
+        "+" => "plus",
+        "±" => "change the sign",
+        "." => "point",
+        "=" => "equals",
+        "π" => "pi",
+        "e" => "Euler's number",
+        "x^y" => "to the power of",
+        "n!" => "factorial",
+        "sin" => "sine",
+        "cos" => "cosine",
+        "tan" => "tangent",
+        "1/x" => "one over",
+        "asin" => "inverse sine",
+        "acos" => "inverse cosine",
+        "atan" => "inverse tangent",
+        "|x|" => "absolute value",
+        "ln" => "natural logarithm",
+        "log" => "logarithm",
+        "e^x" => "e to the power of",
+        "10^x" => "ten to the power of",
+        "sinh" => "hyperbolic sine",
+        "cosh" => "hyperbolic cosine",
+        "tanh" => "hyperbolic tangent",
+        "cbrt" => "cube root",
+        "MC" => "clear the memory",
+        "MR" => "recall the memory",
+        "M+" => "add to the memory",
+        "M−" => "subtract from the memory",
+        "DEG" if angle == Angle::Degrees => "angles in degrees",
+        "DEG" => "angles in radians",
+        digit => digit,
+    }
+}
+
 fn key_button(ui: &mut egui::Ui, pal: &Palette, rect: Rect, key: Key, angle: Angle) -> bool {
     let id = ui.scope_id().with(key.label).with(rect.min.x as i32).with(rect.min.y as i32);
     let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, said(key.label, angle)));
     let (fill, text) = match key.style {
         Style::Digit => (pal.field, pal.text),
         Style::Op => (pal.select, pal.text),
@@ -356,6 +408,12 @@ fn pad(ui: &mut egui::Ui, pal: &Palette, rect: Rect, rows: &[[Key; 4]], angle: A
     clicked
 }
 
+/// Text that is pressed is a button for a screen reader.
+fn said_as_button(text: &egui::Response, name: impl Fn() -> String) {
+    text.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name()));
+    text.ctx.accesskit_node_builder(text.id, |node| node.clear_value());
+}
+
 fn clock_icon(ui: &mut egui::Ui, pal: &Palette, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
     if active {
@@ -368,6 +426,7 @@ fn clock_icon(ui: &mut egui::Ui, pal: &Palette, active: bool) -> egui::Response 
     ui.painter().circle_stroke(c, 8.0, s);
     ui.painter().line_segment([c, c + vec2(0.0, -5.0)], s);
     ui.painter().line_segment([c, c + vec2(4.0, 2.0)], s);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, "History"));
     resp.on_hover_text("History")
 }
 
@@ -380,8 +439,10 @@ impl eframe::App for Calc {
         theme::apply(&ctx, true, accent);
         let pal = theme::palette_for(true, accent);
 
-        // Enter evaluates, Escape clears (the display has the keyboard focus).
-        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        // Enter evaluates, Escape clears. (On a key that Tab went to, Enter presses that key.)
+        let display_id = egui::Id::unique("display");
+        let on_display = ctx.memory(|m| m.focused()).is_none_or(|f| f == display_id);
+        if on_display && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             self.evaluate();
             self.focus_display = true;
         }
@@ -421,12 +482,13 @@ impl eframe::App for Calc {
                 let font = FontId::proportional(if self.expr.chars().count() > 22 { 20.0 } else { 28.0 });
                 let before = self.expr.clone();
                 let edit = egui::TextEdit::singleline(&mut self.expr)
+                    .id(display_id)
                     .font(font)
                     .align(Align2::RIGHT_CENTER)
                     .frame(egui::Frame::new())
                     .desired_width(f32::INFINITY)
                     .margin(Margin::symmetric(8, 4));
-                let r = disp_ui.add(edit);
+                let r = disp_ui.add(edit).accessible_name("Calculation");
                 if r.changed() && has_double_dot(&self.expr) {
                     self.expr = before; // typed or pasted a second decimal point in one number: undo it
                 } else if r.changed() {
@@ -511,25 +573,16 @@ impl eframe::App for Calc {
                             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                                 for e in &self.history {
                                     ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Label::new(RichText::new(&e.expr).size(13.0).color(pal.dim))
-                                                    .sense(Sense::click())
-                                                    .truncate(),
-                                            )
-                                            .on_hover_text("Use this expression")
-                                            .clicked()
-                                        {
+                                        let sum = RichText::new(&e.expr).size(13.0).color(pal.dim);
+                                        let sum = ui.add(egui::Label::new(sum).sense(Sense::click()).truncate());
+                                        said_as_button(&sum, || format!("Use the calculation {}", e.expr));
+                                        if sum.on_hover_text("Use this expression").clicked() {
                                             reuse = Some(e.expr.clone());
                                         }
-                                        if ui
-                                            .add(
-                                                egui::Label::new(RichText::new(group_thousands(&e.result)).size(20.0).strong())
-                                                    .sense(Sense::click()),
-                                            )
-                                            .on_hover_text("Use this result")
-                                            .clicked()
-                                        {
+                                        let result = RichText::new(group_thousands(&e.result)).size(20.0).strong();
+                                        let result = ui.add(egui::Label::new(result).sense(Sense::click()));
+                                        said_as_button(&result, || format!("Use the result {}", e.result));
+                                        if result.on_hover_text("Use this result").clicked() {
                                             reuse = Some(e.result.clone());
                                         }
                                     });
@@ -541,7 +594,7 @@ impl eframe::App for Calc {
                 }
                 if clear_history {
                     self.history.clear();
-                    save_history(&self.history);
+                    self.save_history();
                 }
                 if let Some(t) = reuse {
                     self.expr = t;
@@ -553,6 +606,12 @@ impl eframe::App for Calc {
                 }
             });
         chrome::outline(&ctx, &pal);
+        // (none round the display, which has the keyboard whenever nothing else does)
+        if ctx.memory(|m| m.has_focus(display_id)) {
+            focus::watch(&ctx);
+        } else {
+            focus::ring(&ctx, &pal);
+        }
     }
 }
 
@@ -586,6 +645,7 @@ mod tests {
             expr: String::new(),
             angle: Angle::Degrees,
             history: vec![],
+            kept: None,
             memory: 0.0,
             after_eval: false,
             show_history_narrow: false,
@@ -605,6 +665,20 @@ mod tests {
         c.evaluate();
         assert_eq!(c.expr, "12+3×4", "the equation stays so it can be corrected");
         assert_eq!(c.history[0], Entry { expr: "12+3×4".into(), result: "24".into() });
+    }
+
+    #[test]
+    fn the_history_is_kept_only_where_it_belongs() {
+        let file = std::env::temp_dir().join(format!("calculator-test-{}", std::process::id())).join("history.json");
+        let real = std::fs::metadata(history_path()).and_then(|m| m.modified()).ok();
+        let mut c = Calc { expr: "2+3".into(), ..calc() };
+        c.evaluate();
+        assert_eq!(std::fs::metadata(history_path()).and_then(|m| m.modified()).ok(), real, "the user's own history");
+        let mut c = Calc { expr: "2+3".into(), kept: Some(file.clone()), ..calc() };
+        c.evaluate();
+        assert_eq!(load_history(&file), c.history);
+        assert_eq!(c.history.len(), 1);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -670,5 +744,50 @@ mod tests {
         c.act(Act::ToggleAngle);
         assert_eq!(c.angle, Angle::Radians);
         assert_eq!(format_number(c.live_result().unwrap()), "0.893996663601");
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use yggdrasil_ui::testing::Window;
+
+    fn open(size: egui::Vec2) -> Window<Calc> {
+        let calc = Calc {
+            expr: String::new(),
+            angle: Angle::Degrees,
+            history: vec![Entry { expr: "2+3".into(), result: "5".into() }],
+            kept: None,
+            memory: 0.0,
+            after_eval: false,
+            show_history_narrow: false,
+            error: None,
+            focus_display: true,
+        };
+        Window::open(calc, size)
+    }
+
+    #[test]
+    fn every_key_has_a_name_that_says_what_it_does() {
+        for size in [vec2(360.0, 560.0), vec2(1200.0, 700.0)] {
+            open(size).all_named();
+        }
+        let mut w = open(vec2(360.0, 560.0));
+        w.app.show_history_narrow = true;
+        w.rest();
+        w.all_named();
+    }
+
+    /// Enter on a key that Tab went to presses that key, and works nothing out.
+    #[test]
+    fn enter_on_a_key_is_that_key() {
+        let mut w = open(vec2(360.0, 560.0));
+        w.type_text("4+1");
+        w.tab_to("7");
+        w.press(egui::Key::Enter);
+        assert_eq!((w.app.expr.as_str(), w.app.after_eval, w.at().as_str()), ("4+17", false, "Calculation"));
+        w.press(egui::Key::Enter);
+        assert!(w.app.after_eval);
+        assert_eq!(w.app.history[0].result, "21");
     }
 }

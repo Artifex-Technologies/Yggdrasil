@@ -11,6 +11,9 @@ eframe = { version = "0.38.0", default-features = false, features = ["accesskit"
 yggdrasil-ui = { path = "../yggdrasil-ui" }
 serde_json = "1.0.151"
 
+[dev-dependencies]
+yggdrasil-ui = { path = "../yggdrasil-ui", features = ["testing"] }
+
 [profile.release]
 opt-level = "s"
 lto = true

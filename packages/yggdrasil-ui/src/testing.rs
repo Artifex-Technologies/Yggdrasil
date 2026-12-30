@@ -1,0 +1,107 @@
+//! A whole window drawn without a screen, for the apps' tests: keys go in, and what a screen reader would find comes out (YGG-239).
+//! Only with the feature `testing`, which the apps turn on for their tests.
+
+use eframe::egui::accesskit::{Action, Node, NodeId, Role};
+use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, Vec2};
+
+pub struct Window<A> {
+    pub ctx: egui::Context,
+    pub app: A,
+    size: Vec2,
+    nodes: Vec<(NodeId, Node)>,
+}
+
+impl<A: eframe::App> Window<A> {
+    pub fn open(app: A, size: Vec2) -> Self {
+        let mut w = Window { ctx: Default::default(), app, size, nodes: vec![] };
+        w.ctx.enable_accesskit();
+        w.frame(vec![]);
+        w.rest();
+        w
+    }
+
+    pub fn frame(&mut self, events: Vec<Event>) {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
+        let input = egui::RawInput { screen_rect, events, focused: true, ..Default::default() };
+        let mut out = self.ctx.run_ui(input, |ui| self.app.ui(ui, &mut eframe::Frame::_new_kittest()));
+        out.textures_delta.clear();
+        self.nodes = out.platform_output.accesskit_update.expect("the tree for a screen reader").nodes;
+    }
+
+    /// Frames until what the last one asked for (the keyboard, scrolling) is there.
+    pub fn rest(&mut self) {
+        for _ in 0..3 {
+            self.frame(vec![]);
+        }
+    }
+
+    pub fn press(&mut self, key: Key) {
+        self.press_with(Modifiers::NONE, key);
+    }
+
+    pub fn press_with(&mut self, modifiers: Modifiers, key: Key) {
+        let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        self.frame(vec![Event::ModifiersChanged(modifiers), event(true), event(false), Event::ModifiersChanged(Modifiers::NONE)]);
+        self.rest();
+    }
+
+    pub fn type_text(&mut self, text: &str) {
+        self.frame(vec![Event::Text(text.into())]);
+        self.rest();
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.iter().map(|(_, n)| n)
+    }
+
+    pub fn node(&self, name: &str) -> &Node {
+        let names = || self.nodes().filter_map(|n| n.label()).collect::<Vec<_>>();
+        self.nodes().find(|n| n.label() == Some(name)).unwrap_or_else(|| panic!("no {name:?} in {:?}", names()))
+    }
+
+    /// What a screen reader says has the keyboard: the control, or the line that it stands for (`focus::stands_for`).
+    pub fn at(&self) -> String {
+        let Some(on) = self.ctx.memory(|m| m.focused()) else { return "nothing".into() };
+        let by = |id: NodeId| self.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n);
+        let node = by(on.accesskit_id());
+        let node = node.and_then(|n| n.active_descendant()).map_or(node, by);
+        node.and_then(|n| n.label()).unwrap_or("something without a name").to_string()
+    }
+
+    /// Tab, until the control called `name` has the keyboard.
+    pub fn tab_to(&mut self, name: &str) {
+        let mut seen = vec![];
+        for _ in 0..80 {
+            self.press(Key::Tab);
+            if self.at() == name {
+                return;
+            }
+            seen.push(self.at());
+        }
+        panic!("Tab never comes to {name:?}: {seen:?}");
+    }
+
+    /// Everything that can be pressed or typed into has a name, no two of them the same one.
+    pub fn all_named(&self) {
+        let mut names = vec![];
+        for n in self.nodes() {
+            assert_ne!(n.role(), Role::Unknown, "{n:?}");
+            let typed =
+                matches!(n.role(), Role::TextInput | Role::PasswordInput | Role::MultilineTextInput | Role::ComboBox | Role::Slider);
+            // (text that can be marked is a click for egui, too)
+            if matches!(n.role(), Role::ScrollBar | Role::Label) || !(typed || n.supports_action(Action::Click)) {
+                continue;
+            }
+            let name = n.label().unwrap_or_default().trim();
+            // a sign alone says nothing when it is read out; a digit does
+            assert!(name.chars().count() > 1 || name.parse::<u8>().is_ok(), "a {:?} called {name:?}: {n:?}", n.role());
+            names.push(name);
+        }
+        let all = names.len();
+        names.sort_unstable();
+        let shown = format!("{names:?}");
+        names.dedup();
+        assert_eq!(names.len(), all, "{shown}");
+        assert!(all > 0, "nothing was drawn");
+    }
+}

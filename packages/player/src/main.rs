@@ -19,9 +19,9 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions,
 };
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::marquee;
 use yggdrasil_ui::theme::{self, Palette};
+use yggdrasil_ui::{chrome, focus};
 
 /// The bars fade out after this long without the mouse moving (while a video plays).
 const IDLE: Duration = Duration::from_millis(2500);
@@ -376,7 +376,15 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         use egui::Key;
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
-        if pressed(Key::Space) || pressed(Key::K) {
+        // Tab goes through the buttons, which it brings back when they had faded; the arrows are the film's, whatever has the keyboard
+        let on = ctx.memory(|m| m.focused());
+        if pressed(Key::Tab) || on.is_some() && pressed(Key::Enter) {
+            self.last_motion = Instant::now();
+        }
+        if [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].into_iter().any(pressed) && !egui::Popup::is_any_open(ctx) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        if pauses(ctx) {
             self.toggle_pause();
         }
         if pressed(Key::ArrowLeft) || pressed(Key::J) {
@@ -491,6 +499,7 @@ enum Icon {
 
 fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, size: f32, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
     if resp.hovered() {
@@ -568,6 +577,21 @@ fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, size: f32, tip: &st
     resp
 }
 
+/// What a screen reader says of a bar that is dragged: `name`, how far it is in words, and it may turn it up or down (1 or -1).
+fn slider_said(resp: &egui::Response, name: &str, share: f32, words: &str) -> i32 {
+    use egui::accesskit::Action::{Decrement, Increment};
+    resp.widget_info(|| egui::WidgetInfo::slider(true, (share * 100.0).round() as f64, name));
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_value(words);
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(100.0);
+        node.add_action(Increment);
+        node.add_action(Decrement);
+    });
+    resp.ctx
+        .input(|i| i.num_accesskit_action_requests(resp.id, Increment) as i32 - i.num_accesskit_action_requests(resp.id, Decrement) as i32)
+}
+
 /// The seek bar: where it is, how much there is, and a dot to drag. Returns the fraction let go at (to jump to).
 fn seek_bar(ui: &mut egui::Ui, pal: &Palette, at: f32, scrub: &mut Option<f32>, length_ms: i64) -> Option<f32> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::click_and_drag());
@@ -586,6 +610,11 @@ fn seek_bar(ui: &mut egui::Ui, pal: &Palette, at: f32, scrub: &mut Option<f32>, 
         *scrub = None;
     }
     let shown = scrub.unwrap_or(at);
+    let time = |share: f32| clock((share as f64 * length_ms as f64) as i64);
+    let by = slider_said(&resp, "Position", shown, &format!("{} of {}", time(shown), time(1.0)));
+    if by != 0 && length_ms > 0 {
+        jump = Some((at + by as f32 * STEP_MS as f32 / length_ms as f32).clamp(0.0, 1.0));
+    }
     let p = ui.painter();
     p.rect_filled(track, 3.0, Color32::from_white_alpha(60));
     p.rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * shown, track.bottom())), 3.0, pal.accent);
@@ -593,10 +622,16 @@ fn seek_bar(ui: &mut egui::Ui, pal: &Palette, at: f32, scrub: &mut Option<f32>, 
         p.circle_filled(pos2(track.left() + track.width() * shown, track.center().y), 7.0, Color32::WHITE);
         if let (Some(h), true) = (resp.hover_pos(), length_ms > 0) {
             let f = frac_at(h.x);
-            resp.clone().on_hover_text_at_pointer(clock((f as f64 * length_ms as f64) as i64));
+            resp.clone().on_hover_text_at_pointer(time(f));
         }
     }
     jump
+}
+
+/// A key that pauses the film or goes on with it. Space presses the button that has the keyboard: both would do it twice.
+fn pauses(ctx: &egui::Context) -> bool {
+    let on_button = ctx.memory(|m| m.focused()).is_some();
+    ctx.input(|i| i.key_pressed(egui::Key::K) || i.key_pressed(egui::Key::Space) && !on_button)
 }
 
 impl eframe::App for App {
@@ -644,7 +679,8 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bg)).show(ui, |ui| {
             // the picture, as large as fits
-            let video = ui.interact(full, ui.scope_id().with("video"), Sense::click());
+            // (for the mouse; the keyboard has its keys for it, and buttons)
+            let video = ui.interact(full, ui.scope_id().with("video"), Sense::CLICK);
             if let Some(n) = &self.now {
                 if let Some(t) = &n.tex {
                     let r = fitted(full, n.shape);
@@ -800,7 +836,12 @@ impl eframe::App for App {
                             let v = (((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * 125.0).round() as i32;
                             actions.push(Box::new(move |a, _| a.set_volume(v)));
                         }
-                        vresp.on_hover_text(format!("Volume {}% (Up/Down)", if self.muted { 0 } else { self.volume * 100 / 100 }));
+                        let percent = if self.muted { 0 } else { self.volume };
+                        let by = slider_said(&vresp, "Volume", level, &format!("{percent}%"));
+                        if by != 0 {
+                            actions.push(Box::new(move |a, _| a.set_volume(a.volume + 5 * by)));
+                        }
+                        vresp.on_hover_text(format!("Volume {percent}% (Up/Down)"));
                         if icon_button(c, &pal, if self.muted || self.volume == 0 { Icon::Muted } else { Icon::Volume }, 32.0, "Mute (M)")
                             .clicked()
                         {
@@ -816,6 +857,7 @@ impl eframe::App for App {
         if !self.fullscreen {
             chrome::outline(&ctx, &pal);
         }
+        focus::ring(&ctx, &pal);
         // the clock and the fading bars move on without a new picture (paused, or a picture not yet in)
         if self.now.is_some() {
             ctx.request_repaint_after(if show_bars { Duration::from_millis(250) } else { IDLE });
@@ -921,5 +963,44 @@ mod tests {
         for t in ["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav", "video/mp4", "video/x-matroska", "video/webm"] {
             assert!(types.contains(&t), "{t}");
         }
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use yggdrasil_ui::testing::Window;
+
+    #[test]
+    fn every_control_has_a_name() {
+        Window::open(App::new(None, &Default::default()), vec2(1100.0, 660.0)).all_named();
+
+        let film = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/films/720p.mp4");
+        let Ok(vlc) = vlc::Player::open(&film, Box::new(|| {})) else {
+            eprintln!("libVLC does not start here (no plugins?): the bar under a film is not looked at");
+            return;
+        };
+        let mut app = App::new(None, &Default::default());
+        app.now = Some(Playing::new("A film".into(), vlc));
+        let mut w = Window::open(app, vec2(1100.0, 660.0));
+        w.all_named();
+        assert_eq!(w.node("Volume").value(), Some("100%"));
+        assert_eq!(w.node("Position").value(), Some("0:00 of 0:00"));
+        // on a button the arrow keys are still the film's: here the volume, one step down
+        w.tab_to("Mute (M)");
+        w.press(egui::Key::ArrowDown);
+        assert_eq!((w.at().as_str(), w.app.volume), ("Mute (M)", 95));
+    }
+
+    #[test]
+    fn space_on_a_button_is_that_buttons() {
+        let mut w = Window::open(App::new(None, &Default::default()), vec2(1100.0, 660.0));
+        let space =
+            |pressed| egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        w.frame(vec![space(true), space(false)]);
+        assert!(pauses(&w.ctx), "nothing has the keyboard");
+        w.tab_to("Minimize");
+        w.frame(vec![space(true), space(false)]);
+        assert!(!pauses(&w.ctx));
     }
 }
