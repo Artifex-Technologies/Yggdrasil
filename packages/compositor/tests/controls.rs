@@ -237,7 +237,7 @@ fn a_maximized_window_dragged_by_the_compositors_grip_goes_back_to_its_size() {
         c.roundtrip();
         rect(&comp)
     };
-    let max = maximized_in((0, 0, 1600, 900));
+    let max = (0, 0, 1600, 900);
     // the grip: the left end of the controls, past the three buttons
     let grip = |r: (i32, i32, i32, i32)| (r.0 + r.2 - MARGIN_X - PILL_W + 12, r.1 + PILL_H / 2);
     let click = |at: (i32, i32)| {

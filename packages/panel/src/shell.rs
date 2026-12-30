@@ -102,7 +102,7 @@ fn read_over(under: crate::under::Under, ground: Rgba, alpha: u8, dark: bool) ->
     }
 }
 
-pub const BAR_H: u32 = 28;
+pub use yggdrasil_conf::BAR_H;
 /// How wide the closed notch is.
 pub const NOTCH_W: f32 = 150.0;
 
@@ -619,7 +619,7 @@ pub fn paint_bar(
     pix.fill(paint::color((0, 0, 0, 0)));
     let lk = look(m.conf.bar_color, m.conf.bar_opacity, m.dark);
     let cy = h / 2.0;
-    let ph = 22.0 * s;
+    let ph = yggdrasil_conf::BAR_PILL_H as f32 * s;
     let py = (h - ph) / 2.0;
     let r = 7.0 * s;
     let mut hits: Vec<Hit> = vec![];
@@ -2815,7 +2815,7 @@ pub(crate) mod tests {
         assert!((clock2.2 / clock1.2 - 1.5).abs() < 0.05, "its pill grows with it");
         // past the panel's limit it stops growing (the egui apps go on)
         let huge = PanelConf { text_scale: 250, ..PanelConf::default() };
-        assert_eq!(bar_h(&huge), (28.0 * paint::ZOOM_MAX).round() as u32);
+        assert_eq!(bar_h(&huge), (28.0 * yggdrasil_conf::PANEL_ZOOM_MAX).round() as u32);
     }
 
     /// A model with these apps installed, the first `pinned` of them in the dock.

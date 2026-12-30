@@ -292,6 +292,26 @@ impl ColorFilter {
     }
 }
 
+/// The top bar's height and that of its pills, which stand in its middle, at the usual text size.
+pub const BAR_H: u32 = 28;
+pub const BAR_PILL_H: u32 = 22;
+/// The most the panel grows with Settings > Accessibility's text size: past it the bar's pills no longer fit beside the notch
+/// on a small screen (the egui apps go on to 2.5 times).
+pub const PANEL_ZOOM_MAX: f32 = 1.75;
+
+impl PanelConf {
+    /// How much bigger the panel draws its text and the controls around it (1 to `PANEL_ZOOM_MAX`).
+    pub fn panel_zoom(&self) -> f32 {
+        (f32::from(self.text_scale) / 100.0).clamp(1.0, PANEL_ZOOM_MAX)
+    }
+
+    /// From the screen's top edge to the top bar's pills, and from the pills to a maximized window: the compositor leaves as much
+    /// between that window and the dock (YGG-702).
+    pub fn bar_gap(&self) -> i32 {
+        ((BAR_H - BAR_PILL_H) as f32 / 2.0 * self.panel_zoom()).round() as i32
+    }
+}
+
 /// The least opaque Minos may be made, so it stays readable.
 pub const MINOS_OPACITY_MIN: u32 = 30;
 

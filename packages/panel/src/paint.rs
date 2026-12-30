@@ -24,13 +24,9 @@ thread_local! {
     static ASKED: std::cell::RefCell<Option<Vec<Asked>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The most the panel grows with Settings > Accessibility's text size: past it the bar's pills no longer fit beside the notch
-/// on a small screen (the egui apps go on to 2.5 times).
-pub const ZOOM_MAX: f32 = 1.75;
-
-/// How much bigger the panel draws its text and the controls around it for `c`'s text size (1 to `ZOOM_MAX`).
+/// How much bigger the panel draws its text and the controls around it for `c`'s text size (1 to `yggdrasil_conf::PANEL_ZOOM_MAX`).
 pub fn zoom(c: &yggdrasil_conf::PanelConf) -> f32 {
-    (f32::from(c.text_scale) / 100.0).clamp(1.0, ZOOM_MAX)
+    c.panel_zoom()
 }
 
 /// Takes up high contrast and reduce motion from `c`.

@@ -1728,7 +1728,8 @@ impl State {
             DockPos::Left => (Anchor::Left, (0, 0, 0, gap)),
             DockPos::Right => (Anchor::Right, (0, gap, 0, 0)),
         };
-        let zone = dock::thickness(self.model.conf.dock_icon) as i32 + gap;
+        // (the compositor adds the distance from the edge to the room itself, as the protocol says)
+        let zone = dock::thickness(self.model.conf.dock_icon) as i32;
         layer.set_anchor(anchor);
         layer.set_size(want.0, want.1);
         layer.set_exclusive_zone(if self.dock_peek.is_some() || self.model.conf.dock_autohide { 0 } else { zone });
@@ -1881,18 +1882,9 @@ impl State {
         // (while the screen's size is not known the compositor gives the height too: it does so between two edges only, and ends a
         // panel that asks for it at one)
         let mut ends = if h == 0 { Anchor::Bottom } else { Anchor::empty() };
-        if self.dock_card(&kind).is_some() && taken.by_dock() {
-            let gap = self.model.conf.dock_gap as i32;
-            // the compositor counts the dock's distance from the edge to its room once more: a dock app's card and the ground the
-            // pointer crosses to it reach over that to the dock
-            match self.model.conf.dock_pos {
-                DockPos::Bottom => {
-                    (h, ends) = (0, Anchor::Bottom);
-                    layer.set_margin(0, 0, -gap, 0);
-                }
-                DockPos::Left => layer.set_margin(0, 0, 0, -gap),
-                DockPos::Right => layer.set_margin(0, -gap, 0, 0),
-            }
+        if self.dock_card(&kind).is_some() && taken.by_dock() && self.model.conf.dock_pos == DockPos::Bottom {
+            // a dock app's card and the ground the pointer crosses to it reach down to the dock
+            (h, ends) = (0, Anchor::Bottom);
         }
         layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right | ends);
         layer.set_size(0, h);
