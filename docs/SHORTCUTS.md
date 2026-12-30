@@ -114,6 +114,7 @@ Each app's main keys; the link has all of them.
 | Authenticator | type to search, ↑ ↓ move, Enter copies the code | [keys/authenticator.md](keys/authenticator.md) |
 | Sarina | Enter sends, Shift + Enter starts a new line | [keys/sarina.md](keys/sarina.md) |
 | Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries, Enter and Escape open a problem and go back | [keys/events.md](keys/events.md) |
+| Task Manager | F5 read again, ↑ ↓ choose a line, → ← open and close a group, Menu or Shift + F10 the line's menu | [keys/taskmanager.md](keys/taskmanager.md) |
 | Calculator | type the sum, Enter works it out, Esc clears | [keys/calculator.md](keys/calculator.md) |
 | Notes | Ctrl + N / T new tab, Ctrl + W close tab, Ctrl + Tab next tab, Ctrl + S save, Ctrl + F find, Ctrl + H replace, Ctrl + Alt + Enter replace all, Ctrl + E Markdown formatted / source, Ctrl + Shift + E both views, Ctrl + \ tab to the side, Ctrl + Shift + D draw on a Markdown or .txt page, Ctrl + Z / Ctrl + Shift + Z undo / redo ink on a page, Alt + ← back after a link, Alt + Z word wrap, Ctrl + + / − / 0 text size, Ctrl + Shift + L sidebar | [keys/notes.md](keys/notes.md) |
 | Picture Viewer | ← → step, + / − zoom, 0 whole, 1 real size, R turn, F full screen, I details, Delete trash, Ctrl + Z bring back | [keys/pictures.md](keys/pictures.md) |
