@@ -336,6 +336,10 @@ pub enum Action {
     /// A screen reader moved one of quick settings' sliders up or down by this many percent, or set it to a level.
     SlideBy(crate::fylgja::Slider, i32),
     SlideTo(crate::fylgja::Slider, u32),
+    /// The calendar, for a screen reader: this many months on, or back to the present one (0).
+    Month(i32),
+    /// Something on an add-on's open card, for a screen reader.
+    Card(CardHit),
 }
 
 #[derive(Clone, Debug)]

@@ -43,7 +43,8 @@ only Enter or Space does, as a click on the title does. The titles are one row, 
 question in Notifications ([NOTIFICATIONS.md](NOTIFICATIONS.md)) and the button in Stats: ↓ goes to it, ↑ or Tab back to the
 title, Enter or Space presses it. In Today a letter goes straight into the reminders' field ("Reminders"). A screen reader follows the focus: the titles are the
 bar's buttons "Fylgja, Controls" to "Fylgja, Power" (`packages/panel/src/a11y.rs`), and the one with the ring has the reader's
-focus. Nothing runs or redraws while no key is pressed.
+focus. What is in the open section is told too, with its values and by name, and a reader's click presses it
+([ACCESSIBILITY.md](ACCESSIBILITY.md), "Known limitations", item 1). Nothing runs or redraws while no key is pressed.
 
 Proof: the unit test `the_arrows_move_between_sections_and_enter_opens_one` (packages/panel, `fylgja::key_act`: moving, wrapping,
 opening, Escape); `the_notch_is_used_with_the_keyboard_alone` in packages/compositor/tests/apps.rs, the panel on the headless

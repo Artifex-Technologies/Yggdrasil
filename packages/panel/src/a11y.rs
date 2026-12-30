@@ -20,6 +20,7 @@ use crate::notify::{NAct, On};
 use crate::reminders::{self, Act};
 use crate::shell::{self, Action, Hit, Model, StartAct, StartFocus};
 use crate::startmenu::{self, StartState};
+use crate::told;
 
 /// Which surface a list of hit areas belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +55,7 @@ pub struct Arrow {
     pub open: bool,
 }
 
-const ROOT: NodeId = NodeId(1);
+pub const ROOT: NodeId = NodeId(1);
 const BAR: NodeId = NodeId(2);
 const DOCK: NodeId = NodeId(3);
 const TOASTS: NodeId = NodeId(4);
@@ -193,14 +194,16 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             let state = if charging { ", charging" } else { "" };
             Some((Role::Button, format!("Battery, {}%{state}", pct.round() as u32), "Opens quick settings".into()))
         }
-        // listed from the model (`wallpaper_list`), the open menu (`menu_entries`) and the countdown (`say_leaving`), not from a
-        // surface's areas; a slider's step is only what a reader's Increment or Decrement sends
+        // listed from the model (`wallpaper_list`), the open menu (`menu_entries`), the countdown (`say_leaving`) and the open card
+        // (told.rs), not from a surface's areas; a slider's step is only what a reader's Increment or Decrement sends
         Action::ConfirmNow
         | Action::ConfirmCancel
         | Action::Wallpaper(_)
         | Action::MenuEntry(..)
         | Action::SlideBy(..)
-        | Action::SlideTo(..) => None,
+        | Action::SlideTo(..)
+        | Action::Month(_)
+        | Action::Card(_) => None,
     }
 }
 
@@ -216,8 +219,21 @@ fn set_expanded(node: &mut Node, a: &Action, m: &Model) {
     }
 }
 
+/// A slider at `level` percent, which a reader sets or moves a step up or down.
+pub fn adjustable(level: u32) -> Node {
+    let mut n = Node::new(Role::Slider);
+    n.set_numeric_value(f64::from(level));
+    n.set_min_numeric_value(0.0);
+    n.set_max_numeric_value(100.0);
+    n.set_numeric_value_step(f64::from(SLIDER_STEP));
+    n.add_action(AkAction::SetValue);
+    n.add_action(AkAction::Increment);
+    n.add_action(AkAction::Decrement);
+    n
+}
+
 /// A stable id for an area, from what it does (the same area keeps its id while the panel redraws).
-fn id_of(a: &Action) -> NodeId {
+pub fn id_of(a: &Action) -> NodeId {
     hashed(&format!("{a:?}"))
 }
 
@@ -227,7 +243,7 @@ fn button_id(place: &str, id: u32, i: usize, name: &str, about: &str) -> NodeId 
     hashed(&format!("{place} {id} {i} {name} {about}"))
 }
 
-fn hashed(what: &str) -> NodeId {
+pub fn hashed(what: &str) -> NodeId {
     NodeId(hash(what) | (1 << 40))
 }
 
@@ -462,13 +478,9 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
             // place on them)
             if let (Role::Slider, Action::Quick(crate::fylgja::FAct::Slide(who))) = (role, &h.action) {
                 if let Some(v) = crate::quick::level(m, who) {
-                    n.set_numeric_value(f64::from(v));
-                    n.set_min_numeric_value(0.0);
-                    n.set_max_numeric_value(100.0);
-                    n.set_numeric_value_step(f64::from(SLIDER_STEP));
-                    n.add_action(AkAction::SetValue);
-                    n.add_action(AkAction::Increment);
-                    n.add_action(AkAction::Decrement);
+                    let mut at = adjustable(v);
+                    at.set_label(n.label().unwrap_or_default());
+                    n = at;
                     table.insert(id.0, h.action.clone());
                 }
             }
@@ -731,7 +743,9 @@ impl A11y {
         A11y { adapter, latest, table, last_key: String::new(), focused: false, on: None }
     }
 
-    /// Send the current tree if it changed since the last call. `leaving`: what the countdown leads to and the seconds left.
+    /// Send the current tree if it changed since the last call. `leaving`: what the countdown leads to and the seconds left; `card`: the one that
+    /// hangs open.
+    #[allow(clippy::too_many_arguments)] // what the model does not know, each open or not on its own
     pub fn sync(
         &mut self,
         m: &Model,
@@ -739,6 +753,7 @@ impl A11y {
         menu: Option<&MenuView>,
         arrow: Option<Arrow>,
         leaving: Option<(shell::PowerAct, u64)>,
+        card: Option<told::Card>,
         start: Option<(&StartState, &shell::StartParts)>,
     ) {
         let (mut update, mut actions) = tree(m, parts, menu);
@@ -747,6 +762,9 @@ impl A11y {
         }
         if let Some((st, parts)) = start {
             say_start(&mut update, &mut actions, m, st, parts);
+        }
+        if let Some(card) = &card {
+            told::say(&mut update, &mut actions, m, card, (TODAY, STATS));
         }
         if let Some((act, left)) = leaving {
             say_leaving(&mut update, &mut actions, act, left);

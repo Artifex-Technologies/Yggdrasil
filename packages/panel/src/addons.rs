@@ -223,9 +223,14 @@ impl View {
 
     /// The pill's text for a screen reader: a countdown in whole minutes, or it would be news every second.
     pub fn words(&self, now: i64) -> String {
-        let Some(until) = self.counts() else { return self.text.clone() };
+        self.calm(&self.text, now)
+    }
+
+    /// `text`, of the pill or of the card, for a screen reader (`words`).
+    pub fn calm(&self, text: &str, now: i64) -> String {
+        let Some(until) = self.until.filter(|_| text.contains("{countdown}")) else { return text.to_string() };
         let min = ((until - now).max(0) + 59) / 60;
-        self.text.replace("{countdown}", &format!("{min} minute{} left", if min == 1 { "" } else { "s" }))
+        text.replace("{countdown}", &format!("{min} minute{} left", if min == 1 { "" } else { "s" }))
     }
 
     /// `text` with "{countdown}" as the time left until `until`.

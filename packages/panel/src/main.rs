@@ -60,6 +60,7 @@ mod startmenu;
 mod stats;
 mod status;
 mod taskbar;
+mod told;
 mod tones;
 mod tray;
 mod trayui;
@@ -3878,9 +3879,26 @@ impl State {
     /// A row was chosen by a key or by a screen reader: what opens in the list's place has the keyboard as the list had, for Escape.
     fn row_by_key(&mut self, act: trayui::RowAct) {
         self.tray_row(act);
+        self.card_takes_keys();
+    }
+
+    /// The card that hangs open has the keyboard, also one that leaves it to the window in front when the pointer opens it.
+    fn card_takes_keys(&self) {
         if let Some(s) = self.surfs.iter().find(|s| s.kind == Kind::Popup) {
             s.layer.iter().for_each(|l| l.set_keyboard_interactivity(KeyboardInteractivity::Exclusive));
             s.wl.commit();
+        }
+    }
+
+    /// A screen reader's click. What it opens has the keyboard, for Escape and for what is typed there: with a real click the
+    /// compositor gives it to the card, and here there was none.
+    fn reader_click(&mut self, action: Action) {
+        let card = |st: &Self| st.surfs.iter().find(|s| s.kind == Kind::Popup).map(|s| s.id);
+        let before = card(self);
+        let types = matches!(action, Action::Card(shell::CardHit::Field(_)));
+        self.click(action);
+        if types || card(self) != before {
+            self.card_takes_keys();
         }
     }
 
@@ -5020,6 +5038,35 @@ impl State {
         self.dirty = true;
     }
 
+    /// A press on something of the add-on's open card.
+    fn card_press(&mut self, i: usize, hit: shell::CardHit) {
+        match hit {
+            shell::CardHit::Press { id, close } => self.addon_press(i, &id, None, close),
+            shell::CardHit::Field(id) => {
+                if self.addon_field.as_ref().is_none_or(|(f, _)| f != &id) {
+                    let value = self.addon_field_value(i, &id);
+                    self.addon_field = Some((id, value));
+                }
+                self.dirty = true;
+            }
+            shell::CardHit::Tab(t) => {
+                // the card shows that tab from now on (also the next time it opens)
+                if let Some(id) = self.model.addons.get(i).map(|a| a.id.clone()) {
+                    self.addon_tabs.insert(id, t);
+                    self.addon_field = None;
+                    self.show_addons();
+                    self.dirty = true;
+                }
+            }
+            shell::CardHit::Settings => {
+                if let Some(cmd) = self.model.addons.get(i).and_then(|a| a.settings.clone()) {
+                    started::start(std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()));
+                }
+                self.close_popup();
+            }
+        }
+    }
+
     /// What the card's field `id` holds now (as the add-on last printed it).
     fn addon_field_value(&self, i: usize, id: &str) -> String {
         self.model
@@ -5988,9 +6035,10 @@ impl State {
     fn readers_see(&self, kind: Kind) -> bool {
         match kind {
             Kind::Bar { .. } | Kind::Dock | Kind::Taskbar | Kind::Toast => true,
-            Kind::Popup => {
-                self.popup.as_ref().is_some_and(|p| matches!(p.kind, PopupKind::Centre(_) | PopupKind::Quick(_) | PopupKind::Tray(_)))
-            }
+            Kind::Popup => self.popup.as_ref().is_some_and(|p| {
+                use PopupKind::{Addon, Calendar, Centre, Fylgja, Quick, Tray};
+                matches!(p.kind, Addon(_) | Calendar { .. } | Centre(_) | Fylgja(_) | Quick(_) | Tray(_))
+            }),
             _ => false,
         }
     }
@@ -6071,7 +6119,17 @@ impl State {
             Some(Popup { kind: PopupKind::Start(st), .. }) => Some((st, &self.start_parts)),
             _ => None,
         };
-        a.sync(&self.model, &parts, menu.as_ref(), arrow, self.confirm.map(|c| (c.act, c.left(Instant::now()))), start);
+        let card = match &self.popup {
+            Some(Popup { kind: PopupKind::Calendar { offset }, .. }) => {
+                let under = if self.model.conf.notify_pane { &self.pane_hits[..] } else { &[] };
+                Some(told::Card::Calendar(*offset, under.iter().map(|(_, a)| a.clone()).collect()))
+            }
+            Some(Popup { kind: PopupKind::Addon(i), .. }) => Some(told::Card::Addon(*i, self.addon_field.as_ref())),
+            Some(Popup { kind: PopupKind::Fylgja(st), .. }) => Some(told::Card::Fylgja(st, &self.fy_hits)),
+            _ => None,
+        };
+        let leaving = self.confirm.map(|c| (c.act, c.left(Instant::now())));
+        a.sync(&self.model, &parts, menu.as_ref(), arrow, leaving, card, start);
     }
 
     fn click(&mut self, action: Action) {
@@ -6105,6 +6163,17 @@ impl State {
                 self.slide_to(&who, (now + by).clamp(0, 100) as u32);
             }
             Action::SlideTo(who, percent) => self.slide_to(&who, percent.min(100)),
+            Action::Month(by) => {
+                if let Some(Popup { kind: PopupKind::Calendar { offset }, .. }) = &mut self.popup {
+                    *offset = if by == 0 { 0 } else { (*offset + by).clamp(-1200, 1200) };
+                    self.dirty = true;
+                }
+            }
+            Action::Card(hit) => {
+                if let Some(Popup { kind: PopupKind::Addon(i), .. }) = self.popup {
+                    self.card_press(i, hit);
+                }
+            }
             Action::Clock => self.toggle_calendar(),
             Action::Addon(i) => {
                 // an add-on with no card but a window of its own opens it; the others show their card (read again, so it is fresh)
@@ -7378,33 +7447,8 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                                 .rev()
                                 .find(|(r, _)| px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3)
                                 .map(|(_, h)| h.clone());
-                            match hit {
-                                Some(shell::CardHit::Press { id, close }) => state.addon_press(i, &id, None, close),
-                                Some(shell::CardHit::Field(id)) => {
-                                    if state.addon_field.as_ref().map(|(f, _)| f != &id).unwrap_or(true) {
-                                        let value = state.addon_field_value(i, &id);
-                                        state.addon_field = Some((id, value));
-                                    }
-                                    state.dirty = true;
-                                }
-                                Some(shell::CardHit::Tab(t)) => {
-                                    // the card shows that tab from now on (also the next time it opens)
-                                    if let Some(id) = state.model.addons.get(i).map(|a| a.id.clone()) {
-                                        state.addon_tabs.insert(id, t);
-                                        state.addon_field = None;
-                                        state.show_addons();
-                                        state.dirty = true;
-                                    }
-                                }
-                                Some(shell::CardHit::Settings) => {
-                                    if let Some(cmd) = state.model.addons.get(i).and_then(|a| a.settings.clone()) {
-                                        started::start(
-                                            std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()),
-                                        );
-                                    }
-                                    state.close_popup();
-                                }
-                                None => {}
+                            if let Some(hit) = hit {
+                                state.card_press(i, hit);
                             }
                         } else if state.model.conf.notify_pane && py >= state.pane_top {
                             let hit = state
@@ -8154,7 +8198,7 @@ fn main() {
             .handle()
             .insert_source(a11y_rx, |event, _, st| {
                 if let calloop::channel::Event::Msg(a) = event {
-                    st.click(a);
+                    st.reader_click(a);
                 }
             })
             .expect("accessibility channel");
