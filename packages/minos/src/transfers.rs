@@ -646,16 +646,25 @@ impl Transfers {
                 continue;
             }
             let p = &s.job.prog;
+            let mut failures = 0;
             if let Ok(log) = p.log.lock() {
-                t.failures += log.failures;
+                failures = log.failures;
                 t.unscanned += log.unscanned;
             }
+            t.failures += failures;
             t.stopped |= s.job.stopped;
             if running.is_some_and(|id| id != s.id) {
                 continue;
             }
             let (fd, ft, bd, bt) =
                 (p.done_files.load(Relaxed), p.total_files.load(Relaxed), p.done_bytes.load(Relaxed), p.total_bytes.load(Relaxed));
+            // the count runs beside the work: what was moved before it came there is not in it, and of a folder moved in one go
+            // the files in it were never done one by one
+            let (fd, ft, bt) = match s.phase {
+                Phase::Finished if s.job.stopped || failures > 0 => (fd, ft.max(fd), bt.max(bd)),
+                Phase::Finished => (ft.max(fd), ft.max(fd), bt.max(bd)),
+                _ => (fd, ft, bt),
+            };
             t.files_done += fd;
             t.files_total += ft;
             t.bytes_total += bt;
@@ -1438,7 +1447,33 @@ pub(crate) mod tests {
         }
         assert!(d.join("Other.md").exists());
         let out = &ended[0].out;
-        assert_eq!((out.placed.len(), out.done.len(), t.totals().files_total), (3, 3, 3));
+        assert_eq!((out.placed.len(), out.done.len()), (3, 3));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A move within a drive may be done before its files are counted.
+    #[test]
+    fn a_move_that_ended_well_is_done_whatever_was_counted() {
+        let d = tmp("quick");
+        std::fs::create_dir_all(d.join("dest")).unwrap();
+        std::fs::write(d.join("one.txt"), "1").unwrap();
+        let (ctx, mut t) = (egui::Context::default(), Transfers::default());
+        t.push(&ctx, vec![d.join("one.txt")], d.join("dest"), true);
+        run_all(&mut t, &ctx);
+        // (the count's thread may still be at it)
+        std::thread::sleep(Duration::from_millis(50));
+        let p = &t.q.iter().next().unwrap().job.prog;
+        p.total_files.store(0, Relaxed);
+        p.total_bytes.store(0, Relaxed);
+        let said = |t: &Transfers| (t.totals().files_done, t.totals().files_total);
+        assert_eq!(said(&t), (1, 1));
+        // a folder moved in one go: its files are counted, and were not done one by one
+        let p = &t.q.iter().next().unwrap().job.prog;
+        p.total_files.store(300, Relaxed);
+        assert_eq!(said(&t), (300, 300));
+        // ended with a failure it says how far it came
+        p.log.lock().unwrap().failures = 1;
+        assert_eq!(said(&t), (1, 300));
         let _ = std::fs::remove_dir_all(&d);
     }
 
