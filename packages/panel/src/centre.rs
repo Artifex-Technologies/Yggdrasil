@@ -51,22 +51,8 @@ const FOCUS_H: f32 = 58.0;
 /// Focus's lengths in minutes, as minus and plus step through them.
 pub const FOCUS_STEPS: [u32; 12] = [5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180, 240];
 
-/// What the notification centre keeps from one opening to the next: the month shown or folded away, and Focus's minutes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Keep {
-    pub calendar: bool,
-    pub minutes: u32,
-}
-
-impl Default for Keep {
-    fn default() -> Self {
-        Keep { calendar: true, minutes: 30 }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct CState {
-    pub keep: Keep,
     /// The month shown, from this one.
     pub offset: i32,
     /// The quiet hours, read when it opened.
@@ -76,8 +62,8 @@ pub struct CState {
 }
 
 impl CState {
-    pub fn new(keep: Keep) -> CState {
-        CState { keep, rules: NotifyRules::load(), ..CState::default() }
+    pub fn new() -> CState {
+        CState { rules: NotifyRules::load(), ..CState::default() }
     }
 }
 
@@ -329,7 +315,7 @@ pub struct Layout {
 /// The flyout on a pop-up surface of `area` size, beside the taskbar (`m.hang`): the calendar card at its full height, the
 /// notifications card as tall as its rows need and the room left allows (the rest scroll). The list starts where what it keeps in
 /// view is (`Store::place`), and while a question waits the calendar card leaves it room.
-pub fn layout(m: &mut Model, st: &CState, groups: &[Group], note: Option<Note>, area: (f32, f32)) -> Layout {
+pub fn layout(m: &mut Model, groups: &[Group], note: Option<Note>, area: (f32, f32)) -> Layout {
     // an auto-hidden bottom or top taskbar: the surface reaches under it, and the cards keep clear of it
     let inset = m.hang.map(|h| if h.edge.vertical() { 0.0 } else { h.inset }).unwrap_or(0.0);
     let note_h = if note.is_some() { NOTE_H } else { 0.0 };
@@ -341,7 +327,7 @@ pub fn layout(m: &mut Model, st: &CState, groups: &[Group], note: Option<Note>, 
     let cal_room = |cal: Option<bool>| cal.map_or(0.0, |month| GAP + cal_h(month));
     let waits = m.notifs.waits();
     let fits = |cal: &Option<bool>| !waits || room - cal_room(*cal) >= GROUP_H + ITEM_H + notify::BUTTONS_H;
-    let cal = [Some(st.keep.calendar), Some(false)].into_iter().find(fits).flatten();
+    let cal = [Some(m.conf.centre_month), Some(false)].into_iter().find(fits).flatten();
     let list_room = (room - cal_room(cal)).max(0.0);
     m.notifs.quiet().place(lines, list_room, true);
     let start = m.notifs.scroll;
@@ -458,7 +444,7 @@ fn pill_w(fonts: &Fonts, label: &str, lead: f32) -> f32 {
 }
 
 /// A time of day (seconds since 1970) as the clock shows it: "10:28", or "10:28 AM".
-fn time_of(t: u64, h24: bool) -> String {
+pub fn time_of(t: u64, h24: bool) -> String {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let t = t as libc::time_t;
     unsafe { libc::localtime_r(&t, &mut tm) };
@@ -494,6 +480,7 @@ pub fn more_words(n: usize) -> String {
 /// What it is drawn from.
 pub fn key(k: &mut Key, m: &Model, st: &CState, now: &Moment) {
     k.add((st, &m.hang, m.today, note(m, &st.rules, now.secs, now.minute), m.conf.focus_left(now.secs).map(minutes_left)));
+    k.add((m.conf.focus_minutes, m.conf.centre_month));
     notify::list_key(k, &m.notifs, now.secs);
 }
 
@@ -521,7 +508,7 @@ pub fn paint(
     }
     let now = at.secs;
     let note = note(m, &st.rules, now, at.minute);
-    let l = layout(m, st, &groups, note, area);
+    let l = layout(m, &groups, note, area);
     let p = quick::pal(m.dark);
     let mut hits: Vec<CHit> = vec![];
     for r in [Some(l.top), l.cal].into_iter().flatten() {
@@ -799,30 +786,19 @@ fn calendar(
         let grid = (x + PAD, y + CAL_HEAD + MONTH_ROW + 8.0, w - 2.0 * PAD);
         crate::shell::paint_month(pix, s, fonts, grid, (yy, mo), m.today, (p.text, faint), m.dark);
     }
-    focus(pix, s, m, st, (x, y + h - FOCUS_H, w, FOCUS_H), pointer, now, fonts, p, hits);
+    focus(pix, s, m, (x, y + h - FOCUS_H, w, FOCUS_H), pointer, now, fonts, p, hits);
 }
 
 /// Focus, at the calendar card's foot: minus, the minutes, plus and the Focus button; while one runs, the minutes left and End
 /// focus. A step past the shortest or the longest is not offered (its button is left out).
 #[allow(clippy::too_many_arguments)]
-fn focus(
-    pix: &mut Pixmap,
-    s: f32,
-    m: &Model,
-    st: &CState,
-    r: Rect,
-    pointer: (f32, f32),
-    now: u64,
-    fonts: &Fonts,
-    p: &Pal,
-    hits: &mut Vec<CHit>,
-) {
+fn focus(pix: &mut Pixmap, s: f32, m: &Model, r: Rect, pointer: (f32, f32), now: u64, fonts: &Fonts, p: &Pal, hits: &mut Vec<CHit>) {
     quick::foot(pix, s, p, r);
     let (x, _, w, _) = r;
     let cy = r.1 + r.3 / 2.0;
     match m.conf.focus_left(now) {
         None => {
-            let minutes = st.keep.minutes;
+            let minutes = m.conf.focus_minutes;
             let minus = (x + PAD - 6.0, cy - 15.0, 30.0, 30.0);
             if minutes > FOCUS_STEPS[0] {
                 ground(pix, s, minus, over(pointer, minus), p);
@@ -866,6 +842,10 @@ fn focus(
     }
 }
 
+fn focus_words(minutes: u32) -> (String, String) {
+    (format!("Focus for {minutes} minutes"), "Do not disturb until the time is up".into())
+}
+
 /// What a screen reader says for a part of the notification centre at `now`: (a button's name, its description).
 pub fn reader_words(a: &CAct, m: &Model, now: u64) -> Option<(String, String)> {
     let groups = || m.notifs.groups();
@@ -895,6 +875,8 @@ pub fn reader_words(a: &CAct, m: &Model, now: u64) -> Option<(String, String)> {
             format!("Do not disturb, {}", if m.conf.notify_dnd { "on" } else { "off" }),
             "Only critical ones and questions pop up while on".into(),
         ),
+        CAct::N(NAct::Focus) => focus_words(m.conf.focus_minutes),
+        CAct::N(NAct::MoveFocus(later)) => (if *later { "Focus longer" } else { "Focus shorter" }.into(), "By a quarter of an hour".into()),
         CAct::N(NAct::Button(id, i)) => notify::button_words(m.notifs.get(*id)?, *i)?,
         CAct::N(NAct::Reply(id)) => {
             let n = m.notifs.get(*id)?;
@@ -909,7 +891,7 @@ pub fn reader_words(a: &CAct, m: &Model, now: u64) -> Option<(String, String)> {
             (crate::calendar::day_title(y, mo, d), "Back to this month".into())
         }
         CAct::Minutes(up) => (if *up { "More minutes" } else { "Fewer minutes" }.into(), String::new()),
-        CAct::Focus(minutes) => (format!("Focus for {minutes} minutes"), "Do not disturb until the time is up".into()),
+        CAct::Focus(minutes) => focus_words(*minutes),
         CAct::EndFocus => {
             let left = m.conf.focus_left(now).map(minutes_left).unwrap_or(0);
             (format!("End focus, {left} min left"), String::new())
@@ -1381,9 +1363,8 @@ mod tests {
                 let area = if edge.vertical() { (1600.0 - 64.0, 900.0) } else { (1600.0, 852.0) };
                 let along = if edge.vertical() { 860.0 } else { 1560.0 };
                 m.hang = Some(crate::taskbar::Hang { edge, along, inset });
-                let st = CState::default();
                 let groups = m.notifs.groups();
-                let l = layout(&mut m, &st, &groups, None, area);
+                let l = layout(&mut m, &groups, None, area);
                 let (x, y, w, h) = l.card;
                 assert!(
                     x >= MARGIN - 0.01 && y >= MARGIN - 0.01 && x + w <= area.0 - MARGIN + 0.01 && y + h <= area.1 - MARGIN + 0.01,
@@ -1405,7 +1386,7 @@ mod tests {
                 assert_eq!(l.cal.map(|c| c.1), Some(l.top.1 + l.top.3 + GAP), "the calendar under the notifications");
                 assert!(l.shown < l.rows.len() && l.start == Scroll::default(), "{edge:?}: more rows than room: they scroll");
                 m.notifs.wheel(999);
-                let scrolled = layout(&mut m, &st, &groups, None, area);
+                let scrolled = layout(&mut m, &groups, None, area);
                 assert_eq!(scrolled.start.row + scrolled.shown, scrolled.rows.len(), "the last row shown at the foot");
                 assert!(scrolled.shown > 1 && scrolled.start.row > 0, "and no further");
             }
@@ -1421,11 +1402,11 @@ mod tests {
         let mut m = model_with(&[(1, "Mail", 10)]);
         m.hang = Some(crate::taskbar::Hang { edge: TaskbarEdge::Bottom, along: 1500.0, inset: 0.0 });
         let groups = m.notifs.groups();
-        let l = layout(&mut m, &CState::default(), &groups, Some(Note::Dnd), (1600.0, 852.0));
+        let l = layout(&mut m, &groups, Some(Note::Dnd), (1600.0, 852.0));
         assert_eq!(l.top.3, HEAD_H + NOTE_H + GROUP_H + ITEM_H + LIST_FOOT, "one notification and the note");
         assert_eq!((l.start, l.shown), (Scroll::default(), 2));
         let mut empty = model_with(&[]);
-        let l = layout(&mut empty, &CState::default(), &[], None, (1600.0, 852.0));
+        let l = layout(&mut empty, &[], None, (1600.0, 852.0));
         assert_eq!(l.top.3, HEAD_H + EMPTY_H + LIST_FOOT);
     }
 
@@ -1460,8 +1441,8 @@ mod tests {
         // nothing to clear: no Clear all; the shortest Focus: no minus
         let mut empty = model_with(&[]);
         empty.hang = m.hang;
-        let st5 = CState { keep: Keep { calendar: false, minutes: 5 }, ..CState::default() };
-        let got = acts(&paint(&mut pix, 1.0, &mut empty, &st5, (0.0, 0.0), &Moment { secs: now, ..Moment::now() }, &fonts, &mut icons));
+        (empty.conf.centre_month, empty.conf.focus_minutes) = (false, 5);
+        let got = acts(&paint(&mut pix, 1.0, &mut empty, &st, (0.0, 0.0), &Moment { secs: now, ..Moment::now() }, &fonts, &mut icons));
         assert!(!got.contains(&CAct::N(NAct::ClearAll)) && !got.contains(&CAct::Minutes(false)) && got.contains(&CAct::Minutes(true)));
         assert!(!got.contains(&CAct::Month(1)), "the month folded away: no arrows");
         // a Focus running: the note's link, End focus, no Focus button
