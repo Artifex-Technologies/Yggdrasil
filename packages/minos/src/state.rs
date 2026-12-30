@@ -1,4 +1,4 @@
-//! Persistent state: session tabs, favorites, tags, folder colors, view settings.
+//! Persistent state: session tabs, favorites, folder colors, view settings.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,12 +23,6 @@ pub enum ViewMode {
 
 /// Four gallery thumbnail sizes, as in EdenExplorer.
 pub const GALLERY_SIZES: [f32; 4] = [64.0, 96.0, 140.0, 200.0];
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Tag {
-    pub name: String,
-    pub color: [u8; 3],
-}
 
 /// The preview pane's narrowest and widest (its whole width, frame included). The narrowest the pane really takes is measured
 /// from its text (Minos's preview_min: the details' labels and a date on one line), never under PREVIEW_MIN; a saved width of
@@ -118,9 +112,14 @@ pub struct State {
     pub right_active: usize,
     #[serde(alias = "favourites")]
     pub favorites: Vec<PathBuf>,
-    pub tag_defs: Vec<Tag>,
-    /// path -> tag names (multi-tagging).
-    pub tags: BTreeMap<PathBuf, Vec<String>>,
+    /// The tags in the left pane: those that were seen on files.
+    pub used_tags: Vec<String>,
+    /// The tags as they were kept until 2026-12-30, by path; they go onto the files (tagging.rs `bring_old_tags`).
+    #[serde(rename = "tags", skip_serializing_if = "BTreeMap::is_empty")]
+    pub old_tags: BTreeMap<PathBuf, Vec<String>>,
+    /// The known tags and their colors, which are kept with Saga's (tagged.rs), not here.
+    #[serde(skip)]
+    pub known_tags: yggdrasil_tags::Registry,
     /// Custom folder colors, independent of tags.
     pub folder_colors: BTreeMap<PathBuf, [u8; 3]>,
     /// Folders with a view of their own (folder_views.rs).
@@ -191,14 +190,9 @@ impl Default for State {
             right_tabs: vec![],
             right_active: 0,
             favorites: vec![],
-            tag_defs: vec![
-                Tag { name: "Red".into(), color: [220, 70, 70] },
-                Tag { name: "Orange".into(), color: [235, 150, 50] },
-                Tag { name: "Green".into(), color: [80, 180, 90] },
-                Tag { name: "Blue".into(), color: [80, 140, 230] },
-                Tag { name: "Purple".into(), color: [160, 100, 210] },
-            ],
-            tags: BTreeMap::new(),
+            used_tags: vec![],
+            old_tags: BTreeMap::new(),
+            known_tags: Default::default(),
             folder_colors: BTreeMap::new(),
             folder_views: BTreeMap::new(),
             own_actions: vec![],
@@ -268,35 +262,13 @@ impl State {
         true
     }
 
-    pub fn toggle_tag(&mut self, p: &Path, tag: &str) {
-        let v = self.tags.entry(p.to_path_buf()).or_default();
-        if let Some(i) = v.iter().position(|t| t == tag) {
-            v.remove(i);
-        } else {
-            v.push(tag.to_string());
-        }
-        if v.is_empty() {
-            self.tags.remove(p);
-        }
-    }
-
-    /// Color to draw a path in: its first tag's color, else a custom folder color.
+    /// The color a folder was given.
     pub fn color_for(&self, p: &Path) -> Option<[u8; 3]> {
-        if let Some(names) = self.tags.get(p) {
-            for n in names {
-                if let Some(t) = self.tag_defs.iter().find(|t| &t.name == n) {
-                    return Some(t.color);
-                }
-            }
-        }
         self.folder_colors.get(p).copied()
     }
 
-    /// Re-key tags, colors and favorites after a rename or move.
+    /// Re-key colors, views and favorites after a rename or move (the tags are on the files).
     pub fn rekey(&mut self, from: &Path, to: &Path) {
-        if let Some(v) = self.tags.remove(from) {
-            self.tags.insert(to.to_path_buf(), v);
-        }
         if let Some(c) = self.folder_colors.remove(from) {
             self.folder_colors.insert(to.to_path_buf(), c);
         }
@@ -316,7 +288,6 @@ impl State {
             let taken: Vec<(PathBuf, T)> = done.iter().filter_map(|w| Some((w.to.clone(), all.remove(&w.from)?))).collect();
             all.extend(taken);
         }
-        moved(&mut self.tags, done);
         moved(&mut self.folder_colors, done);
         moved(&mut self.folder_views, done);
         let to: BTreeMap<&PathBuf, &PathBuf> = done.iter().map(|w| (&w.from, &w.to)).collect();
@@ -333,14 +304,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tags_and_colors_change_places_with_the_names() {
+    fn colors_change_places_with_the_names() {
         let pair = |a: &str, b: &str| Pair { from: a.into(), to: b.into() };
         let mut st = State { favorites: vec!["a".into(), "x".into(), "b".into()], ..State::default() };
-        st.tags = [("a", "red"), ("b", "blue"), ("x", "stays")].map(|(p, t)| (p.into(), vec![t.into()])).into();
         st.folder_colors = [("b".into(), [1, 2, 3])].into();
         st.rekey_all(&[pair("a", "b"), pair("b", "a"), pair("c", "d")]);
-        assert_eq!((&st.tags[Path::new("a")][..], &st.tags[Path::new("b")][..]), (&["blue".into()][..], &["red".into()][..]));
-        assert_eq!((st.tags.len(), &st.folder_colors), (3, &[("a".into(), [1, 2, 3])].into()));
+        assert_eq!(st.folder_colors, [("a".into(), [1, 2, 3])].into());
         assert_eq!(st.favorites, ["b", "x", "a"].map(PathBuf::from));
     }
 
@@ -366,7 +335,7 @@ mod tests {
         let mut s = State::default();
         s.tabs.push(SavedTab { path: "/a".into(), pinned: true });
         s.toggle_favorite(Path::new("/fav"));
-        s.toggle_tag(Path::new("/a"), "Red");
+        s.folder_colors.insert("/a".into(), [220, 70, 70]);
         s.preview_width = 268.0;
         s.save_to(&file).unwrap();
         let l = State::load_from(&file);
@@ -383,7 +352,15 @@ mod tests {
         let p = State::load_from(&file);
         assert!(!p.dark);
         assert_eq!(p.preview_width, PREVIEW_MIN, "a file from before starts the pane at its narrowest");
-        assert!(!p.tag_defs.is_empty());
+        // the tags from before they were on the files are read, and written until they are all brought over
+        std::fs::write(&file, r#"{"tag_defs": [{"name": "Red", "color": [1, 2, 3]}], "tags": {"/a": ["Red"]}}"#).unwrap();
+        let mut p = State::load_from(&file);
+        assert_eq!(p.old_tags, [("/a".into(), vec!["Red".into()])].into());
+        p.save_to(&file).unwrap();
+        assert_eq!(State::load_from(&file).old_tags, p.old_tags);
+        p.old_tags.clear();
+        p.save_to(&file).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("\"tags\""));
         // Corrupt file falls back to defaults rather than panicking.
         std::fs::write(&file, "{{{").unwrap();
         assert!(State::load_from(&file).dark);
@@ -469,19 +446,10 @@ mod tests {
     }
 
     #[test]
-    fn tags_toggle_and_rekey() {
-        let mut s = State::default();
-        let a = Path::new("/a");
-        s.toggle_tag(a, "Blue");
-        s.toggle_tag(a, "Green");
-        assert_eq!(s.tags[a].len(), 2);
-        s.toggle_tag(a, "Blue");
-        s.toggle_tag(a, "Green");
-        assert!(s.tags.is_empty());
-        s.toggle_tag(a, "Blue");
+    fn a_color_goes_with_a_renamed_folder() {
+        let (mut s, a) = (State::default(), Path::new("/a"));
         s.folder_colors.insert(a.into(), [1, 2, 3]);
         s.rekey(a, Path::new("/b"));
-        assert!(s.tags.contains_key(Path::new("/b")) && !s.tags.contains_key(a));
-        assert_eq!(s.folder_colors[Path::new("/b")], [1, 2, 3]);
+        assert_eq!((s.color_for(a), s.color_for(Path::new("/b"))), (None, Some([1, 2, 3])));
     }
 }

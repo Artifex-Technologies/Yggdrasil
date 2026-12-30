@@ -78,6 +78,7 @@ declare -A ACTIONS=(
     [settings-network-heimdall]="tap 1435 364; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
     [agents]="agents-demo; wait 70; tap 1605 14; wait 3"
     [agents-sarina]="agents-demo; wait 70; tap 1605 14; wait 3; tap 1742 92; wait 2"
+    [minos-tags]="pointer 657 392; click right; wait 1; pointer 690 765; wait 1"
     [minos-top]="tap 657 354"
     [minos-top-light]="tap 657 354; tap 1224 251; wait 1; tap 1225 322; wait 1"
     [minos-properties]="tap 657 354; key alt+Return; wait 2"
@@ -167,6 +168,7 @@ shots() {
     shot settings-report-problem        desktop settings about system
     shot minos-explorer                 desktop app minos /home/example/Documents
     shot minos-privacy-menu             desktop app minos /home/example/Music
+    shot minos-tags                     desktop app minos /home/example/Documents
     shot minos-top                      desktop app minos /home/example/Documents
     shot minos-top-light                desktop app minos /home/example/Documents
     shot minos-properties               desktop app minos /home/example/Documents
@@ -343,6 +345,10 @@ inside() {
     mkdir -p "$HOME" "$work/run" "$work/bin" "$work/input"
     chmod 0700 "$work/run"
     cp -r "$data/home/." "$HOME/"
+    # tags on some files, for Minos (git does not keep them)
+    setfattr -n user.xdg.tags -v "Orange,To do" "$HOME/Documents/Trip plan.md"
+    setfattr -n user.xdg.tags -v "Green" "$HOME/Documents/Budget 2026.ods"
+    setfattr -n user.xdg.tags -v "Blue" "$HOME/Pictures/Morning lake.png"
     if [ -n "${APP:-}" ]; then
         # shellcheck source=/dev/null # the app's own list
         . "$APP/tests/screenshots/shots.sh"

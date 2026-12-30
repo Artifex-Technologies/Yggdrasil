@@ -17,6 +17,8 @@ pub struct Entry {
     pub hidden: bool,
     /// For a drive: (total bytes, free bytes). None for ordinary files and folders.
     pub usage: Option<(u64, u64)>,
+    /// Its tags, in their order (tagged.rs). `read_dir` does not ask for them.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -55,6 +57,7 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<Entry>> {
             modified: meta.modified().ok(),
             created: meta.created().ok(),
             usage: None,
+            tags: vec![],
         });
     }
     Ok(out)
@@ -82,16 +85,11 @@ pub fn sort_entries(entries: &mut [Entry], sort: Sort) {
     });
 }
 
-/// Indices of entries that match `query` (case-insensitive substring) and the
+/// Indices of entries that match `query` (a part of the name, `tag:Red`) and the
 /// hidden-files setting.
 pub fn visible(entries: &[Entry], query: &str, show_hidden: bool) -> Vec<usize> {
-    let q = query.to_lowercase();
-    entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| (show_hidden || !e.hidden) && (q.is_empty() || e.name.to_lowercase().contains(&q)))
-        .map(|(i, _)| i)
-        .collect()
+    let q = crate::tagged::Query::parse(query);
+    entries.iter().enumerate().filter(|(_, e)| (show_hidden || !e.hidden) && q.fits(&e.name, &e.tags)).map(|(i, _)| i).collect()
 }
 
 /// "Folder", "PNG file", "File": the Type column.
@@ -121,6 +119,7 @@ pub fn drive_entries(drives: &[crate::places::Drive]) -> Vec<Entry> {
             created: None,
             hidden: false,
             usage: Some((d.total, d.free)),
+            tags: vec![],
         })
         .collect()
 }
@@ -138,6 +137,7 @@ pub fn disk_entries(disks: &[crate::places::Disk]) -> Vec<Entry> {
             created: None,
             hidden: false,
             usage: Some(d.mounted_usage().unwrap_or((d.size, d.size))),
+            tags: vec![],
         })
         .collect()
 }
@@ -159,6 +159,7 @@ pub fn partition_entries(disk: &crate::places::Disk) -> Vec<Entry> {
             created: None,
             hidden: false,
             usage: p.usage,
+            tags: vec![],
         })
         .collect()
 }
@@ -201,6 +202,7 @@ mod tests {
             created: None,
             hidden: name.starts_with('.'),
             usage: None,
+            tags: vec![],
         }
     }
 

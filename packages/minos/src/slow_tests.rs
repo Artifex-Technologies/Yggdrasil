@@ -21,6 +21,7 @@ fn a_file_in_the_folder_of_a_drive_that_is_off_has_no_mark() {
         created: None,
         hidden: false,
         usage: None,
+        tags: vec![],
     };
     assert!(st.drive_status, "the marks are on");
     assert_eq!(drive_avail(&st, &e), None);
@@ -46,6 +47,12 @@ const CALLS: &[Call] = &[
     (libc::SYS_faccessat2, "access", &[(Some(0), 1)], Followed),
     (libc::SYS_readlinkat, "readlink", &[(Some(0), 1)], Itself),
     (libc::SYS_statfs, "statfs", &[(None, 0)], Followed),
+    (libc::SYS_getxattr, "attribute", &[(None, 0)], Followed),
+    (libc::SYS_lgetxattr, "attribute", &[(None, 0)], Itself),
+    (libc::SYS_setxattr, "attribute", &[(None, 0)], Followed),
+    (libc::SYS_lsetxattr, "attribute", &[(None, 0)], Itself),
+    (libc::SYS_removexattr, "attribute", &[(None, 0)], Followed),
+    (libc::SYS_lremovexattr, "attribute", &[(None, 0)], Itself),
     (libc::SYS_inotify_add_watch, "watch", &[(None, 1)], Followed),
     (libc::SYS_chdir, "chdir", &[(None, 0)], Followed),
     (libc::SYS_mkdirat, "mkdir", &[(Some(0), 1)], Itself),
@@ -504,6 +511,11 @@ fn with_a_slow_drive(d: &Path) {
     w.step("Properties", |w| w.act(vec![Action::Properties(0)]), |w| w.says("6 B (6 bytes)"));
     w.app.props = None;
     w.step("Refresh", |w| w.act(vec![Action::Reload]), |w| w.lists(&all));
+    let tags = |w: &Window| w.tab().entries.iter().find(|e| e.path == one).map(|e| e.tags.join(","));
+    w.step("Tag", |w| w.act(vec![Action::Tag(vec![one.clone()], "Red".into(), true)]), |w| tags(w).as_deref() == Some("Red"));
+    // the list is there before the tags are
+    w.step("Refresh with a tag", |w| w.act(vec![Action::Reload]), |w| w.lists(&all));
+    w.step("the tags after it", |_| {}, |w| tags(w).as_deref() == Some("Red"));
     w.step(
         "a file chosen while the folder is read again",
         |w| {

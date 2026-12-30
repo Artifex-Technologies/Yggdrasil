@@ -34,6 +34,7 @@ pub mod queue;
 pub mod run;
 pub mod search;
 pub mod state;
+pub mod tagged;
 pub mod trash;
 pub mod undo;
 

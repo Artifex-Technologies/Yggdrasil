@@ -5,9 +5,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
+use crate::tagged::{Query, Reader};
+
+pub struct Found {
+    pub path: PathBuf,
+    /// What the drive says of it, and its tags: asked here, not in the window's thread.
+    pub meta: std::fs::Metadata,
+    pub tags: Vec<String>,
+}
+
 pub struct Search {
-    /// What was found, and what the drive says of it (asked here, not in the window's thread).
-    pub rx: Receiver<(PathBuf, std::fs::Metadata)>,
+    pub rx: Receiver<Found>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
 }
@@ -22,8 +30,8 @@ impl Drop for Finish {
 }
 
 impl Search {
-    /// Start walking `root`, sending every path whose file name contains `query`
-    /// (case-insensitive). Stops after `limit` hits. Does not follow symlinks.
+    /// Start walking `root`, sending every path that `query` is about: a part of its
+    /// name in either case, tags ([`Query`]). Stops after `limit` hits. Does not follow symlinks.
     pub fn start(root: PathBuf, query: String, show_hidden: bool, limit: usize, on_hit: impl Fn() + Send + 'static) -> Self {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -32,7 +40,7 @@ impl Search {
         let finish = Finish(done.clone());
         std::thread::spawn(move || {
             let _finish = finish;
-            let q = query.to_lowercase();
+            let (q, reader) = (Query::parse(&query), Reader::default());
             let mut stack = vec![root];
             let mut hits = 0;
             while let Some(dir) = stack.pop() {
@@ -46,9 +54,11 @@ impl Search {
                         continue;
                     }
                     let Ok(ft) = e.file_type() else { continue };
-                    if name.to_lowercase().contains(&q) {
+                    let path = e.path();
+                    let tags = if q.name_fits(&name) { Some(reader.tags(&path)).filter(|t| q.tags_fit(t)) } else { None };
+                    if let Some(tags) = tags {
                         // a link that leads nowhere is no hit to show
-                        if std::fs::metadata(e.path()).is_ok_and(|m| tx.send((e.path(), m)).is_err()) {
+                        if std::fs::metadata(&path).is_ok_and(|meta| tx.send(Found { path: path.clone(), meta, tags }).is_err()) {
                             return;
                         }
                         on_hit();
@@ -58,7 +68,7 @@ impl Search {
                         }
                     }
                     if ft.is_dir() {
-                        stack.push(e.path());
+                        stack.push(path);
                     }
                 }
             }
@@ -104,8 +114,8 @@ mod tests {
         let collect = |hidden| {
             let s = Search::start(d.clone(), "song".into(), hidden, 100, || {});
             let mut v = vec![];
-            while let Ok((p, _)) = s.rx.recv_timeout(Duration::from_secs(2)) {
-                v.push(p);
+            while let Ok(f) = s.rx.recv_timeout(Duration::from_secs(2)) {
+                v.push(f.path);
             }
             v.sort();
             v

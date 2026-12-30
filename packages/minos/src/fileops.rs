@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::flush::{self, Drive, Kind, What};
 use crate::hidden;
 use crate::notes;
+use crate::tagged;
 use crate::undo::{self, Pair};
 
 // emptying the trash and removing for good: shared with Settings' Free up space
@@ -125,6 +126,7 @@ fn copy_recursive(prog: &Progress, src: &Path, dst: &Path) -> io::Result<()> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy a folder into itself"));
         }
         make_new(prog, dst, |p| std::fs::create_dir(p))?;
+        tagged::onto_folder(src, dst);
         for e in std::fs::read_dir(src)? {
             let e = e?;
             // whatever else it is, `dst` itself was free
@@ -140,7 +142,10 @@ fn copy_recursive(prog: &Progress, src: &Path, dst: &Path) -> io::Result<()> {
     let mut to = make_new(prog, dst, |p| File::create_new(p))?;
     // by the kernel, which on some file systems need not copy anything
     io::copy(&mut from, &mut to)?;
-    to.set_permissions(m.permissions())
+    tagged::onto(&from, &to);
+    to.set_permissions(m.permissions())?;
+    tagged::copied(src, dst);
+    Ok(())
 }
 
 /// A drive or filesystem root ("/", "C:\\") has no parent and must never be moved, copied or renamed:
@@ -801,6 +806,7 @@ fn copy_file(
                 match prog.turn_for(dst) {
                     // another window can have put its own there
                     Ok(_turn) if still_at(&w, dst) => {
+                        tagged::onto(&r, &w);
                         let _ = w.set_permissions(meta.permissions());
                         if let Some(m) = if sure { was.modified } else { was.modified.and_then(unsure) } {
                             let _ = w.set_modified(m);
@@ -1353,6 +1359,7 @@ impl<'a> Run<'a> {
             }
             let new = make_dirs(prog, dst).inspect_err(|err| self.refused(src, dst, err))?;
             if new {
+                tagged::onto_folder(src, dst);
                 self.is_new(src, dst, false);
             }
             let was = self.inside;
@@ -1651,7 +1658,18 @@ impl<'a> Run<'a> {
         let state = match (ended, &m.how) {
             (Ok(_), How::Moved(was)) => {
                 let in_place = m.own.as_ref().is_some_and(|own| own.is_at(&m.dst));
-                remove_original(self.prog, &m.src, was, in_place).err().unwrap_or_else(|| m.state.clone())
+                tagged::copied(&m.src, &m.dst);
+                match remove_original(self.prog, &m.src, was, in_place) {
+                    Err(why) => why,
+                    Ok(()) => {
+                        tagged::gone(&m.src);
+                        m.state.clone()
+                    }
+                }
+            }
+            (Ok(_), How::Copied) => {
+                tagged::copied(&m.src, &m.dst);
+                m.state.clone()
             }
             (Ok(_), _) => m.state.clone(),
             // it replaced nothing, and is gone again
@@ -1964,13 +1982,13 @@ fn taken(dest: &Path) -> String {
 /// `AlreadyExists`, another filesystem `CrossesDevices`, and a drive that cannot tell what is there is an error too.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let ((dir, name), (into, new)) = (beside(from)?, beside(to)?);
-    dir.move_to(name, &into, new)
+    dir.move_to(name, &into, new).inspect(|()| tagged::moved(from, to))
 }
 
 /// The same in a turn on that drive which somebody has.
 pub(crate) fn rename_in(turn: &Turn, from: &Path, to: &Path) -> io::Result<()> {
     let ((dir, name), (into, new)) = (beside(from)?, beside(to)?);
-    dir.move_in(turn, name, &into, new)
+    dir.move_in(turn, name, &into, new).inspect(|()| tagged::moved(from, to))
 }
 
 /// Copy the file, link or folder `src` to `dst`, which must not exist (nothing is overwritten): files in pieces by [`copy_file`],
@@ -1984,6 +2002,7 @@ fn copy_new(src: &Path, dst: &Path, prog: &Progress, made: &mut Vec<(PathBuf, Op
         return copied.file.and_then(Arc::into_inner).map_or(Ok(()), close);
     }
     std::fs::create_dir(dst)?;
+    tagged::onto_folder(src, dst);
     for e in std::fs::read_dir(src)? {
         let e = e?;
         copy_new(&e.path(), &dst.join(e.file_name()), prog, made)?;
@@ -2075,9 +2094,11 @@ fn put_back(bin: &Bin, item: &Path, dest: &Path, drive: &dyn Drive, alone: Resul
     if !made.is_empty() && !same_tree(item, dest).unwrap_or(false) {
         return Err(format!("{}: it changed while it was restored, so it stays in the trash too", dest.display()));
     }
+    tagged::copied(item, dest);
     files.remove(name, Some(was)).map_err(|e| {
         format!("{}: put back, but it could not be removed from the trash: {e}. Restore it again to try once more", dest.display())
     })?;
+    tagged::gone(item);
     bin.drop_record(name);
     Ok(())
 }

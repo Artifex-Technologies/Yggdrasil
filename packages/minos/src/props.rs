@@ -21,6 +21,9 @@ pub struct Facts {
     /// Who may do what, in words.
     pub access: String,
     pub owner: String,
+    pub tags: Vec<String>,
+    /// They are in the list, because the drive cannot hold them (tagged.rs).
+    pub listed: bool,
 }
 
 /// `rwxr-xr-x` for a mode's permission bits.
@@ -90,6 +93,8 @@ pub fn facts(path: &Path) -> std::io::Result<Facts> {
         mode: mode_string(mode),
         access: access_words(mode, is_dir),
         owner: user_name(meta.uid()),
+        tags: crate::tagged::Reader::default().tags(path),
+        listed: crate::tagged::store().and_then(|s| s.location(path).ok()) == Some(yggdrasil_tags::Where::Fallback),
     })
 }
 

@@ -14,11 +14,13 @@ security monitor) appear only when it provides them. Every page with a picture: 
 
 ## Minos, the file manager
 
-Tabs, places, details with chosen columns, a preview pane, queued copies and moves, and cloud drives. It is also every
-program's open and save dialog (through the portal). Right-click > Remove hidden info and Scrub location sounds write a cleaned
+Tabs, places, details with chosen columns, colored tags, a preview pane, queued copies and moves, and cloud drives. It is also
+every program's open and save dialog (through the portal). Right-click > Remove hidden info and Scrub location sounds write a cleaned
 copy beside a file. Keys and menus: [keys/minos.md](keys/minos.md).
 
 ![Minos: tabs, places, details](../assets/screenshots/minos-explorer.png)
+
+![Minos: right-click > Tags, and the tags in the left pane](../assets/screenshots/minos-tags.png)
 
 ![Minos: right-click > Scrub location sounds and Remove hidden info](../assets/screenshots/minos-privacy-menu.png)
 

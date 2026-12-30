@@ -405,7 +405,7 @@ A file's tags are its `user.xdg.tags` extended attribute, names separated by com
 other file managers read and write too. On a disk without extended attributes they are kept in `fallback.json` by the file's
 full path; the known tags and their colours are in `tags.json`; every change takes the `.lock` there first (flock). Both go
 through `packages/tags`; format and rules: [packages/tags/README.md](../packages/tags/README.md).
-Used by: Saga (Notes; its own repository, by git URL pinned to a commit).
+Used by: Minos, Saga (Notes; its own repository, by git URL pinned to a commit).
 
 ### The `yggdrasil-ui` crate (a git dependency)
 
