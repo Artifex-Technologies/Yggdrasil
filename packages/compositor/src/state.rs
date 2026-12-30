@@ -4215,6 +4215,40 @@ impl App {
         (w.x11_surface().is_none() && !self.unplaced.contains(&top) && self.stays_put(&w)).then_some(w)
     }
 
+    /// Where a menu (xdg_popup) goes, in its parent's coordinates: where its program asks, turned over, moved or made smaller
+    /// (whichever of them the program allows, in this order) where it would leave the screen (YGG-711). The screen is the one
+    /// under the point the menu hangs on; its room is what the bar and the dock leave free, as they are drawn over the windows,
+    /// and all of it for a full screen window or a panel's own menu.
+    fn menu_place(&self, popup: &PopupSurface, positioner: PositionerState) -> Rectangle<i32, Logical> {
+        let asked = positioner.get_geometry();
+        let kind = PopupKind::Xdg(popup.clone());
+        let Ok(root) = smithay::desktop::find_popup_root_surface(&kind) else { return asked };
+        // where the parent's corner is in the space (the parent is the window or panel, or another menu of it)
+        let within = smithay::desktop::get_popup_toplevel_coords(&kind);
+        let window = self.space.elements().find(|w| is_window_of(w, &root));
+        let (corner, all) = if let Some(w) = window {
+            let Some(loc) = self.space.element_location(w) else { return asked };
+            // the program counts from its own picture, below the bar a window may have
+            let corner = loc + picture_geometry(w).loc - window_geometry(w).loc;
+            (corner + within, win_has(w, xdg_toplevel::State::Fullscreen))
+        } else {
+            let on = |o: &Output| {
+                let map = layer_map_for_output(o);
+                let layer = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)?;
+                Some(o.current_location() + map.layer_geometry(layer)?.loc)
+            };
+            let Some(corner) = self.space.outputs().find_map(on) else { return asked };
+            (corner + within, true)
+        };
+        let hook = positioner.anchor_rect;
+        let hook = corner + hook.loc + Point::from((hook.size.w / 2, hook.size.h / 2));
+        let screen = self.space.outputs().find(|o| output_rect(o).contains(hook)).cloned();
+        let screen = screen.or_else(|| window.map(|w| self.window_output(w))).unwrap_or_else(|| self.output.clone());
+        let mut room = if all { output_rect(&screen) } else { self.free_area(&screen) };
+        room.loc -= corner;
+        positioner.get_unconstrained_geometry(room)
+    }
+
     /// The pointer moved: its rest starts again (`pointer_resting`).
     pub fn pointer_motion_seen(&mut self) {
         self.cursor.last_motion = std::time::Instant::now();
@@ -5275,13 +5309,15 @@ impl XdgShellHandler for App {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
-        surface.with_pending_state(|s| s.geometry = positioner.get_geometry());
+        let geometry = self.menu_place(&surface, positioner);
+        surface.with_pending_state(|s| s.geometry = geometry);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
     fn grab(&mut self, _: PopupSurface, _: wl_seat::WlSeat, _: Serial) {}
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
+        let geometry = self.menu_place(&surface, positioner);
         surface.with_pending_state(|s| {
-            s.geometry = positioner.get_geometry();
+            s.geometry = geometry;
             s.positioner = positioner;
         });
         surface.send_repositioned(token);
@@ -5298,6 +5334,13 @@ impl WlrLayerShellHandler for App {
         let out = output.as_ref().and_then(Output::from_resource).unwrap_or_else(|| self.output.clone());
         let mut map = layer_map_for_output(&out);
         let _ = map.map_layer(&LayerSurface::new(surface, namespace));
+    }
+
+    /// A panel's menu: which panel it belongs to is only told now, after `XdgShellHandler::new_popup`.
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
+        let positioner = popup.with_pending_state(|s| s.positioner);
+        let geometry = self.menu_place(&popup, positioner);
+        popup.with_pending_state(|s| s.geometry = geometry);
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {

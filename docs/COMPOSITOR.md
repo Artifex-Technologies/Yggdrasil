@@ -386,6 +386,9 @@ small window stayed drawn while clicks passed through it into the game. It comes
 
 **How it works.** Smithay's `Space` holds the windows back to front, and it is the only order there is
 (`packages/compositor/src/state/stacking.rs`):
+- **A program's menus** (xdg_popup, `menu_place`) stay in the room the bar and the dock leave free on the screen they hang on,
+  or on the whole screen for a full screen window and a panel's own menu: opened too near an edge they turn over to the other
+  side of the pointer, else move, else become smaller, whichever the program allows (`tests/menus.rs`).
 - **Drawing** (`scene`) walks it from the front: X11 menus, the Overlay layer, the Top layer (the bar and the dock), each window
   (its controls, its picture and its menus, its border), then the Bottom and Background layers.
 - **The pointer and touch** (`under`, behind `surface_under`) walk the same list in the same order, so what a click or a
