@@ -159,6 +159,8 @@ pub struct Progress {
     pub refused: Mutex<Option<crate::archive::Refusal>>,
     /// The files of an extraction that the virus scanner did not check in full, by where they were put (set by `archive`).
     pub unscanned: Mutex<Vec<PathBuf>>,
+    /// What the file guard did not unpack of what was asked for, by the path in the archive, and why (set by `archive`).
+    pub left_out: Mutex<Vec<(String, String)>>,
     /// What an extraction made (set by `archive`): the new folder it went into, or each item that came out.
     pub unpacked: Mutex<Vec<PathBuf>>,
 }
@@ -191,6 +193,8 @@ pub enum FileState {
     Same,
     /// Unpacked from an archive, but the virus scanner did not check all of it.
     PartlyScanned,
+    /// Heimdall's file guard did not unpack it from the archive: what is said of that.
+    LeftOut(String),
     /// Cancel stopped it halfway (the half-written copy was removed).
     Stopped,
     /// Put on a drive that was not waited for: it may not be on it yet.
@@ -216,7 +220,7 @@ impl FileState {
             FileState::Stopped => "Stopped",
             FileState::Unwritten => UNWRITTEN,
             FileState::Kept => "Copied, and the original is still there",
-            FileState::Failed(why) => why,
+            FileState::LeftOut(why) | FileState::Failed(why) => why,
         }
     }
 }
@@ -257,6 +261,8 @@ pub struct FileLog {
     pub same: u64,
     /// The files of an extraction that the virus scanner did not check in full (all of them, not only those kept).
     pub unscanned: u64,
+    /// What the file guard did not unpack of it (all of that).
+    pub left_out: u64,
 }
 
 impl FileLog {

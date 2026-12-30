@@ -17,6 +17,10 @@
 //! Which of the two it is goes by the name and by what 7-Zip takes the file for ([`Listing`]): either is enough for the guard.
 //! What is pasted or opened (opening.rs) out of an archive goes the same way (YGG-527): of one file the guard unpacks only that
 //! one (`--file`, HEI-118), of several items the whole archive, once, because its virus scanner alone takes seconds to start.
+//!
+//! A compressed tar is shown as what is in the tar (YGG-576): one 7-Zip unpacks it into a pipe and another reads the list from that. An
+//! RPM package or a .deb shows the archives it is made of, which are opened once they are taken out.
+//!
 //! Three answers of the guard are kept apart: a refusal (a verdict on the archive, see [`Refusal`]), a failure to do the work
 //! (a full disk: no verdict, only an error), and files it unpacked that the virus scanner did not check in full (a note).
 
@@ -204,12 +208,16 @@ pub fn parse_listing(text: &str) -> Vec<ArcEntry> {
 }
 
 /// An archive as 7-Zip sees it.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub(crate) struct Listing {
     /// What it takes the file for ("zip", "Rar5"), and so what it would unpack. The file's first bytes do not say that: it finds a ZIP
     /// under any name, also behind bytes of something else.
     pub(crate) kind: String,
     pub(crate) entries: Vec<ArcEntry>,
+    /// Of an archive that is one compressed file: what that is called here.
+    single: Option<String>,
+    /// Of a compressed tar: `entries` are the tar's own, which take unpacking all of it to read. Otherwise it is a `single`.
+    looked_in: bool,
 }
 
 impl Listing {
@@ -220,10 +228,20 @@ impl Listing {
 
     /// A tar or a single file compressed as one stream. 7-Zip lists such an archive as the one file inside the stream (`x.tar`), and
     /// the size of a gzip one from its last four bytes: neither the file count nor the total of the listing says what unpacking will
-    /// give, so both are unknown.
-    fn stream(&self) -> bool {
-        matches!(self.kind.as_str(), "gzip" | "xz" | "zstd" | "bzip2" | "lzma" | "lzma86" | "Z")
+    /// give, so both are unknown (of a tar that was `looked_in` they are known).
+    pub(crate) fn stream(&self) -> bool {
+        self.single.is_some()
     }
+
+    /// A compressed tar that nobody has looked into.
+    fn tar_unread(&self) -> bool {
+        self.single.as_ref().is_some_and(|s| s.to_ascii_lowercase().ends_with(".tar"))
+    }
+}
+
+/// The kinds 7-Zip has for one compressed file.
+fn is_stream(kind: &str) -> bool {
+    matches!(kind, "gzip" | "xz" | "zstd" | "bzip2" | "lzma" | "lzma86" | "Z")
 }
 
 /// The immediate children of `inner` (a folder inside the archive) as listing entries. Folders that
@@ -371,11 +389,18 @@ pub fn list_cached(archive: &Path) -> Result<Vec<ArcEntry>, String> {
 
 /// `list_cached`, given up (as [`STOPPED`]) when `prog.cancel` is set.
 pub fn list_until(archive: &Path, prog: &Progress) -> Result<Vec<ArcEntry>, String> {
-    listing(archive, prog).map(|l| l.entries)
+    listing(archive, true, prog).map(|l| l.entries)
 }
 
-/// `list_until`, with what 7-Zip takes the archive for.
-pub(crate) fn listing(archive: &Path, prog: &Progress) -> Result<Listing, String> {
+/// Whether listing `archive` means unpacking a lot: a compressed tar is read to its end for that.
+pub fn long_to_list(archive: &Path) -> bool {
+    const LOT: u64 = 64 << 20;
+    let name = single_name(archive).to_ascii_lowercase();
+    name.ends_with(".tar") && std::fs::metadata(archive).is_ok_and(|m| m.len() > LOT)
+}
+
+/// `list_until`, with what 7-Zip takes the archive for. `look_in`: a compressed tar is listed by what is in the tar.
+pub(crate) fn listing(archive: &Path, look_in: bool, prog: &Progress) -> Result<Listing, String> {
     // the archive, its modification time and size, and what it holds
     type Listed = (PathBuf, Option<SystemTime>, u64, Listing);
     static CACHE: Mutex<Option<Listed>> = Mutex::new(None);
@@ -383,12 +408,19 @@ pub(crate) fn listing(archive: &Path, prog: &Progress) -> Result<Listing, String
     let key = (archive.to_path_buf(), meta.as_ref().and_then(|m| m.modified().ok()), meta.map(|m| m.len()).unwrap_or(0));
     if let Ok(g) = CACHE.lock() {
         if let Some((p, m, l, v)) = g.as_ref() {
-            if (p, m, l) == (&key.0, &key.1, &key.2) {
+            if (p, m, l) == (&key.0, &key.1, &key.2) && !(look_in && v.tar_unread() && !v.looked_in) {
                 return Ok(v.clone());
             }
         }
     }
-    let v = list(archive, prog)?;
+    let mut v = list(archive, prog)?;
+    if look_in && v.tar_unread() {
+        // (it may be no tar, whatever its name says: then it stays the one file)
+        if let Some(entries) = list_tar(archive, prog)? {
+            (v.entries, v.single) = (entries, None);
+        }
+        v.looked_in = true;
+    }
     if let Ok(mut g) = CACHE.lock() {
         *g = Some((key.0, key.1, key.2, v.clone()));
     }
@@ -405,14 +437,41 @@ fn list(archive: &Path, prog: &Progress) -> Result<Listing, String> {
     // it tells about the archive first, and its comment can hold any lines: the first "Type" and the last line of dashes are 7-Zip's
     let (about, items) = ran.out.rsplit_once("\n----------\n").unwrap_or(("", &ran.out));
     let kind = about.lines().find_map(|l| l.strip_prefix("Type = ")).unwrap_or_default().to_string();
-    let mut l = Listing { kind, entries: parse_listing(items) };
-    if l.stream() {
-        // 7-Zip says the name the header of a .gz stores, and none for the other kinds
+    // 7-Zip says the name the header of a .gz stores, and none for the other kinds
+    let single = match kind.as_str() {
+        k if is_stream(k) => Some(single_name(archive)),
+        // the files of an RPM package are one compressed cpio archive, which 7-Zip has opened as well
+        "Rpm" => {
+            let last = |what| about.lines().rev().find_map(|l| l.strip_prefix(what));
+            let payload = last("Path = ").filter(|p| *p != archive.to_string_lossy() && safe_inner(p) && !p.contains(['/', '\\']));
+            last("Type = ").filter(|t| is_stream(t)).and(payload).map(|p| single_name(Path::new(p)))
+        }
+        _ => None,
+    };
+    let mut l = Listing { kind, entries: parse_listing(items), single, looked_in: false };
+    if let Some(path) = l.single.clone() {
         let size = items.lines().find_map(|l| l.strip_prefix("Size = ")?.parse().ok()).unwrap_or(0);
         let modified = l.entries.first().and_then(|e| e.modified);
-        l.entries = vec![ArcEntry { path: single_name(archive), size, is_dir: false, encrypted: false, modified }];
+        l.entries = vec![ArcEntry { path, size, is_dir: false, encrypted: false, modified }];
     }
     Ok(l)
+}
+
+/// 7-Zip writing the file in a `Listing::stream` to its standard output.
+fn unpacked_to_pipe(archive: &Path) -> Result<Command, String> {
+    command(vec![os("x"), os("-so"), os("-spd"), os("--"), archive.into()], None)
+}
+
+/// What is in the tar in a compressed one; None when that is no tar, or an empty one. One 7-Zip unpacks it and another reads the
+/// list from that, so nothing is written anywhere.
+fn list_tar(archive: &Path, prog: &Progress) -> Result<Option<Vec<ArcEntry>>, String> {
+    let read = command(vec![os("l"), os("-slt"), os("-sccUTF-8"), os("-si"), os("-ttar")], None)?;
+    let ran = run_fed(Some(unpacked_to_pipe(archive)?), read, "7-Zip", None, prog)?;
+    if ran.fed_badly {
+        return Err(failure("", &ran.err));
+    }
+    let entries = ran.out.rsplit_once("\n----------\n").map(|(_, items)| parse_listing(items));
+    Ok(entries.filter(|e| ran.ok && !e.is_empty()))
 }
 
 /// A name inside an archive is safe to extract by itself if it is relative and has no `..`.
@@ -470,6 +529,8 @@ struct Ran {
     code: Option<i32>,
     out: String,
     err: String,
+    /// The program that wrote what this one reads failed (`run_fed`): `err` is what that one said.
+    fed_badly: bool,
 }
 
 /// Stops the program and everything it started (it runs as the leader of its own process group).
@@ -506,13 +567,21 @@ fn tree_size(dir: &Path) -> (u64, u64) {
 /// Runs `c` (`what` names it in errors) and, while it works, writes how much has come out into `watched` to `prog` about
 /// twice a second (a big tree is measured less often: never more than a quarter of the time is spent measuring). Cancel
 /// kills it and everything it started; the error is then [`STOPPED`].
-fn run_counting(mut c: Command, what: &str, watched: Option<&Path>, prog: &Progress) -> Result<Ran, String> {
+fn run_counting(c: Command, what: &str, watched: Option<&Path>, prog: &Progress) -> Result<Ran, String> {
+    run_fed(None, c, what, watched, prog)
+}
+
+/// `run_counting` of a program that reads what `feeder` writes to its standard output.
+fn run_fed(feeder: Option<Command>, c: Command, what: &str, watched: Option<&Path>, prog: &Progress) -> Result<Ran, String> {
     use std::io::Read;
-    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
-    die_with_parent(&mut c, libc::SIGKILL);
-    let mut child = c.spawn().map_err(|e| format!("cannot run {what}: {e}"))?;
+    use std::process::Stdio;
+    let start = |mut c: Command, input: Stdio| {
+        c.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        die_with_parent(&mut c, libc::SIGKILL);
+        c.spawn().map_err(|e| format!("cannot run {what}: {e}"))
+    };
     // both pipes are read beside the wait, so a full pipe never stalls it
     let read = |mut r: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
@@ -521,6 +590,17 @@ fn run_counting(mut c: Command, what: &str, watched: Option<&Path>, prog: &Progr
             String::from_utf8_lossy(&b).into_owned()
         })
     };
+    let mut feeder = feeder.map(|f| start(f, Stdio::null())).transpose()?;
+    // (the end of the pipe goes to the program alone: when that is gone, the feeder has nobody to write to and ends)
+    let input = feeder.as_mut().and_then(|f| f.stdout.take()).map_or_else(Stdio::null, Stdio::from);
+    let fed_err = feeder.as_mut().and_then(|f| f.stderr.take()).map(|e| read(Box::new(e)));
+    let mut child = match start(c, input) {
+        Ok(child) => child,
+        Err(e) => {
+            feeder.iter_mut().for_each(kill_group);
+            return Err(e);
+        }
+    };
     let (out, err) = (read(Box::new(child.stdout.take().expect("piped"))), read(Box::new(child.stderr.take().expect("piped"))));
     let mut next = Instant::now() + Duration::from_millis(500);
     // looked at often at first, so a small file is not kept waiting
@@ -528,6 +608,7 @@ fn run_counting(mut c: Command, what: &str, watched: Option<&Path>, prog: &Progr
     let status = loop {
         if prog.cancel.load(Relaxed) {
             kill_group(&mut child);
+            feeder.iter_mut().for_each(kill_group);
             return Err(STOPPED.into());
         }
         match child.try_wait() {
@@ -545,7 +626,11 @@ fn run_counting(mut c: Command, what: &str, watched: Option<&Path>, prog: &Progr
         std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(50));
     };
-    Ok(Ran { ok: status.success(), code: status.code(), out: out.join().unwrap_or_default(), err: err.join().unwrap_or_default() })
+    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    // a signal ended it when nobody read on, which is no failure of its own
+    let fed_badly = feeder.is_some_and(|mut f| f.wait().is_ok_and(|s| s.code().is_some_and(|c| c != 0)));
+    let err = if fed_badly { fed_err.and_then(|e| e.join().ok()).unwrap_or_default() } else { err };
+    Ok(Ran { ok: status.success() && !fed_badly, code: status.code(), out, err, fed_badly })
 }
 
 /// The program `c` starts gets `signal` when the thread that starts it ends: when Minos is killed or quits mid-extraction, the
@@ -703,6 +788,8 @@ struct Unpacked {
     one: Option<PathBuf>,
     /// The files the virus scanner did not check in full (`not_fully_scanned`).
     unscanned: Vec<PathBuf>,
+    /// What it did not unpack, by the path in the archive, and why (`left_out`).
+    left_out: Vec<(String, String)>,
 }
 
 /// The path in the hidden folder `fresh` of a file in the guard's document: what comes after that folder's own name, since the
@@ -729,6 +816,13 @@ fn not_fully_scanned(said: &serde_json::Value, fresh: &Path) -> Vec<PathBuf> {
         })
         .filter_map(|f| path_in(fresh, f))
         .collect()
+}
+
+/// What the guard never unpacks (links, devices, encrypted files), from its document: the path in the archive, and why.
+fn left_out(said: &serde_json::Value) -> Vec<(String, String)> {
+    let word = |s: &serde_json::Value, k| s.get(k).and_then(|w| w.as_str()).map(str::to_string);
+    let skipped = said.get("skipped").and_then(|s| s.as_array()).into_iter().flatten();
+    skipped.filter_map(|s| Some((word(s, "name")?, word(s, "reason").unwrap_or_default()))).collect()
 }
 
 /// The error of a guard from before HEI-118 that was asked for one file: it does not know `--file`, says how it is used and ends
@@ -781,7 +875,7 @@ fn guard_extract(
     // done only when its document is there whole and says so: a damaged one may have lost a refusal
     let one = file.and_then(|_| path_in(fresh, said.get("files")?.get(0)?));
     if ran.ok && said.is_object() && said["refused"].is_null() && one.is_some() == file.is_some() {
-        return Ok(Unpacked { one, unscanned: not_fully_scanned(&said, fresh) });
+        return Ok(Unpacked { one, unscanned: not_fully_scanned(&said, fresh), left_out: left_out(&said) });
     }
     Err(ran
         .err
@@ -806,12 +900,24 @@ fn sevenzip_extract(archive: &Path, inner: &[&str], fresh: &Path, prog: &Progres
     }
 }
 
-/// The one file in a `Listing::stream`, unpacked with 7-Zip into `fresh`: 7-Zip knows it by another name than the list shows.
-fn sevenzip_single(archive: &Path, fresh: &Path, prog: &Progress) -> Result<(), String> {
+/// What is in a compressed tar (all of it, or the items `inner`), unpacked with 7-Zip into `fresh`.
+fn sevenzip_tar(archive: &Path, inner: &[&str], fresh: &Path, prog: &Progress) -> Result<(), String> {
+    let mut args = vec![os("x"), os("-y"), os("-aou"), os("-spd"), os("-si"), os("-ttar"), out_dir(fresh), os("--")];
+    args.extend(inner.iter().flat_map(|i| [os(i), os(&format!("./{i}"))]));
+    let ran = run_fed(Some(unpacked_to_pipe(archive)?), command(args, None)?, "7-Zip", Some(fresh), prog)?;
+    if ran.ok {
+        Ok(())
+    } else {
+        Err(failure(&ran.out, &ran.err))
+    }
+}
+
+/// The one file in a `Listing::stream`, unpacked with 7-Zip into `fresh` as `name`: 7-Zip knows it by another one than the list shows.
+fn sevenzip_single(archive: &Path, name: &str, fresh: &Path, prog: &Progress) -> Result<(), String> {
     sevenzip_extract(archive, &[], fresh, prog)?;
     let made = std::fs::read_dir(fresh).and_then(|mut d| d.next().transpose()).map_err(|e| crate::fileops::reason(&e))?;
     let made = made.ok_or("7-Zip failed")?;
-    std::fs::rename(made.path(), fresh.join(single_name(archive))).map_err(|e| crate::fileops::reason(&e))
+    std::fs::rename(made.path(), fresh.join(name)).map_err(|e| crate::fileops::reason(&e))
 }
 
 /// Moves `from` to `to`'s folder under `to`'s name, or "name (2)" when that is taken (never over anything, see
@@ -858,7 +964,7 @@ pub enum Put {
     Here,
     /// Extract to a new folder: one in the folder, named after the archive; what is a single folder or file already gets none.
     NewFolder,
-    /// Paste: into the folder, a file by itself, a folder with the folders it is in.
+    /// Paste: into the folder, each item by itself, without the folders it is in there.
     Paste,
     /// A double-click: a read-only copy of one file, to be opened (opening.rs).
     Open,
@@ -929,9 +1035,13 @@ pub fn out_of_archives(paths: &[PathBuf], put: Put, dest: Option<&Path>) -> (Vec
     (specs, others)
 }
 
+/// Whether the path `e` in an archive is the item `i` or in it.
+fn under(e: &str, i: &str) -> bool {
+    e.strip_prefix(i).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// The files of a listing that are one of the items `inner` or in one (no items: all of them).
 fn files_under<'a>(list: &'a [ArcEntry], inner: &[&str]) -> Vec<&'a ArcEntry> {
-    let under = |e: &str, i: &str| e.strip_prefix(i).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
     list.iter().filter(|e| !e.is_dir && (inner.is_empty() || inner.iter().any(|i| under(&e.path, i)))).collect()
 }
 
@@ -950,7 +1060,7 @@ fn folder_name(archive: &Path) -> String {
 /// the error is [`STOPPED`]. The hidden folder goes in any case, and on any failure so does `x.dest` when this call made it and
 /// nothing is in it. Hidden folders a killed Minos left in `x.dest` are cleared first; an allowed (large) run whose listed total
 /// does not fit on that filesystem is refused before it starts. The files the virus scanner did not check in full are left in
-/// `prog.unscanned`, by where they were put. What comes back is where it went: the one item that came out, or the folder.
+/// `prog.unscanned`, by where they were put, and what the guard did not unpack in `prog.left_out`. What comes back is where it went: the one item that came out, or the folder.
 pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -> Result<PathBuf, String> {
     let (archive, dest) = (x.archive.as_path(), x.dest.as_path());
     let inner: Vec<&str> = x.inner.iter().map(|i| i.trim_end_matches(['/', '\\'])).collect();
@@ -959,7 +1069,9 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
     }
     prog.scanning.store(true, Relaxed);
     let by_name = guarded_format(archive);
-    let list = match listing(archive, prog) {
+    // a compressed tar is not unpacked twice, once for its list, where the guard unpacks all of it anyway
+    let look_in = !inner.is_empty() || !by_name || guard.is_none();
+    let list = match listing(archive, look_in, prog) {
         // the guard may unpack it all the same; how much that is stays unknown
         Err(_) if by_name => Listing::default(),
         l => l?,
@@ -994,7 +1106,11 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
     // an allowed run may unpack far more than the ordinary limits: refused at once when the listing says it cannot fit
     let room = if x.allow_large { fits(bytes, crate::places::space(dest).map(|(_, free)| free), dest) } else { Ok(()) };
     let unpacked = room.and_then(|()| match guard {
-        None if list.stream() => sevenzip_single(archive, &stage, prog).map(|()| Unpacked::default()),
+        None if list.single.is_some() => {
+            let name = list.single.as_deref().unwrap_or_default();
+            sevenzip_single(archive, name, &stage, prog).map(|()| Unpacked::default())
+        }
+        None if list.looked_in => sevenzip_tar(archive, &inner, &stage, prog).map(|()| Unpacked::default()),
         None => sevenzip_extract(archive, &inner, &stage, prog).map(|()| Unpacked::default()),
         Some(g) => {
             let run = |file, bytes| guard_extract(g, archive, &stage, prog, x.allow_large, Some(bytes).filter(|&b| b > 0), file);
@@ -1013,25 +1129,32 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
             Some(one) => vec![one],
             None => inner.iter().map(PathBuf::from).collect(),
         };
-        put_down(prog, x, &stage, items, list.stream(), &mut moved).map(|at| (at, u.unscanned))
+        put_down(prog, x, &stage, items, &mut moved).map(|at| (at, u.unscanned, u.left_out))
     });
     let _ = std::fs::remove_dir_all(&stage);
     if let Ok(mut slot) = prog.unpacked.lock() {
         // some of it can be there though it ended early
         *slot = match &r {
-            Ok((at, _)) if at != dest => vec![at.clone()],
+            Ok((at, ..)) if at != dest => vec![at.clone()],
             _ if made && !moved.is_empty() => vec![dest.to_path_buf()],
             _ => moved.values().cloned().collect(),
         };
     }
     match &r {
-        Ok((_, unscanned)) => {
+        Ok((_, unscanned, left_out)) => {
+            let asked = |name: &str| inner.is_empty() || inner.iter().any(|i| under(name, i));
+            if let Ok(mut slot) = prog.left_out.lock() {
+                *slot = left_out.iter().filter(|(name, _)| asked(name)).cloned().collect();
+            }
             if let Ok(mut slot) = prog.unscanned.lock() {
                 // one that was not moved is gone with the hidden folder: only some items were asked for
                 *slot = unscanned.iter().filter_map(|f| landed(f, &moved)).collect();
             }
             prog.done_bytes.store(prog.total_bytes.load(Relaxed), Relaxed);
-            prog.done_files.store(prog.total_files.load(Relaxed), Relaxed);
+            // the listing has what was left out, too
+            let files = prog.total_files.load(Relaxed).saturating_sub(left_out.len() as u64);
+            prog.total_files.store(files, Relaxed);
+            prog.done_files.store(files, Relaxed);
         }
         Err(_) if made => {
             // a folder this call made: gone again when nothing came of it (remove_dir only removes an empty folder)
@@ -1039,29 +1162,24 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
         }
         Err(_) => {}
     }
-    r.map(|(at, _)| at)
+    r.map(|(at, ..)| at)
 }
 
 /// Moves what was unpacked out of the hidden folder `stage` to where `x` wants it: the items of `x`, which are at `items` in there,
-/// or everything when it names none. They keep the names they were unpacked under: the guard cleans what it writes. `stream`: it is a
-/// `Listing::stream`. `moved` is told what went where.
+/// or everything when it names none. They keep the names they were unpacked under: the guard cleans what it writes. `moved` is told
+/// what went where.
 fn put_down(
     prog: &Progress,
     x: &ExtractSpec,
     stage: &Path,
     items: Vec<PathBuf>,
-    stream: bool,
     moved: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<PathBuf, String> {
     let mut moves: Vec<(PathBuf, PathBuf)> = vec![];
     for (from, inner) in items.into_iter().zip(&x.inner) {
         let to = match std::fs::symlink_metadata(stage.join(&from)) {
-            Ok(m) if x.put == Put::Paste && !m.is_dir() => from.file_name().unwrap_or_default().into(),
+            Ok(_) if x.put == Put::Paste => from.file_name().unwrap_or_default().into(),
             Ok(_) => from.clone(),
-            Err(_) if stream => {
-                // an older guard unpacks what is in a compressed tar, never the tar itself
-                return Err("Heimdall has to be updated to take a tar out as it is. Extract unpacks what is in it".into());
-            }
             Err(_) => return Err(format!("{inner} is not in the archive")),
         };
         moves.push((from, to));
@@ -1616,13 +1734,17 @@ pub(crate) mod tests {
         made_by(&s.0, "tar czf pack.tar.gz -C src pack && cp pack.tar.gz pack.cbr");
         for name in ["pack.tar.gz", "pack.cbr"] {
             let tgz = s.0.join(name);
-            assert_eq!(expected(&tgz, "").1, 1, "{name}");
             let (prog, dest) = (Arc::new(Progress::default()), s.0.join("out"));
             let (seen, r) = watched(Some(slow_guard(&s.0)), &tgz, "", &dest, &prog);
             r.unwrap();
             assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (0, 0), "{name}");
             assert!(seen.iter().all(|s| s.1 == 0), "{name}");
         }
+        // after a look into it they are known
+        let (tgz, prog) = (s.0.join("pack.tar.gz"), Arc::new(Progress::default()));
+        assert_eq!(expected(&tgz, ""), (1_600_000, 8));
+        watched(Some(slow_guard(&s.0)), &tgz, "", &s.0.join("out"), &prog).1.unwrap();
+        assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (1_600_000, 8));
     }
 
     /// A fresh folder under the temp dir, removed when dropped.
@@ -1945,7 +2067,7 @@ pub(crate) mod tests {
              && tar cf y.tar download.gz && gzip y.tar && mv y.tar.gz x.tgz",
         );
         let guard = one_file_guard(&s.0);
-        for (name, one) in [("download.gz", "download"), ("odd.cbr", "odd.cbr.out"), ("x.tgz", "x.tar")] {
+        for (name, one) in [("download.gz", "download"), ("odd.cbr", "odd.cbr.out"), ("x.tgz", "download.gz")] {
             let a = s.0.join(name);
             assert_eq!(names(&children(&a, &list_cached(&a).unwrap(), "")), [(one.to_string(), false)], "{name}");
             let _ = std::fs::remove_file(s.0.join("calls"));
@@ -2020,18 +2142,13 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1, "only the one that was asked for");
         assert_eq!(run(&bad, "top.txt"), (Err("Heimdall refused it: a name leaves the folder (zip slip)".into()), 2, true));
         assert_eq!(std::fs::read_to_string(s.0.join("calls")).unwrap().lines().count(), 4);
-        // of a compressed tar it gives what is in it, never the tar; a file that is compressed by itself it does give
-        for (made, name, want) in [
-            (
-                "tar czf pack.tar.gz top.txt",
-                "pack.tar",
-                Err("Heimdall has to be updated to take a tar out as it is. Extract unpacks what is in it".into()),
-            ),
-            ("cp top.txt notes && gzip notes", "notes", Ok(to.join("notes"))),
+        // of a compressed tar it gives what is in it, and so does the list; a file that is compressed by itself comes out too
+        for (made, gz, name, want) in [
+            ("tar czf pack.tar.gz top.txt", "pack.tar.gz", "top.txt", Ok(to.join("top.txt"))),
+            ("cp top.txt notes && gzip notes", "notes.gz", "notes", Ok(to.join("notes"))),
         ] {
             assert!(Command::new("sh").args(["-c", made]).current_dir(s.0.join("src-a.zip")).status().unwrap().success());
-            let gz = s.0.join("src-a.zip").join(format!("{name}.gz"));
-            assert_eq!(run(&gz, name).0, want, "{name}");
+            assert_eq!(run(&s.0.join("src-a.zip").join(gz), name).0, want, "{name}");
         }
     }
 
@@ -2069,6 +2186,129 @@ pub(crate) mod tests {
         assert!(list_cached(&zip).unwrap().iter().all(|e| !e.is_dir), "only the file is listed");
         assert_eq!(take_out(None, &spec(&zip, &["trip"], Put::Paste, &to), &Progress::default()), Ok(to.join("trip")));
         assert!(to.join("trip/photos/a.txt").is_file());
+        // a folder below another comes without that one, and a name that is taken gets a number
+        for (n, name) in ["photos", "photos (2)"].into_iter().enumerate() {
+            let at = take_out(None, &spec(&zip, &["trip/photos"], Put::Paste, &to), &Progress::default());
+            assert_eq!(at, Ok(to.join(name)));
+            assert!(to.join(name).join("a.txt").is_file());
+            assert_eq!(std::fs::read_dir(&to).unwrap().count(), 2 + n);
+        }
+    }
+
+    /// YGG-576: a compressed tar is shown, and taken out of, as the tar in it. What is no tar stays the one file.
+    #[test]
+    fn a_compressed_tar_shows_what_is_in_it() {
+        let s = Scratch::new("tar-in");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        made_by(
+            &s.0,
+            "mkdir -p trip/photos && echo a > trip/photos/a.txt && echo bb > trip/b.txt && echo c > c.txt \
+             && tar czf t.tar.gz trip c.txt && tar cJf T.TXZ ./trip ./c.txt && head -c 5000 /dev/urandom > noise \
+             && gzip -c noise > noise.tar.gz && head -c 100 t.tar.gz > cut.tar.gz && printf '' | gzip > none.tgz",
+        );
+        for name in ["t.tar.gz", "T.TXZ"] {
+            let (a, to) = (s.0.join(name), s.0.join(format!("to-{name}")));
+            let list = list_cached(&a).unwrap();
+            assert_eq!(names(&children(&a, &list, "")), [("c.txt".into(), false), ("trip".into(), true)], "{name}");
+            assert_eq!(names(&children(&a, &list, "trip")), [("b.txt".into(), false), ("photos".into(), true)], "{name}");
+            assert_eq!(list.iter().find(|e| e.path == "trip/b.txt").unwrap().size, 3);
+            let take = |inner: &[&str], put| take_out(None, &spec(&a, inner, put, &to), &Progress::default());
+            assert_eq!(take(&["trip/photos"], Put::Paste), Ok(to.join("photos")));
+            assert_eq!(take(&["trip/b.txt"], Put::Paste), Ok(to.join("b.txt")));
+            assert_eq!(std::fs::read_dir(&to).unwrap().count(), 2, "only what was asked for");
+            assert_eq!(std::fs::read_to_string(to.join("photos/a.txt")).unwrap(), "a\n");
+            assert_eq!(take(&[], Put::NewFolder), Ok(to.join(folder_name(&a))));
+            assert!(to.join(folder_name(&a)).join("trip/photos/a.txt").is_file());
+            // the guard is asked for the file by its path in the tar
+            let r = take_out(Some(&one_file_guard(&s.0)), &spec(&a, &["trip/b.txt"], Put::Paste, &to), &Progress::default());
+            assert_eq!(r, Ok(to.join("b (2).txt")));
+            assert!(std::fs::read_to_string(s.0.join("calls")).unwrap().contains("--file trip/b.txt -- "));
+        }
+        for (name, one) in [("noise.tar.gz", "noise.tar"), ("none.tgz", "none.tar")] {
+            let (a, to) = (s.0.join(name), s.0.join("whole"));
+            assert_eq!(names(&children(&a, &list_cached(&a).unwrap(), "")), [(one.to_string(), false)], "{name}");
+            assert_eq!(take_out(None, &spec(&a, &[], Put::Here, &to), &Progress::default()), Ok(to.join(one)));
+        }
+        assert_eq!(std::fs::read(s.0.join("whole/noise.tar")).unwrap(), std::fs::read(s.0.join("noise")).unwrap());
+        let cut = list_cached(&s.0.join("cut.tar.gz"));
+        assert!(cut.as_ref().is_err_and(|e| e.contains("Unexpected end of data")), "{cut:?}");
+        let stop = Progress::default();
+        stop.cancel.store(true, Relaxed);
+        std::fs::copy(s.0.join("t.tar.gz"), s.0.join("u.tar.gz")).unwrap();
+        assert_eq!(listing(&s.0.join("u.tar.gz"), true, &stop).unwrap_err(), STOPPED);
+    }
+
+    /// An RPM package of `payload`, compressed as `how`.
+    fn rpm(how: &str, payload: &[u8]) -> Vec<u8> {
+        let header = |tags: &[(u32, &[u8])]| {
+            let (mut index, mut store) = (vec![], vec![]);
+            for (tag, value) in tags {
+                // a number is asked for as four bytes, words end with a zero
+                let kind: u32 = if *tag == 1000 && value.len() == 4 { 4 } else { 6 };
+                index.extend([*tag, kind, store.len() as u32, 1].iter().flat_map(|n| n.to_be_bytes()));
+                store.extend_from_slice(value);
+            }
+            let sizes = [tags.len() as u32, store.len() as u32].map(u32::to_be_bytes).concat();
+            [&[0x8e, 0xad, 0xe8, 1, 0, 0, 0, 0], &sizes[..], &index, &store].concat()
+        };
+        let how = format!("{how}\0");
+        let h =
+            header(&[(1000, b"pack\0"), (1001, b"1\0"), (1002, b"1\0"), (1022, b"x86_64\0"), (1124, b"cpio\0"), (1125, how.as_bytes())]);
+        let mut signed = header(&[(1000, &((h.len() + payload.len()) as u32).to_be_bytes())]);
+        signed.resize(signed.len().next_multiple_of(8), 0);
+        let mut lead = vec![0xed, 0xab, 0xee, 0xdb, 3, 0, 0, 0, 0, 1];
+        lead.extend(b"pack-1-1");
+        lead.resize(76, 0);
+        lead.extend([0, 1, 0, 5]);
+        lead.resize(96, 0);
+        [lead, signed, h, payload.to_vec()].concat()
+    }
+
+    /// YGG-576: the files of an RPM package are one compressed cpio archive, which 7-Zip gives no name. The list was empty.
+    #[test]
+    fn an_rpm_package_shows_its_payload() {
+        let s = Scratch::new("rpm");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        made_by(&s.0, "echo files > p && gzip -c p > p.gzip && xz -c p > p.xz");
+        for how in ["gzip", "xz"] {
+            let (a, to) = (s.0.join(format!("{how}.rpm")), s.0.join(how));
+            std::fs::write(&a, rpm(how, &std::fs::read(s.0.join(format!("p.{how}"))).unwrap())).unwrap();
+            let one = "pack-1-1.x86_64.cpio";
+            assert_eq!(names(&children(&a, &list_cached(&a).unwrap(), "")), [(one.to_string(), false)], "{how}");
+            for inner in [&[][..], &[one]] {
+                assert_eq!(take_out(None, &spec(&a, inner, Put::Paste, &to), &Progress::default()), Ok(to.join(one)));
+                assert_eq!(std::fs::read_to_string(to.join(one)).unwrap(), "files\n");
+                std::fs::remove_dir_all(&to).unwrap();
+            }
+        }
+    }
+
+    /// YGG-576: links and the like are never unpacked by the guard. What was asked for and is not there is named.
+    #[test]
+    fn what_the_guard_left_out_is_known() {
+        let s = Scratch::new("left-out");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        let guard = script(
+            &s.0,
+            "leaves",
+            "#!/bin/sh\nmkdir -p \"$5/sub\" && echo a > \"$5/a.txt\" && echo b > \"$5/sub/b.txt\"\necho '{\"files\":[],\"refused\":null,\"skipped\":[{\"name\":\"l\",\"reason\":\"a link\"},{\"name\":\"sub/m\",\"reason\":\"a device\"}]}'\n",
+        );
+        let zip = packed(&s.0, "a.zip", &[("a.txt", "a"), ("sub/b.txt", "b"), ("sub/c.txt", "c"), ("l", "l"), ("sub/m", "m")]);
+        let left = |inner: &[&str]| {
+            let prog = Progress::default();
+            take_out(Some(&guard), &spec(&zip, inner, Put::Paste, &s.0.join("to")), &prog).unwrap();
+            assert_eq!((prog.done_files.load(Relaxed), prog.total_files.load(Relaxed)), (3, 3), "what came out is counted");
+            prog.left_out.into_inner().unwrap()
+        };
+        let (l, m) = (("l".to_string(), "a link".to_string()), ("sub/m".to_string(), "a device".to_string()));
+        assert_eq!(left(&[]), [l, m.clone()]);
+        assert_eq!(left(&["sub"]), [m], "of what was asked for alone");
     }
 
     #[test]

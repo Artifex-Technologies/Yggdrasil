@@ -679,6 +679,11 @@ impl Drop for Pending {
     }
 }
 
+/// Whether the folder a tab shows, which may be one in an archive, is no longer there.
+fn gone(dir: &Path) -> bool {
+    !archive::split(dir).map_or(dir.to_path_buf(), |(archive, _)| archive).exists()
+}
+
 fn list_folder(dir: &Path, sort: Sort, stop: &fileops::Progress) -> Listing {
     if places::is_this_pc(dir) {
         // without lsblk, the mounted drives in their own order: each is asked how full it is
@@ -2619,6 +2624,8 @@ struct PreviewState {
     data: Option<Arc<PreviewData>>,
     texture: Option<egui::TextureHandle>,
     loading: bool,
+    /// Ends the work on the one that is awaited, when something else is chosen.
+    stop: Arc<fileops::Progress>,
     /// Since when the one for `key` is awaited, and where it comes in.
     rx: Option<(Instant, Receiver<Arc<PreviewData>>)>,
     cache: Previews,
@@ -2632,7 +2639,17 @@ type Previews = Arc<std::sync::Mutex<HashMap<(PathBuf, u64), Arc<PreviewData>>>>
 
 impl PreviewState {
     fn new(px: u32, keep: usize) -> Self {
-        Self { key: None, data: None, texture: None, loading: false, rx: None, cache: Default::default(), px, keep }
+        Self {
+            key: None,
+            data: None,
+            texture: None,
+            loading: false,
+            stop: Default::default(),
+            rx: None,
+            cache: Default::default(),
+            px,
+            keep,
+        }
     }
 
     fn set(&mut self, ctx: &egui::Context, d: Arc<PreviewData>) {
@@ -2659,6 +2676,7 @@ impl PreviewState {
     /// Start (or satisfy from cache) the preview for `want`.
     fn request(&mut self, ctx: &egui::Context, want: Vec<PathBuf>, drive: Option<PreviewData>, proton: Option<&Path>) {
         self.rx = None;
+        std::mem::take(&mut self.stop).cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(d) = drive {
             self.set(ctx, Arc::new(d));
             return;
@@ -2672,9 +2690,10 @@ impl PreviewState {
             }
         }
         let (cache, proton, c, size) = (self.cache.clone(), proton.map(Path::to_path_buf), ctx.clone(), (self.px, self.keep));
+        let stop = self.stop.clone();
         // a summary is made quickly, and shown without a moment of the preview before it
         let wait = if want.len() > 1 { later::MOMENT } else { Duration::ZERO };
-        match later::ask(wait, move || Self::make(&want, proton.as_deref(), &cache, size), move || c.request_repaint()) {
+        match later::ask(wait, move || Self::make(&want, proton.as_deref(), &cache, size, &stop), move || c.request_repaint()) {
             Ok(d) => self.set(ctx, d),
             Err(rx) => (self.loading, self.rx) = (true, Some((Instant::now(), rx))),
         }
@@ -2684,7 +2703,13 @@ impl PreviewState {
         cache.lock().ok()?.get(key).cloned()
     }
 
-    fn make(want: &[PathBuf], proton: Option<&Path>, cache: &Previews, (px, keep): (u32, usize)) -> Arc<PreviewData> {
+    fn make(
+        want: &[PathBuf],
+        proton: Option<&Path>,
+        cache: &Previews,
+        (px, keep): (u32, usize),
+        stop: &fileops::Progress,
+    ) -> Arc<PreviewData> {
         let [path] = want else { return Arc::new(preview::summarize(want)) };
         let key = (path.clone(), Self::mtime_key(path));
         if let Some(hit) = Self::made_before(cache, &key) {
@@ -2703,7 +2728,10 @@ impl PreviewState {
                 }
             }
         }
-        let made = Arc::new(preview::build(path, px));
+        let made = Arc::new(preview::build(path, px, stop));
+        if stop.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return made;
+        }
         if let Ok(mut c) = cache.lock() {
             if c.len() >= keep {
                 c.clear();
@@ -3173,7 +3201,7 @@ impl App {
     fn pump_dnd(&mut self, ctx: &egui::Context, frame: &eframe::Frame, spots: &[Spot]) {
         if !self.dnd_tried {
             self.dnd_tried = true;
-            self.dnd = dnd::init(frame, ctx);
+            self.dnd = dnd::init_with_archives(frame, ctx);
             if std::env::var_os("MINOS_DEBUG").is_some() {
                 eprintln!("minos: window-to-window drag and drop {}", if self.dnd.is_some() { "ready" } else { "not available" });
             }
@@ -3207,7 +3235,8 @@ impl App {
                     if std::env::var_os("MINOS_DEBUG").is_some() {
                         eprintln!("minos: dragging {} item(s) out of the window", p.0.len());
                     }
-                    dnd.start_drag(p.0.clone());
+                    // what is in an archive is no file yet: only a Minos can take it out
+                    dnd.start_drag(p.0.clone(), !p.0.iter().any(|p| archive::inside(p)));
                     egui::DragAndDrop::clear_payload(ctx);
                 }
             }
@@ -3748,7 +3777,7 @@ impl App {
                 let dir = t.dir();
                 if places::is_virtual(&dir) {
                     t.reload(sort, hidden);
-                } else if dir.starts_with("/run/media") && !dir.exists() {
+                } else if dir.starts_with("/run/media") && gone(&dir) {
                     t.navigate(places::this_pc(), sort, hidden);
                 }
             }
@@ -4161,6 +4190,10 @@ impl App {
                     }
                     let save = move || fileops::new_picture(&dir, &png(&picture)?, std::time::SystemTime::now());
                     self.ask_drive(ctx, "Saving the picture", save, |app, made| app.made("Picture", made));
+                }
+                // the program that asks could open nothing that is in an archive: here it is a file to choose like any other
+                Action::Go(_, path) if self.picker.is_some() && archive::split(&path).is_some() => {
+                    queue.extend(archive::split(&path).map(|(archive, _)| Action::OpenFile(archive)));
                 }
                 Action::Go(p, path) => {
                     self.focus = p;
@@ -6262,18 +6295,52 @@ mod out_of_archive_tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// YGG-576: a tab in an archive on a stick went to This PC whenever any drive came or went.
+    #[test]
+    fn a_folder_in_an_archive_is_there_as_long_as_the_archive_is() {
+        let d = std::env::temp_dir().join(format!("minos-gone-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("a.zip"), "").unwrap();
+        for (path, there) in [("sub", true), ("a.zip", true), ("a.zip/docs/deep", true), ("b.zip/docs", false), ("no", false)] {
+            assert_eq!(!gone(&d.join(path)), there, "{path}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(gone(&d.join("a.zip/docs/deep")), "the drive was pulled out");
+    }
+
+    /// YGG-576: the 7-Zip that lists an archive for the preview went on after something else was chosen.
+    #[test]
+    fn choosing_something_else_ends_the_work_on_the_preview() {
+        let ctx = egui::Context::default();
+        let mut p = PreviewState::new(64, 4);
+        p.request(&ctx, vec!["/nowhere/a.zip".into()], None, None);
+        let first = p.stop.clone();
+        assert!(!first.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        p.request(&ctx, vec!["/nowhere/b.zip".into()], None, None);
+        assert!(first.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!p.stop.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        // what comes of work that was ended is kept for nobody
+        let stop = fileops::Progress::default();
+        stop.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let cache = Previews::default();
+        PreviewState::make(&["/nowhere/c.zip".into()], None, &cache, (64, 4), &stop);
+        assert!(cache.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn what_is_taken_out_of_an_archive_lands_where_it_belongs() {
         let Some((d, mut app)) = window("lands", &["quick.7z"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
         let quick_7z = d.join("quick.7z");
-        // the menu's Open and Enter on an archive go into it (Enter in the save dialog too, where a file gives its name), and
-        // Enter on what is in it goes on or opens it
+        // for a program that asks for a file an archive is one to choose: in the save dialog it gives its name (YGG-576)
         app.picker = Picker::from_args(&["--pick", "save"].map(String::from)).map(|p| p.0);
         app.panes[0].cur().selected = [quick_7z.clone()].into();
         quick(&mut app, Action::KeyOpen(0));
         settle(&mut app);
+        assert_eq!((app.panes[0].cur().dir(), app.picker.take().unwrap().name.as_str()), (d.clone(), "quick.7z"));
+        // the menu's Open and Enter on an archive go into it, and Enter on what is in it goes on or opens it
+        quick(&mut app, Action::KeyOpen(0));
+        settle(&mut app);
         assert_eq!(app.panes[0].cur().dir(), quick_7z);
-        app.picker = None;
         quick(&mut app, Action::Back(0));
         quick(&mut app, Action::OpenFile(quick_7z.clone()));
         settle(&mut app);

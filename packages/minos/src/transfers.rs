@@ -262,7 +262,7 @@ impl Job {
     pub const NOT_UNPACKED: &'static str = "Not unpacked";
 
     /// The extraction's line in the list ends well, stopped, or failed with the reason (`refused`: only "Not unpacked"). When all
-    /// of it is there, the files the virus scanner did not check in full are listed under it.
+    /// of it is there, what the file guard left out and the files the virus scanner did not check in full are listed under it.
     fn finish_extract(&mut self, result: &Result<Out, String>, refused: bool) {
         let Ok(mut log) = self.prog.log.lock() else { return };
         let Some(mut e) = log.recent.pop_back() else { return };
@@ -280,8 +280,22 @@ impl Job {
             _ => {
                 let unscanned = self.prog.unscanned.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
                 log.unscanned = unscanned.len() as u64;
+                let left_out = self.prog.left_out.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
+                log.left_out = left_out.len() as u64;
                 // the list shows the newest line first: the archive's own is added last, and these in front of it backwards
-                for f in unscanned.into_iter().take(fileops::LOG_CAP - 1).rev() {
+                let room = fileops::LOG_CAP - 1;
+                for (name, why) in left_out.into_iter().take(room.saturating_sub(unscanned.len())).rev() {
+                    log.recent.push_back(FileEntry {
+                        src: e.src.join(&name),
+                        name,
+                        dst: e.dst.clone(),
+                        is_dir: false,
+                        size: 0,
+                        done: 0,
+                        state: FileState::LeftOut(format!("Left out: {why}")),
+                    });
+                }
+                for f in unscanned.into_iter().take(room).rev() {
                     log.recent.push_back(FileEntry {
                         name: f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                         src: e.src.clone(),
@@ -393,6 +407,8 @@ struct Totals {
     failures: u64,
     /// Files unpacked that the virus scanner did not check in full.
     unscanned: u64,
+    /// What the file guard did not unpack.
+    left_out: u64,
     queued: usize,
     /// The running one: "Copying", "Moving", "Extracting" or "Opening", its speed, and its own bytes left.
     running: Option<(&'static str, f64, u64)>,
@@ -439,7 +455,10 @@ pub fn duration(secs: u64) -> String {
     }
 }
 
-/// What the bottom bar's "2 files not fully scanned" means.
+/// What the bottom bar's "2 left out" means.
+const LEFT_OUT: &str = "Heimdall does not unpack links, devices and encrypted files. Show which were in the archive";
+
+/// What its "2 files not fully scanned" means.
 const NOT_FULLY_SCANNED: &str =
     "Unpacked, but the virus scanner did not check everything (large files are over its limits). Show which files";
 
@@ -611,7 +630,7 @@ impl Transfers {
                     let going = job.going.take().map(|(_, going)| going);
                     out.push(Finished { out: ended, mv: job.mv, dest: job.dest.clone(), going, extracted });
                     // an open file needs no line, unless there is something to say of it
-                    let over = *aside && job.prog.log.lock().is_ok_and(|l| l.failures == 0 && l.unscanned == 0);
+                    let over = *aside && job.prog.log.lock().is_ok_and(|l| l.failures == 0 && l.unscanned == 0 && l.left_out == 0);
                     self.q.finish(id);
                     if over {
                         self.q.dismiss(id);
@@ -650,6 +669,7 @@ impl Transfers {
             if let Ok(log) = p.log.lock() {
                 failures = log.failures;
                 t.unscanned += log.unscanned;
+                t.left_out += log.left_out;
             }
             t.failures += failures;
             t.stopped |= s.job.stopped;
@@ -725,6 +745,11 @@ impl Transfers {
             let what = format!("{} file{} not fully scanned", t.unscanned, if t.unscanned == 1 { "" } else { "s" });
             let r = ui.add(egui::Label::new(RichText::new(what).color(pal.amber).strong()).sense(Sense::click()));
             toggle |= r.on_hover_text(NOT_FULLY_SCANNED).clicked();
+        }
+        if t.left_out > 0 {
+            let what = RichText::new(format!("{} left out", t.left_out)).color(pal.amber).strong();
+            let r = ui.add(egui::Label::new(what).sense(Sense::click()));
+            toggle |= r.on_hover_text(LEFT_OUT).clicked();
         }
         let line = match t.running {
             Some(_) if t.waits.is_some() => t.waits.unwrap_or_default().to_string(),
@@ -1059,7 +1084,7 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
             icons::paint(&p, ir, Icon::Skipped, pal.dim);
             pal.dim
         }
-        FileState::Stopped | FileState::PartlyScanned | FileState::Unwritten | FileState::Kept => {
+        FileState::Stopped | FileState::PartlyScanned | FileState::LeftOut(_) | FileState::Unwritten | FileState::Kept => {
             icons::paint(&p, ir, Icon::Skipped, pal.amber);
             pal.amber
         }
@@ -1084,6 +1109,8 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
     let mut open = None;
     if e.state == FileState::PartlyScanned {
         r.on_hover_text(e.dst.display().to_string());
+    } else if let FileState::LeftOut(why) = &e.state {
+        r.on_hover_text(format!("{}\n{why}", e.name));
     } else if failed {
         let r = r.on_hover_text(format!("{}\n{}", e.src.display(), e.state.reason()));
         r.context_menu(|ui| {
@@ -1963,7 +1990,7 @@ pub(crate) mod tests {
         // unpacked, but not fully scanned: no failure, and the count for the bottom bar
         stand_in(
             &bomb,
-            "#!/bin/sh\nmkdir \"$5\" && echo f > \"$5/film.mkv\"; echo \"{\\\"files\\\":[{\\\"path\\\":\\\"$5/film.mkv\\\",\\\"clamav\\\":\\\"not-fully-scanned\\\"}],\\\"refused\\\":null,\\\"scan\\\":\\\"partial\\\"}\"\n",
+            "#!/bin/sh\nmkdir \"$5\" && echo f > \"$5/film.mkv\"; echo \"{\\\"files\\\":[{\\\"path\\\":\\\"$5/film.mkv\\\",\\\"clamav\\\":\\\"not-fully-scanned\\\"}],\\\"refused\\\":null,\\\"scan\\\":\\\"partial\\\",\\\"skipped\\\":[{\\\"name\\\":\\\"bin/sh\\\",\\\"reason\\\":\\\"a link\\\"}]}\"\n",
         );
         t.q.dismiss_finished();
         let mut film = spec(&d, "x.zip");
@@ -1971,9 +1998,12 @@ pub(crate) mod tests {
         t.push_extract(&ctx, film);
         let out = run_all(&mut t, &ctx);
         assert!(out[0].extracted.as_ref().unwrap().result.is_ok());
-        assert_eq!((t.totals().unscanned, t.totals().failures), (1, 0));
+        assert_eq!((t.totals().unscanned, t.totals().left_out, t.totals().failures), (1, 1, 0));
         let row = t.q.iter().last().unwrap().job.prog.log.lock().unwrap().row(1).unwrap().clone();
         assert_eq!((row.dst, row.state), (d.join("filmout/film.mkv"), FileState::PartlyScanned));
+        // and what the guard never unpacks is named, with the reason (YGG-576)
+        let row = t.q.iter().last().unwrap().job.prog.log.lock().unwrap().row(2).unwrap().clone();
+        assert_eq!((row.name.as_str(), row.state.reason()), ("bin/sh", "Left out: a link"));
         std::env::remove_var("MINOS_FILEGUARD");
         let _ = std::fs::remove_dir_all(&d);
     }

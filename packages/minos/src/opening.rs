@@ -33,11 +33,11 @@ fn not_too_large(size: u64, x: &ExtractSpec) -> Result<(), String> {
 pub(crate) fn unpack(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -> Result<Out, String> {
     let changed = clear_stale(&x.dest);
     prog.scanning.store(true, Relaxed);
-    let list = archive::listing(&x.archive, prog)?;
+    let list = archive::listing(&x.archive, true, prog)?;
     let file = list.entries.iter().find(|e| !e.is_dir && x.inner == [e.path.as_str()]);
     let size = file.ok_or_else(|| format!("{} is not in the archive", x.inner.join(", ")))?.size;
     // of a .gz it is the last four bytes, whatever they are: the guard counts what really comes out, 7-Zip alone would not stop
-    if guard.is_none() || list.kind != "gzip" {
+    if guard.is_none() || list.kind != "gzip" || !list.stream() {
         not_too_large(size, x)?;
     }
     let dir = fresh(&x.dest).map_err(|e| fileops::reason(&e))?;
