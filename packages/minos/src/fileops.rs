@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::flush::{self, Drive, Kind, What};
 use crate::hidden;
+use crate::undo::{self, Pair};
 
 // emptying the trash and removing for good: shared with Settings' Free up space
 pub(crate) use yggdrasil_trash::dir::remove_tree;
@@ -178,6 +179,8 @@ pub struct Progress {
     pub refused: Mutex<Option<crate::archive::Refusal>>,
     /// The files of an extraction that the virus scanner did not check in full, by where they were put (set by `archive`).
     pub unscanned: Mutex<Vec<PathBuf>>,
+    /// What an extraction made (set by `archive`): the new folder it went into, or each item that came out.
+    pub unpacked: Mutex<Vec<PathBuf>>,
 }
 
 /// What is said while the drive is written to.
@@ -545,8 +548,24 @@ pub struct Outcome {
     pub stats: Stats,
     /// Each item that was reached, and where it went.
     pub done: Vec<(PathBuf, PathBuf)>,
+    /// What is new at its place, to take it back ([`crate::undo`]): of a new folder only the folder. No more than [`undo::MOST`]
+    /// and one.
+    pub placed: Vec<Placed>,
+    /// How many of the things to put back were not there any more ([`put_back_at`]).
+    pub gone: usize,
+    /// The folders that were missing on the way there and were made, the deepest first ([`put_back_at`]).
+    pub made: Vec<PathBuf>,
     /// It ended early: Cancel, Stop in a question, or a drive that did not take what was written to it.
     pub stopped: bool,
+}
+
+/// Something that a transfer put in a place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    /// It took the place of another file, which is gone.
+    pub replaced: bool,
 }
 
 fn cancelled() -> io::Error {
@@ -856,45 +875,22 @@ pub fn transfer(
     prog: &Progress,
     drive: Arc<dyn Drive>,
 ) -> Outcome {
-    let mut run = Run {
-        mv,
-        dest,
-        ask,
-        prog,
-        drive,
-        stats: Stats::default(),
-        targets: vec![],
-        made: vec![],
-        names: HashSet::new(),
-        cleaned: HashSet::new(),
-        left: vec![],
-        reads: Reads::default(),
-        broken: false,
-    };
-    let mut out = Outcome::default();
-    for src in srcs {
-        match run.bring(src) {
-            Ok(new) => out.done.push((src.clone(), new)),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                out.stopped = true;
-                break;
-            }
-            Err(e) => run.stats.errors.push(format!("{}: {e}", src.display())),
-        }
-    }
-    out.stopped |= !run.finish();
-    out.stats = run.stats;
-    if mv {
-        // dragged out of the trash
-        for (src, _) in &out.done {
-            if let (Some(root), Some(name)) = (trash_of(src).filter(|r| src.parent() == Some(&r.join("files"))), src.file_name()) {
-                if let Ok(turn) = prog.turn(&root.join("info")) {
-                    yggdrasil_trash::forget(&turn, &root, name);
-                }
-            }
-        }
-    }
-    out
+    Run::new(dest, mv, ask, prog, drive).all(srcs, |run, src| (src, run.bring(src)))
+}
+
+/// Moves each of `ways` from where it is to the very place named with it, by the rules of [`transfer`]: what has that place by now is
+/// asked about, and a folder missing on the way there is made. `made` are the ones such a move made before: they go when nothing is
+/// left in them.
+pub fn put_back_at(
+    ways: &[Pair],
+    made: &[PathBuf],
+    ask: &mut dyn FnMut(&Path, &Path) -> Option<Decision>,
+    prog: &Progress,
+    drive: Arc<dyn Drive>,
+) -> Outcome {
+    let mut run = Run::new(Path::new("/"), true, ask, prog, drive);
+    run.emptied = made.to_vec();
+    run.all(ways, |run, way| (&way.from, run.bring_to(&way.from, &way.to)))
 }
 
 /// What a small file, a folder or a name counts for when it is time to flush: more than its bytes, which are the least of it.
@@ -962,13 +958,15 @@ struct Made {
     swap: Option<Swap>,
     /// Why it could not get its place or its time.
     failed: Option<io::Error>,
+    /// It is in a folder that this run made.
+    inside: bool,
 }
 
 impl Made {
     /// Moved to `dst` in one step.
     fn renamed(src: &Path, dst: &Path, folder: bool, state: FileState, t: usize) -> Self {
         let (src, dst, how) = (src.into(), dst.into(), How::Renamed { folder });
-        Self { src, dst, t, how, state, file: None, own: None, time: None, swap: None, failed: None }
+        Self { src, dst, t, how, state, file: None, own: None, time: None, swap: None, failed: None, inside: false }
     }
 
     /// The copy is on the drive: it gets the time of its original, and one that replaces another its name, which is when the other
@@ -1089,9 +1087,84 @@ struct Run<'a> {
     reads: Reads,
     /// The drive did not take what was written to it: nothing more goes there.
     broken: bool,
+    /// For [`Outcome::placed`].
+    placed: Vec<Placed>,
+    /// It is in a folder that it made.
+    inside: bool,
+    /// For [`Outcome::gone`].
+    gone: usize,
+    /// For [`Outcome::made`].
+    new_dirs: Vec<PathBuf>,
+    /// Folders that go at the end when they are empty.
+    emptied: Vec<PathBuf>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(
+        dest: &'a Path,
+        mv: bool,
+        ask: &'a mut dyn FnMut(&Path, &Path) -> Option<Decision>,
+        prog: &'a Progress,
+        drive: Arc<dyn Drive>,
+    ) -> Self {
+        Run {
+            mv,
+            dest,
+            ask,
+            prog,
+            drive,
+            stats: Stats::default(),
+            targets: vec![],
+            made: vec![],
+            names: HashSet::new(),
+            cleaned: HashSet::new(),
+            left: vec![],
+            reads: Reads::default(),
+            broken: false,
+            placed: vec![],
+            inside: false,
+            gone: 0,
+            new_dirs: vec![],
+            emptied: vec![],
+        }
+    }
+
+    /// `bring`s each of `items`, which says what it was and where it went, and ends the run.
+    fn all<T>(mut self, items: &'a [T], bring: impl Fn(&mut Self, &'a T) -> (&'a PathBuf, io::Result<PathBuf>)) -> Outcome {
+        let mut out = Outcome::default();
+        for item in items {
+            match bring(&mut self, item) {
+                (src, Ok(new)) => out.done.push((src.clone(), new)),
+                (_, Err(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                    out.stopped = true;
+                    break;
+                }
+                (src, Err(e)) => self.stats.errors.push(format!("{}: {e}", src.display())),
+            }
+        }
+        self.left.append(&mut self.emptied);
+        out.stopped |= !self.finish();
+        if self.mv {
+            // out of the trash
+            for (src, _) in &out.done {
+                if let (Some(root), Some(name)) = (trash_of(src).filter(|r| src.parent() == Some(&r.join("files"))), src.file_name()) {
+                    if let Ok(turn) = self.prog.turn(&root.join("info")) {
+                        yggdrasil_trash::forget(&turn, &root, name);
+                    }
+                }
+            }
+        }
+        (out.stats, out.placed, out.gone, out.made) = (self.stats, self.placed, self.gone, self.new_dirs);
+        out
+    }
+
+    /// Something is new at `dst`.
+    fn is_new(&mut self, src: &Path, dst: &Path, replaced: bool) {
+        if !self.inside && self.placed.len() <= undo::MOST {
+            self.placed.push(Placed { src: src.into(), dst: dst.into(), replaced });
+        }
+    }
+
     /// A flush failed, or a turn was waited for in vain: nothing more is begun.
     fn ended(&self) -> bool {
         self.broken || self.prog.busy.load(Ordering::Relaxed)
@@ -1103,28 +1176,8 @@ impl Run<'_> {
             return Err(cancelled());
         }
         let dest = self.dest;
-        let refused = refuse_root(src).and_then(|()| {
-            // by a link too: the drive says of such a move only that it cannot be, as of a step that it does not know
-            let real = |p: &Path| p.canonicalize().ok();
-            let itself = || {
-                std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) && real(dest).zip(real(src)).is_some_and(|(d, s)| d.starts_with(s))
-            };
-            if src.is_dir() && dest.starts_with(src) || itself() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy or move a folder into itself"));
-            }
-            if self.mv {
-                not_restored(src)?;
-            }
-            src.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))
-        });
-        let name = match refused {
-            Ok(n) => n,
-            Err(e) => {
-                self.prog.begin(src, dest, src.is_dir(), 0);
-                self.prog.end_err(src, &e);
-                return Err(e);
-            }
-        };
+        self.may_go(src, dest).inspect_err(|e| self.refused(src, dest, e))?;
+        let name = src.file_name().unwrap_or_default();
         let t = self.target(dest);
         if src.parent() != Some(dest) {
             let dst = dest.join(name);
@@ -1142,13 +1195,62 @@ impl Run<'_> {
         self.prog.begin(src, dest, src.is_dir(), 0);
         let copied = first_free(candidates(dest, &name).filter(|p| p != src), |dst| copy_recursive(self.prog, src, dst));
         match &copied {
-            Ok(_) => {
+            Ok(dst) => {
                 self.prog.end(src, FileState::Done);
                 self.stats.copied += 1;
+                self.is_new(src, dst, false);
             }
             Err(e) => self.prog.end_err(src, e),
         }
         copied
+    }
+
+    /// [`put_back_at`] for one: `src` to the place `dst`, under the name that has there.
+    fn bring_to(&mut self, src: &'a Path, dst: &'a Path) -> io::Result<PathBuf> {
+        if self.ended() {
+            return Err(cancelled());
+        }
+        self.dest = folder(dst);
+        let ready = match there(src) {
+            Ok(None) => {
+                self.gone += 1;
+                Err(io::Error::new(io::ErrorKind::NotFound, "it is not there any more"))
+            }
+            Err(e) => Err(e),
+            Ok(Some(_)) => {
+                // the folder it goes to may have gone too: the nearest one that is there tells whether that is in `src`
+                let near = self.dest.ancestors().find(|d| d.exists()).unwrap_or(self.dest);
+                let new = self.dest.ancestors().take_while(|d| *d != near).map(Path::to_path_buf);
+                self.may_go(src, near).and_then(|()| refuse_trash(near)).and_then(|()| make_dirs(self.prog, self.dest))?;
+                self.new_dirs.splice(0..0, new);
+                Ok(())
+            }
+        };
+        ready.inspect_err(|e| self.refused(src, dst, e))?;
+        let t = self.target(self.dest);
+        self.merge(src, dst, t).map(|()| dst.to_path_buf())
+    }
+
+    /// Whether `src` can go into the folder `dest` at all.
+    fn may_go(&self, src: &Path, dest: &Path) -> io::Result<()> {
+        refuse_root(src)?;
+        // by a link too: the drive says of such a move only that it cannot be, as of a step that it does not know
+        let real = |p: &Path| p.canonicalize().ok();
+        let itself =
+            || std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) && real(dest).zip(real(src)).is_some_and(|(d, s)| d.starts_with(s));
+        if src.is_dir() && dest.starts_with(src) || itself() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy or move a folder into itself"));
+        }
+        if self.mv {
+            not_restored(src)?;
+        }
+        src.file_name().map(drop).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))
+    }
+
+    /// The line of something that was not even begun.
+    fn refused(&self, src: &Path, dst: &Path, e: &io::Error) {
+        self.prog.begin(src, dst, src.is_dir(), 0);
+        self.prog.end_err(src, e);
     }
 
     /// The file system that the folder `dir` is on, looked at before anything is written there.
@@ -1236,31 +1338,15 @@ impl Run<'_> {
                     }
                 }
             }
-            let opened = make_dirs(prog, dst).and_then(|_| std::fs::read_dir(src));
-            let entries = match opened {
-                Ok(rd) => rd,
-                Err(err) => {
-                    prog.begin(src, dst, true, 0);
-                    prog.end_err(src, &err);
-                    return Err(err);
-                }
-            };
-            for e in entries {
-                let e = match e {
-                    Ok(e) => e,
-                    Err(err) => {
-                        prog.begin(src, dst, true, 0);
-                        prog.end_err(src, &err);
-                        return Err(err);
-                    }
-                };
-                let (from, to) = (e.path(), dst.join(e.file_name()));
-                match self.merge(&from, &to, t) {
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => return Err(err),
-                    Err(err) => self.stats.errors.push(format!("{}: {err}", from.display())),
-                    Ok(()) => {}
-                }
+            let new = make_dirs(prog, dst).inspect_err(|err| self.refused(src, dst, err))?;
+            if new {
+                self.is_new(src, dst, false);
             }
+            let was = self.inside;
+            self.inside |= new;
+            let brought = self.contents(src, dst, t);
+            self.inside = was;
+            brought?;
             if self.mv && self.waiting() {
                 self.left.push(src.to_path_buf());
             } else if self.mv {
@@ -1271,6 +1357,20 @@ impl Run<'_> {
         prog.at(src);
         prog.begin(src, dst, false, sm.len());
         self.put_file(src, dst, &sm, parent, &name, t).inspect_err(|err| prog.end_err(src, err))
+    }
+
+    /// What is in the folder `src` into the folder `dst`.
+    fn contents(&mut self, src: &Path, dst: &Path, t: usize) -> io::Result<()> {
+        for e in std::fs::read_dir(src).inspect_err(|err| self.refused(src, dst, err))? {
+            let e = e.inspect_err(|err| self.refused(src, dst, err))?;
+            let (from, to) = (e.path(), dst.join(e.file_name()));
+            match self.merge(&from, &to, t) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => return Err(err),
+                Err(err) => self.stats.errors.push(format!("{}: {err}", from.display())),
+                Ok(()) => {}
+            }
+        }
+        Ok(())
     }
 
     /// The file part of [`Run::merge`]: put the file `src` at `dst`, asking when another is there.
@@ -1394,7 +1494,7 @@ impl Run<'_> {
         }
         let swap = old.map(|old| Swap { hidden: to, old });
         let (src, dst, how) = (src.into(), dst.into(), if self.mv { How::Moved(copied.was) } else { How::Copied });
-        self.placed(Made { src, dst, t, how, state, file: kept, own: Some(own), time, swap, failed: copied.late }, waits)
+        self.placed(Made { src, dst, t, how, state, file: kept, own: Some(own), time, swap, failed: copied.late, inside: false }, waits)
     }
 
     /// [`Own::take_back`], unless another window is putting the original back out of the trash: it goes by this copy.
@@ -1408,6 +1508,7 @@ impl Run<'_> {
     /// Something is in its place. Where it has to be on the drive first, its line says that it is being written until
     /// [`Run::settle`]; else it is done.
     fn placed(&mut self, mut made: Made, waits: bool) -> io::Result<()> {
+        made.inside = self.inside;
         if !waits {
             made.confirm(self.prog);
             drop_hidden(std::slice::from_ref(&made));
@@ -1565,6 +1666,10 @@ impl Run<'_> {
         let done = matches!(state, FileState::Done | FileState::Replaced | FileState::KeptBoth);
         if done && !matches!(m.how, How::Renamed { folder: true }) {
             self.prog.file_done();
+        }
+        // a copy that may not be written yet is there all the same; of a move the original still is
+        if (done || state == FileState::Unwritten) && !m.inside {
+            self.is_new(&m.src, &m.dst, state == FileState::Replaced);
         }
         state
     }
@@ -1757,6 +1862,8 @@ fn inside_files(files: &Path, item: &Path) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Restored {
     pub restored: usize,
+    /// Where they are now.
+    pub back: Vec<PathBuf>,
     pub failed: Vec<String>,
 }
 
@@ -2094,7 +2201,7 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
     let top = drive.as_ref().map_or_else(|| mount_top(root), |(_, top)| top.to_path_buf());
     for item in items {
         let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let result = (|| -> Result<(), String> {
+        let result = (|| -> Result<PathBuf, String> {
             if item.parent() != Some(files.as_path()) {
                 return Err(if inside_files(&files, item) {
                     "it has no record of its own, restore the folder it is in".into()
@@ -2121,7 +2228,7 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
             if let Some((dir, top)) = &drive {
                 // the record may be from whoever had the drive before: it leads nowhere else, by a link neither
                 let to = dest.strip_prefix(top).map_err(|_| "its record names a place on another drive")?;
-                return bin.put_back(id, dir, to).map_err(|e| match e.kind() {
+                return bin.put_back(id, dir, to).map(|()| dest.clone()).map_err(|e| match e.kind() {
                     io::ErrorKind::AlreadyExists => taken(&dest),
                     _ => format!("{}: {}", dest.display(), why(&e)),
                 });
@@ -2129,10 +2236,13 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
             if let Some(parent) = dest.parent() {
                 make_dirs(&Progress::default(), parent).map_err(|e| format!("{}: {e}", parent.display()))?;
             }
-            put_back(&bin, item, &dest, drives, claim.as_ref().map(drop).map_err(why))
+            put_back(&bin, item, &dest, drives, claim.as_ref().map(drop).map_err(why)).map(|()| dest)
         })();
         match result {
-            Ok(()) => out.restored += 1,
+            Ok(at) => {
+                out.restored += 1;
+                out.back.push(at);
+            }
             Err(e) => out.failed.push(format!("{name}: {e}")),
         }
     }
@@ -2152,7 +2262,7 @@ pub fn unwritten_status(stats: &Stats) -> Vec<String> {
     parts
 }
 
-pub(crate) fn items_word(n: usize) -> String {
+pub fn items_word(n: usize) -> String {
     if n == 1 {
         "1 item".to_string()
     } else {
@@ -2728,7 +2838,7 @@ mod tests {
         assert!(root.join("files/b.txt").exists() && root.join("info/b.txt.trashinfo").exists(), "a skipped item stays whole");
         assert!(!root.join("files/a.txt").exists() && !root.join("info/a.txt.trashinfo").exists(), "the record goes with a success");
         assert_eq!(restored_status(&r), format!("Restored 2 items; 2 could not be restored: {}", r.failed.join("; ")));
-        assert_eq!(restored_status(&Restored { restored: 1, failed: vec![] }), "Restored 1 item");
+        assert_eq!(restored_status(&Restored { restored: 1, ..Default::default() }), "Restored 1 item");
     }
 
     #[test]
@@ -3934,21 +4044,7 @@ mod tests {
         let drive = pretend(Kind::Fixed, |_| Ok(()));
         let prog = Progress::default();
         let (dest, mut ask) = (d.join("dest"), |_: &Path, _: &Path| None);
-        let mut run = Run {
-            mv: true,
-            dest: &dest,
-            ask: &mut ask,
-            prog: &prog,
-            drive: drive.clone(),
-            stats: Stats::default(),
-            targets: vec![],
-            made: vec![],
-            names: HashSet::new(),
-            cleaned: HashSet::new(),
-            left: vec![],
-            reads: Reads::default(),
-            broken: false,
-        };
+        let mut run = Run::new(&dest, true, &mut ask, &prog, drive.clone());
         run.bring(&d.join("src/here.txt")).unwrap();
         run.merge(&d.join("src/mounted"), &far, 0).unwrap();
         assert!(run.finish());

@@ -18,12 +18,15 @@ use yggdrasil_trash::{drive_roots, drive_top, Asked, Bin};
 use crate::fileops::{self, items_word};
 use crate::flush::{self, Kind};
 use crate::places;
+use crate::undo::Binned;
 
 /// What became of things that were to go to the trash.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Trashed {
     /// The trashes they went to, and how many each took.
     pub taken: Vec<(PathBuf, usize)>,
+    /// What went there, to put it back ([`crate::undo`]).
+    pub items: Vec<Binned>,
     /// What no trash takes, by the reason. It is still where it was: the user is asked whether it is to go for good.
     pub refused: Vec<(NoTrash, Vec<Asked>)>,
     /// What stays, and why.
@@ -118,7 +121,11 @@ impl Trashed {
                 continue;
             }
             match way.bin.put(&from, name, &way.recorded.join(name)) {
-                Ok(()) => taken += 1,
+                Ok(item) => {
+                    taken += 1;
+                    let record = way.bin.record(&item).unwrap_or_default();
+                    self.items.push(Binned { item: way.root.join("files").join(item), record, place, out: false });
+                }
                 Err(e) if missing(&e) && from.meta(name).is_err_and(|e| missing(&e)) => {}
                 // the record needs a little room; deleting for good needs none
                 Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) => {
@@ -332,7 +339,10 @@ mod tests {
         // the same folder by a link: put back where it is, not where the link led
         symlink(t.0.join("home/docs"), t.0.join("home/link")).unwrap();
         let r = to_trash_on(&t, &[a.clone(), t.0.join("home/link/b.txt")], &t.home());
-        assert_eq!(r, Trashed { taken: vec![(t.home(), 2)], ..Default::default() });
+        let places: Vec<_> = r.items.iter().map(|b| (b.item.clone(), b.place.clone())).collect();
+        let files = t.home().join("files");
+        assert_eq!(places, [(files.join("a.txt"), a.clone()), (files.join("b.txt"), b.clone())], "where each lies and came from");
+        assert_eq!(Trashed { items: vec![], ..r }, Trashed { taken: vec![(t.home(), 2)], ..Default::default() });
         assert!(!a.exists() && !b.exists());
         assert_eq!(std::fs::metadata(t.home()).unwrap().permissions().mode() & 0o777, 0o700, "made for this user alone");
         assert_eq!(place_in(&t.home(), "b.txt"), b.to_str().unwrap());
@@ -349,7 +359,9 @@ mod tests {
         let items = [t.file("disk/docs/a.txt"), t.file("disk/b.txt")];
         let root = t.0.join("disk").join(format!(".Trash-{}", uid()));
         let r = to_trash_on(&t, &items, &t.home());
-        assert_eq!(r, Trashed { taken: vec![(root.clone(), 2)], ..Default::default() });
+        let places: Vec<_> = r.items.iter().map(|b| (b.item.clone(), b.place.clone())).collect();
+        assert_eq!(places, [(root.join("files/a.txt"), items[0].clone()), (root.join("files/b.txt"), items[1].clone())]);
+        assert_eq!(Trashed { items: vec![], ..r }, Trashed { taken: vec![(root.clone(), 2)], ..Default::default() });
         assert!(names(&t.0.join("home")).is_empty(), "nothing is put on the home folder's drive");
         assert_eq!((place_in(&root, "a.txt"), place_in(&root, "b.txt")), ("docs/a.txt".into(), "b.txt".into()));
         assert_eq!(elsewhere(&[t.0.join("disk")]), [Elsewhere { root: root.clone(), items: 2 }]);

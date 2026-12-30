@@ -238,8 +238,8 @@ impl Bin {
     /// Moves `name` out of the folder `from` into the trash. Its record says that it was at `original`, so that Minos can put it
     /// back under its whole name; in the trash a very long name is cut. On another drive than the home folder's `original` is the
     /// way from its top, as the specification has it: the drive can be mounted somewhere else tomorrow. Only within one drive, and
-    /// on btrfs within one subvolume: else it is an error (`EXDEV`) and nothing is moved.
-    pub fn put(&self, from: &Dir, name: &OsStr, original: &Path) -> io::Result<()> {
+    /// on btrfs within one subvolume: else it is an error (`EXDEV`) and nothing is moved. The name it has in the trash comes back.
+    pub fn put(&self, from: &Dir, name: &OsStr, original: &Path) -> io::Result<OsString> {
         let (Some(files), Some(info)) = (&self.files, &self.info) else { return Err(io::ErrorKind::NotFound.into()) };
         let record = record(original, now());
         for n in 1..=10_000 {
@@ -256,14 +256,14 @@ impl Bin {
                 r => r?,
             }
             match from.move_in(&turn, name, files, &item) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(item),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => drop(info.unlink(&kept, 0)),
                 Err(e) => {
                     // a drive can say that a move failed and have made it. The kernel can still answer for a name with what was there
                     // before, for a list it asks the drive
                     let listed = |dir: &Dir, name: &OsStr| dir.names().map(|all| all.iter().any(|n| n == name));
                     match listed(files, &item) {
-                        Ok(true) if listed(from, name).is_ok_and(|there| !there) => return Ok(()),
+                        Ok(true) if listed(from, name).is_ok_and(|there| !there) => return Ok(item),
                         Ok(false) if files.meta(&item).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) => {
                             let _ = info.unlink(&kept, 0);
                         }
