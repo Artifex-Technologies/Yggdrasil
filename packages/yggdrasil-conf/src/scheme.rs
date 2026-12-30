@@ -85,7 +85,7 @@ pub static SCHEMES: [Scheme; 4] = [
                 drive: [176, 180, 194],
                 green: [58, 158, 94],
                 amber: [201, 146, 58],
-                red: [180, 58, 69],
+                red: [232, 92, 106],
                 highlight: None,
             },
             Colours {
@@ -95,14 +95,14 @@ pub static SCHEMES: [Scheme; 4] = [
                 field: [255, 255, 255],
                 border: [214, 214, 224],
                 text: [28, 29, 36],
-                dim: [110, 113, 128],
+                dim: [100, 103, 118],
                 accent: None,
                 hover: [232, 232, 240],
                 row_alt: [244, 244, 248],
                 folder: [232, 178, 40],
                 file: [120, 126, 142],
                 drive: [110, 116, 132],
-                green: [46, 140, 80],
+                green: [35, 118, 64],
                 amber: [150, 90, 0],
                 red: [190, 50, 60],
                 highlight: None,
@@ -251,11 +251,10 @@ mod tests {
     use super::*;
     use crate::contrast::{ratio, text_on, LINES, STATUS};
 
-    /// Every pair that is drawn, in both styles. The usual colours are older than these levels in two places (the light style's dim
-    /// text and its green), which stay as they are.
+    /// Every pair that is drawn, in both styles.
     #[test]
     fn what_is_written_reads_in_every_scheme() {
-        for s in &SCHEMES[1..] {
+        for s in &SCHEMES {
             for dark in [true, false] {
                 let c = s.colours(dark);
                 let least = |what: &str, fore: Rgb, grounds: &[Rgb], level: f32| {
@@ -267,8 +266,11 @@ mod tests {
                 let grounds = [c.page, c.side, c.strip, c.field, c.row_alt, c.hover];
                 least("text", c.text, &grounds, 7.0);
                 least("dim text", c.dim, &grounds, 4.5);
-                least("the accent", c.accent.unwrap(), &grounds, LINES);
-                least("the highlight", c.highlight.unwrap(), &grounds, LINES);
+                // (the usual ones have the branding's)
+                for (what, own) in [("the accent", c.accent), ("the highlight", c.highlight)] {
+                    assert_eq!(own.is_none(), s.is_usual());
+                    own.into_iter().for_each(|own| least(what, own, &grounds, LINES));
+                }
                 least("a file's sign", c.file, &grounds, LINES);
                 least("amber words", c.amber, &grounds, STATUS);
                 least("green", c.green, &grounds, LINES);

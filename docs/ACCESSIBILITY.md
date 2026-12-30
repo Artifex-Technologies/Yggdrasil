@@ -107,6 +107,12 @@ cards, six accents, and the clock's pill drawn opaque black on a see-through bar
 `the_bar_follows_the_text_size_and_high_contrast` (42 pixels and a black pill, back to 28 as the file is written) and
 `the_lock_screen_follows_the_accounts_high_contrast`; the panel's idle test passes with them.
 
+**Colours in our apps** (without high contrast): in every colour scheme, light and dark, dim text and words in red and amber have
+at least 4.5:1 on each ground they stand on, and green marks and the installer's bar of steps 3:1. The red of a button that
+deletes is a darker one than the red of words in the usual dark colours, so that white reads on it. Proof:
+`words_and_marks_read_in_every_palette` (packages/yggdrasil-ui) and `what_is_written_reads_in_every_scheme`
+(packages/yggdrasil-conf).
+
 **Text over the wallpaper** (without high contrast): the bar, the dock and the taskbar let some of the picture through (31 % as they
 come). The thread that makes the wallpaper for a screen also notes how dark and how bright it is along each edge, in eight strips
 (packages/panel/src/under.rs, 3.4 ms at 3440 x 1440), and `shell::look` gives text and dim text 4.5:1 on the darkest and on the

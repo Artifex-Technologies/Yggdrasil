@@ -51,10 +51,10 @@ pub const LIGHT: Palette = Palette {
     strip_alt: (240, 240, 245),
     border: (214, 214, 224),
     text: (28, 29, 36),
-    dim: (110, 113, 128),
+    dim: (100, 103, 118),
     red: (190, 50, 60),
-    amber: (196, 130, 30),
-    green: (46, 140, 80),
+    amber: (150, 90, 0),
+    green: (35, 118, 64),
 };
 
 /// The palette of a colour scheme. Its red, amber and green are the usual ones, as much darker or lighter as they need on its ground:

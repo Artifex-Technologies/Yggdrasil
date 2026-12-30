@@ -25,7 +25,11 @@ pub struct Palette {
     pub drive: Color32,
     pub green: Color32,
     pub amber: Color32,
+    /// Words and marks in red.
     pub red: Color32,
+    /// The ground of a button that deletes. In the usual dark colours no one red is both light enough to be read there and dark enough
+    /// for white words on it, so this is another one (YGG-284).
+    pub red_fill: Color32,
     /// What is picked on a map or a chart, set apart from the accent (the time zone picker's chosen zone): orange unless the
     /// operating system's branding names one (`highlight = #rrggbb`).
     pub highlight: Color32,
@@ -85,7 +89,12 @@ impl Palette {
         self.bg.blend(self.accent.gamma_multiply(share))
     }
 
-    /// Text and marks that sit on `fill` (the accent, the red of a button that deletes): white or near-black, whichever stands out
+    /// A line or a bar that says something (a step not reached yet): the colour of the lines, as much stronger as it takes to be seen.
+    pub fn mark(&self) -> Color32 {
+        toward_contrast(self.border, &[self.bg, self.field], yggdrasil_conf::contrast::LINES)
+    }
+
+    /// Text and marks that sit on `fill` (the accent, `red_fill`): white or near-black, whichever stands out
     /// more; with high contrast, black or white.
     pub fn on(&self, fill: Color32) -> Color32 {
         if self.high_contrast {
@@ -219,6 +228,7 @@ fn high_contrast_palette(dark: bool) -> Palette {
         p.amber = Color32::from_rgb(140, 84, 0);
         p.red = Color32::from_rgb(176, 0, 20);
     }
+    p.red_fill = p.red;
     p
 }
 
@@ -267,6 +277,7 @@ fn base_palette(of: &Scheme, dark: bool) -> Palette {
         green: n(c.green),
         amber: n(c.amber),
         red: n(c.red),
+        red_fill: n(if dark && of.is_usual() { [180, 58, 69] } else { c.red }),
         highlight: c.highlight.map_or_else(|| highlight(dark), n),
         high_contrast: false,
     }
@@ -719,7 +730,7 @@ mod tests {
                 at(p.text, p.tab_active, STATUS, "the active tab's text");
                 at(p.amber_on_select(), p.select, STATUS, "amber on a selected row");
                 at(p.on_accent(), p.accent, STATUS, "text on the accent");
-                at(p.on(p.red), p.red, STATUS, "text on red");
+                at(p.on(p.red_fill), p.red_fill, STATUS, "text on red");
                 at(p.highlight, p.bg, LINES, "the highlight");
                 if accent.is_none() {
                     at(p.accent, p.bg, LINES, "the scheme's accent");
@@ -747,13 +758,13 @@ mod tests {
         for dark in [true, false] {
             for (accent, text) in [([124, 84, 214], Color32::WHITE), ([38, 162, 158], ink), ([255; 3], ink), ([0; 3], Color32::WHITE)] {
                 let p = palette_with(dark, Some(accent), false);
-                assert_eq!((p.on_accent(), p.on(p.red)), (text, Color32::WHITE), "{accent:?}");
-                assert!(contrast(p.on(p.red), p.red) >= yggdrasil_conf::contrast::STATUS);
+                assert_eq!((p.on_accent(), p.on(p.red_fill)), (text, Color32::WHITE), "{accent:?}");
+                assert!(contrast(p.on(p.red_fill), p.red_fill) >= yggdrasil_conf::contrast::STATUS);
                 let tile = p.tint(0.55);
                 assert!(tile.is_opaque() && tile != p.bg && contrast(p.on(tile), tile) >= 4.2, "{accent:?}, dark {dark}: {tile:?}");
             }
             let p = palette_with(dark, Some([124, 84, 214]), true);
-            assert!(contrast(p.on(p.red), p.red) >= yggdrasil_conf::contrast::TEXT);
+            assert!(contrast(p.on(p.red_fill), p.red_fill) >= yggdrasil_conf::contrast::TEXT);
         }
     }
 
@@ -776,6 +787,34 @@ mod tests {
         ] {
             let r = contrast(p.amber, back);
             assert!(r >= STATUS, "amber on {name} is {r:.2}:1");
+        }
+    }
+
+    /// YGG-284: words in every colour that has a meaning, and dim ones, on every ground, in every scheme and style; and what is more than
+    /// a line for looks.
+    #[test]
+    fn words_and_marks_read_in_every_palette() {
+        use super::*;
+        use yggdrasil_conf::contrast::{LINES, STATUS};
+        for (s, dark) in SCHEMES.iter().flat_map(|s| [(s, true), (s, false)]) {
+            for high in [false, true] {
+                let p = if high { palette_with(dark, None, true) } else { palette_of(s, dark, None) };
+                let grounds = [(p.bg, "bg"), (p.sidebar, "sidebar"), (p.strip, "strip"), (p.field, "field"), (p.row_alt, "row_alt")];
+                let mut pairs = vec![(p.on(p.red_fill), p.red_fill, "red_fill", "words", STATUS)];
+                for (ground, name) in grounds {
+                    pairs.extend(
+                        [(p.dim, "dim words"), (p.red, "red words"), (p.amber, "amber words")].map(|(c, w)| (c, ground, name, w, STATUS)),
+                    );
+                    pairs.push((p.green, ground, name, "green", LINES));
+                }
+                for (ground, name) in [(p.bg, "bg"), (p.field, "field")] {
+                    pairs.push((p.mark(), ground, name, "a mark", LINES));
+                }
+                for (c, ground, name, what, least) in pairs {
+                    let r = contrast(c, ground);
+                    assert!(r >= least, "{}, dark {dark}, high contrast {high}: {what} on {name} is {r:.2}:1", s.id);
+                }
+            }
         }
     }
 

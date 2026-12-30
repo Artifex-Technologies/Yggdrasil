@@ -911,7 +911,7 @@ impl Panel {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Remove").color(pal.on(pal.red))).fill(pal.red)).clicked() {
+                if ui.add(egui::Button::new(RichText::new("Remove").color(pal.on(pal.red_fill))).fill(pal.red_fill)).clicked() {
                     go = true;
                 }
                 if ui.button("Cancel").clicked() {
