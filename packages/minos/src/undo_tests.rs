@@ -334,6 +334,46 @@ fn while_a_name_is_typed_the_keys_are_the_fields() {
     });
 }
 
+/// YGG-729: a note with another name keeps its drawing, whatever the container says of itself, and a copy beside it gets one of its own.
+/// Its pictures stay, since its text names their folder.
+#[test]
+fn a_renamed_or_copied_note_has_its_drawing_and_so_it_goes_back() {
+    apart("a_renamed_or_copied_note_has_its_drawing_and_so_it_goes_back", |d| {
+        let mut w = Window::new(d);
+        let docs = w.home.join("Documents");
+        let trip = w.file("Documents/Trip.md", "![](Trip.assets/map.png)");
+        w.file("Documents/Trip.mtzy", "ink");
+        w.file("Documents/Trip.assets/map.png", "map");
+        let names =
+            |w: &Window| w.files().into_keys().filter(|n| n.starts_with("Documents/")).map(|n| n[10..].to_string()).collect::<Vec<_>>();
+        let rename = |w: &mut Window, from: &Path, to: &str| {
+            w.act(vec![Action::Rename(from.to_path_buf())]);
+            w.until("its name is open", |w| w.app.rename.is_some() && w.app.rename_unseen == 0);
+            w.press(egui::Key::A, egui::Modifiers::COMMAND | egui::Modifiers::CTRL);
+            w.draw(Default::default(), vec![egui::Event::Text(to.into())]);
+            w.press(egui::Key::Enter, Default::default());
+        };
+        w.there_and_back("Trip.md renamed to Japan.md", |w| {
+            rename(w, &trip, "Japan.md");
+            w.until("it is renamed", |w| w.tells("Renamed to Japan.md"));
+            assert_eq!(names(w), ["Japan.md", "Japan.md.mtzy", "Trip.assets", "Trip.assets/map.png"]);
+        });
+        w.there_and_back("2 items copied to Documents", |w| {
+            w.act(vec![Action::Copy(vec![trip.clone()]), Action::Paste(0)]);
+            let all = ["Trip (2).md", "Trip (2).md.mtzy", "Trip.assets", "Trip.assets/map.png", "Trip.md", "Trip.mtzy"];
+            w.until("it is copied", |w| names(w) == all);
+        });
+        // drawn on since it was renamed, and then its old name again
+        std::fs::remove_file(docs.join("Trip.mtzy")).unwrap();
+        rename(&mut w, &trip, "Japan.md");
+        w.until("it is renamed", |w| w.tells("Renamed to Japan.md"));
+        w.file("Documents/Japan.mtzy", "new ink");
+        w.undo();
+        w.until("it is back", |w| w.tells("Undone: Trip.md renamed to Japan.md"));
+        assert_eq!(names(&w), ["Trip.assets", "Trip.assets/map.png", "Trip.md", "Trip.md.mtzy"]);
+    });
+}
+
 #[test]
 fn several_are_renamed_by_one_rule_and_back() {
     apart("several_are_renamed_by_one_rule_and_back", |d| {
