@@ -2404,7 +2404,9 @@ impl App {
                 };
                 let c = ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 34.0)));
                 self.keyboard.take(Stop::Answer, &c);
-                let g = ui.add(egui::Button::new(RichText::new(label).color(pal.on(pal.red))).fill(pal.red).min_size(vec2(180.0, 34.0)));
+                let g = ui.add(
+                    egui::Button::new(RichText::new(label).color(pal.on(pal.red_fill))).fill(pal.red_fill).min_size(vec2(180.0, 34.0)),
+                );
                 (cancel, go) = (c.clicked(), g.clicked());
                 ui.ctx().data_mut(|d| d.insert_temp(width_id, g.rect.right() - c.rect.left()));
             });
@@ -2911,8 +2913,8 @@ impl App {
                         let k = ui.add(egui::Button::new("Keep installing").min_size(vec2(140.0, 34.0)));
                         self.keyboard.take(Stop::Answer, &k);
                         let s = ui.add(
-                            egui::Button::new(RichText::new("Stop and close").color(pal.on(pal.red)))
-                                .fill(pal.red)
+                            egui::Button::new(RichText::new("Stop and close").color(pal.on(pal.red_fill)))
+                                .fill(pal.red_fill)
                                 .min_size(vec2(140.0, 34.0)),
                         );
                         (keep, stop) = (k.clicked(), s.clicked());
@@ -3392,8 +3394,9 @@ impl App {
                 let wide = ((ui.available_width() - 16.0) / pages.len() as f32 - ui.spacing().item_spacing.x).min(44.0);
                 let bars = ui.horizontal(|ui| {
                     for (k, _) in pages.iter().enumerate() {
-                        let c = if k <= i { pal.accent } else { pal.border };
                         let (r, _) = ui.allocate_exact_size(vec2(wide, 4.0), egui::Sense::hover());
+                        // (told apart by more than their colour: those to come are thinner)
+                        let (r, c) = if k <= i { (r, pal.accent) } else { (r.shrink2(vec2(0.0, 1.0)), pal.mark()) };
                         ui.painter().rect_filled(r, CornerRadius::same(2), c);
                     }
                 });
@@ -3721,7 +3724,7 @@ impl App {
                         };
                         let no_installer = self.command.is_none() && !self.demo;
                         // Next on the right, Back beside it and before it for Tab and screen readers: Next's room is kept for it
-                        let text = egui::WidgetText::from(RichText::new(label).color(if last { pal.on(pal.red) } else { pal.on_accent() })).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+                        let text = egui::WidgetText::from(RichText::new(label).color(if last { pal.on(pal.red_fill) } else { pal.on_accent() })).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
                         let (_, room) = ui.allocate_space(vec2((text.size().x + 2.0 * ui.spacing().button_padding.x).max(110.0), 34.0));
                         if let Some(back) = self.prev_page(page) {
                             // not while the disk check runs: its answer belongs to the Disk page
@@ -3735,7 +3738,7 @@ impl App {
                                 go = Some(back);
                             }
                         }
-                        let next = egui::Button::new(text).fill(if last { pal.red } else { pal.accent }).min_size(room.size());
+                        let next = egui::Button::new(text).fill(if last { pal.red_fill } else { pal.accent }).min_size(room.size());
                         let ready = missing.is_none() && checking.is_none() && !no_installer;
                         let r = ui.new_child(egui::UiBuilder::new().max_rect(room)).add_enabled(ready, next);
                         // the networks are still being looked for: the first of them may yet come

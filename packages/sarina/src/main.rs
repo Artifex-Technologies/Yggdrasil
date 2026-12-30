@@ -267,7 +267,9 @@ impl App {
                 ui.label("Sarina's saved copy and its notes are deleted. This cannot be undone.");
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let delete = egui::Button::new(RichText::new("Delete").color(pal.on(pal.red))).fill(pal.red).min_size(vec2(90.0, 32.0));
+                    let delete = egui::Button::new(RichText::new("Delete").color(pal.on(pal.red_fill)))
+                        .fill(pal.red_fill)
+                        .min_size(vec2(90.0, 32.0));
                     if ui.add(delete).clicked() {
                         acts.push(Act::Delete(id.clone()));
                     }

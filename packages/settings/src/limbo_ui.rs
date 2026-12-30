@@ -1091,8 +1091,8 @@ fn trash_button(ui: &mut egui::Ui, pal: &Palette, name: &str, enabled: bool, arm
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
     let tip = format!("Remove {name}: press again to go on");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
-    ui.painter().rect_filled(rect, egui::CornerRadius::same(8), pal.red);
-    crate::icons::paint(ui.painter(), rect.shrink(6.0), Icon::Trash, pal.on(pal.red));
+    ui.painter().rect_filled(rect, egui::CornerRadius::same(8), pal.red_fill);
+    crate::icons::paint(ui.painter(), rect.shrink(6.0), Icon::Trash, pal.on(pal.red_fill));
     resp.on_hover_text(tip)
 }
 
