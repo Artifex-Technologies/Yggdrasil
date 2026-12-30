@@ -4,7 +4,7 @@ use super::undo_tests::{apart, Window};
 use super::*;
 
 impl Window {
-    fn moves(&mut self, at: egui::Pos2) {
+    pub fn moves(&mut self, at: egui::Pos2) {
         self.draw(Default::default(), vec![egui::Event::PointerMoved(at)]);
     }
 
@@ -29,7 +29,7 @@ impl Window {
     }
 
     /// Takes this file, by its name in the list, into the hand.
-    fn take(&mut self, name: &str) {
+    pub fn take(&mut self, name: &str) {
         let at = self.at(name);
         self.moves(at);
         self.button(at, true);
@@ -52,7 +52,7 @@ impl Window {
         p.tabs[p.active].dir()
     }
 
-    fn drop_at(&mut self, at: egui::Pos2) {
+    pub fn drop_at(&mut self, at: egui::Pos2) {
         self.moves(at);
         self.button(at, false);
     }

@@ -112,7 +112,7 @@ impl Window {
         self.words.iter().rfind(|(w, _)| w == words).unwrap_or_else(|| panic!("no {words}: {:?}", self.words)).1.center()
     }
 
-    fn click(&mut self, words: &str) {
+    pub fn click(&mut self, words: &str) {
         let at = self.at(words);
         // a click soon after another one would be a double click
         std::thread::sleep(Duration::from_millis(400));

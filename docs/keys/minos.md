@@ -22,7 +22,16 @@ files dragged in from another window, which can also be let go on the sidebar, a
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address. `minos --search TEXT` opens a window
 of its own with the home folder and everything in it searched for TEXT.
 
-**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename, also several at once (not in the trash), Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename, also several at once (not in the trash), Ctrl+D put in the drawer, Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+
+**The drawer** collects files from different folders. Ctrl+D, "Put in the drawer" in the right-click menu, or letting files go on it
+puts them there; while files are dragged and it is empty, a field at the bottom of the window shows where. It holds where the files
+are, not copies of them, and nothing moves for it. Browse on, then "Move here" or "Copy here" brings all of it into the open folder,
+in one step for Ctrl+Z. One item, or all of them by the word "Drawer", can also be dragged out to a folder. What was moved leaves the
+drawer, what was copied stays in it. A click on an item opens the folder it is in, its x takes it out, "Empty" takes out all; the
+files stay as they are. An item renamed or moved in this window is followed; one that is not there any more is crossed out and left
+behind. Each window has its own drawer, for as long as it is open; empty, it is not on the screen. Code: `src/drawer.rs`. Tests:
+`cargo test drawer` in packages/minos.
 
 **Undo:** Ctrl+Z takes back what was done last: moving, copying, renaming, a new file or folder, unpacking, deleting to the Trash and
 restoring from it. What was moved goes back to its place, what was copied or made goes to the Trash. The same two entries, with what

@@ -26,6 +26,8 @@ pub(crate) enum Opens {
     Tab(usize, usize),
     /// Nothing: it is the list of a folder that is open.
     Not,
+    /// Nothing: it is the drawer, which keeps them (drawer.rs).
+    Drawer,
 }
 
 /// A place on the screen that takes files into the folder `dest`.
@@ -97,6 +99,10 @@ impl App {
                 actions.push(Action::Move(p.0.clone(), s.dest.clone()));
             }
         }
+        if let (true, Some(p), Some(Opens::Drawer)) = (up, &ours, spot.map(|s| s.opens)) {
+            self.keep_in_drawer(ctx, p.0.clone());
+            self.springs.landed = true;
+        }
         if std::mem::take(&mut self.springs.landed) || actions.iter().any(|a| matches!(a, Action::Move(..))) {
             self.springs = Springs::default();
             return;
@@ -136,7 +142,7 @@ impl App {
 
     fn can_open(&self, s: &Spot, held: &[PathBuf]) -> bool {
         let pane = match s.opens {
-            Opens::Not => return false,
+            Opens::Not | Opens::Drawer => return false,
             Opens::Tab(p, i) => return self.panes[p].active != i,
             Opens::In(p) => p,
             Opens::InFocus => self.focus,

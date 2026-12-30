@@ -87,6 +87,7 @@ impl App {
             Ok(new) => {
                 let from = ways[0].from.clone();
                 self.st.rekey(&from, &new);
+                self.drawer.follow(&[Pair { from: from.clone(), to: new.clone() }]);
                 self.dirty = true;
                 self.stepped(&step, side, Some(Way::Move(vec![Pair { from: new, to: from }], vec![])), &[], false);
             }
@@ -125,6 +126,7 @@ impl App {
             let gone = move || moved.into_iter().filter(|(src, _)| !src.exists()).collect::<Vec<_>>();
             self.ask_drive(ctx, "", gone, |app, gone| {
                 gone.iter().for_each(|(src, new)| app.st.rekey(src, new));
+                app.drawer.follow(&gone.into_iter().map(|(from, to)| Pair { from, to }).collect::<Vec<_>>());
                 app.dirty = true;
             });
         }

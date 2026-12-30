@@ -266,6 +266,7 @@ impl App {
     /// Tags, colors and what is chosen follow the names.
     fn renamed(&mut self, done: &[Pair]) {
         self.st.rekey_all(done);
+        self.drawer.follow(done);
         self.dirty = true;
         let to: std::collections::HashMap<&PathBuf, &PathBuf> = done.iter().map(|w| (&w.from, &w.to)).collect();
         for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {

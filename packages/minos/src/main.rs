@@ -9,6 +9,9 @@ mod cloudside;
 #[cfg(test)]
 mod disk_tests;
 mod diskask;
+mod drawer;
+#[cfg(test)]
+mod drawer_tests;
 mod drivetrash;
 mod icons;
 mod refused;
@@ -51,7 +54,7 @@ use minos_core::search::{display_relative, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
-use minos_core::undo::{Deed, Journal, Side, Step};
+use minos_core::undo::{Deed, Journal, Pair, Side, Step};
 use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use springs::{Opens, Spot};
@@ -340,6 +343,12 @@ enum Action {
     Rename(PathBuf),
     /// Several at once, by a dialog.
     RenameSeveral(Vec<PathBuf>),
+    /// Into the drawer (drawer.rs).
+    IntoDrawer(Vec<PathBuf>),
+    OutOfDrawer(PathBuf),
+    EmptyDrawer,
+    /// All of it into the open folder, moved or copied.
+    FromDrawer(bool),
     Trash(Vec<PathBuf>),
     /// In the trash: Delete, its toolbar button and menu entry: asks, then deletes the items for good.
     DeleteForGood(Vec<PathBuf>),
@@ -1184,6 +1193,10 @@ fn entry_interact(
             }
         } else if ui.button("Move to trash").clicked() {
             actions.push(Action::Trash(targets.clone()));
+            ui.close();
+        }
+        if !in_bin && e.usage.is_none() && ui.button("Put in the drawer").on_hover_text("Ctrl+D").clicked() {
+            actions.push(Action::IntoDrawer(targets.clone()));
             ui.close();
         }
         if ui.button("Copy path").clicked() {
@@ -2729,6 +2742,7 @@ struct App {
     dnd_tried: bool,
     /// Folders that open when files are held over them.
     springs: springs::Springs,
+    drawer: drawer::Drawer,
     /// Where a drag from another window is hovering (logical pixels).
     ext_hover: Option<(f32, f32)>,
     /// The Properties dialog (YGG-169).
@@ -2896,6 +2910,7 @@ impl App {
             dnd: None,
             dnd_tried: false,
             springs: Default::default(),
+            drawer: Default::default(),
             ext_hover: None,
             props: None,
             cloud_drives: cloudside::CloudDrives::new(proton_added),
@@ -3033,7 +3048,9 @@ impl App {
             // known until they are let go
             let ours = dnd.dragging_out().then(|| dnd.out_paths());
             let may = |dest: &Path| ours.as_ref().is_none_or(|o| fileops::drop_allowed(o, dest));
-            if let Some(Spot { rect, .. }) = springs::spot_at(spots, pt).filter(|s| s.opens != Opens::Not && may(&s.dest)) {
+            if let Some(Spot { rect, .. }) =
+                springs::spot_at(spots, pt).filter(|s| s.opens == Opens::Drawer || s.opens != Opens::Not && may(&s.dest))
+            {
                 ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("minos-ext-hover"))).rect_stroke(
                     *rect,
                     6,
@@ -3045,6 +3062,11 @@ impl App {
         let width = ctx.content_rect().width();
         for (paths, at, moved) in dropped {
             let pt = pos2(at.0, at.1);
+            if springs::spot_at(spots, pt).is_some_and(|s| s.opens == Opens::Drawer) {
+                self.springs.landed = true;
+                self.keep_in_drawer(ctx, paths);
+                continue;
+            }
             let pane = if split && at.0 > width / 2.0 { 1 } else { focus };
             let dest =
                 springs::spot_at(spots, pt).map(|s| s.dest.clone()).unwrap_or_else(|| self.panes[pane].tabs[self.panes[pane].active].dir());
@@ -3515,6 +3537,8 @@ impl App {
                     for (src, new) in &gone {
                         app.st.rekey(src, new);
                     }
+                    let ways: Vec<_> = gone.into_iter().map(|(from, to)| Pair { from, to }).collect();
+                    app.drawer.moved(&ways);
                     app.dirty = true;
                 });
             }
@@ -3848,6 +3872,7 @@ impl App {
 
     fn reload_all(&mut self) {
         self.drive_trashes.changed = true;
+        self.drawer.again = true;
         self.read_disks();
         for p in &mut self.panes {
             p.reload(self.st.show_hidden, |_| true);
@@ -4326,6 +4351,10 @@ impl App {
                     self.let_go(ctx, paths, dest, mv, m.command && !m.shift);
                 }
                 Action::RenameSeveral(paths) => self.rename_several(ctx, paths),
+                Action::IntoDrawer(paths) => self.keep_in_drawer(ctx, paths),
+                Action::OutOfDrawer(path) => self.out_of_drawer(Some(&path)),
+                Action::EmptyDrawer => self.out_of_drawer(None),
+                Action::FromDrawer(mv) => self.bring_here(ctx, mv),
                 Action::Rename(path) if archive::inside(&path) => {
                     self.status = "Items inside an archive cannot be renamed".into();
                 }
@@ -4997,6 +5026,7 @@ impl eframe::App for App {
             if i == 0 || split {
                 p.ensure_watch(&ctx);
                 if p.poll_watch(hidden) {
+                    self.drawer.again = true;
                     ctx.request_repaint_after(Duration::from_millis(100));
                 }
             }
@@ -5237,6 +5267,9 @@ impl eframe::App for App {
                 } else if cmd(egui::Key::V) {
                     paste_req = Some(None);
                 }
+                if with_ctrl(i, egui::Key::D).is_some() && !sel.is_empty() && !in_bin {
+                    actions.push(Action::IntoDrawer(sel.clone()));
+                }
                 if i.key_pressed(egui::Key::F2) && !sel.is_empty() {
                     actions.push(Action::rename(sel.clone()));
                 }
@@ -5387,6 +5420,11 @@ impl eframe::App for App {
             }
         }
 
+        // back in this window: another program can have changed something
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) || std::mem::take(&mut self.drawer.again) {
+            self.look_in_drawer(&ctx);
+        }
+        self.drawer_bar(ui, &pal, &mut actions);
         if !self.st.sidebar_hidden {
             // the width it was last dragged to, kept for next time once the drag ends
             let shown = egui::Panel::left("sidebar")
@@ -5636,6 +5674,7 @@ impl eframe::App for App {
                         match renamed {
                             Ok(new) => {
                                 app.st.rekey(&path, &new);
+                                app.drawer.follow(&[Pair { from: path.clone(), to: new.clone() }]);
                                 app.dirty = true;
                                 app.status = format!("Renamed to {name}");
                                 app.journal.add(Deed::renamed(&path, &new));
@@ -5720,6 +5759,7 @@ impl eframe::App for App {
         self.poll_scrubs(&ctx);
         self.poll_strips(&ctx);
         self.poll_compress();
+        self.drawer_target(&ctx, &pal);
         let spots = springs::take_spots(&ctx);
         self.pump_dnd(&ctx, _frame, &spots);
         self.spring(&ctx, &spots, &mut actions);
