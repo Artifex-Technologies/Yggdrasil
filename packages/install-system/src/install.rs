@@ -559,6 +559,11 @@ pub fn console_keymap(layout: &str, variant: &str, root: &str) -> R<String> {
 /// A partition's use in the install: its device (a node sfdisk named, or the plan's own), mount point and file system to make.
 type Use = (Py, String, Option<String>);
 
+/// How long `timeout` lets the look at a FAT file system take, in seconds, and its exit code when it ended it. A sound EFI partition takes
+/// a few milliseconds, a sound one of 32 GB half a second.
+const FAT_LOOK: &str = "60";
+const TIMED_OUT: i32 = 124;
+
 const MKFS: [(&str, &[&str]); 5] = [
     ("btrfs", &["mkfs.btrfs", "-f", "-L"]),
     ("ext4", &["mkfs.ext4", "-F", "-L"]),
@@ -1014,10 +1019,31 @@ impl<'a> Ctx<'a> {
             if let Some(problem) = manual_fits(p, &choice, self.os.boot_loader)? {
                 return stop(problem);
             }
+            self.kept_fat_can_be_checked(p, &choice)?;
         }
         // Secure Boot's state, for the log (YGG-266): reported only, the install does the same either way
         let secure_boot = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
         self.say("INFO", secure_boot.words())
+    }
+
+    /// Whether the check that `format_and_mount` gives each FAT file system the plan keeps on the disk D comes to its end. On one kind of
+    /// damage it does not for hours (the name of a folder is there, its content is not, and what stood there before is taken for thousands
+    /// of names), and it cannot be ended there, as it may be writing. So the same check is made here without writing, which can be.
+    fn kept_fat_can_be_checked(&mut self, p: &Py, d: &Disk) -> R<()> {
+        for u in p.at("use").as_list().unwrap_or(&[]).iter().filter(|u| *u.at("format") == Py::None) {
+            let dev = u.at("part").as_str().unwrap_or("");
+            // (a number given twice keeps the last partition, as in `manual_fits`)
+            let kept = d.partitions.iter().rev().find(|q| q.path.as_str() == Some(dev));
+            if kept.is_none_or(|q| q.fstype.as_str() != Some("vfat")) {
+                continue;
+            }
+            if self.run(&strings(&["timeout", FAT_LOOK, "fsck.fat", "-n", dev]), None, false)?.code == TIMED_OUT {
+                return stop(format!(
+                    "the check of the file system on {dev} did not come to its end within a minute, so it is probably damaged. Nothing has been changed. Repair it from the system that uses it, choose another partition, or have this one formatted (what starts from it no longer does then)"
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn partition(&mut self, disk: &str) -> R<(String, String)> {
@@ -1276,7 +1302,8 @@ impl<'a> Ctx<'a> {
                     let kept = pycompat::strip(&self.capture(&["blkid", "-s", "TYPE", "-o", "value", &dev], true)?).to_string();
                     // The check that each start of the new system gives it (fstab's last field), before anything is written to it. On a
                     // FAT file system that a power cut has damaged, two files can have the same clusters, and the check cuts one of
-                    // them short: that must not be one that the install has written. (It ends with 1 for small things too.)
+                    // them short: that must not be one that the install has written. (It ends with 1 for small things too.) Step 1 has
+                    // seen that it comes to its end (`kept_fat_can_be_checked`).
                     if kept == "vfat" {
                         self.run(&strings(&["fsck.fat", "-a", &dev]), None, false)?;
                     }

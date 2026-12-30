@@ -296,7 +296,13 @@ fn beside_windows_the_boot_menu_starts_windows_from_its_efi_partition() {
     for (a, _) in &f.calls {
         assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
         if a.iter().any(|x| x == "/dev/vdz1") {
-            assert!(a[0] == "blkid" || a[..2] == ["fsck.fat", "-a"] || (a[0] == "mount" && a.len() == 3), "{a:?}");
+            assert!(
+                a[0] == "blkid"
+                    || a[..2] == ["fsck.fat", "-a"]
+                    || (a[0] == "timeout" && a[2..4] == ["fsck.fat", "-n"])
+                    || (a[0] == "mount" && a.len() == 3),
+                "{a:?}"
+            );
         }
         let own = if a[0] == "chroot" { &a[4..] } else { &a[..] };
         if own.iter().any(|x| x.contains("boot/efi")) && own[0] != "mount" && own[..2] != ["sync", "-f"] {
@@ -1388,6 +1394,7 @@ fn a_kept_fat_partition_is_checked_before_it_is_mounted() {
         f.disks[0].parts[2].fstype = "ext4".into();
         if code == 1 {
             f.fail.push(vec!["fsck.fat".into()]);
+            f.fail.push(vec!["timeout".into()]);
         }
         let p = manual_plan(&[(
             "use",
@@ -1399,7 +1406,7 @@ fn a_kept_fat_partition_is_checked_before_it_is_mounted() {
             let calls = f.calls.iter().map(|(a, _)| a).filter(|a| a.iter().any(|x| x == dev));
             calls.map(|a| a[0].as_str()).filter(|a| *a != "blkid").collect::<Vec<_>>()
         };
-        assert_eq!(on("/dev/vdz1"), ["fsck.fat", "mount"]);
+        assert_eq!(on("/dev/vdz1"), ["timeout", "fsck.fat", "mount"]);
         assert_eq!(on("/dev/vdz3"), ["mount"]);
         let fstab = live.read("etc/fstab");
         assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /boot/efi vfat umask=0077 0 2\n"), "{fstab}");
@@ -1408,7 +1415,38 @@ fn a_kept_fat_partition_is_checked_before_it_is_mounted() {
     let live = Live::new();
     let mut f = live.fake();
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
-    assert!(f.program_calls("fsck.fat").is_empty(), "made now");
+    assert!(f.program_calls("fsck.fat").is_empty() && f.program_calls("timeout").is_empty(), "made now");
+}
+
+/// YGG-721: where the file check of a kept FAT partition would not come to its end, the install stops in step 1, before anything on the
+/// disk changes, and the check that repairs is not begun. `--preflight` says the same before the window asks its question.
+#[test]
+fn a_kept_fat_partition_whose_check_does_not_end_stops_before_the_disk_changes() {
+    let live = Live::new();
+    let keep = |format: &str| {
+        let uses = format!(
+            r#"[{{"part": "/dev/vdz1", "mount": "/boot/efi", "format": {format}}}, {{"part": "new:r", "mount": "/", "format": "btrfs"}}]"#
+        );
+        manual_plan(&[("use", &uses)])
+    };
+    let damaged = || {
+        let mut f = live.fake();
+        f.disks[0] = Disk::windows("/dev/vdz");
+        f.ends = vec![(["timeout", "60", "fsck.fat", "-n", "/dev/vdz1"].map(String::from).to_vec(), 124)];
+        f
+    };
+    for args in [&[][..], &["--preflight"]] {
+        let mut f = damaged();
+        assert_eq!(live.run(&mut f, args, &keep("null")), 1, "{args:?}");
+        let said = f.out.last().unwrap();
+        assert!(said.contains("/dev/vdz1 did not come to its end within a minute") && said.contains("Nothing has been changed"), "{said}");
+        for program in ["fsck.fat", "mount", "sfdisk", "wipefs", "mkfs.btrfs", "mkfs.vfat"] {
+            assert!(f.program_calls(program).iter().all(|(a, _)| a[..2] == ["sfdisk", "-J"]), "{args:?} {program}");
+        }
+    }
+    // one that is formatted gets no check at all
+    let mut f = damaged();
+    assert_eq!(live.run(&mut f, &[], &keep("\"vfat\"")), 0, "{:?}", f.out);
 }
 
 /// YGG-468: without a mount namespace of its own the install stops at step 1, before anything on the disk changes.
@@ -3258,7 +3296,13 @@ fn with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_a
     for (a, _) in &f.calls {
         assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
         if a.iter().any(|x| x == "/dev/vdz1") {
-            assert!(a[0] == "blkid" || a[..2] == ["fsck.fat", "-a"] || (a[0] == "mount" && a.len() == 3), "{a:?}");
+            assert!(
+                a[0] == "blkid"
+                    || a[..2] == ["fsck.fat", "-a"]
+                    || (a[0] == "timeout" && a[2..4] == ["fsck.fat", "-n"])
+                    || (a[0] == "mount" && a.len() == 3),
+                "{a:?}"
+            );
         }
     }
     let windows: Vec<&String> = f.out.iter().filter(|l| l.contains("Windows")).collect();

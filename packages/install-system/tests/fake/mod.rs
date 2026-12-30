@@ -339,6 +339,8 @@ pub struct Fake {
     pub seen: Vec<(String, Option<String>)>,
     /// argv prefixes (inside the new system: the program's own argv) that print this on standard output and exit 0
     pub answers: Vec<(Vec<String>, String)>,
+    /// argv prefixes (as `answers`) that print nothing and exit with this
+    pub ends: Vec<(Vec<String>, i32)>,
     /// argv prefixes (as `answers`) that print this on standard output and on standard error, and exit 1
     pub fail_saying: Vec<(Vec<String>, &'static str, &'static str)>,
     /// what followed programs print (System::stream; inside the new system: the program's own argv); each then ends as `run`
@@ -485,6 +487,7 @@ impl Fake {
             during: vec![],
             seen: vec![],
             answers: vec![],
+            ends: vec![],
             fail_saying: vec![],
             prints: vec![],
             grub_files: false,
@@ -1103,6 +1106,9 @@ impl System for Fake {
         }
         if let Some((_, said)) = self.answers.iter().find(|(prefix, _)| own.starts_with(prefix)) {
             return Ok(out(0, said, ""));
+        }
+        if let Some((_, code)) = self.ends.iter().find(|(prefix, _)| own.starts_with(prefix)) {
+            return Ok(out(*code, "", ""));
         }
         let rest = &argv[1..];
         Ok(match argv[0].as_str() {
