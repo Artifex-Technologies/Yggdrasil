@@ -72,12 +72,13 @@ impl Out<'_> {
 pub const TOO_LARGE: &str = "it has more pixels than there is memory for";
 pub const UNKNOWN: &str = "this kind of picture is not known here";
 const DAMAGED: &str = "it is damaged";
+const RARE: &str = "it is of a rare kind that cannot be shown here";
 
 /// The reason in words for the person.
 fn why(e: image::ImageError) -> String {
     match e {
         image::ImageError::Limits(_) => TOO_LARGE,
-        image::ImageError::Unsupported(_) => "it is of a rare kind that cannot be shown here",
+        image::ImageError::Unsupported(_) => RARE,
         _ => DAMAGED,
     }
     .into()
@@ -89,6 +90,8 @@ pub fn decode(data: &[u8], fonts: Vec<Vec<u8>>, room: u64, to: &mut dyn Write) -
     let made = if is_jxl(data) {
         let d = jxl_oxide::integration::JxlDecoder::new(Cursor::new(data)).map_err(|_| DAMAGED)?;
         still(d, "JPEG XL", &mut out)?
+    } else if let Some(format) = heif(data) {
+        photo(data, format, &mut out)?
     } else if let Ok(format) = image::guess_format(data) {
         raster(data, format, &mut out)?
     } else if is_svg(data) {
@@ -106,6 +109,22 @@ pub fn decode(data: &[u8], fonts: Vec<Vec<u8>>, room: u64, to: &mut dyn Write) -
 
 fn is_jxl(data: &[u8]) -> bool {
     data.starts_with(&[0xff, 0x0a]) || data.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n")
+}
+
+/// "HEIC" or "AVIF", by the names of kinds at the beginning, or "HEIF" when they do not say which. A video can begin the same way and has
+/// none of these.
+fn heif(data: &[u8]) -> Option<&'static str> {
+    let [a, b, c, d, b'f', b't', b'y', b'p', ..] = *data else { return None };
+    let long = (u32::from_be_bytes([a, b, c, d]) as usize).min(data.len());
+    let kinds = data.get(8..long)?.as_chunks::<4>().0;
+    let one_of = |names: &[&[u8; 4]]| kinds.iter().any(|kind| names.contains(&kind));
+    [
+        (&[b"avif", b"avis"][..], "AVIF"),
+        (&[b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx"], "HEIC"),
+        (&[b"mif1", b"mif2", b"msf1"], "HEIF"),
+    ]
+    .iter()
+    .find_map(|(names, says)| one_of(names).then_some(*says))
 }
 
 /// TGA has no mark at its beginning: its first bytes have to make sense.
@@ -186,6 +205,36 @@ fn still(mut d: impl ImageDecoder, format: &str, out: &mut Out) -> Result<Made, 
     levels(img, format, clear, (w, h), turned, out)
 }
 
+/// HEIC and AVIF. What reads them turns the picture upright and makes its colors the screen's.
+fn photo(data: &[u8], format: &str, out: &mut Out) -> Result<Made, String> {
+    use heifer::Error;
+    let why = |e: Error| match e {
+        Error::LimitExceeded(_) => TOO_LARGE.to_string(),
+        Error::Unsupported(_) => RARE.into(),
+        _ => DAMAGED.into(),
+    };
+    // (one thread: the process has no other)
+    let options = heifer::Options::new()
+        .with_max_threads(1)
+        .with_max_pixels((out.room / 4).max(1))
+        .with_max_memory_bytes(out.room.saturating_mul(2).max(1))
+        .with_fallback_to_coded_color(true);
+    if let Some(times) = heifer::read_sequence(data).ok().flatten().filter(|s| s.frames.len() > 1) {
+        let all = heifer::decode_sequence_with_options(data, &options).map_err(why)?;
+        let ms = times.frames.iter().map(|f| (f.duration * 1000.0).round() as u32);
+        let size = (times.width, times.height);
+        return play(size, all.zip(ms).map(|(f, ms)| Ok((rgba(f.map_err(why)?)?, ms))), format, out);
+    }
+    let img = heifer::decode_srgb_rgba8(data, &options).map_err(why)?;
+    let (size, clear) = ((img.width, img.height), img.has_alpha);
+    levels(RgbaImage::from_raw(size.0, size.1, img.data).ok_or(DAMAGED)?, format, clear, size, Orientation::NoTransforms, out)
+}
+
+/// One picture of a moving HEIC or AVIF, with eight bits for each color.
+fn rgba(img: heifer::Image) -> Result<RgbaImage, String> {
+    RgbaImage::from_raw(img.width, img.height, img.to_rgba8()).ok_or(DAMAGED.into())
+}
+
 /// Writes the picture and its smaller copies.
 fn levels(mut img: RgbaImage, format: &str, clear: bool, (w, h): (u32, u32), turned: Orientation, out: &mut Out) -> Result<Made, String> {
     let clear = clear && multiply(&mut img);
@@ -203,30 +252,39 @@ fn levels(mut img: RgbaImage, format: &str, clear: bool, (w, h): (u32, u32), tur
     Ok(made)
 }
 
-fn moving<'a>((w, h): (u32, u32), d: impl AnimationDecoder<'a>, format: &str, out: &mut Out) -> Result<Made, String> {
+fn moving<'a>(size: (u32, u32), d: impl AnimationDecoder<'a>, format: &str, out: &mut Out) -> Result<Made, String> {
+    let frames = d.into_frames().map(|f| {
+        let f = f.map_err(why)?;
+        let (n, d) = f.delay().numer_denom_ms();
+        Ok((f.into_buffer(), n / d.max(1)))
+    });
+    play(size, frames, format, out)
+}
+
+/// The pictures of a moving one, each with its milliseconds.
+fn play(
+    (w, h): (u32, u32),
+    frames: impl Iterator<Item = Result<(RgbaImage, u32), String>>,
+    format: &str,
+    out: &mut Out,
+) -> Result<Made, String> {
     if !out.fits(w, h) {
         return Err(TOO_LARGE.into());
     }
     let mut made = Made { w, h, format: format.into(), ..Default::default() };
-    for f in d.into_frames() {
-        let f = match f {
+    for f in frames {
+        let (mut img, ms) = match f {
             Ok(f) => f,
             // what is whole of a damaged one is shown
             Err(_) if !made.frames.is_empty() => break,
-            Err(e) => return Err(why(e)),
+            Err(e) => return Err(e),
         };
-        if !out.fits(w, h) {
+        if !out.fits(img.width(), img.height()) {
             made.cut = true;
             break;
         }
-        let (n, d) = f.delay().numer_denom_ms();
-        let ms = match n / d.max(1) {
-            0..QUICKEST => USUAL,
-            ms => ms,
-        };
-        let mut img = f.into_buffer();
         made.clear |= multiply(&mut img);
-        made.frames.push(Frame { pixels: out.put(&img)?, ms });
+        made.frames.push(Frame { pixels: out.put(&img)?, ms: if ms < QUICKEST { USUAL } else { ms } });
     }
     match made.frames.len() {
         0 => Err("there is no picture in it".into()),
