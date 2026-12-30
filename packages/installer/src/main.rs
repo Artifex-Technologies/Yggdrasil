@@ -1298,7 +1298,7 @@ impl App {
             install_log: install_log.clone(),
             save_log: None,
             passwords: vec![],
-            net: network::Net::new(network::SYSTEM),
+            net: network::Net::new(if cfg!(test) { network::NOTHING } else { network::SYSTEM }),
             return_to: None,
             updates: updates::Updates::default(),
             // only when the OS asks for it (`prefetch = yes` in its installer integration): it runs the install program as root
