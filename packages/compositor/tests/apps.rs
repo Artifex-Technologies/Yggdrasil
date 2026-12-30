@@ -1826,6 +1826,63 @@ fn the_screensaver_shows_the_chosen_scene() {
     }
 }
 
+/// The login screen has the sticky and slow keys an account shared with it (YGG-689): a password typed one key at a time, and
+/// which modifier is held is said under the field.
+#[test]
+fn a_password_is_typed_at_the_login_screen_one_key_at_a_time() {
+    use std::io::{Read, Write};
+    let Some(bin) = program("YGGDRASIL_TEST_GREETER") else { return };
+    let _l = limit(120, "the login screen's keys");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let copy = comp.dir.join("accessibility.conf");
+    std::fs::write(&copy, "sticky_keys = yes\nslow_keys = 200\n").unwrap();
+    std::fs::set_permissions(&copy, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    // a stand-in for greetd: asks for the password, and hands on the answer
+    let sock = comp.dir.join("greetd.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let (tx, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok((mut s, _)) = listener.accept() else { return };
+        let mut read = |s: &mut std::os::unix::net::UnixStream| {
+            let mut len = [0u8; 4];
+            s.read_exact(&mut len).ok()?;
+            let mut body = vec![0u8; u32::from_ne_bytes(len) as usize];
+            s.read_exact(&mut body).ok()?;
+            String::from_utf8(body).ok()
+        };
+        let _ = read(&mut s);
+        let ask = r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password: "}"#;
+        let _ = s.write_all(&(ask.len() as u32).to_ne_bytes()).and_then(|_| s.write_all(ask.as_bytes()));
+        let _ = tx.send(read(&mut s).unwrap_or_default());
+    });
+    let nowhere = format!("unix:path={}/no-bus", comp.dir.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("DBUS_SYSTEM_BUS_ADDRESS", nowhere.as_str()),
+        ("YGGDRASIL_GREETER_USERS", "robin:Robin Reed"),
+        ("YGGDRASIL_GREETER_ACCESSIBILITY", copy.to_str().unwrap()),
+        ("GREETD_SOCK", sock.to_str().unwrap()),
+    ];
+    let mut p = App::start_with(&comp, &bin, None, &env, &[]);
+    wait_for(&comp, &mut p, 60, "it shows", |c| c.window("yggdrasil-greeter").is_some_and(|w| w.size.0 > 0));
+    comp.wait(20, "the keyboard", |c| c.focus().contains("yggdrasil-greeter"));
+    // each key held for longer than slow keys want, but for the brushed one
+    let press = |key: &str| {
+        comp.must(&format!("key-down {key}"));
+        std::thread::sleep(Duration::from_millis(400));
+        comp.must(&format!("key-up {key}"));
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    press("shift");
+    keep_shot(&comp.screenshot("HEADLESS-1"), "greeter-held");
+    comp.must("key x");
+    for key in ["a", "b", "shift", "shift", "c", "d", "Return"] {
+        press(key);
+    }
+    let got = answer.recv_timeout(Duration::from_secs(20)).expect("the password sent");
+    assert!(got.contains(r#""response":"AbCD""#), "{got}");
+}
+
 #[test]
 fn the_login_screen_ends_after_a_protocol_error() {
     ends_after_a_protocol_error("YGGDRASIL_TEST_GREETER", "yggdrasil-greeter", &[], 1);

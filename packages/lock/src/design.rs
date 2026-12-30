@@ -1377,7 +1377,7 @@ mod tests {
         }
         assert_eq!(readable_on_black((250, 250, 250, 255)), (250, 250, 250, 255), "bright enough already");
         assert_eq!(
-            Look::of(&yggdrasil_conf::greeter::Access { text_scale: 150, high_contrast: true }),
+            Look::of(&yggdrasil_conf::greeter::Access { text_scale: 150, high_contrast: true, ..Default::default() }),
             Look { text: 1.5, high_contrast: true, ..Look::default() }
         );
     }

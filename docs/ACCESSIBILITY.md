@@ -204,15 +204,18 @@ fails otherwise.
    every program and on the lock screen:
    - *Sticky keys:* Shift, Ctrl, Alt, AltGr or Super pressed and let go by itself counts for the next key or click. Pressed
      twice it stays until it is pressed again; Super pressed twice opens the start menu instead. Held with another key a modifier is an
-     ordinary one.
+     ordinary one. Which are held is said in the bottom left corner of every screen for as long as they are ("Shift", "Ctrl stays"),
+     over the lock screen too.
    - *Slow keys:* a key counts after it was held for the time set (300 ms, 100 to 1000). *Bounce keys:* the same key is not heard
      again within the time set after it was let go.
    - *Mouse keys:* while Num Lock is off, the number pad moves the pointer, faster the longer a key is held; 5 clicks, + clicks twice, 0
      holds the button, the point lets it go, and / * - choose the left, middle or right button.
    - *Mono audio:* WirePlumber's own setting for every output of a sound card or a Bluetooth headset.
 
-   Missing: nothing on the screen shows which modifiers are held; mouse keys need a number pad; none of the keys at the login
-   screen; the on-screen keyboard's keys go past them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
+   The login screen has sticky, slow and bounce keys once an account turned on "Use these at the login screen too"
+   ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)); the line under the field says which modifier is held.
+
+   Missing: mouse keys need a number pad, and the login screen has none; the on-screen keyboard's keys go past them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
    Accessibility); the window switcher's cards, a full screen game drawn opaque and the pointer itself are not magnified.
 8. **On-screen keyboard:** wvkbd (Agora's "On-screen keyboard") shows in tablet mode on a 2-in-1 while no keyboard is plugged in
    ([LAPTOP.md](LAPTOP.md), "Tablet mode and rotation"). The lock and login screens draw their own field, which wvkbd cannot type into, so

@@ -9,7 +9,7 @@
 //! An account without a picture gets its initials in the accent colour.
 //! With several screens the sign-in is on the main display only and the others are black (screens.rs); which one is main comes
 //! from the latest sign-in's choice, /var/lib/yggdrasil/greeter/display.conf (`YGGDRASIL_GREETER_DISPLAY` overrides the path,
-//! for tests), read strictly and only when root owns it. The text size and high contrast come from
+//! for tests), read strictly and only when root owns it. The text size, high contrast and sticky, slow and bounce keys come from
 //! /var/lib/yggdrasil/greeter/accessibility.conf (yggdrasil_conf::greeter: written by Settings > Accessibility's "Use these at
 //! the login screen too"), read as strictly.
 //! The on-screen keyboard (osk.rs, YGG-32): the button beside the field shows or hides a keyboard drawn here, whose keys a click
@@ -33,6 +33,7 @@ mod rain;
 mod readable;
 mod screens;
 mod state;
+mod typing;
 mod wall;
 
 use std::os::fd::AsFd;
@@ -40,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use calloop::channel::{channel, Event as ChanEvent, Sender};
 use calloop::timer::{TimeoutAction, Timer};
-use calloop::EventLoop;
+use calloop::{EventLoop, LoopHandle};
 use calloop_wayland_source::WaylandSource;
 use memmap2::MmapMut;
 use tiny_skia::Pixmap;
@@ -129,6 +130,8 @@ enum Black {
 
 struct App {
     qh: QueueHandle<App>,
+    /// The event loop: for the time a slow key is held.
+    handle: LoopHandle<'static, App>,
     conn: Connection,
     shm: WlShm,
     /// The full-screen window, black; over all the screens with cage.
@@ -145,7 +148,9 @@ struct App {
     main_choice: Option<yggdrasil_conf::display::MainDisplay>,
     size: (u32, u32),
     configured: bool,
-    xkb: Option<xkb::State>,
+    typing: Option<typing::Typing>,
+    /// Sticky, slow and bounce keys, from the same copy as `look`.
+    keys: yggdrasil_wm::input::Keys,
     /// Num Lock at the login screen: on as greeter.conf's `numlock` says (on unless it says off), so the number pad types
     /// digits, until the compositor's agrees or the Num Lock key is pressed
     numlock: NumLock,
@@ -396,22 +401,25 @@ impl Dispatch<WlKeyboard, ()> for App {
                 if let Ok(Some(km)) =
                     unsafe { xkb::Keymap::new_from_fd(&ctx, fd, size as usize, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS) }
                 {
-                    let mut state = xkb::State::new(&km);
-                    state.update_mask(0, 0, locked_with_numlock(&km, 0, &app.numlock), 0, 0, 0);
-                    app.xkb = Some(state);
+                    let mut typing = typing::Typing::new(&km, app.keys);
+                    typing.told(0, 0, locked_with_numlock(&km, 0, &app.numlock), 0);
+                    app.typing = Some(typing);
                 }
             }
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
-                if let Some(x) = &mut app.xkb {
-                    let km = x.get_keymap();
+                if let Some(t) = &mut app.typing {
+                    let km = t.state().get_keymap();
                     app.numlock.host_says(num_bit(&km).is_some_and(|bit| mods_locked & bit != 0));
                     let locked = locked_with_numlock(&km, mods_locked, &app.numlock);
-                    x.update_mask(mods_depressed, mods_latched, locked, 0, 0, group);
+                    t.told(mods_depressed, mods_latched, locked, group);
                 }
             }
-            wl_keyboard::Event::Key { time, key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => {
+            wl_keyboard::Event::Key { time, key, state: WEnum::Value(state), .. } => {
+                let Some(t) = &mut app.typing else { return };
+                let held = t.held();
+                let came = t.key(key, state == wl_keyboard::KeyState::Pressed, Instant::now());
                 app.made = Some(time);
-                app.key(key);
+                app.came(key, came, held);
                 app.made = None;
             }
             _ => {}
@@ -452,9 +460,29 @@ impl App {
         old
     }
 
-    fn key(&mut self, code: u32) {
-        let Some(x) = &self.xkb else { return };
-        let kc = xkb::Keycode::new(code + 8);
+    /// What came of a key (typing.rs); `held` is what was said of the modifiers held before it.
+    fn came(&mut self, key: u32, came: typing::Came, held: Option<String>) {
+        match came {
+            typing::Came::Pressed(code) => self.key(code),
+            typing::Came::Later(wait, n) => {
+                let _ = self.handle.insert_source(Timer::from_duration(wait), move |_, _, app| {
+                    if let Some(t) = &mut app.typing {
+                        let held = t.held();
+                        let came = t.waited(key, n);
+                        app.came(key, came, held);
+                    }
+                    TimeoutAction::Drop
+                });
+            }
+            typing::Came::Nothing => {}
+        }
+        if self.typing.as_ref().and_then(|t| t.held()) != held {
+            self.draw();
+        }
+    }
+
+    fn key(&mut self, kc: xkb::Keycode) {
+        let Some(x) = self.typing.as_ref().map(|t| t.state()) else { return };
         let p = match x.key_get_one_sym(kc).raw() {
             0xff7f => {
                 // Num_Lock: the compositor turns its own round and tells it in the modifiers that follow
@@ -758,11 +786,14 @@ impl App {
         let (time, date) = design::clock_text();
         let user = &self.users[self.sel];
         let asking = self.confirm.asking();
-        // the question of a power button, else what went wrong, else (nothing typed) the session and the keys; none beside a box, which
+        // the question of a power button, else the modifiers held for the next key, else what went wrong, else (nothing typed) the session and the keys; none beside a box, which
         // says all of its own and may lie over the line
+        let held = self.typing.as_ref().and_then(|t| t.held()).filter(|_| !self.busy);
         let (message, hint) = match asking {
             _ if self.confirm.notice().is_some() => (String::new(), false),
             Some(a) => (a.how_to_answer(), true),
+            // (whoever pressed one has read what went wrong)
+            None if held.is_some() => (held.unwrap_or_default(), true),
             None if !self.lock_state.message.is_empty() => (self.lock_state.message.clone(), false),
             None if self.lock_state.dots() == 0 => (hint_text(&self.sessions, self.sess_sel, self.users.len()), true),
             None => (String::new(), false),
@@ -994,7 +1025,7 @@ fn avatar_of(user: &str) -> Option<Pixmap> {
         .and_then(|p| design::load_picture(&p))
 }
 
-/// The login screen's copy of Settings > Accessibility, when there is one root wrote (else the usual look). The test build
+/// The login screen's copy of Settings > Accessibility, when there is one root wrote (else the usual look and keys). The test build
 /// reads `YGGDRASIL_GREETER_ACCESSIBILITY` instead, when set, owned by whoever runs it.
 fn accessibility() -> yggdrasil_conf::greeter::Access {
     use yggdrasil_conf::greeter::{load, SYSTEM_PATH};
@@ -1211,7 +1242,10 @@ fn main() {
     let (click_tx, clicks) = channel::<a11y::Clicked>();
     let a11y = a11y::A11y::new(a11y::Shown { window: "Sign in".into(), user: users[0].name.clone(), ..Default::default() }, Some(click_tx));
     let design = conf("design").and_then(|d| design::Design::parse(&d)).unwrap_or(design::Design::Split);
+    let mut event_loop: EventLoop<App> = EventLoop::try_new().unwrap_or_else(|_| die("no event loop"));
+    let access = accessibility();
     let mut app = App {
+        handle: event_loop.handle(),
         qh: qh.clone(),
         conn: conn.clone(),
         shm,
@@ -1225,7 +1259,13 @@ fn main() {
         main_choice,
         size: (1280, 720),
         configured: false,
-        xkb: None,
+        typing: None,
+        keys: yggdrasil_wm::input::Keys {
+            sticky: access.sticky_keys,
+            slow: access.slow_keys.map(u32::from),
+            bounce: access.bounce_keys.map(u32::from),
+            mouse: false,
+        },
         numlock: NumLock::new(conf("numlock").is_none_or(|v| !says_off(&v))),
         keyboard: None,
         pointer: None,
@@ -1252,7 +1292,7 @@ fn main() {
         fonts,
         design,
         characters: design.characters(design::accent(None)),
-        look: design::Look::of(&accessibility()),
+        look: design::Look::of(&access),
         wallpaper,
         walls: Default::default(),
         sessions,
@@ -1279,7 +1319,6 @@ fn main() {
     top.set_app_id("yggdrasil-greeter".into());
     top.set_fullscreen(None);
     app.surface.commit();
-    let mut event_loop: EventLoop<App> = EventLoop::try_new().unwrap_or_else(|_| die("no event loop"));
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle()).unwrap_or_else(|_| die("cannot watch the Wayland connection"));
     event_loop
         .handle()
