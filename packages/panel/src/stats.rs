@@ -650,6 +650,40 @@ pub fn key(k: &mut Key, m: &Model, speed: &str, on_tasks: bool) {
     k.add((&m.fylgja.stats, m.fylgja.top_ram, &m.apps, speed, (m.fylgja.task_manager, on_tasks)));
 }
 
+/// What the card shows, for a screen reader: which line it is, and what it says.
+pub fn reader_lines(m: &Model) -> Vec<(&'static str, String)> {
+    let (d, st) = (&m.fylgja, &m.fylgja.stats);
+    if !st.ready {
+        return vec![];
+    }
+    let [cpu, gpu, ram] = chip_texts(st).map(|c| c.join(", "));
+    let gpu = match &st.gpu {
+        Some(g) => format!("Graphics card {}%, {}, {gpu}", g.percent, g.name),
+        None => "No graphics data".into(),
+    };
+    let top = if d.top_ram { &st.top_ram } else { &st.top_cpu };
+    let top = top.iter().map(|a| {
+        let uses = if d.top_ram { fmt_mb(a.rss_mb) } else { format!("{:.0}%", a.cpu) };
+        format!("{} {uses}", app_name(m, &a.comm).0)
+    });
+    let speed = match d.speed.lock().map(|g| g.clone()).unwrap_or_default() {
+        Speed::Done { down_mbps, up_mbps, .. } => format!("{down_mbps:.0} Mbps down, {up_mbps:.0} Mbps up"),
+        Speed::Running(phase) => format!("measuring, {phase}"),
+        Speed::Failed(why) => why,
+        Speed::Idle => "not measured yet".into(),
+    };
+    vec![
+        ("cpu", format!("Processor {}%, {}, {cpu}", st.cpu_percent, st.cpu_name)),
+        ("gpu", gpu),
+        ("ram", format!("Memory {} of {} used, {ram}", fmt_mb(st.mem_used_mb), fmt_mb(st.mem_total_mb))),
+        ("disk", format!("{}: {} of {} GB used", st.disk_name, st.disk_used_gb, st.disk_total_gb)),
+        ("network", format!("Network: {} down, {} up", fmt_rate(st.down_bps), fmt_rate(st.up_bps))),
+        ("uptime", format!("Up for {}", fmt_uptime(st.uptime_s))),
+        ("top", format!("Top apps: {}", top.collect::<Vec<_>>().join(", "))),
+        ("speed", format!("Internet speed: {speed}")),
+    ]
+}
+
 /// What the card says of the speed test at `now`, all of it: another thread writes that.
 pub fn speed_words(m: &Model, now: Instant) -> String {
     let speed = m.fylgja.speed.lock().map(|g| g.clone()).unwrap_or_default();

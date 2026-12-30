@@ -1041,7 +1041,10 @@ pub fn level(m: &Model, who: &Slider) -> Option<u32> {
         Slider::Brightness => m.fylgja.quick.brightness,
         Slider::Master => snap.master.map(|(v, _)| v),
         Slider::App(id) => snap.apps.iter().find(|a| a.id == *id).map(|a| a.percent),
-        Slider::Night => None,
+        Slider::Night => {
+            use yggdrasil_conf::nightlight::{MAX_TEMP, MIN_TEMP};
+            Some((m.fylgja.night.temp.clamp(MIN_TEMP, MAX_TEMP) - MIN_TEMP) * 100 / (MAX_TEMP - MIN_TEMP))
+        }
     }
 }
 

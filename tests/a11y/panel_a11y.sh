@@ -128,8 +128,14 @@ mkdir -p "$W/home/Walls"
 printf 'title = The Castle\n' > "$W/home/Walls/b-test.txt"
 printf 'folder = %s\n' "$W/home/Walls" > "$W/home/.config/yggdrasil/wallpapers.conf"
 printf '%s\n' "$W/home/Walls/b-test.png" > "$W/home/.config/yggdrasil/wallpaper"
-# the bar: one add-on, the test's own, with a fixed text (nothing run)
-printf 'kind = bar-item\nname = Test add-on\ntext = 42\n' > "$W/addons/ygg-a11y-test.conf"
+# the bar: one add-on, the test's own, with a card; what is pressed there is only noted
+cat > "$W/card.json" << 'EOF'
+{"text": "42", "lines": [{"title": "This week", "value": "3 h", "note": "of 5"}], "help": "The test's own.",
+ "card": [{"buttons": [{"id": "go", "label": "Go on"}]}, {"field": {"id": "name", "hint": "Its name", "value": "Tea"}}]}
+EOF
+printf '#!/bin/sh\necho "$@" >> "%s"\n' "$W/pressed" > "$W/act"
+chmod +x "$W/act"
+printf 'kind = bar-item\nname = Test add-on\nfile = %s\nact = %s\n' "$W/card.json" "$W/act" > "$W/addons/ygg-a11y-test.conf"
 "${in_test[@]}" WAYLAND_DISPLAY="$sock" YGGDRASIL_PANEL_INPUT="$W/input" YGGDRASIL_PANEL_PROC="$W/proc" YGGDRASIL_PANEL_ADDONS="$W/addons" \
     YGGDRASIL_PANEL_FIXTURE="$repo/tests/screenshots/panel-fixture.json" YGGDRASIL_PANEL_SEEN_MS=3000 XDG_CURRENT_DESKTOP=Yggdrasil \
     "$panel" > "$W/panel.log" 2>&1 &
@@ -284,6 +290,55 @@ for _ in $(seq 50); do
 done
 check "the wallpaper in use says so" under 'list "Fylgja, Wallpaper"' 'list item "The Castle, current" - Wallpaper actions=click'
 check "another wallpaper does not" under 'list "Fylgja, Wallpaper"' 'list item "a-test" - Wallpaper actions=click'
+ctl key Escape > /dev/null
+
+# the other cards that hang open (YGG-26): the calendar, an add-on's card, and Fylgja's Controls and Power
+calendar() { under 'dialog "Calendar"' "$1"; }
+day() { grep -qxE "        list item \"$1\"" "$W/tree"; }
+month=$(date +'%B %Y') other=$(date -d "$(date +%Y-%m-15) +1 month" +'%B %Y')
+walk --press "Clock, $(sed -n 's/^      button "Clock, \([^"]*\)".*/\1/p' "$W/tree" | head -1)"
+check "a reader's click on the clock opens the calendar, a list of this month's days" tree_until calendar "list \"$month\""
+check "with today among them" day "$(date +'%A, %B %-d'), today"
+walk --press "Next month"
+check "a reader's click goes to the next month" tree_until calendar "list \"$other\""
+check "where no day is today" [ "$(grep -c ', today"' "$W/tree")" = 0 ]
+walk --press "Back to this month"
+check "and back" tree_until calendar "list \"$month\""
+ctl key Escape > /dev/null
+no_calendar() { ! grep -q 'dialog "Calendar"' "$W/tree"; }
+check "nothing of it once it is closed" tree_until no_calendar
+card() { under 'dialog "Test add-on"' "$1"; }
+walk --press "Test add-on, 42"
+check "an add-on's card with its values" tree_until card 'label "This week, 3 h, of 5"'
+check "its help" card "label \"The test's own.\""
+check "its field, with what is in it" card 'entry "Its name" actions=click'
+walk --press "Go on"
+noted() { grep -qxF "$1" "$W/pressed" 2> /dev/null; }
+for _ in $(seq 50); do noted go && break; sleep 0.1; done
+check "a reader's click on its button reaches the add-on" noted go
+walk --press "Its name"
+check "one on its field puts the typing there" focus_until 'entry "Its name"'
+ctl key s > /dev/null
+for _ in $(seq 50); do noted "name Teas" && break; sleep 0.1; done
+check "and what is typed reaches the add-on" noted "name Teas"
+ctl key Escape > /dev/null
+bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 0 > /dev/null
+controls() { under 'panel "Fylgja, Controls"' "$1"; }
+check "Fylgja's Controls: a tile with its state" tree_until controls 'button "Wi-Fi, on, connected to Example Home" - Turns Wi-Fi off actions=click'
+check "the volume" controls 'slider "Volume, 64%"'
+walk --press "Night Light's temperature"
+temperature() { grep -qE "^      slider \"Night Light's temperature, [0-9]+ kelvin\"" "$W/tree"; }
+check "a reader's click opens what is behind an arrow" tree_until temperature
+echo "What a screen reader finds of Fylgja's Controls:"
+sed -n '/^    panel "Fylgja, Controls"/,/^    [^ p]/p' "$W/tree"
+ctl key Escape > /dev/null # (the arrow's part first, then Fylgja)
+no_temperature() { ! temperature; }
+check "Escape closes that part" tree_until no_temperature
+ctl key Escape > /dev/null
+no_controls() { ! grep -q '"Fylgja, Controls"' "$W/tree"; }
+check "and then Fylgja" tree_until no_controls
+bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 5 > /dev/null
+check "Fylgja's Power, with its choices" tree_until under 'panel "Fylgja, Power"' 'button "Restart" actions=click'
 ctl key Escape > /dev/null
 
 # questions that wait for an answer, asked as the firewall does (YGG-516): each one's buttons are in the kept list for as long as

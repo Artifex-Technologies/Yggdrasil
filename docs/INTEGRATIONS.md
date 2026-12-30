@@ -230,6 +230,9 @@ The JSON may name an `"icon"` (an icon name, replacing the conf's while it does)
 redrawn by the panel every second while it is to be seen, so a countdown needs no program running every second. Its pill has the
 length of the widest digits and gets no shorter before that moment, so nothing beside it moves. A screen reader hears whole minutes.
 
+A screen reader is told the whole card, so every button, row and field needs a `label`, `title` or `hint` that says what it is without
+its icon. A field without a `hint` is only "Text".
+
 An operating system that shows its updates with a `file` item can count them there: `"packages": N`, how many packages are
 installed, updated or removed now, and `"done": M`, how many of them are, both whole numbers beside the other keys. A log-out,
 restart or shutdown that waits for the update ([PANEL.md](PANEL.md), "A restart while programs are updated") then says

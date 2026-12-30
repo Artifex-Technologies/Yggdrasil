@@ -127,7 +127,7 @@ and mono audio are switches there too (item 7 below).
 | Piece | Toolkit | Screen reader (AT-SPI) | Keyboard only | Notes |
 | --- | --- | --- | --- | --- |
 | Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.38 | **Yes** (YGG-229, YGG-234, above): the window by its title, egui's own widgets and what Settings and Minos draw by hand (rows that open a page, the on/off switches, Minos's files) by name and state | Tab and arrows work in egui widgets; Tab reaches the hand-drawn rows, switches and files too; in Settings, as in the installer, an open drop-down closes when Tab goes on from it | Settings and Minos checked over AT-SPI (`tests/a11y/settings_a11y.sh`); not with Orca |
-| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, the list behind its arrow, dock, start menu, pop-ups and kept notifications: yes (item 1); calendar, add-ons' cards and Fylgja's cards: no | Start menu, both styles: Super, typing, Tab and Shift+Tab, arrows, Enter, Escape ([keys](keys/panel.md)); a finger scrolls its lists. A question's buttons (Allow / Deny) and the carets of long texts in the notification list: Super+N, Down, arrows, Enter. The list behind the bar's arrow, once it is open: arrows, Tab, Home, End, Enter, Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
+| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | **Yes** (item 1): bar, the list behind its arrow, dock, start menu, pop-ups, kept notifications, the calendar, add-ons' cards and Fylgja | Start menu, both styles: Super, typing, Tab and Shift+Tab, arrows, Enter, Escape ([keys](keys/panel.md)); a finger scrolls its lists. A question's buttons (Allow / Deny) and the carets of long texts in the notification list: Super+N, Down, arrows, Enter. The list behind the bar's arrow, once it is open: arrows, Tab, Home, End, Enter, Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
 | Lock screen | custom (`yggdrasil-lock`) | **Yes**: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys | Password typing and Enter only | the account's own text size and high contrast; an on-screen keyboard of its own (item 8) |
 | Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes**: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92), the box that says what stands in the way of a restart as an alert with all of its words (YGG-558), and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
 | Calculator | egui | as above | as above | |
@@ -146,7 +146,7 @@ fails otherwise.
 
 1. **Screen readers and the panel:** the bar, dock, start menu, pop-ups and kept notifications are described to screen readers
    (`packages/panel/src/a11y.rs`, AccessKit over AT-SPI), Fylgja's section titles too (bar buttons; the arrow keys move the
-   reader's focus along them, YGG-215); the calendar, the add-ons' cards and Fylgja's cards are not. The start menu is a dialog
+   reader's focus along them, YGG-215). The start menu is a dialog
    (YGG-619): the search field, which says which app Enter opens, the pins and all apps as lists (in the Folders style the
    favorites, the folders and the open folder's apps), also what is scrolled out of sight, and the power button with its choices.
    The reader's focus is where the keys are, and a reader's click opens what it is on. The arrow of a
@@ -157,6 +157,13 @@ fails otherwise.
    field (a chat app's notification that takes a typed reply, docs/NOTIFICATIONS.md) is a text field, "Reply to APP", with the
    app's grey text as its description and a "Send reply" button; a reader's click on the field puts typing there (checked by a
    unit test of the tree, not with Orca).
+   The other cards that hang open are told whole (YGG-26, `packages/panel/src/told.rs`). The calendar is a dialog with today's date,
+   the buttons to the next and the previous month and back, and a list of the month's days. An add-on's card is a dialog under
+   its title: its lines and texts, its buttons, rows and tabs by name, a stepper as "Less" and "More" with what they change, and a
+   field as a text field with what is in it. A countdown is told in whole minutes. Fylgja's open section is a group, "Fylgja,
+   Controls" to "Fylgja, Power": the values it shows as text (all of Stats, for example), its switches with their state, its
+   sliders with their level. The small card with the music is "Now playing". What a reader's click opens has the keyboard, so
+   Escape closes it and a field can be typed in.
    The countdown before a restart, a shutdown or a sign-out (YGG-652) is an alert: the reader says at once how long it takes, that
    Escape cancels and that Enter does it now, says the time left again at 20 and 10 seconds, and has the focus on the button that
    Enter presses.
@@ -169,7 +176,8 @@ fails otherwise.
    reader's click on the list's own button (at once, where a mouse waits half a second) and by the keyboard with the reader's
    focus following, and the caret of a text longer than its row, pressed the same two ways, whose name says whether the whole text
    shows, and the arrow of a crowded bar: its number and its state, the list's rows by name, a reader's click on one, and the
-   reader's focus on the row that the keys reached. The panel under test reads only the test's integration files
+   reader's focus on the row that the keys reached; the calendar with its days and its months, a test add-on's card, pressed and
+   typed in by a reader's click, and Fylgja's Controls and Power. The panel under test reads only the test's integration files
    (`YGGDRASIL_PANEL_ADDONS`), never the computer's add-ons or its security monitor. With the panel's screen-reader support off (`YGGDRASIL_A11Y=off`) every check
    of the tree fails.
 2. **The lock screen speaks** (YGG-27; `packages/lock/src/a11y.rs`): a screen reader finds its window
