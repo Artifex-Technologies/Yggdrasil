@@ -424,6 +424,7 @@ impl App {
         }
         self.pen.pressed.clone_from(&self.pointed);
         if self.pen.tablet {
+            self.menus_see_press(self.pen.at);
             self.focus_at(self.pen.at, serial);
         }
     }

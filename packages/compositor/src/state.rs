@@ -322,6 +322,8 @@ pub struct App {
     pub loop_signal: LoopSignal,
     pub space: Space<Window>,
     pub popups: PopupManager,
+    /// The open menus that end with a press elsewhere, in the order they were opened (menus.rs).
+    pub menus: Vec<PopupSurface>,
     pub output: Output,
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -678,6 +680,8 @@ pub struct VirtualKeys {
     pub active: Option<smithay::input::keyboard::KeyboardSource>,
     /// The configured keymap, kept while a virtual keyboard's is in use.
     pub configured: Option<smithay::input::keyboard::KeymapFile>,
+    /// Every virtual keyboard there is, and the program it belongs to.
+    pub clients: Vec<(smithay::input::keyboard::KeyboardSource, ClientId)>,
 }
 
 impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for App {
@@ -707,7 +711,13 @@ impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for App {
                 self.vkeys.active = None;
                 self.virtual_keymap(&device);
             }
-            InputEvent::DeviceRemoved { device } if self.vkeys.active == Some(device.source()) => self.configured_keymap_back(),
+            InputEvent::DeviceAdded { device } => self.vkeys.clients.extend(device.client().map(|c| (device.source(), c.id()))),
+            InputEvent::DeviceRemoved { device } => {
+                self.vkeys.clients.retain(|(of, _)| *of != device.source());
+                if self.vkeys.active == Some(device.source()) {
+                    self.configured_keymap_back();
+                }
+            }
             _ => {}
         }
     }
@@ -878,6 +888,8 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
         }
     }
     fn leave(&self, seat: &Seat<App>, data: &mut App, serial: Serial) {
+        // (`focus_changed` is not called when nobody gets it)
+        data.menus_see_keyboard(None);
         let told = !self.going();
         match self {
             KbFocus::Wl(s) if told => smithay::input::keyboard::KeyboardTarget::leave(s, seat, data, serial),
@@ -1335,6 +1347,7 @@ impl App {
             loop_signal,
             space: Space::default(),
             popups: PopupManager::default(),
+            menus: vec![],
             output,
             compositor_state: CompositorState::new::<Self>(dh),
             xdg_shell_state: XdgShellState::new::<Self>(dh),
@@ -4489,6 +4502,9 @@ impl App {
                 return;
             }
         }
+        if state == ButtonState::Pressed && !pointer.is_grabbed() {
+            self.menus_see_press(self.pointer_location);
+        }
         if state == ButtonState::Pressed
             && !pointer.is_grabbed()
             && !self.locked
@@ -4866,7 +4882,9 @@ impl SeatHandler for App {
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             eprintln!("keyboard: to {}", self.describe_focus(focus.and_then(|f| f.surface()).as_ref()).replace('\t', " "));
         }
-        let client = focus.and_then(|f| f.surface()).and_then(|s| self.display_handle.get_client(s.id()).ok());
+        let surface = focus.and_then(|f| f.surface());
+        self.menus_see_keyboard(surface.as_ref());
+        let client = surface.and_then(|s| self.display_handle.get_client(s.id()).ok());
         smithay::wayland::selection::data_device::set_data_device_focus(&self.display_handle, seat, client.clone());
         smithay::wayland::selection::primary_selection::set_primary_focus(&self.display_handle, seat, client);
     }
@@ -5322,7 +5340,9 @@ impl XdgShellHandler for App {
         surface.with_pending_state(|s| s.geometry = geometry);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
-    fn grab(&mut self, _: PopupSurface, _: wl_seat::WlSeat, _: Serial) {}
+    fn grab(&mut self, surface: PopupSurface, _: wl_seat::WlSeat, _: Serial) {
+        self.menu_opened(surface);
+    }
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
         let geometry = self.menu_place(&surface, positioner);
         surface.with_pending_state(|s| {

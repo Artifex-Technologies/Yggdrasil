@@ -397,7 +397,7 @@ fn an_os_that_does_not_ask_gets_none() {
 // ------------------------------------------------ after the Install click: the updates into the new system
 
 const FOLDER: &str = "var/cache/yggdrasil-install-updates";
-const SU: [&str; 5] = ["unshare", "--net", "--pid", "--fork", "pacman"];
+const SU: [&str; 6] = ["unshare", "--net", "--pid", "--fork", "--kill-child", "pacman"];
 const UKI: &str = "boot/EFI/Linux/example-linux.efi";
 
 fn argv(a: &[&str]) -> Vec<String> {
@@ -760,4 +760,303 @@ fn a_medium_that_is_gone_is_said_before_the_disk_is_formatted() {
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 1);
     assert_eq!(count(&f, "mkfs.btrfs"), 1);
     assert!(f.out.iter().any(|l| l.contains("the install medium can no longer be read")), "{:?}", f.out);
+}
+
+// ------------------------------------------------ before the Install click: the updates go in while the person is at the pages
+
+/// The person clicks Install once a line beginning with `after` was said; the exit code.
+fn click_after(live: &Live, f: &mut Fake, full: &str, after: &str) -> i32 {
+    use std::io::Write;
+    let (said_tx, said_rx) = mpsc::channel();
+    f.on_said = Some((after.into(), said_tx));
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    window.write_all(format!("{}\n", first_part(full)).as_bytes()).unwrap();
+    let line = format!("{full}\n");
+    let person = std::thread::spawn(move || {
+        let said = said_rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok();
+        window.write_all(line.as_bytes()).unwrap();
+        said
+    });
+    let code = live.run_from(f, Box::new(ours));
+    assert!(person.join().unwrap(), "{after} was never said: {:?}", f.out);
+    code
+}
+
+fn at(f: &Fake, start: &str) -> usize {
+    f.out.iter().position(|l| l.starts_with(start)).unwrap_or_else(|| panic!("{start}: {:?}", f.out))
+}
+
+/// The calls of the updates' own pacman, from its operation on.
+fn updates_calls(f: &Fake) -> Vec<Vec<String>> {
+    f.program_calls("unshare").iter().map(|(a, _)| a[4 + SU.len()..].to_vec()).collect()
+}
+
+const FIREFOX: [(&str, &str); 2] = [("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\"")];
+
+/// They go in without anything of the person's choices, while `--updates` holds still; it goes on afterwards for what is chosen.
+/// The click then finds them in: no step 8 before it, and no second time.
+#[test]
+fn the_updates_go_in_before_the_click() {
+    for runs in [true, false] {
+        let (live, mut f) = ready(true);
+        f.beside_runs.store(runs, std::sync::atomic::Ordering::SeqCst);
+        f.during.push((argv(&SU), new_kernel_and_image));
+        assert_eq!(click_after(&live, &mut f, &plan_with(&FIREFOX), "UPDATES INSTALLED"), 0, "{:?}", f.out);
+        let calls = updates_calls(&f);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(!calls[0].iter().any(|a| a == "firefox"), "nothing chosen: {calls:?}");
+        assert!(at(&f, "READY") < at(&f, "UPDATES INSTALLED") && at(&f, "UPDATES INSTALLED") < at(&f, "STEP 8"), "{:?}", f.out);
+        // (the bar's beginning comes right before the step)
+        assert!(f.out[at(&f, "READY")..at(&f, "STEP 8") - 1].iter().all(|l| !l.starts_with("PROGRESS")), "{:?}", f.out);
+        assert!(!f.out.iter().any(|l| l.starts_with("PROGRESS") && l.contains("installing the updates")), "{:?}", f.out);
+        assert!(f.out.iter().any(|l| l.starts_with("PROGRESS") && l.ends_with("removing what was not chosen")), "{:?}", f.out);
+        assert_eq!(said(&f, "STEP 8").len(), 1);
+        // what was not chosen goes after the click only
+        let (update, removal) = (
+            f.calls.iter().position(|(a, _)| a.iter().any(|x| x == "-Su")).unwrap(),
+            f.calls.iter().position(|(a, _)| a.iter().any(|x| x == "-Rns")).unwrap(),
+        );
+        assert!(update < removal);
+        let told: Vec<String> = beside(&f).into_iter().filter(|e| ["told hold", "told go on"].contains(&e.as_str())).collect();
+        assert_eq!(told, if runs { vec!["told hold", "told go on"] } else { vec!["told go on"] });
+        assert!(!there(&live, FOLDER) && said(&f, "WARN").is_empty(), "{:?}", f.out);
+    }
+}
+
+/// The updates go in; the second time a browser alone, a while later: the images stay as the updates made them.
+fn updates_then_a_browser(target: &str) {
+    if !std::path::Path::new(target).join("usr/lib/modules/7.0-1-example").exists() {
+        return new_kernel_and_image(target);
+    }
+    // (should the system be made again, its folder of lists is a new one)
+    std::fs::remove_dir_all(format!("{target}/var/lib/pacman/sync")).unwrap();
+    let log = std::fs::read_to_string(format!("{target}/var/log/pacman.log")).unwrap();
+    write(target, "var/log/pacman.log", &format!("{log}[ALPM] transaction started\n"));
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    [UKI, "boot/initramfs-linux.img"].iter().for_each(|image| fake::set_time(&format!("{target}/{image}"), earlier));
+}
+
+/// What was chosen after they went in, and has been fetched since, goes in after the click. When that fails before the first
+/// change, the updates are in all the same, and the browser is fetched as ever; after it, the system is made again without
+/// them, and the window, which was told that they are in, hears of it.
+#[test]
+fn what_is_chosen_later_goes_in_after_the_click() {
+    for (fails, changed) in [(false, true), (true, false), (true, true)] {
+        let (live, mut f) = ready(true);
+        f.installed.retain(|p| p != "firefox");
+        if changed {
+            f.during.push((argv(&SU), updates_then_a_browser));
+        }
+        if fails {
+            let mut second = argv(&SU);
+            second.extend(argv(&["-Su", "--noconfirm", "--cachedir", &format!("/{FOLDER}/pkg"), "firefox"]));
+            f.fail_saying.push((second, "", "error: failed to commit transaction (conflicting files)\n"));
+        }
+        assert_eq!(click_after(&live, &mut f, &plan_with(&FIREFOX), "UPDATES INSTALLED"), 0, "{:?}", f.out);
+        let calls = updates_calls(&f);
+        assert_eq!(calls.iter().map(|c| c.iter().any(|a| a == "firefox")).collect::<Vec<_>>(), [false, true], "{calls:?}");
+        assert_eq!((said(&f, "UPDATES INSTALLED").len(), said(&f, "WARN").len()), (1, 0), "{:?}", f.out);
+        assert_eq!(said(&f, "UPDATES OFF they could not be installed: ").len(), usize::from(fails && changed), "{:?}", f.out);
+        assert_eq!(said(&f, "SAID what was chosen did not go in").len(), usize::from(fails && !changed), "{:?}", f.out);
+        let alone = f.program_calls("pacman").iter().any(|(a, _)| a.contains(&"-S".to_string()) && a.contains(&"firefox".to_string()));
+        assert_eq!(alone, fails);
+        let own_lists = f.out.contains(&"INFO package lists: the new system's own, fetched during the install".to_string());
+        assert_eq!(own_lists, !(fails && changed), "{:?}", f.out);
+        if !fails {
+            assert_eq!((count(&f, "mkfs.btrfs"), f.program_calls("mkinitcpio").len()), (1, 2), "made once, in step 7");
+        }
+        assert!(!there(&live, FOLDER));
+    }
+}
+
+/// A browser that the mirrors no longer have as the lists know it: the updates that did not go in do not come back with it
+/// unchecked, and once they are in, newer ones do not come over a metered connection.
+#[test]
+fn a_browser_does_not_bring_updates_after_they_were_tried() {
+    let old = "error: failed retrieving file 'firefox-1-1-any.pkg.tar.zst' from mirror.invalid : The requested URL returned error: 404\nerror: failed to commit transaction (failed to retrieve some files)\n";
+    for (went_in, metered) in [(true, true), (true, false), (false, false)] {
+        let (live, mut f) = ready(true);
+        live.dir.write(&format!("target/{FOLDER}/ready"), "monitor-git\n");
+        f.installed.retain(|p| p != "firefox");
+        f.answers.push((argv(&["busctl"]), if metered { "u 1\n" } else { "u 4\n" }.into()));
+        f.fail_saying.push((argv(&["pacman", "-S"]), "", old));
+        if !went_in {
+            f.during.push((argv(&SU), started));
+            f.fail_saying.push((argv(&SU), "", "error: failed to commit transaction (conflicting files)\n"));
+        }
+        let after = if went_in { "UPDATES INSTALLED" } else { "UPDATES OFF" };
+        assert_eq!(click_after(&live, &mut f, &plan_with(&FIREFOX), after), 0, "{:?}", f.out);
+        let brings = went_in && !metered;
+        assert_eq!(f.program_calls("pacman").iter().any(|(a, _)| a[5] == "-Syu"), brings, "{went_in} {metered}");
+        let why = if went_in {
+            "it may need newer updates, which are not installed (the connection is metered)"
+        } else {
+            "it may need the updates, which are not installed (they could not be installed)"
+        };
+        assert_eq!(
+            said(&f, "WARN could not install firefox: the download failed; ").iter().any(|l| l.contains(why)),
+            !brings,
+            "{:?}",
+            f.out
+        );
+        assert_eq!(said(&f, "UPDATES INSTALLED").is_empty(), !went_in, "{:?}", f.out);
+    }
+}
+
+/// The click while they go in: from then on it is step 8, with how far they are.
+#[test]
+fn a_click_while_they_go_in_shows_how_far_they_are() {
+    use std::io::Write;
+    let (live, mut f) = ready(true);
+    let full = plan_with(&FIREFOX);
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    window.write_all(format!("{}\n", first_part(&full)).as_bytes()).unwrap();
+    f.clicks = Some(("unshare".into(), window, full));
+    f.prints.push((
+        argv(&SU),
+        vec![(0, "Packages (2) a-2-1  b-2-1\n".into()), (0, "upgrading a...\n".into()), (9_000, "upgrading b...\n".into())],
+    ));
+    assert_eq!(live.run_from(&mut f, Box::new(ours)), 0, "{:?}", f.out);
+    assert_eq!((said(&f, "STEP 8").len(), updates_calls(&f).len()), (1, 1), "{:?}", f.out);
+    let (step, installed) = (at(&f, "STEP 8"), at(&f, "UPDATES INSTALLED"));
+    // the bar's place comes first: the window shows a step it knows no more of half done
+    assert!(f.out[step - 1].starts_with("PROGRESS 8 "), "{:?}", f.out);
+    assert!(step < installed && f.out[step..installed].iter().any(|l| l.contains("upgrading b (2 of 2)")), "{:?}", f.out);
+    // the bar never goes back
+    let bar: Vec<f64> = said(&f, "PROGRESS 8 ").iter().map(|l| l.split(' ').nth(2).unwrap().parse().unwrap()).collect();
+    assert!(bar.windows(2).all(|w| w[0] <= w[1]), "{bar:?}");
+}
+
+/// The click, or the window closing, while the system is made again without them: step 8 begins there, or the install stops.
+#[test]
+fn a_click_or_a_closed_window_while_the_system_is_made_again() {
+    use std::io::Write;
+    for clicks in [true, false] {
+        let (live, mut f) = ready(true);
+        let full = plan_with(&FIREFOX);
+        let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+        window.write_all(format!("{}\n", first_part(&full)).as_bytes()).unwrap();
+        f.during.push((argv(&SU), started));
+        f.fail_saying.push((argv(&SU), "", "error: failed to commit transaction (conflicting files)\n"));
+        // (without the click: an empty line, as a closed window gives)
+        f.clicks = Some(("mkfs.btrfs".into(), window, if clicks { full } else { String::new() }));
+        assert_eq!(live.run_from(&mut f, Box::new(ours)), i32::from(!clicks), "{:?}", f.out);
+        assert_eq!(count(&f, "mkfs.btrfs"), 2);
+        assert_eq!((said(&f, "STEP 8").len(), said(&f, "UPDATES OFF").len()), if clicks { (1, 1) } else { (0, 0) }, "{:?}", f.out);
+        if clicks {
+            assert!(at(&f, "STEP 8") < at(&f, "UPDATES OFF"), "{:?}", f.out);
+            let bar: Vec<f64> = said(&f, "PROGRESS 8 ").iter().map(|l| l.split(' ').nth(2).unwrap().parse().unwrap()).collect();
+            assert!(bar[0] > 0.0 && bar.windows(2).all(|w| w[0] <= w[1]), "{bar:?}");
+        } else {
+            assert!(f.out.last().unwrap().starts_with("ERROR stopped before the rest of the choices came"), "{:?}", f.out);
+        }
+    }
+}
+
+/// The window closed while they go in: pacman is ended, and nothing is set up a second time.
+#[test]
+fn closing_the_window_while_they_go_in_stops_the_install() {
+    use std::io::Write;
+    let (live, mut f) = ready(true);
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    window.write_all(format!("{}\n", first_part(&plan_with(&[]))).as_bytes()).unwrap();
+    f.hang_up = Some(("unshare".into(), window));
+    f.during.push((argv(&SU), started));
+    f.prints.push((argv(&SU), vec![(60_000, "upgrading a...\n".into())]));
+    assert_eq!(live.run_from(&mut f, Box::new(ours)), 1, "{:?}", f.out);
+    assert!(said(&f, "ERROR stopped before the rest of the choices came").len() == 1, "{:?}", f.out);
+    assert_eq!((count(&f, "mkfs.btrfs"), said(&f, "STEP 8").len(), said(&f, "UPDATES INSTALLED").len()), (1, 0, 0));
+    assert!(f.out_at.last().unwrap() - f.out_at[at(&f, "READY")] < 2_000, "pacman was not waited for: {:?}", f.out_at);
+    let events = beside(&f);
+    let (ended, off) = (events.iter().position(|e| e == "ended"), events.iter().rposition(|e| e == "umount"));
+    assert!(ended.is_some() && ended < off, "{events:?}");
+}
+
+/// Nothing of the updates goes onto an EFI partition that is kept as it is before the click.
+#[test]
+fn a_kept_efi_partition_has_them_wait_for_the_click() {
+    let (live, mut f) = ready(true);
+    f.disks[0] = Disk::windows("/dev/vdz");
+    let plan = sd_beside_windows();
+    let (tx, rx) = mpsc::channel();
+    f.on_ready = Some(tx);
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    use std::io::Write;
+    window.write_all(format!("{}\n", first_part(&plan)).as_bytes()).unwrap();
+    let person = std::thread::spawn(move || {
+        rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        window.write_all(format!("{plan}\n").as_bytes()).unwrap();
+    });
+    assert_eq!(live.run_from(&mut f, Box::new(ours)), 0, "{:?}", f.out);
+    person.join().unwrap();
+    assert!(at(&f, "STEP 8") < at(&f, "UPDATES INSTALLED"), "{:?}", f.out);
+}
+
+/// They cannot be installed: before the first change the system stays, after it the system is made again, both before the click.
+/// The window hears why, `--updates` has ended before the disk is touched, and the install goes on after the click.
+#[test]
+fn updates_that_fail_before_the_click() {
+    for changed in [false, true] {
+        let (live, mut f) = ready(true);
+        f.beside_runs.store(true, std::sync::atomic::Ordering::SeqCst);
+        if changed {
+            f.during.push((argv(&SU), started));
+        }
+        f.fail_saying.push((argv(&SU), "", "error: failed to commit transaction (invalid or corrupted package (PGP signature))\n"));
+        assert_eq!(click_after(&live, &mut f, &plan_with(&FIREFOX), "UPDATES OFF"), 0, "{:?}", f.out);
+        assert_eq!(said(&f, "UPDATES OFF"), ["UPDATES OFF they could not be installed: the signature check failed"]);
+        assert!(at(&f, "UPDATES OFF") < at(&f, "STEP 8") && said(&f, "WARN").is_empty(), "{:?}", f.out);
+        assert_eq!(count(&f, "mkfs.btrfs"), if changed { 2 } else { 1 });
+        assert_eq!((updates_calls(&f).len(), said(&f, "UPDATES INSTALLED").len()), (1, 0));
+        let events = beside(&f);
+        assert!(!events.contains(&"told go on".to_string()), "{events:?}");
+        let after = &events[events.iter().position(|e| e == "STEP 7").unwrap()..];
+        assert!(after.iter().position(|e| e == "ended") < after.iter().position(|e| e == "umount"), "{events:?}");
+        assert!(!there(&live, FOLDER));
+    }
+}
+
+/// `--updates` holds still when it is told to, between two batches or with all of them in, and goes on with what is chosen by
+/// then. Whatever becomes of that, the updates are in.
+#[test]
+fn it_holds_still_while_they_go_in() {
+    let monitor = || News::Choices(r#"{"browsers": ["vivaldi"], "extras": ["monitor"]}"#.into());
+    for (loading, fails) in [(false, false), (false, true), (true, false)] {
+        let live = Live::new();
+        std::fs::create_dir_all(format!("{}/var/lib/pacman/local", live.target())).unwrap();
+        let mut f = live.fake();
+        f.mirror.avail = 100 * GB;
+        let (tell, news) = mpsc::channel();
+        f.on_line.push(("UPDATES 4 4 416000000 416000000".into(), tell.clone(), vec![News::Whole]));
+        f.on_line.push(("UPDATES READY".into(), tell.clone(), vec![if loading { monitor() } else { News::Hold }]));
+        if loading {
+            // the browser or part chosen last is on its way
+            f.on_line.push(("UPDATES 3 4 21 30000021".into(), tell.clone(), vec![News::Hold]));
+        }
+        let held = format!("{}/{FOLDER}/held", live.target());
+        let gone = live.dir.path("target/mirrors-gone");
+        let install = std::thread::spawn(move || {
+            let from = std::time::Instant::now();
+            while !std::path::Path::new(&held).exists() {
+                assert!(from.elapsed().as_secs() < 20, "it never held still");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            tell.send(monitor()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::remove_file(&held).unwrap();
+            if fails {
+                std::fs::write(gone, "").unwrap();
+            }
+            tell.send(News::GoOn).unwrap();
+        });
+        let code = install_system::updates_with("{}", &live.env, live.host.clone(), &mut f, &news);
+        install.join().unwrap();
+        assert_eq!(code, if fails { 3 } else { 0 }, "{:?}", f.out);
+        assert_eq!(f.out.last().unwrap(), if fails { "UPDATES INSTALLED" } else { "UPDATES READY" }, "{:?}", f.out);
+        assert!(said(&f, "UPDATES OFF").is_empty(), "{:?}", f.out);
+        if !fails {
+            assert_eq!(live.read(&format!("{FOLDER}/ready")), "monitor-git\n");
+        }
+    }
 }

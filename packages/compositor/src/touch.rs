@@ -91,6 +91,7 @@ impl App {
             None => self.seat.add_touch(),
         };
         let serial = SERIAL_COUNTER.next_serial();
+        self.menus_see_press(pos);
         self.focus_at(pos, serial);
         let under = self.target_under(pos);
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {

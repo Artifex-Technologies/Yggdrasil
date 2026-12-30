@@ -8,8 +8,8 @@
 //! On its standard input come the choices (one line of JSON, as for `--prefetch`), then `whole` once the new system's own
 //! package database is whole (the end of step 6), and the choices again whenever the person changed them on a page: the
 //! install program passes them on (`told`). Then what they need more is fetched, too; until that is in, what was ready stays
-//! ready. When that input closes, it ends at once, whatever it is doing; so it also
-//! ends when the install is killed.
+//! ready. `hold` has it do nothing until `go on`: the updates go in meanwhile. When that input closes, it ends at once, whatever it
+//! is doing; so it also ends when the install is killed.
 //!
 //! What is fetched is what `pacman -Su` and the chosen packages would take, with fresh lists, in a private database in the new
 //! system's `FOLDER`: against the live system's list of installed packages while the copy runs, and against the new system's
@@ -24,8 +24,10 @@
 //! The window asks the person at the Install click whether to wait for them. A plan in one piece (`--unattended`) waits by itself,
 //! for at most WAIT_MS. It may say `"updates": false` (none are fetched) or `true` (also on a metered connection).
 //!
-//! When all are in and checked, they go into the new system as the first thing of step 8 (`Ctx::install_updates`): what was not
-//! chosen is removed, then one `pacman -Su` with the chosen browsers, without a network and in a process namespace. pacman
+//! When all are in and checked, they go into the new system: while the install waits for the Install click
+//! (`Ctx::updates_before_the_click`), or else as the first thing of step 8 (`Ctx::install_updates`). It is one `pacman -Su`,
+//! without a network and in a process namespace. What was not chosen is removed after the click only, and the chosen browsers
+//! come after it, too: in that one transaction, or when it is over, in a second one with nothing else. pacman
 //! checks everything before its first change; when it stops there, the system is as on the medium and the install goes on. It
 //! ends with 0 when one of its hooks fails, so each kernel's start-up image and the boot loader are looked at afterwards, and
 //! made once more by step 7's own code when they do not fit. When pacman breaks off in the middle, or they still do not fit,
@@ -38,8 +40,9 @@ use std::sync::mpsc::Receiver;
 
 use crate::conf::Loader;
 use crate::failure;
-use crate::install::{copy_keyring, stop, Ctx, Work};
+use crate::install::{copy_keyring, is_set, stop, Ctx, Work, CLOSED, FOLLOWED_STEP};
 use crate::prefetch::wanted;
+use crate::progress::Progress;
 use crate::py::{self, Fail, R};
 use crate::pyjson::{dict, Py};
 use crate::sys::Beside;
@@ -147,8 +150,12 @@ type Off = Option<&'static str>;
 
 /// In FOLDER, once everything is in and checked: the chosen packages among them, one a line.
 const READY: &str = "ready";
+/// In FOLDER, while `--updates` does nothing until it is told to go on: the updates are going in.
+const HELD: &str = "held";
 /// Until where the updates go in the followed step.
 const UPDATED: f64 = 0.5;
+/// With the updates in already: until where what was not chosen goes.
+const REMOVED: f64 = 0.1;
 /// When they broke off: until where steps 4 to 7 go the second time, by the time each took in a VM.
 const AGAIN: [f64; 4] = [0.51, 0.65, 0.74, 0.8];
 
@@ -159,14 +166,19 @@ pub enum News {
     Whole,
     /// The choices as they are now, a line of JSON.
     Choices(String),
+    /// The updates are to go in now: nothing may use the new system's package database until `GoOn`.
+    Hold,
+    /// They are in.
+    GoOn,
 }
 
 impl News {
     pub fn of(line: &str) -> News {
-        if line == "whole" {
-            News::Whole
-        } else {
-            News::Choices(line.into())
+        match line {
+            "whole" => News::Whole,
+            "hold" => News::Hold,
+            "go on" => News::GoOn,
+            _ => News::Choices(line.into()),
         }
     }
 }
@@ -239,6 +251,18 @@ impl Ctx<'_> {
     /// NetworkManager's word on the connection: 1 metered, 3 probably (2 and 4: not; without an answer: not).
     pub(crate) fn metered(&mut self) -> R<bool> {
         Ok(matches!(self.network_manager("Metered")?.as_str(), "u 1" | "u 3"))
+    }
+
+    /// Why a browser that cannot be had with the lists there are must not bring all the updates that newer lists have, if so:
+    /// they did not go in when the install tried, nobody asked for them ("Install now", an answer file), or they would come over
+    /// a metered connection.
+    pub(crate) fn updates_not_wanted(&mut self, p: &Py) -> R<Option<&'static str>> {
+        Ok(match p.at("updates") {
+            _ if self.updates_failed => Some("they could not be installed"),
+            Py::Bool(true) => None,
+            Py::Bool(false) => Some("as chosen"),
+            _ => self.metered()?.then_some("the connection is metered"),
+        })
     }
 
     /// Whether NetworkManager says that there is no network: 10 switched off, 20 not connected, 30 disconnecting.
@@ -351,7 +375,8 @@ impl Ctx<'_> {
         Ok(Fetched::All)
     }
 
-    fn updates_run(&mut self, mut choices: Py, dir: &str, news_in: &Receiver<News>) -> R<Off> {
+    /// `went_in`: set once the updates are in the new system.
+    fn updates_run(&mut self, mut choices: Py, dir: &str, news_in: &Receiver<News>, went_in: &mut bool) -> R<Off> {
         if self.sys.euid() != 0 {
             return Ok(Some("it needs root"));
         }
@@ -438,6 +463,25 @@ impl Ctx<'_> {
                             break;
                         }
                     }
+                    Some(News::Hold) => {
+                        py::write_text(&py::join(dir, HELD), "")?;
+                        loop {
+                            match news_in.recv() {
+                                Err(_) => return Ok(None),
+                                Ok(News::GoOn) => break,
+                                Ok(News::Choices(line)) => {
+                                    if let Ok(new) = crate::read_plan(line.as_bytes()) {
+                                        choices = new;
+                                    }
+                                }
+                                Ok(News::Whole | News::Hold) => {}
+                            }
+                        }
+                        // what is left to fetch is what was chosen, and the new system lacks
+                        *went_in = true;
+                        break;
+                    }
+                    Some(News::GoOn) => {}
                 }
             }
         }
@@ -446,8 +490,11 @@ impl Ctx<'_> {
     /// The whole --updates run (see the module's text); `news`: what comes on standard input later. The exit code.
     pub fn updates(&mut self, choices: Py, news: &Receiver<News>) -> R<i32> {
         let dir = format!("{}{FOLDER}", self.os.target);
-        let why = match self.updates_run(choices, &dir, news) {
+        let mut went_in = false;
+        let why = match self.updates_run(choices, &dir, news, &mut went_in) {
             Ok(None) => return Ok(0),
+            // only something chosen since is missing: the install fetches it itself
+            _ if went_in => return self.say("UPDATES", "INSTALLED").map(|()| 3),
             Ok(Some(why)) => why.to_string(),
             Err(Fail::Stop(m) | Fail::Crash(m)) => format!("unexpected: {m}"),
         };
@@ -510,15 +557,69 @@ impl Ctx<'_> {
         })
     }
 
-    /// Ends `--updates` and waits until everything it started is gone.
-    pub(crate) fn end_updates(&mut self) {
-        let running = lock(&self.fetching).take();
-        if let Some(mut running) = running {
-            running.end();
-            if !py::isfile(&self.t(&py::join(FOLDER, READY))) {
-                self.drop_updates();
+    /// The Install click has not come yet: once the updates are all in and checked, they go into the new system already. Nothing
+    /// that can still be chosen changes them; what was not chosen goes and what was comes after the click, as ever. `p` is the
+    /// plan's first part. Whether to look again.
+    pub(crate) fn updates_before_the_click(&mut self, p: &Py, work: &Work, secure_boot: bool) -> R<bool> {
+        // an EFI partition kept as it is may hold another system's start-up files: nothing of the updates before the click there
+        if !work.esp_formatted() {
+            return Ok(false);
+        }
+        let [ready, held] = [READY, HELD].map(|f| self.t(&py::join(FOLDER, f)));
+        {
+            let mut fetching = lock(&self.fetching);
+            let running = fetching.as_mut().and_then(|running| running.runs().then_some(running));
+            if !py::isfile(&ready) {
+                return Ok(running.is_some());
+            }
+            if let Some(running) = running {
+                if !py::isfile(&held) {
+                    if !std::mem::replace(&mut self.asked_to_hold, true) {
+                        running.tell("hold");
+                    }
+                    return Ok(true);
+                }
             }
         }
+        let mut base = crate::pyjson::Dict::default();
+        for (k, v) in p.as_dict().into_iter().flat_map(|p| p.iter()) {
+            if !["browsers", "default_browser", "extras"].contains(&k.as_str()) {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+        let base = Py::Dict(base);
+        self.early = true;
+        self.progress = Some(Progress::new(FOLLOWED_STEP, self.timing.now()));
+        self.updates_into_the_system(&base, work, secure_boot, true)?;
+        if self.synced {
+            // `ready` stays: what it names was fetched with the same lists, and can go in after the click
+            let _ = std::fs::remove_file(&held);
+            if let Some(running) = lock(&self.fetching).as_mut() {
+                running.tell("go on");
+            }
+        } else {
+            self.drop_updates();
+        }
+        // the click came meanwhile: step 8 goes on from here
+        if !self.shown()? {
+            self.early = false;
+            self.progress = None;
+            self.updates_share = 0.0;
+        }
+        Ok(false)
+    }
+
+    /// Ends `--updates` and waits until everything it started is gone; what is not complete is deleted.
+    pub(crate) fn end_updates(&mut self) {
+        if self.end_fetching() && !py::isfile(&self.t(&py::join(FOLDER, READY))) {
+            self.drop_updates();
+        }
+    }
+
+    /// The first half of that; whether it was there to be ended.
+    fn end_fetching(&mut self) -> bool {
+        let running = lock(&self.fetching).take();
+        running.map(|mut running| running.end()).is_some()
     }
 
     /// Deletes what was fetched.
@@ -529,18 +630,36 @@ impl Ctx<'_> {
         }
     }
 
-    /// The updates into the new system, all of them or none, when all are in and checked: as the first thing after the rest of
-    /// the choices came, while nothing of the person's is on the disk. pacman breaking off in the middle of its changes leaves a
-    /// mixture; then the system is made a second time, without them (`Ctx::new_system`). `secure_boot`: what step 7 decided.
+    /// The updates into the new system when they are all in and checked, as the first thing after the rest of the choices came.
+    /// When they went in before the click, only what was chosen since and has been fetched for it.
     pub(crate) fn install_updates(&mut self, p: &Py, work: &Work, secure_boot: bool) -> R<()> {
-        let Ok(ready) = py::read_text(&self.t(&py::join(FOLDER, READY))) else {
-            return Ok(());
-        };
-        self.stretch(UPDATED, "installing the updates")?;
-        let from = std::time::SystemTime::now();
+        if py::isfile(&self.t(&py::join(FOLDER, READY))) {
+            self.updates_into_the_system(p, work, secure_boot, false)?;
+            self.drop_updates();
+        }
+        Ok(())
+    }
+
+    /// All of them or none, while nothing of the person's is on the disk. pacman breaking off in the middle of its changes leaves
+    /// a mixture; then the system is made a second time, without them (`Ctx::new_system`). `secure_boot`: what step 7 decided.
+    /// `before_click`: the person is still at the pages.
+    fn updates_into_the_system(&mut self, p: &Py, work: &Work, secure_boot: bool, before_click: bool) -> R<()> {
+        let ready = py::read_text(&self.t(&py::join(FOLDER, READY)))?;
+        let already = self.synced;
+        let share = self.updates_share;
+        if already {
+            self.updates_stretch(REMOVED, "removing what was not chosen")?;
+        } else {
+            self.updates_stretch(UPDATED, "installing the updates")?;
+        }
+        // the images of the updates stay right when only what was chosen since comes in
+        let from = if already { std::time::UNIX_EPOCH } else { std::time::SystemTime::now() };
         // how long pacman's log is when the updates' own pacman starts (the removals before it write there too)
         let mut before = None;
         let took = self.timed("updates (pacman -Su)", |me| me.updates_transaction(p, &ready, &mut before));
+        if before_click && is_set(&self.hung_up) {
+            return stop(CLOSED);
+        }
         // pacman writes this line after its checks, right before the first change
         let started = before.is_some_and(|before| {
             let log = std::fs::read(self.t(PACMAN_LOG)).unwrap_or_default();
@@ -558,45 +677,66 @@ impl Ctx<'_> {
                     self.synced = true;
                     self.forget_used_prefetched();
                     self.keep_for_later(p)?;
-                    self.say("INFO", &format!("the updates are installed ({packages} packages)"))?;
-                    self.say("UPDATES", "INSTALLED")?;
+                    if packages > 0 || !already {
+                        self.say("INFO", &format!("the updates are installed ({packages} packages)"))?;
+                    }
+                    if !already {
+                        self.say("UPDATES", "INSTALLED")?;
+                    }
                     None
                 }
                 Err(Fail::Stop(m) | Fail::Crash(m)) => Some(m),
             },
             Took::None(why) => {
-                self.forget_update_lists();
+                self.end_fetching();
                 let _ = std::fs::remove_file(self.t("/var/lib/pacman/db.lck"));
-                self.not_updated(&why)?;
+                // the updates themselves are in; a chosen browser is fetched as if it had not been (set_up_browsers)
+                if already {
+                    self.say("SAID", &format!("what was chosen did not go in from the downloaded packages: {why}"))?;
+                } else {
+                    self.forget_update_lists();
+                    self.not_updated(&why, before_click)?;
+                }
                 None
             }
             Took::Some(why) => Some(why),
         };
-        self.updates_share = UPDATED;
         if let Some(why) = broke_off {
-            self.updates_share = 0.0;
-            self.timed("the system again, without the updates", |me| me.updates_broke_off(p, work, secure_boot))?;
-            self.updates_share = AGAIN[3];
-            self.not_updated(&why)?;
+            self.end_fetching();
+            self.synced = false;
+            self.updates_share = share;
+            let again = self.timed("the system again, without the updates", |me| me.updates_broke_off(p, work, secure_boot));
+            if before_click && is_set(&self.hung_up) {
+                return stop(CLOSED);
+            }
+            again?;
+            self.updates_share = share + (1.0 - share) * AGAIN[3];
+            self.not_updated(&why, before_click || already)?;
         }
-        self.drop_updates();
         Ok(())
     }
 
-    fn not_updated(&mut self, why: &str) -> R<()> {
+    /// A part of the step begins, `part` of what is left of it; what comes after it has the rest.
+    fn updates_stretch(&mut self, part: f64, text: &str) -> R<()> {
+        self.stretch(part, text)?;
+        self.updates_share += (1.0 - self.updates_share) * part;
+        Ok(())
+    }
+
+    /// `window`: the window has to know (the pages are still open, or it was told that they are in), and says it on its last page.
+    fn not_updated(&mut self, why: &str, window: bool) -> R<()> {
+        self.updates_failed = true;
+        if window {
+            return self.say("UPDATES", &format!("OFF they could not be installed: {why}"));
+        }
         self.say(
             "WARN",
             &format!("the updates could not be installed: {why}; the system is as on the install medium, update it after the first start"),
         )
     }
 
-    /// The one transaction: what was not chosen goes first, then `pacman -Su` with the packages on the disk and no network.
-    /// How many packages it installed, or why it failed. `log`: how long pacman's log was right before it.
-    fn updates_transaction(&mut self, p: &Py, ready: &str, log: &mut Option<usize>) -> R<usize> {
-        let browsers = self.remove_what_was_not_chosen(p)?;
-        let have = self.installed_of(&browsers, true)?;
-        let names = browsers.into_iter().filter(|b| !have.contains(b) && ready.lines().any(|r| r == b));
-        // the fetched lists, and the keyring with the new keys
+    /// The fetched lists into the new system, and the keyring with the new keys.
+    fn updates_lists(&mut self) -> R<()> {
         let (from, to) = (self.t(&format!("{FOLDER}/db/sync")), self.t("/var/lib/pacman/sync"));
         py::makedirs(&to)?;
         for f in py::listdir(&from)?.into_iter().filter(|f| f.ends_with(".db") || f.ends_with(".db.sig")) {
@@ -604,11 +744,30 @@ impl Ctx<'_> {
             yggdrasil_updates::copy_list(py::join(&from, &f), &list).map_err(|e| py::oserror(&e, &f))?;
             self.copied_lists.push(list);
         }
-        self.place_keyring(&py::join(&self.host.updates, "gnupg"))?;
+        self.place_keyring(&py::join(&self.host.updates, "gnupg"))
+    }
+
+    /// The one transaction: what was not chosen goes first, then `pacman -Su` with the packages on the disk and no network.
+    /// How many packages it installed, or why it failed. `log`: how long pacman's log was right before it.
+    fn updates_transaction(&mut self, p: &Py, ready: &str, log: &mut Option<usize>) -> R<usize> {
+        let browsers = self.remove_what_was_not_chosen(p)?;
+        let have = self.installed_of(&browsers, true)?;
+        let names: Vec<String> = browsers.into_iter().filter(|b| !have.contains(b) && ready.lines().any(|r| r == b)).collect();
+        if self.synced {
+            // the lists and the keyring are in since the updates
+            if names.is_empty() {
+                return Ok(0);
+            }
+            self.updates_stretch(UPDATED, "installing what you chose")?;
+        } else {
+            self.updates_lists()?;
+        }
         // without a network namespace's connections it can load nothing; whatever it or a hook leaves running ends with it
         let pkg = format!("{FOLDER}/pkg");
         let mut argv: Vec<String> =
-            ["unshare", "--net", "--pid", "--fork", "pacman", "-Su", "--noconfirm", "--cachedir", &pkg].map(String::from).to_vec();
+            ["unshare", "--net", "--pid", "--fork", "--kill-child", "pacman", "-Su", "--noconfirm", "--cachedir", &pkg]
+                .map(String::from)
+                .to_vec();
         argv.extend(names);
         *log = Some(file_length(&self.t(PACMAN_LOG)).unwrap_or(0) as usize);
         let r = self.inside(&argv, None, false)?;
@@ -721,6 +880,9 @@ impl Ctx<'_> {
 
     /// Step `n` (4 to 7) begins a second time: a stretch of the step the window is in.
     pub(crate) fn again(&mut self, n: usize) -> R<()> {
+        if is_set(&self.hung_up) {
+            return stop(CLOSED);
+        }
         self.stretch(AGAIN[n - 4], "the updates could not be installed; setting up the system without them")
     }
 

@@ -140,7 +140,7 @@ integration file and
 | `min_size_gb` | the smallest disk | 30 |
 | `browsers`, `extras` | the lists for the Browsers and optional-parts pages (below; the window reads them too) | no such page |
 | `prefetch` | `yes`: the window runs `COMMAND --prefetch` (with pkexec) while the person chooses, once online (below) | nothing is fetched beforehand |
-| `updates` | `yes`: while the install goes on, the updates since the medium was made are fetched onto the new disk (below) and installed after the Install click when all of them are in | no updates are fetched |
+| `updates` | `yes`: while the install goes on, the updates since the medium was made are fetched onto the new disk (below) and installed as soon as all of them are in, or not at all | no updates are fetched |
 | `check_medium` | `yes`: the window runs `COMMAND --check-medium` (with pkexec) as it opens: the medium's image is read and checked while the person chooses (below) | the medium is not checked |
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
@@ -700,18 +700,19 @@ yet.
   system's `/var/cache/pacman/pkg` before its own pacman runs, which takes them (checking each signature, as always) instead
   of downloading them again.
 - `COMMAND --updates` is started by the install itself (when the integration says `updates = yes`), once the new system's file
-  systems are mounted at the end of step 4, and ended before step 8 or before a stopped install unmounts the disk. It fetches
+  systems are mounted at the end of step 4, and ended at the Install click or before a stopped install unmounts the disk. It fetches
   what `pacman -Su` and the chosen packages would take, with fresh lists, under `nice -n 19 ionice -c 3`, into the new
   system's `/var/cache/yggdrasil-install-updates`, with a private database and pacman.conf beside the packages and a private
   copy of the live system's keyring in `/run/yggdrasil-install/updates`. What is not complete by the Install click
-  is deleted.
+  is deleted, unless an earlier set is ready: then that one goes in.
   - Its standard input has the choices on the first line, as for `--prefetch`, and a second line once step 6 is done: from then
     on the list is worked out against the new system's own package database, without what step 6 removed. When its standard
     input closes, it ends at once. A later line may have the choices again: the browsers and optional parts are chosen after the
     Disk page. The window sends them to the install as `{"stage": "choices", "browsers": [...], "extras": [...]}` before the
     whole plan, but only once the install has said an `UPDATES` line, so an older install program never gets a line it does not
     know. What they need more is fetched, too; meanwhile the updates that were ready stay ready. What `--prefetch` had already
-    fetched is used, and the window does not run it while the updates are fetched.
+    fetched is used, and the window does not run it while the updates are fetched. `hold` has it do nothing (it says so with the
+    file `held` beside the packages) until `go on`: meanwhile the updates go in.
   - It runs in a process namespace of its own (`unshare --pid`). pacman's downloader and gpg-agent go on after a pacman that is
     ended, and would keep the new disk busy; in the namespace they end with it.
   - The keyring packages come first, and their keys go into the private keyring: a package signed with a key newer than the
@@ -729,10 +730,16 @@ yet.
     Done page says in one line whether they are in. `--demo summary-updates` and `summary-updates-waiting` show the question.
     Tests: `the_install_click_waits_for_updates_only_when_it_is_asked_to`, `enter_never_skips_the_updates`,
     `choices_made_later_are_fetched_too`.
-  - After `UPDATES READY` the updates go into the new system as the first thing of step 8. What was not chosen is removed, then
-    one `pacman -Su` runs in the new system with the chosen browsers, the fetched lists and the private keyring, in an empty
-    network namespace: all of the updates or none. The packages of chosen optional parts, which are installed at the first
-    login, stay in pacman's cache; the rest is deleted.
+  - After `UPDATES READY` the updates go into the new system: one `pacman -Su` with the fetched lists and the private keyring, in
+    an empty network namespace, all of them or none. When the person is still at the pages after step 7, that happens at once,
+    and the Install click has half a minute less to wait for. It takes nothing that can still be chosen: no browser is removed
+    or added. The Summary then says that the updates are installed already. A click in the middle of it begins step 8 there, with
+    how far it is; closing the window ends pacman and the install stops, as it does while it waits. On an EFI partition that is
+    kept as it is, the updates wait for the click: their start-up files would lie beside another system's.
+  - After the click, what was not chosen is removed, and the chosen browsers go in: with the updates when these are not in yet,
+    else by a second `pacman -Su` with the same lists and nothing but the browsers fetched since. A browser that is not there
+    yet, or whose packages do not go in, is downloaded as without updates. The packages of chosen optional parts, which are
+    installed at the first login, stay in pacman's cache; the rest is deleted.
   - Afterwards every kernel's start-up image is checked: its kernel copy is the installed kernel, the image was made after the
     update, and a unified kernel image names that kernel's version (`.uname`). So is systemd-boot on an EFI partition made by
     this install, or GRUB's modules. pacman ends with 0 when one of its hooks fails, so its exit code says nothing about them.
@@ -740,9 +747,15 @@ yet.
   - When pacman stops before its first change, the install goes on with the system as it is on the medium. When it breaks off
     after that, or the start-up files still do not fit, the new system is unmounted and steps 4 to 7 run again without the
     updates, with the partitions, the open encryption and the Secure Boot decision of the first time; an EFI partition that is
-    kept stays as it is. Either way one `WARN` line says that the updates are left for after the first start, and the window's
+    kept stays as it is. Either way one line says that the updates are left for after the first start (a `WARN`; `UPDATES OFF they
+    could not be installed: why` when the person is still at the pages or was told that they are in), and the window's
     progress stays in step 8. If something still has the disk mounted, or the medium cannot be read any more, the install stops
-    with that reason before it formats anything.
+    with that reason before it formats anything. Tests: `the_updates_go_in_before_the_click`,
+    `a_click_while_they_go_in_shows_how_far_they_are`, `closing_the_window_while_they_go_in_stops_the_install`,
+    `a_kept_efi_partition_has_them_wait_for_the_click`, `updates_that_fail_before_the_click`,
+    `a_click_or_a_closed_window_while_the_system_is_made_again`,
+    `what_is_chosen_later_goes_in_after_the_click`, `it_holds_still_while_they_go_in`, and the window's
+    `updates_that_are_in_before_the_click`.
 - `COMMAND --check-medium` (as root, when the integration says `check_medium = yes`; the window starts it as it opens and
   closes its standard input when it closes, which stops it; what it writes on standard output and standard error goes into
   the installer's log as `check-medium: ...` and `check-medium stderr: ...`, and when it fails the Summary says why in a quiet
@@ -784,7 +797,11 @@ yet.
   `--populate`). So `pacman -S` installs the browser from the medium's lists, with every signature checked, and the
   `pacman -Syu` fallback runs only when the mirrors have moved on; it fetches each list the mirrors have a newer one of
   (pacman asks with the file's time, so the copies keep the live system's: dated at the copy, every list would be "up to
-  date"). The lists are for the install's own downloads only (YGG-494): at the end of step 8, after the optional parts (the
+  date"). One browser never brings all the updates on a metered connection (nor newer ones, when the updates are in already),
+  when the person chose "Install now" (the window's plan then has `"updates": false`), or when the updates were to go in and
+  could not: it is left out, and a `WARN` says why and to get it from Agora after the first update
+  (`a_browser_never_brings_updates_that_are_not_wanted`, `a_browser_does_not_bring_updates_after_they_were_tried`). Where the fallback worked, the install says `UPDATES
+  INSTALLED`, and the last page that the updates are in. The lists are for the install's own downloads only (YGG-494): at the end of step 8, after the optional parts (the
   install's last pacman) and before the OS's last checks (whose snapshot would keep them), the lists at the places it copied
   them to go again, whether the fallback replaced some of them or not:
   `INFO package lists: removed again (the new system fetches its own)`. So the installed system has none, as a system that
@@ -1394,7 +1411,8 @@ and an app from Flathub), `a_failure_in_step_8_keeps_its_words`, the module's ow
 and `the_bar_moves_with_the_program` (the window).
 
 **A failed download in step 8.** A browser that cannot be installed never stops the install: it is one `WARN` line, `could not
-install firefox: WHY; you can try again from Agora`. WHY is what pacman or flatpak said (YGG-507, src/failure.rs), never a guess:
+install firefox: WHY; you can try again from Agora`, or, when the `pacman -Syu` fallback was not to run, `could not install
+firefox: WHY; it may need the updates, which are not installed (REASON): get it from Agora after the first update`. WHY is what pacman or flatpak said (YGG-507, src/failure.rs), never a guess:
 
 | WHY | When |
 |---|---|
@@ -1456,7 +1474,7 @@ For timing and testing the install in a virtual machine only. `yggdrasil-install
 same JSON the window sends, without `"stage"`) from a drive of its own and gives it to the same program as if it had come on
 standard input: the same checks, steps, programs and files, no second install path. When the OS asks for updates (`updates =
 yes`, above), nobody is there to answer the window's question, so the install waits for them by itself, for at most 30 minutes,
-and goes on without them after that. The plan may say `"updates": false` (none are fetched) or `"updates": true` (they are
+and goes on without them after that. The plan may say `"updates": false` (none are fetched, not for a browser either) or `"updates": true` (they are
 fetched on a metered connection, too); it cannot turn them on for an OS that does not ask for them. Tests:
 `an_unattended_install_waits_for_the_updates_but_not_forever`, `a_plan_says_whether_an_unattended_install_gets_updates`. It refuses, with one `ERROR` line and
 nothing run, unless all of these hold:

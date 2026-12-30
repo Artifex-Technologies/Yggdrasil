@@ -952,6 +952,50 @@ fn the_lists_of_a_pacman_syu_fallback_that_worked_stay() {
     assert!(f.out.contains(&"INFO package lists: the new system's own, fetched during the install".to_string()), "{:?}", f.out);
     assert!(!f.out.contains(&LISTS_REMOVED.to_string()), "{:?}", f.out);
     assert!(!f.out.iter().any(|l| l.starts_with("WARN")), "{:?}", f.out);
+    // the window's last page says that the updates are in, whatever became of their download
+    assert!(f.out.contains(&"UPDATES INSTALLED".to_string()), "{:?}", f.out);
+}
+
+/// One browser never brings all the updates over a metered connection, or when the person chose to install without them: it is
+/// left out, and the warning says why and when it can be had. A plan that asks for the updates in so many words gets them.
+#[test]
+fn a_browser_never_brings_updates_that_are_not_wanted() {
+    let old = "error: failed retrieving file 'firefox-1-1-any.pkg.tar.zst' from mirror.invalid : The requested URL returned error: 404
+warning: failed to retrieve some files
+error: failed to commit transaction (failed to retrieve some files)
+";
+    let left_out = |why: &str| {
+        format!(
+            "WARN could not install firefox: the download failed; it may need the updates, which are not installed ({why}): get it \
+             from Agora after the first update"
+        )
+    };
+    let metered = Some("the connection is metered");
+    for (updates, answer, why) in [
+        (None, "u 1\n", metered),
+        (None, "u 3\n", metered),
+        (Some("false"), "u 4\n", Some("as chosen")),
+        (None, "u 4\n", None),
+        (Some("true"), "u 1\n", None),
+    ] {
+        let live = Live::new();
+        live.dir.write(
+            "os/browsers.json",
+            r#"{"browsers": [{"id": "firefox", "packages": ["firefox"], "desktop": ["firefox.desktop"]}, {"id": "app", "flatpak": "org.example.App", "desktop": ["org.example.App.desktop"]}]}"#,
+        );
+        let mut f = live.fake();
+        f.installed = vec![];
+        f.answers.push((vec!["busctl".into()], answer.into()));
+        f.fail_saying = vec![failing(&["pacman", "-S"], "", old)];
+        let mut chosen = vec![("browsers", r#"["firefox", "app"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")];
+        chosen.extend(updates.map(|u| ("updates", u)));
+        assert_eq!(live.run(&mut f, &[], &plan_with(&chosen)), 0, "{:?}", f.out);
+        let all = f.program_calls("pacman").iter().any(|(a, _)| a[5] == "-Syu");
+        assert_eq!(all, why.is_none(), "{updates:?} {answer:?}");
+        assert!(f.program_calls("flatpak").iter().any(|(a, _)| a.contains(&"org.example.App".to_string())), "the other one comes");
+        assert_eq!(f.out.contains(&"UPDATES INSTALLED".to_string()), why.is_none(), "{updates:?} {answer:?}: {:?}", f.out);
+        assert_eq!(warnings(&f), why.map(left_out).into_iter().collect::<Vec<_>>(), "{updates:?} {answer:?}");
+    }
 }
 
 /// A `pacman -Syu` fallback that fetched lists and then failed (a conflict, a download, a signature from a key newer than the
@@ -3991,6 +4035,7 @@ fn step_8_moves_at_least_every_ten_seconds() {
             "INFO making the package keyring",
             "SAID pacman -S failed (exit code 1)",
             "SAID pacman -S: failed (made up)",
+            "UPDATES INSTALLED",
             "INFO installing org.example.App from Flathub",
             "INFO default browser: firefox.desktop",
             "INFO removing what was not chosen: monitor-git",
