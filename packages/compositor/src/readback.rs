@@ -155,7 +155,7 @@ where
     if dark {
         (vec![], crate::udev::BLACK)
     } else if app.locked {
-        (app.lock_elements(renderer, o).into_iter().map(Into::into).collect(), crate::udev::BLACK)
+        (app.lock_elements(renderer, o), crate::udev::BLACK)
     } else {
         (app.scene(renderer, o), crate::udev::BACKGROUND)
     }

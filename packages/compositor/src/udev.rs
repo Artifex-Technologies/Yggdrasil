@@ -2325,7 +2325,7 @@ macro_rules! frame {
         // the pointer is the first element when there is one
         let pointers = elements.len();
         let (shown, clear): (Vec<$elem>, _) = if $app.locked {
-            ($app.lock_elements(&mut **$renderer, &output).into_iter().map(Into::into).collect(), BLACK)
+            ($app.lock_elements(&mut **$renderer, &output), BLACK)
         } else {
             ($app.scene(&mut **$renderer, &output), BACKGROUND)
         };

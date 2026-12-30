@@ -1005,7 +1005,7 @@ fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> 
     let (elements, clear): (Vec<state::Elem>, [f32; 4]) = if !app.power.is_on(&s.output) {
         (vec![], [0.0, 0.0, 0.0, 1.0])
     } else if app.locked {
-        (app.lock_elements(gl, &s.output).into_iter().map(Into::into).collect(), [0.0, 0.0, 0.0, 1.0])
+        (app.lock_elements(gl, &s.output), [0.0, 0.0, 0.0, 1.0])
     } else {
         (app.scene(gl, &s.output), [0.05, 0.05, 0.08, 1.0])
     };
