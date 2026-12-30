@@ -30,8 +30,15 @@ About and Accessibility pages and Minos's gallery over AT-SPI and finds no contr
 button by its title that a reader's click opens; High contrast is a toggle button "High contrast" that a reader's click turns
 pressed; Minos's files are list items by name, kind and size, and a reader's click selects one. Not heard with Orca on a real
 session yet. Without names: Settings' fan-curve editor and display arrangement (drawn canvases), the column resize
-handles of Minos's details list (egui_extras'), and the hand-drawn controls of the other egui apps (Agora, the Task Manager and
+handles of Minos's details list (egui_extras'), and the hand-drawn controls of the other egui apps (Agora and
 the rest were not gone through).
+
+**The Task Manager** by a screen reader and the keyboard (YGG-239): its tabs, column titles (with the way they sort) and tables
+have names; a line of a table is an entry of a list by its program's name, its numbers the description (so a change every second
+is not read out again), chosen or not, a group opened out or not. A table is one stop for Tab with a ring round the line; the
+arrow keys, Page Up and Down, Home and End go through it, Right and Left open a group out and close it, and the Menu key or
+Shift + F10 opens the line's menu ([keys/taskmanager.md](keys/taskmanager.md)). The graphs are not read
+out: their numbers stand beside them as text, and each logical processor's says its own. Proof: `packages/taskmanager/src/reader_tests.rs`. Not heard with Orca on a real session yet.
 
 **The egui apps** (Settings, Minos, Agora, the installer, the Task Manager, Notes, the password box, Calculator and the
 rest) speak to screen readers. Every egui app is on eframe/egui 0.38, whose `accesskit_unix` 0.24 watches at-spi2-core's
