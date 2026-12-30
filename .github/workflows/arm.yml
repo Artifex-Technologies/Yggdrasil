@@ -1,0 +1,43 @@
+# LAB-235: every crate built and tested on a 64-bit ARM processor. Once a day and by hand, not for every change: it finds what an x86-64 machine cannot,
+# and holds nothing up. Formatting, lints and the audit are the same on every processor: checks.yml.
+name: arm
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/arm.yml"]
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    # Arch Linux ARM's packages: Arch has no ARM port of its own yet, and none of its images. This one is a volunteer's, taken at one
+    # build; the job has no secret and can only read
+    container:
+      image: menci/archlinuxarm@sha256:44b307b62aff9267505cafa8cb0c99a3aece4e355063eb23b1a1f408ccae164e
+      options: --ulimit nice=20:20
+    steps:
+      - name: Tools
+        # (the list of checks.yml's job rust)
+        # (the machine's container does not let pacman put its download into a sandbox; the packages' signatures are checked all the same)
+        run: |
+          pacman -Syu --disable-sandbox --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip wl-clipboard
+          # (systemd makes it at a start, and Arch's own image has it; XWayland's tests need it)
+          mkdir -p -m 1777 /tmp/.X11-unix
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
+        with:
+          persist-credentials: false
+      - name: Build and test every crate
+        run: |
+          uname -m; getconf PAGESIZE
+          failed=""
+          # as in checks.yml: with these a test whose tool is missing fails instead of being passed over
+          export YGGDRASIL_TEST_SCREENCAST_REQUIRED=1 YGGDRASIL_TEST_PORTAL_REQUIRED=1 YGGDRASIL_TEST_NICE_LIMIT_REQUIRED=1
+          export YGGDRASIL_TEST_NTFS_REQUIRED=1 YGGDRASIL_TEST_SYSTEMD_REQUIRED=1
+          for d in packages/*/; do
+            [ -f "$d/Cargo.toml" ] || continue
+            (cd "$d" && cargo test --quiet --locked --no-fail-fast) || failed="$failed $d"
+          done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
