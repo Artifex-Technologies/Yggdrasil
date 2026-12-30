@@ -327,7 +327,8 @@ impl eframe::App for App {
                             (self.sel, self.chose) = (0, false);
                         }
                         let shown: Vec<Entry> = search(&self.entries, &self.query).into_iter().cloned().collect();
-                        self.chose |= ctx.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp));
+                        let moved = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp));
+                        self.chose |= moved;
                         if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) && self.sel + 1 < shown.len() {
                             self.sel += 1;
                         }
@@ -362,6 +363,9 @@ impl eframe::App for App {
                                     if i == self.sel && self.chose {
                                         focus::stands_for(&resp, &line);
                                     }
+                                    if i == self.sel && moved {
+                                        line.scroll_to_me(None);
+                                    }
                                     if line.clicked() {
                                         to_copy = Some(e.clone());
                                     }
@@ -383,6 +387,10 @@ impl eframe::App for App {
                 }
             });
         chrome::outline(&ctx, &pal);
+        // (among the codes the search line keeps the keyboard, and the chosen code is lit)
+        if matches!(self.state, State::Failed(..)) {
+            focus::ring(&ctx, &pal);
+        }
     }
 }
 
@@ -460,9 +468,8 @@ mod reader_tests {
     use super::*;
     use yggdrasil_ui::testing::Window;
 
-    #[test]
-    fn an_account_and_its_code_are_read_out() {
-        let entry = |issuer: &str, account: &str| Entry {
+    fn open(entries: Vec<(&str, &str)>, state: State) -> Window<App> {
+        let entry = |(issuer, account): (&str, &str)| Entry {
             id: account.into(),
             issuer: issuer.into(),
             account: account.into(),
@@ -474,8 +481,8 @@ mod reader_tests {
         // (never the helper: it has the codes of the person at this computer)
         let app = App {
             demo: true,
-            state: State::Ready,
-            entries: vec![entry("Forge", "ada"), entry("", "bob")],
+            state,
+            entries: entries.into_iter().map(entry).collect(),
             fetched: Instant::now(),
             query: String::new(),
             sel: 0,
@@ -484,7 +491,12 @@ mod reader_tests {
             note: String::new(),
             chose: false,
         };
-        let mut w = Window::open(app, vec2(420.0, 520.0));
+        Window::open(app, vec2(420.0, 520.0))
+    }
+
+    #[test]
+    fn an_account_and_its_code_are_read_out() {
+        let mut w = open(vec![("Forge", "ada"), ("", "bob")], State::Ready);
         w.all_named();
         w.margins(12.0);
         assert_eq!(w.at(), "Search accounts");
@@ -493,5 +505,31 @@ mod reader_tests {
         assert_eq!((w.at().as_str(), w.node("bob").description(), w.node("bob").is_selected()), ("bob", Some("123 456"), Some(true)));
         w.type_text("a");
         assert_eq!(w.at(), "Search accounts");
+    }
+
+    #[test]
+    fn the_list_goes_along_with_the_arrow_keys() {
+        let names: Vec<String> = (1..=20).map(|n| format!("account {n}")).collect();
+        let mut w = open(names.iter().map(|n| ("", n.as_str())).collect(), State::Ready);
+        let seen = |w: &Window<App>, name: &str| w.node(name).bounds().is_some_and(|b| b.y0 > 60.0 && b.y1 < 500.0);
+        assert!(seen(&w, "account 1") && !seen(&w, "account 20"));
+        for (key, end) in [(egui::Key::ArrowDown, "account 20"), (egui::Key::ArrowUp, "account 1")] {
+            for _ in 1..20 {
+                w.press(key);
+            }
+            for _ in 0..60 {
+                w.frame(vec![]);
+            }
+            assert_eq!(w.at(), end);
+            assert!(seen(&w, end), "{end}: {:?}", w.node(end).bounds());
+        }
+    }
+
+    #[test]
+    fn what_went_wrong_can_be_answered_by_keyboard() {
+        let mut w = open(vec![], State::Failed("The keyring is locked.".into(), true));
+        w.all_named();
+        w.tab_to("Open Proton Authenticator");
+        w.tab_to("Try again");
     }
 }

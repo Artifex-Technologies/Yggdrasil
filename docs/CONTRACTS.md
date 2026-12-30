@@ -75,8 +75,8 @@ that has it, so it may come in a file of its own. An older Yggdrasil ignores the
 Labyrinth OS (`labyrinth-tools.conf`, with `labyrinth-apps joined`, both of its `labyrinth-tools` package).
 
 For whoever undoes an update: a press of Agora's Update all is one update. When its first part changed something, the install of
-what joined runs with snap-pac's `SNAP_PAC_SKIP=y`, so no snapshot is taken between the two, and the one from before the update
-is also from before the new packages. When there was nothing to update, that install has snapshots of its own, as any install
+what joined runs with `SNAP_PAC_SKIP=y`, so no snapshot is taken between the two, and the one from before the update is also from
+before the new packages. The word is snap-pac's; `labyrinth-snapshot`, which takes the snapshots on Labyrinth OS, knows it too. When there was nothing to update, that install has snapshots of its own, as any install
 has, and so has each install of an app from the AUR, which comes last. Used by: Labyrinth OS's `labyrinth-rollback last-update`
 (Safe Mode's **Undo the last update**).
 
