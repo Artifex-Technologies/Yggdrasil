@@ -381,6 +381,9 @@ with its last window. After a restart of the panel the open apps stand in the or
   shelf gets longer, not thicker, and the icons stand out of it towards the middle of the screen. The growth starts and ends over 130 ms and
   follows the pointer in between; at rest nothing is drawn. The place under the pointer stays where it is, so a click hits
   what is seen there. The room kept free of windows does not change. Nothing grows for a finger, while an app is dragged, or with Reduce motion or calm mode on.
+- **The app's name** stands beside the icon as soon as the pointer is on it, on every edge, clear of the grown icon, and goes along from icon
+  to icon (`dockname.rs`; "Trash" for the Trash). It goes when the window list or a menu opens and with the pointer; there is none for a
+  finger or while an app is dragged. The icon that the keyboard has reached has it too. It grows with the text size.
 - **Its cards** (an app's menu, the list of its windows) stand beside their icon, towards the middle of the screen on every edge, and
   stay on the screen. The pointer can cross from the icon to the card without closing it.
 

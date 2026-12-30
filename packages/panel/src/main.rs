@@ -29,6 +29,7 @@ mod covers;
 mod daywall;
 mod devices;
 mod dock;
+mod dockname;
 mod drawn;
 mod finder;
 mod folders;
@@ -145,6 +146,8 @@ enum Kind {
     Voice,
     /// Log out / restart / shut down, with a countdown (Yggdrasil's own session): a card in the middle of the screen.
     Confirm,
+    /// The name beside the dock's icon under the pointer (dockname.rs); takes no clicks.
+    DockName,
     /// Find my mouse: the spotlight on the pointer, over the whole screen; takes no clicks or keys (finder.rs).
     Finder,
     /// The keyboard shortcuts card (Win + /), over the whole screen: any key or click closes it (cheatsheet.rs).
@@ -522,8 +525,10 @@ struct State {
     addon_field: Option<(String, String)>,
     /// The `refresh_at` already asked for (so it is asked once).
     addon_refreshed: Option<i64>,
-    /// The dock app the pointer rests on, since when, where (screen x of its icon) and on which output; opens the window list after a second.
+    /// The dock app the pointer rests on, since when, where (screen x of its icon) and on which output; opens the window list after a moment.
     dock_hover: Option<(String, Instant, f32, u32)>,
+    /// The name beside the dock's icon under the pointer, while there is one.
+    dock_name: Option<dockname::Name>,
     /// The key being held (for the start menu) and when it repeats next; Wayland leaves repeating to the client.
     repeat: Option<(u32, Instant)>,
     repeat_rate: u32,
@@ -1029,7 +1034,7 @@ impl State {
     /// spotlight and a display's number are not text.
     fn zoom_of(&self, s: &Surf) -> f32 {
         let zoomed = match s.kind {
-            Kind::Bar { .. } | Kind::Taskbar | Kind::Toast | Kind::Osd | Kind::Confirm | Kind::Cheat | Kind::Voice => true,
+            Kind::Bar { .. } | Kind::Taskbar | Kind::Toast | Kind::Osd | Kind::Confirm | Kind::Cheat | Kind::Voice | Kind::DockName => true,
             Kind::Popup => !matches!(self.popup, Some(Popup { kind: PopupKind::Zones(_) | PopupKind::Assist(_), .. })),
             Kind::Dock | Kind::TaskbarDrop | Kind::AutohideEdge | Kind::Wallpaper | Kind::Finder | Kind::Identify(_) => false,
         };
@@ -5462,6 +5467,113 @@ impl State {
         }
     }
 
+    /// The name that is to stand beside the dock now: of the icon under the pointer, else of the one that the keyboard has reached; none
+    /// for a finger, while an app is dragged, and while a menu or card is open.
+    fn dock_name_wanted(&self) -> Option<dockname::Name> {
+        let i = self.surfs.iter().position(|s| s.kind == Kind::Dock && s.configured)?;
+        let drags = self.model.dock.held.is_some() || self.dock_press.as_ref().is_some_and(|p| p.2);
+        if self.popup.is_some() || self.finger_down() || drags {
+            return None;
+        }
+        let surf = &self.surfs[i];
+        let pointed = surf.hover.filter(|_| self.pointer_surface == Some(i)).and_then(|h| surf.hits.get(h)).map(|h| &h.action);
+        let (Action::Dock(id) | Action::DockWin(id, _)) = pointed.or_else(|| self.keys_on(surf))? else { return None };
+        let (items, layout) = self.dock_layout(surf.output);
+        let item = items.iter().position(|it| it.app_id == *id)?;
+        let text = &items[item].name;
+        let ((x, y), (w, h)) = (layout.beside(item)?, layout.size());
+        // the dock's corner on its screen: at its edge, and in the middle of the room along it
+        let (_, _, sw, sh) = self.area_of(surf.output)?;
+        let gap = self.model.conf.dock_gap as f32;
+        let top = self.reserved(surf.output).top as f32;
+        let middle = top + (sh as f32 - top - h as f32) / 2.0;
+        let edge = self.model.conf.dock_pos;
+        let (dx, dy) = match edge {
+            DockPos::Bottom => ((sw as f32 - w as f32) / 2.0, sh as f32 - gap - h as f32),
+            DockPos::Left => (gap, middle),
+            DockPos::Right => (sw as f32 - gap - w as f32, middle),
+        };
+        // (its width is worked out once for each name)
+        let size = self.zoomed(dockname::WIDTH, dockname::HEIGHT);
+        let wide = match &self.dock_name {
+            Some(n) if n.text == *text && n.size == size => n.wide,
+            _ => dockname::width(&self.assets.fonts, text) * paint::zoom(&self.model.conf),
+        };
+        let at = dockname::corner(edge, (dx + x, dy + y), wide, size, (sw, sh));
+        Some(dockname::Name { text: text.clone(), wide, output: surf.output, edge, size, at })
+    }
+
+    /// Shows, moves or takes away the name beside the dock.
+    fn name_dock(&mut self) {
+        let want = self.dock_name_wanted();
+        let have = self.surfs.iter().position(|s| s.kind == Kind::DockName);
+        if have.is_some() == want.is_some() && want == self.dock_name {
+            return;
+        }
+        let was = std::mem::replace(&mut self.dock_name, want);
+        let stays = |n: &dockname::Name| was.as_ref().is_some_and(|w| (w.output, w.size) == (n.output, n.size));
+        let have = match (have, &self.dock_name) {
+            (Some(i), Some(n)) if stays(n) => Some(i),
+            (Some(i), _) => {
+                self.take_surf(i).destroy();
+                None
+            }
+            (None, _) => None,
+        };
+        if let Some(name) = self.dock_name.clone() {
+            match have {
+                Some(i) => {
+                    if let Some(layer) = &self.surfs[i].layer {
+                        layer.set_margin(name.at.1, 0, 0, name.at.0);
+                    }
+                    self.surfs[i].wl.commit();
+                    self.draw(i);
+                }
+                None => self.add_dock_name(&name),
+            }
+        }
+        let _ = self.conn.flush();
+    }
+
+    fn add_dock_name(&mut self, name: &dockname::Name) {
+        let Some(out) = self.outputs.get(&name.output) else { return };
+        let id = self.next_surf;
+        self.next_surf += 1;
+        let wl = self.compositor.create_surface(&self.qh, ());
+        let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Overlay, "yggdrasil-dock-name".into(), &self.qh, id);
+        // from the corner of the whole screen, whatever is reserved there
+        layer.set_anchor(Anchor::Top | Anchor::Left);
+        layer.set_exclusive_zone(-1);
+        layer.set_size(name.size.0, name.size.1);
+        layer.set_margin(name.at.1, 0, 0, name.at.0);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        let region = self.compositor.create_region(&self.qh, ());
+        wl.set_input_region(Some(&region));
+        region.destroy();
+        wl.commit();
+        self.surfs.push(Surf {
+            id,
+            kind: Kind::DockName,
+            output: name.output,
+            wl,
+            layer: Some(layer),
+            w: name.size.0,
+            h: name.size.1,
+            want: name.size,
+            gap: 0,
+            configured: false,
+            bufs: vec![],
+            hits: vec![],
+            hover: None,
+            frac: None,
+            fscale: 0.0,
+            stamp: None,
+            seen: Default::default(),
+            drawn: Default::default(),
+            hides: vec![],
+        });
+    }
+
     /// Ask for a new dock size if the items changed it. Only the shelf takes the pointer, but for the time that a menu or card is open:
     /// then the dock has all the ground up to it. While icons are grown, their ground does too.
     fn resize_dock(&mut self) {
@@ -5762,6 +5874,7 @@ impl State {
             Kind::Finder => _ = k.add(self.finder.as_ref().map(|f| (f.x, f.y, self.now.at.saturating_duration_since(f.start)))),
             Kind::Cheat => _ = k.add(&self.cheat),
             Kind::Osd => _ = k.add(self.osd),
+            Kind::DockName => _ = k.add(self.dock_name.as_ref().map(|n| (&n.text, n.edge))),
             Kind::Voice => _ = k.add(self.viz),
             Kind::Toast => notify::toasts_key(k, &m.notifs, &self.toasts, surf.hover, self.reply.as_ref(), self.now.secs),
             Kind::Popup => self.popup_key(k, meanwhile),
@@ -5855,6 +5968,7 @@ impl State {
         let kind = match (self.surfs[i].kind, &self.popup) {
             (Kind::Bar { .. }, _) => "bar",
             (Kind::Dock, _) => "dock",
+            (Kind::DockName, _) => "dock-name",
             (Kind::Taskbar, _) => "taskbar",
             (Kind::Popup, Some(p)) => match p.kind {
                 PopupKind::Start(_) => "start-menu",
@@ -5909,6 +6023,12 @@ impl State {
             Kind::Osd => {
                 if let Some(st) = self.osd {
                     osd::paint(pix, s, &st, &self.assets.fonts, &mut self.assets.icons);
+                }
+                vec![]
+            }
+            Kind::DockName => {
+                if let Some(name) = &self.dock_name {
+                    dockname::paint(pix, s, name, self.model.dark, &self.assets.fonts);
                 }
                 vec![]
             }
@@ -7985,6 +8105,7 @@ fn main() {
         addon_field: None,
         addon_refreshed: None,
         dock_hover: None,
+        dock_name: None,
         repeat: None,
         repeat_rate: 25,
         repeat_delay: 400,
@@ -8625,6 +8746,7 @@ fn main() {
             st.redraw();
             st.arm_timers();
         }
+        st.name_dock();
         st.icons_ahead();
         // what was drawn on its own, once the screen was ready for it or as its surface came
         if st.untold {

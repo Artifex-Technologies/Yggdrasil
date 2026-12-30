@@ -53,11 +53,17 @@ fn the_dock_and_the_bar_with_the_keyboard_alone() {
     t.keyboard_to("yggdrasil-dock");
     keep_shot(&t.picture(), "dock-keys");
     assert_eq!(t.ringed(), Some(0));
+    // (its name stands beside it, as for the pointer)
+    let name = |t: &Dock| layer(&t.d.comp.layers(), "yggdrasil-dock-name").filter(|l| l.size.0 > 0).map(|l| l.at.0 + l.size.0 / 2);
+    let beside = |t: &Dock, app: usize| name(t).is_some_and(|x| (x - t.icon(app).middle().0).abs() <= 1);
+    assert!(beside(&t, 0), "{:?}", name(&t));
     t.key("Right");
     assert_eq!(t.ringed(), Some(1));
+    assert!(beside(&t, 1), "{:?}", name(&t));
     t.key("Return");
     t.keyboard_to(&id(1));
     assert_eq!(t.ringed(), None, "the ring goes with the keyboard");
+    assert_eq!(name(&t), None, "and the name");
 
     // Escape gives the keyboard back to the window that had it
     t.d.call(&["Keyboard"]);
