@@ -93,6 +93,9 @@ fn allowed() -> Vec<libc::c_long> {
         libc::SYS_getrandom,
         libc::SYS_clock_gettime,
         libc::SYS_sched_yield,
+        // (its own number, and how many processors there are)
+        libc::SYS_gettid,
+        libc::SYS_sched_getaffinity,
         libc::SYS_sigaltstack,
         libc::SYS_rt_sigreturn,
         libc::SYS_rt_sigprocmask,
@@ -106,7 +109,8 @@ const ARCH: u32 = 0xc000_003e;
 #[cfg(target_arch = "aarch64")]
 const ARCH: u32 = 0xc000_00b7;
 
-/// The seccomp filter: ALLOWED, and memory that is not to become code. Anything else ends the process.
+/// The seccomp filter: ALLOWED, and memory that is not to become code. To open a file is refused: the standard library tries it when it
+/// counts the processors, and does without. Anything else ends the process.
 fn only(allowed: &[libc::c_long]) -> Result<()> {
     let line = |code: u32, k: u32, jt: u8, jf: u8| libc::sock_filter { code: code as u16, jt, jf, k };
     let load = |at: u32| line(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, at, 0, 0);
@@ -127,7 +131,11 @@ fn only(allowed: &[libc::c_long]) -> Result<()> {
             end(libc::SECCOMP_RET_ALLOW),
         ]);
     }
-    filter.push(end(libc::SECCOMP_RET_KILL_PROCESS));
+    filter.extend([
+        equal(libc::SYS_openat as u32, 0, 1),
+        end(libc::SECCOMP_RET_ERRNO | libc::EACCES as u32),
+        end(libc::SECCOMP_RET_KILL_PROCESS),
+    ]);
     let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
     done(unsafe { libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, 0, &program) })
 }

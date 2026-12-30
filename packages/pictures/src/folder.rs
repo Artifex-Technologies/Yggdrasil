@@ -4,9 +4,9 @@ use minos_core::listing::{self, Entry, Sort};
 use std::path::{Path, PathBuf};
 
 /// The endings of the pictures that are read here.
-pub const ENDINGS: [&str; 21] = [
+pub const ENDINGS: [&str; 27] = [
     "png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "tif", "tiff", "qoi", "ico", "tga", "pnm", "ppm", "pgm", "pbm",
-    "jxl", "svg", "svgz",
+    "jxl", "svg", "svgz", "heic", "heif", "heics", "hif", "avif", "avifs",
 ];
 
 pub fn is_picture(p: &Path) -> bool {

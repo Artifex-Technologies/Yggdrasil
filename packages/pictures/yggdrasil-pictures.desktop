@@ -8,5 +8,5 @@ Icon=yggdrasil-pictures
 Terminal=false
 Categories=Graphics;Viewer;
 Keywords=picture;photo;image;view;gallery;zoom;
-MimeType=image/png;image/jpeg;image/gif;image/webp;image/svg+xml;image/svg+xml-compressed;image/jxl;image/apng;image/vnd.mozilla.apng;image/bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/qoi;image/x-tga;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/x-portable-anymap;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/svg+xml;image/svg+xml-compressed;image/jxl;image/heic;image/heif;image/heic-sequence;image/heif-sequence;image/avif;image/avif-sequence;image/apng;image/vnd.mozilla.apng;image/bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/qoi;image/x-tga;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/x-portable-anymap;
 StartupWMClass=yggdrasil-pictures

@@ -104,10 +104,10 @@ Installs the operating system from its live medium; every page with a picture: [
   shows its title, artist and album in the place of the picture. A title too long for the top bar scrolls slowly (it stops
   under the pointer; with reduce motion it ends in "…" and its tooltip has the whole title). Keys:
   [keys/player.md](keys/player.md).
-- **Picture Viewer** (`yggdrasil-pictures`): PNG, JPEG, GIF, WebP, JPEG XL, SVG, TIFF, BMP, ICO, TGA, QOI and PNM pictures, one after
-  another from their folder, turned as the camera held them and in their own colors. A picture is untrusted: each one is read by a
-  process of its own that can do nothing but hand the pixels over (no file, no network, no other program; a damaged picture can
-  only end that process). It does not read HEIC and AVIF yet. Keys: [keys/pictures.md](keys/pictures.md).
+- **Picture Viewer** (`yggdrasil-pictures`): PNG, JPEG, HEIC (the photos of an iPhone), AVIF, GIF, WebP, JPEG XL, SVG, TIFF, BMP,
+  ICO, TGA, QOI and PNM pictures, one after another from their folder, turned as the camera held them and in their own colors. A
+  picture is untrusted: each one is read by a process of its own that can do nothing but hand the pixels over (no file, no
+  network, no other program; a damaged picture can only end that process). Keys: [keys/pictures.md](keys/pictures.md).
   ![The Picture Viewer](../assets/screenshots/pictures.png)
 - **Clipboard** (`yggdrasil-clipboard`, Win + V): clipboard history and snippets: [keys/clipboard.md](keys/clipboard.md).
 - **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:
