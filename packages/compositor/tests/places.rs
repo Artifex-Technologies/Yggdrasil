@@ -1,7 +1,7 @@
 //! Window places: a program's window comes back where its
 //! last one closed (the session's file, ~/.local/state/yggdrasil/window-places, read and written in its form), the screens set to
-//! tile in Settings > Displays (~/.config/yggdrasil/tiling) tile the windows opened on them, and Steam's own maximize request is
-//! ignored.
+//! tile in Settings > Displays (~/.config/yggdrasil/tiling) tile the windows opened on them, and a program's own maximize request
+//! is done.
 //!
 //! Every test starts a compositor of its own in a private folder and has a time limit.
 
@@ -256,26 +256,22 @@ fn windows_opened_on_a_screen_set_to_tile_tile_there() {
 }
 
 #[test]
-fn steams_own_maximize_request_is_ignored() {
-    let _l = limit(60, "Steam's maximize");
+fn a_programs_own_maximize_request_is_done() {
+    let _l = limit(60, "a program's own maximize request");
     let comp = Compositor::start(&["--size", "1280x720"]);
     let mut c = comp.connect();
-    let steam = c.window("steam", "Steam");
-    c.draw(&steam, (800, 600), BLUE);
-    steam.toplevel.set_maximized();
-    c.roundtrip();
-    std::thread::sleep(Duration::from_millis(200));
-    c.roundtrip();
-    assert!(!comp.window("steam").unwrap().has("maximized"), "Steam asked; it is not done");
-    assert!(!c.state.wins[steam.index].states.contains(&MAXIMIZED));
-    // Super+Up still maximizes it
-    comp.must("key super+up");
-    let info = settle(&comp, &mut c, &steam, "Steam", BLUE);
-    assert!(info.has("maximized"));
-    // another program's own request is done
-    let other = c.window("test.other", "Other");
-    c.draw(&other, (400, 300), YELLOW);
-    other.toplevel.set_maximized();
-    let info = settle(&comp, &mut c, &other, "Other", YELLOW);
+    let own = c.window("test.own", "Own");
+    c.draw(&own, (400, 300), YELLOW);
+    let before = comp.window("test.own").unwrap().rect();
+    // to have it un-maximized while it is not changes nothing
+    own.toplevel.unset_maximized();
+    let info = settle(&comp, &mut c, &own, "Own", YELLOW);
+    assert!(!info.has("maximized") && info.rect() == before, "{info:?}");
+    own.toplevel.set_maximized();
+    let info = settle(&comp, &mut c, &own, "Own", YELLOW);
     assert!(info.has("maximized"), "{info:?}");
+    assert!(c.state.wins[own.index].states.contains(&MAXIMIZED), "and it is told");
+    own.toplevel.unset_maximized();
+    let info = settle(&comp, &mut c, &own, "Own", YELLOW);
+    assert!(!info.has("maximized") && info.rect() == before, "{info:?}");
 }

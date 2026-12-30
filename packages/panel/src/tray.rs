@@ -1,6 +1,5 @@
 //! The system tray: apps with a notification-area icon (Spotify, Steam, Solaar, Blueman ...) register on the session bus with the
-//! StatusNotifierWatcher (org.kde.StatusNotifierWatcher: the panel's own, snwatcher.rs, or KDE's kded while it still runs). This
-//! module is the *host* side: it
+//! StatusNotifierWatcher (org.kde.StatusNotifierWatcher, the panel's own: snwatcher.rs). This module is the *host* side: it
 //! registers with the watcher, reads every item's icon and title, follows their changes, and tells the panel. The panel draws the
 //! icons in the bar; a click calls the item's `Activate`, a right click its `ContextMenu`.
 //!
@@ -145,7 +144,7 @@ pub fn spawn(tx: calloop::channel::Sender<TrayMsg>) {
         if conn.request_name(host.as_str()).is_err() {
             return;
         }
-        // the watcher may start later than we do (it lives in kded): keep trying for a while
+        // the watcher may start later than we do (a thread of its own): keep trying for a while
         let mut registered = false;
         let mut items: Vec<String> = vec![];
         for _ in 0..60 {

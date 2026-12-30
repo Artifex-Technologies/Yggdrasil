@@ -393,8 +393,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Event Viewer").strong().size(14.0));
                 ui.label(RichText::new(if self.demo.is_some() { "made-up entries" } else { "this computer" }).size(12.0).color(pal.dim));
-                chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                chrome::window_controls(ui, &pal);
+                chrome::strip_end(ui, &pal);
             });
         });
 

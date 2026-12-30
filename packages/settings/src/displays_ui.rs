@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, RichText, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Key, RichText, Sense, Stroke, StrokeKind};
 use yggdrasil_ui::theme::Palette;
 
 use crate::displays::{self, Change, Keep, ScreenMode};
@@ -93,7 +93,8 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
                         displays::numbers(outs).into_iter().filter(|(n, _)| outs.iter().any(|o| o.name == *n && o.enabled)).collect();
                     act = Some(Act::Identify(on));
                 }
-                ui.label(RichText::new("Drag the displays to arrange them. Click one to change its settings.").color(pal.dim));
+                ui.label(RichText::new("Drag the displays to arrange them. Click one to change its settings.").color(pal.dim))
+                    .on_hover_text("With the keyboard: Shift and an arrow key put the display at that end of the others");
             });
             ui.add_space(6.0);
         });
@@ -242,7 +243,23 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
     act
 }
 
-/// The box: every display to scale, numbered; drag to arrange, click to select. Disconnected ones in a strip along the bottom.
+/// Shift and an arrow key on the display `name`, which has the keyboard: it goes to that end of the others.
+fn moved_by_key(resp: &egui::Response, outs: &[Output], name: &str) -> Option<Act> {
+    if !resp.has_focus() {
+        return None;
+    }
+    let ways = [(Key::ArrowLeft, (-1, 0)), (Key::ArrowRight, (1, 0)), (Key::ArrowUp, (0, -1)), (Key::ArrowDown, (0, 1))];
+    let way = resp.ctx.input_mut(|i| ways.into_iter().find(|(k, _)| i.consume_key(egui::Modifiers::SHIFT, *k)))?.1;
+    resp.ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    let want = displays::end(outs, name, way)?;
+    let mut after = outs.to_vec();
+    displays::arrange(&mut after, name, want, 0);
+    let same = outs.iter().zip(&after).all(|(a, b)| (a.x, a.y) == (b.x, b.y));
+    (!same).then(|| Act::Change(Change::Arrange(name.into(), want, 0)))
+}
+
+/// The box: every display to scale, numbered; drag to arrange (or Shift and an arrow key), click to select. Disconnected ones in a
+/// strip along the bottom.
 fn arrangement(ui: &mut egui::Ui, pal: &Palette, outs: &[Output], st: &mut State) -> Option<Act> {
     let off: Vec<&Output> = outs.iter().filter(|o| !o.enabled).collect();
     let width = ui.available_width();
@@ -335,6 +352,11 @@ fn arrangement(ui: &mut egui::Ui, pal: &Palette, outs: &[Output], st: &mut State
         if resp.clicked() {
             pick = Some(o.name.clone());
         }
+        resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(displays::stands(outs, &o.name)));
+        if let Some(a) = moved_by_key(&resp, outs, &o.name) {
+            pick = Some(o.name.clone());
+            act = Some(a);
+        }
         if resp.drag_started() {
             if let Some(p) = resp.interact_pointer_pos() {
                 drag_from = Some((o.name.clone(), p, r));
@@ -409,4 +431,53 @@ pub fn prompt(ctx: &egui::Context, pal: &Palette, st: &mut State) {
         let _ = p.answer.compare_exchange(WAITING, a, Ordering::AcqRel, Ordering::Acquire);
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(250));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::displays::tests::screen;
+    use eframe::egui::Modifiers;
+    use yggdrasil_ui::testing::Window;
+
+    struct Box {
+        outs: Vec<Output>,
+        st: State,
+        acts: usize,
+    }
+
+    impl eframe::App for Box {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+            if let Some(Act::Change(change)) = arrangement(ui, &pal, &self.outs, &mut self.st) {
+                change.apply(&mut self.outs).unwrap();
+                self.acts += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn the_displays_are_arranged_with_the_keyboard() {
+        let mut main = screen("DP-1", (3440, 1440), (0, 0));
+        main.primary = true;
+        let outs = vec![main, screen("HDMI-A-1", (1920, 1080), (3440, 0))];
+        let mut w = Window::open(Box { outs, st: State::default(), acts: 0 }, vec2(600.0, 300.0));
+        let second = "Display 2, HDMI-A-1";
+        w.tab_to(second);
+        assert_eq!(w.node(second).description(), Some("right of Display 1"));
+        for (key, place, said) in [
+            (Key::ArrowLeft, (-1920, 0), "left of Display 1"),
+            (Key::ArrowUp, (0, -1080), "above Display 1"),
+            (Key::ArrowDown, (0, 1440), "below Display 1"),
+            (Key::ArrowRight, (3440, 0), "right of Display 1"),
+        ] {
+            w.press_with(Modifiers::SHIFT, key);
+            assert_eq!((w.app.outs[1].x, w.app.outs[1].y), place, "{key:?}");
+            assert_eq!((w.at().as_str(), w.node(second).description()), (second, Some(said)));
+        }
+        assert_eq!(w.app.acts, 4);
+        w.press_with(Modifiers::SHIFT, Key::ArrowRight);
+        assert_eq!(w.app.acts, 4, "it is there already");
+        assert_eq!(w.app.st.selected.as_deref(), Some("HDMI-A-1"));
+    }
 }

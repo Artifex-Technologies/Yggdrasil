@@ -456,7 +456,7 @@ impl eframe::App for Calc {
         let showing_history = show_hist_pane || self.show_history_narrow;
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 10, right: 8, top: 6, bottom: 10 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 10, right: 10, top: 6, bottom: 10 }))
             .show(ui, |ui| {
                 // Top row: the history button, window buttons at the right.
                 ui.horizontal(|ui| {
@@ -466,8 +466,7 @@ impl eframe::App for Calc {
                     if self.memory != 0.0 {
                         ui.label(RichText::new("M").color(pal.accent).strong());
                     }
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
 
                 let body = ui.available_rect_before_wrap();
@@ -770,7 +769,9 @@ mod reader_tests {
     #[test]
     fn every_key_has_a_name_that_says_what_it_does() {
         for size in [vec2(360.0, 560.0), vec2(1200.0, 700.0)] {
-            open(size).all_named();
+            let w = open(size);
+            w.all_named();
+            w.margins(10.0);
         }
         let mut w = open(vec2(360.0, 560.0));
         w.app.show_history_narrow = true;

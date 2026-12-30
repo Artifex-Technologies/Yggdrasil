@@ -2,7 +2,8 @@
 //! kept for all windows: undo.rs.
 
 use eframe::egui::{self, vec2, Align, Layout, RichText};
-use minos_core::undo::{self, Pair, Side, Step, Way};
+use minos_core::names::{self, Renamed};
+use minos_core::undo::{self, Deed, Pair, Side, Step, Way};
 use minos_core::{fileops, trash};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -54,7 +55,7 @@ impl App {
             // a new name only: it needs no line among the transfers
             Way::Move(ways, _) if matches!(&ways[..], [w] if w.from.parent() == w.to.parent()) => {
                 let way = ways[0].clone();
-                let rename = move || fileops::rename(&way.from, &way.to.file_name().unwrap_or_default().to_string_lossy());
+                let rename = move || names::rename_one(&way.from, &way.to.file_name().unwrap_or_default().to_string_lossy());
                 self.ask_drive(ctx, &what, rename, move |app, renamed| app.renamed_back(&c, step, side, ways, renamed));
             }
             Way::Move(ways, made) => self.transfers.push_back(ctx, ways, Going { step, side, made, back: vec![], failed: vec![] }),
@@ -81,15 +82,13 @@ impl App {
         }
     }
 
-    fn renamed_back(&mut self, ctx: &egui::Context, step: Step, side: Side, ways: Vec<Pair>, renamed: std::io::Result<std::path::PathBuf>) {
+    fn renamed_back(&mut self, ctx: &egui::Context, step: Step, side: Side, ways: Vec<Pair>, renamed: std::io::Result<Renamed>) {
         use std::io::ErrorKind::{AlreadyExists, NotFound};
         match renamed {
-            Ok(new) => {
-                let from = ways[0].from.clone();
-                self.st.rekey(&from, &new);
-                self.drawer.follow(&[Pair { from: from.clone(), to: new.clone() }]);
-                self.dirty = true;
-                self.stepped(&step, side, Some(Way::Move(vec![Pair { from: new, to: from }], vec![])), &[], false);
+            // (a note may have got a drawing since)
+            Ok(r) => {
+                self.renamed(&r.done);
+                self.stepped(&step, side, Deed::renamed(&r.done, 1).map(|d| d.way), &r.problems(), false);
             }
             Err(e) if e.kind() == AlreadyExists => {
                 self.transfers.push_back(ctx, ways, Going { step, side, made: vec![], back: vec![], failed: vec![] })
@@ -209,6 +208,7 @@ impl App {
                             });
                         });
                     }
+                    yggdrasil_ui::focus::follow(ui);
                 });
             });
         self.recent = open;

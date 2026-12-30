@@ -29,6 +29,9 @@ mod slow_tests;
 mod spring_tests;
 mod springs;
 mod statusbar;
+mod stop;
+#[cfg(test)]
+mod stop_tests;
 mod topbar;
 mod transfers;
 mod trashask;
@@ -56,6 +59,7 @@ use minos_core::hibernated::{self, Doubt};
 use minos_core::hidden::Draft;
 use minos_core::later;
 use minos_core::listing::{self, Entry, Sort, SortKey};
+use minos_core::names;
 use minos_core::own_actions::{self, OwnAction};
 use minos_core::places::{self, CloudPlace, CloudState};
 use minos_core::preview::{self, Body, PreviewData};
@@ -65,7 +69,7 @@ use minos_core::search::{display_relative, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
-use minos_core::undo::{Deed, Journal, Pair, Side, Step};
+use minos_core::undo::{self, Deed, Journal, Pair, Side, Step};
 use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use springs::{Opens, Spot};
@@ -1335,6 +1339,34 @@ fn files_for_readers(ui: &egui::Ui) {
     });
 }
 
+/// Where a table begins, and how much was drawn before it (the edges of the side bar and the preview pane have the same shape).
+fn before_table(ui: &egui::Ui) -> (egui::Pos2, usize) {
+    (ui.cursor().min, ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(ui.layer_id()).count()))
+}
+
+/// The edges to drag between the columns of an egui_extras table, which gives them no name of its own. `before`: what `before_table` said,
+/// `columns` the ones that have an edge at their right. (Their ids are the table's own: they are known by their shape, as narrow as
+/// the mouse needs and as high as the table, heading and all.)
+fn edges_for_readers<'a>(ui: &egui::Ui, pi: usize, before: (egui::Pos2, usize), columns: impl Iterator<Item = &'a str>) {
+    let (layer, wide) = (ui.layer_id(), 2.0 * ui.style().interaction.resize_grab_radius_side + 1.0);
+    let (at, drawn) = before;
+    let edge =
+        |w: &egui::WidgetRect| w.sense == Sense::click_and_drag() && w.rect.width() <= wide && w.rect.top() <= at.y && w.rect.left() > at.x;
+    let mut edges: Vec<(f32, egui::Id)> = ui
+        .ctx()
+        .viewport(|v| v.this_pass.widgets.get_layer(layer).skip(drawn).filter(|w| edge(w)).map(|w| (w.rect.left(), w.id)).collect());
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    edges.dedup_by_key(|e| e.1);
+    stop::past(ui, pi, &edges.iter().map(|e| e.1).collect::<Vec<_>>());
+    for ((_, id), name) in edges.into_iter().zip(columns) {
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_role(egui::Role::Splitter);
+            node.set_label(format!("Right edge of {name}"));
+            node.set_description("A double-click fits the column to what is in it");
+        });
+    }
+}
+
 fn entry_icon(ui: &mut egui::Ui, pal: &Palette, st: &State, e: &Entry, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     paint_entry_icon(ui.painter(), pal, st, e, rect);
@@ -1950,9 +1982,19 @@ fn header_cell(
         let room = (ui.available_width() - if arrow { 12.0 + ui.spacing().item_spacing.x } else { 0.0 }).max(0.0);
         let r = ui
             .allocate_ui(vec2(room, ui.available_height()), |ui| {
-                ui.add(egui::Label::new(RichText::new(label).strong().color(pal.text)).truncate().sense(Sense::click()))
+                // (one that sorts by nothing only has the menu of the right button: no stop for Tab)
+                let sense = if key.is_some() { Sense::click() } else { Sense::CLICK };
+                ui.add(egui::Label::new(RichText::new(label).strong().color(pal.text)).truncate().sense(sense))
             })
             .inner;
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, label));
+        r.ctx.accesskit_node_builder(r.id, |node| {
+            use egui::accesskit::SortDirection::{Ascending, Descending};
+            node.clear_value();
+            if arrow {
+                node.set_sort_direction(if sort.descending { Descending } else { Ascending });
+            }
+        });
         if let Some(k) = key {
             if arrow {
                 let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
@@ -2051,7 +2093,10 @@ fn draw_pane(
     let in_archive = archive::split(&t.dir()).is_some();
     let dir = t.dir();
     let grouping::Arranged { order, heads } = t.arranged(hidden, st.group_in(&dir));
-    let TabView { entries, results, selected, anchor, .. } = t;
+    let TabView { entries, results, selected, anchor, cursor, .. } = t;
+    // the file the arrow keys go on from (KeyNav), and where it is once it is drawn
+    let on = cursor.clone().filter(|c| selected.contains(c)).or_else(|| selected.iter().next().cloned());
+    let mut on_at: Option<(Rect, egui::Id)> = None;
     let shown: &[Entry] = results.as_deref().unwrap_or(entries);
     let mut new_sort = sort;
     // a keyboard move asks for its row to be scrolled into view
@@ -2133,7 +2178,8 @@ fn draw_pane(
             // A Status column (like Windows) in Proton Drive folders, while Settings shows Proton Drive's marks.
             let status_col = st.drive_status && !in_archive && st.proton_mount.as_ref().is_some_and(|r| dir.starts_with(r));
             let name_cell = |ui: &mut egui::Ui, e: &Entry| {
-                ui.horizontal(|ui| {
+                // (in the middle of the row, as the other columns)
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let cut = is_cut(ui.ctx(), &e.path);
                     ui.scope(|ui| {
                         if cut {
@@ -2163,13 +2209,14 @@ fn draw_pane(
             };
             if in_pc {
                 let margin = cell_margin(ui);
+                let before = before_table(ui);
                 let mut tb = TableBuilder::new(ui).cell_margin(margin).edge_margin(false);
                 if let Some(r) = want_row {
                     tb = tb.scroll_to_row(r, None);
                 }
                 tb.striped(true)
                     .resizable(true)
-                    .sense(Sense::click_and_drag())
+                    .sense(Sense::CLICK | Sense::DRAG)
                     .column(Column::initial(340.0).at_least(160.0).clip(true))
                     .column(Column::initial(90.0).at_least(60.0))
                     .column(Column::initial(210.0).at_least(120.0))
@@ -2214,10 +2261,15 @@ fn draw_pane(
                             });
                             let r = row.response();
                             item_for_readers(&r, e, selected.contains(&e.path));
-                            record_item(&ectx, cx.pi, Rect::from_min_size(r.rect.min, vec2(r.rect.width(), 30.0)), &e.path);
+                            let place = Rect::from_min_size(r.rect.min, vec2(r.rect.width(), 30.0));
+                            if on.as_ref() == Some(&e.path) {
+                                on_at = Some((place.expand2(vec2(0.0, 0.5 * ectx.global_style().spacing.item_spacing.y)), r.id));
+                            }
+                            record_item(&ectx, cx.pi, place, &e.path);
                             entry_interact(&ectx, &r, e, pos, &order, shown, selected, anchor, &cx, actions);
                         });
                     });
+                edges_for_readers(ui, pi, before, ["Name", "Type", "Size"].into_iter());
             } else {
                 // The chosen columns, all of them and in their order after Name, at any width: in a narrow pane (the preview
                 // pane open, split view) they all give up room alike rather than some going. Until 2026-11-26 a pane under
@@ -2246,13 +2298,14 @@ fn draw_pane(
                 // a pane too narrow for them start fitted again (the widths are the table's id).
                 let salt: Vec<u32> = cols.iter().map(|c| *c as u32).chain(widths.iter().map(|w| *w as u32)).collect();
                 let margin = cell_margin(ui);
+                let before = before_table(ui);
                 let mut tb = TableBuilder::new(ui)
                     .id_salt(("details", salt))
                     .cell_margin(margin)
                     .edge_margin(false)
                     .striped(true)
                     .resizable(true)
-                    .sense(Sense::click_and_drag())
+                    .sense(Sense::CLICK | Sense::DRAG)
                     .drag_to_scroll(drag_scroll);
                 if let Some(r) = want_row.and_then(|w| rows.iter().position(|&(p, head)| p == w && !head)) {
                     tb = tb.scroll_to_row(r, None);
@@ -2315,10 +2368,15 @@ fn draw_pane(
                         }
                         let r = row.response();
                         item_for_readers(&r, e, selected.contains(&e.path));
-                        record_item(&ectx, cx.pi, Rect::from_min_size(r.rect.min, vec2(r.rect.width(), 28.0)), &e.path);
+                        let place = Rect::from_min_size(r.rect.min, vec2(r.rect.width(), 28.0));
+                        if on.as_ref() == Some(&e.path) {
+                            on_at = Some((place.expand2(vec2(0.0, 0.5 * ectx.global_style().spacing.item_spacing.y)), r.id));
+                        }
+                        record_item(&ectx, cx.pi, place, &e.path);
                         entry_interact(&ectx, &r, e, pos, &order, shown, selected, anchor, &cx, actions);
                     });
                 });
+                edges_for_readers(ui, pi, before, cols.iter().map(|c| c.label()));
                 if let Some(c) = toggled.get() {
                     actions.push(Action::ToggleColumn(c));
                 }
@@ -2346,7 +2404,7 @@ fn draw_pane(
                             let e = &shown[i];
                             let cell = vec2(size + 12.0, size + 34.0);
                             let (rect, _) = ui.allocate_exact_size(cell, Sense::hover());
-                            let r = ui.interact(rect, ui.scope_id().with(("cell", pos)), Sense::click_and_drag());
+                            let r = ui.interact(rect, ui.scope_id().with(("cell", pos)), Sense::CLICK | Sense::DRAG);
                             item_for_readers(&r, e, selected.contains(&e.path));
                             if selected.contains(&e.path) {
                                 ui.painter().rect_filled(rect, CornerRadius::same(8), pal.select);
@@ -2405,11 +2463,18 @@ fn draw_pane(
                                 r.scroll_to_me(None);
                             }
                             record_item(ui.ctx(), cx.pi, rect, &e.path);
+                            if on.as_ref() == Some(&e.path) {
+                                on_at = Some((rect, r.id));
+                            }
                             entry_interact(ui.ctx(), &r, e, pos, &order, shown, selected, anchor, &cx, actions);
                         }
                     });
                 });
         }
+    }
+    let files = stop::files(ui, bg_area, cx.pi, on_at);
+    if files.gained_focus() && !focused {
+        actions.push(Action::Focus(cx.pi));
     }
     // the box (YGG-77): from where the drag on empty space began to the pointer, selecting what it covers as it moves
     {
@@ -2592,6 +2657,7 @@ fn draw_preview(ui: &mut egui::Ui, pal: &Palette, ps: &PreviewState) {
     // the whole pane scrolls with the wheel, so a long text or the details under a picture are never cut off
     egui::ScrollArea::vertical().id_salt("preview-scroll").auto_shrink([false, false]).show(ui, |ui| {
         draw_preview_body(ui, pal, ps);
+        yggdrasil_ui::focus::show(ui);
     });
 }
 
@@ -3041,9 +3107,7 @@ impl App {
         }
         // Files in hand reaching the window's edge: hand them to the compositor, so they can go to another window (another
         // Minos too) or program. While still inside: a drag may only start while this window holds the pointer, and a
-        // compositor may end that the moment the pointer leaves it (on 2026-11-08, on Hyprland, dragging between Minos windows
-        // did nothing; KWin, where this was first built, still allowed it after). A drop back on this window arrives as a drop
-        // like any other.
+        // compositor may end that the moment the pointer leaves it. A drop back on this window arrives as a drop like any other.
         if !dnd.dragging_out() && egui::DragAndDrop::has_payload_of_type::<DragPaths>(ctx) && dnd.can_start() {
             const EDGE: f32 = 14.0;
             let at_edge = ctx.input(|i| i.pointer.latest_pos()).map(|p| !ctx.content_rect().shrink(EDGE).contains(p)).unwrap_or(true);
@@ -3768,7 +3832,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let no = ui.button("Cancel");
                     // Enter chooses Cancel unless the other button was moved to
-                    if ctx.memory(|m| m.focused().is_none()) {
+                    if stop::free(ctx) {
                         no.request_focus();
                     }
                     if no.clicked() {
@@ -5000,6 +5064,7 @@ impl App {
             if any_cloud && ui.small_button("Manage cloud drives").on_hover_text("Settings > Cloud Storage").clicked() {
                 actions.push(Action::ManageCloud);
             }
+            yggdrasil_ui::focus::show(ui);
         });
     }
 }
@@ -5211,13 +5276,11 @@ impl eframe::App for App {
                 } else if i.consume_key(Modifiers::COMMAND, Key::T) {
                     actions.push(Action::NewTab(f));
                 }
-                if i.modifiers.alt && !i.modifiers.command {
-                    if i.consume_key(Modifiers::ALT, Key::ArrowLeft) {
-                        actions.push(Action::Back(f));
-                    }
-                    if i.consume_key(Modifiers::ALT, Key::ArrowRight) {
-                        actions.push(Action::Forward(f));
-                    }
+                if i.consume_key(Modifiers::ALT, Key::ArrowLeft) {
+                    actions.push(Action::Back(f));
+                }
+                if i.consume_key(Modifiers::ALT, Key::ArrowRight) {
+                    actions.push(Action::Forward(f));
                 }
                 for (k, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9]
                     .into_iter()
@@ -5243,7 +5306,7 @@ impl eframe::App for App {
         // (nor while the names of several are asked for: Delete there would be for the files; nor while a menu is open)
         if self.look.is_some() {
             self.look_keys(&ctx, &mut actions);
-        } else if !ctx.egui_wants_keyboard_input() && self.renames.is_none() && !egui::Popup::is_any_open(&ctx) {
+        } else if stop::free(&ctx) && self.renames.is_none() && !egui::Popup::is_any_open(&ctx) {
             if self.look_wanted(&ctx) {
                 self.open_look(&ctx);
             }
@@ -5251,6 +5314,10 @@ impl eframe::App for App {
             // Cut and Paste do nothing in the trash or a folder opened from it
             let in_bin = fileops::in_trash_tree(&self.panes[self.focus].tabs[self.panes[self.focus].active].dir());
             let f = self.focus;
+            if stop::tab(&ctx, f, split) {
+                actions.push(Action::FocusOtherPane);
+            }
+            let (before, mut moves) = (actions.len(), false);
             let mut open_search = false;
             let mut paste_req: Option<Option<String>> = None;
             ctx.input_mut(|i| {
@@ -5265,11 +5332,13 @@ impl eframe::App for App {
                     (Key::PageUp, Nav::PageUp),
                     (Key::PageDown, Nav::PageDown),
                 ] {
-                    if i.consume_key(Modifiers::NONE, key) {
-                        actions.push(Action::KeyNav(f, nav, false));
-                    } else if i.consume_key(Modifiers::SHIFT, key) {
-                        actions.push(Action::KeyNav(f, nav, true));
+                    if let Some(Shift(extend)) = stop::plain(i, key) {
+                        actions.push(Action::KeyNav(f, nav, extend));
                     }
+                }
+                moves = actions.len() > before;
+                if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
+                    actions.push(Action::Up(f));
                 }
                 // Alt+Enter first: the plain Enter below would take it too (egui matches Enter with Alt held as Enter)
                 if i.consume_key(Modifiers::ALT, Key::Enter) {
@@ -5277,9 +5346,6 @@ impl eframe::App for App {
                 }
                 if i.consume_key(Modifiers::NONE, Key::Enter) {
                     actions.push(Action::KeyOpen(f));
-                }
-                if i.consume_key(Modifiers::NONE, Key::Tab) {
-                    actions.push(Action::FocusOtherPane);
                 }
                 // plain typing finds an entry by its first letters (not with Ctrl or Alt held)
                 if !i.modifiers.command && !i.modifiers.alt {
@@ -5291,6 +5357,9 @@ impl eframe::App for App {
                     }
                 }
             });
+            if moves {
+                stop::moved(&ctx, f);
+            }
             ctx.input(|i| {
                 let cmd = |key| with_ctrl(i, key).is_some();
                 // egui turns Ctrl+C / Ctrl+X / Ctrl+V into dedicated events and does NOT also
@@ -5298,7 +5367,7 @@ impl eframe::App for App {
                 let copy_ev = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
                 let cut_ev = i.events.iter().any(|e| matches!(e, egui::Event::Cut));
                 let paste_text = i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None });
-                if (i.modifiers.alt && i.key_pressed(egui::Key::ArrowUp)) || i.key_pressed(egui::Key::Backspace) {
+                if i.key_pressed(egui::Key::Backspace) {
                     actions.push(Action::Up(f));
                 }
                 if i.key_pressed(egui::Key::F3) {
@@ -5443,8 +5512,7 @@ impl eframe::App for App {
                     ui.add_space(6.0);
                 }
                 // The strip is the title bar: empty space moves the window, buttons at the end.
-                chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                chrome::window_controls(ui, &pal);
+                chrome::strip_end(ui, &pal);
             });
         });
 
@@ -5580,7 +5648,7 @@ impl eframe::App for App {
                 t.shown().iter().filter(|e| t.selected.contains(&e.path)).map(|e| (e.path.clone(), is_dir(e))).collect();
             pick_by(pk.filters.get(pk.filter).map_or(&[], |f| &f.1));
             let mut choose: Option<Vec<PathBuf>> = None;
-            let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() && !asking;
+            let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && stop::free(&ctx) && !asking;
             egui::Panel::bottom("picker").frame(egui::Frame::new().fill(pal.strip).inner_margin(egui::Margin::symmetric(14, 12))).show(
                 ui,
                 |ui| {
@@ -5723,19 +5791,19 @@ impl eframe::App for App {
         if let Some(done) = rename_done {
             self.rename = None;
             if let Some((path, name)) = done {
-                let (from, to) = (path.clone(), name.clone());
+                let to = name.clone();
                 self.ask_drive(
                     &ctx,
                     &format!("Renaming to {name}"),
-                    move || fileops::rename(&from, &to),
+                    move || names::rename_one(&path, &to),
                     move |app, renamed| {
                         match renamed {
-                            Ok(new) => {
-                                app.st.rekey(&path, &new);
-                                app.drawer.follow(&[Pair { from: path.clone(), to: new.clone() }]);
-                                app.dirty = true;
-                                app.status = format!("Renamed to {name}");
-                                app.journal.add(Deed::renamed(&path, &new));
+                            Ok(r) => {
+                                app.renamed(&r.done);
+                                let mut parts = vec![format!("Renamed to {name}")];
+                                parts.extend(undo::trouble(&r.problems()));
+                                app.status = parts.join("; ");
+                                app.journal.add(Deed::renamed(&r.done, 1));
                             }
                             Err(e) => app.status = format!("Rename failed: {e}"),
                         }
@@ -5848,6 +5916,7 @@ impl eframe::App for App {
             }
         }
 
+        stop::ring(&ctx, &pal);
         chrome::outline(&ctx, &pal);
         self.apply(&ctx, actions);
         if !self.status.is_empty() {

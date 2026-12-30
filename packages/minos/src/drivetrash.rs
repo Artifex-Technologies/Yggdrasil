@@ -47,7 +47,9 @@ impl DriveTrashes {
         let look = shown && (self.changed || !self.shown);
         self.shown = shown;
         if shown {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(ID), self.all()));
+            // (before the window's memory is taken: a look that has just ended holds the list and wants the window)
+            let all = self.all();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(ID), all));
         }
         if look {
             self.changed = false;
@@ -74,6 +76,7 @@ impl DriveTrashes {
             f.trashes.insert(at.clone(), new);
             if f.asked.insert(at.clone(), false) != Some(true) {
                 f.asked.remove(&at);
+                drop(f);
                 ctx.request_repaint();
                 return;
             }
@@ -107,5 +110,53 @@ pub fn lines(ui: &mut egui::Ui, pal: &Palette, trash: &str, pane: usize, actions
     }
     if !all.is_empty() {
         ui.add_space(4.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    /// The window and a look that ends never wait for each other (YGG-741). Each held its own and wanted the other's: with the trash
+    /// just opened, Minos stood still for good.
+    #[test]
+    fn the_window_and_a_look_do_not_wait_for_each_other() {
+        let ctx = egui::Context::default();
+        // a look ends while the window is busy with its memory: the list is free all the same
+        let t = DriveTrashes::default();
+        ctx.data_mut(|_| {
+            t.look(&ctx, None, |_| vec![]);
+            let ended = || t.found.try_lock().is_ok_and(|f| f.trashes.contains_key(&None) && f.asked.is_empty());
+            let since = Instant::now();
+            while !ended() {
+                assert!(since.elapsed() < Duration::from_secs(5), "the look holds the list while it waits for the window");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // (it waits for the window now)
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(ended());
+        });
+
+        // the window waits for the list, and its memory is free meanwhile
+        let mut t = DriveTrashes { shown: true, ..Default::default() };
+        let (found, c) = (t.found.clone(), ctx.clone());
+        let ((held, holds), (read, reads)) = (channel(), channel());
+        let other = std::thread::spawn(move || {
+            let list = lock(&found);
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            std::thread::spawn(move || {
+                c.data(|_| ());
+                let _ = read.send(());
+            });
+            let free = reads.recv_timeout(Duration::from_secs(5)).is_ok();
+            drop(list);
+            free
+        });
+        holds.recv().unwrap();
+        t.tick(&ctx, true);
+        assert!(other.join().unwrap(), "the window holds its memory while it waits for the list");
     }
 }

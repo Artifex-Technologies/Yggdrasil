@@ -3378,9 +3378,10 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 28, right: 12, top: 8, bottom: 18 })).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Install {}", self.os)).color(pal.dim));
-                chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                if !matches!(self.page, Page::Installing) {
-                    chrome::window_controls(ui, &pal);
+                if matches!(self.page, Page::Installing) {
+                    chrome::drag_area(ui, ui.available_width());
+                } else {
+                    chrome::strip_end(ui, &pal);
                 }
             });
             // where in the steps we are: to screen readers "Step 3 of 10", of which the bars are a picture
