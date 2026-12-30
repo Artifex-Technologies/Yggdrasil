@@ -864,7 +864,10 @@ yet.
   A kept partition with a FAT file system is checked before it is mounted (`fsck.fat -a`), as each start of the new system does it
   by its line in fstab. A power cut can leave two files there that have the same clusters, and the check cuts one of them short: it
   must not find that later in a file that the install has written. A sound file system is not changed
-  (`a_kept_fat_partition_is_checked_before_it_is_mounted`).
+  (`a_kept_fat_partition_is_checked_before_it_is_mounted`). On one kind of damage that check does not come to its end for hours, and
+  it must not be ended, since it may be writing. So step 1, which changes nothing, makes the same check without writing
+  (`timeout 60 fsck.fat -n`), and where that takes longer than a minute the install stops there and says what to do
+  (`a_kept_fat_partition_whose_check_does_not_end_stops_before_the_disk_changes`).
 
   On systemd-boot a plan may also have a boot partition: mount point `/boot`, format vfat, `kind` xbootldr for a new one, and
   that kind for nothing else ("a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot";
