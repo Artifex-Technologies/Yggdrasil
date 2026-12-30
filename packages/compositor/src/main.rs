@@ -39,6 +39,7 @@ mod keymap;
 mod ladder;
 mod laptop;
 mod look;
+mod menus;
 mod outputmgmt;
 mod outputpower;
 mod outputs;
