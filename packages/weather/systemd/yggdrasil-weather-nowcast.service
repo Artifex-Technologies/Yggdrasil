@@ -1,5 +1,7 @@
 [Unit]
 Description=Tell when rain is about to start (weather nowcast)
+# the same timer looks for severe weather warnings, in a service of its own: this one waits while a game runs, that one never does
+Wants=yggdrasil-weather-warnings.service
 
 [Service]
 Type=oneshot

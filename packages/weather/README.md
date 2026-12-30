@@ -25,8 +25,9 @@ and `units metric|us`.
 |---|---|
 | `panel` | One JSON object for the Yggdrasil panel's bar add-on slot (`weather.conf`, kind `bar-item`): the temperature and, when rain is coming, "rain in 25 min"; while it rains, the rate in mm/h. The card lists the models' range, the nearest measured temperature, and each 15-minute step when any rain is expected. |
 | `press ID [TEXT]` | A press on the card, run by the panel (`act` in `weather.conf`): `view:settings`, `view:normal`, `mode:auto` (asks beaconDB, only then), `mode:timezone`, `mode:manual`, `search TEXT` (only stores it), `search-go`, `pick:N`, `units:metric`, `units:us`. The panel then runs `panel` again, which reads the forecast from a 10-minute cache (`~/.cache/yggdrasil/weather/`), so the card answers at once. |
-| `place [...]` | The same choices for another program (Settings > Weather asks it), answered as one JSON object: `place` (what is so now), `place auto`, `timezone` or `chosen`, `place units metric` or `us`, `place kp off`, `always` or `from [1-9]` (the Kp index in the pill), `place search CITY` (the answer has the `results`), `place at LAT LON NAME` (one of them). `said` is what the card would say, `failed` whether it could not be done; the place is then the one from before. |
+| `place [...]` | The same choices for another program (Settings > Weather asks it), answered as one JSON object: `place` (what is so now), `place auto`, `timezone` or `chosen`, `place units metric` or `us`, `place kp off`, `always` or `from [1-9]` (the Kp index in the pill), `place warnings off`, `card` or `notify` (`warned_by` in the answer names the service, or is null where none is asked), `place search CITY` (the answer has the `results`), `place at LAT LON NAME` (one of them). `said` is what the card would say, `failed` whether it could not be done; the place is then the one from before. |
 | `watch` | Run every 10 minutes by `yggdrasil-weather-nowcast.timer`: one desktop notification when rain is expected to start within 30 minutes ("Rain in about 20 min", with its intensity and when it should be dry again). A shower is announced once, even when its expected start moves by a step or two. |
+| `warnings` | Started with `watch` by the same timer, in a service of its own that also runs during a game: one notification for each new severe or extreme warning of the official service (see Sources), and another only when it gets worse. Marked as critical when it is extreme. |
 | `locate` | Switch to the automatic place and find it now (beaconDB, from the IP address; not while a VPN is on). |
 | `bar` | One line of Waybar-style JSON (text and tooltip). |
 | `forecast [HOURS]` | The next hours in a terminal table. |
@@ -48,6 +49,12 @@ The two timers run in people's accounts only, not in system accounts such as the
   NOAA's [Space Weather Prediction Center](https://www.swpc.noaa.gov/), public domain, one file that is the same for everybody, so no
   place is sent. It says how disturbed the Earth's magnetic field is, from 0 to 9. The pill shows it right of the weather, always or
   from a chosen level on; the card has it in words, with the highest of the next 24 hours.
+- Official warnings: the [National Weather Service](https://www.weather.gov/documentation/services-web-api) for places in the United
+  States and [Environment Canada](https://api.weather.gc.ca/collections/weather-alerts) for places in Canada, both free and without a
+  key. Elsewhere nobody is asked. Near the border, from the Great Lakes east, about Vancouver Island and beside the south of Alaska, the
+  American service is asked first, and the Canadian one only when it answers that the place is not its own. The card shows the three
+  most serious ones that are not over, in the service's words; the pill gets a warning sign while a severe one is in force. A watch, which
+  only says that something is possible in the coming days, stays on the card. Off, or only on the card: Settings > General > Weather.
 - Measured temperatures: airport reports (METAR) from aviationweather.gov.
 
 These services (all but the one for the Kp index) receive the coordinates of the place in use, rounded to two decimals (about 1 km) whichever way the place was

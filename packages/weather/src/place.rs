@@ -5,10 +5,11 @@
 use crate::card::CardState;
 use crate::config::Config;
 use crate::openmeteo::Place;
+use crate::warnings::services;
 use serde_json::{json, Value};
 
 pub const USAGE: &str =
-    "usage: place [auto | timezone | chosen | units metric|us | kp off|always|from [1-9] | search CITY | at LAT LON NAME]";
+    "usage: place [auto | timezone | chosen | units metric|us | kp off|always|from [1-9] | warnings off|card|notify | search CITY | at LAT LON NAME]";
 
 /// What a call asks for: the card's press and the state it is made in. `None`: only what is so now.
 pub fn asked(args: &[String]) -> Result<Option<(String, CardState)>, String> {
@@ -22,6 +23,7 @@ pub fn asked(args: &[String]) -> Result<Option<(String, CardState)>, String> {
         ["units", u @ ("metric" | "us")] => press(&format!("units:{u}")),
         ["kp", show @ ("off" | "always" | "from")] => press(&format!("kp:{show}")),
         ["kp", "from", n] if matches!(n.parse(), Ok(1..=9u8)) => press(&format!("kp:from:{n}")),
+        ["warnings", w @ ("off" | "card" | "notify")] => press(&format!("warnings:{w}")),
         ["search", city @ ..] if !city.is_empty() => {
             Ok(Some(("search-go".into(), CardState { query: city.join(" ").chars().take(100).collect(), ..Default::default() })))
         }
@@ -52,6 +54,9 @@ pub fn answer(cfg: Option<&Config>, st: &CardState, failed: bool) -> Value {
         "name": cfg.map(|c| c.name.as_str()),
         "units": cfg.map_or("metric", |c| c.units.as_str()),
         "kp": cfg.map(|c| c.kp).unwrap_or_default(),
+        // who warns at this place: null where no service is asked, and then there is nothing to choose
+        "warnings": cfg.map(|c| c.warnings).unwrap_or_default(),
+        "warned_by": cfg.and_then(|c| warned_by(c.lat, c.lon)),
         "found_at": cfg.filter(|c| c.mode == "auto" && c.detected_at > 0).map(|c| c.detected_at),
         "chosen": cfg.and_then(|c| c.chosen.as_ref()).map(|c| c.name.as_str()),
         "said": st.status,
@@ -60,9 +65,23 @@ pub fn answer(cfg: Option<&Config>, st: &CardState, failed: bool) -> Value {
     })
 }
 
+/// "National Weather Service", or both along the border.
+fn warned_by(lat: f64, lon: f64) -> Option<String> {
+    let names: Vec<_> = services(lat, lon).iter().map(|s| s.name()).collect();
+    (!names.is_empty()).then(|| names.join(" or "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_warns_at_the_place() {
+        assert_eq!(warned_by(47.61, -122.33).as_deref(), Some("National Weather Service"));
+        assert_eq!(warned_by(43.65, -79.38).as_deref(), Some("National Weather Service or Environment Canada"));
+        assert_eq!(warned_by(59.91, 10.75), None);
+        assert_eq!(answer(None, &CardState::default(), false)["warned_by"], Value::Null);
+    }
 
     fn call(t: &str) -> Result<Option<(String, CardState)>, String> {
         asked(&t.split_whitespace().map(String::from).collect::<Vec<_>>())
@@ -78,6 +97,7 @@ mod tests {
             ("units us", "units:us"),
             ("kp from", "kp:from"),
             ("kp from 6", "kp:from:6"),
+            ("warnings card", "warnings:card"),
         ] {
             assert_eq!(call(t).unwrap().unwrap().0, id);
         }
@@ -94,6 +114,8 @@ mod tests {
             "units",
             "units kelvin",
             "kp",
+            "warnings",
+            "warnings loud",
             "kp 5",
             "kp from 0",
             "kp from 10",

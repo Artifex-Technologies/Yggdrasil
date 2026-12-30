@@ -1,0 +1,269 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "SPS",
+    "alert_type": "statement",
+    "alert_name_en": "special weather statement",
+    "alert_short_name_en": "Special weather",
+    "publication_datetime": "2026-12-30T18:44:55.632Z",
+    "expiration_datetime": "2026-12-31T05:01:55.632Z",
+    "validity_datetime": "2026-12-30T18:41:00.000Z",
+    "event_end_datetime": "2026-12-31T02:59:00.000Z",
+    "alert_text_en": "Please continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NBstorm@ec.gc.ca or post reports on social media using #NBStorm.",
+    "risk_colour_en": null,
+    "confidence_en": null,
+    "impact_en": null,
+    "feature_name_en": "Fredericton and Southern York County",
+    "province": "NB",
+    "status_en": "ended",
+    "feature_id": "fea1-810"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "SFW",
+    "alert_type": "warning",
+    "alert_name_en": "snowfall warning",
+    "alert_short_name_en": "Snowfall",
+    "publication_datetime": "2026-12-30T19:21:05.700Z",
+    "expiration_datetime": "2026-12-30T20:21:05.700Z",
+    "validity_datetime": "2026-12-30T14:52:00.000Z",
+    "event_end_datetime": "2026-12-30T20:00:00.000Z",
+    "alert_text_en": "Significant snowfall is no longer expected.",
+    "risk_colour_en": "yellow",
+    "confidence_en": null,
+    "impact_en": null,
+    "feature_name_en": "Churchill Falls and vicinity",
+    "province": "NL",
+    "status_en": "ended",
+    "feature_id": "fea1-892"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "WDW",
+    "alert_type": "warning",
+    "alert_name_en": "wind warning",
+    "alert_short_name_en": "Wind",
+    "publication_datetime": "2026-12-30T19:49:42.943Z",
+    "expiration_datetime": "2026-12-31T03:01:42.943Z",
+    "validity_datetime": "2026-12-30T19:40:00.000Z",
+    "event_end_datetime": "2026-12-31T01:00:00.000Z",
+    "alert_text_en": "Damaging winds are expected.\n\nLocal utility outages are possible. Parks and forests will likely sustain some damage.\n\nBe prepared to adapt your driving for changing conditions. Prepare for possible disruptions to transportation, services, and utilities.\n\nWind warnings are issued when there is a significant risk of damaging winds.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NSstorm@ec.gc.ca or post reports on social media using #NSStorm.",
+    "risk_colour_en": "yellow",
+    "confidence_en": null,
+    "impact_en": null,
+    "feature_name_en": "Lunenburg County",
+    "province": "NS",
+    "status_en": "ended",
+    "feature_id": "fea1-788"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "SPS",
+    "alert_type": "statement",
+    "alert_name_en": "special weather statement",
+    "alert_short_name_en": "Special weather",
+    "publication_datetime": "2026-12-30T18:44:55.632Z",
+    "expiration_datetime": "2026-12-31T05:01:55.632Z",
+    "validity_datetime": "2026-12-30T18:41:00.000Z",
+    "event_end_datetime": "2026-12-31T02:59:00.000Z",
+    "alert_text_en": "The first notable snowfall of the season is expected for most of southern and central New Brunswick.\n\nLocations: St. Stephen and Northern Charlotte County.\n\nPotential total snowfall: 15 cm or more.\n\nTime span: ending overnight.\n\nPotential impacts include:\n- adverse driving conditions\n- various delays, cancellations, or closures\n- slushy or slippery roads, walkways, and other outdoor surfaces\n- disruptions to transportation services\n\nRemarks: An approaching low pressure system is bringing a period of significant snowfall. As temperatures hover near the freezing point, snowfall accumulations may vary over short distances. The snow may mix with rain at first.\n\nSnow accumulation may make travel slow or hazardous. Roads and walkways could become slippery and difficult to navigate. Snow may lead to adverse travel conditions, particularly on untreated surfaces, hilly roads, and over higher elevations.\n\nBe prepared for winter driving conditions, keep a snow brush handy, and allow extra time to reach your destination. Motorists planning travel should be prepared for winter driving conditions. Consider adjusting travel plans to avoid the most hazardous conditions.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NBstorm@ec.gc.ca or post reports on social media using #NBStorm.",
+    "risk_colour_en": null,
+    "confidence_en": null,
+    "impact_en": null,
+    "feature_name_en": "St. Stephen and Northern Charlotte County",
+    "province": "NB",
+    "status_en": "continued",
+    "feature_id": "fea1-815"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "FGA",
+    "alert_type": "advisory",
+    "alert_name_en": "fog advisory",
+    "alert_short_name_en": "Fog (advisory)",
+    "publication_datetime": "2026-12-30T16:11:04.860Z",
+    "expiration_datetime": "2026-12-31T00:00:04.860Z",
+    "validity_datetime": "2026-12-30T16:10:00.000Z",
+    "event_end_datetime": "2026-12-30T22:00:00.000Z",
+    "alert_text_en": "Near-zero visibility in fog continues over some areas.\n\nFog will dissipate this afternoon.\n\nVisibility will likely be suddenly reduced at times.\n\nFog advisories are issued when widespread poor visibility in fog is expected.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NTstorm@ec.gc.ca, call 1-800-239-0484 or post reports on social media using #NTStorm.",
+    "risk_colour_en": "yellow",
+    "confidence_en": "High",
+    "impact_en": "Moderate",
+    "feature_name_en": "Ft. Resolution Region including Hwy. 6",
+    "province": "NT",
+    "status_en": "issued",
+    "feature_id": "fea1-2470"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "FGA",
+    "alert_type": "advisory",
+    "alert_name_en": "fog advisory",
+    "alert_short_name_en": "Fog (advisory)",
+    "publication_datetime": "2026-12-30T16:11:04.860Z",
+    "expiration_datetime": "2026-12-31T00:00:04.860Z",
+    "validity_datetime": "2026-12-30T16:10:00.000Z",
+    "event_end_datetime": "2026-12-30T22:00:00.000Z",
+    "alert_text_en": "Near-zero visibility in fog continues over some areas.\n\nFog will dissipate this afternoon.\n\nVisibility will likely be suddenly reduced at times.\n\nFog advisories are issued when widespread poor visibility in fog is expected.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NTstorm@ec.gc.ca, call 1-800-239-0484 or post reports on social media using #NTStorm.",
+    "risk_colour_en": "yellow",
+    "confidence_en": "High",
+    "impact_en": "Moderate",
+    "feature_name_en": "North Slave Region including Wekweeti - Whati - Behchoko",
+    "province": "NT",
+    "status_en": "continued",
+    "feature_id": "fea1-2467"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "SFW",
+    "alert_type": "warning",
+    "alert_name_en": "snowfall warning",
+    "alert_short_name_en": "Snowfall",
+    "publication_datetime": "2026-12-30T16:23:47.100Z",
+    "expiration_datetime": "2026-12-31T08:23:47.100Z",
+    "validity_datetime": "2026-12-30T18:00:00.000Z",
+    "event_end_datetime": "2026-12-31T12:00:00.000Z",
+    "alert_text_en": "What: A total snowfall accumulation of over 15 centimeters is expected. Visibilities will be greatly reduced in snow and strong winds.\n\nWhen: Beginning this afternoon and ending overnight\n\nWhere: Part of the Gaspé Peninsula\n\nAdditional information:\nThe heaviest snowfall is expected early in the evening and snow will accumulate quickly. However, ice pellets could mix with the snow, which could contribute to limit total accumulation.\nStrong westerly winds will rise this evening and may cause local snowdrifts or blowing snow.\n\nTravel will likely be challenging. Visibility will likely be reduced at times.\n\nPrepare for quickly changing and deteriorating travel conditions.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to QCstorm@ec.gc.ca or post reports on social media using #QCStorm.",
+    "risk_colour_en": "yellow",
+    "confidence_en": "High",
+    "impact_en": "Moderate",
+    "feature_name_en": "Chandler area",
+    "province": "QC",
+    "status_en": "continued",
+    "feature_id": "fea1-1039"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "SFW",
+    "alert_type": "warning",
+    "alert_name_en": "snowfall warning",
+    "alert_short_name_en": "Snowfall",
+    "publication_datetime": "2026-12-30T18:46:29.673Z",
+    "expiration_datetime": "2026-12-31T03:41:29.673Z",
+    "validity_datetime": "2026-12-30T18:41:00.000Z",
+    "event_end_datetime": "2026-12-31T01:37:00.000Z",
+    "alert_text_en": "Snowfall, with total amounts of 15 to 20 cm is expected.\n\nLocations: Central and parts of Southern New Brunswick.\n\nTime span: Now until late this evening. \n\nTotal Snowfall: 15 to 20 cm, with locally higher amounts possible.\n\nRemarks: Snow, at times heavy, continues to accumulate rapidly across the region. Multiple reports indicate in excess of 15 cm has already fallen in some locations, with an additional 5 to 10 cm expected in some areas. As a result, total snowfall accumulations could exceed 20 cm in parts of central and southern New Brunswick.\n\nSnowfall accumulations will vary considerably depending on elevation and proximity to the Saint John River, particularly in and around downtown Fredericton.\n\nMotorists are advised to exercise caution, especially when travelling on hilly roads.\n\nTravel will likely be challenging. Roads and walkways will likely be difficult to navigate due to accumulating snow. There may be a significant impact on rush hour traffic.\n\nAllow extra time for travel. Prepare for possible disruptions to transportation, services, and utilities.\n\nSnowfall warnings are issued when significant impacts are expected due to snowfall accumulations.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NBstorm@ec.gc.ca or post reports on social media using #NBStorm.",
+    "risk_colour_en": "yellow",
+    "confidence_en": "High",
+    "impact_en": "Moderate",
+    "feature_name_en": "Fredericton and Southern York County",
+    "province": "NB",
+    "status_en": "issued",
+    "feature_id": "fea1-810"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "WDW",
+    "alert_type": "warning",
+    "alert_name_en": "wind warning",
+    "alert_short_name_en": "Wind",
+    "publication_datetime": "2026-12-30T15:44:16.377Z",
+    "expiration_datetime": "2026-12-31T07:44:16.377Z",
+    "validity_datetime": "2026-12-30T15:43:00.000Z",
+    "event_end_datetime": "2026-12-31T07:00:00.000Z",
+    "alert_text_en": "Damaging winds are expected.\n\nStrong easterly winds, with gusts up to 90 km/h at times, will continue today.\n\nWinds will weaken tonight.\n\nLocal utility outages are possible. Some property damage is possible.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NUstorm@ec.gc.ca, call 1-800-239-0484 or post reports on social media using #NUStorm.",
+    "risk_colour_en": "yellow",
+    "confidence_en": "High",
+    "impact_en": "Moderate",
+    "feature_name_en": "Grise Fiord",
+    "province": "NU",
+    "status_en": "continued",
+    "feature_id": "fea1-2534"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "WDW",
+    "alert_type": "warning",
+    "alert_name_en": "wind warning",
+    "alert_short_name_en": "Wind",
+    "publication_datetime": "2026-12-30T17:13:09.973Z",
+    "expiration_datetime": "2026-12-31T09:03:09.973Z",
+    "validity_datetime": "2026-12-30T23:00:00.000Z",
+    "event_end_datetime": "2026-12-31T07:00:00.000Z",
+    "alert_text_en": "Damaging winds are expected.\n\nWhen: From late this afternoon until late this evening.\n\nWhat: Southeast winds of 80 km/h gusting to 100 becoming southwest 80 gusting to 100. \n\nWhere: West Vancouver Island.\n\nAdditional information:\nA low approaching Vancouver Island will bring southeast winds of 80 km/h gusting to 100 late this afternoon. As the low moves northward, the winds will become southwesterly 80 km/h gusting to 100 this evening. \n\nThe winds will ease late this evening as the low moves towards Haida Gwaii.\n\nLocal utility outages are possible. Disruptions to services and travel are possible. Parks and forests will likely sustain some damage.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to BCstorm@ec.gc.ca or post reports on social media using #BCStorm.",
+    "risk_colour_en": "yellow",
+    "confidence_en": "High",
+    "impact_en": "Moderate",
+    "feature_name_en": "West Vancouver Island",
+    "province": "BC",
+    "status_en": "issued",
+    "feature_id": "fea1-2314"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "BZW",
+    "alert_type": "warning",
+    "alert_name_en": "blizzard warning",
+    "alert_short_name_en": "Blizzard",
+    "publication_datetime": "2026-12-30T15:26:00.032Z",
+    "expiration_datetime": "2026-12-31T07:26:00.032Z",
+    "validity_datetime": "2026-12-30T15:24:00.000Z",
+    "event_end_datetime": "2026-12-31T14:00:00.000Z",
+    "alert_text_en": "Blizzard conditions with poor visibility in snow and blowing snow will persist  today and tonight before ending early Thursday morning.\n\nStrong easterly winds with gusts near 80 km/h will combine with falling snow to create blizzard conditions. \n\nConditions will improve Thursday morning as winds begin to gradually diminish.\n\nTravel will likely be hazardous.\n\nLimit travel and outdoor activities, if possible.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NUstorm@ec.gc.ca, call 1-800-239-0484 or post reports on social media using #NUStorm.",
+    "risk_colour_en": "yellow",
+    "confidence_en": "High",
+    "impact_en": "Moderate",
+    "feature_name_en": "Resolute",
+    "province": "NU",
+    "status_en": "continued",
+    "feature_id": "fea1-2532"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "alert_code": "WSW",
+    "alert_type": "warning",
+    "alert_name_en": "winter storm warning",
+    "alert_short_name_en": "Winter storm",
+    "publication_datetime": "2026-12-30T19:44:28.813Z",
+    "expiration_datetime": "2026-12-31T11:44:28.813Z",
+    "validity_datetime": "2026-12-31T06:00:00.000Z",
+    "event_end_datetime": "2027-01-01T12:00:00.000Z",
+    "alert_text_en": "Snow at times heavy, blowing snow, and strong winds are expected.\n\nTime span: overnight tonight until Friday morning.\n\nLocations: Postville - Makkovik.\n\nSnowfall overnight tonight through Friday morning: 30 to 40 cm.\n\nMaximum wind gusts: northeasterly 80 km/h (Thursday).\n\nRemarks: light snow will ease this evening then redevelop overnight and become heavy at times on Thursday. \n\nThe heavier snowfall rates, combined with strong winds, will result in blowing snow and poor visibility through Thursday night. Conditions are expected to gradually improve on Friday, although periods of light snow may linger and bring additional light accumulations.\n\nVisibility will likely be suddenly reduced to near-zero at times.\n\nAvoid non-essential travel and outdoor activities.\n\nWinter Storm Warnings are issued when hazardous winter weather conditions are expected.\n\nPlease continue to monitor alerts and forecasts issued by Environment Canada. To report severe weather, send an email to NLstorm@ec.gc.ca or post reports on social media using #NLwx.",
+    "risk_colour_en": "orange",
+    "confidence_en": "High",
+    "impact_en": "High",
+    "feature_name_en": "Postville - Makkovik",
+    "province": "NL",
+    "status_en": "continued",
+    "feature_id": "fea1-886"
+   }
+  }
+ ]
+}

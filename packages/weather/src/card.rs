@@ -7,6 +7,7 @@ use crate::config::{Chosen, Config};
 use crate::kp;
 use crate::locate::Found;
 use crate::openmeteo::Place;
+use crate::warnings;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -126,6 +127,7 @@ pub fn press(
         detected_at: 0,
         chosen: None,
         kp: Default::default(),
+        warnings: Default::default(),
     });
     let at = |f: Found, mode: &str| Config {
         name: f.name,
@@ -147,7 +149,7 @@ pub fn press(
             return Some(c);
         }
         match timezone() {
-            Ok(f) => Some(Config { units: c.units, kp: c.kp, ..at(f, "timezone") }),
+            Ok(f) => Some(Config { units: c.units, kp: c.kp, warnings: c.warnings, ..at(f, "timezone") }),
             Err(e) => {
                 st.status = e;
                 None
@@ -220,6 +222,9 @@ pub fn press(
             None
         }
         "units:metric" | "units:us" => set(st, &|c| c.units = id[6..].into()),
+        "warnings:off" => set(st, &|c| c.warnings = warnings::Show::Off),
+        "warnings:card" => set(st, &|c| c.warnings = warnings::Show::Card),
+        "warnings:notify" => set(st, &|c| c.warnings = warnings::Show::Notify),
         "kp:off" => set(st, &|c| c.kp.show = kp::Show::Off),
         "kp:always" => set(st, &|c| c.kp.show = kp::Show::Always),
         "kp:from" => set(st, &|c| c.kp.show = kp::Show::From),
@@ -285,6 +290,7 @@ mod tests {
             detected_at: 0,
             chosen: None,
             kp: Default::default(),
+            warnings: Default::default(),
         }
     }
 
@@ -379,6 +385,17 @@ mod tests {
         for id in ["kp:from:0", "kp:from:10", "kp:from:x", "kp:"] {
             assert_eq!(go(id, Some(cfg("manual"))), None, "{id}");
         }
+    }
+
+    #[test]
+    fn where_warnings_go_is_chosen_beside_the_place() {
+        let mut st = CardState::default();
+        let mut go = |id: &str, c: Option<Config>| press(id, None, &mut st, c, 1, tz, offline, no_search);
+        assert_eq!(go("warnings:notify", Some(cfg("manual"))), None, "so from the start");
+        assert_eq!(go("warnings:off", Some(cfg("manual"))).unwrap().warnings, warnings::Show::Off);
+        let c = go("warnings:card", None).unwrap();
+        assert_eq!((c.mode.as_str(), c.warnings), ("timezone", warnings::Show::Card), "nothing saved yet: with the time zone's place");
+        assert_eq!(go("warnings:loud", Some(cfg("manual"))), None);
     }
 
     #[test]

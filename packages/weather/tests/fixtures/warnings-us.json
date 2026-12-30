@@ -1,0 +1,153 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.4e5af620eca6300e3fb515c1e12171ec09f89331.001.1",
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.4e5af620eca6300e3fb515c1e12171ec09f89331.001.1",
+    "sent": "2026-12-30T10:11:00-08:00",
+    "onset": "2026-12-30T10:11:00-08:00",
+    "expires": "2026-12-30T12:45:00-08:00",
+    "ends": "2026-12-30T12:45:00-08:00",
+    "status": "Actual",
+    "messageType": "Update",
+    "severity": "Severe",
+    "certainty": "Likely",
+    "urgency": "Immediate",
+    "event": "Flash Flood Warning",
+    "senderName": "NWS San Francisco CA",
+    "description": "FFWMTR\n\nThe National Weather Service in San Francisco has extended the\n\n* Flash Flood Warning for...\nThe Plaskett burn area in...\nSouth Central Monterey County in central California...\n\n* Until 1245 PM PST.\n\n* At 1011 AM PST, Doppler radar and automated rain gauges indicated\nheavy rain falling over the Plaskett Burn Area. Flash flooding is\nongoing or expected to begin shortly. Excessive rainfall over the\nburn scar will result in debris flow moving through the Alder,\nPlaskett, and Prewitt Creeks. The debris flow can consist of rock,\nmud, vegetation and other loose materials.\n\nHAZARD...Life threatening flash flooding. Heavy rain producing\nflash flooding in and around the Plaskett Burn Area.\n\nSOURCE...Radar and automated gauges.\n\nIMPACT...Life threatening flash flooding of areas in and around the\nPlaskett Burn Area.\n\n* Some locations that will experience flash flooding include...\nGorda.",
+    "instruction": "Move away from recently burned areas. Life-threatening flooding of\ncreeks, and roads is likely. The heavy rains will likely trigger\nrockslides, mudslides, and debris flows in steep terrain. Impacted\nareas include locations along Los Burros Road, areas near Plaskett\nCreek Campground and structures along the Alder, Plaskett, and\nPrewitt Creeks.\n\nTurn around, don't drown when encountering flooded roads. Most flood\ndeaths occur in vehicles.",
+    "parameters": {
+     "VTEC": [
+      "/O.EXT.KMTR.FF.W.0011.000000T0000Z-261230T2045Z/"
+     ]
+    }
+   }
+  },
+  {
+   "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.fcc8368d37e0de9febd9b701249f1e375220ae74.001.1",
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.fcc8368d37e0de9febd9b701249f1e375220ae74.001.1",
+    "sent": "2026-12-30T04:35:00-08:00",
+    "onset": "2026-12-30T04:35:00-08:00",
+    "expires": "2026-12-30T13:30:00-08:00",
+    "ends": "2027-01-02T04:00:00-08:00",
+    "status": "Actual",
+    "messageType": "Update",
+    "severity": "Extreme",
+    "certainty": "Likely",
+    "urgency": "Expected",
+    "event": "Blizzard Warning",
+    "senderName": "NWS Hanford CA",
+    "description": "* WHAT...Heavy snow and gusty winds expected above 6,000 feet. The\nworst conditions will be mainly above 8,000 feet due to the\ncombination of heavy snow accumulations and the strongest expected\nwinds. Total snow accumulations of 2 to 4 feet above 6,000 feet, 4\nto 7 feet above 7,000 feet, and 7 to 10 feet above 8,000 feet.\nWinds gusting as high as 70 mph, mainly above 8,000 feet.\n\n* WHERE...Sierra Nevada above 6,000 feet from Yosemite National Park\nto Tulare County, with blizzard conditions mainly above 8,000 feet.\n\n* WHEN...Until 4 AM PST Saturday.\n\n* IMPACTS...Travel could be very difficult to impossible. Very strong\nwinds could cause extensive damage to trees and power lines.",
+    "instruction": "Travel should be restricted to emergencies only. If you must travel,\nhave a winter survival kit with you. If you get stranded, stay with\nyour vehicle. The latest road conditions for the state you are\ncalling from can be obtained by calling 5 1 1.\n\nPersons should consider delaying all travel. Motorists should use\nextreme caution if travel is absolutely necessary.\n\nA Blizzard Warning means severe winter weather conditions are\nexpected or occurring. Falling and blowing snow with strong winds are\nlikely. This will lead to whiteout conditions, making travel\nextremely dangerous. Do not travel. If you must travel, have a winter\nsurvival kit with you. If you get stranded, stay in your vehicle.",
+    "parameters": {
+     "VTEC": [
+      "/O.CON.KHNX.BZ.W.0001.000000T0000Z-270102T1200Z/"
+     ]
+    }
+   }
+  },
+  {
+   "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.7469a35cfcd969e7eb47fd39bd7dd240dd554fdb.001.1",
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.7469a35cfcd969e7eb47fd39bd7dd240dd554fdb.001.1",
+    "sent": "2026-12-30T11:46:00-08:00",
+    "onset": "2026-12-30T11:46:00-08:00",
+    "expires": "2026-12-30T20:00:00-08:00",
+    "ends": "2026-12-30T22:00:00-08:00",
+    "status": "Actual",
+    "messageType": "Update",
+    "severity": "Severe",
+    "certainty": "Observed",
+    "urgency": "Immediate",
+    "event": "Flood Warning",
+    "senderName": "NWS Seattle WA",
+    "description": "...The Flood Warning continues for the following rivers in\nWashington...\n\nSkokomish River At Potlatch affecting Mason County.\n\n.Moderate rainfall over the south slopes of the Olympics brought a\nsharp rise on the Skokomish River. The river has crested in Minor\nflood stage and will continue to recede this morning. Another system\nmoving into the region today may keep the river near flood stage into\nThursday.\n\n* WHAT...Minor flooding is occurring.\n\n* WHERE...Skokomish River at Potlatch.\n\n* WHEN...Until this evening.\n\n* IMPACTS...At 16.5 feet, the Skokomish River will cause widespread\nflooding of pasture lands, with water flowing quickly over West\nBourgault Road and Skokomish Valley Road.\n\n* ADDITIONAL DETAILS...\n- At 10:30 AM PST Wednesday the stage was 16.6 feet.\n- Recent Activity...The maximum river stage in the 24 hours ending\nat 11:30 AM PST Wednesday was 16.7 feet.\n- Forecast...The river has crested in minor flood stage this\nmorning and will recede through the morning hours, falling below\nflood stage this afternoon. Additional rainfall moving into the\nregion today may keep the Skokomish in the vicinity of flood\nstage into Thursday.\n- http://www.weather.gov/safety/flood",
+    "instruction": "Turn around, don't drown when encountering flooded roads. Most flood\ndeaths occur in vehicles.\n\nMotorists should not attempt to drive around barricades or drive cars\nthrough flooded areas.\n\nAdditional information is available at www.weather.gov.\n\nThe next statement will be issued this evening at 800 PM PST.",
+    "parameters": {
+     "VTEC": [
+      "/O.CON.KSEW.FL.W.0045.000000T0000Z-261231T0600Z/"
+     ]
+    }
+   }
+  },
+  {
+   "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.776788cc4b0474e23dfe86c453c39abcf3ae9825.004.2",
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.776788cc4b0474e23dfe86c453c39abcf3ae9825.004.2",
+    "sent": "2026-12-30T11:34:00-08:00",
+    "onset": "2026-12-31T21:00:00-08:00",
+    "expires": "2026-12-30T21:15:00-08:00",
+    "ends": "2027-01-02T09:00:00-08:00",
+    "status": "Actual",
+    "messageType": "Update",
+    "severity": "Severe",
+    "certainty": "Possible",
+    "urgency": "Future",
+    "event": "High Wind Watch",
+    "senderName": "NWS Los Angeles/Oxnard CA",
+    "description": "* WHAT...For the High Wind Warning, south winds 25 to 40 mph with\ngusts 60 to 70 mph. For the High Wind Watch, southwest winds 25 to\n40 mph with gusts 60 to 70 mph\n\n* WHERE...Santa Barbara County Interior Mountains, Santa Barbara\nCounty Southwestern Coast, and Santa Ynez Mountains Western Range.\n\n* WHEN...For the High Wind Warning, until 9 PM PST this evening. For\nthe High Wind Watch, from Thursday evening through Saturday\nmorning.\n\n* IMPACTS...Damaging winds could blow down trees and power lines.\nWidespread power outages are possible. Travel could be difficult,\nespecially for high profile vehicles.\n\n* ADDITIONAL DETAILS...People are urged to secure loose objects that\ncould be blown around or damaged by the wind.",
+    "instruction": "People are urged to secure loose objects that could be blown around\nor damaged by the wind. Winds this strong can make driving difficult,\nespecially for high profile vehicles. Monitor the latest forecasts\nand warnings for updates.",
+    "parameters": {
+     "VTEC": [
+      "/O.CON.KLOX.HW.A.0010.270101T0500Z-270102T1700Z/"
+     ]
+    }
+   }
+  },
+  {
+   "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.34dc6aa472f50702d412ea63600f4c174e99d8c7.001.1",
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.34dc6aa472f50702d412ea63600f4c174e99d8c7.001.1",
+    "sent": "2026-12-30T05:54:00-08:00",
+    "onset": "2026-12-30T05:54:00-08:00",
+    "expires": "2026-12-30T18:00:00-08:00",
+    "ends": null,
+    "status": "Actual",
+    "messageType": "Alert",
+    "severity": "Unknown",
+    "certainty": "Unknown",
+    "urgency": "Unknown",
+    "event": "Avalanche Warning",
+    "senderName": "NWS Medford OR",
+    "description": "AVWMFR\n\nThe Mount Shasta Avalanche Center has issued a BACKCOUNTRY\nAVALANCHE WARNING for the following areas:\nNWS Medford OR - CAZ082 (South Central Siskiyou County).\n\n* WHAT...The avalanche danger is HIGH. Very dangerous avalanche\nconditions exist in the backcountry.\n\n* WHERE...Mount Shasta, the Eddy Mountains, and surrounding peaks,\nincluding the backcountry terrain accessed from trailheads at\nBunny Flat, Castle Lake, Deer Mountain, and Pilgrim Creek.\n\n* WHEN...In effect now until 6 AM Thursday.\n\n* IMPACTS...Multiple feet of snow and strong winds have created\nvery dangerous avalanche conditions in the mountains. Natural\navalanches are likely and could run long distances into mature\nforests or flat terrain. Human-triggered avalanches capable of\nburying or injuring people are very likely.\n\n* PRECAUTIONARY / PREPAREDNESS ACTIONS...Travel on, near, or below\nslopes steeper than 30 degrees is not recommended during HIGH\ndanger.\n\nConsult http://shastaavalanche.org/ or www.avalanche.org for more\ndetailed information.\n\nSimilar avalanche danger may exist at locations outside the\ncoverage area of this or any avalanche center.",
+    "instruction": null,
+    "parameters": {}
+   }
+  },
+  {
+   "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.62bbd7f226f6f293e9e973533d012ab62dbe5cbe.001.1",
+   "type": "Feature",
+   "geometry": null,
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.62bbd7f226f6f293e9e973533d012ab62dbe5cbe.001.1",
+    "sent": "2026-12-30T11:48:00-08:00",
+    "onset": "2026-12-30T11:48:00-08:00",
+    "expires": "2026-12-30T12:15:00-08:00",
+    "ends": null,
+    "status": "Actual",
+    "messageType": "Alert",
+    "severity": "Moderate",
+    "certainty": "Observed",
+    "urgency": "Expected",
+    "event": "Special Weather Statement",
+    "senderName": "NWS Eureka CA",
+    "description": "At 1148 AM PST, Doppler radar was tracking a strong thunderstorm near\nKlamath, moving northeast at 45 mph.\n\nHAZARD...Wind gusts up to 40 mph and half inch size hail.\n\nSOURCE...Radar indicated.\n\nIMPACT...Gusty winds could knock down tree limbs and blow around\nunsecured objects. Minor damage to outdoor objects is\npossible.\n\nLocations impacted include...\nKlamath, Klamath Glen and Requa.",
+    "instruction": "Monitor the weather situation closely and be alert for threatening\nweather conditions.",
+    "parameters": {}
+   }
+  }
+ ]
+}
