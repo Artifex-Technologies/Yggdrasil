@@ -67,5 +67,5 @@ information about how uncertain the forecast is.
 
 ## Known limitations
 
-No graphical weather window (the bar tooltip and the `forecast` table are the
-display), no NWS alerts, no radar view, and no provider beyond the two above.
+No NWS alerts and no radar view. A window with ten days, the northern lights and a map of the clouds is an app of its own,
+[Boreas](https://github.com/Artifex-Technologies/Boreas); while it is installed the card has a button that opens it.

@@ -83,7 +83,7 @@ fn cmd_panel() -> ExitCode {
             println!(
                 "{}",
                 serde_json::json!({"text": "Set weather place", "state": "warn", "icon": "weather-few-clouds-symbolic",
-                "help": "Choose your place with Settings below: found automatically, or a city you pick.", "card": card::blocks(None, &st)})
+                "help": "Choose your place with Settings below: found automatically, or a city you pick.", "card": card::blocks(None, &st, boreas().is_some())})
             );
             return ExitCode::SUCCESS;
         }
@@ -116,9 +116,14 @@ fn cmd_panel() -> ExitCode {
         v["lines"] = serde_json::json!([]);
         v.as_object_mut().map(|o| o.remove("help"));
     }
-    v["card"] = card::blocks(Some(&cfg), &st);
+    v["card"] = card::blocks(Some(&cfg), &st, boreas().is_some());
     println!("{v}");
     ExitCode::SUCCESS
+}
+
+/// The weather app, when it is installed.
+fn boreas() -> Option<std::path::PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("boreas")).find(|p| p.is_file())
 }
 
 /// `yggdrasil-weather press ID [TEXT]`: a press on the card (the panel runs it, then `panel` again).
@@ -126,6 +131,13 @@ fn cmd_press(args: &[String]) -> ExitCode {
     let Some(id) = args.first().filter(|i| i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c))) else {
         return die("usage: press ID [TEXT]");
     };
+    if id == card::OPEN {
+        // (a session of its own: the panel waits for this program, not for the window)
+        let null = std::process::Stdio::null;
+        let opened =
+            boreas().map(|b| std::process::Command::new("setsid").arg("-f").arg(b).stdin(null()).stdout(null()).stderr(null()).status());
+        return if matches!(opened, Some(Ok(s)) if s.success()) { ExitCode::SUCCESS } else { die("Boreas could not be opened") };
+    }
     let now = now_epoch();
     let mut st = card::load_state(now);
     let current = load_config().ok();
