@@ -58,8 +58,9 @@ docs/MTZY.md). They count as part of the same transfer, also for Ctrl+Z. When an
 
 **A note with a new name keeps its drawing:** renamed, `Name.md` with `Name.mtzy` becomes `New.md` with `New.md.mtzy`, and Ctrl+Z gives
 both their old names. A copy into the same folder, and one that "Keep both" gives another name, has a drawing of its own, called like
-it. The folder with the pictures keeps its name, since the links in the text name it, so the pictures show in the copy too; a note that
-was renamed leaves that folder behind when it is moved later. A drawing that may be another note's (the same two names) stays. Code:
+it. The folder with the pictures keeps its name, since the links in the text name it, so the pictures show in the copy too. When a
+note that was renamed goes to another folder later, the pictures go with it: Minos reads the links to a `.assets` folder beside the
+note. A move leaves that folder where it is when a note that stays is called like it or leads there too. A drawing that may be another note's (the same two names) stays. Code:
 `src/notes.rs`. Tests: `cargo test note` in packages/minos.
 
 **Undo:** Ctrl+Z takes back what was done last: moving, copying, renaming, a new file or folder, unpacking, deleting to the Trash and
