@@ -1798,6 +1798,17 @@ pub fn new_file(dir: &Path) -> io::Result<PathBuf> {
     first_free(candidates(dir, "New file"), |p| make_new(&Progress::default(), p, |p| File::create_new(p).map(drop)))
 }
 
+/// A picture from the clipboard as a PNG in `dir`, named after the time it is `now`.
+pub fn new_picture(dir: &Path, png: &[u8], now: SystemTime) -> io::Result<PathBuf> {
+    refuse_trash(dir)?;
+    let name = format!("Picture {}.png", crate::fmt::datetime(now).replace(':', "."));
+    first_free(candidates(dir, &name), |p| {
+        let mut f = make_new(&Progress::default(), p, |p| File::create_new(p))?;
+        // half a picture (the disk is full) is not left there; the file is the one made just now
+        io::Write::write_all(&mut f, png).inspect_err(|_| drop(std::fs::remove_file(p)))
+    })
+}
+
 /// The freedesktop trash of this user: `Trash` in the data directory (`$XDG_DATA_HOME`, else `~/.local/share`).
 pub fn trash_root() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))?;
@@ -2423,6 +2434,18 @@ mod tests {
         assert!(copy_to(&d.join("a"), &d.join("a/b")).is_err());
         assert!(move_to(&d.join("a"), &d.join("a/b")).is_err());
         assert!(d.join("a/b").exists());
+    }
+
+    #[test]
+    fn a_picture_is_named_after_its_time_and_overwrites_nothing() {
+        let d = tmp("new-picture");
+        let now = SystemTime::now();
+        let (a, b) = (new_picture(&d, b"one", now).unwrap(), new_picture(&d, b"two", now).unwrap());
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+        let name = a.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("Picture 20") && name.ends_with(".png") && !name.contains(':'), "{name}");
+        assert_eq!(b.file_name().unwrap().to_str().unwrap(), name.replace(".png", " (2).png"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

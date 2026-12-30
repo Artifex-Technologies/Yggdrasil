@@ -346,6 +346,8 @@ enum Action {
     Rename(PathBuf),
     /// Several at once, by a dialog.
     RenameSeveral(Vec<PathBuf>),
+    /// A picture in the clipboard, as a file in the open folder.
+    PastePicture(usize, Arc<egui::ColorImage>),
     /// Into the drawer (drawer.rs).
     IntoDrawer(Vec<PathBuf>),
     OutOfDrawer(PathBuf),
@@ -1299,6 +1301,15 @@ fn entry_interact(
 // Look and feel, after EdenExplorer: icon toolbar, breadcrumb address bar, purple tabs,
 // a sidebar of Places / Favorites / Storage (with usage bars), and a "This PC" view.
 // ---------------------------------------------------------------------------------------------
+
+fn png(picture: &egui::ColorImage) -> std::io::Result<Vec<u8>> {
+    let [w, h] = picture.resolution().map(|n| n as u32);
+    let px = picture.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+    let mut out = std::io::Cursor::new(vec![]);
+    let img = image::RgbaImage::from_raw(w, h, px).ok_or(std::io::ErrorKind::InvalidData)?;
+    img.write_to(&mut out, image::ImageFormat::Png).map_err(std::io::Error::other)?;
+    Ok(out.into_inner())
+}
 
 fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, tip: &str, enabled: bool, active: bool) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
@@ -3998,6 +4009,15 @@ impl App {
                     }
                     self.ask_drive(ctx, "Making the file", move || fileops::new_file(&dir), |app, made| app.made("File", made));
                 }
+                Action::PastePicture(p, picture) => {
+                    let dir = self.panes[p].tabs[self.panes[p].active].dir();
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
+                        self.status = "Open a normal folder to paste the picture into".into();
+                        continue;
+                    }
+                    let save = move || fileops::new_picture(&dir, &png(&picture)?, std::time::SystemTime::now());
+                    self.ask_drive(ctx, "Saving the picture", save, |app, made| app.made("Picture", made));
+                }
                 Action::Go(p, path) => {
                     self.focus = p;
                     let sort = self.panes[p].sort;
@@ -5299,6 +5319,11 @@ impl eframe::App for App {
                     // nothing is pasted into the trash
                 } else if let Some(t) = paste_text {
                     paste_req = Some(Some(t));
+                } else if let Some(p) =
+                    i.events.iter().find_map(|e| if let egui::Event::PasteImage(p) = e { Some(p.clone()) } else { None })
+                {
+                    // it comes only when there is no text, so what Minos copied before is not in the clipboard any more
+                    actions.push(Action::PastePicture(f, p));
                 } else if cmd(egui::Key::V) {
                     paste_req = Some(None);
                 }

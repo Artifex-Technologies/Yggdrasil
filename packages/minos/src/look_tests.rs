@@ -76,6 +76,34 @@ fn space_shows_a_file_and_the_arrows_the_next() {
 }
 
 #[test]
+fn a_picture_in_the_clipboard_becomes_a_file() {
+    apart("look_tests::a_picture_in_the_clipboard_becomes_a_file", |d| {
+        let mut w = Window::new(d);
+        let old = w.file("Documents/a.txt", "a");
+        w.act(vec![Action::Copy(vec![old])]);
+        let picture = Arc::new(egui::ColorImage::filled([30, 20], egui::Color32::from_rgb(9, 120, 40)));
+        w.act(vec![Action::Go(0, w.home.join("Documents"))]);
+        w.draw(NO, vec![egui::Event::PasteImage(picture)]);
+        w.until("its name can be typed", |w| w.app.rename.is_some() && w.app.rename_unseen == 0);
+        let made = w.app.rename.as_ref().unwrap().path.clone();
+        let read = image::open(&made).unwrap().to_rgb8();
+        assert_eq!((read.dimensions(), read.get_pixel(3, 3).0), ((30, 20), [9, 120, 40]));
+        assert_eq!(
+            std::fs::read_dir(w.home.join("Documents")).unwrap().count(),
+            2,
+            "the file that was copied before is not pasted as well"
+        );
+        w.press(egui::Key::A, egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        w.draw(NO, vec![egui::Event::Text("Leaf.png".into())]);
+        w.press(egui::Key::Enter, NO);
+        w.until("it has the name", |w| w.home.join("Documents/Leaf.png").exists());
+        w.undo();
+        w.undo();
+        w.until("both steps are back", |w| !w.files().keys().any(|f| f.starts_with("Documents/") && f.ends_with(".png")));
+    });
+}
+
+#[test]
 fn a_picture_is_larger_than_in_the_pane_and_goes_with_its_file() {
     apart("look_tests::a_picture_is_larger_than_in_the_pane_and_goes_with_its_file", |d| {
         let mut w = Window::new(d);

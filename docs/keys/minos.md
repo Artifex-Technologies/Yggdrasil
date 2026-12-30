@@ -31,6 +31,10 @@ PageUp and PageDown scroll a text, Enter opens the file, and Space, Escape or a 
 typed to find a file, Space belongs to the name. Nothing is run or changed, and a file that is only in Proton Drive is not downloaded
 for it. Code: `src/look.rs`, `src/preview.rs`. Tests: `cargo test look_tests` in packages/minos.
 
+**A picture in the clipboard** (a screenshot, "Copy image" in the browser) becomes a file with Ctrl+V: a PNG in the open folder, named
+after the time ("Picture 2026-12-29 22.15.png"), and its name can be typed at once. Text in the clipboard is not made
+into a file. Ctrl+Z puts the picture in the Trash. Code: `fileops::new_picture`.
+
 **The drawer** collects files from different folders. Ctrl+D, "Put in the drawer" in the right-click menu, or letting files go on it
 puts them there; while files are dragged and it is empty, a field at the bottom of the window shows where. It holds where the files
 are, not copies of them, and nothing moves for it. Browse on, then "Move here" or "Copy here" brings all of it into the open folder,
