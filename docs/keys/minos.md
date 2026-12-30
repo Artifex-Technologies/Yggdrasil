@@ -53,9 +53,14 @@ behind. Each window has its own drawer, for as long as it is open; empty, it is 
 
 **A note takes its pictures and its drawing along** when it is moved or copied to another folder: for `Name.md` the folder
 `Name.assets` and the drawing `Name.mtzy` or `Name.md.mtzy` beside it, for `Name.txt` the drawing (Saga's file names, its
-docs/MTZY.md). They count as part of the same transfer, also for Ctrl+Z. A copy into the same folder takes nothing along. When another
-note there has the same name before its ending (`Name.txt` beside `Name.md`) and stays, a move leaves with it what both may use.
-Renaming a note does not rename them. Code: `src/notes.rs`. Tests: `cargo test note` in packages/minos.
+docs/MTZY.md). They count as part of the same transfer, also for Ctrl+Z. When another note there has the same name before its ending
+(`Name.txt` beside `Name.md`) and stays, a move leaves with it what both may use.
+
+**A note with a new name keeps its drawing:** renamed, `Name.md` with `Name.mtzy` becomes `New.md` with `New.md.mtzy`, and Ctrl+Z gives
+both their old names. A copy into the same folder, and one that "Keep both" gives another name, has a drawing of its own, called like
+it. The folder with the pictures keeps its name, since the links in the text name it, so the pictures show in the copy too; a note that
+was renamed leaves that folder behind when it is moved later. A drawing that may be another note's (the same two names) stays. Code:
+`src/notes.rs`. Tests: `cargo test note` in packages/minos.
 
 **Undo:** Ctrl+Z takes back what was done last: moving, copying, renaming, a new file or folder, unpacking, deleting to the Trash and
 restoring from it. What was moved goes back to its place, what was copied or made goes to the Trash. The same two entries, with what
