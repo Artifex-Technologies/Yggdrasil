@@ -7,7 +7,7 @@
 
 mod eval;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, UiBuilder};
 use eval::{eval, format_number, group_thousands, Angle, EvalError};
@@ -143,6 +143,8 @@ struct Calc {
     expr: String,
     angle: Angle,
     history: Vec<Entry>,
+    /// The file the history is kept in; None: it is not kept (the tests, which run on people's own computers too).
+    kept: Option<PathBuf>,
     memory: f64,
     /// The expression is the result of the last "=": a typed digit starts fresh, an operator continues.
     after_eval: bool,
@@ -151,19 +153,12 @@ struct Calc {
     focus_display: bool,
 }
 
-fn history_path() -> Option<PathBuf> {
-    Some(yggdrasil_conf::dirs::data().join("calculator-history.json"))
+fn history_path() -> PathBuf {
+    yggdrasil_conf::dirs::data().join("calculator-history.json")
 }
 
-fn load_history() -> Vec<Entry> {
-    history_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
-fn save_history(h: &[Entry]) {
-    if let Some(p) = history_path() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, serde_json::to_string(h).unwrap_or_default());
-    }
+fn load_history(kept: &Path) -> Vec<Entry> {
+    std::fs::read_to_string(kept).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// True when the number being typed at the end of `expr` already has a decimal point.
@@ -191,10 +186,12 @@ fn has_double_dot(expr: &str) -> bool {
 
 impl Calc {
     fn new() -> Calc {
+        let kept = history_path();
         Calc {
             expr: String::new(),
             angle: Angle::Degrees,
-            history: load_history(),
+            history: load_history(&kept),
+            kept: Some(kept),
             memory: 0.0,
             after_eval: false,
             show_history_narrow: false,
@@ -221,6 +218,13 @@ impl Calc {
         self.expr.push_str(text);
     }
 
+    fn save_history(&self) {
+        if let Some(p) = &self.kept {
+            let _ = std::fs::create_dir_all(p.parent().unwrap());
+            let _ = std::fs::write(p, serde_json::to_string(&self.history).unwrap_or_default());
+        }
+    }
+
     fn evaluate(&mut self) {
         match eval(&self.expr, self.angle) {
             Ok(v) => {
@@ -229,7 +233,7 @@ impl Calc {
                 if self.history.first() != Some(&entry) && entry.expr != entry.result {
                     self.history.insert(0, entry);
                     self.history.truncate(HISTORY_LIMIT);
-                    save_history(&self.history);
+                    self.save_history();
                 }
                 self.after_eval = true;
                 self.error = None;
@@ -541,7 +545,7 @@ impl eframe::App for Calc {
                 }
                 if clear_history {
                     self.history.clear();
-                    save_history(&self.history);
+                    self.save_history();
                 }
                 if let Some(t) = reuse {
                     self.expr = t;
@@ -586,6 +590,7 @@ mod tests {
             expr: String::new(),
             angle: Angle::Degrees,
             history: vec![],
+            kept: None,
             memory: 0.0,
             after_eval: false,
             show_history_narrow: false,
@@ -605,6 +610,20 @@ mod tests {
         c.evaluate();
         assert_eq!(c.expr, "12+3×4", "the equation stays so it can be corrected");
         assert_eq!(c.history[0], Entry { expr: "12+3×4".into(), result: "24".into() });
+    }
+
+    #[test]
+    fn the_history_is_kept_only_where_it_belongs() {
+        let file = std::env::temp_dir().join(format!("calculator-test-{}", std::process::id())).join("history.json");
+        let real = std::fs::metadata(history_path()).and_then(|m| m.modified()).ok();
+        let mut c = Calc { expr: "2+3".into(), ..calc() };
+        c.evaluate();
+        assert_eq!(std::fs::metadata(history_path()).and_then(|m| m.modified()).ok(), real, "the user's own history");
+        let mut c = Calc { expr: "2+3".into(), kept: Some(file.clone()), ..calc() };
+        c.evaluate();
+        assert_eq!(load_history(&file), c.history);
+        assert_eq!(c.history.len(), 1);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]
