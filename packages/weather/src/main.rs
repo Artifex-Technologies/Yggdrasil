@@ -6,6 +6,7 @@ use std::time::Duration;
 use yggdrasil_weather::card;
 use yggdrasil_weather::config::{self, Config};
 use yggdrasil_weather::consensus::{self, Hour};
+use yggdrasil_weather::kp;
 use yggdrasil_weather::locate;
 use yggdrasil_weather::nowcast::{self, WatchState};
 use yggdrasil_weather::observe::{self, Station};
@@ -103,6 +104,7 @@ fn load_config() -> Result<Config, String> {
         mode: "timezone".into(),
         detected_at: 0,
         chosen: None,
+        kp: Default::default(),
     });
     Ok(Config { name: f.name, lat: f.lat, lon: f.lon, mode: "timezone".into(), detected_at: 0, ..base })
 }
@@ -136,6 +138,7 @@ fn cmd_locate() -> ExitCode {
         mode: "auto".into(),
         detected_at: 0,
         chosen: None,
+        kp: Default::default(),
     });
     match detect_and_save(base) {
         Ok(c) => {
@@ -215,6 +218,14 @@ fn cmd_panel() -> ExitCode {
     let outlook = fetch_nowcast(&cfg, PANEL_CACHE_S);
     let sky = get_cached(&openmeteo::current_url(cfg.lat, cfg.lon), PANEL_CACHE_S).ok().and_then(|t| openmeteo::parse_current(&t));
     let mut v = report::panel_json(input.as_ref(), outlook.as_ref(), sky, now_epoch());
+    if cfg.kp.show != kp::Show::Off {
+        let reading = get_cached(kp::URL, PANEL_CACHE_S).ok().and_then(|t| kp::reading(&kp::parse(&t), now_epoch()));
+        if let Some(r) = reading {
+            // (without a forecast the place's time is not known, and nothing is said of a time)
+            let offset = fetched.as_ref().map(|f| f.forecast.utc_offset_s);
+            kp::add(&mut v, cfg.kp, kp::Reading { peak: r.peak.filter(|_| offset.is_some()), ..r }, offset.unwrap_or(0));
+        }
+    }
     if st.view == "settings" {
         // the settings take the card's room: the weather stays in the pill
         v["lines"] = serde_json::json!([]);
@@ -362,6 +373,7 @@ fn cmd_set_location(args: &[String]) -> ExitCode {
         mode: "manual".into(),
         detected_at: 0,
         chosen: None,
+        kp: Default::default(),
     });
     let cfg = if args.first().map(String::as_str) == Some("--coords") {
         let (Some(lat), Some(lon)) = (args.get(1).and_then(|s| s.parse().ok()), args.get(2).and_then(|s| s.parse().ok())) else {

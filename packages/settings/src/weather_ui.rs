@@ -26,7 +26,36 @@ pub struct Weather {
     pub failed: bool,
     #[serde(default)]
     pub results: Vec<Found>,
+    #[serde(default)]
+    pub kp: Kp,
 }
+
+/// When the top bar shows the Kp index (packages/weather/src/kp.rs): "off", "always" or "from", and from which level.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Kp {
+    pub show: String,
+    pub from: u8,
+}
+
+impl Default for Kp {
+    fn default() -> Kp {
+        Kp { show: "off".into(), from: 5 }
+    }
+}
+
+const KP_SHOW: [&str; 3] = ["off", "always", "from"];
+/// Each level from 1 on, NOAA's words for the storms.
+const KP_LEVELS: [&str; 9] = [
+    "1, nearly always",
+    "2, quiet",
+    "3, a little unsettled",
+    "4, active",
+    "5, minor storm",
+    "6, moderate storm",
+    "7, strong storm",
+    "8, severe storm",
+    "9, extreme storm",
+];
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Found {
@@ -179,6 +208,35 @@ impl App {
                 }
             });
         });
+        ui::group(ui, pal, Some("Northern and southern lights"), |ui| {
+            let about =
+                "Right of the weather. It says how disturbed the Earth's magnetic field is, from 0 to 9: the higher, the farther from \
+                         the poles the lights reach. NOAA is asked for it only while this is on";
+            let now = KP_SHOW.iter().position(|s| *s == w.kp.show).unwrap_or(0);
+            ui::row(ui, pal, true, "Kp index in the top bar", Some(about), |ui| {
+                if let Some(i) = ui::segmented(ui, pal, &["Off", "Always", "From a level"], now) {
+                    if !st.busy {
+                        call = words(&["kp", KP_SHOW[i]]);
+                    }
+                }
+            });
+            if now == 2 {
+                ui::row(ui, pal, false, "Level", Some("Below it, only the weather's card has the index"), |ui| {
+                    let level = |n: u8| KP_LEVELS[usize::from(n.clamp(1, 9)) - 1];
+                    let list =
+                        egui::ComboBox::from_id_salt("kp-level").selected_text(level(w.kp.from)).width(200.0_f32.min(ui.available_width()));
+                    let list = list.show_ui(ui, |ui| {
+                        ui::long_names(ui);
+                        for n in 1..=9 {
+                            if ui.selectable_label(n == w.kp.from, level(n)).clicked() && n != w.kp.from && !st.busy {
+                                call = words(&["kp", "from", &n.to_string()]);
+                            }
+                        }
+                    });
+                    list.response.accessible_name("Level");
+                });
+            }
+        });
         let mut time = false;
         ui::group(ui, pal, Some("Time"), |ui| {
             time = ui::nav_row(ui, pal, true, "Time zone", Some("Can follow this computer's location too"), |_| {});
@@ -216,6 +274,8 @@ mod tests {
         let w = weather(r#"{"mode":null,"name":null,"units":"metric"}"#);
         assert_eq!(w.short(), "No place yet");
         assert_eq!(weather(r#"{"mode":"auto","name":"Oslo","units":"us"}"#).short(), "Follows this computer");
+        assert_eq!(w.kp, Kp::default());
+        assert_eq!(weather(r#"{"mode":"auto","name":"Oslo","units":"us","kp":{"show":"from","from":7}}"#).kp.from, 7);
     }
 
     /// A failure says why and leaves the page's place; an answer ends the search it came from.
