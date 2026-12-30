@@ -4872,6 +4872,12 @@ impl Asked {
         self.bus.call(&[&call, args].concat()).unwrap_or_else(|e| panic!("{args:?}: {e}"));
     }
 
+    /// What the panel's settings file has for this key.
+    fn conf(&self, key: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.comp.dir.join("home/.config/yggdrasil/panel.conf")).ok()?;
+        text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()))
+    }
+
     /// The notification is in the kept list (the panel's file of it).
     fn kept(&self, title: &str) -> bool {
         let list = self.comp.dir.join("home/.local/state/yggdrasil/notifications.json");
@@ -5384,6 +5390,102 @@ const PANE: List = List {
 
 /// The part of that screen that any of the lists is in when no bar or dock keeps it off the edges.
 const OVER_FILM: (i32, i32, i32, i32) = (590, 40, 1010, 850);
+
+/// YGG-247: the notification centre by the keyboard alone, opened by the call that Super+N makes. Tab and the arrows go through its buttons and its list, and
+/// Enter presses what they are on: "+2 notifications" and "Show fewer", Do not disturb, Clear all, Focus. Delete puts one notification
+/// away. Escape closes it.
+#[test]
+fn the_notification_centre_is_gone_through_with_the_keyboard() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the notification centre's keys");
+    let mut t = Asked::start(&panel, CENTRE.conf);
+    let conf = |t: &Asked, line: &str| t.conf(line.split_once(" = ").unwrap().0).as_deref() == Some(line.split_once(" = ").unwrap().1);
+    ["First", "Second", "Third"].iter().for_each(|title| t.tell(title, &[]));
+    t.wait(10, "the pop-ups away", |t| !t.pops_up());
+    let keys = |t: &Asked, keys: &[&str]| keys.iter().for_each(|k| _ = t.comp.must(&format!("key {k}")));
+    let open = |t: &Asked| layer(&t.comp.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0 && l.keyboard == "exclusive");
+    t.panel_call(CENTRE.open);
+    t.wait(5, "the notification centre, with the keyboard", open);
+    // where the card begins, over the light ground: higher up with more in it
+    let top = |t: &Asked| {
+        let pic = t.eye.look((1400, 0, 1, 850));
+        (0..850).find(|y| pic.at(0, *y).2 < 100).unwrap_or(850)
+    };
+    let folded = top(&t);
+    // the newest notification, then what opens its group out
+    keys(&t, &["Tab", "Down", "Return"]);
+    t.wait(5, "all three", |t| top(t) < folded - 100);
+    t.shot("centre-keys");
+    keys(&t, &["space"]);
+    t.wait(5, "the newest alone", |t| top(t) == folded);
+    // back over the notification to the button over the list
+    keys(&t, &["Up", "Up", "Return"]);
+    t.wait(5, "Do not disturb on", |t| conf(t, "notify_dnd = yes") && top(t) < folded);
+    keys(&t, &["Return"]);
+    // (and its note, with a button of its own, away)
+    t.wait(5, "and off", |t| conf(t, "notify_dnd = no") && top(t) == folded);
+    keys(&t, &["Down", "Delete"]);
+    t.wait(5, "the newest away", |t| !t.kept("Third"));
+    assert!(t.kept("First") && t.kept("Second"), "the others stay");
+    // (the keyboard is on the next one now)
+    keys(&t, &["shift+Tab", "Left", "Return"]);
+    t.wait(5, "all cleared", |t| !t.kept("First") && !t.kept("Second"));
+    assert!(open(&t));
+    // from Clear all, which is gone, back round to the last one
+    keys(&t, &["shift+Tab", "Return"]);
+    t.wait(5, "a Focus", |t| conf(t, "notify_dnd = yes") && !conf(t, "notify_dnd_until = 0"));
+    keys(&t, &["Return"]);
+    // (and the Focus button there again, in the accent)
+    let offered = |t: &Asked| Some(t.eye.look((1570, 813, 1, 1)).at(0, 0)).is_some_and(|c| c.2 > c.1 + 60);
+    t.wait(5, "its end", |t| conf(t, "notify_dnd = no") && offered(t));
+    // more minutes, and the month folded away: both kept for the next start (YGG-249)
+    keys(&t, &["Left", "Return"]);
+    t.wait(5, "more minutes", |t| conf(t, "focus_minutes = 45"));
+    let month = top(&t);
+    keys(&t, &["shift+Tab", "shift+Tab", "shift+Tab", "shift+Tab", "Return"]);
+    t.wait(5, "the month away", |t| conf(t, "centre_month = no") && top(t) > month + 100);
+    keys(&t, &["Escape"]);
+    t.wait(5, "the centre closed", |t| layer(&t.comp.layers(), "yggdrasil-popup").is_none());
+}
+
+/// YGG-249: a Focus from the foot of the macOS-style layout's lists, Fylgja's and the pane's: started, made longer, ended. The next one is
+/// as long as this one was made.
+#[test]
+fn a_focus_starts_in_the_lists_foot() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "Focus in the lists");
+    // where Focus is, and the plus beside Clear all while one runs
+    for (list, name, (y, focus, plus)) in [(NOTCH, "foot-notch", (375, 899, 923)), (PANE, "foot-pane", (801, 1491, 1515))] {
+        let mut t = Asked::start(&panel, list.conf);
+        t.tell("First", &[]);
+        t.wait(10, "the pop-up away", |t| !t.pops_up());
+        t.panel_call(list.open);
+        std::thread::sleep(Duration::from_secs(1));
+        t.shot(name);
+        let click = |t: &Asked, x: i32| {
+            t.comp.must(&format!("pointer {x} {y}"));
+            t.comp.must("click left");
+        };
+        let left = |t: &Asked| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let until: u64 = t.conf("notify_dnd_until")?.parse().ok()?;
+            until.checked_sub(now).map(|s| s.div_ceil(60))
+        };
+        click(&t, focus);
+        t.wait(5, "half an hour", |t| t.conf("notify_dnd").as_deref() == Some("yes") && left(t) == Some(30));
+        t.comp.must("pointer 300 600");
+        std::thread::sleep(Duration::from_millis(500));
+        t.shot(&format!("{name}-on"));
+        click(&t, plus);
+        t.wait(5, "a quarter more", |t| left(t) == Some(45) && t.conf("focus_minutes").as_deref() == Some("45"));
+        // (the words that say until when are beside the plus)
+        click(&t, plus - 40);
+        t.wait(5, "its end", |t| t.conf("notify_dnd").as_deref() == Some("no") && t.conf("notify_dnd_until").as_deref() == Some("0"));
+        std::thread::sleep(Duration::from_millis(500));
+        click(&t, focus);
+        t.wait(5, "as long as the last one", |t| left(t) == Some(45));
+    }
+}
 
 /// A question's pop-up stays until it is answered, withdrawn by its app or closed by the person, and nothing ticks in any of the
 /// panel's threads while it only waits; one beside it with buttons and an expiry goes after its time, as ever. Once the program
@@ -6087,6 +6189,10 @@ fn a_chat_is_answered_in_every_list() {
         let third = chat.notify(0, ["Chat", "Friday?", ""], &CHAT, false);
         t.wait(5, "its reply field", |t| t.lists(l, 3));
         // left with Escape: the text stays, and the list open
+        // (in the notification centre the notification itself is a place for the keyboard too, before its buttons)
+        if l.conf == CENTRE.conf {
+            t.keys(&["Down"]);
+        }
         t.keys(&["Down", "Down", "Return", "o", "Escape", "Return", "k", "Return"]);
         replied(&mut chat, third, "ok");
 
@@ -7019,6 +7125,12 @@ fn a_row_higher_than_its_list_is_read_to_its_end() {
                         t.comp.must("touch-up 0");
                     }
                     (_, None) => drop(t.comp.must("key Down")),
+                    // (Down goes on from the last button to the calendar there, so from the caret with Tab, which shows the row's end)
+                    (_, Some(_)) if l.conf == CENTRE.conf => {
+                        t.keys(&["Tab"]);
+                        std::thread::sleep(2 * SEEN);
+                        t.keys(&["Return"]);
+                    }
                     // (to the row's end, and from its caret to the button)
                     (_, Some(_)) => {
                         t.keys(&["Down", "Down"]);

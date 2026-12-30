@@ -75,6 +75,7 @@ pub const LEFT: u32 = 105;
 pub const RIGHT: u32 = 106;
 const END: u32 = 107;
 pub const DOWN: u32 = 108;
+pub const DELETE: u32 = 111;
 
 /// What a key does in the notch (`key_act`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

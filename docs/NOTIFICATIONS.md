@@ -55,6 +55,11 @@ Only one program can own the name `org.freedesktop.Notifications`. What decides 
 ## Buttons, Do not disturb, unread count
 - **Buttons on pop-ups:** an app's own actions (besides "default", which is a click on the pop-up) show as up to three buttons on its pop-up (long labels are shortened to fit); pressing one tells the app (`ActionInvoked`) and removes the notification. The firewall's Allow / Allow all / Deny are such buttons. In the lists they are there too, as long as the app is ("Answering from a list", below).
 - **Do not disturb:** a switch at the bottom of the list and in Settings > Appearance > Notifications (`notify_dnd`). No pop-ups and no sounds while on, but for two kinds that would do harm unseen ("Full screen, and what always shows", below), which also stay when it is turned on while they are up; everything is still kept.
+- **Focus** is Do not disturb that ends by itself. At the foot of the list in Fylgja and in the pane, "Focus 30 min" starts one; while it
+  runs, "Focus until 5:42 PM" is there between minus and plus, which move its end by a quarter of an hour, and a click on the words
+  ends it. The next one lasts as long as this one was made (`focus_minutes` in panel.conf, 5 to 240). The foot says the time and not
+  the minutes left, so the panel does not wake to count. Code: `notify::foot`, `PanelConf::move_focus`. Test:
+  `a_focus_starts_in_the_lists_foot` (packages/compositor/tests/apps.rs). The Windows-style layout's notification centre has its own, below.
 - **Unread badge:** a purple count beside the clock in the bar for notifications that arrived since the list was last looked at (Fylgja's Notifications section, or the pane, counts as looking). Click it to open the list. Kept in memory only.
 
 ## A text longer than a line
@@ -82,7 +87,7 @@ to cut it to one line, and nobody could read it to the end.
 - **With the keyboard** the carets are stops as a question's buttons are, in the order I see them: Up and Down go a line at a
   time, Left and Right stay in the row, Tab goes through them all, and Enter or Space opens the row or closes it. The list
   follows, so the row is in view; through a row that is higher than the list Down and Up scroll first. A row with neither a caret
-  nor buttons is no stop.
+  nor buttons is no stop, but for the notification centre, where every row and every button is one ([PANEL.md](PANEL.md)).
 - **A double click** on a caret opens the row and does no more: for half a second a press at that place counts on nothing, since the
   open row may have come under the pointer there, and a click on it would open its app. A row that opens above a question moves that
   question, so its half second (next section) starts again.
@@ -366,8 +371,6 @@ the rest stay in Heimdall's list there, as before.
   (`critical_alerts_from_before_the_sign_in_pop_up_once` in `packages/compositor/tests/apps.rs`).
 
 ## Known limitations
-- A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
-  shows no reply field.
 - The keyboard reaches a question's buttons in the list, not on the pop-up, which takes no keyboard.
 - A pop-up has three lines of a text at most and no caret: the rest is in the list. Of a text longer than 1,000 characters the
   rest is not kept; only a warning that names a great many packages gets that long.

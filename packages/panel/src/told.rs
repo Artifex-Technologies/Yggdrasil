@@ -131,7 +131,7 @@ fn month(mut said: Said, m: &Model, offset: i32, notes: &[NAct]) {
 
 /// What stands round the notifications in a list. (The notifications themselves are in "Kept notifications", with their buttons.)
 fn notification(said: &mut Said, m: &Model, a: &NAct) {
-    if !matches!(a, NAct::ToggleDnd | NAct::ClearAll | NAct::ClearGroup(_) | NAct::Toggle(_)) {
+    if !matches!(a, NAct::ToggleDnd | NAct::Focus | NAct::MoveFocus(_) | NAct::ClearAll | NAct::ClearGroup(_) | NAct::Toggle(_)) {
         return;
     }
     // (the notification centre's words: its rows of a group are its own, here the group opens and folds)
