@@ -162,14 +162,18 @@ picture for the screens, beside everything else: [PANEL.md](PANEL.md), "The wall
   **Add a folder…**, which asks the desktop's file chooser (the FileChooser portal: in Yggdrasil it is Minos) for a folder and
   closes the notch while it is open. A folder of mine is kept (`folder = PATH`) until it is removed; while it is not there (a
   drive not plugged in) its pictures are passed over and the list says "(not found)", and they come back with it. Its pictures
-  come after the built-in ones, each folder sorted by name; png, jpg, jpeg and webp, in any case of letters.
+  come after the built-in ones, each folder sorted by name; png, jpg, jpeg and webp, in any case of letters. The folders are read
+  on threads (`packages/panel/src/offered.rs`), one for each folder of mine: a network drive that does not answer holds up
+  neither the bar nor the other folders, and its pictures from the last time stay on offer until it has answered.
 - **Slideshow.** The switch under the thumbnails turns it on; then a button beside it drops down the time: every 5, 15 or 30
   minutes, every hour, or once a day (`slideshow = on`, `every = MINUTES`), and the Folders list gets a box before each folder:
   whether the slideshow takes its pictures (`skip = PATH`, `skip_built_in = yes` for the ones left out). The next picture is
   drawn at random from those this round has not shown, so none comes twice before all were shown. Turned on, or given another
-  time, it counts from then; a picture chosen by hand starts the count again.
+  time, it counts from then; a picture chosen by hand starts the count again. A change waits up to ten seconds for folders that do
+  not answer, then goes on without them.
 - **Light.** The thumbnails are made in the background for the page shown and the next only (at most 48 kept), so a folder of
-  hundreds of pictures costs no more than the pages looked at. The slideshow is one timer in the panel
+  hundreds of pictures costs no more than the pages looked at. One picture at a time is unpacked, the wallpaper's included, and
+  one that would take more than 1 GB for it is not shown (`packages/panel/src/unpack.rs`). The slideshow is one timer in the panel
   (`packages/panel/src/slideshow.rs`): a wall-clock timerfd armed for the moment the next picture is due, so a change that came
   due while the computer slept comes as it wakes, and one that came due while the panel was not running comes as it starts.
   With the slideshow off there is no timer and nothing runs; it also runs only while the panel draws the wallpaper. While a
@@ -180,7 +184,7 @@ picture for the screens, beside everything else: [PANEL.md](PANEL.md), "The wall
 Proof: in packages/panel, `the_current_wallpaper_is_marked` (the accent outline and the tick round the picture in use only, drawn
 by the notch's own code; the page it opens on), `my_folders_are_listed_kept_and_removed` (a folder added, kept in the file,
 passed over while it is not there, removed; the drop-downs' rows and the boxes with the slideshow on),
-`a_reader_hears_which_wallpaper_is_current`, and in `slideshow.rs` the order (`no_picture_comes_twice_before_all_were_shown`,
+`a_reader_hears_which_wallpaper_is_current`, `a_folder_that_never_answers_holds_up_nothing` (`offered.rs`, with a made-up drive), and in `slideshow.rs` the order (`no_picture_comes_twice_before_all_were_shown`,
 `the_next_picture_is_picked_from_those_left`) and the timing against a made-up clock
 (`a_picture_changes_at_the_time_chosen_and_waits_during_a_game`, `the_timer_fires_once_at_its_time`); in
 packages/yggdrasil-conf, the file and the pictures listed (`wallpapers.rs`). On the headless compositor

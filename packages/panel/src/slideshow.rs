@@ -19,6 +19,9 @@ use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, 
 /// During a game the change is put off this long at a time.
 pub const GAME_WAIT: i64 = 5 * 60;
 
+/// How long a change waits for folders that do not answer (a network drive). It goes on without them then.
+pub const FOLDERS_WAIT: i64 = 10;
+
 /// Where the slideshow is: when the picture last changed (or the slideshow was started), and what this round has shown.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Place {
