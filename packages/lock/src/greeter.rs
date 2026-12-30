@@ -767,6 +767,15 @@ impl App {
         }
     }
 
+    /// The drop-downs there can be: the sessions and the accounts, when there is more than one.
+    fn pickers<'a>(&self, sessions: &'a [String], accounts: &'a [String]) -> Vec<picker::Picker<'a>> {
+        let all = [(picker::Pick::Session, sessions, self.sess_sel), (picker::Pick::Account, accounts, self.sel)];
+        all.into_iter()
+            .filter(|(_, items, _)| items.len() > 1)
+            .map(|(kind, items, chosen)| picker::Picker { kind, items, chosen })
+            .collect()
+    }
+
     fn draw(&mut self) {
         if !self.configured || self.size.0 == 0 || self.size.1 == 0 || self.in_flight >= MAX_IN_FLIGHT {
             return;
@@ -798,14 +807,20 @@ impl App {
             None if self.lock_state.dots() == 0 => (hint_text(&self.sessions, self.sess_sel, self.users.len()), true),
             None => (String::new(), false),
         };
-        let labels: Vec<&str> = self.power.iter().map(|&a| if asking == Some(a) { a.question() } else { a.label() }).collect();
         let buttons: Vec<design::PowerButton> = self
             .power
             .iter()
-            .zip(&labels)
             .enumerate()
-            .map(|(i, (&a, label))| design::PowerButton { label, focused: self.focus == Some(i), asking: asking == Some(a) })
+            .map(|(i, &a)| design::PowerButton {
+                label: a.label(),
+                question: a.question(),
+                focused: self.focus == Some(i),
+                asking: asking == Some(a),
+            })
             .collect();
+        let labels: Vec<&str> = buttons.iter().map(design::PowerButton::says).collect();
+        let sessions: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
+        let accounts: Vec<String> = self.users.iter().map(|u| u.name.clone()).collect();
         let scene = design::Scene {
             fonts: &self.fonts,
             user: &user.name,
@@ -822,6 +837,7 @@ impl App {
             initials: user.initials.as_deref(),
             accent: design::accent(None),
             power: &buttons,
+            drops: picker::reach(&self.fonts, w as f32, &self.pickers(&sessions, &accounts), design::power_scale(&self.look)),
             field_focus: self.focus.is_none(),
             look: self.look,
             characters: self.characters.as_ref(),
@@ -834,15 +850,7 @@ impl App {
         let k = design::power_scale(&self.look);
         self.power_hits = design::power_layout(&self.fonts, w as f32, self.hits.design_h, &labels, k);
         // the drop-downs, once a finger has touched the screen: the sessions and accounts when there is more than one
-        let sessions: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
-        let accounts: Vec<String> = self.users.iter().map(|u| u.name.clone()).collect();
-        let mut pickers = vec![];
-        if self.touched && sessions.len() > 1 {
-            pickers.push(picker::Picker { kind: picker::Pick::Session, items: &sessions, chosen: self.sess_sel });
-        }
-        if self.touched && accounts.len() > 1 {
-            pickers.push(picker::Picker { kind: picker::Pick::Account, items: &accounts, chosen: self.sel });
-        }
+        let pickers = if self.touched { self.pickers(&sessions, &accounts) } else { vec![] };
         if !pickers.iter().any(|p| Some(p.kind) == self.open) {
             self.open = None;
         }

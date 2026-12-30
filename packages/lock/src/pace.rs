@@ -9,8 +9,12 @@ use crate::rain::{FRAME, SLACK};
 
 /// An answer later than this comes from a screen that shows nothing.
 const LATE: Duration = Duration::from_millis(500);
-/// After this long without an answer the question is asked again.
+/// After this long without an answer the question is asked again, and then after twice as long each time, up to `LOST_MOST` times:
+/// a compositor may leave it unanswered for as long as the screen is dark, and answers the last one as it is lit.
 const LOST: Duration = Duration::from_secs(3);
+const LOST_MOST: u32 = 16;
+/// A picture that could not be had is tried again after this.
+const AGAIN: Duration = Duration::from_millis(200);
 
 /// What has changed since a screen was painted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,8 +44,14 @@ pub struct Pace {
     /// The question that has no answer yet: when it was asked. The answers to older ones do not count.
     asked: Option<Instant>,
     number: u32,
+    /// How many times in a row it was asked for nothing.
+    unheard: u32,
     /// The last answer came late.
     dark: bool,
+    /// The last question went with a picture.
+    pictured: bool,
+    /// A picture's answer came late: the screen has just been lit, or this program was busy. One more question tells that it is lit.
+    unsure: bool,
 }
 
 impl Pace {
@@ -55,6 +65,8 @@ impl Pace {
         if painted {
             self.painted = Some(now);
         }
+        (self.pictured, self.unsure) = (painted, false);
+        self.unheard = if self.asked.is_some() { self.unheard + 1 } else { 0 };
         self.asked = Some(now);
         self.number = self.number.wrapping_add(1);
         self.number
@@ -66,7 +78,13 @@ impl Pace {
             return false;
         }
         self.dark = self.asked.take().is_some_and(|t| now - t > LATE);
+        // (once: a compositor that answers late all night is not asked all night)
+        self.unsure = self.dark && self.pictured;
         !self.dark
+    }
+
+    fn lost(&self) -> Duration {
+        LOST * 2u32.saturating_pow(self.unheard).min(LOST_MOST)
     }
 
     /// `moving`: the design has a new picture for every frame.
@@ -77,15 +95,37 @@ impl Pace {
             return Turn::Paint;
         }
         if due == Due::Nothing && !moving {
-            return Turn::Wait;
+            return if self.unsure { Turn::Ask } else { Turn::Wait };
         }
         match waited {
-            Some(t) if t > LOST => Turn::Ask,
+            Some(t) if t > self.lost() => Turn::Ask,
             Some(_) => Turn::Wait,
             None if self.dark || due == Due::Light => Turn::Ask,
             None if due == Due::Nothing && now - painted + SLACK < FRAME => Turn::Ask,
             None => Turn::Paint,
         }
+    }
+
+    /// When `turn` has to be asked again though the compositor has said nothing, right after it was asked. None: there is no need.
+    pub fn next(&self, now: Instant, due: Due, moving: bool) -> Option<Instant> {
+        let moment = Duration::from_millis(1);
+        let at = match (self.painted, self.asked) {
+            (Some(_), _) if due == Due::Nothing && !moving && !self.unsure => return None,
+            (Some(_), Some(t)) if due == Due::Pressed => t + LATE + moment,
+            (Some(_), Some(t)) => t + self.lost() + moment,
+            _ => now,
+        };
+        Some(if at > now { at } else { now + AGAIN })
+    }
+
+    /// The screen is dark: the last answer came late, or none comes.
+    pub fn is_dark(&self, now: Instant) -> bool {
+        self.dark || self.asked.is_some_and(|t| now.saturating_duration_since(t) > LATE)
+    }
+
+    /// What was painted is on a screen that is lit, and nothing is on its way there.
+    pub fn is_seen(&self) -> bool {
+        self.painted.is_some() && self.asked.is_none() && !self.dark
     }
 }
 
@@ -192,6 +232,47 @@ mod tests {
         assert_eq!(pace.turn(at(3111), Due::Words, false), Turn::Paint);
     }
 
+    /// A compositor that says nothing for a dark screen is hardly asked in the night, and what is due is painted as the screen is lit.
+    #[test]
+    fn a_dark_screen_without_answers_is_left_alone() {
+        let (mut pace, t) = (Pace::default(), Instant::now());
+        pace.ask(t, true);
+        let (mut now, mut asked) = (t, 0);
+        while now < t + Duration::from_secs(3600) {
+            now = pace.next(now, Due::Words, false).unwrap();
+            assert_eq!(pace.turn(now, Due::Words, false), Turn::Ask);
+            pace.ask(now, false);
+            asked += 1;
+        }
+        assert!(asked < 90 && pace.is_dark(now + LATE * 2), "{asked} times in an hour");
+        let lit = now + Duration::from_secs(20);
+        assert!(!pace.answered(pace.number, lit), "late");
+        assert_eq!(pace.turn(lit, Due::Words, false), Turn::Ask);
+        pace.ask(lit, false);
+        assert!(pace.answered(pace.number, lit + Duration::from_millis(16)));
+        assert_eq!(pace.turn(lit + Duration::from_millis(16), Due::Words, false), Turn::Paint);
+        assert_eq!(pace.lost(), LOST, "from the start again");
+    }
+
+    /// Painted in the dark, and lit later: the lock screen knows that it is seen without waiting for the next minute.
+    #[test]
+    fn a_picture_answered_late_is_asked_about_once_more() {
+        let (mut pace, t) = (Pace::default(), Instant::now());
+        pace.ask(t, true);
+        assert_eq!(pace.next(t, Due::Nothing, false), None);
+        let lit = t + Duration::from_secs(20);
+        assert!(!pace.answered(pace.number, lit) && !pace.is_seen());
+        assert!(pace.next(lit, Due::Nothing, false).is_some());
+        assert_eq!(pace.turn(lit, Due::Nothing, false), Turn::Ask);
+        pace.ask(lit, false);
+        assert_eq!(pace.next(lit, Due::Nothing, false), None);
+        let mut again = Pace { ..pace };
+        assert!(pace.answered(pace.number, lit + Duration::from_millis(16)) && pace.is_seen());
+        // late again: that is all
+        assert!(!again.answered(again.number, lit + Duration::from_secs(1)));
+        assert_eq!((again.turn(lit, Due::Nothing, false), again.next(lit, Due::Nothing, false)), (Turn::Wait, None));
+    }
+
     /// Another light of the wallpaper is made for a screen that is lit: until one says so, it is only asked.
     #[test]
     fn a_light_that_is_past_paints_nothing_by_itself() {
@@ -216,5 +297,28 @@ mod tests {
         pace.ask(t, true);
         pace.resized();
         assert_eq!(pace.turn(t, Due::Nothing, false), Turn::Paint);
+    }
+
+    /// The loop sleeps until something is due: with nothing to paint there is no time to wake at, and what `turn` does by itself it
+    /// does at the time told here.
+    #[test]
+    fn it_says_when_it_has_to_be_asked_again() {
+        let (mut pace, t) = (Pace::default(), Instant::now());
+        let at = |ms| t + Duration::from_millis(ms);
+        assert!(pace.next(t, Due::Nothing, false).is_some_and(|n| n > t), "no picture yet");
+        let n = pace.ask(t, true);
+        assert_eq!(pace.next(at(1), Due::Nothing, false), None, "at rest");
+        for (due, moving) in [(Due::Pressed, false), (Due::Words, false), (Due::Light, false), (Due::Nothing, true)] {
+            let next = pace.next(at(1), due, moving).unwrap();
+            assert_eq!(pace.turn(next - Duration::from_millis(2), due, moving), Turn::Wait, "{due:?}");
+            assert_ne!(pace.turn(next, due, moving), Turn::Wait, "{due:?}");
+        }
+        pace.answered(n, at(16));
+        assert!(pace.is_seen());
+        assert_eq!(pace.next(at(17), Due::Nothing, false), None);
+        // (a picture that could not be had, whenever that was asked for)
+        assert!(pace.next(at(17), Due::Words, false).is_some_and(|n| n > at(17) && n < at(300)));
+        pace.ask(at(18), true);
+        assert!(pace.next(at(9000), Due::Pressed, false).is_some_and(|n| n > at(9000)));
     }
 }

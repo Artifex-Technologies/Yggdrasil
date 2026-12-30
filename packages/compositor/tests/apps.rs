@@ -1340,9 +1340,13 @@ fn what_was_typed_and_the_locks_keyboard_survive_a_change_of_screens() {
             (p.len() == 3 && p[0] == name).then(|| (p[1].parse().unwrap(), p[2].parse().unwrap()))
         })
     };
-    let empty = comp.screenshot("HEADLESS-1");
-    // the keyboard is shown, and a wrong password said
+    // the keyboard is shown, and a wrong password said (the first click brings the sign-in)
+    assert_eq!(place("button"), None, "at rest there is no button");
+    comp.must("pointer 640 360");
+    comp.must("click");
     comp.wait(10, "the keyboard's button", |_| place("button").is_some());
+    std::thread::sleep(Duration::from_millis(600));
+    let empty = comp.screenshot("HEADLESS-1");
     let (x, y) = place("button").unwrap();
     comp.must(&format!("pointer {x} {y}"));
     comp.must("click");
@@ -2020,7 +2024,11 @@ fn the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps() {
         comp.must("touch-up 0");
         std::thread::sleep(Duration::from_millis(150));
     };
-    std::thread::sleep(Duration::from_millis(300));
+    // a click brings the sign-in, and presses nothing in it
+    comp.must("pointer 640 360");
+    comp.must("click");
+    place("button", &mut l);
+    std::thread::sleep(Duration::from_millis(600));
     let before = comp.screenshot("HEADLESS-1");
     assert!(!std::fs::read_to_string(&map).unwrap_or_default().contains("\nq\t"), "no keys before the button is pressed");
     click("button", &mut l);
@@ -2045,6 +2053,19 @@ fn the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps() {
     comp.must("touch-down 0 40 40");
     comp.must("touch-up 0");
     std::thread::sleep(Duration::from_millis(300));
+    // at rest the keyboard is not there to be seen: a double tap where a key comes up types nothing, later one does
+    let (x, y) = place("q", &mut l);
+    let dots = || std::fs::read_to_string(&map).unwrap_or_default().lines().find_map(|l| l.strip_prefix("dots\t")?.parse::<usize>().ok());
+    comp.must("key Escape");
+    comp.wait(10, "at rest, without the keyboard's keys", |_| !std::fs::read_to_string(&map).unwrap_or_default().contains("\nq\t"));
+    std::thread::sleep(Duration::from_millis(600));
+    for wait in [120, 900, 300] {
+        comp.must(&format!("touch-down 0 {x} {y}"));
+        comp.must("touch-up 0");
+        std::thread::sleep(Duration::from_millis(wait));
+        assert_eq!(dots().unwrap_or(0), usize::from(wait == 300), "after the tap before {wait} ms");
+    }
+    comp.must("key BackSpace");
     // the right one: Shift, E (in capitals), then taps: x, 4, Space, m, the symbols page, !, Enter
     click("Shift", &mut l);
     click("E", &mut l);
@@ -7712,6 +7733,119 @@ fn a_still_lock_screen_goes_on_by_itself() {
     let field = |c: &Compositor| c.screenshot("HEADLESS-1");
     let (area, waits) = ((450, 415, 190, 60), field(&comp));
     comp.wait(10, "the field takes a password again", |c| differs(&waits, &field(c), area) > 0.0);
+    comp.must("type correct horse");
+    comp.must("key Return");
+    assert_eq!(l.wait_exit(20), Some(0), "{}", l.log());
+}
+
+/// The minute the clock shows.
+fn minute() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 60
+}
+
+/// How often the threads of this program have gone to sleep: they were woken as often.
+fn sleeps(pid: u32) -> u64 {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap().flatten();
+    let of = |status: String| status.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:")?.trim().parse::<u64>().ok());
+    tasks.filter_map(|t| of(std::fs::read_to_string(t.path().join("status")).ok()?)).sum()
+}
+
+/// Nothing wakes the program for four seconds. (The clock does on the full minute, so it has more than one try.)
+fn sits_still(l: &App) -> bool {
+    (0..4).any(|_| {
+        let n = sleeps(l.child.id());
+        std::thread::sleep(Duration::from_secs(4));
+        sleeps(l.child.id()) == n
+    })
+}
+
+/// The lock screen rests with the wallpaper and the clock, and the sign-in comes when somebody is there (YGG-760): with a key, which
+/// is the first of the password, a click, a tap or a swipe, in a few pictures; not with the mouse only moved. Escape sends it back when
+/// there is nothing to clear. With Reduce motion it is there in one picture.
+#[test]
+fn the_sign_in_comes_up_when_somebody_is_there() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(240, "the lock screen's rest");
+    let comp = Compositor::start(&["--output", "1280x720"]);
+    // (the first touch gives the seat its touchscreen)
+    comp.must("touch-down 0 40 40");
+    comp.must("touch-up 0");
+    for (design, still) in [("split", false), ("classic", false), ("mist", false), ("zen", false), ("split", true)] {
+        let mut l = lock_of(&comp, &lock, design, if still { "reduce_motion = yes\n" } else { "" });
+        // (where every one of them has its field, and none its clock)
+        let field = match design {
+            "split" => (960, 330, 280, 140),
+            "mist" => (480, 560, 320, 150),
+            _ => (450, 410, 380, 80),
+        };
+        let shot = || comp.screenshot("HEADLESS-1");
+        std::thread::sleep(Duration::from_millis(1200));
+        let rest = shot();
+        let is_up = || differs(&rest, &shot(), field) > 0.0;
+        let gone = |what: &str| comp.wait(10, what, |_| !is_up());
+        comp.must("pointer 200 200");
+        comp.must("pointer 210 210");
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!is_up(), "{design}: a mouse that moves is nobody");
+
+        for how in ["key Return", "click", "click right", "scroll 40", "scroll 0 40", "touch-down 0 200 200", "key Left"] {
+            let (from, minute) = (l.log().len(), minute());
+            comp.must(how);
+            if how.starts_with("touch-down") {
+                comp.must("touch-up 0");
+            }
+            comp.wait(10, how, |_| is_up());
+            std::thread::sleep(Duration::from_millis(700));
+            let n = pictures(&l, from);
+            // (the clock may go on meanwhile)
+            let more = usize::from(minute != self::minute());
+            assert!(if still { (1..=1 + more).contains(&n) } else { n > 1 + more }, "{design}, {how}: {n} pictures, {more}");
+            assert!(l.running() && comp.must("lock")[0] == "locked");
+            comp.must("key Escape");
+            gone("Escape sends it back");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // Escape clears what is typed first
+        comp.must("type abc");
+        comp.wait(10, "what is typed", |_| is_up());
+        comp.must("key Escape");
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(is_up(), "{design}: there was something to clear");
+        comp.must("key Escape");
+        gone("now it goes");
+        // a whole password while it comes: no key is lost, and nothing waits for it
+        comp.must("type correct horse");
+        comp.must("key Return");
+        assert_eq!(l.wait_exit(20), Some(0), "{design}: {}", l.log());
+        assert_eq!(comp.must("lock"), ["unlocked"]);
+    }
+}
+
+/// With nobody there the sign-in goes after half a minute, but not while something is typed; and then nothing wakes the lock screen but
+/// the clock, nor does anything while the sign-in stands there.
+#[test]
+fn a_lock_screen_at_rest_sits_still() {
+    let Some(lock) = test_lock() else { return };
+    let _l = limit(240, "the lock screen sits still");
+    let comp = Compositor::start(&["--output", "1280x720"]);
+    let mut l = lock_of(&comp, &lock, "zen", "");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(sits_still(&l), "at rest: {}", l.log());
+    let (field, rest) = ((450, 410, 380, 80), comp.screenshot("HEADLESS-1"));
+    let is_up = || differs(&rest, &comp.screenshot("HEADLESS-1"), field) > 0.0;
+
+    comp.must("type a");
+    comp.wait(10, "the sign-in", |_| is_up());
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(sits_still(&l), "with something typed: {}", l.log());
+    std::thread::sleep(Duration::from_secs(29));
+    assert!(is_up(), "it stays with something typed");
+    comp.must("key BackSpace");
+    let since = Instant::now();
+    comp.wait(40, "it goes when nobody types", |_| !is_up());
+    assert!(since.elapsed() > Duration::from_secs(29), "after {:?}", since.elapsed());
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(sits_still(&l), "at rest again: {}", l.log());
     comp.must("type correct horse");
     comp.must("key Return");
     assert_eq!(l.wait_exit(20), Some(0), "{}", l.log());
