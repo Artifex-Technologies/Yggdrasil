@@ -310,7 +310,7 @@ impl Switcher {
     }
 }
 
-fn clip(fonts: &Fonts, size: f32, s: &str, max: f32) -> String {
+pub fn clip(fonts: &Fonts, size: f32, s: &str, max: f32) -> String {
     let mut t = s.to_string();
     if text_width(&fonts.regular, size, &t) <= max {
         return t;
@@ -326,7 +326,7 @@ fn clip(fonts: &Fonts, size: f32, s: &str, max: f32) -> String {
 }
 
 /// A pixmap as a picture the renderers take (premultiplied BGRA in memory).
-fn to_buffer(pix: &Pixmap) -> MemoryRenderBuffer {
+pub fn to_buffer(pix: &Pixmap) -> MemoryRenderBuffer {
     let mut data = Vec::with_capacity(pix.data().len());
     for p in pix.data().as_chunks::<4>().0 {
         data.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
@@ -335,7 +335,7 @@ fn to_buffer(pix: &Pixmap) -> MemoryRenderBuffer {
 }
 
 /// The pixels of a card's frame of `size` at `scale`.
-fn art_px(size: Size<i32, Logical>, scale: f64) -> (u32, u32) {
+pub fn art_px(size: Size<i32, Logical>, scale: f64) -> (u32, u32) {
     (((size.w as f64 * scale).round() as u32).max(1), ((size.h as f64 * scale).round() as u32).max(1))
 }
 
@@ -399,7 +399,7 @@ pub fn group_title(first: &str, others: usize) -> String {
 }
 
 /// A memory picture of `px` pixels drawn over `size` (logical) at a whole physical place: crisp at any scale.
-fn picture_element<R>(
+pub fn picture_element<R>(
     renderer: &mut R,
     at: Point<i32, smithay::utils::Physical>,
     buf: &MemoryRenderBuffer,

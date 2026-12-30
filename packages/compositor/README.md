@@ -381,6 +381,12 @@ after the list):
    clipboard for tools without a window (ext-data-control, which the clipboard history reads by), and the security-context manager itself (a sandbox cannot make another). It still gets what a window needs. Binding a hidden
    global by its number ends the connection. `tests/security.rs` makes such a socket, checks both lists, and checks the
    refused bind. A Flatpak app then takes screen copies through the portal's picker only.
+   **A guest of Limbo's** (`src/guests.rs`, YGG-746) comes in through such a socket that says which guest it is. Its windows have
+   a frame of 3 pixels in the guest's colour and a tag with its name, and their titles begin with that name in every list. The
+   frame is there maximized and in full screen too, and round each menu. The tag goes while the pointer is on it, and in full
+   screen after 5 seconds in front. Nothing a guest draws reaches past its frame: a menu is cut to the size it gave, a drag's
+   picture to 256 x 256, and a pointer's picture over 128 x 128, or one that lies away from the pointer, is not taken.
+   `tests/guests.rs` tries each of these as a guest's program would.
 13. **On-screen keyboards** (zwp-virtual-keyboard-v1, `src/state.rs`'s `VirtualKeys`): wvkbd in tablet mode
    types through it. A virtual keyboard's keys go the way a real keyboard's do (the focused window, the shortcuts, idle),
    with that keyboard's own keymap: the seat takes it while the virtual keyboard types, and the configured keymap again at
