@@ -21,7 +21,8 @@ jobs:
     steps:
       - name: Tools
         # (the list of checks.yml's job rust)
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip wl-clipboard
+        # (the machine's container does not let pacman put its download into a sandbox; the packages' signatures are checked all the same)
+        run: pacman -Syu --disable-sandbox --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip wl-clipboard
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
