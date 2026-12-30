@@ -40,6 +40,12 @@ impl Lock {
         self.wait_until.map(|t| now < t).unwrap_or(false)
     }
 
+    /// Until when a wrong password makes you wait, or made you.
+    #[allow(dead_code)] // the lock screen's
+    pub fn wait_until(&self) -> Option<Instant> {
+        self.wait_until
+    }
+
     pub fn key(&mut self, k: Key, now: Instant) -> Action {
         if self.waiting(now) {
             return Action::Nothing; // after several wrong passwords: no typing until the wait is over
