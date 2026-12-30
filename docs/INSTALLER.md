@@ -690,7 +690,7 @@ yet.
   only: pacman asks with each copy's time, so it fetches every list the mirrors have a newer one of) and the updates, as its
   `pacman -Syu` fallback would. One package at a time (`pacman -Swdd`), one download at a time (its own pacman.conf with
   `ParallelDownloads = 1`), under `nice -n 19 ionice -c 3`, into `/run/yggdrasil-install/prefetch/pkg` (memory on the live
-  medium), and only when the packages fit with 256 MB to spare. The live system's own package database is never
+  medium), only when the packages fit with 256 MB to spare, and not on a metered connection. Told to stop, it ends the download under way at once. The live system's own package database is never
   written (the private one links its installed list read only), and nothing is installed. It says `PREFETCH done total` as
   each package is in, `DONE`, `STOPPED`, or `WARN`/`ERROR` with why (exit code 3: not done, the install downloads as usual).
   The window keeps what it writes on standard output and standard error in the installer's log (`prefetch: ...`, `prefetch
@@ -717,7 +717,7 @@ yet.
   - The keyring packages come first, and their keys go into the private keyring: a package signed with a key newer than the
     medium would otherwise fail its check. Then all others, the smallest first, at most ten and 128 MB at a time (a bigger
     package alone). At the end `pacman -Suw` checks all of them once more as one update.
-  - It fetches nothing before the live system's keyring is made, on a metered connection, or when the packages do not fit
+  - It fetches nothing before the live system's keyring is made, without a network, on a metered connection, or when the packages do not fit
     with 2 GB to spare; until the end of step 6 the installed size of the live system counts as taken. A download that fails
     is tried three times, ten seconds apart.
   - It says `UPDATES n total bytes total_bytes` (packages and bytes that are in; also every two seconds while pacman loads),

@@ -33,7 +33,7 @@ fn the_chosen_packages_one_at_a_time_into_its_own_folder() {
     let calls = pacman_calls(&f);
     let dir = live.dir.path("prefetch");
     for a in &calls {
-        assert_eq!(&a[..7], ["nice", "-n", "19", "ionice", "-c", "3", "pacman"], "low priority");
+        assert_eq!(&a[..6], ["nice", "-n", "19", "ionice", "-c", "3"], "low priority");
         assert!(a.windows(2).any(|w| w == [String::from("--dbpath"), format!("{dir}/db")]), "a private database: {a:?}");
         assert!(a.windows(2).any(|w| w == [String::from("--cachedir"), format!("{dir}/pkg")]));
         assert!(!a.iter().any(|x| x == "-S" || x == "-U" || x.starts_with("-Su") && x != "-Sup"), "nothing is installed: {a:?}");
@@ -100,6 +100,20 @@ fn no_network_no_room_or_nothing_to_get() {
     assert_eq!(f.out, ["ERROR the choices are not JSON"]);
 }
 
+/// A metered connection: the person can still change what is chosen, and the fresh lists would bring all the updates.
+#[test]
+fn nothing_is_fetched_beforehand_on_a_metered_connection() {
+    let live = Live::new();
+    with_librewolf(&live);
+    for (answer, fetches) in [("u 1\n", false), ("u 3\n", false), ("u 2\n", true), ("u 4\n", true), ("", true)] {
+        let mut f = live.fake();
+        f.answers.push((vec!["busctl".into()], answer.into()));
+        assert_eq!(live.prefetch(&mut f, CHOICES, &|| false), if fetches { 0 } else { 3 }, "{answer:?}: {:?}", f.out);
+        assert_eq!(!pacman_calls(&f).is_empty(), fetches, "{answer:?}");
+        assert_eq!(f.out.last().unwrap() == "WARN the connection is metered", !fetches, "{answer:?}: {:?}", f.out);
+    }
+}
+
 #[test]
 fn a_stop_between_two_packages() {
     let live = Live::new();
@@ -113,6 +127,31 @@ fn a_stop_between_two_packages() {
     };
     assert_eq!(live.prefetch(&mut f, CHOICES, &stop), 0);
     assert_eq!(f.out, ["PREFETCH 0 3", "PREFETCH 1 3", "STOPPED"]);
+}
+
+/// A big package on a slow line: its download ends when the window says stop, not when it is in. The updates' download starts
+/// then and would share the line with it, only to fetch the same package again.
+#[test]
+fn a_stop_in_the_middle_of_a_package() {
+    let live = Live::new();
+    with_librewolf(&live);
+    live.dir.write("prefetch/pkg/download-x1/librewolf-1-1-x86_64.pkg.tar.zst.part", "half");
+    live.dir.write("prefetch/db/db.lck", "");
+    let mut f = live.fake();
+    f.prints.push((["nice", "-n", "19", "ionice", "-c", "3", "unshare"].map(String::from).to_vec(), vec![(60_000, String::new())]));
+    let asked = std::cell::Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 3
+    };
+    assert_eq!(live.prefetch(&mut f, CHOICES, &stop), 0);
+    assert_eq!(f.out, ["PREFETCH 0 3", "STOPPED"]);
+    // pacman's downloader is a process of its own: it goes with the namespace
+    let last = pacman_calls(&f).pop().unwrap();
+    assert_eq!(&last[6..12], ["unshare", "--pid", "--fork", "--kill-child", "--mount-proc", "pacman"], "{last:?}");
+    // the half package would stay in memory, and the lock would keep the next run from starting
+    assert!(!std::path::Path::new(&live.dir.path("prefetch/pkg/download-x1")).exists());
+    assert!(!std::path::Path::new(&live.dir.path("prefetch/db/db.lck")).exists());
 }
 
 #[test]

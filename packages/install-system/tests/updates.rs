@@ -99,6 +99,25 @@ fn why_nothing_is_fetched() {
     let (why, f) = off(&|f| f.mirror.offline = true);
     assert_eq!(why, "UPDATES OFF the package mirrors could not be reached");
     assert_eq!((asked(&f), f.slept_ms), (vec!["-Sy".to_string(); 3], 20_000), "tried again");
+    // without a network that is known at once: the Install click would ask whether to wait for the tries
+    let nm = "org.freedesktop.NetworkManager";
+    let state = |answer: &str| {
+        let argv = ["busctl", "get-property", nm, "/org/freedesktop/NetworkManager", nm, "State"];
+        (argv.map(String::from).to_vec(), answer.to_string())
+    };
+    for answer in ["u 10\n", "u 20\n", "u 30\n"] {
+        let (why, f) = off(&|f| {
+            f.mirror.offline = true;
+            f.answers.push(state(answer));
+        });
+        assert_eq!((why.as_str(), asked(&f).len(), f.slept_ms), ("UPDATES OFF the computer is offline", 0, 0), "{answer:?}");
+    }
+    // one that is still connecting is tried
+    let (why, _) = off(&|f| {
+        f.mirror.offline = true;
+        f.answers.push(state("u 40\n"));
+    });
+    assert_eq!(why, "UPDATES OFF the package mirrors could not be reached");
     let (why, f) = off(&|f| f.answers.push((vec!["busctl".into()], "u 3\n".into())));
     assert_eq!((why.as_str(), asked(&f).len()), ("UPDATES OFF the connection is metered", 0));
     let (why, f) = off(&|f| f.mirror.avail = 2 * GB);
@@ -472,6 +491,26 @@ fn the_updates_are_one_transaction_without_a_network_after_what_was_not_chosen_i
     assert_eq!(live.read("var/lib/pacman/sync/core.db"), "today's core list", "the system is as new as its lists");
     assert!(!there(&live, FOLDER) && !std::path::Path::new(&live.dir.path("updates")).exists());
     assert!(said(&f, "WARN").is_empty(), "{:?}", f.out);
+}
+
+/// What was fetched beforehand and went in with the updates is not copied into the new system's package cache as well; what
+/// they did not bring still is. When they did not go in, all of it is.
+#[test]
+fn what_went_in_is_not_left_in_the_package_cache() {
+    for works in [true, false] {
+        let (live, mut f) = ready(true);
+        live.dir.write("prefetch/pkg/a.pkg.tar.zst", "package");
+        live.dir.write("prefetch/pkg/b.pkg.tar.zst", "another");
+        if works {
+            f.during.push((argv(&SU), new_kernel_and_image));
+        } else {
+            f.fail.push(argv(&SU));
+        }
+        assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
+        assert_eq!(f.out.contains(&"UPDATES INSTALLED".to_string()), works, "{:?}", f.out);
+        let cached = |name: &str| there(&live, &format!("var/cache/pacman/pkg/{name}.pkg.tar.zst"));
+        assert_eq!((cached("a"), cached("b")), (!works, true), "{works}");
+    }
 }
 
 /// pacman had nothing to do: no start-up image is made again for it.
