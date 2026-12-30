@@ -647,6 +647,8 @@ struct State {
     tray_menus: HashMap<String, Vec<addons::Button>>,
     /// The tab chosen on each add-on's card that has tabs, by the add-on's id (the first one until one is chosen).
     addon_tabs: HashMap<String, usize>,
+    /// The line whose rows are open on the open card: the add-on's id and the line's title.
+    addon_opened: Option<(String, String)>,
     walls: wallpaper::Walls,
     /// Light or dark and the accent, as far as they go with the wallpaper.
     follow: follow::Follow,
@@ -4971,6 +4973,7 @@ impl State {
         let mut merged = addons::with_tray(raw, &self.model.tray, &self.tray_menus);
         for v in &mut merged {
             v.tab = self.addon_tabs.get(&v.id).copied().unwrap_or(0);
+            v.opened = self.addon_opened.as_ref().filter(|(id, _)| id == &v.id).map(|(_, line)| line.clone());
         }
         if merged != self.model.addons {
             self.model.addons = merged;
@@ -5042,6 +5045,13 @@ impl State {
                     self.addon_field = None;
                     self.show_addons();
                     self.dirty = true;
+                }
+            }
+            shell::CardHit::Fold(line) => {
+                if let Some(id) = self.model.addons.get(i).map(|a| a.id.clone()) {
+                    let now = Some((id, line));
+                    self.addon_opened = if self.addon_opened == now { None } else { now };
+                    self.show_addons();
                 }
             }
             shell::CardHit::Settings => {
@@ -6284,6 +6294,9 @@ impl State {
                     self.addons_now.ask();
                     self.addon_field = None;
                     self.addon_refreshed = None;
+                    // every card opens with its lines closed
+                    self.addon_opened = None;
+                    self.show_addons();
                     // the entries of a tray icon it stands in for, fresh (an app may change its menu at any time)
                     self.read_card_menus(Some(i));
                     self.toggle_popup(PopupKind::Addon(i));
@@ -8050,6 +8063,7 @@ fn main() {
         tray_tx: None,
         tray_menus: HashMap::new(),
         addon_tabs: HashMap::new(),
+        addon_opened: None,
         walls: wallpaper::Walls::new(wall_tx),
         follow: follow::Follow::new(look_tx),
         toast_hide_tx,

@@ -1,7 +1,7 @@
 //! Turn the consensus into what the bar and terminal show.
 
 use crate::consensus::Hour;
-use crate::nowcast::Outlook;
+use crate::nowcast::{Outlook, Step};
 use crate::observe::Station;
 use crate::timeutil::{format_local, now_epoch};
 use serde_json::json;
@@ -126,9 +126,16 @@ pub fn sky_icon(code: i64, day: bool) -> &'static str {
     }
 }
 
-/// `sky`: the weather right now (WMO code, daytime), when known; it sets the icon, and rain from the nowcast overrides it.
-pub fn panel_json(i: Option<&BarInput>, o: Option<&Outlook>, sky: Option<(i64, bool)>, now: i64) -> serde_json::Value {
-    use crate::nowcast::{intensity, minutes, WARN_MIN, WET_MM_H};
+/// `rain`: the row of the next hours (`rain_row`). `sky`: the weather right now (WMO code, daytime), when known; it sets the icon, and rain from the nowcast overrides it.
+pub fn panel_json(
+    i: Option<&BarInput>,
+    o: Option<&Outlook>,
+    rain: Option<serde_json::Value>,
+    sky: Option<(i64, bool)>,
+    units: &str,
+    now: i64,
+) -> serde_json::Value {
+    use crate::nowcast::{intensity, minutes, WARN_MIN};
     let mut parts = vec![];
     let mut lines = vec![];
     let mut state = "ok";
@@ -155,7 +162,7 @@ pub fn panel_json(i: Option<&BarInput>, o: Option<&Outlook>, sky: Option<(i64, b
     }
     if let Some(o) = o {
         if o.raining_now {
-            parts.push(format!("{} mm/h", short(o.now_mm_h)));
+            parts.push(rate(o.now_mm_h, units));
             icon_name = if o.now_mm_h >= 7.6 { "weather-storm-symbolic" } else { "weather-showers-symbolic" };
             let until = o.stops_in.map(|m| format!("dry in about {}", minutes(m))).unwrap_or_else(|| "for the next two hours".into());
             lines.push(json!({"title": "Rain", "value": intensity(o.now_mm_h), "note": until}));
@@ -165,18 +172,12 @@ pub fn panel_json(i: Option<&BarInput>, o: Option<&Outlook>, sky: Option<(i64, b
             if m <= WARN_MIN {
                 state = "warn";
             }
-            lines.push(json!({"title": "Rain", "value": format!("in about {}", minutes(m)), "note": format!("{}, up to {:.1} mm/h", intensity(o.peak_mm_h), o.peak_mm_h)}));
+            lines.push(json!({"title": "Rain", "value": format!("in about {}", minutes(m)), "note": format!("{}, up to {}", intensity(o.peak_mm_h), rate(o.peak_mm_h, units))}));
         } else {
             lines.push(json!({"title": "Rain", "value": "none in the next two hours"}));
         }
-        if o.peak_mm_h >= WET_MM_H {
-            let off = i.map(|i| i.utc_offset_s).unwrap_or(0);
-            for s in &o.steps {
-                // the meter is full at 10 mm/h (heavy rain)
-                lines.push(json!({"title": format_local(s.start, off)[11..].to_string(), "value": format!("{} mm/h", short(s.mm_h)), "percent": (s.mm_h * 10.0).min(100.0), "note": intensity(s.mm_h)}));
-            }
-        }
     }
+    lines.extend(rain);
     if let Some(i) = i {
         lines.push(json!({"title": "Place", "value": i.place, "note": i.how}));
     }
@@ -189,18 +190,47 @@ pub fn panel_json(i: Option<&BarInput>, o: Option<&Outlook>, sky: Option<(i64, b
         "state": state,
         "icon": icon_name,
         "lines": lines,
-        "help": "Temperature: GFS, ECMWF and ICON combined (Open-Meteo). Rain: Open-Meteo 15-minute precipitation for the next two hours. Change the place or units with Settings below.",
+        "help": "From Open-Meteo; the temperature is GFS, ECMWF and ICON combined. Settings has the place and the units.",
     })
 }
 
-/// The panel shows sixteen lines and drops the last ones, where the place stands: the steps of the rain farthest away go instead.
-pub fn fit(v: &mut serde_json::Value) {
-    const MOST: usize = 16;
-    let Some(lines) = v["lines"].as_array_mut() else { return };
-    let step = |l: &serde_json::Value| l["title"].as_str().is_some_and(|t| t.len() == 5 && t.as_bytes()[2] == b':');
-    while lines.len() > MOST {
-        let Some(i) = lines.iter().rposition(step) else { return };
-        lines.remove(i);
+/// The card's one row for the rain of the next hours, and under its chevron every one of them. None without a forecast.
+pub fn rain_row(hours: &[Step], units: &str, clock: impl Fn(i64) -> Option<String>) -> Option<serde_json::Value> {
+    let title = format!("Rain, next {} hours", hours.len());
+    let wettest = hours.iter().max_by(|a, b| a.mm_h.total_cmp(&b.mm_h).then(b.start.cmp(&a.start)))?;
+    // (in an hour as many mm fall as its rate says)
+    if hours.iter().all(|h| amount(h.mm_h, units).is_none()) {
+        return Some(json!({"title": title, "value": "none"}));
+    }
+    let least = hours.iter().map(|h| h.mm_h).fold(f64::MAX, f64::min);
+    let say = |mm: f64| amount(mm, units).unwrap_or_else(|| "0".into());
+    let (low, high) = (say(least), say(wettest.mm_h));
+    let unit = if units == "us" { "in" } else { "mm" };
+    let value = if low == high { format!("{high} {unit}/h") } else { format!("{low} to {high} {unit}/h") };
+    let most = clock(wettest.start).filter(|_| low != high).map(|t| format!(", most from {t}")).unwrap_or_default();
+    let all: f64 = hours.iter().map(|h| h.mm_h).sum();
+    let more: Option<Vec<_>> = hours
+        .iter()
+        .map(|h| {
+            let value = amount(h.mm_h, units).map_or("dry".into(), |a| format!("{a} {unit}"));
+            // the meter is full at 10 mm (heavy rain)
+            Some(json!({"title": clock(h.start)?, "value": value, "percent": (h.mm_h * 10.0).min(100.0)}))
+        })
+        .collect();
+    Some(json!({"title": title, "value": value, "note": format!("{} {unit} in all{most}", say(all)), "more": more.unwrap_or_default()}))
+}
+
+/// An amount of rain as a number, in mm or inches; None for so little that it would say 0.
+fn amount(mm: f64, units: &str) -> Option<String> {
+    let text = if units == "us" { format!("{:.2}", mm / 25.4) } else { format!("{mm:.1}") };
+    text.chars().any(|c| ('1'..='9').contains(&c)).then_some(text)
+}
+
+/// "1.6 mm/h", "0.06 in/h".
+fn rate(mm_h: f64, units: &str) -> String {
+    match (units, amount(mm_h, units)) {
+        ("us", a) => format!("{} in/h", a.unwrap_or_else(|| "0.01".into())),
+        _ => format!("{} mm/h", short(mm_h)),
     }
 }
 
@@ -223,14 +253,27 @@ mod tests {
     }
 
     #[test]
-    fn a_full_card_gives_up_the_rain_farthest_away() {
-        let steps = (0..8).map(|i| json!({"title": format!("1{}:15", i)}));
-        let mut lines: Vec<_> = (0..9).map(|i| json!({"title": format!("Line {i}")})).chain(steps).collect();
-        lines.push(json!({"title": "Place"}));
-        let mut v = json!({"lines": lines});
-        fit(&mut v);
-        let l = v["lines"].as_array().unwrap();
-        assert_eq!((l.len(), &l[14]["title"], &l[15]["title"]), (16, &json!("15:15"), &json!("Place")));
+    fn the_rain_of_the_next_hours_is_one_row_with_every_hour_in_it() {
+        let hours = |mm: &[f64]| -> Vec<Step> { mm.iter().enumerate().map(|(i, mm)| Step { start: i as i64 * 3600, mm_h: *mm }).collect() };
+        let clock = |t: i64| Some(format!("{}:00", 13 + t / 3600));
+        let some = hours(&[0.0, 1.44, 3.6, 3.6, 0.04]);
+        let v = rain_row(&some, "metric", clock).unwrap();
+        assert_eq!((v["title"].as_str(), v["value"].as_str()), (Some("Rain, next 5 hours"), Some("0 to 3.6 mm/h")));
+        assert_eq!(v["note"], "8.7 mm in all, most from 15:00");
+        let rows: Vec<_> =
+            v["more"].as_array().unwrap().iter().map(|r| (r["title"].as_str().unwrap(), r["value"].as_str().unwrap())).collect();
+        assert_eq!(rows, [("13:00", "dry"), ("14:00", "1.4 mm"), ("15:00", "3.6 mm"), ("16:00", "3.6 mm"), ("17:00", "dry")]);
+        assert_eq!(v["more"][2]["percent"], 36.0);
+        let us = rain_row(&some, "us", clock).unwrap();
+        assert_eq!((us["value"].as_str(), us["more"][1]["value"].as_str()), (Some("0 to 0.14 in/h"), Some("0.06 in")));
+        // as much in every hour; none at all; no forecast; a place whose time is not known
+        assert_eq!(rain_row(&hours(&[2.0, 2.0]), "metric", clock).unwrap()["value"], "2.0 mm/h");
+        let dry = rain_row(&hours(&[0.0, 0.04]), "metric", clock).unwrap();
+        assert_eq!((dry["value"].as_str(), dry.get("more")), (Some("none"), None));
+        assert_eq!(rain_row(&[], "metric", clock), None);
+        let v = rain_row(&some, "metric", |_| None).unwrap();
+        assert_eq!((v["note"].as_str(), v["more"].as_array().map(Vec::len)), (Some("8.7 mm in all"), Some(0)));
+        assert_eq!([rate(1.6, "metric"), rate(1.6, "us"), rate(0.2, "us")], ["1.6 mm/h", "0.06 in/h", "0.01 in/h"]);
     }
     use crate::consensus::Confidence;
     use crate::timeutil::parse_local;
@@ -326,21 +369,23 @@ mod tests {
             observed: None,
             weighted: false,
         };
-        let v = panel_json(Some(&input), Some(&o), None, now);
-        assert_eq!(v["text"], "12\u{00B0} \u{00B7} rain in 25 min");
+        let v = panel_json(Some(&input), Some(&o), Some(json!({"title": "Rain, next 12 hours"})), None, "metric", now);
+        assert_eq!(v["text"], "12\u{00B0} \u{00B7} rain in 10 min");
         assert_eq!(v["state"], "warn");
         let lines = v["lines"].as_array().unwrap();
-        assert!(lines.iter().any(|l| l["title"] == "15:00" && l["value"] == "6.0 mm/h" && l["percent"] == 60.0));
+        let titles: Vec<_> = lines.iter().map(|l| l["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["Now", "Rain chance this hour", "Rain", "Rain, next 12 hours", "Place"]);
+        assert_eq!(lines[2]["note"], "moderate rain, up to 6.0 mm/h");
         assert_eq!(lines.last().unwrap()["value"], "New York");
         // nothing at all: no pill
-        let none = panel_json(None, None, None, now);
+        let none = panel_json(None, None, None, None, "metric", now);
         assert_eq!(
             (none["text"].as_str(), none["state"].as_str(), none["icon"].is_string()),
             (Some(""), Some("ok"), true),
             "no data: the icon alone, so the card still opens"
         );
         // only the temperature (the nowcast failed)
-        assert_eq!(panel_json(Some(&input), None, None, now)["text"], "12\u{00B0}");
+        assert_eq!(panel_json(Some(&input), None, None, None, "metric", now)["text"], "12\u{00B0}");
     }
 
     #[test]
@@ -354,7 +399,7 @@ mod tests {
         assert_eq!(sky_icon(63, true), "weather-showers-symbolic");
         assert_eq!(sky_icon(75, true), "weather-snow-symbolic");
         assert_eq!(sky_icon(95, false), "weather-storm-symbolic");
-        assert_eq!(panel_json(None, None, Some((3, true)), 0)["icon"], "weather-overcast-symbolic");
+        assert_eq!(panel_json(None, None, None, Some((3, true)), "metric", 0)["icon"], "weather-overcast-symbolic");
         assert_eq!(
             crate::openmeteo::parse_current(r#"{"current":{"time":"2026-10-25T14:00","weather_code":61,"is_day":0}}"#),
             Some((61, false))

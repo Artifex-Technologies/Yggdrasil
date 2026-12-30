@@ -172,7 +172,18 @@ fn addon(mut said: Said, a: &View, now: i64, typed: Option<&(String, String)>) {
     let (lines, blocks) = a.face();
     for (i, l) in lines.iter().enumerate() {
         let percent = l.percent.filter(|_| !l.value.contains('%')).map(|p| format!("{p:.0}%")).unwrap_or_default();
-        said.text(&format!("line {i}"), joined(&[&l.title, &l.value, &percent, &l.note]));
+        if l.more.is_empty() {
+            said.text(&format!("line {i}"), joined(&[&l.title, &l.value, &percent, &l.note]));
+            continue;
+        }
+        let rows = a.rows(l);
+        let id = press(&mut said, Role::Button, &joined(&[&l.title, &l.value, &percent]), &l.note, CardHit::Fold(l.title.clone()));
+        if let Some((_, n)) = said.update.nodes.iter_mut().find(|(j, _)| *j == id) {
+            n.set_expanded(!rows.is_empty());
+        }
+        for (r, row) in rows.iter().enumerate() {
+            said.text(&format!("line {i} row {r}"), joined(&[&row.title, &row.value]));
+        }
     }
     for (i, b) in blocks.into_iter().enumerate() {
         let what = format!("block {i}");
@@ -383,6 +394,21 @@ mod tests {
         assert_eq!(does.get("Back to this month"), Some(&Action::Month(0)));
         // under it, what stands round the notifications: they are told in their own list
         assert_eq!(does.get("Do not disturb, off"), Some(&Action::Quick(FAct::Notif(NAct::ToggleDnd))));
+    }
+
+    #[test]
+    fn a_line_with_rows_is_a_button_that_opens_them() {
+        let mut m = crate::quick::tests_model();
+        let rain = r#"{"title":"Rain","value":"0 to 2 mm/h","note":"3 mm in all","more":[{"title":"13:00","value":"2 mm","percent":20}]}"#;
+        m.addons = vec![crate::addons::parse("weather", "Weather", &format!(r#"{{"text":"1","lines":[{rain}]}}"#))];
+        for open in [false, true] {
+            m.addons[0].opened = open.then(|| "Rain".into());
+            let (says, does, update) = told(&m, &Card::Addon(0, None));
+            assert_eq!(does.get("Rain, 0 to 2 mm/h"), Some(&Action::Card(CardHit::Fold("Rain".into()))), "{says:?}");
+            let button = update.nodes.iter().find(|(_, n)| n.label() == Some("Rain, 0 to 2 mm/h")).unwrap();
+            assert_eq!((button.1.is_expanded(), button.1.description()), (Some(open), Some("3 mm in all")));
+            assert_eq!(says.iter().any(|s| s == "Label 13:00, 2 mm"), open, "{says:?}");
+        }
     }
 
     #[test]

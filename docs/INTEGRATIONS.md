@@ -195,7 +195,7 @@ interval = 600                                       # seconds between runs, at 
 The panel runs the command on a thread of its own (30-second limit, 64 KiB of output) and shows a pill in the top bar; a click opens
 its card. The command prints `{"text": "...", "state": "ok" | "warn" | "alert" | "off", "lines": [{"title", "value", "percent"
 (0-100, draws a meter), "note", "alert"}], "help": "..."}`. "off" or no text hides the pill; warn is amber, alert red. Text is
-drawn as given (cut short, control characters removed): an add-on can show things, never run anything through the panel. Add-ons
+drawn as given (cut short, control characters removed; a line's own rows below): an add-on can show things, never run anything through the panel. Add-ons
 are installed as packages (Agora lists them under Plugins), so removing the package removes the pill; an add-on that names a
 program (`command`, `open`, `act`, `settings`) that is not there is left out of the bar and of Settings. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
@@ -229,6 +229,11 @@ settings = /usr/bin/yggdrasil-weather-settings   # the card gets a Settings butt
 The JSON may name an `"icon"` (an icon name, replacing the conf's while it does) and carry `"until": UNIX-SECONDS`; `{countdown}` in its text is then drawn as the time left (m:ss or h:mm:ss) and
 redrawn by the panel every second while it is to be seen, so a countdown needs no program running every second. Its pill has the
 length of the widest digits and gets no shorter before that moment, so nothing beside it moves. A screen reader hears whole minutes.
+
+A line can have rows of its own: `"more": [{"title", "value", "percent"}, ...]`, at most 24. It then has a chevron, and a click on it
+opens the rows under it, each on one line with its meter in the middle; another click closes them. That is the panel's alone (nothing
+is run), one line is open at a time, and a card opens with all of them closed. On a screen too low for the card the help sentence
+goes first, then the last rows. The weather's rain by the hour is one.
 
 A screen reader is told the whole card, so every button, row and field needs a `label`, `title` or `hint` that says what it is without
 its icon. A field without a `hint` is only "Text".

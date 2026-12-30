@@ -229,7 +229,7 @@ pub struct Clock {
 
 impl Clock {
     /// "18:45" or "6:45 PM", with the day's name when it is not today.
-    fn say(self, t: i64, now: i64) -> Option<String> {
+    pub fn say(self, t: i64, now: i64) -> Option<String> {
         let offset = self.offset?;
         let text = format_local(t, offset);
         let (h, m) = (text[11..13].parse::<u32>().unwrap_or(0), &text[14..16]);

@@ -146,8 +146,16 @@ pub fn hours_for(f: &Fetched, weights: &HashMap<String, f64>) -> Vec<Hour> {
 
 /// The rain outlook from now, or None when the nowcast could not be fetched.
 pub fn fetch_nowcast(cfg: &Config, max_age: u64) -> Option<nowcast::Outlook> {
-    let steps = nowcast::parse(&get_cached(&nowcast::url(cfg.lat, cfg.lon), max_age).ok()?).ok()?;
-    nowcast::outlook(&steps, now_epoch())
+    nowcast::outlook(&nowcast::parse(&nowcast_text(cfg, max_age)?).ok()?, now_epoch())
+}
+
+/// The rain by the hour, from the same answer as `fetch_nowcast`; and the place's offset from UTC.
+pub fn fetch_rain_hours(cfg: &Config, max_age: u64) -> Option<(Vec<nowcast::Step>, i64)> {
+    nowcast::hours(&nowcast_text(cfg, max_age)?, now_epoch())
+}
+
+fn nowcast_text(cfg: &Config, max_age: u64) -> Option<String> {
+    get_cached(&nowcast::url(cfg.lat, cfg.lon), max_age).ok()
 }
 
 #[cfg(test)]

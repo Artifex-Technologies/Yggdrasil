@@ -1,8 +1,8 @@
 use std::process::ExitCode;
 
 use yggdrasil_weather::ask::{
-    fetch, fetch_nowcast, get_cached, history_paths, hours_for, http_get, learned_weights, load_config, save_place, MAX_STATION_KM,
-    MIN_SCORED, PANEL_CACHE_S,
+    fetch, fetch_nowcast, fetch_rain_hours, get_cached, history_paths, hours_for, http_get, learned_weights, load_config, save_place,
+    MAX_STATION_KM, MIN_SCORED, PANEL_CACHE_S,
 };
 use yggdrasil_weather::card;
 use yggdrasil_weather::config::{self, Config};
@@ -104,7 +104,12 @@ fn cmd_panel() -> ExitCode {
     });
     let outlook = fetch_nowcast(&cfg, PANEL_CACHE_S);
     let sky = get_cached(&openmeteo::current_url(cfg.lat, cfg.lon), PANEL_CACHE_S).ok().and_then(|t| openmeteo::parse_current(&t));
-    let mut v = report::panel_json(input.as_ref(), outlook.as_ref(), sky, now_epoch());
+    let rain = fetch_rain_hours(&cfg, PANEL_CACHE_S).and_then(|(hours, offset)| {
+        let clock = clock(Some(offset));
+        // (without the day: half a day has every time once)
+        report::rain_row(&hours, &cfg.units, |t| clock.say(t, t))
+    });
+    let mut v = report::panel_json(input.as_ref(), outlook.as_ref(), rain, sky, &cfg.units, now_epoch());
     if cfg.kp.show != kp::Show::Off {
         let reading = get_cached(kp::URL, PANEL_CACHE_S).ok().and_then(|t| kp::reading(&kp::parse(&t), now_epoch()));
         if let Some(r) = reading {
@@ -118,7 +123,6 @@ fn cmd_panel() -> ExitCode {
         let all = warnings::fetch(cfg.lat, cfg.lon, now_epoch(), &|url| get_cached(url, PANEL_CACHE_S)).unwrap_or_default();
         warnings::add(&mut v, &all, now_epoch(), clock(offset));
     }
-    report::fit(&mut v);
     if st.view == "settings" {
         // the settings take the card's room: the weather stays in the pill
         v["lines"] = serde_json::json!([]);

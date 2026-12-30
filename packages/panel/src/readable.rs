@@ -78,7 +78,14 @@ fn app(id: &str) -> App {
 /// An add-on that uses each part a card can have.
 fn addon() -> addons::View {
     use addons::{Block, Button, Line, Row, Tab};
-    let line = |alert| Line { title: "Weekly".into(), value: "31%".into(), percent: Some(31.0), note: "resets in 16 h".into(), alert };
+    let line = |alert| Line {
+        title: "Weekly".into(),
+        value: "31%".into(),
+        percent: Some(31.0),
+        note: "resets in 16 h".into(),
+        alert,
+        more: vec![],
+    };
     let button = |accent| Button { id: "b".into(), label: "Start".into(), accent, ..Default::default() };
     let row = |on| Row { id: "r".into(), title: "A row".into(), note: "its note".into(), value: "12".into(), on, close: false };
     addons::View {
@@ -165,7 +172,7 @@ fn model(dark: bool) -> Model {
 /// Each card of the panel by its name, and what is written on it. A pointer is on nothing.
 fn cards(dark: bool, fonts: &Fonts, icons: &mut Icons) -> Vec<(String, Vec<Seen>)> {
     let away = (-9.0, -9.0);
-    let m = model(dark);
+    let mut m = model(dark);
     let mut pix = Pixmap::new(1280, 900).unwrap();
     let mut all: Vec<(String, Vec<Seen>)> = vec![];
     let mut card = |name: String, draw: &mut dyn FnMut(&mut Pixmap)| all.push((name, written(|| draw(&mut pix))));
@@ -196,6 +203,10 @@ fn cards(dark: bool, fonts: &Fonts, icons: &mut Icons) -> Vec<(String, Vec<Seen>
         });
     }
     card("an add-on's card".into(), &mut |pix| _ = shell::paint_addon(pix, 1.0, &m, 0, fonts, icons, None, None));
+    let hour = crate::addons::Small { title: "13:00".into(), value: "1.4 mm".into(), percent: Some(14.0) };
+    m.addons[0].lines[0].more = vec![hour; 3];
+    m.addons[0].opened = Some(m.addons[0].lines[0].title.clone());
+    card("a line of it, opened".into(), &mut |pix| _ = shell::paint_addon(pix, 1.0, &m, 0, fonts, icons, None, None));
     let layouts = yggdrasil_conf::zones::builtin();
     let monitor = yggdrasil_conf::zones::Monitor {
         name: "DP-1".into(),

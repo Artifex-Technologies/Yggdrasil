@@ -787,6 +787,8 @@ pub enum CardHit {
     Settings,
     /// Show this tab of the card.
     Tab(usize),
+    /// Open or close the rows of the line with this title.
+    Fold(String),
 }
 
 pub type Rect = (f32, f32, f32, f32);
@@ -807,6 +809,16 @@ fn wrap(text: &str, chars: usize) -> Vec<String> {
         out.push(line);
     }
     out
+}
+
+/// The height of one row of an opened line, and of `n` of them with the room after them.
+const ROW_H: f32 = 20.0;
+fn rows_h(n: usize) -> f32 {
+    if n == 0 {
+        0.0
+    } else {
+        n as f32 * ROW_H + 8.0
+    }
 }
 
 /// Each block's height in the card (logical pixels), and whether a rule is drawn above it.
@@ -898,10 +910,10 @@ pub fn paint_addon(
     let tabs_h = if a.tabs.is_empty() { 0.0 } else { 38.0 };
     let line_h =
         |l: &crate::addons::Line| 22.0 + if l.percent.is_some() { 12.0 } else { 0.0 } + if l.note.is_empty() { 0.0 } else { 16.0 } + 8.0;
-    let help = wrap(&a.help, 46);
+    let mut help = wrap(&a.help, 46);
     let button_h = if a.settings.is_some() { 42.0 } else { 0.0 };
     let blocks_h: f32 = card.iter().enumerate().map(|(i, b)| block_height(b, i == 0 && lines.is_empty())).sum();
-    let ch = pad
+    let mut ch = pad
         + if titled { 26.0 } else { 0.0 }
         + tabs_h
         + lines.iter().map(|l| line_h(l)).sum::<f32>()
@@ -909,6 +921,20 @@ pub fn paint_addon(
         + help.len() as f32 * 16.0
         + button_h
         + pad;
+    // an opened line's rows; on a screen too low for all, the help sentence goes, then the last rows
+    let opened = lines.iter().map(|l| a.rows(l).len()).sum::<usize>();
+    let mut shown = opened;
+    if opened > 0 {
+        let room = pix.height() as f32 / s - 16.0;
+        if ch + rows_h(opened) > room {
+            ch -= help.len() as f32 * 16.0;
+            help.clear();
+        }
+        while shown > 1 && ch + rows_h(shown) > room {
+            shown -= 1;
+        }
+        ch += rows_h(shown);
+    }
     // under its pill at the top right, or (the Windows-style layout) beside the taskbar at its button
     let (cx, cy) = match &m.hang {
         Some(hang) => hang.place((w, pix.height() as f32 / s), (cw, ch)),
@@ -955,9 +981,23 @@ pub fn paint_addon(
     }
     for l in &lines {
         let col = if l.alert { tones::signals(dark).alert } else { text };
+        let mut end = cx + cw - pad;
+        if !l.more.is_empty() {
+            // a click anywhere on it opens its rows; the chevron says so
+            let r = (x0 - 6.0, y - 7.0, iw + 12.0, line_h(l) - 6.0);
+            if over(r) {
+                paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 8.0 * s, soft);
+            }
+            hits.push((r, CardHit::Fold(l.title.clone())));
+            let up = if a.rows(l).is_empty() { 1.0 } else { -1.0 };
+            let (px, py) = (end - 5.0, y + 6.0);
+            let pts = [(px - 4.0, py - 2.0 * up), (px, py + 2.0 * up), (px + 4.0, py - 2.0 * up)];
+            paint::stroke_lines(pix, &pts.map(|(x, y)| (x * s, y * s)), 1.5 * s, dim);
+            end -= 17.0;
+        }
         paint::draw_text(pix, &fonts.regular, 12.5 * s, x0 * s, (y + 6.0) * s, text, &l.title);
         let vw = paint::text_width(&fonts.bold, 12.5 * s, &l.value);
-        paint::draw_text(pix, &fonts.bold, 12.5 * s, (cx + cw - pad) * s - vw, (y + 6.0) * s, col, &l.value);
+        paint::draw_text(pix, &fonts.bold, 12.5 * s, end * s - vw, (y + 6.0) * s, col, &l.value);
         y += 14.0;
         if let Some(p) = l.percent {
             paint::fill_rounded(pix, x0 * s, (y + 6.0) * s, iw * s, 6.0 * s, 3.0 * s, tones::veil(dark, 30, 25));
@@ -973,6 +1013,28 @@ pub fn paint_addon(
             y += 12.0;
         }
         y += 16.0;
+        let rows = a.rows(l);
+        let rows = &rows[..rows.len().min(shown)];
+        // the meters stand between the widest title and the widest value
+        let widest = |font: &paint::Face, of: &dyn Fn(&crate::addons::Small) -> &str| {
+            rows.iter().map(|r| paint::text_width(font, 11.5 * s, of(r)) / s).fold(0.0, f32::max)
+        };
+        let from = x0 + widest(&fonts.regular, &|r| &r.title) + 12.0;
+        let to = x0 + iw - widest(&fonts.bold, &|r| &r.value) - 12.0;
+        for (i, r) in rows.iter().enumerate() {
+            let middle = (y + ROW_H * (i as f32 + 0.5) - 4.0) * s;
+            paint::draw_text(pix, &fonts.regular, 11.5 * s, x0 * s, middle, dim, &r.title);
+            if let Some(p) = r.percent.filter(|_| to > from) {
+                paint::fill_rounded(pix, from * s, middle - 2.0 * s, (to - from) * s, 4.0 * s, 2.0 * s, tones::veil(dark, 30, 25));
+                if p > 0.0 {
+                    let w = ((to - from) * p / 100.0).max(4.0);
+                    paint::fill_rounded(pix, from * s, middle - 2.0 * s, w * s, 4.0 * s, 2.0 * s, paint::accent(255));
+                }
+            }
+            let vw = paint::text_width(&fonts.bold, 11.5 * s, &r.value);
+            paint::draw_text(pix, &fonts.bold, 11.5 * s, (x0 + iw) * s - vw, middle, text, &r.value);
+        }
+        y += rows_h(rows.len());
     }
     // a button: rounded, a faint edge, lighter under the pointer; accent ones filled
     let button = |pix: &mut Pixmap, icons: &mut Icons, r: Rect, label: &str, icon: &str, accent: bool| {
@@ -2240,6 +2302,30 @@ pub(crate) mod tests {
             r#"{"text":"72 %","icon":"battery-level-70-charging-symbolic","state":"ok","lines":[{"title":"Battery","value":"72 %","percent":72}]}"#,
         ));
         assert_eq!(super::battery_pill(&laptop), Some((72.0, true)));
+    }
+
+    #[test]
+    fn a_line_opens_its_rows_as_far_as_the_screen_goes() {
+        let Some(fonts) = paint::Fonts::load() else { return };
+        let hours: Vec<String> = (0..12).map(|h| format!(r#"{{"title":"{h}:00","value":"{h} mm","percent":{h}}}"#)).collect();
+        let text = format!(
+            r#"{{"text":"1","help":"Where it is from.","lines":[{{"title":"Rain","value":"0 to 11 mm/h","note":"66 mm in all","more":[{}]}}]}}"#,
+            hours.join(",")
+        );
+        let mut m = crate::quick::tests_model();
+        m.addons = vec![crate::addons::parse("weather", "Weather", &text)];
+        let card = |m: &Model, high: u32| {
+            let mut pix = Pixmap::new(400, high).unwrap();
+            super::paint_addon(&mut pix, 1.0, m, 0, &fonts, &mut Icons::new(), None, None)
+        };
+        let ((_, _, _, closed), hits) = card(&m, 900);
+        assert_eq!(hits.iter().map(|(_, h)| h.clone()).collect::<Vec<_>>(), [super::CardHit::Fold("Rain".into())]);
+        m.addons[0].opened = Some("Rain".into());
+        assert_eq!(card(&m, 900).0 .3, closed + super::rows_h(12));
+        // a low screen: without the help sentence, then without the last rows
+        assert_eq!(card(&m, 370).0 .3, closed - 16.0 + super::rows_h(12));
+        let ((_, y, _, h), _) = card(&m, 250);
+        assert!(y + h <= 250.0 && h > closed, "{y} {h}");
     }
 
     #[test]

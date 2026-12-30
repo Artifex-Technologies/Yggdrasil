@@ -7518,6 +7518,47 @@ fn a_tiling_screens_bar_shows_the_sign() {
     }
 }
 
+/// A line of an add-on's card with rows of its own (the weather's rain): a click opens them under it, another closes them, and the card
+/// opens with them closed.
+#[test]
+fn a_line_of_a_card_opens_its_rows() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the rows of a line");
+    let mut t = Asked::start_on(LAPTOP, &panel, "reduce_motion = yes\n", &[], |dir| {
+        crowd(dir);
+        let rows: Vec<String> = (0..12).map(|h| format!(r#"{{"title": "{h}:00", "value": "{h} mm", "percent": {h}}}"#)).collect();
+        let rain = format!(r#"{{"title": "Rain", "value": "0 to 11 mm/h", "note": "66 mm in all", "more": [{}]}}"#, rows.join(","));
+        let text = format!(r#"{{"text": "Rain", "state": "alert", "lines": [{rain}, {{"title": "Place", "value": "Here"}}]}}"#);
+        std::fs::write(dir.join("home/.local/state/yggdrasil/weather.json"), text).unwrap();
+        std::fs::write(dir.join("home/.local/state/yggdrasil/screen-sharing.json"), r#"{"state": "off"}"#).unwrap();
+    });
+    t.touchscreen();
+    t.wait(20, "its pill", |t| t.on_bar(ALERT).is_some());
+    let height = |t: &Asked| t.card().map_or(0, |c| c.3);
+    for by in ["mouse", "finger"] {
+        let press = |t: &Asked, at: (i32, i32)| if by == "mouse" { t.click(at) } else { t.tap(at) };
+        let (from, to) = t.on_bar(ALERT).unwrap();
+        press(&t, ((from + to) / 2, 14));
+        t.wait(5, "its card", |t| t.card().is_some());
+        let (x, y, _, closed) = t.card().unwrap();
+        let line = (x + 60, y + 48);
+        press(&t, line);
+        t.wait(5, "the rows are there", |t| height(t) > closed + 200);
+        t.shot(&format!("rows-{by}"));
+        press(&t, line);
+        t.wait(5, "they are gone", |t| height(t) == closed);
+        press(&t, line);
+        t.wait(5, "they are there again", |t| height(t) > closed + 200);
+        t.comp.must("key Escape");
+        t.wait(5, "the card is closed", |t| !t.popup());
+        press(&t, ((from + to) / 2, 14));
+        t.wait(5, "its card, as at first", |t| height(t) == closed);
+        // (it has the keyboard only after a press on it)
+        press(&t, ((from + to) / 2, 14));
+        t.wait(5, "the card is closed", |t| !t.popup());
+    }
+}
+
 /// A lock screen of this design on a 1280x720 screen, up and drawn; the programs' messages (WAYLAND_DEBUG) are in its log.
 fn lock_of(comp: &Compositor, lock: &Path, design: &str, panel: &str) -> App {
     let conf = comp.dir.join("home/.config/yggdrasil");

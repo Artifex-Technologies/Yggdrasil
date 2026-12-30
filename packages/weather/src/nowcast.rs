@@ -1,6 +1,7 @@
 //! Rain for the next two hours, in 15-minute steps: Open-Meteo's `minutely_15` precipitation
 //! (in the US that is NOAA's HRRR, in Europe the regional models; elsewhere it is filled from the
-//! hourly global models). Read as text so tests use fixtures.
+//! hourly global models), and by the hour for the next twelve. Read as text so tests use fixtures.
+//! Its amounts are those of the time before the one they stand at (15:00 is 14:45 to 15:00).
 
 use crate::openmeteo::{at, FORECAST_URL};
 use crate::timeutil::parse_local;
@@ -11,12 +12,20 @@ pub const WET_MM_H: f64 = 0.2;
 /// How far ahead the nowcast looks.
 pub const STEPS: usize = 8;
 const STEP_S: i64 = 900;
+/// The hours of the card's one row for the rain.
+pub const HOURS: usize = 12;
+const HOUR_S: i64 = 3600;
 
 pub fn url(lat: f64, lon: f64) -> String {
-    format!("{FORECAST_URL}?{}&minutely_15=precipitation&forecast_minutely_15=12&past_minutely_15=1&timezone=auto", at(lat, lon))
+    format!(
+        "{FORECAST_URL}?{}&minutely_15=precipitation&forecast_minutely_15=12&past_minutely_15=1&hourly=precipitation&forecast_hours={}&timezone=auto",
+        at(lat, lon),
+        // the hour that is on now ends at the next one's time
+        HOURS + 2
+    )
 }
 
-/// One 15-minute step: when it starts (epoch seconds) and the rate in mm/h.
+/// One step (15 minutes, or an hour): when it starts (epoch seconds) and the rate in mm/h.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Step {
     pub start: i64,
@@ -27,25 +36,38 @@ pub struct Step {
 struct Raw {
     #[serde(default)]
     utc_offset_seconds: i64,
-    minutely_15: Option<Minutely>,
+    minutely_15: Option<Amounts>,
+    hourly: Option<Amounts>,
 }
 
 #[derive(Deserialize)]
-struct Minutely {
+struct Amounts {
     time: Vec<String>,
     precipitation: Vec<Option<f64>>,
 }
 
-/// The steps of a `minutely_15` reply. Open-Meteo gives millimetres per 15 minutes; they are
-/// returned as mm/h. Missing values are dropped.
+impl Amounts {
+    /// Millimetres in the `length` seconds before each time, as steps with their rate. Missing values are dropped.
+    fn steps(&self, offset: i64, length: i64) -> Vec<Step> {
+        let per_hour = HOUR_S as f64 / length as f64;
+        let all = self.time.iter().zip(&self.precipitation);
+        all.filter_map(|(t, p)| Some(Step { start: parse_local(t, offset)? - length, mm_h: (*p)? * per_hour })).collect()
+    }
+}
+
+/// The 15-minute steps of a reply.
 pub fn parse(text: &str) -> Result<Vec<Step>, String> {
     let r: Raw = serde_json::from_str(text).map_err(|e| format!("cannot parse Open-Meteo nowcast: {e}"))?;
     let m = r.minutely_15.ok_or("reply has no minutely_15 data")?;
-    Ok(m.time
-        .iter()
-        .zip(m.precipitation.iter())
-        .filter_map(|(t, p)| Some(Step { start: parse_local(t, r.utc_offset_seconds)?, mm_h: (*p)? * 4.0 }))
-        .collect())
+    Ok(m.steps(r.utc_offset_seconds, STEP_S))
+}
+
+/// The next hours of a reply from the one `now` is in, at most `HOURS`; and the place's offset from UTC.
+pub fn hours(text: &str, now: i64) -> Option<(Vec<Step>, i64)> {
+    let r: Raw = serde_json::from_str(text).ok()?;
+    let all = r.hourly?.steps(r.utc_offset_seconds, HOUR_S);
+    let next: Vec<Step> = all.into_iter().filter(|s| now < s.start + HOUR_S).take(HOURS).collect();
+    (!next.is_empty()).then_some((next, r.utc_offset_seconds))
 }
 
 /// What the next two hours hold, seen from `now`.
@@ -158,9 +180,23 @@ mod tests {
     fn parses_mm_per_15_min_as_mm_per_hour() {
         let s = parse(FIX).unwrap();
         assert_eq!(s.len(), 12, "the null step is dropped");
-        assert_eq!(s[0], Step { start: t(13, 45), mm_h: 0.0 });
+        assert_eq!(s[0], Step { start: t(13, 30), mm_h: 0.0 }, "13:45 says what fell from 13:30 on");
         assert!((s[3].mm_h - 0.8).abs() < 1e-9);
         assert!(parse(r#"{"utc_offset_seconds":0}"#).is_err());
+    }
+
+    #[test]
+    fn the_hours_begin_with_the_one_that_is_on() {
+        let times: Vec<String> =
+            (13..24).map(|h| format!("\"2026-10-25T{h}:00\"")).chain((0..3).map(|h| format!("\"2026-10-26T0{h}:00\""))).collect();
+        let text = format!(
+            r#"{{"utc_offset_seconds":-14400,"hourly":{{"time":[{}],"precipitation":[9,0,1.5,null,0,0,0,0,0,0,0,0,0,0.3]}}}}"#,
+            times.join(",")
+        );
+        let (all, offset) = hours(&text, t(13, 20)).unwrap();
+        assert_eq!((all[0], all[1], offset), (Step { start: t(13, 0), mm_h: 0.0 }, Step { start: t(14, 0), mm_h: 1.5 }, -14400));
+        assert_eq!((all.len(), all.last().unwrap()), (12, &Step { start: t(13, 0) + 12 * 3600, mm_h: 0.3 }), "without the missing one");
+        assert_eq!(hours(FIX, t(14, 0)), None, "an answer from before has none");
     }
 
     #[test]
@@ -169,7 +205,7 @@ mod tests {
         let o = outlook(&s, t(14, 5)).unwrap();
         assert!(!o.raining_now);
         assert_eq!(o.steps[0].start, t(14, 0));
-        assert_eq!(o.starts_in, Some(25)); // the 14:30 step
+        assert_eq!(o.starts_in, Some(10)); // what 14:30 says fell from 14:15 on
         assert_eq!(o.stops_in, None);
         assert!((o.peak_mm_h - 6.0).abs() < 1e-9);
         assert_eq!(o.steps.len(), STEPS);
@@ -181,7 +217,7 @@ mod tests {
         let o = outlook(&s, t(14, 50)).unwrap();
         assert!(o.raining_now);
         assert_eq!(o.starts_in, None);
-        assert_eq!(o.stops_in, Some(55)); // the 15:45 step is dry
+        assert_eq!(o.stops_in, Some(40)); // dry from 15:30 on
     }
 
     #[test]
@@ -189,8 +225,8 @@ mod tests {
         let s = parse(FIX).unwrap();
         let mut st = WatchState::default();
         let (title, body) = decide(&outlook(&s, t(14, 5)).unwrap(), t(14, 5), &mut st).unwrap();
-        assert_eq!(title, "Rain in about 25 min");
-        assert!(body.starts_with("Moderate rain expected, up to 6.0 mm/h; dry again in about 1 h 40 min"), "{body}");
+        assert_eq!(title, "Rain in about 10 min");
+        assert!(body.starts_with("Moderate rain expected, up to 6.0 mm/h; dry again in about 1 h 25 min"), "{body}");
         // ten minutes later the same shower is still coming: no second notice
         assert_eq!(decide(&outlook(&s, t(14, 15)).unwrap(), t(14, 15), &mut st), None);
         // a dry outlook far later forgets it
@@ -203,8 +239,8 @@ mod tests {
     fn far_or_no_rain_is_quiet() {
         let s = parse(FIX).unwrap();
         let mut st = WatchState::default();
-        // from 13:45 the rain is 45 minutes away: more than WARN_MIN
-        assert_eq!(decide(&outlook(&s, t(13, 45)).unwrap(), t(13, 45), &mut st), None);
+        // from 13:35 the rain is 40 minutes away: more than WARN_MIN
+        assert_eq!(decide(&outlook(&s, t(13, 35)).unwrap(), t(13, 35), &mut st), None);
         assert_eq!(intensity(0.1), "dry");
         assert_eq!(intensity(1.0), "light rain");
         assert_eq!(minutes(65), "1 h 05 min");
