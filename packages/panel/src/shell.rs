@@ -1571,7 +1571,7 @@ pub fn paint_start(
     let pal = start_pal(m.dark);
     let Lie { fit, card: (cx, cy, cw, ch), .. } =
         lie((pix.width() as f32 / s, pix.height() as f32 / s), m.hang.as_ref(), (500.0, 600.0), (300.0, 172.0));
-    let (s, pointer) = (s * fit, (pointer.0 / fit, pointer.1 / fit));
+    let (_units, s, pointer) = paint::in_units(fit, s, pointer);
     let rr =
         |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba| paint::fill_rounded(pix, x * s, y * s, w * s, h * s, r * s, c);
     rr(pix, cx, cy, cw, ch, 14.0, pal.bg);
@@ -1827,7 +1827,7 @@ pub fn paint_start_folders(
     let pal = start_pal(m.dark);
     let Lie { fit, room, card: (cx, cy, cw, ch) } =
         lie((pix.width() as f32 / s, pix.height() as f32 / s), m.hang.as_ref(), (300.0, 640.0), (300.0, 184.0));
-    let (s, pointer) = (s * fit, (pointer.0 / fit, pointer.1 / fit));
+    let (_units, s, pointer) = paint::in_units(fit, s, pointer);
     let rr =
         |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba| paint::fill_rounded(pix, x * s, y * s, w * s, h * s, r * s, c);
     let text = |pix: &mut Pixmap, font: &paint::Face, size: f32, x: f32, y: f32, c: Rgba, t: &str| {

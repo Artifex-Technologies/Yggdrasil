@@ -290,7 +290,8 @@ pub fn paint(
     // from here on in the list's own units, as if it were at its full size
     let k = size(w, h, hang, wins.len());
     let by = |r: Rect, k: f32| (r.0 * k, r.1 * k, r.2 * k, r.3 * k);
-    let (whole, card, s, pointer) = (card, by(card, 1.0 / k), s * k, (pointer.0 / k, pointer.1 / k));
+    let (_units, s, pointer) = paint::in_units(k, s, pointer);
+    let (whole, card) = (card, by(card, 1.0 / k));
     let tiles: Vec<Rect> = tiles.into_iter().map(|tile| by(tile, 1.0 / k)).collect();
     paint::fill_rounded(pix, card.0 * s, card.1 * s, card.2 * s, card.3 * s, 12.0 * s, bg);
     paint::stroke_rounded(pix, (card.0 + 0.5) * s, (card.1 + 0.5) * s, (card.2 - 1.0) * s, (card.3 - 1.0) * s, 12.0 * s, s, border);
