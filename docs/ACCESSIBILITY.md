@@ -29,8 +29,18 @@ unnamed to a reader. Nothing of this is built while no screen reader listens (eg
 About and Accessibility pages and Minos's gallery over AT-SPI and finds no control without a name on them; a page's row is a
 button by its title that a reader's click opens; High contrast is a toggle button "High contrast" that a reader's click turns
 pressed; Minos's files are list items by name, kind and size, and a reader's click selects one. Not heard with Orca on a real
-session yet. Without names: Settings' fan-curve editor and display arrangement (drawn canvases), and the column resize
-handles of Minos's details list (egui_extras').
+session yet.
+
+**Settings' drawn pages** (YGG-239): each point of a fan curve is a slider of its own ("Point 2 of 5", "50 % at 60 °C") that Tab
+reaches; the arrow keys move it a degree or a percent, five with Shift, never past its neighbours. In the display arrangement
+each display says where it stands ("left of Display 1"), and Shift with an arrow key puts it at that end of the others. The
+edges between the columns of Minos's details list have names as well ("Right edge of Size"); only the mouse moves them.
+Proof: the tests in `packages/settings/src/curve.rs`, `displays_ui.rs` and `packages/minos/src/views_tests.rs`.
+
+**Minos with the keyboard alone** (YGG-735): the files are one stop for Tab, in the details list as in the gallery. The ring is
+around the file that the arrow keys are on, and a screen reader hears that file. Every other control Tab comes to has a ring as
+well, and its keys: Enter on a column's heading sorts by it and opens no file. Proof: `packages/minos/src/stop_tests.rs`; what
+decides it is in `stop.rs`. Not heard with Orca on a real session yet.
 
 **The Task Manager** by a screen reader and the keyboard (YGG-239): its tabs, column titles (with the way they sort) and tables
 have names; a line of a table is an entry of a list by its program's name, its numbers the description (so a change every second

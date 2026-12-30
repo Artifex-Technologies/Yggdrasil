@@ -589,12 +589,11 @@ impl eframe::App for App {
             self.view = View::Play;
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 14, right: 8, top: 6, bottom: 12 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 14, right: 14, top: 6, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("2048").size(18.0).strong().color(pal.text));
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -693,6 +692,7 @@ mod reader_tests {
     fn the_board_is_read_out_row_by_row() {
         let mut w = open();
         w.all_named();
+        w.margins(14.0);
         let board = |w: &Window<App>| w.nodes().find_map(|n| n.value().filter(|v| v.starts_with("Row 1:")).map(String::from)).unwrap();
         let empty = "empty, empty, empty, empty";
         assert_eq!(board(&w), format!("Row 1: 2, 2, empty, empty. Row 2: {empty}. Row 3: {empty}. Row 4: empty, empty, empty, 8"));

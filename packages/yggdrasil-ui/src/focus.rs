@@ -77,9 +77,7 @@ pub fn ring(ctx: &egui::Context, pal: &Palette) {
 /// goes to controls, never to the text below them. Call it last in the scroll area. A list that scrolls by itself within the
 /// page is a `list`.
 pub fn follow(ui: &egui::Ui) {
-    if let Some(at) = arrived(ui) {
-        ui.scroll_to_rect(at, None);
-    }
+    show(ui);
     if ui.memory(|m| m.allows_interaction(ui.layer_id())) {
         let n = |key| ui.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key)) as f32;
         let pages = n(Key::PageUp) - n(Key::PageDown);
@@ -87,6 +85,13 @@ pub fn follow(ui: &egui::Ui) {
             state(ui.ctx(), |s| s.away = true);
             ui.scroll_with_delta(vec2(0.0, 0.8 * pages * ui.clip_rect().height()));
         }
+    }
+}
+
+/// The same without Page Up and Down: for a scroll area beside others (a side bar), where they are not for this one.
+pub fn show(ui: &egui::Ui) {
+    if let Some(at) = arrived(ui) {
+        ui.scroll_to_rect(at, None);
     }
 }
 
