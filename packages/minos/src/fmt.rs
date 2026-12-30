@@ -10,7 +10,23 @@ pub fn seconds(t: SystemTime) -> i64 {
     }
 }
 
-/// "2026-10-10 13:21" in UTC (no date crate needed for one column).
+/// "2026-10-10 13:21" as the computer's clock said it then: what a person reads.
+pub fn local(t: SystemTime) -> String {
+    let at = seconds(t);
+    date(at + utc_offset(at))
+}
+
+/// The computer's time zone at that moment (its summer time too), in seconds east of UTC; 0 when it cannot be read.
+pub fn utc_offset(at: i64) -> i64 {
+    // SAFETY: localtime_r fills the tm given; both live on this stack
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
+        return 0;
+    }
+    tm.tm_gmtoff as i64
+}
+
+/// "2026-10-10 13:21" in UTC, the same on every computer (no date crate needed for one column).
 pub fn datetime(t: SystemTime) -> String {
     date(seconds(t))
 }
@@ -36,6 +52,28 @@ pub fn date(secs: i64) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// What the clock said, in winter and in summer: this test runs itself in a zone seven hours west of UTC, six in summer.
+    #[test]
+    fn a_person_reads_their_own_time() {
+        if std::env::var_os("MINOS_TEST_ZONE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "fmt::tests::a_person_reads_their_own_time"])
+                .envs([("MINOS_TEST_ZONE", "1"), ("TZ", "MST7MDT,M3.2.0,M11.1.0")])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        // 2026-12-31 01:30 and 2026-07-01 12:00 in UTC
+        assert_eq!(local(UNIX_EPOCH + Duration::from_secs(1_798_680_600)), "2026-12-30 18:30");
+        assert_eq!(local(UNIX_EPOCH + Duration::from_secs(1_782_907_200)), "2026-07-01 06:00");
+        // an archive's file says the time that it gets when it is taken out: 7-Zip writes both by the offset of today
+        let now = seconds(SystemTime::now());
+        let listed =
+            crate::archive::parse_listing(&format!("Path = a\nModified = {}:00\n", local(UNIX_EPOCH + Duration::from_secs(now as u64))));
+        assert_eq!(listed[0].modified.map(seconds), Some(now - now.rem_euclid(60)));
+    }
 
     #[test]
     fn formats_known_instants() {

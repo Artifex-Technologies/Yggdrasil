@@ -49,6 +49,7 @@ use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
 use minos_core::devices::{self, Device};
 use minos_core::fileops::{self, Asked};
+use minos_core::fmt;
 use minos_core::glob::Glob;
 use minos_core::grouping::{self, GroupBy};
 use minos_core::hibernated::{self, Doubt};
@@ -978,24 +979,6 @@ fn open_with_system(path: &Path) {
     out_of_archive_tests::OPENED.lock().unwrap().push(path.to_path_buf());
     #[cfg(not(test))]
     minos_core::opener::open(path);
-}
-
-fn fmt_time(t: std::time::SystemTime) -> String {
-    // Civil-from-days conversion on UTC; avoids a date crate for one column.
-    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
 }
 
 fn rgb(c: [u8; 3]) -> Color32 {
@@ -2323,8 +2306,8 @@ fn draw_pane(
                                             r.on_hover_text(avail_tip(a));
                                         }
                                     }
-                                    ListColumn::Modified => dim(ui, e.modified.map(fmt_time).unwrap_or_default()),
-                                    ListColumn::Created => dim(ui, e.created.map(fmt_time).unwrap_or_default()),
+                                    ListColumn::Modified => dim(ui, e.modified.map(fmt::local).unwrap_or_default()),
+                                    ListColumn::Created => dim(ui, e.created.map(fmt::local).unwrap_or_default()),
                                     ListColumn::Type => dim(ui, listing::type_name(e).to_string()),
                                     ListColumn::Size => dim(ui, if e.is_dir { String::new() } else { listing::human_size(e.size) }),
                                 });
