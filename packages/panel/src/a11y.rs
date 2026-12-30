@@ -668,6 +668,8 @@ pub struct A11y {
     last_key: String,
     /// The reader was told the panel has the focus (a notch section title holds the keyboard focus).
     focused: bool,
+    /// What the keyboard is on, on a pop-up, the dock or the bar (barkeys.rs).
+    pub on: Option<Action>,
 }
 
 impl A11y {
@@ -675,7 +677,7 @@ impl A11y {
         let latest = Arc::new(Mutex::new(None));
         let table = Arc::new(Mutex::new(HashMap::new()));
         let adapter = accesskit_unix::Adapter::new(Activation(latest.clone()), Actions { table: table.clone(), tx }, Deactivation);
-        A11y { adapter, latest, table, last_key: String::new(), focused: false }
+        A11y { adapter, latest, table, last_key: String::new(), focused: false, on: None }
     }
 
     /// Send the current tree if it changed since the last call. `leaving`: what the countdown leads to and the seconds left.
@@ -697,6 +699,9 @@ impl A11y {
         }
         if let Some((act, left)) = leaving {
             say_leaving(&mut update, &mut actions, act, left);
+        }
+        if let Some(id) = self.on.as_ref().map(id_of).filter(|id| update.nodes.iter().any(|(i, _)| i == id)) {
+            update.focus = id;
         }
         // what a reader can see: names, descriptions, structure and the focus. Skip the update when none of it changed.
         let focused = update.focus != ROOT;

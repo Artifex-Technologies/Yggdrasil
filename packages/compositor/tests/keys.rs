@@ -116,6 +116,7 @@ fn every_key_runs_what_it_runs_in_the_session() {
     let (comp, log) = with_stand_ins(&["--size", "800x600"]);
     for (keys, called) in [
         ("super+n", "yggdrasil-panelctl notifications"),
+        ("super+b", "yggdrasil-panelctl keyboard"),
         ("super+s", "yggdrasil-panelctl ask-press"),
         ("ctrl+alt+s", "yggdrasil-panelctl ask-press"),
         ("super+v", "yggdrasil-clipboard"),
@@ -473,7 +474,7 @@ fn the_bindings_are_listed_with_the_docs_words() {
     let binds = desk.binds().expect("the bindings");
     assert!(binds.iter().any(|b| b.key == "Super_L" && b.release));
     let live = yggdrasil_conf::shortcuts::list(&binds);
-    assert_eq!(live.len(), 74);
+    assert_eq!(live.len(), 75);
     let mut ours: Vec<(String, String, &str)> =
         yggdrasil_conf::shortcuts::ranges(live).iter().map(|s| (s.keys.clone(), s.what.clone(), s.group)).collect();
     ours.sort();

@@ -58,6 +58,7 @@ included.
 | Win + C | Calendar |
 | Win + N | Notifications |
 | Win + A | Quick settings (Fylgja's Controls in the macOS-style layout) |
+| Win + B | Keyboard to the notification, the dock and the bar (again: to the next) |
 | Win + I | Settings |
 | Win + L | Lock the screen |
 | Win + / | Keyboard shortcuts |
