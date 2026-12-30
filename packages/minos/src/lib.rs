@@ -20,6 +20,7 @@ pub mod hibernated;
 pub mod hidden;
 pub mod later;
 pub mod listing;
+pub mod names;
 pub mod opener;
 mod opening;
 pub mod places;

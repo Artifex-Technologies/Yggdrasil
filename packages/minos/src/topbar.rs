@@ -271,7 +271,7 @@ pub(crate) fn command_bar(
                             Command::Cut => Action::Cut(sel()),
                             Command::Copy => Action::Copy(sel()),
                             Command::Paste => Action::Paste(pi),
-                            Command::Rename => Action::Rename(sel().remove(0)),
+                            Command::Rename => Action::rename(sel()),
                             Command::Delete => Action::Trash(sel()),
                             Command::Restore => Action::Restore(sel()),
                             Command::Properties => Action::Properties(pi),

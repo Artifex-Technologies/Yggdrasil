@@ -58,6 +58,7 @@ impl App {
                 self.ask_drive(ctx, &what, rename, move |app, renamed| app.renamed_back(&c, step, side, ways, renamed));
             }
             Way::Move(ways, made) => self.transfers.push_back(ctx, ways, Going { step, side, made, back: vec![], failed: vec![] }),
+            Way::Names(ways) => self.names_back(ctx, &what, step, side, ways),
             Way::Trash(paths) => {
                 let Some(home) = fileops::trash_root() else { return self.journal.keep(step.id) };
                 self.ask_drive(ctx, &what, move || trash::to_trash(&paths, &home), move |app, t| app.trashed_back(step, side, t));
@@ -140,7 +141,7 @@ impl App {
     }
 
     /// The end of a step: `way` goes back again. Without one nothing came of it, and it stays on the list unless it is `lost`.
-    fn stepped(&mut self, step: &Step, side: Side, way: Option<Way>, problems: &[String], lost: bool) {
+    pub(crate) fn stepped(&mut self, step: &Step, side: Side, way: Option<Way>, problems: &[String], lost: bool) {
         self.status = if way.is_some() { undo::status(step, side, problems) } else { undo::status_not(step, side, problems) };
         if way.is_some() || lost {
             self.journal.end(step.id, way);

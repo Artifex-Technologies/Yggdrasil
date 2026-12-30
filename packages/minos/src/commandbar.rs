@@ -48,7 +48,7 @@ pub fn enabled(c: Command, f: &Facts) -> bool {
         Command::Delete => writable && f.selected > 0,
         Command::Copy => files && f.selected > 0,
         Command::Paste => writable && !f.inside_trash && f.clipboard,
-        Command::Rename => writable && !f.inside_trash && f.selected == 1,
+        Command::Rename => writable && !f.inside_trash && f.selected > 0,
         Command::Share => false,
         // only in the trash folder itself, where each item has its record (the bar draws it nowhere else)
         Command::Restore => writable && f.in_trash && f.selected > 0,
@@ -92,13 +92,10 @@ mod tests {
     }
 
     #[test]
-    fn paste_needs_something_to_paste_and_rename_exactly_one() {
+    fn paste_needs_something_to_paste_and_the_others_something_selected() {
         assert!(!enabled(Command::Paste, &facts(0, false)));
         assert!(enabled(Command::Paste, &facts(0, true)));
-        assert!(!enabled(Command::Rename, &facts(0, false)));
-        assert!(enabled(Command::Rename, &facts(1, false)));
-        assert!(!enabled(Command::Rename, &facts(2, false)));
-        for c in [Command::Cut, Command::Copy, Command::Delete] {
+        for c in [Command::Cut, Command::Copy, Command::Rename, Command::Delete] {
             assert!(!enabled(c, &facts(0, true)), "{c:?} with nothing selected");
             assert!(enabled(c, &facts(3, false)), "{c:?} with several selected");
         }

@@ -320,3 +320,63 @@ fn while_a_name_is_typed_the_keys_are_the_fields() {
         assert!(!a.exists() && !w.app.journal.steps()[0].undone, "the file went back while a name was typed");
     });
 }
+
+#[test]
+fn several_are_renamed_by_one_rule_and_back() {
+    apart("several_are_renamed_by_one_rule_and_back", |d| {
+        let mut w = Window::new(d);
+        let docs = w.home.join("Documents");
+        for n in ["IMG_1.JPG", "IMG_2.JPG", "IMG_3.JPG", "notes.txt"] {
+            w.file(&format!("Documents/{n}"), n);
+        }
+        let all = egui::Modifiers::COMMAND | egui::Modifiers::CTRL;
+        w.act(vec![Action::Go(0, docs.clone())]);
+        w.press(egui::Key::A, all);
+        w.app.st.tags.insert(docs.join("IMG_1.JPG"), vec!["red".into()]);
+        let typed = |w: &mut Window, text: &str| w.draw(Default::default(), vec![egui::Event::Text(text.into())]);
+
+        // the keyboard is in Find at once, and a name that is there already keeps the button shut
+        w.press(egui::Key::F2, Default::default());
+        w.until("it is open", |w| w.says("Rename 4 items") && w.says("All names stay as they are"));
+        typed(&mut w, "img_1");
+        w.press(egui::Key::Tab, Default::default());
+        typed(&mut w, "IMG_2");
+        w.until("two would have it", |w| w.says("2 names cannot be used") && w.says("more than one would have this name"));
+        w.click("Rename");
+        assert!(w.app.renames.is_some() && w.files().contains_key("Documents/IMG_1.JPG"));
+        // Delete is for the text, and with nothing chosen for nothing
+        w.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id)
+            }
+        });
+        w.press(egui::Key::Delete, Default::default());
+        w.press(egui::Key::Escape, Default::default());
+        assert!(w.app.renames.is_none() && w.files().len() == 4 && w.app.journal.steps().is_empty(), "nothing was done");
+
+        w.there_and_back("4 items renamed", |w| {
+            w.press(egui::Key::F2, Default::default());
+            w.until("it is open", |w| w.says("All names stay as they are"));
+            typed(w, "img_");
+            w.press(egui::Key::Tab, Default::default());
+            typed(w, "Crete ");
+            w.click("Add number");
+            w.until("it is shown", |w| w.says("Crete 1 1.JPG") && w.says("notes 4.txt"));
+            w.click("Rename");
+            w.until("they are renamed", |w| w.app.journal.steps().last().is_some_and(|s| s.what == "4 items renamed"));
+            assert_eq!(w.files()["Documents/Crete 3 3.JPG"], "IMG_3.JPG");
+            assert!(w.app.st.tags.contains_key(&docs.join("Crete 1 1.JPG")), "the tag went with it");
+            assert_eq!(w.app.selected_in_focus().len(), 4, "they are still chosen");
+        });
+        assert_eq!(w.app.st.tags.keys().collect::<Vec<_>>(), [&docs.join("IMG_1.JPG")]);
+
+        // one name was taken meanwhile: the others go back
+        w.redo();
+        w.until("again", |w| w.tells("Done again: 4 items renamed"));
+        w.file("Documents/notes.txt", "another");
+        w.undo();
+        w.until("all but one", |w| w.tells("Undone: 4 items renamed; something else is called notes.txt by now"));
+        assert_eq!((w.files()["Documents/notes.txt"].as_str(), w.files()["Documents/notes 4.txt"].as_str()), ("another", "notes.txt"));
+        assert_eq!(w.files().len(), 5);
+    });
+}
