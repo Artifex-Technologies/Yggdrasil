@@ -510,6 +510,7 @@ pub fn restore(items: &[Binned]) -> Back {
         }
         if !go.is_empty() {
             let r = fileops::restore_from_trash(&root, &go);
+            out.failed.extend(r.not_written());
             out.back.extend(r.back);
             out.failed.extend(r.failed);
         }
