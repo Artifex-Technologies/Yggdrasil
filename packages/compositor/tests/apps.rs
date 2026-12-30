@@ -5439,10 +5439,10 @@ fn the_notification_centre_is_gone_through_with_the_keyboard() {
     assert!(open(&t));
     // from Clear all, which is gone, back round to the last one
     keys(&t, &["shift+Tab", "Return"]);
-    t.wait(5, "a Focus", |t| conf(t, "notify_dnd = yes") && !conf(t, "notify_dnd_until = 0"));
-    keys(&t, &["Return"]);
-    // (and the Focus button there again, in the accent)
+    // (drawn too: the settings file is written before that, and Enter would press the Focus button once more; it is in the accent)
     let offered = |t: &Asked| Some(t.eye.look((1570, 813, 1, 1)).at(0, 0)).is_some_and(|c| c.2 > c.1 + 60);
+    t.wait(5, "a Focus", |t| conf(t, "notify_dnd = yes") && !conf(t, "notify_dnd_until = 0") && !offered(t));
+    keys(&t, &["Return"]);
     t.wait(5, "its end", |t| conf(t, "notify_dnd = no") && offered(t));
     // more minutes, and the month folded away: both kept for the next start (YGG-249)
     keys(&t, &["Left", "Return"]);
