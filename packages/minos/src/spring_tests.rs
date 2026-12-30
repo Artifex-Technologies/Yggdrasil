@@ -40,7 +40,10 @@ impl Window {
 
     /// Holds it over these words until the folder `opens`, and says how long that took.
     fn hold(&mut self, words: &str, opens: &Path) -> Duration {
-        let at = self.at(words);
+        self.hold_at(self.at(words), opens)
+    }
+
+    fn hold_at(&mut self, at: egui::Pos2, opens: &Path) -> Duration {
         self.moves(at + vec2(0.0, 1.0));
         let t = Instant::now();
         self.until(&format!("{} opens", opens.display()), |w| w.dir() == opens);
@@ -137,7 +140,7 @@ fn escape_and_letting_go_elsewhere_bring_the_first_folder_back() {
             w.take("a.txt");
             // a part of the path bar, then two folders down
             let part = top.file_name().unwrap().to_str().unwrap().to_string();
-            w.hold(&part, &top);
+            w.hold_at(w.highest(&part), &top);
             w.until("what is in it", |w| w.says("Other"));
             w.hold("Other", &top.join("Other"));
             if escape {
