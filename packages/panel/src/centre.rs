@@ -21,7 +21,7 @@ use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::notifyrules::NotifyRules;
 
 use crate::drawn::{Key, Moment};
-use crate::notify::{self, ButtonLook, Group, Line, Look, NAct, Notif, On, Scroll, Store};
+use crate::notify::{self, Group, Line, Look, NAct, Notif, On, Scroll, Store};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, over, Pal};
 use crate::shell::Model;
@@ -616,13 +616,8 @@ fn paint_row(
                 let (at, whole) = ((right - 5.0, r.1 + 42.0), store.is_whole(n.id) == Some(true));
                 hits.push((notify::paint_caret(pix, s, at, whole, p, pointer, focus == Some(On::Caret)), NAct::Whole(n.id)));
             }
-            if n.asks.is_some() {
-                let (acts, at) = (notify::toast_actions(n), (tx, r.1 + ITEM_H - 11.0 + text.more()));
-                let on = focus.and_then(|on| if let On::Button(i) = on { Some(i) } else { None });
-                let look = ButtonLook::of(p);
-                let places = notify::paint_buttons(pix, s, fonts, &acts, at, right - tx, &look, |_, b| over(pointer, b), on);
-                hits.extend(places.into_iter().enumerate().map(|(i, r)| (r, NAct::Button(n.id, i))));
-            }
+            let at = (tx, r.1 + ITEM_H - 11.0 + text.more());
+            notify::paint_answers(pix, s, fonts, store, n, at, right, p, pointer, hits);
         }
         Row::More(g, _) | Row::Fewer(g) => {
             let label = match row {
@@ -785,6 +780,11 @@ pub fn reader_words(a: &CAct, m: &Model, now: u64) -> Option<(String, String)> {
             "Only critical ones and questions pop up while on".into(),
         ),
         CAct::N(NAct::Button(id, i)) => notify::button_words(m.notifs.get(*id)?, *i)?,
+        CAct::N(NAct::Reply(id)) => {
+            let n = m.notifs.get(*id)?;
+            (format!("Reply to {}", n.app), n.reply_hint().to_string())
+        }
+        CAct::N(NAct::Send(_)) => ("Send reply".into(), String::new()),
         CAct::Settings => ("Notification settings".into(), "Opens Settings".into()),
         CAct::Calendar => ("Calendar".into(), "Shows or hides the month".into()),
         CAct::Month(by) => (if *by < 0 { "Previous month" } else { "Next month" }.into(), String::new()),
@@ -821,6 +821,7 @@ mod tests {
             image: String::new(),
             sound: String::new(),
             asks: None,
+            from: None,
             reply: String::new(),
         }
     }

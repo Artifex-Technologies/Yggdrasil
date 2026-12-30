@@ -5876,6 +5876,51 @@ fn a_question_is_answered_in_the_notchs_list() {
     assert!(t.waits(&mut old), "not answered: {}", old.log());
 }
 
+/// An ordinary notification's buttons and its reply field are in the kept lists too, for as long as its app is there: a click on a
+/// button tells the app, and so does a reply typed there, begun with the mouse or with the keys.
+#[test]
+fn a_chat_is_answered_in_every_list() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "a chat answered in the lists");
+    const CHAT: [&str; 4] = ["default=Open", "read=Mark as read", "mute=Mute", "inline-reply=Reply"];
+    for l in [NOTCH, CENTRE, PANE] {
+        let mut t = Asked::start(&panel, l.conf);
+        let mut chat = Caller::new(&t.bus);
+        // (what is said of an ordinary notification goes to all who listen, as apps do)
+        let mut rule = vec![];
+        put_text(&mut rule, &format!("type='signal',interface='{NOTIFICATIONS}'"));
+        chat.on_bus("AddMatch", "s", rule);
+        let first = chat.notify(0, ["Chat", "Lunch at noon?", ""], &CHAT, false);
+        t.panel_call(l.open);
+        // (Send is a button to `lists`)
+        t.wait(10, &format!("{}: two buttons and a reply field", l.what), |t| t.lists(l, 3));
+        t.click(t.buttons(l.area)[1]);
+        chat.answered(first, "mute");
+
+        let replied = |chat: &mut Caller, id: u32, text: &str| {
+            assert_eq!(chat.told(2), [("NotificationReplied".into(), id, text.into()), ("NotificationClosed".into(), id, "2".into())]);
+        };
+        let second = chat.notify(0, ["Chat", "And tomorrow?", ""], &CHAT, false);
+        t.wait(5, "its reply field", |t| t.lists(l, 3));
+        let send = t.buttons(l.area)[2];
+        t.click((send.0 - 100, send.1));
+        t.keys(&["n", "o", "x", "BackSpace"]);
+        t.keys(&["Return"]);
+        replied(&mut chat, second, "no");
+
+        let third = chat.notify(0, ["Chat", "Friday?", ""], &CHAT, false);
+        t.wait(5, "its reply field", |t| t.lists(l, 3));
+        // left with Escape: the text stays, and the list open
+        t.keys(&["Down", "Down", "Return", "o", "Escape", "Return", "k", "Return"]);
+        replied(&mut chat, third, "ok");
+
+        chat.notify(0, ["Chat", "Bye", ""], &CHAT, false);
+        t.wait(5, "its reply field", |t| t.lists(l, 3));
+        drop(chat);
+        t.wait(5, "nothing to press once its app is gone", |t| t.lists(l, 0) && t.kept("Bye"));
+    }
+}
+
 /// The kept list at the right edge: the notification centre of the Windows-style layout and the macOS-style layout's pane under
 /// the calendar. Open, it takes the keyboard and shows a waiting question's buttons; a click answers it, and so do Tab and Enter.
 /// It lies over the pop-ups' corner, so the question's pop-up, once it had its ordinary time, is away while it is open and back

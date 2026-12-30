@@ -53,7 +53,7 @@ Only one program can own the name `org.freedesktop.Notifications`. What decides 
 - Tested on my machine: with the panel killed, `notify-send` started the panel through D-Bus and the notification landed.
 
 ## Buttons, Do not disturb, unread count
-- **Buttons on pop-ups:** an app's own actions (besides "default", which is a click on the pop-up) show as up to three buttons on its pop-up (long labels are shortened to fit); pressing one tells the app (`ActionInvoked`) and removes the notification. The firewall's Allow / Allow all / Deny are such buttons. In the list only a question that still waits shows them (next section).
+- **Buttons on pop-ups:** an app's own actions (besides "default", which is a click on the pop-up) show as up to three buttons on its pop-up (long labels are shortened to fit); pressing one tells the app (`ActionInvoked`) and removes the notification. The firewall's Allow / Allow all / Deny are such buttons. In the lists they are there too, as long as the app is ("Answering from a list", below).
 - **Do not disturb:** a switch at the bottom of the list and in Settings > Appearance > Notifications (`notify_dnd`). No pop-ups and no sounds while on, but for two kinds that would do harm unseen ("Full screen, and what always shows", below), which also stay when it is turned on while they are up; everything is still kept.
 - **Unread badge:** a purple count beside the clock in the bar for notifications that arrived since the list was last looked at (Fylgja's Notifications section, or the pane, counts as looking). Click it to open the list. Kept in memory only.
 
@@ -260,6 +260,20 @@ GetCapabilities, which is how such an app knows it may.
   `inline-reply` sent over the test's own session bus, the field clicked, a reply typed, and `NotificationReplied` with that text
   heard on the bus before `NotificationClosed`; the keyboard back on the window that had it; Escape and a click on the window
   sending nothing; the panel not waking while the field waits.
+
+## Answering from a list
+A notification that went into the list still takes an answer (YGG-248): in Fylgja's Notifications section, the right-hand pane and
+the Windows-style layout's notification centre its row has the app's buttons and, for a chat, the reply field with Send.
+- **As long as the app is there.** The panel remembers which program sent it and hears when that one leaves the bus (one sleeping
+  thread for each such program); its buttons and field go then, and the notification stays. After a restart of the panel nobody is
+  known to listen, so there are none either.
+- Of several from one app the rows show them once the group is opened out; a waiting question shows them folded as well.
+- **Keys:** Down or Tab goes to them as to a question's (to a question first, else to the first in view), Enter on the field starts
+  typing, Enter sends, Escape stops typing and leaves the text, Tab goes on. A click on the field does the same as Enter, and keeps
+  the notch open when it was only there for the pointer.
+- What was typed stays while the notification does, also when the app changes it.
+- Tested: `a_chats_buttons_and_reply_field_are_in_the_list` (notify.rs) and, over the test's bus in all three lists,
+  `a_chat_is_answered_in_every_list` (`packages/compositor/tests/apps.rs`).
 
 ## When a drive is nearly full
 The panel tells me before a drive is full (`packages/panel/src/lowspace.rs`): "The system drive is nearly full", "31 GB of 500 GB

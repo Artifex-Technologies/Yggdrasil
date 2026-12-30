@@ -236,6 +236,7 @@ fn notice(drive: &Drive, level: Level, free: u64, total: u64) -> Notif {
         image: String::new(),
         sound: String::new(),
         asks: None,
+        from: None,
         reply: String::new(),
     }
 }
