@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::calendar::{self, days_in_month, shift_month, weekday};
 use crate::clock;
-use crate::fylgja::{self, over, FAct, FHit, DOWN, ENTER, KP_ENTER, TAB, UP};
+use crate::fylgja::{self, over, FAct, FHit, DELETE, DOWN, ENTER, KP_ENTER, TAB, UP};
 use crate::notify::{self, Notif};
 use crate::paint::{self, Fonts};
 use crate::tones::{self, WHITE};
@@ -29,7 +29,6 @@ const LATE: i64 = 90;
 /// What `Notif::link` says of one.
 const LINK: &str = "reminder:";
 const ESC: u32 = 1;
-const DELETE: u32 = 111;
 
 /// A day: year, month, day of the month.
 type Day = (i32, u32, u32);

@@ -82,7 +82,7 @@ to cut it to one line, and nobody could read it to the end.
 - **With the keyboard** the carets are stops as a question's buttons are, in the order I see them: Up and Down go a line at a
   time, Left and Right stay in the row, Tab goes through them all, and Enter or Space opens the row or closes it. The list
   follows, so the row is in view; through a row that is higher than the list Down and Up scroll first. A row with neither a caret
-  nor buttons is no stop.
+  nor buttons is no stop, but for the notification centre, where every row and every button is one ([PANEL.md](PANEL.md)).
 - **A double click** on a caret opens the row and does no more: for half a second a press at that place counts on nothing, since the
   open row may have come under the pointer there, and a click on it would open its app. A row that opens above a question moves that
   question, so its half second (next section) starts again.

@@ -224,6 +224,8 @@ pub struct Store {
     pub scroll: Scroll,
     /// Where in the open list the keyboard is, ringed in the accent. None until a key goes there, and once the mouse is used.
     pub focus: Option<(u32, On)>,
+    /// The row whose notification was put away with the keyboard on it (`fall`), until the list is laid out without it.
+    gone: Option<usize>,
     /// What the open list keeps in view (`sought`). None: the list stays where the person scrolled it.
     seek: Option<(u32, Side)>,
     /// The reply field that was typed into in the open list, and whether typing goes there. (A pop-up's is the panel's own.)
@@ -317,7 +319,7 @@ impl Store {
             }
             let old = std::mem::replace(old, n);
             self.texts.remove(&id);
-            if self.focus.is_some_and(|f| f.0 == id && f.1 != On::Caret)
+            if self.focus.is_some_and(|f| f.0 == id && f.1.answers())
                 && self.get(id).is_none_or(|n| n.list_buttons() != old.list_buttons() || n.list_reply() != old.list_reply())
             {
                 self.focus = None;
@@ -453,7 +455,7 @@ impl Store {
             })
             .collect();
         deaf.extend(&ids);
-        self.focus.take_if(|f| deaf.contains(&f.0) && f.1 != On::Caret);
+        self.focus.take_if(|f| deaf.contains(&f.0) && f.1.answers());
         self.reply.take_if(|r| deaf.contains(&r.id));
         ids
     }
@@ -511,13 +513,47 @@ impl Store {
     /// The keyboard goes to this place in the open list, which shows it.
     pub fn go(&mut self, id: u32, on: On) {
         self.stop_typing();
+        self.gone = None;
         self.focus = Some((id, on));
-        self.seek = Some((id, if on == On::Caret { Side::Top } else { Side::End }));
+        self.seek = Some((id, if matches!(on, On::Row | On::Caret) { Side::Top } else { Side::End }));
+    }
+
+    /// The first place in the open list where the keyboard can be, or the last.
+    pub fn end(&self, last: bool) -> Option<(u32, On)> {
+        let mut stops = self.view.rows.iter().flat_map(Line::stops).filter(|s| self.get(s.0).is_some());
+        if last {
+            stops.last()
+        } else {
+            stops.next()
+        }
+    }
+
+    /// The row the keyboard is on.
+    pub fn row(&self) -> Option<usize> {
+        self.view.rows.iter().position(|r| r.stops().any(|s| Some(s) == self.focus))
+    }
+
+    /// What was in this row is gone, and the keyboard was on it: it goes to what is there now, or to the last place before. Whether there
+    /// is one. The rows are known again only when the list is laid out, which waits for the screen: it is asked then once more.
+    pub fn fall(&mut self, row: usize) -> bool {
+        let after = self.view.rows.iter().skip(row).flat_map(Line::stops).find(|s| self.get(s.0).is_some());
+        match after.or_else(|| self.end(true)) {
+            Some((id, on)) => {
+                self.go(id, on);
+                self.gone = Some(row);
+                true
+            }
+            None => {
+                self.leave();
+                false
+            }
+        }
     }
 
     /// The keyboard leaves the open list; a question it was on stays in view. Whether it was there.
     pub fn leave(&mut self) -> bool {
         self.stop_typing();
+        self.gone = None;
         let Some((id, _)) = self.focus.take() else { return false };
         if self.get(id).is_none_or(|n| n.asks.is_none()) {
             self.seek = None;
@@ -625,10 +661,10 @@ impl Store {
         Line {
             id: Some(n.id),
             height: closed + text.map_or(0.0, Text::more) + f32::from(lines) * BUTTONS_H,
-            headed: false,
             caret: text.is_some_and(|t| t.long),
             buttons,
             reply,
+            ..Line::default()
         }
     }
 
@@ -641,11 +677,17 @@ impl Store {
         self.view = View { rows, room, last: Scroll::default() };
         self.view.last = if full { filled(&heights, room) } else { Scroll { row: last, into: self.view.depth(last) } };
         self.scroll = self.view.within(self.scroll);
+        if let Some(row) = self.gone.take() {
+            self.fall(row);
+            self.gone = None;
+        }
         if self.focus.is_some_and(|f| !self.view.rows.iter().flat_map(Line::stops).any(|s| s == f)) {
             self.leave();
         }
         let Some((id, side)) = self.sought() else { return };
-        let Some(row) = self.view.rows.iter().position(|r| r.id == Some(id)) else { return };
+        let stop = self.focus.filter(|f| f.0 == id);
+        let on = stop.and_then(|f| self.view.rows.iter().position(|r| r.stops().any(|s| s == f)));
+        let Some(row) = on.or_else(|| self.view.rows.iter().position(|r| r.id == Some(id))) else { return };
         self.scroll = first_to_show(&heights, self.scroll, room, row, self.view.rows[row].headed, side);
         self.seek = Some((id, Side::Any));
     }
@@ -695,7 +737,7 @@ impl Store {
         let to = |at: Option<usize>| at.and_then(|i| stops.get(i)).map_or(ListKey::Leave, |(id, on)| ListKey::Focus(*id, *on));
         let Some(at) = self.focus.and_then(|f| stops.iter().position(|s| *s == f)) else {
             let asks = |id: u32| self.get(id).is_some_and(|n| n.asks.is_some());
-            let button = || stops.iter().position(|s| s.1 != On::Caret && asks(s.0));
+            let button = || stops.iter().position(|s| s.1.answers() && asks(s.0));
             let in_view = || first(self.scroll.row).count();
             return match key {
                 _ if stops.is_empty() => ListKey::Nothing,
@@ -708,7 +750,7 @@ impl Store {
         // the line `i` is in, as where it begins, and the place in the line that begins there which is as far along as this one
         let line = |i: usize| match stops[i].1 {
             On::Button(n) => i - n,
-            On::Caret | On::Reply => i,
+            On::Row | On::Caret | On::Reply | On::Fold => i,
         };
         let along = |begin: usize| {
             let n = if let On::Button(n) = on { n } else { 0 };
@@ -721,7 +763,7 @@ impl Store {
             UP if depth > 0.0 && self.scroll.into > 0.0 => ListKey::Turn(-1),
             LEFT | RIGHT => {
                 let next = if key == LEFT { at.checked_sub(1) } else { Some(at + 1) };
-                to(next.filter(|i| stops.get(*i).is_some_and(|s| s.0 == id)).or(Some(at)))
+                to(next.filter(|i| stops.get(*i).is_some_and(|s| s.0 == id && s.1 != On::Fold && on != On::Fold)).or(Some(at)))
             }
             TAB if shift => to(at.checked_sub(1)),
             TAB => to(Some(at + 1)),
@@ -748,17 +790,28 @@ enum Side {
     End,
 }
 
-/// What of a notification's row the keyboard can be on: the caret that opens the row out, one of its buttons, or its
-/// reply field.
+/// What of a notification's row the keyboard can be on: the row itself, which opens the notification, the caret that opens the row
+/// out, one of its buttons, or its reply field; and what opens its group out or folds it (the first and the last in the notification
+/// centre alone: `Line::opens`, `Line::fold`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum On {
+    Row,
     Caret,
     Button(usize),
     Reply,
+    Fold,
+}
+
+impl On {
+    /// What answers a question or a message: it is there only as long as somebody waits for it.
+    fn answers(self) -> bool {
+        matches!(self, On::Button(_) | On::Reply)
+    }
 }
 
 /// A row of the open list: the notification it shows (none: the heading of several, and what is no notification), how high it is,
-/// whether the row before is its heading, whether it has a caret, how many buttons, and whether a reply field.
+/// whether the row before is its heading, whether it has a caret, how many buttons, and whether a reply field. `opens`: the keyboard
+/// stops on the row itself too. `fold`: it opens the group out that this notification is in, or folds it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub id: Option<u32>,
@@ -767,13 +820,15 @@ pub struct Line {
     pub caret: bool,
     pub buttons: usize,
     pub reply: bool,
+    pub opens: bool,
+    pub fold: Option<u32>,
 }
 
 impl Line {
     fn stops(&self) -> impl Iterator<Item = (u32, On)> + '_ {
-        let caret = self.caret.then_some(On::Caret);
-        let all = caret.into_iter().chain((0..self.buttons).map(On::Button)).chain(self.reply.then_some(On::Reply));
-        all.filter_map(|on| Some((self.id?, on)))
+        let own = [self.opens.then_some(On::Row), self.caret.then_some(On::Caret)].into_iter().flatten();
+        let all = own.chain((0..self.buttons).map(On::Button)).chain(self.reply.then_some(On::Reply));
+        all.filter_map(|on| Some((self.id?, on))).chain(self.fold.map(|id| (id, On::Fold)))
     }
 }
 
@@ -3526,7 +3581,7 @@ pub mod tests {
             headed: false,
             caret: r.2,
             buttons: r.3,
-            reply: false,
+            ..Line::default()
         };
         s.place(rows.iter().map(line).collect(), room, false);
         s
@@ -3538,7 +3593,7 @@ pub mod tests {
     fn a_key_goes_to_no_question_that_was_answered() {
         use crate::fylgja::{DOWN, TAB};
         let dir = std::env::temp_dir().join(format!("ygg-notify-gone-{}", std::process::id()));
-        let line = |id: u32| Line { id: Some(id), height: 86.0, headed: false, caret: false, buttons: 3, reply: false };
+        let line = |id: u32| Line { id: Some(id), height: 86.0, buttons: 3, ..Line::default() };
         for key in [DOWN, TAB] {
             let mut s = Store::load(Some(dir.join("n.json")));
             [1, 2, 3].into_iter().for_each(|id| _ = s.add(question(id, "Firewall", 10 + u64::from(id), ":1.5")));

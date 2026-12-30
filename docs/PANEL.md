@@ -524,10 +524,15 @@ size.
     on a notification opens it as a click on its pop-up does; pointed at, an x puts it away, and the x beside the app's name
     clears all of that app's. One that is longer than its row has a caret, which opens the row out to the whole text. A question
     that waits for an answer shows its buttons, and always has room: where the screen is small or the text large the month below
-    makes way for it, then the whole calendar card. Tab and the arrows reach the carets and those buttons too
-    ([NOTIFICATIONS.md](NOTIFICATIONS.md)). The wheel or a finger scrolls a long list. They are the same notifications as Fylgja's
+    makes way for it, then the whole calendar card. The wheel or a finger scrolls a long list. They are the same notifications as Fylgja's
     list and the right-hand pane (`notify.rs`): what is cleared, Do not disturb and an opened group are theirs too, and the centre
     open marks them read (the bell's count goes).
+  - **With the keyboard**, which it has while it is open: Tab goes through everything that can be pressed, from the first notification (or
+    the first question) down to Focus and round to Clear all, and Shift+Tab the other way; Up and Down go a line at a time, Left and
+    Right stay in the line; Enter or Space presses. What the keyboard is on has a ring. In the list it stops on each notification,
+    on its caret and buttons ([NOTIFICATIONS.md](NOTIFICATIONS.md)), and on "+4 notifications" or "Show fewer". Delete puts the notification away,
+    on "+4 notifications" all of that app's; a question is answered, not put away. A click takes the ring away. Code: `centre::step`, `Store::key`.
+    Test: `the_notification_centre_is_gone_through_with_the_keyboard` (packages/compositor/tests/apps.rs).
   - **Calendar**: today's date (a click goes back to this month) with a caret that folds the month away and back, and the
     month with arrows to the one before and after (the wheel over it turns it too). At its foot **Focus**: minus, the minutes
     (5 to 240, 30 at first), plus and a Focus button. Focus is Do not disturb for that many minutes: it is on at once, the foot
@@ -599,7 +604,6 @@ quick settings open reads every second, as Fylgja's open card does.
 Known limitations: Quick settings has no spatial sound and no
 brightness for external monitors (DDC), and its Wi-Fi page lists seven networks at most. Fylgja, opened by its keys, hangs from
 the screen's top edge without its section titles (the top bar draws them). The notification centre shows no reply field, and
-buttons only on a question that waits (as Fylgja's list), counts Focus down in whole minutes, cannot be moved through with the
-keyboard beyond those buttons, the carets and Escape, and forgets the month folded away and the minutes chosen when the panel restarts (a
+buttons only on a question that waits (as Fylgja's list), counts Focus down in whole minutes, and forgets the month folded away and the minutes chosen when the panel restarts (a
 running Focus is kept).
 
