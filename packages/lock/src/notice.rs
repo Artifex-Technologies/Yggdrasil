@@ -383,8 +383,12 @@ mod tests {
 
     /// The login screen while Restart asks, or while it only has the keyboard.
     fn power(asking: bool) -> [PowerButton<'static>; 3] {
-        let restart = if asking { "Restart now?" } else { "Restart" };
-        ["Suspend", restart, "Shut down"].map(|label| PowerButton { label, focused: label == restart, asking: asking && label == restart })
+        [("Suspend", "Suspend now?"), ("Restart", "Restart now?"), ("Shut down", "Shut down now?")].map(|(label, question)| PowerButton {
+            label,
+            question,
+            focused: label == "Restart",
+            asking: asking && label == "Restart",
+        })
     }
 
     fn scene<'a>(
@@ -410,6 +414,7 @@ mod tests {
             initials: Some("E"),
             accent: (40, 160, 120, 255),
             power,
+            drops: 0.0,
             field_focus: false,
             look,
             characters: None,
@@ -600,7 +605,7 @@ mod tests {
                                 let power = power(true);
                                 let s = scene(fonts, &power, "", None, look);
                                 let hits = paint_all(d, &mut pix, &s, &kb);
-                                let labels = power.map(|b| b.label);
+                                let labels = power.map(|b| b.says());
                                 let buttons = power_layout(fonts, w as f32, hits.design_h, &labels, power_scale(&look));
                                 let placed = |name: &str, n: &Notice| {
                                     let what = format!("{name}, {d:?} {look:?} {w}x{h} keyboard {}", kb.shown);
