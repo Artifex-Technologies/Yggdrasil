@@ -773,8 +773,8 @@ fn threads_now(pid: u32) -> String {
     out
 }
 
-/// The system calls worth naming (x86_64, as CI and the PC run), and whether each waits on a file (its first argument) or
-/// on a poll of files (an array of pollfd and its length).
+/// The system calls worth naming, and whether each waits on a file (its first argument) or on a poll of files (an array of pollfd
+/// and its length).
 #[derive(Clone, Copy, PartialEq)]
 enum On {
     Nothing,
@@ -783,36 +783,46 @@ enum On {
 }
 
 fn syscall(nr: i64) -> Option<(&'static str, On)> {
-    if !cfg!(target_arch = "x86_64") {
-        return None;
-    }
     Some(match nr {
-        0 => ("read", On::File),
-        1 => ("write", On::File),
-        7 => ("poll", On::Poll),
-        19 => ("readv", On::File),
-        20 => ("writev", On::File),
-        23 => ("select", On::Nothing),
-        35 => ("nanosleep", On::Nothing),
-        44 => ("sendto", On::File),
-        45 => ("recvfrom", On::File),
-        46 => ("sendmsg", On::File),
-        47 => ("recvmsg", On::File),
-        61 => ("wait4", On::Nothing),
-        74 => ("fsync", On::File),
-        82 => ("rename", On::Nothing),
-        87 => ("unlink", On::Nothing),
-        202 => ("futex", On::Nothing),
-        230 => ("clock_nanosleep", On::Nothing),
-        232 => ("epoll_wait", On::File),
-        257 => ("openat", On::Nothing),
-        262 => ("newfstatat", On::Nothing),
-        270 => ("pselect6", On::Nothing),
-        271 => ("ppoll", On::Poll),
-        281 => ("epoll_pwait", On::File),
-        441 => ("epoll_pwait2", On::File),
+        libc::SYS_read => ("read", On::File),
+        libc::SYS_write => ("write", On::File),
+        libc::SYS_readv => ("readv", On::File),
+        libc::SYS_writev => ("writev", On::File),
+        libc::SYS_nanosleep => ("nanosleep", On::Nothing),
+        libc::SYS_sendto => ("sendto", On::File),
+        libc::SYS_recvfrom => ("recvfrom", On::File),
+        libc::SYS_sendmsg => ("sendmsg", On::File),
+        libc::SYS_recvmsg => ("recvmsg", On::File),
+        libc::SYS_wait4 => ("wait4", On::Nothing),
+        libc::SYS_fsync => ("fsync", On::File),
+        libc::SYS_futex => ("futex", On::Nothing),
+        libc::SYS_clock_nanosleep => ("clock_nanosleep", On::Nothing),
+        libc::SYS_openat => ("openat", On::Nothing),
+        libc::SYS_newfstatat => ("newfstatat", On::Nothing),
+        libc::SYS_pselect6 => ("pselect6", On::Nothing),
+        libc::SYS_ppoll => ("ppoll", On::Poll),
+        libc::SYS_epoll_pwait => ("epoll_pwait", On::File),
+        libc::SYS_epoll_pwait2 => ("epoll_pwait2", On::File),
+        nr => return older_syscall(nr),
+    })
+}
+
+/// Those that only x86-64 still has: elsewhere the C library makes one of the above (or a call with a folder) of them.
+#[cfg(target_arch = "x86_64")]
+fn older_syscall(nr: i64) -> Option<(&'static str, On)> {
+    Some(match nr {
+        libc::SYS_poll => ("poll", On::Poll),
+        libc::SYS_select => ("select", On::Nothing),
+        libc::SYS_rename => ("rename", On::Nothing),
+        libc::SYS_unlink => ("unlink", On::Nothing),
+        libc::SYS_epoll_wait => ("epoll_wait", On::File),
         _ => return None,
     })
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn older_syscall(_: i64) -> Option<(&'static str, On)> {
+    None
 }
 
 /// A thread's /proc syscall line in words: `running`, no call (its own code), or the call and the files it waits on.
