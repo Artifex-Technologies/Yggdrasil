@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(px(at_left(None, true), 46 + 22, 14), [230, 230, 230, 230], "minimize's line in the second cell");
         let round = |x| px(Key { layout: mac, ..at_left(None, true) }, x, 14);
         assert_eq!([round(14), round(36), round(58)], [[255, 95, 87, 255], [255, 189, 46, 255], [39, 201, 63, 255]]);
-        assert_ne!(round(84)[3], round(70)[3], "the grip's dots");
+        assert_ne!(round(81)[3], round(72)[3], "one of the grip's dots, and nothing before them");
     }
 
     /// YGG-346: in the Windows-style layout the grip's 24 pixels, then three buttons of 46 side by side with no gaps, in the
