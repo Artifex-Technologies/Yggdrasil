@@ -10,6 +10,7 @@ use yggdrasil_weather::locate;
 use yggdrasil_weather::nowcast::{self, WatchState};
 use yggdrasil_weather::observe::{self, Station};
 use yggdrasil_weather::openmeteo::{self, Forecast};
+use yggdrasil_weather::place;
 use yggdrasil_weather::report::{self, BarInput};
 use yggdrasil_weather::timeutil::{now_epoch, parse_local};
 use yggdrasil_weather::verify::{self, Obs, Record};
@@ -106,13 +107,22 @@ fn load_config() -> Result<Config, String> {
     Ok(Config { name: f.name, lat: f.lat, lon: f.lon, mode: "timezone".into(), detected_at: 0, ..base })
 }
 
+/// Saves the place and says so to the panel, which watches the folder of this file (weather.conf, `watch`): the pill then shows the
+/// new place within a minute, also when it was chosen in Settings.
+fn save_place(c: &Config) -> Result<(), String> {
+    let path = config::config_path().ok_or("No config folder on this system.")?;
+    config::save(&path, c).map_err(|e| format!("Could not save: {e}"))?;
+    let told = yggdrasil_conf::dirs::cache().join("weather-place");
+    let _ = std::fs::create_dir_all(&told).and_then(|()| std::fs::write(told.join("changed"), ""));
+    Ok(())
+}
+
 /// Finds the place from the IP address (beaconDB; not while a VPN is on) and saves it as the automatic place, keeping the rest
 /// of `base`.
 fn detect_and_save(base: Config) -> Result<Config, String> {
-    let path = config::config_path().ok_or("no config directory")?;
     let f = locate::from_ip().map_err(|e| e.to_string())?;
     let c = Config { name: f.name, lat: f.lat, lon: f.lon, mode: "auto".into(), detected_at: now_epoch(), ..base };
-    config::save(&path, &c).map_err(|e| e.to_string())?;
+    save_place(&c)?;
     Ok(c)
 }
 
@@ -234,13 +244,37 @@ fn cmd_press(args: &[String]) -> ExitCode {
         locate::search_places,
     );
     if let Some(c) = changed {
-        match config::config_path().map(|p| config::save(&p, &c)) {
-            Some(Ok(())) => {}
-            Some(Err(e)) => st.status = format!("Could not save: {e}"),
-            None => st.status = "No config folder on this system.".into(),
+        if let Err(e) = save_place(&c) {
+            st.status = e;
         }
     }
     card::save_state(&st);
+    ExitCode::SUCCESS
+}
+
+/// `yggdrasil-weather place ...`: the same choices for another program, answered in JSON (place.rs).
+fn cmd_place(args: &[String]) -> ExitCode {
+    let asked = match place::asked(args) {
+        Ok(a) => a,
+        Err(e) => return die(&e),
+    };
+    let current = load_config().ok();
+    let Some((id, mut st)) = asked else {
+        println!("{}", place::answer(current.as_ref(), &card::CardState::default(), false));
+        return ExitCode::SUCCESS;
+    };
+    let changed =
+        card::press(&id, None, &mut st, current.clone(), now_epoch(), locate::from_timezone, locate::from_ip, locate::search_places);
+    let saved = changed.as_ref().map(save_place);
+    let mut failed = false;
+    if let Some(Err(e)) = &saved {
+        st.status = e.clone();
+        failed = true;
+    }
+    // a press that changes nothing and says why did not do what was asked
+    failed |= changed.is_none() && !st.status.is_empty();
+    let now = if matches!(saved, Some(Ok(()))) { changed } else { current };
+    println!("{}", place::answer(now.as_ref(), &st, failed));
     ExitCode::SUCCESS
 }
 
@@ -320,7 +354,6 @@ fn cmd_forecast(n_hours: usize) -> ExitCode {
 }
 
 fn cmd_set_location(args: &[String]) -> ExitCode {
-    let Some(path) = config::config_path() else { return die("no config directory") };
     let base = load_config().unwrap_or(Config {
         name: String::new(),
         lat: 0.0,
@@ -367,24 +400,24 @@ fn cmd_set_location(args: &[String]) -> ExitCode {
             ..base
         }
     };
-    match config::save(&path, &cfg) {
+    match save_place(&cfg) {
         Ok(()) => {
             println!("location set to {} ({:.3}, {:.3})", cfg.name, cfg.lat, cfg.lon);
             ExitCode::SUCCESS
         }
-        Err(e) => die(&e.to_string()),
+        Err(e) => die(&e),
     }
 }
 
 fn cmd_units(u: &str) -> ExitCode {
-    let (Some(path), Ok(mut c)) = (config::config_path(), load_config()) else { return die("set a location first") };
+    let Ok(mut c) = load_config() else { return die("set a location first") };
     if u != "metric" && u != "us" {
         return die("units must be metric or us");
     }
     c.units = u.into();
-    match config::save(&path, &c) {
+    match save_place(&c) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => die(&e.to_string()),
+        Err(e) => die(&e),
     }
 }
 
@@ -471,6 +504,7 @@ fn main() -> ExitCode {
         Some("bar") => cmd_bar(),
         Some("panel") => cmd_panel(),
         Some("press") => cmd_press(&args[1..]),
+        Some("place") => cmd_place(&args[1..]),
         Some("watch") => cmd_watch(),
         Some("forecast") => cmd_forecast(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(24)),
         Some("set-location") => cmd_set_location(&args[1..]),
@@ -479,7 +513,7 @@ fn main() -> ExitCode {
         Some("locate") => cmd_locate(),
         Some("score") => cmd_score(),
         _ => {
-            eprintln!("usage: yggdrasil-weather bar | panel | press ID [TEXT] | watch | forecast [HOURS] | set-location CITY | set-location --coords LAT LON [NAME] | units metric|us | locate | record | score");
+            eprintln!("usage: yggdrasil-weather bar | panel | press ID [TEXT] | place [...] | watch | forecast [HOURS] | set-location CITY | set-location --coords LAT LON [NAME] | units metric|us | locate | record | score");
             ExitCode::from(2)
         }
     }

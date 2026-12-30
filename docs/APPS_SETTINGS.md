@@ -56,8 +56,11 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   that are out of the window, hidden or without a name, and expects each to be found.
 - **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
+  **Weather** (`src/weather_ui.rs`, only while the weather is installed) has the switch "Use this computer's location", the place
+  otherwise (the time zone's main city, or one found by its name) and the units; it asks `yggdrasil-weather place`
+  ([packages/weather](../packages/weather/README.md)). Date & Time says what the weather goes by and leads there.
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
-  `datetime`, `storage` and `language` open them inside General (the panel's notification about a nearly full drive opens
+  `datetime`, `storage`, `language` and `weather` open them inside General (the panel's notification about a nearly full drive opens
   `storage`: [NOTIFICATIONS.md](NOTIFICATIONS.md)). A page inside another is marked by `parent()` in main.rs.
   **Software Update** (`src/sysupdate.rs`; laid out like Windows 11's Windows Update page, drawn in
   Yggdrasil's look) has a big update icon with a badge (a green check when up to date, an accent dot when updates wait, a
@@ -838,6 +841,7 @@ About only when switched on, have no picture.
 | **General > Storage > Free up space**: what can go, with its size; an open app is left out (`system.json`'s made-up list). | ![Settings > General > Storage > Free up space](../assets/screenshots/settings-storage-cleanup.png) |
 | **General > Storage > Free up space, Clean up**: the question, with everything that goes. | ![Settings > Free up space, the question](../assets/screenshots/settings-storage-cleanup-ask.png) |
 | **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
+| **General > Weather** (only with the weather installed): whether it follows this computer's location, the place, the units. | ![Settings > General > Weather](../assets/screenshots/settings-weather.png) |
 | **Wi-Fi & Network**: the network in use, Known Networks and Other Networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
 | **Wi-Fi & Network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & Network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |
 | **Wi-Fi & Network > a network**: the Heimdall group, with the discoverable switch and "This network is" (`wifi.json`). | ![Settings > Wi-Fi & Network > Lantern Hall](../assets/screenshots/settings-network-heimdall.png) |

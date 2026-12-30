@@ -293,6 +293,9 @@ impl App {
             if ui::nav_row(ui, pal, false, "Language & Region", None, |_| {}) {
                 open = Some(Page::Language);
             }
+            if crate::weather_ui::installed() && ui::nav_row(ui, pal, false, "Weather", None, |_| {}) {
+                open = Some(Page::Weather);
+            }
         });
         if let Some(p) = open {
             self.open_page(p, ui.ctx());

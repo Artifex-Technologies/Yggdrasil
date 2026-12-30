@@ -64,6 +64,7 @@
     "/usr/lib/yggdrasil/account groups": "{\"libvirt\": \"Run virtual machines\", \"docker\": \"Run Docker containers (this is administrator-level access)\", \"gamemode\": \"Ask for the games performance mode\"}",
     "timedatectl show": "Timezone=America/Denver\nLocalRTC=no\nCanNTP=yes\nNTP=yes\nNTPSynchronized=yes\n",
     "systemctl --user is-enabled yggdrasil-autozone.timer": "disabled\n",
+    "yggdrasil-weather place": "{\"mode\": \"timezone\", \"name\": \"Denver\", \"units\": \"metric\", \"chosen\": null}",
     "pacman -Q *": "example 1.0-1\n",
     "pacman -Qu": "firefox 145.0-1 -> 145.0.1-1\nglibc 2.42+r17-1 -> 2.42+r22-1\nlinux 6.17.7.arch1-1 -> 6.17.8.arch1-1\nlinux-firmware 20251021-1 -> 20251111-1\nmesa 1:25.2.6-1 -> 1:25.2.7-1\nvulkan-radeon 1:25.2.6-1 -> 1:25.2.7-1\n",
     "pacman -Sup --print-format %n %r %s": "firefox extra 71240000\nglibc core 10450000\nlinux core 152880000\nlinux-firmware core 0\nmesa extra 10120000\nvulkan-radeon extra 3560000\n",
@@ -77,6 +78,7 @@
     "cat /proc/self/mountinfo": "25 1 0:22 / / rw,relatime - btrfs /dev/example rw\n99 25 0:77 / /home/example/Cloud/GoogleDrive rw,nosuid,nodev,relatime - fuse.rclone GoogleDrive: rw,user_id=1000,group_id=1000\n"
   },
   "tools": [
+    "yggdrasil-weather",
     "lpstat",
     "ufw",
     "snapper",
