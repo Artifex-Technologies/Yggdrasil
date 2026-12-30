@@ -35,18 +35,27 @@ line; Sarina's docs/CONTRACTS.md, "The app host"), never a network port. Every f
     tree is the same each time for the same notes. The notes Sarina looks at for an answer glow, and are named above the map.
   - **List**: the same notes by folder, for the keyboard and for screen readers.
   - Search (Ctrl + F) finds notes by title, folder and tag; the others grow dim on the map, and Enter opens the first one.
-  - A note is shown as its text, with what it links to and what links to it. It cannot be changed here.
+  - A note is shown as its text, with what it links to and what links to it. A `[[link]]` in the text opens that note; one that
+    no note answers to is dim.
+  - **Edit** changes the note's text as it stands in the file, plain Markdown. Save (Ctrl + S) writes it through Sarina's host,
+    which keeps the text before and the one after in the vault's history. When the note was changed meanwhile, by Sarina or in
+    another program, nothing is written: the window shows the new text and asks which one stays. Nothing typed is dropped without
+    a question. Notes that Sarina's programs never change (`Home.md`, `Persona.md`, `Playbooks/`), and notes that are not shown
+    whole, have no Edit.
+  - **Open in Notes** opens the file in Saga, when Saga is installed. The vault stays a folder of Markdown files that any editor
+    reads.
 - **Tiers**: the access tier in force and each compute tier's state, read only. Nothing here changes what Sarina may do.
 
 The host's hello lists the ops it answers (`ops`). Memory and Tiers are in the sidebar only when their op is listed, Keep and
-Drop only with `memory_review`, the notes only with `notes` (without it Memory is the review list alone), the X only with `session_delete` (hosts from before 2026-12-11 do not have it); what is not
+Drop only with `memory_review`, the notes only with `notes` (without it Memory is the review list alone), Edit only with `note_save`, the X only with `session_delete` (hosts from before 2026-12-11 do not have it); what is not
 offered is not shown at all, and nothing is asked of the host that it did not list. Protocol 1.0 has no op for installed
 add-ons, so the window shows none.
 
 The socket is only ever the one in this account's runtime folder: when `XDG_RUNTIME_DIR` is unset, not absolute or not owned
 by this account, the window says so and tries nothing. Before a word is written, the process at the socket's other end must run
 as this account (SO_PEERCRED), and its hello must name itself `sarina`. A message longer than the 1 MiB the host takes in a line
-is not sent, and the window says so. Nothing from Sarina is run, opened or used as a path.
+is not sent, and the window says so. Nothing from Sarina is run, and only one thing is used as a path: the file of the note that is
+open, handed to Saga when the person clicks Open in Notes.
 
 Every line from Sarina is read in pieces up to one cap, 16 MiB (`proto::MAX_LINE`): the host's own bound on an answer, so no
 answer passes it (a longer one comes as `too_large`, with its request's id, and the window says the conversation is too long to
@@ -91,7 +100,7 @@ The stand-in host and `--demo` are behind the crate's `demo` feature: `cargo tes
 dev-dependency with the feature), `scripts/screenshots.sh` builds with `--features demo`, and the package never has it (its
 PKGBUILD refuses a program that holds the demo).
 
-`src/standin.rs` is a stand-in host that speaks the same protocol 1.0 as `sarina app-host` (the hello and its refusals, the thirteen
+`src/standin.rs` is a stand-in host that speaks the same protocol 1.0 as `sarina app-host` (the hello and its refusals, the fourteen
 ops, ids and `"id": null` only for a line it cannot use, the error codes, `conflict` for every answer to a card after the first,
 `too_large` with the request's id, the ring with `missed` and `resync`, `sessions_changed` with `run_id` "", at most 8 clients
 and 1 MiB a line, no bound on an event line) and plays scripted runs (a file read and a card before

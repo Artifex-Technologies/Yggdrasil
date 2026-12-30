@@ -63,7 +63,7 @@ pub struct Options {
 /// The ops the window cannot do without.
 const CORE_OPS: &[&str] = &["state", "sessions", "session", "start", "cancel", "approve", "events"];
 /// The other ops of the host's hello, which the stand-in answers by default.
-pub const OPTIONAL_OPS: &[&str] = &["session_delete", "memory", "memory_review", "tiers", "notes", "note"];
+pub const OPTIONAL_OPS: &[&str] = &["session_delete", "memory", "memory_review", "tiers", "notes", "note", "note_save"];
 /// The longest line taken from a client, without its newline (the host's `max_line`).
 const MAX_LINE: usize = 1 << 20;
 /// The longest answer sent, without its newline (the host's `max_out_line`); a longer one is `too_large`.
@@ -653,6 +653,12 @@ fn request(s: &Arc<Shared>, op: &str, v: &Value) -> Answer {
         }
         "notes" => Ok(s.lock().notes.part(&str_of("index"), v.get("after").and_then(Value::as_u64).unwrap_or(0))),
         "note" => s.lock().notes.note(&str_of("path")).ok_or(("not_found", "no such note".into())),
+        "note_save" => {
+            let saved = s.lock().notes.save(&str_of("path"), &str_of("version"), &str_of("text"), now())?;
+            let last = s.lock().notes.last();
+            s.emit("", "notes_changed", last);
+            Ok(saved)
+        }
         "tiers" => {
             let tier = |name: &str, model: &str, enabled: bool, auto: bool, healthy: bool, why: &str, current: bool, data: &str| {
                 json!({"name": name, "kind": "openai_compat", "base_url": "", "model": model, "api_key_env": "", "api_key_set": false,

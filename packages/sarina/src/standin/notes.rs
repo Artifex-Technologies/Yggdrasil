@@ -1,4 +1,4 @@
-//! The stand-in's vault: made-up notes, and the ops `notes` and `note` on them as the host answers them (Sarina's
+//! The stand-in's vault: made-up notes, and the ops `notes`, `note` and `note_save` on them as the host answers them (Sarina's
 //! rust/sarina/src/app/notes.rs): a number for every change, parts, `reset` for a list that is not this one, removed paths.
 
 use std::collections::BTreeMap;
@@ -105,9 +105,12 @@ impl Notes {
         json!({"index": self.index, "last": self.last})
     }
 
-    /// The links of a text, as they are written.
+    /// The links of a text as they are written, without heading and alias.
     fn written(text: &str) -> impl Iterator<Item = &str> {
-        text.split("[[").skip(1).filter_map(|x| x.split_once("]]")).map(|x| x.0)
+        text.lines().flat_map(crate::links::pieces).filter_map(|p| match p {
+            crate::links::Piece::Link { to, .. } => Some(to),
+            _ => None,
+        })
     }
 
     fn row(&self, path: &str, r: &Row, by_title: &BTreeMap<&str, &str>) -> Value {
@@ -143,6 +146,22 @@ impl Notes {
         json!({"index": self.index, "reset": !known, "last": last, "more": more, "total": self.rows.len(), "notes": notes, "removed": removed})
     }
 
+    /// A note changed at the window, as the host takes it (rust/sarina/src/vault/edit.rs).
+    pub fn save(&mut self, path: &str, version: &str, text: &str, now: i64) -> Result<Value, (&'static str, String)> {
+        let r = self.rows.get(path).ok_or(("not_found", "no such note".to_owned()))?;
+        if path == "Home.md" {
+            return Err(("refused", "this note is protected: Sarina's programs never change it".into()));
+        }
+        if text.trim().is_empty() {
+            return Err(("refused", "the note would be empty".into()));
+        }
+        if r.number.to_string() != version {
+            return Err(("conflict", "the note was changed meanwhile".into()));
+        }
+        self.put(path, text, now);
+        Ok(self.note(path).expect("just written"))
+    }
+
     pub fn note(&self, path: &str) -> Option<Value> {
         let r = self.rows.get(path)?;
         let titles = self.by_title();
@@ -157,6 +176,11 @@ impl Notes {
             .collect();
         v["text"] = r.text.as_str().into();
         v["redacted"] = false.into();
+        let protected = path == "Home.md";
+        v["protected"] = protected.into();
+        v["editable"] = (!protected).into();
+        v["version"] = r.number.to_string().into();
+        v["file"] = format!("/home/example/Documents/Notes/{path}").into();
         v["targets"] = targets.into();
         v["linked_from"] = by.into();
         Some(v)

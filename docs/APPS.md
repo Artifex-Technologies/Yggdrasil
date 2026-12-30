@@ -78,7 +78,7 @@ new since the last update: [packages/events](../packages/events/README.md).
 
 Sarina's own window, in the app menu while Sarina is installed: one ongoing conversation as it happens, approval cards with the
 text exactly as it would be sent (hidden characters written out), the conversations list with spoken ones marked, memory review
-and tiers. Memory shows Sarina's notes as stars on a tree that can be turned, zoomed and searched, and as a list; a click opens a note. It talks only to Sarina's local socket and cannot give Sarina more than Sarina's host offers:
+and tiers. Memory shows Sarina's notes as stars on a tree that can be turned, zoomed and searched, and as a list; a click opens a note, to read with its links working and to change. It talks only to Sarina's local socket and cannot give Sarina more than Sarina's host offers:
 [packages/sarina](../packages/sarina/README.md). The picture is the window on its stand-in host (`yggdrasil-sarina --demo`, built with the `demo` feature).
 
 ![Sarina: a run waiting on an approval card before a command](../assets/screenshots/sarina.png)

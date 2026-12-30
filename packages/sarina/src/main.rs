@@ -58,6 +58,10 @@ enum Act {
     Security,
     /// one of Sarina's notes
     OpenNote(String),
+    CloseNote,
+    SaveNote,
+    /// the file of the open note, in the desktop's own Notes
+    InNotes(PathBuf),
 }
 
 struct App {
@@ -172,20 +176,26 @@ impl App {
             }
             Act::Search => self.model.search(&self.search),
             Act::Review(id, keep) => self.model.review_memory(&id, keep),
-            Act::OpenNote(path) => self.model.open_note(&path),
+            // (first the question what becomes of a draft with changes: `leave_note`)
+            Act::OpenNote(path) => {
+                if self.model.vault.draft.as_ref().is_none_or(|d| d.path != path) {
+                    self.notes.leave = Some(notes_page::Leave::Open(path));
+                }
+            }
+            Act::CloseNote => self.notes.leave = Some(notes_page::Leave::Close),
+            Act::SaveNote => self.model.save_note(),
+            Act::InNotes(file) => {
+                if file.is_absolute() && file.extension().is_some_and(|e| e == "md") && file.is_file() {
+                    start(std::process::Command::new("saga").arg(file));
+                }
+            }
             Act::Retry => {
                 if let Some(c) = &self.client {
                     self.model.link = Link::Connecting;
                     c.retry();
                 }
             }
-            Act::Security => {
-                let started = std::process::Command::new("yggdrasil-settings").arg("security").stdin(std::process::Stdio::null()).spawn();
-                // (waited for, so that none is left behind when it ends)
-                if let Ok(mut settings) = started {
-                    std::thread::spawn(move || settings.wait());
-                }
-            }
+            Act::Security => start(std::process::Command::new("yggdrasil-settings").arg("security")),
         }
     }
 
@@ -245,6 +255,7 @@ impl App {
             },
         );
 
+        self.leave_note(&ctx, &pal, &mut acts);
         if let Some(id) = self.confirm_delete.clone() {
             let preview = self.model.sessions.iter().find(|s| s.id == id).map(|s| vis(&s.preview)).unwrap_or_default();
             let r = egui::Modal::new(egui::Id::unique("confirm-delete")).show(&ctx, |ui| {
@@ -272,6 +283,10 @@ impl App {
 
         for a in acts {
             self.act(a);
+        }
+        // what need not wait for an answer is done in this frame
+        if self.notes.leave.is_some() && !self.model.vault.unsaved() {
+            self.leave_note(&ctx, &pal, &mut Vec::new());
         }
     }
 
@@ -740,6 +755,14 @@ fn session_row(ui: &mut egui::Ui, pal: &Palette, s: &SessionRow, shown: bool, de
 /// A plain button with a frame: the shared look of an answer that is not the main one.
 fn framed(pal: &Palette, words: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(words.to_owned()).color(pal.text)).fill(pal.field).stroke(Stroke::new(1.0, pal.border))
+}
+
+/// Starts another program of the desktop.
+fn start(program: &mut std::process::Command) {
+    // (waited for, so that none is left behind when it ends)
+    if let Ok(mut child) = program.stdin(std::process::Stdio::null()).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
 }
 
 /// A host's text as it is drawn: every hidden character written out (`visible`).

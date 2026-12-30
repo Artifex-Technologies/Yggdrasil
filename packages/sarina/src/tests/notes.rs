@@ -217,3 +217,181 @@ fn a_frame_with_many_notes() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+fn open(ctx: &egui::Context, app: &mut App, path: &str) {
+    app.act(Act::OpenNote(path.into()));
+    frame(ctx, app);
+    until(ctx, app, "the text", |app| app.model.vault.open.as_ref().is_some_and(|o| o.path == path) && app.model.vault.shown().is_some());
+    frame(ctx, app);
+}
+
+fn press(ctx: &egui::Context, app: &mut App, name: &str) -> egui::FullOutput {
+    let out = frame(ctx, app);
+    click(ctx, app, centre_of(&out, name), ctx.input(|i| i.time) + 1.0);
+    frame(ctx, app)
+}
+
+/// Opens the note, begins to change it and types WORDS into it.
+fn change(ctx: &egui::Context, app: &mut App, path: &str, words: &str) {
+    open(ctx, app, path);
+    press(ctx, app, "Edit the note");
+    let out = frame(ctx, app);
+    click(ctx, app, centre_of(&out, "Text of the note"), ctx.input(|i| i.time) + 1.0);
+    frame_with(ctx, app, vec![egui::Event::Text(words.into())]);
+    assert!(app.model.vault.unsaved(), "{:?}", app.model.vault.draft);
+}
+
+fn ctrl_s() -> Vec<egui::Event> {
+    let mut e = key(Key::S);
+    if let egui::Event::Key { modifiers, .. } = &mut e {
+        *modifiers = egui::Modifiers::COMMAND;
+    }
+    vec![egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), e, egui::Event::ModifiersChanged(egui::Modifiers::NONE)]
+}
+
+/// A link in the text leads to its note; one to no note says so, and is nothing to press.
+#[test]
+fn the_links_in_a_text_work() {
+    let ctx = context();
+    let (mut app, s, dir) = on_notes(&ctx, "links", 0);
+    app.notes.tab = Tab::List;
+    s.change_note("Talks/Tea.md", Some("# Tea\n\n## Kinds\n\nWith [[Herbs|leaves of my own]] or [[Nothing yet]]."));
+    until(&ctx, &mut app, "the change", |app| app.model.vault.notes["Talks/Tea.md"].links == ["Projects/Garden/Herbs.md"]);
+    open(&ctx, &mut app, "Talks/Tea.md");
+    let out = frame(&ctx, &mut app);
+    let got = labels(&out);
+    assert!(got.contains(&"Kinds".to_owned()) && got.contains(&"Nothing yet".to_owned()), "{got:?}");
+    assert!(!got.iter().any(|l| l.contains("[[") || l.contains("##")), "{got:?}");
+    let update = out.platform_output.accesskit_update.as_ref().unwrap();
+    let pressed = |name: &str| update.nodes.iter().any(|(_, n)| n.label() == Some(name) && n.role() == egui::accesskit::Role::Link);
+    let of = |name: &str| update.nodes.iter().filter(|(_, n)| n.label() == Some(name) || n.value() == Some(name)).collect::<Vec<_>>();
+    assert!(pressed("leaves of my own") && !pressed("Nothing yet"), "{:?} {:?}", of("leaves of my own"), of("Nothing yet"));
+    press(&ctx, &mut app, "leaves of my own");
+    assert_eq!(app.model.vault.open.as_ref().unwrap().path, "Projects/Garden/Herbs.md");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ctrl+S saves; a note that Sarina's programs never change has no way to be changed here.
+#[test]
+fn a_note_is_changed_and_saved() {
+    let ctx = context();
+    let (mut app, s, dir) = on_notes(&ctx, "edit", 0);
+    app.notes.tab = Tab::List;
+    change(&ctx, &mut app, "Talks/Chess.md", "More on [[Tea]].");
+    frame_with(&ctx, &mut app, ctrl_s());
+    until(&ctx, &mut app, "the note saved", |app| app.model.vault.draft.is_none());
+    assert!(app.model.vault.shown().unwrap().text.contains("More on [[Tea]]."), "{:?}", app.model.vault.shown());
+    until(&ctx, &mut app, "its links", |app| app.model.vault.notes["Talks/Chess.md"].links.len() == 2);
+    // an empty one is refused, and the text to change is still there
+    change(&ctx, &mut app, "Talks/Bread.md", "x");
+    app.model.vault.draft.as_mut().unwrap().text = " ".into();
+    press(&ctx, &mut app, "Save");
+    until(&ctx, &mut app, "the refusal", |app| app.model.vault.draft.as_ref().unwrap().failed.is_some());
+    assert!(names(&ctx, &mut app).contains("Not saved: the note would be empty"));
+    press(&ctx, &mut app, "Cancel");
+    press(&ctx, &mut app, "Discard changes");
+    until(&ctx, &mut app, "the end of it", |app| app.model.vault.draft.is_none());
+    open(&ctx, &mut app, "Home.md");
+    let got = names(&ctx, &mut app);
+    assert!(!got.contains("Edit the note") && got.iter().any(|n| n.starts_with("Sarina's programs never change this note")), "{got:?}");
+    // nor has any note on a host that cannot save one
+    app.model.ops.retain(|o| o != proto::OP_NOTE_SAVE);
+    open(&ctx, &mut app, "Talks/Bread.md");
+    assert!(!names(&ctx, &mut app).contains("Edit the note"));
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another note, Close, Cancel and the end of the window: with changes each asks first, and nothing is lost unasked.
+#[test]
+fn changes_are_never_lost_unasked() {
+    let ctx = context();
+    let (mut app, s, dir) = on_notes(&ctx, "unsaved", 0);
+    app.notes.tab = Tab::List;
+    // without changes nothing is asked
+    open(&ctx, &mut app, "Talks/Chess.md");
+    press(&ctx, &mut app, "Edit the note");
+    press(&ctx, &mut app, "Cancel");
+    assert!(app.model.vault.draft.is_none() && app.model.vault.open.is_some());
+    change(&ctx, &mut app, "Talks/Chess.md", "mine");
+    for name in ["Cancel", "Close the note"] {
+        press(&ctx, &mut app, name);
+        assert!(names(&ctx, &mut app).contains("Save your changes?"), "{name}");
+        press(&ctx, &mut app, "Keep editing");
+        assert!(app.model.vault.unsaved() && app.notes.leave.is_none(), "{name}");
+    }
+    // Escape in the text is no "Close"
+    frame_with(&ctx, &mut app, vec![key(Key::Escape)]);
+    frame(&ctx, &mut app);
+    assert!(app.model.vault.unsaved() && app.notes.leave.is_none());
+    // the window, from whichever page
+    app.view = View::Conversation;
+    let mut input =
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+    let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+    out.textures_delta.clear();
+    let told = |out: &egui::FullOutput, c: egui::ViewportCommand| out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&c);
+    assert!(told(&out, egui::ViewportCommand::CancelClose));
+    assert!(names(&ctx, &mut app).contains("Save your changes?"));
+    press(&ctx, &mut app, "Keep editing");
+    app.view = View::Memory;
+    // another note: saved first, then opened
+    app.act(Act::OpenNote("Talks/Tea.md".into()));
+    press(&ctx, &mut app, "Save");
+    until(&ctx, &mut app, "the other note", |app| app.model.vault.open.as_ref().unwrap().path == "Talks/Tea.md");
+    open(&ctx, &mut app, "Talks/Chess.md");
+    assert!(app.model.vault.shown().unwrap().text.contains("mine"));
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sarina writes into the note while it is changed here: both texts are there to look at, and the person chooses.
+#[test]
+fn a_note_changed_by_sarina_meanwhile_is_asked_about() {
+    let ctx = context();
+    let (mut app, s, dir) = on_notes(&ctx, "meanwhile", 0);
+    app.notes.tab = Tab::List;
+    change(&ctx, &mut app, "Talks/Chess.md", "mine");
+    let mine = app.model.vault.draft.as_ref().unwrap().text.clone();
+    s.change_note("Talks/Chess.md", Some("# Chess\n\nHers."));
+    until(&ctx, &mut app, "her text", |app| app.model.vault.meanwhile());
+    let got = names(&ctx, &mut app);
+    assert!(got.contains("The note was changed meanwhile, most likely by Sarina."), "{got:?}");
+    frame_with(&ctx, &mut app, ctrl_s());
+    assert!(!app.model.vault.draft.as_ref().unwrap().saving, "Ctrl+S does not go over it");
+    let out = press(&ctx, &mut app, "Show the new text");
+    assert!(labels(&out).iter().any(|l| l.contains("Hers.")), "{:?}", labels(&out));
+    press(&ctx, &mut app, "Show my text");
+    press(&ctx, &mut app, "Save mine over it");
+    until(&ctx, &mut app, "the note saved", |app| app.model.vault.draft.is_none());
+    assert_eq!(app.model.vault.shown().unwrap().text, mine);
+    // the other way round
+    change(&ctx, &mut app, "Talks/Chess.md", "again");
+    s.change_note("Talks/Chess.md", Some("# Chess\n\nHers."));
+    until(&ctx, &mut app, "her text", |app| app.model.vault.meanwhile());
+    press(&ctx, &mut app, "Take the new text");
+    press(&ctx, &mut app, "Discard changes");
+    until(&ctx, &mut app, "the end of it", |app| app.model.vault.draft.is_none());
+    assert_eq!(app.model.vault.shown().unwrap().text, "# Chess\n\nHers.");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A note of 20,000 lines with links: after the first frame only what is in sight is laid out.
+#[test]
+fn a_long_note_stays_quick() {
+    let ctx = context();
+    let (mut app, s, dir) = on_notes(&ctx, "long", 0);
+    app.notes.tab = Tab::List;
+    let text: String = (0..20_000).map(|i| format!("- {i} [[Tea]]\n")).collect();
+    s.change_note("Talks/Chess.md", Some(&text));
+    until(&ctx, &mut app, "the change", |app| app.model.vault.notes["Talks/Chess.md"].links.contains(&"Talks/Tea.md".to_owned()));
+    open(&ctx, &mut app, "Talks/Chess.md");
+    frame(&ctx, &mut app);
+    let links = names(&ctx, &mut app).iter().filter(|n| n.starts_with("- ")).count();
+    assert!((10..200).contains(&links), "{links}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

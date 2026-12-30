@@ -2,18 +2,20 @@
 //! list has all that the map has, for the keyboard and for screen readers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
     self, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind,
 };
+use yggdrasil_sarina::links::{self, Block, Piece};
 use yggdrasil_sarina::proto::{self, NoteText};
 use yggdrasil_sarina::tree::{self, Tree};
 use yggdrasil_sarina::vault::Vault;
 use yggdrasil_ui::theme::{self, Palette};
 
 use crate::map::{self, Map, Shown};
-use crate::{fit, framed, vis, Act, App};
+use crate::{fit, framed, vis, visible, Act, App};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -28,6 +30,19 @@ enum Row {
     /// a folder and how many of its notes are shown
     Folder(String, usize),
     Note(u32),
+}
+
+/// What waits until the person said what becomes of the changes in the open note.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Leave {
+    /// another note
+    Open(String),
+    /// the note is closed
+    Close,
+    /// the draft alone: the note stays open
+    Read,
+    /// the window is closed
+    Window,
 }
 
 /// What is worked out from the notes, anew when they changed.
@@ -50,6 +65,13 @@ pub struct Page {
     searched: String,
     found: Option<HashSet<u32>>,
     rows: Vec<Row>,
+    pub leave: Option<Leave>,
+    /// while a note is changed: the text it has in the vault now is shown, not the draft
+    theirs: bool,
+    /// the heights of the pieces of a long note, for this path, version and width: only those in sight are laid out
+    tall: (String, String, u32, Vec<f32>),
+    /// the desktop's Notes is here
+    has_notes: Option<bool>,
 }
 
 /// How new a note is, from 1 (now) towards 0; half of it after two months.
@@ -78,6 +100,14 @@ fn body<'a>(text: &'a str, title: &str) -> &'a str {
         Some(t) if t.trim() == title => more.trim_start_matches('\n'),
         _ => rest,
     }
+}
+
+/// A note of more pieces than this is laid out only where it is in sight.
+const MANY: usize = 200;
+
+/// Whether the program NAME is installed.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
 }
 
 fn now() -> i64 {
@@ -372,10 +402,24 @@ impl App {
         let Some(open) = &self.model.vault.open else { return };
         let n = self.notes.place.get(&open.path).copied();
         let title = n.map_or(&open.path, |n| &self.notes.titles[n as usize]);
-        let mut close = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        let editing = self.model.vault.draft.is_some();
+        // (in the middle of a text Escape is pressed for other reasons)
+        let mut close = !editing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        let (mut edit, mut elsewhere) = (false, None);
+        let shown = self.model.vault.shown();
+        let file = shown.map(|t| PathBuf::from(&t.file)).filter(|f| !editing && f.is_absolute());
+        let has_notes = *self.notes.has_notes.get_or_insert_with(|| on_path("saga"));
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close |= ui.add(framed(pal, "Close")).accessible_name("Close the note").clicked();
+                if !editing && self.model.offers(proto::OP_NOTE_SAVE) && shown.is_some_and(|t| t.editable) {
+                    edit = ui.add(framed(pal, "Edit")).accessible_name("Edit the note").clicked();
+                }
+                if let Some(f) = file.filter(|_| has_notes) {
+                    if ui.add(framed(pal, "Open in Notes")).clicked() {
+                        elsewhere = Some(Act::InNotes(f));
+                    }
+                }
                 if self.notes.tab == Tab::List && n.is_some() && ui.add(framed(pal, "Show on the map")).clicked() {
                     self.notes.tab = Tab::Map;
                 }
@@ -386,7 +430,21 @@ impl App {
         let when = n.map(|n| format!(", changed {}", ago(self.notes.modified[n as usize], now))).unwrap_or_default();
         ui.label(RichText::new(format!("{folder}{when}")).size(12.0).color(pal.dim));
         ui.add_space(6.0);
+        acts.extend(elsewhere);
+        if edit {
+            self.notes.theirs = false;
+            self.model.vault.edit();
+        }
+        if editing {
+            self.edit_note(ui, pal, acts);
+            if close {
+                acts.push(Act::CloseNote);
+            }
+            return;
+        }
         let mut to = None;
+        let mut tall = std::mem::take(&mut self.notes.tall);
+        let Some(open) = &self.model.vault.open else { return };
         egui::ScrollArea::vertical().id_salt(("note", &open.path)).auto_shrink([false, false]).show(ui, |ui| match &open.text {
             None => {
                 ui.label(RichText::new("Reading…").color(pal.dim));
@@ -394,8 +452,9 @@ impl App {
             Some(Err(why)) => {
                 ui.label(RichText::new(format!("The note could not be read: {}", vis(why))).color(pal.amber));
             }
-            Some(Ok(t)) => to = self.note_text(ui, pal, t),
+            Some(Ok(t)) => to = self.note_text(ui, pal, t, &mut tall),
         });
+        self.notes.tall = tall;
         if let Some(path) = to {
             match self.notes.place.get(&path) {
                 Some(n) => self.go_to(ui, *n, acts),
@@ -403,20 +462,170 @@ impl App {
             }
         }
         if close {
-            self.model.vault.open = None;
+            acts.push(Act::CloseNote);
+        }
+    }
+
+    /// The draft of the open note: its text to change, and what became of saving it.
+    fn edit_note(&mut self, ui: &mut egui::Ui, pal: &Palette, acts: &mut Vec<Act>) {
+        let (gone, meanwhile) = (matches!(&self.model.vault.open, Some(o) if matches!(o.text, Some(Err(_)))), self.model.vault.meanwhile());
+        self.notes.theirs &= meanwhile;
+        if gone {
+            ui.label(RichText::new("This note cannot be read any more. Copy your text before you close it.").color(pal.amber));
+        }
+        if meanwhile {
+            ui.label(RichText::new("The note was changed meanwhile, most likely by Sarina.").color(pal.amber));
+            ui.horizontal_wrapped(|ui| {
+                let other = if self.notes.theirs { "Show my text" } else { "Show the new text" };
+                if ui.add(framed(pal, other)).clicked() {
+                    self.notes.theirs = !self.notes.theirs;
+                }
+                if ui.add(framed(pal, "Save mine over it")).clicked() {
+                    self.model.vault.over();
+                    acts.push(Act::SaveNote);
+                }
+                if ui.add(framed(pal, "Take the new text")).clicked() {
+                    self.notes.leave = Some(Leave::Read);
+                }
+            });
+            ui.add_space(4.0);
+        }
+        let theirs = self.notes.theirs.then(|| self.model.vault.shown().map(|t| t.text.replace("\r\n", "\n"))).flatten();
+        let Some(d) = &mut self.model.vault.draft else { return };
+        if let Some(why) = &d.failed {
+            ui.label(RichText::new(format!("Not saved: {}", vis(why))).color(pal.amber));
+        }
+        // (they are in the text and stay there; written out they could not be saved as they are)
+        if visible::written_out(&d.text) != d.text {
+            ui.label(RichText::new("This text has hidden characters. They are not shown here.").size(12.0).color(pal.amber));
+        }
+        let save = !d.saving && !meanwhile && d.changed();
+        let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
+        egui::Panel::bottom("note-buttons").show_separator_line(false).frame(Frame::new().inner_margin(Margin::symmetric(0, 6))).show(
+            ui,
+            |ui| {
+                ui.horizontal(|ui| {
+                    let words = RichText::new(if d.saving { "Saving…" } else { "Save" }).color(pal.on(pal.accent));
+                    let button = egui::Button::new(words).fill(pal.accent).min_size(vec2(84.0, 30.0));
+                    if ui.add_enabled(save, button).on_hover_text("Ctrl+S").clicked() || (keys && save) {
+                        acts.push(Act::SaveNote);
+                    }
+                    if ui.add_enabled(!d.saving, framed(pal, "Cancel").min_size(vec2(84.0, 30.0))).clicked() {
+                        self.notes.leave = Some(Leave::Read);
+                    }
+                });
+            },
+        );
+        egui::ScrollArea::vertical().id_salt(("draft", &d.path)).auto_shrink([false, false]).show(ui, |ui| match theirs {
+            Some(t) => {
+                ui.label(vis(&t));
+            }
+            None => {
+                let edit = egui::TextEdit::multiline(&mut d.text).desired_width(f32::INFINITY).desired_rows(12).interactive(!d.saving);
+                ui.add(edit.margin(vec2(8.0, 6.0))).accessible_name("Text of the note");
+            }
+        });
+    }
+
+    /// Goes where the person wanted to from the open note, at once when nothing would be lost; else the question what becomes of the
+    /// changes comes first.
+    pub(crate) fn leave_note(&mut self, ctx: &egui::Context, pal: &Palette, acts: &mut Vec<Act>) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.model.vault.unsaved() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.notes.leave = Some(Leave::Window);
+        }
+        let Some(to) = self.notes.leave.clone() else { return };
+        if !self.model.vault.unsaved() {
+            self.notes.leave = None;
+            self.model.vault.draft = None;
+            match to {
+                Leave::Open(path) => self.model.open_note(&path),
+                Leave::Close => self.model.vault.open = None,
+                Leave::Read => {}
+                Leave::Window => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+            return;
+        }
+        let vault = &self.model.vault;
+        let draft = vault.draft.as_ref().expect("it has changes");
+        if draft.saving {
+            return;
+        }
+        // (a refused text, or a note that changed meanwhile, is looked at in its place first)
+        let can = self.model.offers(proto::OP_NOTE_SAVE) && !vault.meanwhile() && draft.failed.is_none();
+        let title = self.notes.place.get(&draft.path).map_or(&draft.path, |n| &self.notes.titles[*n as usize]);
+        let title = vis(title);
+        let r = egui::Modal::new(egui::Id::unique("leave-note")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new("Save your changes?").size(16.0).strong());
+            ui.add_space(6.0);
+            ui.label(RichText::new(title).color(pal.dim));
+            ui.add_space(6.0);
+            ui.label("This note has changes that are not saved.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let save = egui::Button::new(RichText::new("Save").color(pal.on(pal.accent))).fill(pal.accent).min_size(vec2(90.0, 32.0));
+                if can && ui.add(save).clicked() {
+                    acts.push(Act::SaveNote);
+                }
+                if ui.add(framed(pal, "Discard changes").min_size(vec2(90.0, 32.0))).clicked() {
+                    self.model.vault.draft = None;
+                    ctx.request_repaint();
+                }
+                if ui.add(framed(pal, "Keep editing").min_size(vec2(90.0, 32.0))).clicked() {
+                    self.notes.leave = None;
+                }
+            });
+        });
+        if r.should_close() {
+            self.notes.leave = None;
         }
     }
 
     /// The text of a note and what it is linked with; the link that was clicked.
-    fn note_text(&self, ui: &mut egui::Ui, pal: &Palette, t: &NoteText) -> Option<String> {
+    fn note_text(&self, ui: &mut egui::Ui, pal: &Palette, t: &NoteText, tall: &mut (String, String, u32, Vec<f32>)) -> Option<String> {
         if !t.note.tags.is_empty() {
             ui.label(RichText::new(format!("Tags: {}", vis(&t.note.tags.join(", ")))).size(12.0).color(pal.dim));
         }
         if t.redacted {
             ui.label(RichText::new("Something secret was taken out of this text.").size(12.0).color(pal.amber));
         }
-        ui.label(vis(body(&t.text, &t.note.title)));
+        if t.protected {
+            let words = "Sarina's programs never change this note. You can, in a text editor.";
+            ui.label(RichText::new(words).size(12.0).color(pal.dim));
+        }
+        let text = t.text.replace("\r\n", "\n");
+        let blocks = links::blocks(body(&text, &t.note.title));
+        let width = ui.available_width().round() as u32;
+        if (&tall.0, &tall.1, tall.2, tall.3.len()) != (&t.note.path, &t.version, width, blocks.len()) || t.version.is_empty() {
+            *tall = (t.note.path.clone(), t.version.clone(), width, vec![0.0; blocks.len()]);
+        }
         let mut to = None;
+        for (b, tall) in blocks.iter().zip(&mut tall.3) {
+            // far out of sight in a long note: only its place is kept
+            let at = egui::Rect::from_min_size(ui.cursor().min, vec2(1.0, *tall));
+            if blocks.len() > MANY && *tall > 0.0 && !ui.clip_rect().expand(200.0).intersects(at) {
+                ui.allocate_space(vec2(1.0, *tall));
+                continue;
+            }
+            let drawn = ui.scope(|ui| {
+                // (a line with a link is as high as one without)
+                ui.spacing_mut().interact_size.y = 0.0;
+                match b {
+                    Block::Plain(words) if words.trim().is_empty() => ui.add_space(4.0),
+                    Block::Plain(words) => {
+                        ui.label(vis(words));
+                    }
+                    Block::Heading(level, p) => {
+                        ui.add_space(4.0);
+                        let size = [19.0, 17.0, 15.5][(*level - 1).min(2)];
+                        self.line(ui, pal, p, t, &|r| r.size(size).strong(), &mut to);
+                    }
+                    Block::Line(p) => self.line(ui, pal, p, t, &|r| r, &mut to),
+                }
+            });
+            *tall = drawn.response.rect.height();
+        }
         for (what, paths) in [("Links to", &t.note.links), ("Linked from", &t.linked_from)] {
             if paths.is_empty() {
                 continue;
@@ -431,5 +640,37 @@ impl App {
             }
         }
         to
+    }
+
+    /// A line with links in it; one that was clicked goes into TO.
+    fn line(
+        &self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        pieces: &[Piece],
+        t: &NoteText,
+        look: &dyn Fn(RichText) -> RichText,
+        to: &mut Option<String>,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for p in pieces {
+                match p {
+                    Piece::Text(words) => {
+                        ui.label(look(RichText::new(vis(words))));
+                    }
+                    Piece::Link { shown, to: name } => match t.targets.iter().find(|x| x.0 == *name) {
+                        Some((_, path)) => {
+                            if ui.link(look(RichText::new(vis(shown)).color(ui.visuals().hyperlink_color))).clicked() {
+                                *to = Some(path.clone());
+                            }
+                        }
+                        None => {
+                            ui.label(look(RichText::new(vis(shown)).color(pal.dim))).on_hover_text("There is no note with this name yet.");
+                        }
+                    },
+                }
+            }
+        });
     }
 }
