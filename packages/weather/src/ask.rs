@@ -63,10 +63,15 @@ pub struct Fetched {
 }
 
 pub fn fetch(cfg: &Config, max_age: u64) -> Result<Fetched, String> {
-    let forecast = openmeteo::parse_multi(&get_cached(&openmeteo::forecast_url(cfg.lat, cfg.lon, openmeteo::DEFAULT_MODELS, 3), max_age)?)?;
+    fetch_with(cfg, &|url| get_cached(url, max_age))
+}
+
+/// The same from answers that `get` has (an app's tests ask nobody).
+pub fn fetch_with(cfg: &Config, get: &dyn Fn(&str) -> Result<String, String>) -> Result<Fetched, String> {
+    let forecast = openmeteo::parse_multi(&get(&openmeteo::forecast_url(cfg.lat, cfg.lon, openmeteo::DEFAULT_MODELS, 3))?)?;
     // The ensemble and the measured station are extras: their failure must not break the bar.
-    let ensemble = get_cached(&openmeteo::ensemble_url(cfg.lat, cfg.lon, 3), max_age).ok().and_then(|t| openmeteo::parse_ensemble(&t).ok());
-    let station = get_cached(&observe::metar_url(cfg.lat, cfg.lon), max_age)
+    let ensemble = get(&openmeteo::ensemble_url(cfg.lat, cfg.lon, 3)).ok().and_then(|t| openmeteo::parse_ensemble(&t).ok());
+    let station = get(&observe::metar_url(cfg.lat, cfg.lon))
         .ok()
         .and_then(|t| observe::parse_metar(&t).ok())
         .and_then(|s| observe::nearest(&s, cfg.lat, cfg.lon, MAX_STATION_KM));
