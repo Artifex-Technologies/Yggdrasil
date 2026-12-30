@@ -1161,12 +1161,6 @@ fn xdg_title_app(s: &WlSurface) -> (String, String) {
     })
 }
 
-/// Steam's own maximize requests are ignored (Super+Up still maximizes it). The rule is from the desktop's time on Hyprland,
-/// where Steam's request at start to have its window un-maximized maximized it instead.
-pub fn ignores_maximize(w: &Window) -> bool {
-    title_app(w).1 == "steam"
-}
-
 /// The size the compositor asked a window for while the program has not drawn it at that size yet.
 pub fn asked_size(w: &Window) -> Option<smithay::utils::Size<i32, Logical>> {
     let t = w.toplevel()?;
@@ -5310,9 +5304,6 @@ impl XdgShellHandler for App {
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(w) = self.window_of(&surface) {
-            if ignores_maximize(&w) {
-                return;
-            }
             self.maximize(&w);
         }
     }

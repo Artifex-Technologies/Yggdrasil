@@ -77,8 +77,8 @@ fn a_window_that_waits_to_be_told_it_has_the_focus_is_made_active_and_given_it()
 
 /// What an X11 window asks for before it is shown, which the window manager reads when it is mapped (EWMH, ICCCM): full screen
 /// or maximized (`_NET_WM_STATE`: games, programs that restore a maximized window) from its first frame, and back to the place
-/// it would have had when that ends; Steam's maximize is ignored, as its requests are, and it may still size itself; a window
-/// that asks to start minimized (WM_HINTS) is minimized from the start, never told it is shown until it is brought back.
+/// it would have had when that ends; a window that asks to start minimized (WM_HINTS) is minimized from the start, never told it is
+/// shown until it is brought back. And what it asks for once it is shown, as Steam does with the buttons that it draws itself.
 #[test]
 fn an_x11_window_opens_as_it_asked_before_it_was_shown() {
     if !xwayland_installed() {
@@ -119,12 +119,13 @@ fn an_x11_window_opens_as_it_asked_before_it_was_shown() {
         let w = conn.get_property(false, win, wm_state, wm_state, 0, 2).unwrap().reply().unwrap();
         (s.value32().map(|v| v.collect::<Vec<u32>>()).unwrap_or_default(), w.value32().and_then(|mut v| v.next()))
     };
-    // the program ends a state as programs do: a _NET_WM_STATE remove message to the root
-    let end = |win: u32, a: u32, b: u32| {
-        let ev = ClientMessageEvent::new(32, win, net_state, [0, a, b, 1, 0]);
+    // the program ends or begins a state as programs do: a _NET_WM_STATE message to the root (0 remove, 1 add)
+    let ask = |win: u32, what: u32, a: u32, b: u32| {
+        let ev = ClientMessageEvent::new(32, win, net_state, [what, a, b, 1, 0]);
         conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev).unwrap();
         conn.flush().unwrap();
     };
+    let end = |win: u32, a: u32, b: u32| ask(win, 0, a, b);
 
     let f = open(b"full\0Full\0", &[full], false);
     comp.wait(10, "the window full screen", |c| c.window("Full").is_some_and(|w| w.has("fullscreen") && w.rect() == (0, 0, 800, 600)));
@@ -137,15 +138,22 @@ fn an_x11_window_opens_as_it_asked_before_it_was_shown() {
     end(m, vert, horz);
     comp.wait(10, "the window back at its own size", |c| c.window("Max").is_some_and(|w| !w.has("maximized") && w.size == (300, 200)));
 
-    let s = open(b"steam\0steam\0", &[vert, horz], false);
-    comp.wait(10, "Steam's window", |c| c.window("steam").is_some_and(|w| !w.has("maximized")));
-    let (states, _) = told(s);
-    assert!(!states.contains(&vert) && !states.contains(&horz), "Steam is told it is not maximized: {states:?}");
+    let s = open(b"steam\0steam\0", &[], false);
+    comp.wait(10, "the third window", |c| c.window("steam").is_some_and(|w| w.size == (300, 200)));
+    // "not maximized", asked for by a window that is not (Steam at its start): it stays as it is, and may size itself after it
+    end(s, vert, horz);
     conn.configure_window(s, &ConfigureWindowAux::new().width(400).height(300)).unwrap();
     conn.flush().unwrap();
-    comp.wait(10, "Steam's window at the size it asked for", |c| c.window("steam").is_some_and(|w| w.size == (400, 300)));
+    comp.wait(10, "the window at the size it asked for", |c| c.window("steam").is_some_and(|w| w.size == (400, 300)));
+    let states = told(s).0;
+    assert!(!states.contains(&vert) && !states.contains(&horz), "told it is maximized: {states:?}");
+    // its own maximize button, twice
+    ask(s, 1, vert, horz);
+    comp.wait(10, "the window maximized by its own button", |c| c.window("steam").is_some_and(|w| w.has("maximized") && w.size.0 > 700));
+    end(s, vert, horz);
+    comp.wait(10, "the window restored by it", |c| c.window("steam").is_some_and(|w| !w.has("maximized") && w.size == (400, 300)));
 
-    // asked to start minimized: minimized at once, the keyboard left with Steam's window, and told Iconic, never Normal (Wine
+    // asked to start minimized: minimized at once, the keyboard left with the third window, and told Iconic, never Normal (Wine
     // restores a minimized window when WM_STATE says Normal)
     let i = open(b"iconic\0Iconic\0", &[], true);
     comp.wait(10, "the window listed minimized", |c| c.window("Iconic").is_some_and(|w| w.has("minimized")));

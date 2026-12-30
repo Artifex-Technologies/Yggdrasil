@@ -99,10 +99,9 @@ fn same_shape(a: Mode, b: Mode) -> bool {
     aw > 0 && ah > 0 && bw > 0 && bh > 0 && (aw * bh - bw * ah).abs() * 100 <= aw * bh
 }
 
-/// The mode of `modes` that `pick` asks for, among the modes of the shape of the screen's own (`preferred`) mode. On
-/// Hyprland, where the words come from, `highrr` is the fastest mode of any size and `highres` the largest, which picked a
-/// monitor's 800x600 at 60.32 Hz over its own 2560x2880 at 59.98 and would pick the cinema 4096x2160 a monitor accepts,
-/// stretched to its own shape.
+/// The mode of `modes` that `pick` asks for, among the modes of the shape of the screen's own (`preferred`) mode: the
+/// fastest of all may be 800x600 at 60.32 Hz, on a monitor whose own is 2560x2880 at 59.98, and the largest the cinema 4096x2160
+/// that it accepts, stretched to its own shape.
 pub fn pick_mode(modes: &[Mode], preferred: Mode, pick: Pick) -> Option<Mode> {
     let area = |m: &Mode| i64::from(m.size.w) * i64::from(m.size.h);
     let shaped = modes.iter().copied().filter(|m| same_shape(*m, preferred));

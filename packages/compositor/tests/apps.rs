@@ -3856,6 +3856,12 @@ fn the_assistant_leaves_the_graphics_card_to_a_game() {
 
     window("test.editor");
     talk_key(&mut p, true);
+    // a screen that comes or goes meanwhile: the panel makes its surfaces anew, the island too
+    for (word, bars) in [("add HEADLESS-2 800x600", 2), ("remove HEADLESS-2", 1)] {
+        comp.must(&format!("virtual-output {word}"));
+        wait_for(&comp, &mut p, LONG, word, |c| c.layers().iter().filter(|l| l.namespace == "yggdrasil-panel").count() == bars);
+        wait_for(&comp, &mut p, LONG, "the island is still there", |c| layer(&c.layers(), "yggdrasil-voice").is_some());
+    }
     talk_key(&mut p, false);
     still(0, "no game: neither a window nor a conversation");
     runs(4242);
