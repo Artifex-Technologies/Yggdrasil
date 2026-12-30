@@ -182,6 +182,7 @@ shots() {
     shot sarina-notes-light             desktop app yggdrasil-sarina --demo notes
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator
+    shot pictures                       desktop app yggdrasil-pictures "/home/example/Pictures/Evening hills.png"
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
     shot installer-appearance           desktop app yggdrasil-installer --demo appearance
     shot installer-network              desktop app yggdrasil-installer --demo network
@@ -258,7 +259,7 @@ outside() {
         for p in compositor panel liki; do (cd "$repo/packages/$p" && cargo build --locked); done
     elif [ $build = 1 ]; then
         local p features
-        for p in compositor panel settings minos taskmanager events market calculator installer lock agent-usage sarina liki; do
+        for p in compositor panel settings minos taskmanager events market calculator pictures installer lock agent-usage sarina liki; do
             # Sarina's window has its stand-in host (--demo) only with the demo feature
             if [ "$p" = sarina ]; then features=(--features demo); else features=(); fi
             (cd "$repo/packages/$p" && cargo build --locked "${features[@]}")
