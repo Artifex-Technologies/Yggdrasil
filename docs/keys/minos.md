@@ -209,6 +209,7 @@ list says so.
   same size and time is how Minos knows a file that is already there, so a copy that was given up, or was on a stick that was pulled
   out, is asked about the next time and never taken for a good one. The second flush is the price of both: about 5 milliseconds
   for one small file on the disk I tried, more on a slow stick.
+- **The panel with the transfers stays as you left it**: open, or only the line in the bottom bar, also the next time Minos starts.
 - **To a stick, a card or another drive with an Eject button** a copy, a move or an extraction is done only when everything is
   written. The data is written out as it goes, about two seconds' worth at a time (4 to 64 MB), so the bar tells the truth; at
   the end the list says "Writing to the drive…". A stick may be pulled out once it says "All transfers done".

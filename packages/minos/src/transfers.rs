@@ -448,7 +448,7 @@ const CHECKING: &str = " · Heimdall is checking it…";
 const ROW_H: f32 = 44.0;
 const PANEL_W: f32 = 440.0;
 
-/// The transfers, their panel and their part of the bottom bar. They start collapsed.
+/// The transfers, their panel and their part of the bottom bar. They start as they were last left, at first collapsed.
 #[derive(Default)]
 pub struct Transfers {
     q: Queue<Job>,
@@ -457,6 +457,11 @@ pub struct Transfers {
 }
 
 impl Transfers {
+    /// As they were last left.
+    pub fn left(expanded: bool) -> Transfers {
+        Transfers { expanded, ..Default::default() }
+    }
+
     /// A copy or move of `paths` into `dest`, merging with what is there. It starts at once when nothing else runs, else it
     /// waits its turn. How many are before it.
     pub fn push(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, dest: PathBuf, mv: bool) -> usize {

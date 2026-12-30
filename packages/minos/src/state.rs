@@ -148,6 +148,8 @@ pub struct State {
     pub columns: crate::columns::Columns,
     /// The sidebar folded away (the navigation row's sidebar button).
     pub sidebar_hidden: bool,
+    /// The transfers' panel as it was last left: open, or only its line in the bottom bar.
+    pub transfers_open: bool,
     /// Use the desktop's accent color (Settings > Appearance) for Minos's highlights. On by default.
     pub follow_accent: bool,
     /// The system accent last read; not saved. Set by the app while it runs.
@@ -211,6 +213,7 @@ impl Default for State {
             group: crate::grouping::GroupBy::None,
             columns: crate::columns::Columns::default(),
             sidebar_hidden: false,
+            transfers_open: false,
             follow_accent: true,
             system_accent: None,
             opacity: 100,

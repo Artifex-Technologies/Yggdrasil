@@ -66,3 +66,27 @@ fn a_folder_keeps_its_own_view_and_can_go_back() {
         assert!(w.home.join("Bills").read_dir().unwrap().count() == 3, "nothing is written into the folder");
     });
 }
+
+/// YGG-172.
+#[test]
+fn the_transfers_are_open_or_folded_as_they_were_left() {
+    apart("views_tests::the_transfers_are_open_or_folded_as_they_were_left", |d| {
+        // one start of Minos: what is there of the panel, and after a click on the bottom bar's line
+        let start = || {
+            let mut w = Window::new(d);
+            let open = w.app.transfers.expanded;
+            w.app.transfers.demo("failed");
+            w.app.transfers.expanded = open;
+            w.draw(Default::default(), vec![]);
+            let before = w.says("transfers completed");
+            w.click("2 failed");
+            let after = w.says("transfers completed");
+            assert!(w.app.dirty, "it is kept");
+            w.app.save();
+            (before, after)
+        };
+        assert_eq!(start(), (false, true), "at first only the line in the bottom bar");
+        assert_eq!(start(), (true, false));
+        assert_eq!(start(), (false, true));
+    });
+}
