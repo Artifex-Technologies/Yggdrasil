@@ -4,7 +4,8 @@
 //! - is cut off or outside the window at a side, cut short with dots, or painted over the sidebar or over other words;
 //! - cannot be seen whole wherever the page is scrolled to, or part by part when it is higher than the page: it is out of reach,
 //!   or a box, something painted or another control hides it;
-//! - is a control that is too small to press, or without a name (what is set in it, or an example of that, is none).
+//! - is a control that is too small to press, or without a name (what is set in it, or an example of that, is none);
+//! - is never reached with Tab, or is out of sight when Tab gets there (`walk`).
 //!
 //! It says the page, the window's size and the thing.
 //!
@@ -98,6 +99,8 @@ struct Thing {
     opens: bool,
     /// it has more under it, folded away
     folded: bool,
+    /// a line of a list, which is one stop for Tab
+    line: bool,
     /// it is only words that are painted: there may be the same ones elsewhere
     painted: bool,
     rect: Rect,
@@ -351,6 +354,66 @@ impl Rig {
         self.look().things.into_iter().find(|(i, _)| Some(*i) == id).map(|(_, t)| t.name).unwrap_or_default()
     }
 
+    /// Everything wrong with the page for the keyboard alone, in a window of `size`: Tab goes from stop to stop until it comes round,
+    /// each of them is in sight as it gets there, and it stops at all that a click does something to.
+    fn walk(&mut self, size: Vec2) -> Faults {
+        let mut faults = Faults::new();
+        self.size = size;
+        self.frames(2);
+        if let Some(id) = self.ctx.memory(|m| m.focused()) {
+            self.ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        let mut stops: Vec<egui::Id> = vec![];
+        let name = |things: &Things, id| things.iter().find(|(i, _)| *i == id).map_or("?".to_string(), |(_, t)| t.name.clone());
+        loop {
+            self.key(egui::Key::Tab);
+            for _ in 0..20 {
+                if !self.ctx.has_requested_repaint() {
+                    break;
+                }
+                self.frames(1);
+            }
+            let Some(id) = self.ctx.memory(|m| m.focused()) else {
+                faults.insert(("the keyboard".into(), format!("is nowhere after {} stops", stops.len())));
+                break;
+            };
+            let things = self.look().things;
+            if stops.contains(&id) {
+                if stops[0] != id {
+                    faults.insert((name(&things, id), format!("has the keyboard again, and \"{}\" never", name(&things, stops[0]))));
+                }
+                break;
+            }
+            stops.push(id);
+            let Some(at) = self.ctx.read_response(id) else {
+                faults.insert((format!("{id:?}"), "has the keyboard and is not there".into()));
+                continue;
+            };
+            let (all, seen) = (at.rect, at.interact_rect);
+            let high = things.iter().find(|(i, _)| *i == id).map_or(size.y, |(_, t)| t.inside[0].shown.height());
+            if !seen.expand(1.0).contains_rect(all) && all.height() < high {
+                faults.insert((name(&things, id), format!("has the keyboard out of sight: {seen:?} of {all:?}")));
+            }
+            if stops.len() > 400 {
+                faults.insert(("the keyboard".into(), "does not come round".into()));
+                break;
+            }
+        }
+        // (what is on it is reached another way: the points of the one are stops, and the list under the other has the same things)
+        let for_the_mouse = |name: &str| name == "Fan curve" || name.starts_with("A picture of what is in ");
+        for (id, t) in self.look().things {
+            if t.clicks
+                && !t.line
+                && !for_the_mouse(&t.name)
+                && !stops.contains(&id)
+                && self.ctx.read_response(id).is_some_and(|r| r.enabled())
+            {
+                faults.insert((t.name, "is never reached with Tab".into()));
+            }
+        }
+        faults
+    }
+
     fn look(&mut self) -> Seen {
         self.look_after(vec![])
     }
@@ -415,7 +478,8 @@ impl Rig {
                 let folded = node.is_expanded() == Some(false);
                 let (rect, shown) = (w.rect, w.interact_rect.intersect(window));
                 let inside = inside(all, w.parent_id, whole, &mut chains);
-                things.push((w.id, Thing { name, clicks, opens, folded, painted: false, rect, shown, under: None, inside }));
+                let line = role == Role::ListBoxOption;
+                things.push((w.id, Thing { name, clicks, opens, folded, line, painted: false, rect, shown, under: None, inside }));
             }
         });
         for n in 0..things.len() {
@@ -495,7 +559,10 @@ impl Rig {
             let inside = inside.min_by(|a, b| a[0].shown.area().total_cmp(&b[0].shown.area())).cloned().unwrap_or_else(|| [whole].into());
             let id = egui::Id::unique((text, rect.left().to_bits()));
             let name = text.clone();
-            things.push((id, Thing { name, clicks: false, opens: false, folded: false, painted: true, rect, shown, under, inside }));
+            things.push((
+                id,
+                Thing { name, clicks: false, opens: false, folded: false, line: false, painted: true, rect, shown, under, inside },
+            ));
             texts.push((text, rect, shown));
         }
         // the sidebar goes as far as its search box and the edge beside it
@@ -1293,6 +1360,7 @@ fn child() {
             for size in SIZES.into_iter().chain(HALVES).chain([least[2]]) {
                 say(size, "", rig.check(size));
             }
+            say(WAY, " by keyboard", rig.walk(WAY));
             let before = opened.entry(path.clone()).or_default();
             let new: BTreeSet<String> = rig.openers().map(|(_, name)| name).filter(|name| before.insert(name.clone())).collect();
             for size in [SIZES[5], least[2], HALVES[0]].into_iter().filter(|_| !new.is_empty()) {
@@ -1457,7 +1525,7 @@ fn every_page_fits_every_window() {
     for e in std::fs::read_dir(here.join("src")).unwrap().flatten() {
         let name = format!("src/{}", e.file_name().to_string_lossy());
         let text = if name.ends_with(".rs") && name != "src/sizes.rs" { std::fs::read_to_string(e.path()).unwrap() } else { continue };
-        for (n, line) in text.lines().enumerate() {
+        for (n, line) in text.lines().take_while(|l| *l != "mod tests {").enumerate() {
             let at = format!("{name}:{}", n + 1);
             // (the list of pages has a test of its own, below)
             let made = line.contains("ui::dialog(") || line.contains("ui::modal(") && !line.contains("pages-over");
