@@ -122,6 +122,11 @@ pub fn layout(fonts: &Fonts, w: f32, h: f32, pickers: &[Picker], open: Option<Pi
     hits
 }
 
+/// How far down the closed boxes reach, 0 without any.
+pub fn reach(fonts: &Fonts, w: f32, pickers: &[Picker], k: f32) -> f32 {
+    layout(fonts, w, 0.0, pickers, None, k).boxes.iter().map(|(_, r)| r.1 + r.3).fold(0.0, f32::max)
+}
+
 /// A dark ground of their own for the drop-downs, in the look of their lists, in the designs that have characters or the bare
 /// wallpaper there: drawn before them.
 pub fn ground(pix: &mut Pixmap, hits: &Hits, d: Design, look: &Look) {
@@ -231,6 +236,7 @@ mod tests {
             initials: Some("E"),
             accent: (40, 160, 120, 255),
             power,
+            drops: 0.0,
             field_focus: true,
             look,
             characters: None,
@@ -261,6 +267,74 @@ mod tests {
         }
     }
 
+    /// Mist has its date and its clock at the top, in the middle: the drop-downs stand above all that is written, in one row or in two.
+    #[test]
+    fn the_drop_downs_never_stand_on_what_mist_says() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let power = [design::PowerButton { label: "Shut down", question: "Shut down now?", focused: false, asking: false }];
+        let (short, long) = (["example", "demo"].map(String::from), ["example", "A session with a long name"].map(String::from));
+        let (mut clocks, mut in_two) = (0, 0);
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (800, 1280), (1024, 600), (3440, 1440), (600, 1024), (800, 480)] {
+            // (two rows and the keyboard leave nothing of the smallest)
+            let items = if h < 600 { &short } else { &long };
+            let pickers = [Pick::Session, Pick::Account].map(|kind| Picker { kind, items, chosen: 0 });
+            for (text, shown) in [(1.0, false), (1.0, true), (1.5, false), (1.75, false), (1.75, true), (2.5, false), (2.5, true)] {
+                let look = Look { text, ..Look::default() };
+                let drops = reach(&fonts, w as f32, &pickers, power_scale(&look));
+                let drawn = |time: &str, date: &str, user| {
+                    let mut pix = Pixmap::new(w, h).unwrap();
+                    let s = Scene { time: time.into(), date: date.into(), user, drops, ..scene(&fonts, &power, look) };
+                    let hits = paint_all(Design::Mist, &mut pix, &s, &osk::Keyboard { shown, ..Default::default() });
+                    (pix, hits)
+                };
+                let what = format!("{w}x{h}, text {text}, keyboard {shown}");
+                let ((with, hits), (without, _)) = (drawn("12:00", "Wednesday, 30 September 2026", "example"), drawn("", "", ""));
+                clocks += u32::from(with != drawn("", "", "example").0);
+                let boxes = layout(&fonts, w as f32, hits.design_h, &pickers, None, power_scale(&look)).boxes;
+                in_two += u32::from(boxes[0].1 .1 != boxes[1].1 .1);
+                assert!(boxes.iter().all(|(_, b)| b.1 + b.3 <= drops), "{what}: {boxes:?} and {drops}");
+                let clear = (0..(drops as u32).min(h) * w).all(|i| with.pixels()[i as usize] == without.pixels()[i as usize]);
+                assert!(clear, "{what}: something is written above {drops}");
+                assert!(boxes.iter().all(|(_, b)| !overlap(*b, hits.osk_button)), "{what}: {boxes:?} and {:?}", hits.osk_button);
+            }
+        }
+        assert!(clocks > 30 && in_two > 5, "the clock is there {clocks} times, the drop-downs in two rows {in_two} times");
+    }
+
+    /// The drop-downs on Mist over a white wallpaper, with the clock under them and where there is no room for it.
+    #[test]
+    fn the_drop_downs_read_over_mist() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let power = [design::PowerButton { label: "Shut down", question: "Shut down now?", focused: false, asking: false }];
+        let items = ["example", "demo"].map(String::from);
+        let pickers = [Pick::Session, Pick::Account].map(|kind| Picker { kind, items: &items, chosen: 0 });
+        for (w, h, text, shown) in [(1280u32, 720u32, 1.0, false), (1024, 600, 1.0, true), (1024, 600, 2.0, false), (1024, 600, 2.5, true)]
+        {
+            let look = Look { text, ..Look::default() };
+            let mut white = Pixmap::new(w, h).unwrap();
+            white.fill(Color::WHITE);
+            let drops = reach(&fonts, w as f32, &pickers, power_scale(&look));
+            let s = Scene { wall: Some(&white), blurred: Some(&white), drops, ..scene(&fonts, &power, look) };
+            let mut pix = Pixmap::new(w, h).unwrap();
+            let room = paint_all(Design::Mist, &mut pix, &s, &osk::Keyboard { shown, ..Default::default() }).design_h;
+            let hits = layout(&fonts, w as f32, room, &pickers, None, power_scale(&look));
+            draw(&mut pix, &fonts, &pickers, &hits, None, &look, s.accent);
+            for &(kind, (x, y, bw, h)) in &hits.boxes {
+                for (px, py) in [(x + h / 2.0, y + 2.0), (x + bw / 2.0, y + h - 3.0)] {
+                    let c = pix.pixel(px as u32, py as u32).unwrap();
+                    let contrast = yggdrasil_conf::contrast::ratio([240, 236, 250], [c.red(), c.green(), c.blue()]);
+                    assert!(contrast >= crate::readable::SMALL, "{w}x{room}, text {text}, {kind:?}: {contrast:.2}:1 on {c:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_drop_downs_and_their_lists_never_cover_the_power_buttons_the_keyboard_or_its_button_in_any_design() {
         let Some(fonts) = Fonts::load() else {
@@ -269,7 +343,7 @@ mod tests {
         };
         let labels = ["Suspend", "Restart", "Shut down"];
         let power: Vec<design::PowerButton> =
-            labels.iter().map(|label| design::PowerButton { label, focused: false, asking: false }).collect();
+            labels.iter().map(|label| design::PowerButton { label, question: "Shut down now?", focused: false, asking: false }).collect();
         let sessions: Vec<String> = ["Yggdrasil", "Plasma (Wayland)", "Sway", "A session with a long name"].map(String::from).to_vec();
         let accounts: Vec<String> = ["example", "demo"].map(String::from).to_vec();
         let pickers =

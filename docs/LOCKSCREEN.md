@@ -22,8 +22,8 @@ ends it, and painting the screens can take longer than that.
 
 ## Designs
 
-Pick one in Settings > Appearance > Lock screen, or set `design = characters|doors|split|classic|zen|poster` in
-`~/.config/yggdrasil/lock.conf`. Default: Split. The list is `yggdrasil_conf::lock::DESIGNS`, for the lock and for Settings.
+Pick one in Settings > Appearance > Lock screen, or set `design = characters|doors|split|classic|mist|zen|poster`
+in `~/.config/yggdrasil/lock.conf`. Default: Split. The list is `yggdrasil_conf::lock::DESIGNS`, for the lock and for Settings.
 
 - **Falling characters**: the characters of the start screen and the screensaver, in the accent colour, and in the middle a
   quiet dark ground with the operating system's logo (its branding's `splash_logo`), the clock, the account's name and the
@@ -35,10 +35,17 @@ Pick one in Settings > Appearance > Lock screen, or set `design = characters|doo
 - **Split**: wallpaper on the left, clock bottom-left, frosted sign-in panel on the right.
   Inspired by the Split design in Omarchy's Lock Screen Explorer (MIT, (c) 2026 SirJul1337);
   it is redrawn natively, no QML or Quickshell code is used.
+- **Mist**: our own. The wallpaper out of focus and a little darker, the date and a large clock at the top, and at the bottom the
+  account's picture, its name, the field and one line for messages, or for what the keys do. On a low screen the picture is left
+  out first, then the clock gets smaller and goes, and the name last. On the login screen the clock stands under the drop-downs,
+  and the lower part above the power buttons, or beside them, where they need the room.
 - **Classic**, **Zen**, **Poster**: our own.
 
-Behind all but Falling characters and Classic the wallpaper lies as it does on the desktop: cut around the middle its text
-file names, and a picture of painter's points sharp ([PANEL.md](PANEL.md), "The wallpaper"; `packages/lock/src/wall.rs`).
+![The lock screen in the Mist design](../assets/screenshots/lock-screen-mist.png)
+
+Behind all but Falling characters and Classic the wallpaper lies as it does on the desktop (Mist shows a soft copy of it): cut
+around the middle its text file names, and a picture of painter's points sharp ([PANEL.md](PANEL.md), "The wallpaper";
+`packages/lock/src/wall.rs`).
 The lock screen draws in logical points, though: on a screen with a scale above 100 % the compositor enlarges what it drew,
 so painter's points are softer there than on the desktop. The login screen shows its wallpaper the same way.
 
@@ -81,6 +88,7 @@ name, the field, the messages) 4.5:1. Where the picture under them is too bright
 lies behind them, the field and Split's panel get darker, and Poster's minutes take a lighter tone of the accent. Over a dark
 picture nothing changes. The paper of the doors and the dark ground among the falling characters need no shade. The same goes for the login screen. Proof: the tests there and in daywall.rs measure every word that a design
 draws over white, over a bright sky, over black and white in turn, and over Himeji at noon and at half past ten in the evening.
+Mist darkens the whole width of the top and the bottom instead, and its field stays lighter than what is around it.
 
 ## Text size and high contrast (YGG-29)
 
@@ -114,7 +122,7 @@ It has a keyboard of its own instead (`packages/lock/src/osk.rs`, shared with th
 - `yggdrasil-lock --preview DESIGN --out FILE --keyboard` draws a design with the keyboard shown.
 - Proof: osk.rs's tests (every printable ASCII character is on a page, Shift for one letter, the pages, the keys inside their
   block and hit where they are drawn, the button beside the field or under it), design.rs's
-  `with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it` (six designs, three screen sizes, the usual
+  `with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it` (every design, three screen sizes, the usual
   look and 150 % in high contrast), a11y.rs's tests (the keys as buttons with their names, no value anywhere, a reader's clicks);
   on the headless compositor `the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps` (packages/compositor/tests/
   apps.rs: the button clicked, the keyboard drawn, a wrong password clicked in and refused, then the right one typed with
