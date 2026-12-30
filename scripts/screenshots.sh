@@ -62,9 +62,11 @@ declare -A ACTIONS=(
     [settings-peripherals-lighting-effect]="tap 1375 452; wait 1; tap 1344 598; wait 2"
     [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
     [settings-peripherals-lighting-colour]="tap 1427 280; wait 1; tap 1427 370; wait 2"
-    [settings-displays-connect]="tap 1413 517"
+    [settings-displays-connect]="tap 1407 561"
     [settings-storage-cleanup-ask]="tap 1424 837; wait 2"
     [settings-lock-screen-designs]="wait 30"
+    [lock-screen]="key Left; wait 3"
+    [lock-screen-mist]="key Left; wait 3"
     [settings-wallpaper]="wait 30"
     [settings-font]="wait 20"
     [settings-fonts-installed]="wait 20"
@@ -509,7 +511,7 @@ EOF
             YGGDRASIL_LOCK_TEST_PASSWORD=example "$target/test-auth/debug/yggdrasil-lock" > "$work/$name.log" 2>&1 &
             app=$! ;;
         term)
-            # Labyrinth's Ghostty (its GTK settings: the dark style, the window buttons in Windows order) and fastfetch, whose
+            # Labyrinth's Ghostty (its GTK settings: the dark style, the window buttons at the left) and fastfetch, whose
             # config finds the logo in the account's folder; bash's prompt is the account's .bashrc (Arch's /etc/skel/.bashrc)
             mkdir -p "$HOME/.config/ghostty" "$HOME/.config/gtk-4.0" "$HOME/.config/fastfetch"
             cp "$data/ghostty/config" "$data/ghostty/labyrinth.css" "$HOME/.config/ghostty/"
