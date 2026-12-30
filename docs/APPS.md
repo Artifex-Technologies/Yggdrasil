@@ -53,6 +53,10 @@ A standard calculator with a history that turns scientific when the window is wi
 
 ![The calculator](../assets/screenshots/calculator.png)
 
+In a wider window it has the scientific keys and the history beside them.
+
+![The calculator with its scientific keys and the history](../assets/screenshots/calculator-scientific.png)
+
 ## Task Manager
 
 Ctrl + Shift + Esc, laid out like Windows 11's: processes with network and GPU columns and Efficiency mode, a Performance page

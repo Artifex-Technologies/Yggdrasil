@@ -302,8 +302,9 @@ impl App {
                 ui.label(RichText::new("(voice)").color(pal.dim));
             }
             let status_w = 120.0;
-            let gaps = 2.0 * ui.spacing().item_spacing.x;
-            chrome::drag_area(ui, ui.available_width() - chrome::controls_width() - status_w - gaps);
+            let end = chrome::end_width(ui);
+            let gaps = if end > 0.0 { 2.0 } else { 1.0 } * ui.spacing().item_spacing.x;
+            chrome::drag_area(ui, ui.available_width() - end - status_w - gaps);
             // the tier in force and a dot for the link: green ready, the accent while Sarina works, amber while a card waits
             let (dot, what) = match &self.model.link {
                 Link::Up if self.model.waiting_cards() > 0 => (pal.amber, "Waiting for your answer"),
@@ -324,6 +325,7 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, pal: &Palette, acts: &mut Vec<Act>) {
+        chrome::sidebar_start(ui, pal);
         ui.label(RichText::new("Conversations").size(17.0).strong());
         ui.add_space(8.0);
         let up = self.model.link == Link::Up;

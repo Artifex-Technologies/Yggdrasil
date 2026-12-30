@@ -1,6 +1,6 @@
 //! Where the compositor's window controls go (src/corners.rs, src/state/bar.rs; YGG-225): over a decorated window's top right
 //! corner when that is calm, its top left when the right one holds the program's own buttons, and a bar above the program's
-//! picture when both do. Each test draws a made-up program: a dark window with light boxes where its own buttons would be.
+//! picture when both do; the other way round when the window buttons are on the left (YGG-749). Each test draws a made-up program: a dark window with light boxes where its own buttons would be.
 mod common;
 
 use std::time::Duration;
@@ -33,7 +33,14 @@ const MARGIN_X: i32 = 4;
 const BAR_H: i32 = PILL_H + 2;
 
 fn start() -> (Compositor, Client) {
-    let comp = Compositor::start_env(&["--size", "1600x900"], &[("YGGDRASIL_COMPOSITOR_DECORATE", "all")], |_| {});
+    start_with("window_buttons = right\n")
+}
+
+/// The compositor with these lines in panel.conf.
+fn start_with(lines: &str) -> (Compositor, Client) {
+    let comp = Compositor::start_env(&["--size", "1600x900"], &[("YGGDRASIL_COMPOSITOR_DECORATE", "all")], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), format!("reduce_motion = yes\n{lines}")).unwrap();
+    });
     let c = comp.connect();
     (comp, c)
 }
@@ -208,7 +215,7 @@ fn an_open_windows_controls_follow_a_new_layout_both_ways() {
     let choose = |layout: &str| {
         // as Settings saves it: a new file renamed over the old one
         let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
-        std::fs::write(conf.with_extension("new"), format!("reduce_motion = yes\nlayout = {layout}\n")).unwrap();
+        std::fs::write(conf.with_extension("new"), format!("reduce_motion = yes\nwindow_buttons = right\nlayout = {layout}\n")).unwrap();
         std::fs::rename(conf.with_extension("new"), &conf).unwrap();
     };
     for _ in 0..2 {
@@ -218,6 +225,47 @@ fn an_open_windows_controls_follow_a_new_layout_both_ways() {
         comp.wait(8, "the traffic lights again", |c| lights(c) && !light(shot(c, 74, 9)));
     }
     assert_eq!(rect(&comp), (x, y, ww, wh), "the window itself stayed as it was");
+}
+
+/// YGG-749: with nothing chosen the macOS-style layout has them at the left, close in the corner; a program with buttons of its
+/// own there gets them at the right. Another side chosen in Settings moves them in an open window, there and back, and a click
+/// goes to the button that is drawn there.
+#[test]
+fn the_controls_are_at_the_left_and_change_sides_with_the_choice() {
+    let _l = limit(90, "controls at the left");
+    let (comp, mut c) = start_with("");
+    let w = c.window("test.app", "Left");
+    c.draw(&w, SIZE, DARK);
+    comp.wait(5, "the window is listed", |c| c.window("test.app").is_some());
+    let (x, y, ww, wh) = rect(&comp);
+    let row = y + PILL_H / 2;
+    let (left, right) = ((x + MARGIN_X + 14, row), (x + ww - MARGIN_X - 14, row));
+    close_shows(&comp, left, "close in the left corner");
+    let shot = comp.screenshot("HEADLESS-1");
+    assert!(near(shot.at((left.0 + 22) as usize, row as usize), (255, 189, 46)), "then minimize");
+    assert!(near(shot.at((left.0 + 44) as usize, row as usize), (39, 201, 63)), "then maximize");
+    assert!(near(shot.at(right.0 as usize, row as usize), RGB_DARK), "nothing at the right");
+    let choose = |lines: &str| {
+        let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
+        std::fs::write(conf.with_extension("new"), format!("reduce_motion = yes\n{lines}")).unwrap();
+        std::fs::rename(conf.with_extension("new"), &conf).unwrap();
+    };
+    choose("window_buttons = right\n");
+    close_shows(&comp, right, "close in the right corner");
+    assert!(near(comp.screenshot("HEADLESS-1").at(left.0 as usize, row as usize), RGB_DARK), "nothing at the left");
+    choose("");
+    close_shows(&comp, left, "back at the left");
+    assert_eq!(rect(&comp), (x, y, ww, wh), "the window itself stayed as it was");
+    comp.must(&format!("pointer {} {}", left.0, left.1));
+    comp.must("click");
+    c.until("the program asked to close", |s| s.wins[w.index].close_asked);
+
+    // a program with buttons of its own at the left
+    let busy = c.window("busy.app", "Busy left");
+    c.draw_marked(&busy, SIZE, DARK, &[(12, 6, 18, 18, LIGHT), (40, 6, 18, 18, LIGHT)]);
+    comp.wait(5, "the second window is listed", |c| c.window("busy.app").is_some());
+    let (x, y, ww, _) = comp.window("busy.app").unwrap().rect();
+    close_shows(&comp, (x + ww - MARGIN_X - PILL_W + 14, y + PILL_H / 2), "at the right, close first there too");
 }
 
 /// YGG-498: the compositor's own title area. A maximized window dragged by it goes back to its earlier size under the pointer;

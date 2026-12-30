@@ -176,7 +176,7 @@ pub fn apply_accessibility(ctx: &egui::Context) {
     // Settings applies its look every frame, from palettes that follow this
     let contrast = yggdrasil_ui::theme::set_high_contrast(c.high_contrast);
     let scheme = yggdrasil_ui::theme::set_scheme(yggdrasil_conf::appearance::load().scheme);
-    if yggdrasil_ui::chrome::set_layout(c.layout) || contrast || scheme {
+    if yggdrasil_ui::chrome::follow(&c) || contrast || scheme {
         ctx.request_repaint();
     }
 }

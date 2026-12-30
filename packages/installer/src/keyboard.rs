@@ -179,6 +179,8 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             theme::apply(&ctx, look.dark, None);
+            // (one setting for the whole program, which starts at the right: as a program that has read a new user's settings)
+            yggdrasil_ui::chrome::follow(&yggdrasil_conf::PanelConf::default());
             let pal = theme::palette_with(look.dark, None, look.contrast);
             let mut w = Window { app, pal, size: look.size, ctx, time: 0.0, moving: false, nodes: vec![] };
             // (the text's size is read in the first frame, and changes the ones after it)
@@ -515,10 +517,10 @@ mod tests {
             }
         } else if state != "installing" {
             // the walk began in the middle: from the page's first control
-            let after = stops.iter().position(|s| s == "Close").map_or(0, |i| i + 1);
+            let after = stops.iter().position(|s| s == "Maximize").map_or(0, |i| i + 1);
             stops.rotate_left(after);
             // (an install that failed is still unmounting the disk: no window buttons)
-            let buttons: &[&str] = if state == "failed" { &[] } else { &["Minimize", "Maximize", "Close"] };
+            let buttons: &[&str] = if state == "failed" { &[] } else { &["Close", "Minimize", "Maximize"] };
             let end = [foot, buttons].concat();
             if !stops.ends_with(&end.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
                 wrong.push(format!("Tab goes {stops:?}, not to {end:?} last"));

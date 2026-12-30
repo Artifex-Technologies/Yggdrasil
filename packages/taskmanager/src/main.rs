@@ -1071,6 +1071,7 @@ impl eframe::App for App {
             .resizable(false)
             .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 12)))
             .show(ui, |ui| {
+                chrome::sidebar_start(ui, &pal);
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Task Manager").size(17.0).strong());
@@ -1122,7 +1123,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 8 }))
             .show(ui, |ui| {
-                // title row: search in the middle, window buttons at the right
+                // title row: search in the middle, window buttons at the right unless the sidebar has them
                 ui.horizontal(|ui| {
                     let title = TABS.iter().find(|t| t.0 == self.tab).map(|t| t.1).unwrap_or("");
                     ui.label(RichText::new(title).size(18.0).strong());

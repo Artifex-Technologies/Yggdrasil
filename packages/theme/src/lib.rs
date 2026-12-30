@@ -106,6 +106,7 @@ fn dispatch(argv: &[String]) -> files::R<i32> {
             for why in &left {
                 eprintln!("ygg-theme: {why}");
             }
+            files::apply_side(yggdrasil_conf::PanelConf::load().buttons())?;
             Ok(i32::from(!left.is_empty()))
         }
         "apply" => {

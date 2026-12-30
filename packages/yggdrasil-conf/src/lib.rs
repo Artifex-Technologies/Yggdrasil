@@ -91,6 +91,28 @@ impl DockPos {
     }
 }
 
+/// The side of a window its buttons are on (Settings > Appearance > Layout > Window buttons).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ButtonSide {
+    /// From the corner on: close, minimize, maximize.
+    Left,
+    /// Up to the corner: minimize, maximize, close.
+    Right,
+}
+
+impl ButtonSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ButtonSide::Left => "left",
+            ButtonSide::Right => "right",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<ButtonSide> {
+        [ButtonSide::Left, ButtonSide::Right].into_iter().find(|s| s.as_str() == v)
+    }
+}
+
 /// How the desktop is arranged (Settings > Appearance > Layout).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DesktopLayout {
@@ -114,6 +136,14 @@ impl DesktopLayout {
             "windows" => DesktopLayout::Windows,
             _ => return None,
         })
+    }
+
+    /// Where the layout has a window's buttons when nothing else is chosen: left as on a Mac, right as in Windows.
+    pub fn buttons(self) -> ButtonSide {
+        match self {
+            DesktopLayout::MacOs => ButtonSide::Left,
+            DesktopLayout::Windows => ButtonSide::Right,
+        }
     }
 
     /// What the layout calls the place deleted files wait in: a Mac's Trash, Windows' Recycle Bin.
@@ -348,6 +378,8 @@ pub const TEXT_SCALE_MAX: u16 = 250;
 pub struct PanelConf {
     /// The macOS-style top bar and dock, or the Windows-style taskbar.
     pub layout: DesktopLayout,
+    /// The side chosen for the window buttons; None: the layout's own (`buttons`).
+    pub window_buttons: Option<ButtonSide>,
     /// The edge the taskbar sits on (the Windows-style layout).
     pub taskbar_edge: TaskbarEdge,
     /// The start button and the apps at the taskbar's start or in its middle.
@@ -444,6 +476,7 @@ impl Default for PanelConf {
     fn default() -> Self {
         PanelConf {
             layout: DesktopLayout::MacOs,
+            window_buttons: None,
             taskbar_edge: TaskbarEdge::Bottom,
             taskbar_align: TaskbarAlign::Center,
             taskbar_locked: true,
@@ -542,6 +575,7 @@ impl PanelConf {
             let num = v.trim_end_matches('%').trim().parse::<u32>().ok();
             match k {
                 "layout" => c.layout = DesktopLayout::parse(v).unwrap_or(c.layout),
+                "window_buttons" => c.window_buttons = ButtonSide::parse(v),
                 "taskbar_edge" => c.taskbar_edge = TaskbarEdge::parse(v).unwrap_or(c.taskbar_edge),
                 "taskbar_align" => c.taskbar_align = TaskbarAlign::parse(v).unwrap_or(c.taskbar_align),
                 "taskbar_locked" => c.taskbar_locked = !matches!(v, "no" | "false" | "off" | "0"),
@@ -620,10 +654,11 @@ impl PanelConf {
     }
 
     /// Every setting as the file has it: its key and its value.
-    fn keys(&self) -> [(&'static str, String); 45] {
+    fn keys(&self) -> [(&'static str, String); 46] {
         let yes_no = |on: bool| if on { "yes".to_string() } else { "no".to_string() };
         [
             ("layout", self.layout.as_str().into()),
+            ("window_buttons", self.window_buttons.map_or("auto", ButtonSide::as_str).into()),
             ("taskbar_edge", self.taskbar_edge.as_str().into()),
             ("taskbar_align", self.taskbar_align.as_str().into()),
             ("taskbar_locked", yes_no(self.taskbar_locked)),
@@ -669,6 +704,16 @@ impl PanelConf {
             ("minos_transparent", yes_no(self.minos_transparent)),
             ("minos_opacity", self.minos_opacity.to_string()),
         ]
+    }
+
+    /// The side of a window its buttons are on.
+    pub fn buttons(&self) -> ButtonSide {
+        self.window_buttons.unwrap_or(self.layout.buttons())
+    }
+
+    /// The buttons go to `side`. The layout's own side is not kept as a choice, so another layout still brings its own.
+    pub fn set_buttons(&mut self, side: ButtonSide) {
+        self.window_buttons = (side != self.layout.buttons()).then_some(side);
     }
 
     /// A whole file with every setting in it, for a place that has none (a new account's). To change a file, `save`.
@@ -799,6 +844,7 @@ mod tests {
     fn round_trips() {
         let c = PanelConf {
             layout: DesktopLayout::Windows,
+            window_buttons: Some(ButtonSide::Left),
             taskbar_edge: TaskbarEdge::Left,
             taskbar_align: TaskbarAlign::Start,
             taskbar_locked: false,
@@ -952,6 +998,26 @@ mod tests {
     fn each_layout_names_its_trash_in_its_own_words() {
         assert_eq!((DesktopLayout::MacOs.trash_name(), DesktopLayout::MacOs.empty_trash_label()), ("Trash", "Empty Trash"));
         assert_eq!((DesktopLayout::Windows.trash_name(), DesktopLayout::Windows.empty_trash_label()), ("Recycle Bin", "Empty Recycle Bin"));
+    }
+
+    /// YGG-749: left in the macOS-style layout and right in the Windows-style one, on a computer whose file has no such key too,
+    /// until a side is chosen.
+    #[test]
+    fn the_window_buttons_are_on_the_layouts_side_until_one_is_chosen() {
+        use ButtonSide::{Left, Right};
+        let side = |text: &str| PanelConf::parse(text).buttons();
+        assert_eq!((side(""), side("layout = macos\n"), side("layout = windows\n")), (Left, Left, Right));
+        assert_eq!((side("window_buttons = right\n"), side("layout = windows\nwindow_buttons = left\n")), (Right, Left));
+        assert_eq!((side("window_buttons = auto\n"), side("layout = windows\nwindow_buttons = top\n")), (Left, Right));
+        let mut c = PanelConf::default();
+        c.set_buttons(Right);
+        assert_eq!(c.window_buttons, Some(Right));
+        assert_eq!(PanelConf::parse(&c.to_text()), c);
+        c.set_buttons(Left);
+        assert_eq!(c.window_buttons, None, "the layout's own side is no choice");
+        c.layout = DesktopLayout::Windows;
+        assert_eq!(c.buttons(), Right);
+        assert_eq!(PanelConf::parse(&c.to_text()), c);
     }
 
     #[test]

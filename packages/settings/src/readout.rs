@@ -190,6 +190,7 @@ impl Window {
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: side, right: side, top: 6, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    chrome::strip_start(ui, &pal);
                     ui.label(RichText::new(self.kind.title()).size(16.0).strong());
                     chrome::strip_end(ui, &pal);
                 });

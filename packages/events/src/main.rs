@@ -391,6 +391,7 @@ impl eframe::App for App {
 
         egui::Panel::top("strip").frame(egui::Frame::new().fill(pal.strip).inner_margin(Margin::symmetric(12, 4))).show(ui, |ui| {
             ui.horizontal(|ui| {
+                chrome::strip_start(ui, &pal);
                 ui.label(RichText::new("Event Viewer").strong().size(14.0));
                 ui.label(RichText::new(if self.demo.is_some() { "made-up entries" } else { "this computer" }).size(12.0).color(pal.dim));
                 chrome::strip_end(ui, &pal);

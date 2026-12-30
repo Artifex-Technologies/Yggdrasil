@@ -98,16 +98,17 @@ impl<A: eframe::App> Window<A> {
         panic!("{name} stays open, with the keyboard at {:?}", self.at());
     }
 
-    /// Nothing that can be pressed or typed into stands nearer to the window's sides than `margin`, and something reaches as far at each.
+    /// Nothing that can be pressed or typed into stands nearer to the window's sides than `margin`, and something reaches as far at
+    /// the left. (The window buttons have a place of their own there, whatever the margin.)
     pub fn margins(&self, margin: f64) {
         let of = |n: &Node| (n.bounds(), n.label().unwrap_or_default().to_string());
         let all: Vec<_> = self.nodes().filter(|n| n.supports_action(Action::Click) && n.role() != Role::Label).map(of).collect();
-        let all: Vec<_> = all.into_iter().filter_map(|(at, name)| Some((at?.x0, f64::from(self.size.x) - at?.x1, name))).collect();
+        let own = |name: &str| !["Close", "Minimize", "Maximize", "Restore"].contains(&name);
+        let all: Vec<_> =
+            all.into_iter().filter(|n| own(&n.1)).filter_map(|(at, name)| Some((at?.x0, f64::from(self.size.x) - at?.x1, name))).collect();
         let nearest = |side: fn(&(f64, f64, String)) -> f64| all.iter().map(side).fold(f64::INFINITY, f64::min);
         let (left, right) = (nearest(|n| n.0), nearest(|n| n.1));
-        // (the red light can be pressed up to 2 points from the end of its strip)
-        let at = |side: f64, most: f64| side >= margin - 0.5 && side <= margin + most;
-        assert!(at(left, 0.5) && at(right, 2.5), "{left} left, {right} right, not {margin}: {all:?}");
+        assert!((left - margin).abs() <= 0.5 && right >= margin - 0.5, "{left} left, {right} right, not {margin}: {all:?}");
     }
 
     /// Everything that can be pressed or typed into has a name, no two of them the same one.

@@ -592,6 +592,7 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 14, right: 14, top: 6, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    chrome::strip_start(ui, &pal);
                     ui.label(RichText::new("2048").size(18.0).strong().color(pal.text));
                     chrome::strip_end(ui, &pal);
                 });

@@ -387,7 +387,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   each a card with a small picture of it (`yggdrasil_ui::widgets::layout_choice`, drawn, no image files; the installer's
   Appearance page has the same cards). A click writes `layout` to panel.conf and the panel changes over at once, and runs
   `ygg-theme buttons` for the window buttons GTK programs draw ([THEME.md](THEME.md#window-buttons)); while a GTK program is
-  open, a line under the cards says "Some programs that are already open change when they are next started." To the
+  open, a line under the cards says "Some programs that are already open change when they are next started." Under the cards
+  **Window buttons** (YGG-749) puts Close, Minimize and Maximize at the Left or the Right of every window (`window_buttons` in
+  panel.conf: `left`, `right`, or `auto` for the layout's own side, left in the macOS-style one and right in the Windows-style
+  one; choosing the layout's own side writes `auto`). To the
   right of the two cards is the **Tiling** switch (`tiling_card`), the same in both layouts: on writes `default = tiling` to
   workspaces.conf, off writes `default = standard`, and the exceptions for workspaces 1 to 4 stay as they are. While
   "Ask each time" is chosen (on the Workspaces page, which shows the same setting) the card says so and the switch is off.

@@ -2,9 +2,10 @@
 //! desktop's layout (Settings > Appearance > Layout): traffic lights in the macOS-style one, Windows 11's glyphs in the
 //! Windows-style one, both as Yggdrasil's own apps draw them (yggdrasil-ui's `chrome`). Only a stylesheet can say it, so the
 //! rules (buttons/*.css) are a part of its own in ~/.config/gtk-3.0/gtk.css and gtk-4.0/gtk.css, between two marks. High
-//! contrast (Settings > Accessibility) adds its own rules.
+//! contrast (Settings > Accessibility) adds its own rules. Which buttons there are and on which side is a setting of GTK's and
+//! GNOME's own (`arranged`): it follows Settings > Appearance > Layout > Window buttons.
 //!
-//! `ygg-theme buttons` writes that part and nothing else: Settings runs it when the layout or high contrast changes, the
+//! `ygg-theme buttons` writes that part and that setting, and nothing else: Settings runs it when the layout or high contrast changes, the
 //! session before it starts any program (so an account from before this gets it at its first sign-in). A program reads its
 //! stylesheet once, when it starts.
 
@@ -12,7 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use yggdrasil_conf::{DesktopLayout, PanelConf};
+use yggdrasil_conf::{ButtonSide, DesktopLayout, PanelConf};
 
 const BEGIN: &str = "/* --- window buttons, written by ygg-theme --- */\n";
 const END: &str = "/* --- end of the window buttons --- */\n";
@@ -39,6 +40,24 @@ pub fn part(ver: &str, layout: DesktopLayout, high_contrast: bool) -> String {
 pub fn chosen(ver: &str) -> String {
     let c = PanelConf::load();
     part(ver, c.layout, c.high_contrast)
+}
+
+/// GTK's words for a title bar (`gtk-decoration-layout`, GNOME's `button-layout`: what is at the left, a colon, what is at the
+/// right) with the three buttons on `side`, in the order Yggdrasil's own windows have them. What else it names (an icon, a
+/// menu) goes to the other end. None when it is an arrangement of the person's own: other buttons, or another order.
+pub fn arranged(now: &str, side: ButtonSide) -> Option<String> {
+    const LEFT: &str = "close,minimize,maximize";
+    const RIGHT: &str = "minimize,maximize,close";
+    let (l, r) = now.split_once(':')?;
+    let ours = |s: &str| s == LEFT || s == RIGHT;
+    let other = if ours(l) { r } else { ours(r).then_some(l)? };
+    if other.split(',').any(|b| ["minimize", "maximize", "close"].contains(&b)) {
+        return None;
+    }
+    Some(match side {
+        ButtonSide::Left => format!("{LEFT}:{other}"),
+        ButtonSide::Right => format!("{other}:{RIGHT}"),
+    })
 }
 
 fn find(text: &[u8], what: &str) -> Option<usize> {
@@ -129,4 +148,27 @@ pub fn write(config: &Path) -> Vec<String> {
         }
     }
     left
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// YGG-749: from one side to the other and back, whatever stands at the other end; an arrangement of the person's own stays.
+    #[test]
+    fn the_buttons_go_to_the_side_and_an_own_arrangement_stays() {
+        use ButtonSide::{Left, Right};
+        for (right, left) in [
+            (":minimize,maximize,close", "close,minimize,maximize:"),
+            ("appmenu:minimize,maximize,close", "close,minimize,maximize:appmenu"),
+            ("icon,menu:minimize,maximize,close", "close,minimize,maximize:icon,menu"),
+        ] {
+            for now in [right, left] {
+                assert_eq!((arranged(now, Left).as_deref(), arranged(now, Right).as_deref()), (Some(left), Some(right)), "{now}");
+            }
+        }
+        for own in ["", "close", ":close", "appmenu:close", "close:minimize,maximize", ":minimize,close", "close:minimize,maximize,close"] {
+            assert_eq!((arranged(own, Left), arranged(own, Right)), (None, None), "{own}");
+        }
+    }
 }

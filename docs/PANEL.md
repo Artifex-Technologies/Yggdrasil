@@ -450,7 +450,7 @@ small picture of each layout, or the installer's Appearance page for the new acc
 default. Settings then has a **Taskbar** page in the place of Top bar and dock (never both): Position (Bottom, Left, Right,
 Top), Alignment (Left or Centre on a bottom or top taskbar, Top or Centre on a side one), Lock the taskbar, Auto-hide and its
 background; the taskbar's own menu opens it (Taskbar settings). The choices are kept in `~/.config/yggdrasil/panel.conf`
-(yggdrasil-conf): `layout = macos | windows`, `taskbar_edge = bottom | left | right | top`, `taskbar_align = start | center`,
+(yggdrasil-conf): `layout = macos | windows`, `window_buttons = auto | left | right`, `taskbar_edge = bottom | left | right | top`, `taskbar_align = start | center`,
 `taskbar_locked` (yes by default) and `taskbar_autohide` (no by default), and the panel follows the file as it is written, so a
 choice in Settings changes the desktop at once. In the Windows-style layout there is no top bar
 and no dock: one taskbar along an edge of the main display (`packages/panel/src/taskbar.rs`), in Yggdrasil's look (the dock's
@@ -474,7 +474,7 @@ size.
   settings and the notification centre open beside the taskbar at the button they came from (`taskbar::Hang`), kept on the screen; the start menu of a
   centred taskbar in the middle, as Windows 11's.
 - **Windows 11's window buttons.** In this layout Yggdrasil's own apps draw Windows 11's minimize, maximize (restore while
-  maximized) and close in the top right corner of their title strip instead of the traffic lights (`yggdrasil-ui`'s `chrome`),
+  maximized) and close in the top right corner of their title strip (or the left one: Window buttons, under the layouts) instead of the traffic lights (`yggdrasil-ui`'s `chrome`),
   and so does the compositor for the programs it decorates ([COMPOSITOR.md](COMPOSITOR.md)); open windows change with the choice
   at once.
 - **In front of every window**, and it reserves its thickness: a maximized window stops at it. Over a full-screen window it steps
