@@ -41,7 +41,7 @@ used: a click or the wheel hides it, and the next key brings it back from the op
 only Enter or Space does, as a click on the title does. The titles are one row, so ↑ and ↓ do nothing; what is inside a section
 (the tiles, sliders and buttons) is still reached with the mouse only, but for the carets of long texts and the buttons of a
 question in Notifications ([NOTIFICATIONS.md](NOTIFICATIONS.md)) and the button in Stats: ↓ goes to it, ↑ or Tab back to the
-title, Enter or Space presses it. A screen reader follows the focus: the titles are the
+title, Enter or Space presses it. In Today a letter goes straight into the reminders' field ("Reminders"). A screen reader follows the focus: the titles are the
 bar's buttons "Fylgja, Controls" to "Fylgja, Power" (`packages/panel/src/a11y.rs`), and the one with the ring has the reader's
 focus. Nothing runs or redraws while no key is pressed.
 
@@ -60,11 +60,36 @@ of its own: `yggdrasil-clipboard` (Super+V), see [packages/clipboard/README.md](
 | Section | State |
 | --- | --- |
 | Controls | Built: tiles for Wi-Fi (tap = radio on/off, chevron = Settings), Bluetooth (same), Audio (tap = mute, chevron = a drop-down list of outputs over the card, shown only when there is an output), Night Light (tap = on/off, chevron = a drop-down under the tile with the temperature, 1,500-5,500 K, on a slider painted in the colours it gives, and a Night Light settings button that opens Settings > Displays, where the schedule and the gradual fade are; the icon is the one omarchy-nightlight shows, Material Design Icons' theme-light-dark; see below) and Dark mode; the master volume bar (click a point or drag to set the level; the app sliders drag too) with a caret, shown only while an app is playing sound, that drops down a mixer (every app playing sound, each with its own slider); and a now-playing card (left out, so the card gets shorter, when nothing is playing) with the cover (the browser's video thumbnail when the browser gives one), title, artist, buttons and progress |
-| Today | Built: time with seconds, full date, number of open windows |
+| Today | Built: time with seconds, full date, number of open windows, and reminders (see "Reminders") |
 | Stats | Built: ring gauges for CPU (name, clock, process count), GPU (name, load, clock, VRAM used / total) and RAM (used / total, free); under them the disk (name, used / total), network speed now (down, up) and uptime; on the right the top apps by CPU or RAM (a switch), and an internet speed test; along the bottom a button that opens Task Manager and closes Fylgja (only when Task Manager is installed; by the mouse, with Down and Enter, or by a screen reader). Read once a second only while Stats is showing. The speed test runs only when its button is pressed: it downloads about 40 MB and uploads about 15 MB against Cloudflare's speed servers (`speed.cloudflare.com`) with `curl` |
 | Notifications | Built: grouped by app, newest group first; open a group to list them, click one to go to the app, a caret opens a long text out to all of it and a question that waits has its buttons (Allow / Deny), by the mouse or with Down, the arrows and Enter, Clear all (see NOTIFICATIONS.md). Replaced the old Apps section |
 | Wallpaper | Built: thumbnails of the pictures on offer (the built-in ones and folders of my own), the one in use marked, click to apply (the panel draws the wallpaper itself and keeps the chosen picture's path in `~/.config/yggdrasil/wallpaper`; no KDE tool), pages; folders of my own added and removed; a slideshow (see below) |
 | Power | Built: Lock, Sleep, Hibernate (when the machine can), Restart, Shut down |
+
+## Reminders
+
+Today has a field for quick reminders (YGG-694, `packages/panel/src/reminders.rs`). A line such as "call mom 6pm" or "tomorrow 15:00
+dentist" is understood while it is typed, and what was understood stands under the field ("Tomorrow, 15:00: dentist") before Enter
+or Add keeps it. A line without a time, or with one that has passed, is not kept; the words under the field say what is missing.
+
+- **Times**: `6pm`, `6:30 pm`, `18:00`, `at 6`, `noon`, `midnight`, `tonight`, `tomorrow evening`, `in the morning`, `in 20 minutes`,
+  `in half an hour`, `in 2 days`. A time without a day is the next one the clock shows; "at 6" beside a day is the afternoon's from
+  1 to 6 and the morning's from 7 on; a day without a time is 9:00. With a 24-hour clock "6:30" is the morning's.
+- **Days**: `today`, `tomorrow`, `Friday`, `next Friday` (never today), `January 5`, `5 Jan 2027`, `on the 5th`, `2027-01-05`, `next
+  week`, `next month`. The first day and the first time in the line count, the rest is the text. The words are English.
+- **The list** under the field shows five at a time, the next one first. A click on one puts it into the field to be changed, its x
+  removes it. With the keyboard: a letter or Down goes to the field, Down on to the list, Enter changes one, Delete removes it,
+  Escape empties the field, then leaves it.
+- **At its time** a reminder is a notification with Done and In 10 minutes that stays until it is answered. With Do not disturb or
+  over a full-screen window nothing pops up: it waits in the list of notifications, with its buttons. Muting "Reminders" in
+  Settings > Notifications works as for an app. One whose time passed while the computer slept or was off is told of once, right
+  after, with the time that it was for.
+- They are in `~/.local/state/yggdrasil/reminders.json`, readable by this account only, and go nowhere else. Nothing looks at them in
+  between: the clock's timer in the panel is set to the first of them. A reminder is a moment, not a time on the wall: in another
+  time zone it comes at the same moment.
+
+Proof: the tests in `reminders.rs` (about 60 lines and what they mean, keeping, changing, removing, a file that is broken or cannot be
+written) and `a_reminder_is_told_of_once_and_typed_in_the_notch` in packages/compositor/tests/apps.rs.
 
 ## What is playing
 

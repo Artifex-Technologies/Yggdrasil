@@ -2346,7 +2346,7 @@ pub struct ReplyLook {
 
 impl ReplyLook {
     /// On a pop-up, which is black whatever the style.
-    fn on_toast() -> ReplyLook {
+    pub fn on_toast() -> ReplyLook {
         ReplyLook {
             ink: WHITE,
             dim: dim(),
@@ -2366,6 +2366,17 @@ impl ReplyLook {
     }
 }
 
+/// A field of one line, and the button behind it.
+pub struct Field<'a> {
+    pub text: &'a str,
+    /// The grey text while nothing is typed.
+    pub hint: &'a str,
+    pub typing: bool,
+    pub button: &'a str,
+    /// The button does something now: it is in the accent.
+    pub ready: bool,
+}
+
 /// The reply field of `n` from `at`, with its Send ending at `right`: where the two are. `lit`: whether the pointer is on the field
 /// (0) or on Send (1); `focus`: the keyboard is on the field, whose outline is in the accent then and while it is typed into.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale and fonts, then what to draw, where, its look and state
@@ -2375,15 +2386,31 @@ fn paint_reply(
     fonts: &Fonts,
     n: &Notif,
     reply: Option<&Reply>,
-    (x, y): (f32, f32),
+    at: (f32, f32),
     right: f32,
     look: &ReplyLook,
     lit: impl Fn(usize, Rect) -> bool,
     focus: bool,
 ) -> [Rect; 2] {
     let (text, typing) = reply.filter(|r| r.id == n.id).map_or(("", false), |r| (r.text.as_str(), r.typing));
-    let send = "Send";
-    let sw = paint::text_width(&fonts.bold, 11.5 * s, send) / s + 24.0;
+    let field = Field { text, hint: n.reply_hint(), typing, button: "Send", ready: reply_text(text).is_some() };
+    paint_field(pix, s, fonts, &field, at, right, look, lit, focus)
+}
+
+/// `paint_reply` for any field.
+#[allow(clippy::too_many_arguments)] // the same
+pub fn paint_field(
+    pix: &mut Pixmap,
+    s: f32,
+    fonts: &Fonts,
+    &Field { text, hint, typing, button, ready }: &Field,
+    (x, y): (f32, f32),
+    right: f32,
+    look: &ReplyLook,
+    lit: impl Fn(usize, Rect) -> bool,
+    focus: bool,
+) -> [Rect; 2] {
+    let sw = paint::text_width(&fonts.bold, 11.5 * s, button) / s + 24.0;
     let f = (x, y, right - x - sw - 8.0, 26.0);
     let b = (right - sw, y, sw, 26.0);
     let outline = |pix: &mut Pixmap, r: Rect, c: Rgba| {
@@ -2397,7 +2424,7 @@ fn paint_reply(
     let inner = (f.2 - 24.0) * s;
     let mut caret_x = f.0 + 12.0;
     let (words, ink) = if text.is_empty() {
-        (fit(&fonts.regular, 11.5 * s, n.reply_hint(), inner), look.dim)
+        (fit(&fonts.regular, 11.5 * s, hint, inner), look.dim)
     } else {
         (tail_fit(&fonts.regular, 11.5 * s, text, inner), look.ink)
     };
@@ -2409,14 +2436,13 @@ fn paint_reply(
     if typing {
         paint::fill_rounded(pix, caret_x * s, (f.1 + 6.0) * s, (1.5 * s).max(1.0), 14.0 * s, 0.0, look.accent);
     }
-    let ready = reply_text(text).is_some();
     let ground = if ready { look.accent } else { look.send[usize::from(lit(1, b))] };
     paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 13.0 * s, ground);
     if let Some(c) = look.line.filter(|_| !ready && paint::high_contrast()) {
         outline(pix, b, c);
     }
     let ink = if ready { look.on_accent } else { look.dim };
-    paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, ink, send);
+    paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, ink, button);
     [f, b]
 }
 
@@ -2841,16 +2867,21 @@ impl Reply {
     /// A key typed into the field: Backspace takes the last character away, other text is added (up to `MAX_REPLY`
     /// characters). Enter and Escape are the caller's (send, leave). Whether the text changed.
     pub fn type_key(&mut self, key: u32, typed: &str) -> bool {
-        if key == 14 {
-            return self.text.pop().is_some();
-        }
-        let chars: String = typed.chars().filter(|c| !c.is_control()).collect();
-        if chars.is_empty() || self.text.chars().count() + chars.chars().count() > MAX_REPLY {
-            return false;
-        }
-        self.text.push_str(&chars);
-        true
+        type_into(&mut self.text, key, typed, MAX_REPLY)
     }
+}
+
+/// `Reply::type_key` for any field of one line that takes `most` characters.
+pub fn type_into(text: &mut String, key: u32, typed: &str, most: usize) -> bool {
+    if key == 14 {
+        return text.pop().is_some();
+    }
+    let chars: String = typed.chars().filter(|c| !c.is_control()).collect();
+    if chars.is_empty() || text.chars().count() + chars.chars().count() > most {
+        return false;
+    }
+    text.push_str(&chars);
+    true
 }
 
 /// The end of `text` that fits in `max` physical pixels (a field shows the end of what is typed, where the caret is).
