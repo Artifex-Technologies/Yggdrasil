@@ -24,11 +24,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::fileops::Progress;
-use crate::hidden;
+use crate::fileops::{self, Progress};
+use crate::flush::Drive;
+use crate::hidden::{self, Draft};
 use crate::listing::Entry;
 
 /// Extensions treated as archives. Office files (docx, xlsx) are zip inside but are documents to
@@ -1130,6 +1131,25 @@ impl Format {
     }
 }
 
+/// Makes the archive `name` of `sources` in `dir`, or the next free name of its kind, once it is whole: which one. On a drive that can
+/// be pulled out it is made when it is on it.
+pub fn make(
+    dir: &Path,
+    name: &str,
+    sources: &[PathBuf],
+    format: Format,
+    drive: Arc<dyn Drive>,
+    on: &mut dyn FnMut(u8),
+) -> Result<PathBuf, String> {
+    let place = drive.place(dir);
+    let draft = Draft::new(fileops::candidates(dir, name)).map_err(|e| fileops::reason(&e))?;
+    if let Err(e) = create(draft.path(), sources, format, on) {
+        return Err(draft.unnamed(e));
+    }
+    let made = draft.place(fileops::candidates(dir, name)).map_err(|e| fileops::reason(&e))?;
+    fileops::write_out(place, &Progress::default(), drive).map(|()| made)
+}
+
 /// Compress `sources` (which must share one parent folder) into `dest_archive`. Names inside the
 /// archive are relative to that parent, so no absolute paths leak into it. `on` hears the percentage done as it rises.
 pub fn create(dest_archive: &Path, sources: &[PathBuf], format: Format, on: &mut dyn FnMut(u8)) -> Result<(), String> {
@@ -1148,7 +1168,6 @@ pub fn create(dest_archive: &Path, sources: &[PathBuf], format: Format, on: &mut
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::Arc;
 
     const ZIP: &str = include_str!("../tests/fixtures/7z_list_zip.txt");
     const SEVENZ: &str = include_str!("../tests/fixtures/7z_list_7z.txt");

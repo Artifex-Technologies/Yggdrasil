@@ -120,17 +120,40 @@ pub(crate) fn sync(what: What, at: &File) -> io::Result<()> {
     }
 }
 
-/// Whether an open file is in a folder that a program keeps (FUSE), and not on a drive of its own (NTFS through ntfs-3g).
-pub(crate) fn kept_by_a_program(at: &File) -> io::Result<bool> {
+/// What kind of file system an open file is on.
+fn file_system(at: &File) -> io::Result<libc::__fsword_t> {
     let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: a descriptor that is held open; `s` is read only when fstatfs has filled it
-    let kind = unsafe {
+    unsafe {
         if libc::fstatfs(at.as_raw_fd(), s.as_mut_ptr()) != 0 {
             return Err(io::Error::last_os_error());
         }
-        s.assume_init().f_type
-    };
-    Ok(kind == libc::FUSE_SUPER_MAGIC && libc::major(at.metadata()?.dev()) == 0)
+        Ok(s.assume_init().f_type)
+    }
+}
+
+/// Whether an open file is in a folder that a program keeps (FUSE), and not on a drive of its own (NTFS through ntfs-3g).
+pub(crate) fn kept_by_a_program(at: &File) -> io::Result<bool> {
+    Ok(file_system(at)? == libc::FUSE_SUPER_MAGIC && libc::major(at.metadata()?.dev()) == 0)
+}
+
+/// Whether the drive that an open file or folder is on keeps rights. On a stick from Windows everything has the same ones.
+pub(crate) fn keeps_rights(at: &File) -> bool {
+    const EXFAT: libc::__fsword_t = 0x2011_bab0;
+    const NTFS3: libc::__fsword_t = 0x7366_746e;
+    match file_system(at) {
+        Ok(libc::MSDOS_SUPER_MAGIC | EXFAT | NTFS3) | Err(_) => false,
+        // ntfs-3g has a drive of its own
+        Ok(libc::FUSE_SUPER_MAGIC) => kept_by_a_program(at).unwrap_or(false),
+        Ok(_) => true,
+    }
+}
+
+/// Gives the new file `to` what is in `from` without copying it: both then stand on the same place on the drive until one of them is
+/// changed (btrfs, XFS). False where that cannot be, and nothing has happened.
+pub(crate) fn share(from: &File, to: &File) -> bool {
+    // SAFETY: two descriptors that are held open
+    unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) == 0 }
 }
 
 /// Has the disks at `tops` write out, for a folder that a program keeps: it has everything now, and wrote it to one of them, of which
@@ -179,7 +202,17 @@ pub(crate) fn kind_in(mountinfo: &str, dir: &Path, disks: &dyn Fn() -> Vec<place
     if mount.source.starts_with("/dev/") && disks().iter().any(|d| d.ejectable() && holds(d)) {
         return Kind::Removable;
     }
-    Kind::Fixed
+    // an encrypted folder (gocryptfs, CryFS) goes with the drive that its files are on
+    let kept_at = places::unescape_mount(mount.source.strip_prefix("cryfs@").unwrap_or(mount.source));
+    if !mount.fstype.starts_with("fuse.") || !kept_at.starts_with('/') {
+        return Kind::Fixed;
+    }
+    // without its own line, so that this comes to an end
+    let others: Vec<&str> = mountinfo.lines().filter(|l| places::mounts(l).all(|m| m.point != mount.point)).collect();
+    match kind_in(&others.join("\n"), Path::new(&kept_at), disks) {
+        Kind::Removable => Kind::Removable,
+        _ => Kind::Fixed,
+    }
 }
 
 /// Runs `flush` on a thread of its own and waits for it. None when `gave_up` says so before it is done: that thread then stays
@@ -217,6 +250,20 @@ mod tests {
 48 23 0:53 / /home/u/Odd rw shared:28 - fuse odd rw\n\
 49 23 0:54 / /home/u/Host rw shared:29 - fuse.sshfs host:/x rw\n";
 
+    /// YGG-575: an encrypted folder is as safe as the drive its files are on.
+    #[test]
+    fn an_encrypted_folder_on_a_stick_goes_with_the_stick() {
+        let disks = || places::parse_lsblk(LSBLK, &|_| None);
+        let kind = |line: &str, p: &str| kind_in(&format!("{MOUNTS}{line}\n"), Path::new(p), &disks);
+        let gocryptfs = "60 22 0:60 / /home/u/Open rw shared:30 - fuse.gocryptfs /run/media/u/MY\\040STICK/safe rw";
+        let cryfs = "60 22 0:60 / /home/u/Open rw shared:30 - fuse.cryfs cryfs@/run/media/u/MY\\040STICK/safe rw";
+        assert_eq!(kind(gocryptfs, "/home/u/Open/letters"), Kind::Removable);
+        assert_eq!(kind(cryfs, "/home/u/Open"), Kind::Removable);
+        // a folder that is said to be in itself, and one on a server
+        assert_eq!(kind("60 22 0:60 / /home/u/Open rw - fuse.gocryptfs /home/u/Open/x rw", "/home/u/Open"), Kind::Fixed);
+        assert_eq!(kind("60 22 0:60 / /home/u/Open rw - fuse.gocryptfs /home/u/Server/x rw", "/home/u/Open"), Kind::Fixed);
+    }
+
     const LSBLK: &str = r#"{"blockdevices":[
       {"name":"nvme0n1","type":"disk","size":9,"rm":false,"children":[{"name":"nvme0n1p2","size":9,"mountpoints":["/home","/"]}]},
       {"name":"sda","type":"disk","size":9,"rm":false,"tran":"sata","children":[{"name":"sda1","size":9,"mountpoints":["/mnt/data"]}]},
@@ -238,7 +285,8 @@ mod tests {
             assert_eq!(kind_in(MOUNTS, Path::new(far), &no_disks), Kind::Far, "{far}");
         }
         // kept by a program, but on this computer: a move there deletes too
-        for local in ["/home/u/Vault/letters", "/home/u/Pool", "/home/u/Odd"] {
+        assert_eq!(kind("/home/u/Vault/letters"), Kind::Fixed);
+        for local in ["/home/u/Pool", "/home/u/Odd"] {
             assert_eq!(kind_in(MOUNTS, Path::new(local), &no_disks), Kind::Fixed, "{local}");
         }
         assert_eq!(kind_in(MOUNTS, Path::new("/tmp"), &no_disks), Kind::Fixed);
