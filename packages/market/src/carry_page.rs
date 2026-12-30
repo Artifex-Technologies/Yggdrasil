@@ -185,14 +185,18 @@ impl App {
             let Some(parent) = catalog::parent_of(&self.apps, &self.apps[i]) else { continue };
             if self.installed.has_own(&self.apps[parent]) {
                 self.run_job(ctx, i, install::Op::Install);
-            } else if self
-                .job_snapshot(&self.apps[parent].id)
-                .is_some_and(|j| !matches!(j.status, install::Status::Failed(_) | install::Status::Cancelled))
+            } else if self.cautions.contains(&self.apps[parent].id)
+                || self
+                    .job_snapshot(&self.apps[parent].id)
+                    .is_some_and(|j| !matches!(j.status, install::Status::Failed(_) | install::Status::Cancelled))
             {
                 self.carry.add_ons.push(id);
             }
         }
-        let working = !self.carry.add_ons.is_empty() || self.jobs.iter().any(|j| j.lock().is_ok_and(|j| j.status.active()));
+        // (an app whose caution waits for an answer may become a job)
+        let working = !self.carry.add_ons.is_empty()
+            || !self.cautions.is_empty()
+            || self.jobs.iter().any(|j| j.lock().is_ok_and(|j| j.status.active()));
         if working || self.busy.contains(REST) {
             return;
         }

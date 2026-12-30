@@ -51,6 +51,10 @@ to gtk-launch, and it names a `.desktop` file.
 link that lists everything of that publisher's in the catalogs, and a search for the name finds them. Without one the page names
 the catalog the app is in, as before; a catalog someone added cannot name a publisher (it could claim another maker's name).
 
+`caution` (the operating system's catalog only) is what someone should know before the app is installed, in a sentence or two:
+that it reports how it is used, for example. The app's page shows it on an amber panel, and every first install asks with the same
+words, wherever it was started: in a list, on the page or from a list of apps taken along. Installing again and updates do not ask.
+
 `addon_of` (the operating system's catalog only) makes an entry an add-on of another one: `"addon_of": "krita"` names the
 parent's `id`. In everything else it is an ordinary entry, with its own `source`, `editions`, `reviewed` and, when it has
 something to start, `launch`. The parent has to be an entry of the same catalog that this edition lists and that is not an
