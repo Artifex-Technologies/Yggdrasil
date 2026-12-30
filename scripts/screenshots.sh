@@ -43,6 +43,8 @@ SIZE=1920x1080
 # shot NAME MACHINE KIND ARGS...
 #   settings PAGE FIXTURE [SCROLL]   yggdrasil-settings PAGE with packages/settings/tests/fixtures/FIXTURE.json (scrolled SCROLL px)
 #   app PROGRAM [ARGS...]            one of target/debug's programs as a window
+#   agora PAGE                       Agora on PAGE (AGORA_PAGE) of a made-up system: its catalog and what is installed there are in
+#                                    tests/screenshots/agora (`app agora` shows the catalog of the system the script runs on)
 #   panel desktop|plain|start|calendar|fylgja N   the panel alone (with or without made-up notifications), its start menu,
 #                                    calendar, or Fylgja on section N
 #   panel taskbar EDGE [start|quick|centre-dnd|centre-focus]   the Windows-style layout: the taskbar on EDGE (unlocked), with its
@@ -181,6 +183,7 @@ shots() {
     shot sarina-notes                   desktop app yggdrasil-sarina --demo notes
     shot sarina-notes-light             desktop app yggdrasil-sarina --demo notes
     shot marketplace                    desktop app agora
+    shot marketplace-addons             desktop agora detail:paint-studio
     shot calculator                     desktop app yggdrasil-calculator
     shot pictures                       desktop app yggdrasil-pictures "/home/example/Pictures/Evening hills.png"
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
@@ -438,6 +441,12 @@ EOF
             [ "${prog##*/}" != yggdrasil-taskmanager ] || lib=(LD_LIBRARY_PATH="$work/lib")
             env "${lib[@]}" "$prog" "$@" > "$work/$name.log" 2>&1 &
             app=$! ;;
+        agora)
+            # a sandbox in the sandbox: only this window has the made-up system's integration file and pacman
+            bwrap --dev-bind / / --ro-bind "$data/agora/integrations" /usr/share/yggdrasil/integrations \
+                --setenv PATH "$data/agora/bin:$PATH" --setenv AGORA_PAGE "$1" --die-with-parent \
+                "$target/debug/agora" > "$work/$name.log" 2>&1 &
+            app=$! ;;
         panel)
             case "$1" in
             desktop) notifications ;;
@@ -490,7 +499,7 @@ EOF
             /usr/bin/ghostty > "$work/$name.log" 2>&1 &
             app=$! ;;
         esac
-        if [ "$kind" = settings ] || [ "$kind" = app ] || [ "$kind" = term ]; then
+        if [ "$kind" = settings ] || [ "$kind" = app ] || [ "$kind" = agora ] || [ "$kind" = term ]; then
             for i in $(seq 300); do [ -n "$(ctl windows)" ] && break; kill -0 "$app" 2>/dev/null || break; pause 0.1; done
             [ -n "$(ctl windows)" ] || { echo "screenshots: $name opened no window:"; tail -20 "$work/$name.log"; return 1; }
         elif [ "$kind" = lock ]; then
@@ -527,7 +536,7 @@ EOF
             ctl key Return > /dev/null
             wait "$app" 2>/dev/null || true
             [ "$(ctl lock | head -1)" = unlocked ] || { echo "screenshots: the lock screen did not unlock" >&2; return 1; } ;;
-        settings | app | term)
+        settings | app | agora | term)
             kill "$app" 2>/dev/null; wait "$app" 2>/dev/null || true
             for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done
             if [[ $name == *-windows* ]]; then

@@ -60,6 +60,8 @@ add-on itself; an add-on whose parent is not there is never listed. How add-ons 
 An add-on is an optional package of an app: more brushes for a painting program, a set of tools for an assistant. It is
 found on its app's page, not in the lists.
 
+![An app's page with its add-ons: one installed, one with Open, one with Get (a made-up catalog)](../assets/screenshots/marketplace-addons.png)
+
 - **Hidden until the app is installed.** An add-on is in no list while its parent is not installed: not on Discover or its
   featured cards, in the tabs, in Categories (it is not counted either), on a sub-category's or a publisher's page, in the
   search results, or under "Recommended with". With the parent installed it is listed like any app. One rule decides
@@ -107,8 +109,11 @@ again starts at the step it stopped at; a removal that failed or was cancelled p
 not; the removal's first step passes `pkg-root`'s own check).
 
 ## Known limitations
-Plugins from the Omarchy registry are not installed (the ones wanted were rewritten in Rust, above). No ratings, no pin to the start menu from an app's page, and searches are not remembered. (Pin to dock is on an installed app's page when it has a menu
+Plugins from the Omarchy registry are not installed (see "Sources"). There are no ratings, and an app's page has no pin to the start menu. (Pin to dock is there for an installed app with a menu
 entry; `yggdrasil_conf::dock`, which the panel re-reads within a second.)
+
+## Earlier searches
+The search field shows the last five searches while it is empty and in use, with a way to clear them. The last eight are kept in `~/.local/state/yggdrasil/agora-searches`, on this computer only.
 
 ## Descriptions and screenshots
 An app's page can show a fuller description, screenshots, the licence, the maker and the website. The data is AppStream, the standard store metadata:
@@ -194,8 +199,8 @@ the packages' names are the title. Tested in `packages/market/src/again.rs` and 
 and that was killed; missing and damaged notes; a full update, an install that began with one, a removal of several things, a
 component and yay, each ended in every step; a cancel; an Agora that is killed in the middle of a job; the cards and their Retry.
 
-## Editions: Labyrinth and LykanOS
-The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)). The integration's `edition`, else `/etc/os-release` `ID=`, picks the edition (`AGORA_EDITION=lykanos` tries the other one). An app in the catalog can carry `"editions": ["lykanos"]` and is then listed only there; no `editions` means both. LykanOS's `ID=` is `lykanos`, and that is the name both catalogs use for it. An add-on (above) takes `editions` like any entry, so an app can have add-ons that only one edition lists. LykanOS-only today: Ghidra and reverse engineering, Wireshark. Tools only LykanOS lists, such as Argus, go in the same way (add the entry with `"editions": ["lykanos"]` once it has a package or a source). Labyrinth's own listing describes Sarina as a helper and companion. Repositories users add cannot set `editions`. Not changed: the Labyrinth image still contains the reverse-engineering component and its preset (`components.json`, `labyrinth-rea`); say if LykanOS-only components should leave the Labyrinth image too.
+## Editions
+One catalog can serve several operating systems. The edition is the integration's `edition`, else `ID=` in `/etc/os-release` (`AGORA_EDITION=NAME` tries another one). An entry with `"editions": ["NAME"]` is listed only there, and one without `editions` everywhere. An add-on takes `editions` like any entry, so an app can have add-ons that only one edition lists. Repositories users add cannot set `editions`.
 
 ## Updates
 The Updates page does not trust pacman's local database, which is only as fresh as the last `pacman -Sy`. It looks for itself,
