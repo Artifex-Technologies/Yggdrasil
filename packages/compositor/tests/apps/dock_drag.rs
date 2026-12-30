@@ -263,13 +263,22 @@ fn a_click_is_a_click() {
     for (app, other) in [(0, 1), (6, 7)] {
         let (a, b) = (t.at(app), t.at(other));
         let is = |t: &Dock, app: usize| t.d.comp.focus().contains(&id(app));
-        let click = |t: &mut Dock, at| {
+        // (a busy computer takes longer than any fixed time)
+        let comes = |t: &mut Dock, is: &dyn Fn(&Dock) -> bool| {
+            let end = Instant::now() + Duration::from_secs(LONG);
+            while !is(t) && Instant::now() < end {
+                t.sleep(20);
+            }
+            t.sleep(100);
+            is(t)
+        };
+        // a click on the other's icon: its window has the focus then, or no longer
+        let click = |t: &mut Dock, at, has: bool| {
             t.ctl("pointer", at);
             t.d.comp.must("click");
-            t.sleep(300);
+            comes(t, &|t| is(t, other) == has)
         };
-        click(&mut t, b);
-        if !is(&t, other) {
+        if !click(&mut t, b, true) {
             bad.push(format!("{app}: a click on the other"));
         }
         // 2 px
@@ -277,25 +286,24 @@ fn a_click_is_a_click() {
         t.d.comp.must("press");
         t.ctl("pointer", (a.0 + 2, a.1 - 1));
         t.d.comp.must("release");
-        t.sleep(300);
-        if !is(&t, app) {
+        if !comes(&mut t, &|t| is(t, app)) {
             bad.push(format!("{app}: a press that moves by 2 px: {}", t.d.comp.focus()));
         }
         // ends on the other
-        click(&mut t, b);
+        click(&mut t, b, true);
         t.ctl("pointer", a);
         t.d.comp.must("press");
         t.goes("pointer", a, b);
         t.d.comp.must("release");
         t.sleep(300);
-        if !is(&t, other) || t.order() != [1, 0, 2, 6, 7] {
+        if !comes(&mut t, &|t| is(t, other)) || t.order() != [1, 0, 2, 6, 7] {
             bad.push(format!("{app}: let go on the other: {} {:?}", t.d.comp.focus(), t.order()));
         }
         // up and away from the dock
         let a = t.at(app);
         let b = t.at(other);
         // (it has the focus: the click puts its window away, and the focus goes to the app itself)
-        click(&mut t, b);
+        click(&mut t, b, false);
         let before = t.d.comp.focus();
         t.ctl("pointer", a);
         t.d.comp.must("press");
@@ -305,17 +313,26 @@ fn a_click_is_a_click() {
         if t.d.comp.focus() != before {
             bad.push(format!("{app}: let go over the desktop: {} and before {before}", t.d.comp.focus()));
         }
-        // two quick ones
-        click(&mut t, b);
-        t.ctl("pointer", a);
-        t.d.comp.must("click");
-        t.d.comp.must("click");
-        t.sleep(500);
-        if !is(&t, app) || t.d.comp.window(&id(app)).is_none_or(|w| w.has("minimized")) {
-            bad.push(format!("{app}: two quick ones: {}", t.d.comp.focus()));
+        // a double click brings the window, at any pace, and does not put it away again; the next click does
+        for pause in [0, 150] {
+            click(&mut t, b, true);
+            t.ctl("pointer", a);
+            t.d.comp.must("click");
+            t.sleep(pause);
+            t.d.comp.must("click");
+            t.sleep(500);
+            if !comes(&mut t, &|t| is(t, app)) || t.d.comp.window(&id(app)).is_none_or(|w| w.has("minimized")) {
+                bad.push(format!("{app}: a double click, {pause} ms: {}", t.d.comp.focus()));
+            }
         }
-        // the middle button and the wheel
-        click(&mut t, b);
+        t.d.comp.must("click");
+        if !comes(&mut t, &|t| t.d.comp.window(&id(app)).is_some_and(|w| w.has("minimized"))) {
+            bad.push(format!("{app}: a click later: {}", t.d.comp.focus()));
+        }
+        // the middle button and the wheel (the other's window has the focus again)
+        comes(&mut t, &|t| is(t, other));
+        t.ctl("pointer", AWAY);
+        t.wait_popup("the list of windows", false);
         t.ctl("pointer", a);
         t.d.comp.must("click middle");
         t.d.comp.must("wheel 1");
@@ -326,6 +343,22 @@ fn a_click_is_a_click() {
         t.ctl("pointer", AWAY);
         t.sleep(600);
     }
+    // a double click starts an app once
+    t.ctl("pointer", t.at(2));
+    t.d.comp.must("click");
+    t.sleep(150);
+    t.d.comp.must("click");
+    let started = |t: &Dock| std::fs::read_to_string(t.d.comp.dir.join("home/started")).unwrap_or_default();
+    let end = Instant::now() + Duration::from_secs(LONG);
+    while started(&t).is_empty() && Instant::now() < end {
+        t.sleep(20);
+    }
+    t.sleep(700);
+    if started(&t) != "2\n" {
+        bad.push(format!("a double click on an app that is not open: {:?}", started(&t)));
+    }
+    t.ctl("pointer", AWAY);
+    t.sleep(600);
     // the dots of an app with three windows: each its own window
     let more = [t.c.window(&id(6), "second"), t.c.window(&id(6), "third")];
     for w in &more {
