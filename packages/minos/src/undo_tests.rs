@@ -93,7 +93,7 @@ impl Window {
     }
 
     /// So quick that all keys are up again before the window is drawn.
-    fn tap(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+    pub fn tap(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         self.draw(modifiers, vec![event(true), event(false), egui::Event::ModifiersChanged(Default::default())]);
     }

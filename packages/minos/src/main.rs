@@ -14,6 +14,9 @@ mod drawer;
 mod drawer_tests;
 mod drivetrash;
 mod icons;
+mod look;
+#[cfg(test)]
+mod look_tests;
 mod refused;
 mod renames;
 mod settings_win;
@@ -347,6 +350,8 @@ enum Action {
     IntoDrawer(Vec<PathBuf>),
     OutOfDrawer(PathBuf),
     EmptyDrawer,
+    /// The chosen file large, over the window (look.rs).
+    Look,
     /// All of it into the open folder, moved or copied.
     FromDrawer(bool),
     Trash(Vec<PathBuf>),
@@ -1164,6 +1169,10 @@ fn entry_interact(
             if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local && !in_bin {
                 privacy_menu(ui, e, actions);
             }
+        }
+        if ui.button("Look at it large").on_hover_text("Space").clicked() {
+            actions.push(Action::Look);
+            ui.close();
         }
         ui.separator();
         if !in_bin && ui.button("Cut").clicked() {
@@ -2467,14 +2476,17 @@ struct PreviewState {
     /// Since when the one for `key` is awaited, and where it comes in.
     rx: Option<(Instant, Receiver<Arc<PreviewData>>)>,
     cache: Previews,
+    /// The longest side a picture is read with, and how many previews are kept.
+    px: u32,
+    keep: usize,
 }
 
 /// The previews made so far, by the file and when it was changed.
 type Previews = Arc<std::sync::Mutex<HashMap<(PathBuf, u64), Arc<PreviewData>>>>;
 
 impl PreviewState {
-    fn new() -> Self {
-        Self { key: None, data: None, texture: None, loading: false, rx: None, cache: Default::default() }
+    fn new(px: u32, keep: usize) -> Self {
+        Self { key: None, data: None, texture: None, loading: false, rx: None, cache: Default::default(), px, keep }
     }
 
     fn set(&mut self, ctx: &egui::Context, d: Arc<PreviewData>) {
@@ -2513,10 +2525,10 @@ impl PreviewState {
                 return;
             }
         }
-        let (cache, proton, c) = (self.cache.clone(), proton.map(Path::to_path_buf), ctx.clone());
+        let (cache, proton, c, size) = (self.cache.clone(), proton.map(Path::to_path_buf), ctx.clone(), (self.px, self.keep));
         // a summary is made quickly, and shown without a moment of the preview before it
         let wait = if want.len() > 1 { later::MOMENT } else { Duration::ZERO };
-        match later::ask(wait, move || Self::make(&want, proton.as_deref(), &cache), move || c.request_repaint()) {
+        match later::ask(wait, move || Self::make(&want, proton.as_deref(), &cache, size), move || c.request_repaint()) {
             Ok(d) => self.set(ctx, d),
             Err(rx) => (self.loading, self.rx) = (true, Some((Instant::now(), rx))),
         }
@@ -2526,7 +2538,7 @@ impl PreviewState {
         cache.lock().ok()?.get(key).cloned()
     }
 
-    fn make(want: &[PathBuf], proton: Option<&Path>, cache: &Previews) -> Arc<PreviewData> {
+    fn make(want: &[PathBuf], proton: Option<&Path>, cache: &Previews, (px, keep): (u32, usize)) -> Arc<PreviewData> {
         let [path] = want else { return Arc::new(preview::summarize(want)) };
         let key = (path.clone(), Self::mtime_key(path));
         if let Some(hit) = Self::made_before(cache, &key) {
@@ -2545,9 +2557,9 @@ impl PreviewState {
                 }
             }
         }
-        let made = Arc::new(preview::build(path, 640));
+        let made = Arc::new(preview::build(path, px));
         if let Ok(mut c) = cache.lock() {
-            if c.len() > 24 {
+            if c.len() >= keep {
                 c.clear();
             }
             c.insert(key, made.clone());
@@ -2743,6 +2755,7 @@ struct App {
     /// Folders that open when files are held over them.
     springs: springs::Springs,
     drawer: drawer::Drawer,
+    look: Option<look::Look>,
     /// Where a drag from another window is hovering (logical pixels).
     ext_hover: Option<(f32, f32)>,
     /// The Properties dialog (YGG-169).
@@ -2906,11 +2919,12 @@ impl App {
             proton_tx,
             proton_rx,
             applied_theme: None,
-            pv: PreviewState::new(),
+            pv: PreviewState::new(640, 24),
             dnd: None,
             dnd_tried: false,
             springs: Default::default(),
             drawer: Default::default(),
+            look: None,
             ext_hover: None,
             props: None,
             cloud_drives: cloudside::CloudDrives::new(proton_added),
@@ -3924,6 +3938,21 @@ impl App {
         self.last_saved = Instant::now();
     }
 
+    /// A drive selected in "This PC" gets a usage summary instead of a folder listing.
+    fn drive_preview(&self, want: &[PathBuf]) -> Option<PreviewData> {
+        let [path] = want else { return None };
+        let p = &self.panes[self.focus];
+        let t = &p.tabs[p.active];
+        if places::is_virtual(&t.dir()) {
+            let e = t.entries.iter().find(|e| e.path == *path);
+            e.and_then(|e| e.usage.map(|(total, free)| preview::drive(&e.name, total, free)))
+        } else if places::is_this_pc(path) {
+            Some(preview::message(&places::pc_name(), "Your drives", "Select a drive to see how full it is"))
+        } else {
+            None
+        }
+    }
+
     fn selected_in_focus(&self) -> Vec<PathBuf> {
         let p = &self.panes[self.focus];
         p.tabs[p.active].selected.iter().cloned().collect()
@@ -4353,6 +4382,7 @@ impl App {
                 Action::RenameSeveral(paths) => self.rename_several(ctx, paths),
                 Action::IntoDrawer(paths) => self.keep_in_drawer(ctx, paths),
                 Action::OutOfDrawer(path) => self.out_of_drawer(Some(&path)),
+                Action::Look => self.open_look(ctx),
                 Action::EmptyDrawer => self.out_of_drawer(None),
                 Action::FromDrawer(mv) => self.bring_here(ctx, mv),
                 Action::Rename(path) if archive::inside(&path) => {
@@ -5185,7 +5215,12 @@ impl eframe::App for App {
 
         // Keyboard shortcuts, only when no text field has focus.
         // (nor while the names of several are asked for: Delete there would be for the files)
-        if !ctx.egui_wants_keyboard_input() && self.renames.is_none() {
+        if self.look.is_some() {
+            self.look_keys(&ctx, &mut actions);
+        } else if !ctx.egui_wants_keyboard_input() && self.renames.is_none() {
+            if self.look_wanted(&ctx) {
+                self.open_look(&ctx);
+            }
             let sel = self.selected_in_focus();
             // Cut and Paste do nothing in the trash or a folder opened from it
             let in_bin = fileops::in_trash_tree(&self.panes[self.focus].tabs[self.panes[self.focus].active].dir());
@@ -5460,20 +5495,7 @@ impl eframe::App for App {
             if self.pv.key.as_ref() != Some(&want) && !reading {
                 self.pv.key = Some(want.clone());
                 // A drive selected in "This PC" gets a usage summary instead of a folder listing.
-                let drive = {
-                    let p = &self.panes[self.focus];
-                    let t = &p.tabs[p.active];
-                    if want.len() == 1 && places::is_virtual(&t.dir()) {
-                        t.entries
-                            .iter()
-                            .find(|e| e.path == want[0])
-                            .and_then(|e| e.usage.map(|(total, free)| preview::drive(&e.name, total, free)))
-                    } else if want.len() == 1 && places::is_this_pc(&want[0]) {
-                        Some(preview::message(&places::pc_name(), "Your drives", "Select a drive to see how full it is"))
-                    } else {
-                        None
-                    }
-                };
+                let drive = self.drive_preview(&want);
                 self.pv.request(&ctx, want, drive, self.st.proton_mount.as_deref());
             }
             self.pv.poll(&ctx);
@@ -5691,6 +5713,7 @@ impl eframe::App for App {
         self.trash_ask_dialog(&ctx);
         self.disk_ask_dialog(&ctx);
         self.renames_dialog(&ctx, &pal);
+        self.show_look(&ctx, &pal, &mut actions);
         self.recent_changes(&ctx, &mut actions);
         if let Some(d) = &mut self.props {
             if !d.show(&ctx, &pal) {

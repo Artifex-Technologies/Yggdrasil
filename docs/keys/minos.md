@@ -22,7 +22,14 @@ files dragged in from another window, which can also be let go on the sidebar, a
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address. `minos --search TEXT` opens a window
 of its own with the home folder and everything in it searched for TEXT.
 
-**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename, also several at once (not in the trash), Ctrl+D put in the drawer, Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+**Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename, also several at once (not in the trash), Ctrl+D put in the drawer, Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, Space a large look at the file, F3 preview, F5 reload, F11 full screen.
+
+**A large look:** Space shows the chosen file over the window, as does "Look at it large" in the right-click menu: a picture, the start
+of a text, the first page of a PDF, a frame of a video, the cover of a song, what is in a folder or an archive. It is what the preview
+pane can show, with a picture read at up to 2560 pixels. The arrows go on to the next file; with several chosen they go through those.
+PageUp and PageDown scroll a text, Enter opens the file, and Space, Escape or a click beside it closes the look. While a name is being
+typed to find a file, Space belongs to the name. Nothing is run or changed, and a file that is only in Proton Drive is not downloaded
+for it. Code: `src/look.rs`, `src/preview.rs`. Tests: `cargo test look_tests` in packages/minos.
 
 **The drawer** collects files from different folders. Ctrl+D, "Put in the drawer" in the right-click menu, or letting files go on it
 puts them there; while files are dragged and it is empty, a field at the bottom of the window shows where. It holds where the files

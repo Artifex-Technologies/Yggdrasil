@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use crate::{archive, listing};
 
 pub const MAX_IMAGE_FILE: u64 = 150 * 1024 * 1024;
+/// What a picture may take once it is unpacked, as the image crate has it.
+const MAX_PIXEL_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 const TEXT_LINES: usize = 400;
 const TEXT_CHARS: usize = 24000;
@@ -139,9 +141,17 @@ fn common_details(p: &Path, meta: Option<&std::fs::Metadata>, kind_label: &str) 
 type Decoded = (u32, u32, u32, u32, Vec<u8>, String);
 
 fn decode_reader<R: std::io::BufRead + std::io::Seek>(r: R, max_px: u32) -> Result<Decoded, String> {
+    use image::ImageDecoder;
     let reader = image::ImageReader::new(r).with_guessed_format().map_err(|e| e.to_string())?;
     let format = reader.format().map(|f| format!("{f:?}")).unwrap_or_default();
-    let img = reader.decode().map_err(|e| e.to_string())?;
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    if decoder.total_bytes() > MAX_PIXEL_BYTES {
+        return Err("it has too many pixels".into());
+    }
+    // a phone held upright writes the picture lying down and says so
+    let turned = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    img.apply_orientation(turned);
     let (w, h) = (img.width(), img.height());
     let small = if w.max(h) > max_px { img.thumbnail(max_px, max_px) } else { img };
     let (sw, sh) = (small.width(), small.height());
@@ -183,7 +193,10 @@ pub fn tool_exists(name: &str) -> bool {
 }
 
 fn temp_png(tag: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("minos-preview-{}-{tag}.png", std::process::id()))
+    // the pane and the large look can be at it at the same time
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("minos-preview-{}-{n}-{tag}.png", std::process::id()))
 }
 
 fn image_body(rgba: Option<(u32, u32, Vec<u8>)>, fallback: &str) -> Body {
@@ -309,7 +322,7 @@ pub fn build(path: &Path, max_px: u32) -> PreviewData {
                 let base = temp_png("pdf");
                 let stem = base.with_extension("");
                 let mut c = Command::new("pdftoppm");
-                c.args(["-png", "-r", "70", "-f", "1", "-l", "1", "-singlefile", "--"]).arg(path).arg(&stem);
+                c.args(["-png", "-scale-to", &max_px.to_string(), "-f", "1", "-l", "1", "-singlefile", "--"]).arg(path).arg(&stem);
                 let ok = run_limited(c, Duration::from_secs(10));
                 let out = stem.with_extension("png");
                 let r = if ok { decode_scaled(ImageSource::Path(&out), max_px).ok().map(|(_, _, w, h, px, _)| (w, h, px)) } else { None };
@@ -492,6 +505,20 @@ mod tests {
         // a small image is not enlarged
         std::fs::write(d.join("small.png"), png(40, 20)).unwrap();
         assert!(matches!(build(&d.join("small.png"), 256).body, Body::Image { width: 40, height: 20, .. }));
+    }
+
+    #[test]
+    fn a_photo_taken_upright_is_shown_upright() {
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(80, 40, image::Rgb([9, 9, 9])).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        // the mark a phone writes: one entry, 0x0112 (how it was held), 6: to be turned a quarter to the right
+        let mut exif = b"\xff\xe1\x00\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01".to_vec();
+        exif.extend(b"\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0");
+        let d = tmp("turned");
+        std::fs::write(d.join("p.jpg"), [&jpeg.get_ref()[..2], &exif, &jpeg.get_ref()[2..]].concat()).unwrap();
+        let p = build(&d.join("p.jpg"), 640);
+        assert!(matches!(p.body, Body::Image { width: 40, height: 80, .. }), "{:?}", p.details);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
