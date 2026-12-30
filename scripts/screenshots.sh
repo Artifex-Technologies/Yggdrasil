@@ -70,6 +70,7 @@ declare -A ACTIONS=(
     [settings-fonts-installed]="wait 20"
     [taskmanager]="tap 474 265; wait 3; tap 735 498; wait 5"
     [events-security]="tap 1100 395; wait 2"
+    [events-problems]="pointer 960 820; wait 1"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
     [settings-software-update-available]="tap 816 425; wait 2"

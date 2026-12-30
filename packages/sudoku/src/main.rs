@@ -696,12 +696,11 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 14, right: 10, top: 6, bottom: 14 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 14, right: 14, top: 6, bottom: 14 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Sudoku").strong().color(pal.text));
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 if let Some(m) = &self.making {
                     ui.add_space(120.0);
@@ -791,6 +790,7 @@ mod reader_tests {
     fn the_chosen_cell_is_read_out() {
         let mut w = open();
         w.all_named();
+        w.margins(14.0);
         w.tab_to("Row 1, column 1: empty");
         w.press(Key::ArrowRight);
         assert_eq!(w.at(), "Row 1, column 2: empty");

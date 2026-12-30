@@ -97,6 +97,17 @@ pub fn drag_area(ui: &mut egui::Ui, width: f32) {
     drag(ui.ctx(), &resp);
 }
 
+/// The end of a window's strip, after what stands at its left: the room to drag the window by, and the window buttons at the right margin.
+/// (The gap that egui leaves between the two counts too: without it the strip, and with it all of the page, is that much too wide.)
+pub fn strip_end(ui: &mut egui::Ui, pal: &Palette) {
+    end_with(ui, pal, layout());
+}
+
+fn end_with(ui: &mut egui::Ui, pal: &Palette, layout: DesktopLayout) {
+    drag_area(ui, ui.available_width() - ui.spacing().item_spacing.x - width(layout));
+    controls_for(ui, pal, layout);
+}
+
 /// A press and drag on `resp` moves the window; a double-click maximizes or restores it.
 fn drag(ctx: &egui::Context, resp: &egui::Response) {
     if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -542,8 +553,7 @@ mod tests {
                 }
                 None => {
                     ui.horizontal(|ui| {
-                        drag_area(ui, ui.available_width() - width(layout));
-                        controls_for(ui, &pal, layout);
+                        end_with(ui, &pal, layout);
                     });
                 }
             });
@@ -599,8 +609,7 @@ mod tests {
                 let mut out = ctx.run_ui(input, |ui| {
                     ui.horizontal(|ui| {
                         let _ = ui.button("Menu");
-                        drag_area(ui, ui.available_width() - width(layout));
-                        controls_for(ui, &pal, layout);
+                        end_with(ui, &pal, layout);
                     });
                     let _ = ui.button("Next");
                     if ends {

@@ -17,7 +17,12 @@ open. Escape, or letting go where nothing takes files, brings back the folder an
 an archive, a disk that is not open yet and the dragged folder itself do not open this way. The same holds for a finger and for
 files dragged in from another window, which can also be let go on the sidebar, a tab and the address bar. Code: `src/springs.rs`.
 
-**Moving:** arrows, Home, End, PageUp, PageDown move the selection (Shift extends it). In the details list Left goes to the parent folder and Right enters the selected folder; in the gallery the arrows move across the grid. Enter opens (a file opens in its default app; on Labyrinth OS through its app launcher, so the app's own rules, such as a viewer's network on "ask", apply as they do from the dock). Alt+Left / Alt+Right back and forward, Alt+Up or Backspace up. Tab switches between the two panes.
+**Moving:** arrows, Home, End, PageUp, PageDown move the selection (Shift extends it). In the details list Left goes to the parent folder and Right enters the selected folder; in the gallery the arrows move across the grid. Enter opens (a file opens in its default app; on Labyrinth OS through its app launcher, so the app's own rules, such as a viewer's network on "ask", apply as they do from the dock). Alt+Left / Alt+Right back and forward, Alt+Up or Backspace up.
+
+**Tab** goes from one control of the window to the next, Shift+Tab back, with a ring around the one it is on. The files are one stop:
+the ring is around the file the arrow keys are on, and from there Tab goes on. In split view Tab goes from one pane's files to the
+other's, and Shift+Tab to what is before them. While the ring is on a button or a heading, Enter and Space press it; a click anywhere,
+or Tab back to the files, gives them the keys again. Code: `src/stop.rs`. Tests: `cargo test stop_tests` in packages/minos.
 
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address. `minos --search TEXT` opens a window
 of its own with the home folder and everything in it searched for TEXT.
@@ -53,9 +58,14 @@ behind. Each window has its own drawer, for as long as it is open; empty, it is 
 
 **A note takes its pictures and its drawing along** when it is moved or copied to another folder: for `Name.md` the folder
 `Name.assets` and the drawing `Name.mtzy` or `Name.md.mtzy` beside it, for `Name.txt` the drawing (Saga's file names, its
-docs/MTZY.md). They count as part of the same transfer, also for Ctrl+Z. A copy into the same folder takes nothing along. When another
-note there has the same name before its ending (`Name.txt` beside `Name.md`) and stays, a move leaves with it what both may use.
-Renaming a note does not rename them. Code: `src/notes.rs`. Tests: `cargo test note` in packages/minos.
+docs/MTZY.md). They count as part of the same transfer, also for Ctrl+Z. When another note there has the same name before its ending
+(`Name.txt` beside `Name.md`) and stays, a move leaves with it what both may use.
+
+**A note with a new name keeps its drawing:** renamed, `Name.md` with `Name.mtzy` becomes `New.md` with `New.md.mtzy`, and Ctrl+Z gives
+both their old names. A copy into the same folder, and one that "Keep both" gives another name, has a drawing of its own, called like
+it. The folder with the pictures keeps its name, since the links in the text name it, so the pictures show in the copy too; a note that
+was renamed leaves that folder behind when it is moved later. A drawing that may be another note's (the same two names) stays. Code:
+`src/notes.rs`. Tests: `cargo test note` in packages/minos.
 
 **Undo:** Ctrl+Z takes back what was done last: moving, copying, renaming, a new file or folder, unpacking, deleting to the Trash and
 restoring from it. What was moved goes back to its place, what was copied or made goes to the Trash. The same two entries, with what

@@ -219,17 +219,16 @@ impl Deed {
         Some(deed)
     }
 
-    pub fn renamed(from: &Path, to: &Path) -> Self {
-        Self::new(format!("{} renamed to {}", name(from), name(to)), Way::Move(vec![Pair { from: to.into(), to: from.into() }], vec![]))
-    }
-
-    /// Several at once. None when nothing was.
-    pub fn renamed_all(done: &[Pair]) -> Option<Self> {
-        match done {
-            [] => None,
-            [one] => Some(Self::renamed(&one.from, &one.to)),
-            all => Some(Self::new(format!("{} renamed", items_word(all.len())), Way::Names(Renamed::back(all)))),
-        }
+    /// What has another name now; the first `asked` of them are what the user renamed, the others are drawings of these. None when
+    /// nothing was.
+    pub fn renamed(done: &[Pair], asked: usize) -> Option<Self> {
+        let what = match done {
+            [] => return None,
+            [one, ..] if asked == 1 => format!("{} renamed to {}", name(&one.from), name(&one.to)),
+            _ => format!("{} renamed", items_word(asked)),
+        };
+        let back = Renamed::back(done);
+        Some(Self::new(what, if back.len() == 1 { Way::Move(back, vec![]) } else { Way::Names(back) }))
     }
 
     /// A new file or folder, or what came out of an archive.
@@ -751,7 +750,7 @@ mod tests {
     fn a_name_that_is_no_text_comes_back_as_it_was() {
         let t = Tmp::new("bytes");
         let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/x/caf\xe9.txt"));
-        t.journal().add(Deed::renamed(&odd, Path::new("/x/b")));
+        t.journal().add(Deed::renamed(&[Pair { from: odd.clone(), to: "/x/b".into() }], 1).unwrap());
         t.journal().add(Deed::made("made", vec![odd.clone()]));
         t.journal().add(Deed::trashed(vec![Binned { item: odd.clone(), record: "r".into(), place: odd.clone(), out: false }]));
         let steps = t.journal().steps();

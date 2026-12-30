@@ -740,9 +740,7 @@ impl eframe::App for App {
                     let font = egui::TextStyle::Body.resolve(c.style());
                     marquee::marquee(&mut c, &n.title, font, Color32::from_gray(230), room);
                 }
-                let w = c.available_width() - chrome::controls_width();
-                chrome::drag_area(&mut c, w);
-                chrome::window_controls(&mut c, &pal);
+                chrome::strip_end(&mut c, &pal);
             }
 
             // the bottom bar: seek bar, then play, jumps, time, volume, tracks, full screen

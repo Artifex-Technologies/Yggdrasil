@@ -67,6 +67,43 @@ fn a_folder_keeps_its_own_view_and_can_go_back() {
     });
 }
 
+/// Whatever Tab comes to in the list has a name, the edges between its columns as well.
+#[test]
+fn the_edges_of_the_columns_have_names() {
+    apart("views_tests::the_edges_of_the_columns_have_names", |d| {
+        let mut w = Window::new(d);
+        w.file("Documents/a.txt", "alpha");
+        w.act(vec![Action::Go(0, w.home.join("Documents"))]);
+        w.until("the list is there", |w| w.says("a.txt"));
+        w.ctx.enable_accesskit();
+        let mut nodes = vec![];
+        for _ in 0..3 {
+            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 760.0)));
+            let input = egui::RawInput { screen_rect, ..Default::default() };
+            let mut out = w.ctx.run_ui(input, |ui| eframe::App::ui(&mut w.app, ui, &mut eframe::Frame::_new_kittest()));
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        }
+        let mut edges: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::Splitter)
+            .map(|(_, n)| n.label().unwrap_or("no name").to_string())
+            .collect();
+        edges.sort();
+        edges.retain(|e| e != "Resize panel");
+        assert_eq!(edges, ["Right edge of Date modified", "Right edge of Size", "Right edge of Type"]);
+        use egui::accesskit::Action::Click;
+        let nameless: Vec<_> = nodes
+            .iter()
+            .map(|(_, n)| n)
+            .filter(|n| n.supports_action(Click) && n.label().or(n.value()).unwrap_or_default().trim().is_empty())
+            // (a cell of the list is a container of its words)
+            .filter(|n| !matches!(n.role(), egui::Role::ScrollBar | egui::Role::GenericContainer))
+            .collect();
+        assert!(nameless.is_empty(), "{nameless:#?}");
+    });
+}
+
 /// YGG-172.
 #[test]
 fn the_transfers_are_open_or_folded_as_they_were_left() {

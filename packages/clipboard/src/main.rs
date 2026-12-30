@@ -353,7 +353,7 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 10, top: 6, bottom: 12 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Clipboard").strong().color(pal.text));
@@ -365,8 +365,7 @@ impl eframe::App for App {
                             self.sel = 0;
                         }
                     }
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 ui.add_space(6.0);
                 if self.editor.is_some() {
@@ -623,6 +622,7 @@ mod reader_tests {
     fn the_chosen_entry_is_read_out() {
         let mut w = open();
         w.all_named();
+        w.margins(12.0);
         assert_eq!(w.at(), "Search what you copied");
         w.press(Key::ArrowDown);
         assert_eq!(w.at(), "Picture 40 × 30");
