@@ -173,6 +173,16 @@ pub const SYSTEM: Backend = Backend {
     join: yggdrasil_netjoin::join::join,
 };
 
+/// A computer without any network hardware, which is what the window's tests have unless they say otherwise: a test must not ask
+/// the computer it runs on, which may be online.
+pub const NOTHING: Backend = Backend {
+    read: Snapshot::default,
+    adapters: Snapshot::default,
+    rescan: || {},
+    radio_on: || Ok(()),
+    join: |_| Err("no network hardware".into()),
+};
+
 /// The made-up computer of `--demo`: a Wi-Fi adapter, an Ethernet port without a cable, and networks with made-up names.
 /// Nothing is asked of NetworkManager and nothing is joined.
 pub fn demo_snapshot() -> Snapshot {
