@@ -29,11 +29,19 @@ pub const KINDS: &[Kind] = &[
     Kind { name: "Web browser", what: "links and web pages", mimes: &["x-scheme-handler/http", "x-scheme-handler/https", "text/html"] },
     Kind {
         name: "Pictures",
-        what: "PNG, JPEG, GIF, WebP and SVG",
+        what: "PNG, JPEG, GIF, WebP, SVG, and the others the app opens",
         mimes: &["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"],
     },
-    Kind { name: "Music", what: "MP3, FLAC, Ogg and WAV", mimes: &["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav"] },
-    Kind { name: "Video", what: "MP4, Matroska and WebM", mimes: &["video/mp4", "video/x-matroska", "video/webm"] },
+    Kind {
+        name: "Music",
+        what: "MP3, FLAC, Ogg, WAV, and the others the app opens",
+        mimes: &["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav"],
+    },
+    Kind {
+        name: "Video",
+        what: "MP4, Matroska, WebM, and the others the app opens",
+        mimes: &["video/mp4", "video/x-matroska", "video/webm"],
+    },
     Kind {
         name: "Archives",
         what: "ZIP, tar, 7z and gzip",
@@ -103,16 +111,26 @@ pub fn load() -> Vec<Row> {
         .collect()
 }
 
-/// Makes `app` (a desktop file name) the answer for every type of the kind.
+/// The types an answer is for: the kind's own and, of pictures, music and video, every other one the program says it opens (HEIC, Opus).
+/// A program for something else has types of many kinds, and only those of the row are meant.
+fn types<'a>(k: &Kind, opens: &'a [String]) -> Vec<&'a str> {
+    let mut all: Vec<&str> = k.mimes.to_vec();
+    if let Some(family) = ["image/", "audio/", "video/"].into_iter().find(|f| k.mimes[0].starts_with(f)) {
+        all.extend(opens.iter().map(String::as_str).filter(|m| m.starts_with(family) && !k.mimes.contains(m)));
+    }
+    all
+}
+
+/// Makes `app` (a desktop file name) the answer for the types of the kind.
 pub fn set(kind: usize, app: &str) -> Result<(), String> {
     let Some(k) = KINDS.get(kind) else { return Err("no such kind".into()) };
     if !app.ends_with(".desktop") || app.contains('/') || app.contains(' ') {
         return Err("that is not a program".into());
     }
-    for m in k.mimes {
-        crate::sys::act("xdg-mime", &["default", app, m])?;
-    }
-    Ok(())
+    let opens = programs().into_iter().find(|(id, ..)| id == app).map(|(.., m)| m).unwrap_or_default();
+    let mut words = vec!["default", app];
+    words.extend(types(k, &opens));
+    crate::sys::act("xdg-mime", &words)
 }
 
 #[cfg(test)]
@@ -125,6 +143,18 @@ mod tests {
         assert!(set(0, "a b.desktop").is_err());
         assert!(set(0, "notadesktopfile").is_err());
         assert!(set(99, "x.desktop").is_err());
+    }
+
+    #[test]
+    fn a_program_for_pictures_gets_every_kind_of_picture_it_opens() {
+        let kind = |name: &str| KINDS.iter().find(|k| k.name == name).unwrap();
+        let opens = ["image/heif", "image/png", "video/mp4", "audio/x-opus+ogg", "application/pdf"].map(String::from);
+        let more = |name: &str| types(kind(name), &opens).split_off(kind(name).mimes.len());
+        assert_eq!(more("Pictures"), ["image/heif"], "and PNG, which the row names, once");
+        assert_eq!(more("Music"), ["audio/x-opus+ogg"]);
+        assert_eq!(more("Video"), [""; 0]);
+        assert_eq!(more("PDF"), [""; 0], "a program that opens much gets no more than the row says");
+        assert_eq!(types(kind("PDF"), &opens), ["application/pdf"]);
     }
 
     #[test]
