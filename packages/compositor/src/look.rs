@@ -82,7 +82,7 @@ impl Look {
         let a = yggdrasil_conf::appearance::load();
         let p = yggdrasil_conf::PanelConf::load();
         let bar_gap = if p.layout == yggdrasil_conf::DesktopLayout::Windows { 0 } else { p.bar_gap() };
-        Look { controls: p.layout, bar_gap, ..Look::new(Some(a.accent()), a.dark, p.reduce_motion) }
+        Look { controls: p.layout, bar_gap, ..Look::new(Some(a.accent()), a.dark, p.still()) }
     }
 
     /// The files it is read from, to read it again when one changes.

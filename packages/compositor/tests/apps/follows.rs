@@ -205,17 +205,19 @@ fn the_look_goes_with_the_wallpaper_until_something_is_chosen_by_hand() {
     d.stays("night, as before", 4);
     let click = |d: &Desk| {
         d.bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "ToggleQuickSettings"]).expect("quick settings");
-        // the one tile that is lit, the last of the first line
+        // the one tile that is lit: its line and column depend on how many there are (the volume's bar is as red, but thin)
         let tile = || {
             let screen = d.comp.screenshot("HEADLESS-1");
-            (0..900).step_by(4).find(|y| (0..40).step_by(4).all(|x| screen.at(1490 + x, *y) == (181, 72, 60)))
+            let lit = |x: usize, y: usize| (0..40).step_by(4).all(|i| [y, y + 8].iter().all(|y| screen.at(x + i, *y) == (181, 72, 60)));
+            (0..840).step_by(4).find_map(|y| (1200..1556usize).step_by(4).find(|x| lit(*x, y)).map(|x| (x, y)))
         };
         d.comp.wait(LONG, "the Dark mode tile, in the accent and in its place", |_| {
             let at = tile();
             std::thread::sleep(Duration::from_millis(500));
             at.is_some() && tile() == at
         });
-        d.comp.must(&format!("pointer 1510 {}", tile().unwrap() + 8));
+        let (x, y) = tile().unwrap();
+        d.comp.must(&format!("pointer {} {}", x + 20, y + 8));
         // (under the pointer it is lighter: the panel has heard of it)
         d.comp.wait(LONG, "the tile under the pointer", |_| tile().is_none());
         d.comp.must("click left");

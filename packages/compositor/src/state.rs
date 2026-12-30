@@ -297,6 +297,9 @@ pub struct App {
     // see advertised) and no handler reads it back.
     pub _idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
     pub primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState,
+    /// ext_data_control_v1 (YGG-719): the clipboard for tools without a window (wl-paste for the clipboard history, wl-copy),
+    /// offered only to clients outside a sandbox. The middle-click selection is not part of it.
+    pub data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
     pub _fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     pub activation_state: smithay::wayland::xdg_activation::XdgActivationState,
     pub _cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState,
@@ -657,7 +660,7 @@ pub fn locks_kept(
 }
 
 /// Whether a client may see the privileged globals (screen capture, window lists, output and colour control, layers, the
-/// lock): every client except those that came in through a sandbox's security-context socket (YGG-158). A client whose data
+/// lock, the clipboard without a window): every client except those that came in through a sandbox's security-context socket (YGG-158). A client whose data
 /// is not ours (none today) counts as ours.
 pub fn privileged(client: &Client) -> bool {
     client.get_data::<ClientState>().is_none_or(|c| c.security_context.is_none())
@@ -1343,6 +1346,7 @@ impl App {
             inhibitors: vec![],
             _idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh),
             primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Self>(dh),
+            data_control_state: smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(dh, None, privileged),
             _fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(dh),
             activation_state: smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(dh),
             _cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(dh),
@@ -4933,6 +4937,11 @@ impl SelectionHandler for App {
                 eprintln!("yggdrasil-compositor: could not paste from an X11 program: {e}");
             }
         }
+    }
+}
+impl smithay::wayland::selection::ext_data_control::DataControlHandler for App {
+    fn data_control_state(&mut self) -> &mut smithay::wayland::selection::ext_data_control::DataControlState {
+        &mut self.data_control_state
     }
 }
 impl DataDeviceHandler for App {

@@ -467,7 +467,7 @@ fn main() {
         eprintln!("yggdrasil-splash: the compositor has no layer shell");
         return;
     };
-    let still = matches!(mode, Mode::Scene(_)) && yggdrasil_conf::PanelConf::load().reduce_motion;
+    let still = matches!(mode, Mode::Scene(_)) && yggdrasil_conf::PanelConf::load().still();
     let alpha_mgr: Option<WpAlphaModifierV1> = globals.bind(&qh, 1..=1, ()).ok();
     let accent = design::accent(None);
     let mut app = App {

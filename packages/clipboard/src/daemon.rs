@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::store::{self, Kind, Request, Store};
 
@@ -135,6 +135,20 @@ fn setting_stamp() -> Option<SystemTime> {
     yggdrasil_conf::PanelConf::path().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok())
 }
 
+/// When a watcher that ended is started again: soon, but less and less often while it ends at once each time (a desktop whose
+/// clipboard cannot be watched), up to a minute.
+struct Again {
+    since: Instant,
+    short: u32,
+}
+
+impl Again {
+    fn ended(&mut self, now: Instant) -> Duration {
+        self.short = if now.duration_since(self.since) < Duration::from_secs(10) { self.short + 1 } else { 0 };
+        Duration::from_secs(1 << self.short.min(6)).min(Duration::from_secs(60))
+    }
+}
+
 pub fn run() -> std::process::ExitCode {
     let path = socket_path();
     if UnixStream::connect(&path).is_ok() {
@@ -163,11 +177,14 @@ pub fn run() -> std::process::ExitCode {
     let mut child: Option<Child> = None;
     let mut stamp: Option<Option<SystemTime>> = None;
     let mut on = false;
+    let mut again = Again { since: Instant::now(), short: 0 };
+    let mut not_before = Instant::now();
     loop {
         let st = setting_stamp();
         if stamp != Some(st) {
             stamp = Some(st);
             on = yggdrasil_conf::PanelConf::load().clipboard_history;
+            (again.short, not_before) = (0, Instant::now());
             if let Ok(mut g) = shared.lock() {
                 g.on = on;
                 if !on {
@@ -181,11 +198,31 @@ pub fn run() -> std::process::ExitCode {
                 let _ = c.kill();
                 let _ = c.wait();
                 child = None;
+                not_before = Instant::now() + again.ended(Instant::now());
+                if on && again.short == 3 {
+                    eprintln!("yggdrasil-clipboard: wl-paste ends at once, so what is copied cannot be kept");
+                }
             }
         }
-        if on && child.is_none() {
+        if on && child.is_none() && Instant::now() >= not_before {
+            again.since = Instant::now();
             child = start_watch(shared.clone());
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watcher_that_ends_at_once_is_tried_less_and_less_often() {
+        let t = Instant::now();
+        let mut a = Again { since: t, short: 0 };
+        let waits: Vec<u64> = (0..8).map(|_| a.ended(t).as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
+        // one that ran for a while is started again at once
+        assert_eq!(a.ended(t + Duration::from_secs(3600)).as_secs(), 1);
     }
 }
