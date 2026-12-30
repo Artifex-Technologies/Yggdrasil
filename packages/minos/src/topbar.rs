@@ -74,7 +74,8 @@ pub(crate) fn nav_bar(
                 .fixed_pos(pos2(magnifier.rect.right() - 250.0, magnifier.rect.bottom() + 4.0))
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        let te = ui.add(egui::TextEdit::singleline(&mut t.query).hint_text("Search").desired_width(230.0));
+                        let te =
+                            ui.add(egui::TextEdit::singleline(&mut t.query).hint_text("Search names, or tag:Red").desired_width(230.0));
                         if t.search_focus {
                             te.request_focus();
                             t.search_focus = false;
@@ -524,6 +525,10 @@ impl PropsDlg {
                                 f.created.map(minos_core::fmt::local).unwrap_or_else(|| "Not recorded by this drive".into()),
                             );
                             row(ui, "Modified", f.modified.map(minos_core::fmt::local).unwrap_or_default());
+                            if !f.tags.is_empty() {
+                                let why = if f.listed { "\nKept by Minos: this drive cannot hold tags" } else { "" };
+                                row(ui, "Tags", format!("{}{why}", f.tags.join(", ")));
+                            }
                             row(ui, "Permissions", format!("{}\n{}", f.mode, f.access));
                             row(ui, "Owner", f.owner.clone());
                         }

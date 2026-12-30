@@ -81,5 +81,5 @@ where it does not, the attribute tests say so and pass, and the fallback tests r
 ## Known limitations
 
 - The fallback store is tested by forcing it, not on a real FAT image: mounting one needs root.
-- A file moved or copied by a program that does not use this crate loses its tags in the fallback store (they stay under the
-  old path), and an ordinary copy loses the attribute.
+- A file moved or copied by a program that does not use this crate (Minos and Notes do) loses its tags in the fallback store
+  (they stay under the old path), and an ordinary copy loses the attribute.

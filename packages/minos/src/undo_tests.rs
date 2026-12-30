@@ -34,6 +34,8 @@ pub struct Window {
     pub home: PathBuf,
     pub app: App,
     pub ctx: egui::Context,
+    /// How tall it is.
+    pub tall: f32,
     since: Instant,
     /// The words in it and where they are, as it was drawn last.
     words: Vec<(String, Rect)>,
@@ -45,7 +47,7 @@ impl Window {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let mut w = Window { app: App::new(), ctx, since: Instant::now(), words: vec![], home };
+        let mut w = Window { app: App::new(), ctx, tall: 760.0, since: Instant::now(), words: vec![], home };
         w.act(vec![Action::Go(0, w.home.join("Documents"))]);
         w
     }
@@ -63,7 +65,7 @@ impl Window {
         for _ in 0..4 {
             let events = now.take().unwrap_or_else(|| vec![egui::Event::ModifiersChanged(Default::default())]);
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 760.0))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, self.tall))),
                 time: Some(self.since.elapsed().as_secs_f64()),
                 events,
                 ..Default::default()
@@ -385,7 +387,9 @@ fn several_are_renamed_by_one_rule_and_back() {
         let all = egui::Modifiers::COMMAND | egui::Modifiers::CTRL;
         w.act(vec![Action::Go(0, docs.clone())]);
         w.press(egui::Key::A, all);
-        w.app.st.tags.insert(docs.join("IMG_1.JPG"), vec!["red".into()]);
+        let tags = |file: &str| minos_core::tagged::Reader::default().tags(&docs.join(file)).join(",");
+        w.act(vec![Action::Tag(vec![docs.join("IMG_1.JPG")], "red".into(), true)]);
+        w.until("it has the tag", |_| tags("IMG_1.JPG") == "Red");
         let typed = |w: &mut Window, text: &str| w.draw(Default::default(), vec![egui::Event::Text(text.into())]);
 
         // the keyboard is in Find at once, and a name that is there already keeps the button shut
@@ -418,10 +422,10 @@ fn several_are_renamed_by_one_rule_and_back() {
             w.click("Rename");
             w.until("they are renamed", |w| w.app.journal.steps().last().is_some_and(|s| s.what == "4 items renamed"));
             assert_eq!(w.files()["Documents/Crete 3 3.JPG"], "IMG_3.JPG");
-            assert!(w.app.st.tags.contains_key(&docs.join("Crete 1 1.JPG")), "the tag went with it");
+            assert_eq!(tags("Crete 1 1.JPG"), "Red", "the tag went with it");
             assert_eq!(w.app.selected_in_focus().len(), 4, "they are still chosen");
         });
-        assert_eq!(w.app.st.tags.keys().collect::<Vec<_>>(), [&docs.join("IMG_1.JPG")]);
+        assert_eq!(tags("IMG_1.JPG"), "Red");
 
         // one name was taken meanwhile: the others go back
         w.redo();

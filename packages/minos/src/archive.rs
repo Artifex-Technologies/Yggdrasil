@@ -250,6 +250,7 @@ pub fn children(archive: &Path, entries: &[ArcEntry], inner: &str) -> Vec<Entry>
             modified: None,
             created: None,
             usage: None,
+            tags: vec![],
         });
         if !nested && !e.is_dir {
             slot.size = e.size;

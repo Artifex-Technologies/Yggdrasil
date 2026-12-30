@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use yggdrasil_trash::turn::Turn;
 
-use crate::{cloud, fileops, places, trash};
+use crate::{cloud, fileops, places, tagged, trash};
 
 /// What a copy goes to, which says when it is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +85,9 @@ impl Drive for Drives {
 
     fn rename(&self, turn: &Turn, from: &Path, to: &Path, over: bool) -> io::Result<()> {
         if over {
-            std::fs::rename(from, to)
+            std::fs::rename(from, to)?;
+            tagged::moved(from, to);
+            Ok(())
         } else {
             fileops::rename_in(turn, from, to)
         }

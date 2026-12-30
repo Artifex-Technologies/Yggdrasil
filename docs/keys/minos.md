@@ -43,6 +43,18 @@ for all of them. Without the tick a folder is shown the usual way again. It goes
 it is kept in Minos's own state, never in the folder. Columns and the thumbnail size are the same everywhere. Code:
 `src/folder_views.rs` (the rule), `src/views.rs` (the menu). Tests: `cargo test view` in packages/minos.
 
+**Tags** are colored names on files and folders, as many as wanted on each. Right-click > Tags lists them with a tick at those the
+file has (at those all of them have, when several are chosen); a click puts one on or takes it off, and "New tag..." makes one with
+a name and a color of its own. Typed in that menu, "tags red" and Enter is enough. The dots of a file's tags stand after its name,
+or in the corner of its thumbnail, and the pointer on them says the names. Tags that files were seen to have are in the left pane:
+a click finds every file with that tag in the home folder, files let go on it get it, and a right-click changes its name or color,
+on all those files, or deletes it (the files stay). One that no file has any more leaves the pane when its search finds nothing.
+In the search box `tag:Red` or `tag:"To do"` finds a tag, also with a part of the name behind it (`tag:Red plan`).
+A tag is on the file itself (the `user.xdg.tags` attribute, which other file managers and Notes read too), so it stays when another
+program renames the file, and copies and moves in Minos take it along. A drive that cannot hold attributes (a FAT or exFAT stick)
+gets its files' tags remembered on this computer; Properties says so. The tags Minos kept for itself before go onto their files by
+themselves, once. Code: `src/tagged.rs` (the files), `src/tagging.rs` (the window). Tests: `cargo test tag` in packages/minos.
+
 **Trash and Settings** are at the bottom of the left pane, below a line, and stay there while the places above them scroll. A click
 on Trash (Recycle Bin in the Windows layout) opens it, a middle click opens it in a new tab, files let go on it are deleted as with
 the Delete key, and a right-click offers to empty it while it holds something. Its picture shows whether it does, also when another

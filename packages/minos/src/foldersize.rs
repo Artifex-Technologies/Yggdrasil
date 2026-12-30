@@ -283,6 +283,7 @@ mod tests {
             created: None,
             hidden: name.starts_with('.'),
             usage: None,
+            tags: vec![],
         };
         let list = vec![e("docs", true, 0), e(".cache", true, 0), e("a.txt", false, 10), e(".b", false, 5)];
         assert_eq!(direct(&list, |_| true), Direct { items: 4, folders: 2, file_bytes: 15 });

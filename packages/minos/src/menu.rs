@@ -2,6 +2,7 @@
 //! its submenus too; the arrows choose among them, and Enter takes the one that is marked.
 
 use eframe::egui::{self, Key, Modifiers, RichText, WidgetText};
+use yggdrasil_tags::Colour;
 
 /// What was typed into the menu that is open: for which file, in which frame it was drawn last, the words, and which entry is marked.
 #[derive(Clone, Default, PartialEq)]
@@ -79,8 +80,12 @@ impl Menu<'_> {
 
     /// An entry; true when it is taken, and the menu closes then. `look` is its label as it is drawn.
     fn draw(&mut self, label: &str, look: WidgetText, enabled: bool, tip: &str) -> bool {
+        self.put(label, look, enabled, tip).is_some_and(|(_, taken)| taken)
+    }
+
+    fn put(&mut self, label: &str, look: WidgetText, enabled: bool, tip: &str) -> Option<(egui::Response, bool)> {
         if !self.finds(label) {
-            return false;
+            return None;
         }
         let marked = !self.find.is_empty() && self.n == self.at;
         self.n += 1;
@@ -90,7 +95,7 @@ impl Menu<'_> {
         if taken {
             self.ui.close();
         }
-        taken
+        Some((r, taken))
     }
 
     fn named(&self, label: &str) -> String {
@@ -111,6 +116,25 @@ impl Menu<'_> {
 
     pub fn colored(&mut self, label: &str, color: egui::Color32) -> bool {
         self.draw(label, RichText::new(self.named(label)).color(color).into(), true, "")
+    }
+
+    /// A tag: its dot before the name, and behind it a tick when the files have it.
+    pub fn tag(&mut self, name: &str, color: Option<Colour>, on: bool) -> bool {
+        // room for the two
+        let look = format!("\u{2003}\u{2003}{}\u{2003}\u{2003}", self.named(name));
+        let Some((r, taken)) = self.put(name, look.into(), true, "") else { return false };
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, self.named(name)));
+        let (p, look, middle) = (self.ui.painter(), self.ui.style().interact(&r), r.rect.center().y);
+        let at = egui::pos2(r.rect.left() + 14.0, middle);
+        match color {
+            Some(c) => p.circle_filled(at, 5.0, crate::rgb(c.rgb())),
+            None => p.circle_stroke(at, 4.25, egui::Stroke::new(1.5, look.text_color())),
+        };
+        if on {
+            let tick = [(-14.0, 0.0), (-10.5, 3.5), (-4.5, -4.0)].map(|(x, y)| egui::pos2(r.rect.right() + x - 2.0, middle + y));
+            p.line(tick.to_vec(), egui::Stroke::new(2.0, look.text_color()));
+        }
+        taken
     }
 
     pub fn line(&mut self) {

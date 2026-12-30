@@ -204,6 +204,7 @@ mod tests {
             created: None,
             hidden: false,
             usage: None,
+            tags: vec![],
         }
     }
 

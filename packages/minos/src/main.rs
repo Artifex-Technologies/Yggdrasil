@@ -35,6 +35,9 @@ mod statusbar;
 mod stop;
 #[cfg(test)]
 mod stop_tests;
+mod tagging;
+#[cfg(test)]
+mod tagging_tests;
 mod topbar;
 mod transfers;
 mod trashask;
@@ -68,10 +71,11 @@ use minos_core::places::{self, CloudPlace, CloudState};
 use minos_core::preview::{self, Body, PreviewData};
 use minos_core::privacy;
 use minos_core::run;
-use minos_core::search::{display_relative, Search};
+use minos_core::search::{display_relative, Found, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
+use minos_core::tagged;
 use minos_core::undo::{self, Deed, Journal, Pair, Side, Step};
 use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -378,7 +382,14 @@ enum Action {
     /// A trash's Empty button or menu entry (its folder): asks, then deletes everything in it for good.
     EmptyTrash(PathBuf),
     NewFolder(usize),
-    ToggleTag(PathBuf, String),
+    /// This tag onto the files, or off them.
+    Tag(Vec<PathBuf>, String, bool),
+    /// A new tag for these files.
+    NewTag(Vec<PathBuf>),
+    /// Every file with this tag.
+    ShowTag(String),
+    ChangeTag(String),
+    DeleteTag(String),
     SetColor(PathBuf, Option<[u8; 3]>),
     ToggleFav(PathBuf),
     MoveFav(PathBuf, i32),
@@ -610,6 +621,29 @@ struct TabView {
     pending: Option<Pending>,
     /// The folder `entries` were listed from (None: This PC or a disk).
     listed: Option<PathBuf>,
+    late_tags: Option<LateTags>,
+    /// Tags that files here have, until the window has taken them up (tagging.rs).
+    seen_tags: BTreeSet<String>,
+}
+
+/// The tags of the files on a drive that is slow to answer: it is asked for each file, and the list does not wait for that.
+struct LateTags {
+    rx: Receiver<BTreeMap<PathBuf, Vec<String>>>,
+    since: Instant,
+}
+
+/// As long as the window looks for them.
+const LATE_TAGS: Duration = Duration::from_secs(60);
+
+impl LateTags {
+    fn ask(files: Vec<PathBuf>) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let reader = tagged::Reader::default();
+            let _ = tx.send(files.into_iter().map(|f| (reader.tags(&f), f)).filter(|(t, _)| !t.is_empty()).map(|(t, f)| (f, t)).collect());
+        });
+        Self { rx, since: Instant::now() }
+    }
 }
 
 /// What is in a folder, or why that cannot be told.
@@ -653,8 +687,13 @@ fn list_folder(dir: &Path, sort: Sort, stop: &fileops::Progress) -> Listing {
     let mut listed = match archive::split_anew(dir) {
         Some((arc, inner)) => archive::children(&arc, &archive::list_until(&arc, stop)?, &inner),
         None => {
-            let listed = listing::read_dir(dir).map_err(|e| e.to_string())?;
-            archive::note_listed(&listed, places::may_stall(dir));
+            let mut listed = listing::read_dir(dir).map_err(|e| e.to_string())?;
+            let stalls = places::may_stall(dir);
+            archive::note_listed(&listed, stalls);
+            if !stalls {
+                // else they come in later (LateTags)
+                tagged::Reader::default().fill(&mut listed);
+            }
             listed
         }
     };
@@ -697,6 +736,8 @@ impl TabView {
             edit_fresh: false,
             pending: None,
             listed: None,
+            late_tags: None,
+            seen_tags: BTreeSet::new(),
         }
     }
 
@@ -795,12 +836,37 @@ impl TabView {
                 self.error = Some(format!("{}: {err}", dir.display()));
             }
         }
+        self.seen_tags.extend(self.entries.iter().flat_map(|e| &e.tags).cloned());
+        let late = self.error.is_none() && !self.entries.is_empty() && archive::split(&dir).is_none() && places::may_stall(&dir);
+        self.late_tags = late.then(|| LateTags::ask(self.entries.iter().map(|e| e.path.clone()).collect()));
         self.listed = Some(dir);
         self.selected = self.entries.iter().map(|e| &e.path).filter(|p| self.selected.contains(*p)).cloned().collect();
     }
 
     /// Takes a listing that came in late. True while one is still on its way (the window then looks again shortly).
     fn poll_listing(&mut self, sort: Sort) -> bool {
+        self.poll_late_tags() | self.poll_pending(sort)
+    }
+
+    /// True while the tags of the files here are still awaited.
+    fn poll_late_tags(&mut self) -> bool {
+        if let Some(late) = &self.late_tags {
+            match late.rx.try_recv() {
+                Ok(mut tags) => {
+                    self.late_tags = None;
+                    for e in &mut self.entries {
+                        e.tags = tags.remove(&e.path).unwrap_or_default();
+                    }
+                    self.seen_tags.extend(self.entries.iter().flat_map(|e| &e.tags).cloned());
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) if late.since.elapsed() < LATE_TAGS => return true,
+                Err(_) => self.late_tags = None,
+            }
+        }
+        false
+    }
+
+    fn poll_pending(&mut self, sort: Sort) -> bool {
         let Some(p) = &self.pending else { return false };
         let mut got = match p.rx.try_recv() {
             Ok(listed) => listed,
@@ -855,7 +921,8 @@ impl TabView {
     fn poll_search(&mut self) {
         let (Some(s), Some(res)) = (&self.search, &mut self.results) else { return };
         let root = self.search_root.clone();
-        while let Ok((p, m)) = s.rx.try_recv() {
+        while let Ok(Found { path: p, meta: m, tags }) = s.rx.try_recv() {
+            self.seen_tags.extend(tags.iter().cloned());
             res.push(Entry {
                 name: display_relative(&root, &p),
                 hidden: false,
@@ -865,6 +932,7 @@ impl TabView {
                 created: m.created().ok(),
                 path: p,
                 usage: None,
+                tags,
             });
         }
     }
@@ -1265,22 +1333,16 @@ fn entry_interact(
                 }
             }
             ui.line();
-            ui.sub("Tags", |ui| {
-                for t in &cx.st.tag_defs {
-                    let on = cx.st.tags.get(&e.path).is_some_and(|v| v.contains(&t.name));
-                    let label = format!("{} {}", if on { "\u{2714}" } else { "   " }, t.name);
-                    if ui.colored(&label, rgb(t.color)) {
-                        for p in &targets {
-                            actions.push(Action::ToggleTag(p.clone(), t.name.clone()));
-                        }
-                    }
-                }
-            });
+            if tagging::takes_tags(e, in_bin) {
+                let files: Vec<&Entry> =
+                    if selected.contains(&e.path) { shown.iter().filter(|s| selected.contains(&s.path)).collect() } else { vec![e] };
+                tagging::submenu(ui, &files, &cx.st.known_tags, actions);
+            }
             if e.is_dir {
                 ui.sub("Folder color", |ui| {
-                    for t in &cx.st.tag_defs {
-                        if ui.colored(&t.name, rgb(t.color)) {
-                            actions.push(Action::SetColor(e.path.clone(), Some(t.color)));
+                    for c in yggdrasil_tags::Colour::ALL {
+                        if ui.colored(c.default_name(), rgb(c.rgb())) {
+                            actions.push(Action::SetColor(e.path.clone(), Some(c.rgb())));
                         }
                     }
                     if ui.entry("Clear") {
@@ -1332,8 +1394,14 @@ fn item_for_readers(r: &egui::Response, e: &Entry, selected: bool) {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, true, &e.name));
     r.ctx.accesskit_node_builder(r.id, |node| {
         node.set_selected(selected);
-        let kind = listing::type_name(e);
-        node.set_description(if e.is_dir { kind.to_string() } else { format!("{kind}, {}", listing::human_size(e.size)) });
+        let mut about = listing::type_name(e);
+        if !e.is_dir {
+            about = format!("{about}, {}", listing::human_size(e.size));
+        }
+        if !e.tags.is_empty() {
+            about = format!("{about}, tagged {}", e.tags.join(", "));
+        }
+        node.set_description(about);
     });
 }
 
@@ -1379,8 +1447,8 @@ fn entry_icon(ui: &mut egui::Ui, pal: &Palette, st: &State, e: &Entry, size: f32
     paint_entry_icon(ui.painter(), pal, st, e, rect);
 }
 
-/// A listing entry's icon. Only folders take a colour (the accent, or their colour tag); a file always shows its own type's icon,
-/// and a colour tag on a file is a small dot in the corner. Large icons carry the file's extension.
+/// A listing entry's icon. Only folders take a colour (the accent, or their own); a file always shows its own type's icon. Large
+/// icons carry the file's extension.
 fn paint_entry_icon(p: &egui::Painter, pal: &Palette, st: &State, e: &Entry, rect: Rect) {
     let tint = st.color_for(&e.path).map(rgb);
     if e.usage.is_some() {
@@ -1410,15 +1478,9 @@ fn paint_entry_icon(p: &egui::Painter, pal: &Palette, st: &State, e: &Entry, rec
             p.galley(bg.min + pad, g, Color32::WHITE);
         }
     }
-    if let Some(c) = tint {
-        let r = (rect.width() * 0.12).clamp(3.0, 7.0);
-        let at = rect.right_bottom() - vec2(r, r);
-        p.circle_filled(at, r + 1.0, pal.bg);
-        p.circle_filled(at, r, c);
-    }
 }
 
-/// The system theme's icon for a listing entry (a tinted folder keeps the drawn one, so colour tags still show).
+/// The system theme's icon for a listing entry (a tinted folder keeps the drawn one, so its colour still shows).
 fn sys_entry_icon(p: &egui::Painter, rect: Rect, e: &Entry) -> bool {
     let name = e.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if e.usage.is_some() {
@@ -2207,7 +2269,19 @@ fn draw_pane(
                         }
                     }
                     if !inline_rename(ui, &pal, e) {
-                        let lr = ui.add(egui::Label::new(name_text(e, st, &pal)).selectable(false));
+                        let name = egui::Label::new(name_text(e, st, &pal)).selectable(false);
+                        let lr = if e.tags.is_empty() {
+                            ui.add(name)
+                        } else {
+                            // a long name gives way to the dots
+                            let room = ui.available_width() - tagging::dots_width(&e.tags) - ui.spacing().item_spacing.x;
+                            let lr = ui.scope(|ui| {
+                                ui.set_max_width(room.max(20.0));
+                                ui.add(name.truncate())
+                            });
+                            tagging::dots_cell(ui, e, &st.known_tags, &pal);
+                            lr.inner
+                        };
                         ui.ctx().data_mut(|d| {
                             d.insert_temp(egui::Id::unique(("minos-name-rect", e.path.clone())), lr.rect.expand2(vec2(6.0, 4.0)))
                         });
@@ -2435,6 +2509,7 @@ fn draw_pane(
                                 }
                                 paint_entry_icon(&painter, &pal, st, e, img_rect);
                             }
+                            tagging::dots_corner(ui.painter(), img_rect, e, &st.known_tags, &pal);
                             let mut badge_x = -10.0;
                             if let Some(b) = cloud::badge_for(&e.path, cx.links, cx.reports) {
                                 paint_badge(ui.painter(), rect.right_top() + vec2(badge_x, 12.0), b, &pal);
@@ -2810,6 +2885,8 @@ struct App {
     trash_ask: Option<TrashAsk>,
     /// The dialog that renames several at once (renames.rs).
     renames: Option<renames::Renames>,
+    /// The small window for a tag.
+    tag_ask: Option<tagging::TagAsk>,
     /// The ask before a disk is opened that a hibernated system may have open.
     disk_ask: Option<DiskAsk>,
     /// The disk this window was started for (`--open-disk`), until its first frame opens it.
@@ -2867,6 +2944,10 @@ impl App {
             st.layout = c.layout;
         }
         st.own_actions = st_path.as_deref().map(own_actions::load).unwrap_or_default();
+        // a test has its own
+        #[cfg(test)]
+        tagged::keep_in(yggdrasil_tags::Tags::at(std::env::temp_dir().join(format!("minos-tags-{}", std::process::id()))));
+        st.known_tags = tagged::store().map(|s| s.registry()).unwrap_or_default();
         st.follow_accent = true;
         let defaults: Vec<PathBuf> = places::favorites().into_iter().map(|p| p.path).collect();
         if st.favorites.is_empty() {
@@ -2987,6 +3068,7 @@ impl App {
             recent: false,
             trash_ask: None,
             renames: None,
+            tag_ask: None,
             disk_ask: None,
             open_disk: None,
             drive_trashes: Default::default(),
@@ -3875,9 +3957,11 @@ impl App {
                     let what = format!("Deleting from the {}", trash::name(&root, trash));
                     self.dev_job(ctx, what, move || done(fileops::delete_from_trash(&root, &items), None))
                 }
-                Some(TrashAsk::NoTrash(_, items, of)) => {
-                    self.dev_job(ctx, "Deleting for good".into(), move || done(fileops::delete_for_good(&items), of))
-                }
+                Some(TrashAsk::NoTrash(_, items, of)) => self.dev_job(ctx, "Deleting for good".into(), move || {
+                    let r = fileops::delete_for_good(&items);
+                    items.iter().map(|i| &i.path).filter(|p| std::fs::symlink_metadata(p).is_err()).for_each(|p| tagged::gone(p));
+                    done(r, of)
+                }),
                 None => {}
             }
         }
@@ -4527,10 +4611,11 @@ impl App {
                     }
                     self.ask_drive(ctx, "Making the folder", move || fileops::new_folder(&dir), |app, made| app.made("Folder", made));
                 }
-                Action::ToggleTag(p, t) => {
-                    self.st.toggle_tag(&p, &t);
-                    self.dirty = true;
-                }
+                Action::Tag(files, name, on) => self.tag(ctx, files, name, on),
+                Action::NewTag(files) => self.ask_new_tag(files),
+                Action::ShowTag(name) => self.show_tag(ctx, &name),
+                Action::ChangeTag(name) => self.ask_change_tag(name),
+                Action::DeleteTag(name) => self.tag_ask = Some(tagging::TagAsk::Delete(name)),
                 Action::SetColor(p, c) => {
                     match c {
                         Some(c) => self.st.folder_colors.insert(p, c),
@@ -4767,7 +4852,7 @@ impl App {
             let p = &self.panes[self.focus];
             p.tabs[p.active].dir() == path
         };
-        // A folder that has a colour tag keeps its drawn, tinted icon; the rest use the system theme.
+        // A folder that was given a colour keeps its drawn, tinted icon; the rest use the system theme.
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let sys: Vec<&str> = match icon {
             Icon::Cloud => vec!["proton-drive", "folder-cloud", "folder"],
@@ -5075,6 +5160,7 @@ impl App {
             if any_cloud && ui.small_button("Manage cloud drives").on_hover_text("Settings > Cloud Storage").clicked() {
                 actions.push(Action::ManageCloud);
             }
+            self.side_tags(ui, pal, actions);
             yggdrasil_ui::focus::show(ui);
         });
     }
@@ -5144,6 +5230,7 @@ impl eframe::App for App {
         // one's own actions may have been changed in another window meanwhile
         if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
             self.st.own_actions = self.st_path.as_deref().map(own_actions::load).unwrap_or_default();
+            self.read_tags();
         }
         let want = (self.st.dark, self.st.accent(), self.st.opacity);
         if self.applied_theme != Some(want) {
@@ -5169,11 +5256,16 @@ impl eframe::App for App {
                 self.ask_drives();
             }
         }
+        let seen: BTreeSet<String> =
+            self.panes.iter_mut().flat_map(|p| &mut p.tabs).flat_map(|t| std::mem::take(&mut t.seen_tags)).collect();
+        self.seen_tags(seen);
+        self.drop_unused_tag();
         self.poll_asked();
         self.read_steps();
         let first = self.dev_ctx.lock().map(|mut g| g.replace(ctx.clone()).is_none()).unwrap_or(false);
         if first {
             self.ask_drives();
+            self.bring_old_tags(&ctx);
             self.open_new_drives(&ctx);
             if let Some(disk) = self.open_disk.take() {
                 self.open_part(&ctx, 0, disk);
@@ -5317,7 +5409,7 @@ impl eframe::App for App {
         // (nor while the names of several are asked for: Delete there would be for the files; nor while a menu is open)
         if self.look.is_some() {
             self.look_keys(&ctx, &mut actions);
-        } else if stop::free(&ctx) && self.renames.is_none() && !egui::Popup::is_any_open(&ctx) {
+        } else if stop::free(&ctx) && self.renames.is_none() && self.tag_ask.is_none() && !egui::Popup::is_any_open(&ctx) {
             if self.look_wanted(&ctx) {
                 self.open_look(&ctx);
             }
@@ -5831,6 +5923,7 @@ impl eframe::App for App {
         self.trash_ask_dialog(&ctx);
         self.disk_ask_dialog(&ctx);
         self.renames_dialog(&ctx, &pal);
+        self.tag_dialog(&ctx, &pal);
         self.show_look(&ctx, &pal, &mut actions);
         self.recent_changes(&ctx, &mut actions);
         if let Some(d) = &mut self.props {
@@ -6607,6 +6700,7 @@ fn main() -> eframe::Result {
             .with_app_id("minos"),
         ..Default::default()
     };
+    tagged::keep_in(yggdrasil_tags::Tags::open());
     let result = eframe::run_native(
         "Minos",
         options,
@@ -6838,6 +6932,22 @@ mod listing_tests {
         assert!(!t.poll_listing(sort));
         assert!(t.pending.is_none());
         assert_eq!(t.entries.len(), 1);
+        // the tags of a slow drive come after the list, and another folder does not wait for them
+        let late = |tags: Option<&str>| {
+            let (tx, rx) = channel();
+            let of = tags.map(|t| [(d.join("a.txt"), vec![t.to_string()])].into());
+            of.into_iter().for_each(|of| tx.send(of).unwrap());
+            (tx, Some(LateTags { rx, since: Instant::now() }))
+        };
+        let (_waits, tags) = late(None);
+        t.late_tags = tags;
+        let tx;
+        (tx, t.pending) = pending(d.clone());
+        tx.send(listing::read_dir(&d).map_err(|e| e.to_string())).unwrap();
+        assert!(t.poll_listing(sort) && t.pending.is_none(), "the list is there, the tags are not");
+        (_, t.late_tags) = late(Some("Red"));
+        assert!(!t.poll_listing(sort));
+        assert_eq!((&t.entries[0].tags, &t.seen_tags), (&vec!["Red".to_string()], &["Red".to_string()].into()));
         // a listing for a folder the tab has left is dropped
         let tx;
         (tx, t.pending) = pending(d.join("elsewhere"));

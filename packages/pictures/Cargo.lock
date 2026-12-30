@@ -2235,6 +2235,7 @@ dependencies = [
  "sysinfo",
  "yggdrasil-clouddrives",
  "yggdrasil-conf",
+ "yggdrasil-tags",
  "yggdrasil-trash",
  "yggdrasil-ui",
 ]
@@ -4914,6 +4915,16 @@ dependencies = [
  "yggdrasil-conf",
  "yggdrasil-ui",
  "zbus",
+]
+
+[[package]]
+name = "yggdrasil-tags"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "yggdrasil-conf",
 ]
 
 [[package]]

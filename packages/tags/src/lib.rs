@@ -81,7 +81,7 @@ pub struct Tag {
 }
 
 /// The known tags, in their order: the colours' tags first as they come, then own tags as they were made.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Registry {
     pub tags: Vec<Tag>,
 }

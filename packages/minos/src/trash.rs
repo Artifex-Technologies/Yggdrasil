@@ -124,7 +124,9 @@ impl Trashed {
                 Ok(item) => {
                     taken += 1;
                     let record = way.bin.record(&item).unwrap_or_default();
-                    self.items.push(Binned { item: way.root.join("files").join(item), record, place, out: false });
+                    let item = way.root.join("files").join(item);
+                    crate::tagged::moved(&place, &item);
+                    self.items.push(Binned { item, record, place, out: false });
                 }
                 Err(e) if missing(&e) && from.meta(name).is_err_and(|e| missing(&e)) => {}
                 // the record needs a little room; deleting for good needs none

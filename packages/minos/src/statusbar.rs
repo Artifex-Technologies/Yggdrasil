@@ -17,6 +17,7 @@ use minos_core::archive;
 use minos_core::foldersize::{self, Counted, Counter, Direct};
 use minos_core::listing::{self, Entry};
 use minos_core::places;
+use minos_core::tagged::Query;
 use yggdrasil_ui::theme::Palette;
 
 /// The bar's height in points.
@@ -189,7 +190,7 @@ impl StatusBar {
         self.key.filter.clear();
         self.key.filter.push_str(v.filter);
         self.generation += 1;
-        let (q, f) = (v.query.to_lowercase(), v.filter.to_lowercase());
+        let (q, f) = (Query::parse(v.query), v.filter.to_lowercase());
         self.direct = match v.results {
             Some(r) => foldersize::direct(r, |e| named(&e.name, &f)),
             None if kind == Kind::Drives => foldersize::direct(v.entries, |_| true),
@@ -273,17 +274,9 @@ impl StatusBar {
         if c.bytes.len() != self.walk_dirs.len() {
             return;
         }
-        let (q, f) = (v.query.to_lowercase(), v.filter.to_lowercase());
-        let folders: u64 = self
-            .walk_dirs
-            .iter()
-            .zip(&c.bytes)
-            .filter(|(p, _)| {
-                let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                named(&n, &q) && named(&n, &f)
-            })
-            .map(|(_, b)| *b)
-            .sum();
+        let (q, f) = (Query::parse(v.query), v.filter.to_lowercase());
+        let seen: std::collections::HashSet<&PathBuf> = v.entries.iter().filter(|e| shown(e, true, &q, &f)).map(|e| &e.path).collect();
+        let folders: u64 = self.walk_dirs.iter().zip(&c.bytes).filter(|(p, _)| seen.contains(p)).map(|(_, b)| *b).sum();
         self.total = Some(self.direct.file_bytes + folders);
     }
 
@@ -427,8 +420,8 @@ impl StatusBar {
 
 /// Whether the listing shows `e` (as the tab's list does: hidden items by the setting, the search box's filter and the command
 /// bar's by name). `q` and `f` are lowercase.
-fn shown(e: &Entry, hidden: bool, q: &str, f: &str) -> bool {
-    (hidden || !e.hidden) && named(&e.name, q) && named(&e.name, f)
+fn shown(e: &Entry, hidden: bool, q: &Query, f: &str) -> bool {
+    (hidden || !e.hidden) && q.fits(&e.name, &e.tags) && named(&e.name, f)
 }
 
 /// A name passes a lowercase filter (none passes all).
@@ -665,6 +658,7 @@ mod tests {
             created: None,
             hidden: false,
             usage: None,
+            tags: vec![],
         };
         let results = vec![e("a", false, 5), e("b", true, 0)];
         let mut bar = StatusBar::default();
