@@ -918,7 +918,7 @@ yet.
   gaming mice, Razer, Corsair, Xbox controllers, HP printers, firmware updates) and "This laptop"): the integration may name `extras = /usr/share/OS/installer-extras.json`,
   holding `{"title", "intro", "extras": [{"id", "name", "note", "group", "chosen" | "chosen_if_exists": "/absolute/path" |
   "chosen_if_usb": ["1532", ...] (+ "usb_kind") | "chosen_if_machine": {...} | "chosen_if_cmdline": "word" |
-  "chosen_if_language": ["ja", ...]}, ...]}`. One page, titled by
+  "chosen_if_language": ["ja", ...], "needs": ["secure-boot", "encryption"]}, ...]}`. One page, titled by
   the file, shows each with a switch, under its group's heading (entries of a group listed together, in the file's order); an entry
   starts switched on when `chosen` is true, its `chosen_if_exists` file is on the live system (the medium carries it), its
   `chosen_if_cmdline` word is on the live system's kernel command line (`/proc/cmdline`, whole words: Labyrinth's screen reader
@@ -933,7 +933,13 @@ yet.
   mouse and wireless receiver has), `printer` (USB printer class) or `gamepad` (an Xbox controller's own interface); a Corsair fan
   controller is then no Corsair keyboard. That matching is packages/device-offers' library, which the installed system uses again to
   offer the same software later (once online, or when such a device is plugged in). An entry whose `chosen_if_machine` rules all
-  ask for a `battery` or a `tablet_switch` is for laptops, and is not shown on a computer with neither. Offline, each part and
+  ask for a `battery` or a `tablet_switch` is for laptops, and is not shown on a computer with neither. An entry that `needs`
+  something of the new system (`"needs": ["secure-boot", "encryption"]`: Labyrinth's fingerprint reader, which opens nothing without both) is
+  shown only while the choices give it that: the disk is encrypted, and Secure Boot will be set up (the OS asks for it, the firmware
+  is in setup mode and the rest of "Secure Boot" in this document holds). Its switch keeps its place meanwhile: encryption turned off
+  takes the entry out of the page, the summary and the plan, and turned on again brings it back as it was. The install program asks
+  once more, of the system it makes (it also sees another system's boot loader on the EFI partition), and leaves such a part out;
+  the last page says so. A word it does not know, or anything but a list of words, leaves the entry out. Offline, each part and
   browser that the medium does not carry says that it needs the internet. The plan carries `"extras": [ids chosen]`; with
   no file there is no page and no key. (Labyrinth installs what the medium does not carry at the first login, online.) A part
   left off takes its component's packages from the new system, except those a chosen part needs and those in `base_packages`.

@@ -33,7 +33,9 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, vec2, Align, CornerRadius, Layout, Margin, RichText};
 use install_system::conf::Loader;
 use install_system::plan::{account_problem, Account};
+use install_system::secure_boot;
 use keyboard::{entered, steady, Keyboard, Stop};
+use yggdrasil_conf::needs::Need;
 use yggdrasil_netjoin::join::{REFUSED, TOO_SHORT};
 use yggdrasil_ui::theme::{self, Palette};
 use yggdrasil_ui::{chrome, focus, widgets};
@@ -100,6 +102,9 @@ struct Extra {
     languages: Vec<String>,
     /// This medium carries it (`chosen_if_exists`): it needs no internet.
     here: bool,
+    /// What it needs of the new system (`needs`: "secure-boot", "encryption"): shown and installed only while the choices give it that
+    /// (`App::offered`). None: something not known here, so never.
+    needs: Option<Vec<Need>>,
 }
 
 /// Whether an optional part is for a laptop only: every rule of its `chosen_if_machine` asks for a battery or a tablet switch.
@@ -127,9 +132,10 @@ fn installed(db: &std::path::Path) -> impl Fn(&str) -> bool {
 }
 
 /// The OS's optional parts: `{"title", "intro", "extras": [{"id", "name", "note", "group", "chosen" | "chosen_if_exists" |
-/// "chosen_if_usb" (+ "usb_kind") | "chosen_if_machine" | "chosen_if_cmdline" | "chosen_if_language": ["ja", ...]}, ...]}`; what else each entry says is the OS's
-/// business. A part for laptops is left out on a computer that is none. `exists` answers for paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests);
-/// `cmdline` is the live system's kernel command line (/proc/cmdline, outside tests).
+/// "chosen_if_usb" (+ "usb_kind") | "chosen_if_machine" | "chosen_if_cmdline" | "chosen_if_language": ["ja", ...], "needs"}, ...]}`;
+/// what else each entry says is the OS's business. A part for laptops is left out on a computer that is none. `exists` answers for
+/// paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests); `cmdline` is the live system's kernel
+/// command line (/proc/cmdline, outside tests).
 fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdline: &str) -> (String, String, Vec<Extra>) {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
     let list = v["extras"]
@@ -150,6 +156,7 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdlin
                         group: e["group"].as_str().unwrap_or("").to_string(),
                         chosen,
                         here,
+                        needs: device_offers::needs(e),
                         languages: e["chosen_if_language"]
                             .as_array()
                             .map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
@@ -560,6 +567,12 @@ fn os_settings() -> install_system::conf::Os {
     conf::configure(&integration, &conf::os_release("/etc/os-release"), None, None).unwrap_or_default()
 }
 
+/// What the live system under `root` and the computer say of Secure Boot, for an OS that has the install set it up (`asked`).
+fn secure_boot_here(asked: bool, root: &str, host: &install_system::install::Host) -> Option<secure_boot::Here> {
+    let path = std::path::Path::new;
+    asked.then(|| secure_boot::Here::read(path(root), path(&host.efi), path(&host.tpm)))
+}
+
 /// A message of the install program's ("that account name is taken by the system") as the window writes it, from a capital.
 fn sentence(text: &str) -> String {
     let mut c = text.chars();
@@ -873,6 +886,8 @@ struct App {
     /// The OS's boot loader (its installer integration's `boot_loader`): GRUB, or systemd-boot with a boot partition beside
     /// Windows.
     boot_loader: Loader,
+    /// What this computer says of Secure Boot, when the OS has the install set it up (its integration's `secure_boot`).
+    secure_boot: Option<secure_boot::Here>,
     manual: partitions::Manual,
     /// Beside Windows without enough free space (YGG-309): the room chosen for the new system when Windows' partition is shrunk
     /// (None: the suggestion), the install program's `--probe` of the chosen disk while it runs, and a probe that failed (the
@@ -1257,6 +1272,12 @@ impl App {
             mode_chosen: false,
             min_bytes: u64::try_from(settings.min_bytes).unwrap_or(u64::MAX),
             boot_loader: settings.boot_loader,
+            // (the tests say themselves what the computer is)
+            secure_boot: if cfg!(test) {
+                None
+            } else {
+                secure_boot_here(settings.secure_boot, "/", &install_system::install::Host::real())
+            },
             manual: partitions::Manual::new(settings.boot_loader),
             shrink_to: None,
             probe: None,
@@ -1476,7 +1497,7 @@ impl App {
             .filter(|p| {
                 (*p != Page::Network || !self.net.skip_page)
                     && (*p != Page::Browsers || !self.browsers.is_empty())
-                    && (*p != Page::Extras || !self.extras.is_empty())
+                    && (*p != Page::Extras || !self.offered().is_empty())
             })
             .collect()
     }
@@ -1502,6 +1523,31 @@ impl App {
         let pages = self.pages();
         // once the Disk page is confirmed the disk is being prepared: no way back to it (closing the installer starts over)
         pages.iter().position(|p| *p == from).filter(|i| *i > 0).map(|i| pages[i - 1]).filter(|p| !self.started || *p > Page::Disk)
+    }
+
+    /// The new system gets what an optional part needs, by the choices so far. (Another system's boot loader on the EFI partition also
+    /// keeps the install from setting Secure Boot up; the install program sees that and leaves the part out then.)
+    fn gets(&self, need: Need) -> bool {
+        match need {
+            Need::Encryption => self.encrypt,
+            Need::SecureBoot => self.secure_boot.is_some_and(|here| {
+                // (erasing the disk makes it btrfs)
+                let layout = self.layout();
+                let root = layout.as_ref().and_then(|m| m.root_format()).unwrap_or("btrfs");
+                here.decide(self.boot_loader, &[], self.encrypt.then_some(root)) == secure_boot::Decision::SetUp
+            }),
+        }
+    }
+
+    /// The optional parts that can be used on the new system. A choice made for one that cannot is kept, for the way back, and counts for
+    /// nothing meanwhile.
+    fn offered(&self) -> Vec<&Extra> {
+        self.extras.iter().filter(|e| e.needs.as_ref().is_some_and(|all| all.iter().all(|n| self.gets(*n)))).collect()
+    }
+
+    /// Those of them that are chosen.
+    fn offered_chosen(&self) -> Vec<&Extra> {
+        self.offered().into_iter().filter(|e| self.chosen_extras.contains(&e.id)).collect()
     }
 
     fn set_extras(&mut self, (title, intro, list): (String, String, Vec<Extra>)) {
@@ -2204,7 +2250,7 @@ impl App {
         }
         if !self.extras.is_empty() {
             if let Some(obj) = plan.as_object_mut() {
-                obj.insert("extras".into(), serde_json::json!(self.chosen_extras));
+                obj.insert("extras".into(), serde_json::json!(self.offered_chosen().iter().map(|e| &e.id).collect::<Vec<_>>()));
             }
         }
         if self.way != Way::Erase {
@@ -2235,7 +2281,7 @@ impl App {
             c.insert("browsers".into(), serde_json::json!(self.chosen_browsers));
         }
         if !self.extras.is_empty() {
-            c.insert("extras".into(), serde_json::json!(self.chosen_extras));
+            c.insert("extras".into(), serde_json::json!(self.offered_chosen().iter().map(|e| &e.id).collect::<Vec<_>>()));
         }
         serde_json::Value::Object(c).to_string()
     }
@@ -3528,7 +3574,9 @@ impl App {
                         let mut toggle = None;
                         let mut group = "";
                         let online = self.net.online();
-                        for e in &self.extras {
+                        // (its own copy: a click on the page changes the choices)
+                        let offered: Vec<Extra> = self.offered().into_iter().cloned().collect();
+                        for e in &offered {
                             let note = note_of(&e.note, e.here, online);
                             if e.group != group {
                                 group = &e.group;
@@ -3588,12 +3636,11 @@ impl App {
                                 self.chosen_browsers.iter().map(|c| if *c == self.default_browser && self.chosen_browsers.len() > 1 { format!("{} (default)", self.browser_name(c)) } else { self.browser_name(c) }).collect::<Vec<_>>().join(", ")
                             }),
                         ];
-                        let extras_row = if self.extras.is_empty() {
-                            String::new()
-                        } else if self.chosen_extras.is_empty() {
-                            "none".to_string()
-                        } else {
-                            self.extras.iter().filter(|e| self.chosen_extras.contains(&e.id)).map(|e| e.name.clone()).collect::<Vec<_>>().join(", ")
+                        let extras: Vec<&str> = self.offered_chosen().iter().map(|e| e.name.as_str()).collect();
+                        let extras_row = match extras[..] {
+                            [] if self.offered().is_empty() => String::new(),
+                            [] => "none".to_string(),
+                            _ => extras.join(", "),
                         };
                         let extras_title = self.extras_title.clone();
                         let rows: Vec<(&str, String)> = rows.into_iter().chain(std::iter::once((extras_title.as_str(), extras_row))).collect();
@@ -4146,6 +4193,133 @@ mod tests {
         app.set_extras((String::new(), String::new(), vec![]));
         assert!(!app.pages().contains(&Page::Extras), "nothing offered: no page");
         assert!(app.plan().get("extras").is_none());
+    }
+
+    /// Labyrinth's fingerprint reader: a finger opens nothing without Secure Boot and an encrypted disk.
+    const NEEDS_BOTH: &str = r#"{"extras":[{"id":"fingerprint","name":"Fingerprint reader","chosen_if_usb":["06cb:00fc"],"needs":["secure-boot","encryption"]},{"id":"razer","name":"Razer"}]}"#;
+
+    fn with_reader(text: &str) -> App {
+        let hw = Hardware { usb: vec![Usb::new("06cb", "00fc", &[])], ..Default::default() };
+        let mut app = App::new();
+        app.set_extras(parse_extras(text, &|_| false, &hw, ""));
+        app
+    }
+
+    const SETUP_MODE: secure_boot::Here = secure_boot::Here {
+        state: yggdrasil_conf::secure_boot::State::SetupMode,
+        tpm2: true,
+        sbctl_present: true,
+        keys_in_image: false,
+        sbctl_configured: false,
+    };
+
+    /// The ids on the page, those in the install plan, those in the choices sent after it, and the page is there.
+    fn parts(app: &App) -> (Vec<String>, serde_json::Value, serde_json::Value, bool) {
+        let shown = app.offered().iter().map(|e| e.id.clone()).collect();
+        let choices: serde_json::Value = serde_json::from_str(&app.choices()).unwrap();
+        (shown, app.plan()["extras"].clone(), choices["extras"].clone(), app.pages().contains(&Page::Extras))
+    }
+
+    #[test]
+    fn a_part_is_there_only_while_the_choices_give_it_what_it_needs() {
+        use serde_json::json;
+        let mut app = with_reader(NEEDS_BOTH);
+        app.secure_boot = Some(SETUP_MODE);
+        assert!(app.encrypt, "on from the start");
+        let both = (vec!["fingerprint".to_string(), "razer".into()], json!(["fingerprint"]), json!(["fingerprint"]), true);
+        let without = (vec!["razer".to_string()], json!([]), json!([]), true);
+        assert_eq!(parts(&app), both);
+        // encryption off after it was ticked: neither shown nor installed; on again: as it was
+        app.encrypt = false;
+        assert_eq!(parts(&app), without);
+        app.encrypt = true;
+        assert_eq!(parts(&app), both);
+        // the others are chosen meanwhile, and nothing is lost
+        app.encrypt = false;
+        app.toggle_extra("razer");
+        assert_eq!(parts(&app).1, json!(["razer"]));
+        app.encrypt = true;
+        assert_eq!(parts(&app).1, json!(["fingerprint", "razer"]));
+        app.toggle_extra("razer");
+        // the page and the last look at the choices say the same
+        for on in [true, false, true] {
+            app.encrypt = on;
+            for page in [Page::Extras, Page::Summary] {
+                app.page = page;
+                assert_eq!(window_says(&mut app).iter().any(|t| t.contains("Fingerprint reader")), on, "{page:?}");
+            }
+        }
+        // an encrypted / that is not btrfs gets no Secure Boot on systemd-boot
+        app.boot_loader = Loader::SystemdBoot;
+        app.way = Way::Manual;
+        let root = |format: Option<&str>| partitions::Use { mount: "/".into(), format: format.map(str::to_string) };
+        for (format, expected) in [("ext4", &without), ("btrfs", &both)] {
+            app.manual.uses = [("new:1".to_string(), root(Some(format)))].into_iter().collect();
+            assert_eq!(&parts(&app), expected, "{format}");
+        }
+        app.way = Way::Erase;
+        assert_eq!(parts(&app), both, "erasing the disk makes it btrfs");
+        // the firmware is not ready for it, or the OS does not set it up
+        for state in
+            [yggdrasil_conf::secure_boot::State::Off, yggdrasil_conf::secure_boot::State::On, yggdrasil_conf::secure_boot::State::Unknown]
+        {
+            app.secure_boot = Some(secure_boot::Here { state, ..SETUP_MODE });
+            assert_eq!(parts(&app), without, "{state:?}");
+        }
+        app.secure_boot = None;
+        assert_eq!(parts(&app), without);
+    }
+
+    #[test]
+    fn the_page_goes_when_nothing_on_it_can_be_used() {
+        let mut app = with_reader(
+            &NEEDS_BOTH
+                .replace(r#","needs":["secure-boot","encryption"]"#, r#","needs":["encryption"]"#)
+                .replace(r#",{"id":"razer","name":"Razer"}"#, ""),
+        );
+        assert!(app.pages().contains(&Page::Extras));
+        app.encrypt = false;
+        assert_eq!(
+            parts(&app),
+            (vec![], serde_json::json!([]), serde_json::json!([]), false),
+            "the install still hears that none was chosen"
+        );
+        app.encrypt = true;
+        assert!(app.pages().contains(&Page::Extras));
+    }
+
+    /// The OS's switch and the computer's own files, read where the kernel has them.
+    #[test]
+    fn secure_boot_is_read_only_for_an_os_that_sets_it_up() {
+        use yggdrasil_conf::secure_boot::{State, GLOBAL};
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-secure-boot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = install_system::install::Host::real();
+        assert_eq!((real.efi.as_str(), real.tpm.as_str()), ("/sys/firmware/efi", "/sys/class/tpm"));
+        let at = |p: &str| format!("{}{p}", dir.display());
+        for (name, value) in [("SetupMode", 1), ("SecureBoot", 0)] {
+            std::fs::create_dir_all(at("/sys/firmware/efi/efivars")).unwrap();
+            std::fs::write(at(&format!("/sys/firmware/efi/efivars/{name}-{GLOBAL}")), [6, 0, 0, 0, value]).unwrap();
+        }
+        let host = install_system::install::Host { efi: at(&real.efi), tpm: at(&real.tpm), ..real };
+        let root = dir.display().to_string();
+        assert_eq!(secure_boot_here(false, &root, &host), None);
+        let here = secure_boot_here(true, &root, &host).unwrap();
+        assert_eq!((here.state, here.tpm2, here.sbctl_present), (State::SetupMode, false, false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_part_that_needs_something_not_known_here_is_left_out() {
+        for odd in [r#"["encryption","tpm"]"#, r#""encryption""#, r#"["encryption",5]"#, "null", "true", "{}"] {
+            let text = NEEDS_BOTH.replace(r#"["secure-boot","encryption"]"#, odd);
+            let app = with_reader(&text);
+            assert_eq!(parts(&app).0, ["razer"], "{odd}");
+            // the only entry: no page, and the install still hears that none was chosen, so what the medium carries of it goes
+            let alone = with_reader(&text.replace(r#",{"id":"razer","name":"Razer"}"#, ""));
+            assert_eq!(parts(&alone), (vec![], serde_json::json!([]), serde_json::json!([]), false), "{odd}");
+        }
+        assert_eq!(with_reader(&NEEDS_BOTH.replace(r#"["secure-boot","encryption"]"#, "[]")).offered().len(), 2, "it needs nothing");
     }
 
     #[test]

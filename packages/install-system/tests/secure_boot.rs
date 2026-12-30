@@ -4,6 +4,7 @@
 mod fake;
 
 use fake::{plain, plan, Live};
+use install_system::pyjson::{loads, Py, OTHER_NESTING};
 use install_system::secure_boot;
 
 const EFI: &str = "/boot/efi/EFI";
@@ -605,6 +606,68 @@ fn on_systemd_boot_the_os_s_one_line_decides_it() {
     assert_eq!(of_it(ran), 0, "{ran:?}");
     assert_eq!((*signed, *there), ([false; 3], [false; 2]));
     assert_eq!(off, install(""), "`no` is the same as no line");
+}
+
+/// An optional part that `needs` Secure Boot or encryption is installed only when the new system gets it: the window asks too, but
+/// only here is another system's boot loader on the EFI partition seen.
+#[test]
+fn a_part_whose_needs_are_not_met_is_left_out() {
+    // CHOICES: the plan but for the optional parts
+    let install_on = |live: Live, mut f: fake::Fake, needs: &str, line: &str, choices: &str, missing: &str| {
+        let conf = live.dir.path("share/integrations/example-installer.conf");
+        let text = std::fs::read_to_string(&conf).unwrap();
+        let first_login = "first_login = /var/lib/example/first-login.json\n";
+        std::fs::write(&conf, text.replace("secure_boot = yes\n", line) + first_login).unwrap();
+        live.dir.write(
+            "os/extras.json",
+            &format!(
+                r#"{{"extras": [{{"id": "reader", "name": "Fingerprint reader", "components": ["reader"], "needs": {needs}}}, {{"id": "razer", "components": ["razer"]}}]}}"#
+            ),
+        );
+        live.dir.write(
+            "os/components.json",
+            r#"{"components": [{"id": "reader", "packages": ["fprintd"]}, {"id": "razer", "packages": ["openrazer-daemon"]}]}"#,
+        );
+        let mut p = loads(choices, OTHER_NESTING).unwrap();
+        if let Py::Dict(d) = &mut p {
+            d.insert("extras".into(), loads(r#"["reader", "razer"]"#, OTHER_NESTING).unwrap());
+        }
+        assert_eq!(live.run(&mut f, &[], &p.dumps()), 0, "{:?}", f.out);
+        let out = plain(&f.out);
+        // the person chose it: the last page says why it is not there
+        let said: Vec<&String> = out.iter().filter(|l| l.contains("Fingerprint reader")).collect();
+        let warning = format!("WARN Fingerprint reader was not installed: it needs {missing}");
+        // neither is on the medium: what is to be installed is on the first login's list
+        let list = live.read("var/lib/example/first-login.json");
+        let reader = list == r#"{"user": "ada", "components": ["reader", "razer"]}"#;
+        assert!(reader || list == r#"{"user": "ada", "components": ["razer"]}"#, "the other part comes in any case: {list}");
+        assert_eq!(said, if missing.is_empty() { vec![] } else { vec![&warning] }, "{needs} {line:?}");
+        assert_eq!(reader, missing.is_empty(), "{needs} {line:?}");
+    };
+    let install = |needs: &str, line: &str, encrypt: bool, missing: &str| {
+        let (live, f) = sd_set_up();
+        let secret = if encrypt { "\"a made-up password\"" } else { "\"\"" };
+        let plan = fake::plan_with(&[("encrypt", &encrypt.to_string()), ("encrypt_password", secret)]);
+        install_on(live, f, needs, line, &plan, missing);
+    };
+    let both = r#"["secure-boot", "encryption"]"#;
+    let (yes, no) = ("secure_boot = yes\n", "secure_boot = no\n");
+    let no_secure_boot = "Secure Boot, which this install does not set up";
+    install(both, yes, true, "");
+    install(both, yes, false, "an encrypted disk");
+    install(both, no, true, no_secure_boot);
+    install(r#"["encryption"]"#, no, true, "");
+    for odd in [r#"["encryption", "tpm"]"#, r#""encryption""#, "null"] {
+        install(odd, yes, true, "something this installer does not know");
+    }
+    // beside Windows Secure Boot is set up; with yet another system's boot loader there it is not, which the window cannot see
+    for (other, missing) in [(None, ""), (Some("EFI/ubuntu/grubx64.efi"), no_secure_boot)] {
+        let (live, mut f) = sd_set_up();
+        f.medium.retain(|(p, _)| !p.starts_with("boot/memtest86+"));
+        f.disks[0] = fake::Disk::windows("/dev/vdz");
+        f.disks[0].parts[0].files.extend(other.map(|p| (p.to_string(), "MZ another system's".to_string())));
+        install_on(live, f, r#"["secure-boot"]"#, yes, &sd_beside_windows(), missing);
+    }
 }
 
 /// Beside Windows: the signed program goes on Windows' EFI partition (at /efi); Windows' fallback copy there is left as it is and

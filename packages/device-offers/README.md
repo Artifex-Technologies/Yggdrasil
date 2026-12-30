@@ -37,6 +37,10 @@ this computer asks for it, by the same code the installer ticks it with (this cr
 
 An entry is also skipped when:
 
+- the system does not have what the entry `needs`, a list of words: `secure-boot` (Secure Boot is on, no matter whose keys the firmware
+  holds, or the firmware holds the key the install signed the boot files with, so it has only to be switched on; what the firmware does not say counts as no) and `encryption`
+  (the system disk is encrypted). A word that is not known, or anything but a list of words, counts as not there. Labyrinth's
+  fingerprint reader needs both: without them a finger opens nothing;
 - its components are all installed (every package of each, as Agora counts them);
 - a component is unknown;
 - it is in the OS's `first_login` list for this user, since the OS installs those by itself.

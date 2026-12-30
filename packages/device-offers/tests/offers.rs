@@ -317,6 +317,51 @@ fn installed_or_left_to_the_first_login_is_not_offered() {
     assert_eq!(World::questions(&w.calls()).len(), 1, "someone else's list");
 }
 
+/// The reader's software `needs` Secure Boot and an encrypted disk, read of the system itself: the firmware's variables with the
+/// certificate the install signed with, and the kernel's list of what is mounted.
+#[test]
+fn a_part_with_needs_is_offered_only_where_the_system_has_them() {
+    use yggdrasil_conf::secure_boot::{DB, EFIVARS, GLOBAL, SIGNED_WITH};
+    let w = World::new("needs");
+    w.write(
+        "os/devices.json",
+        r#"{"extras": [{"id": "fingerprint", "name": "Fingerprint reader", "components": ["fingerprint"], "chosen_if_usb": ["06cb:00fc"], "needs": ["secure-boot", "encryption"]}]}"#,
+    );
+    w.write("os/components.json", r#"{"components": [{"id": "fingerprint", "packages": ["fprintd"]}]}"#);
+    w.plug("1-1", "06cb", "00fc", false);
+    let vars = EFIVARS.trim_start_matches('/');
+    let var = |name: &str, value: u8| {
+        std::fs::create_dir_all(w.dir.join(vars)).unwrap();
+        std::fs::write(w.dir.join(format!("{vars}/{name}-{GLOBAL}")), [6, 0, 0, 0, value]).unwrap();
+    };
+    let root_on = |device: &str| w.write("proc/self/mountinfo", &format!("24 1 0:22 /@ / rw shared:1 - btrfs /dev/{device} rw\n"));
+    let offered = || w.offers(&["--print"], &[]).1.contains("fingerprint");
+    w.write("sys/class/block/made-up-crypt/dm/uuid", "CRYPT-LUKS2-xyz");
+    root_on("made-up-crypt");
+    assert!(!offered(), "a firmware that says nothing");
+    // Secure Boot off, no key of ours
+    var("SetupMode", 0);
+    var("SecureBoot", 0);
+    assert!(!offered(), "only encrypted");
+    // the install's certificate ("made up"), and the firmware's list with it
+    w.write(SIGNED_WITH.trim_start_matches('/'), "-----BEGIN CERTIFICATE-----\nbWFkZSB1cA==\n-----END CERTIFICATE-----\n");
+    assert!(!offered(), "the firmware's list cannot be read: not known, so no");
+    let x509 = [0xa1, 0x59, 0xc0, 0xa5, 0xe4, 0x94, 0xa7, 0x4a, 0x87, 0xb5, 0xab, 0x15, 0x5c, 0x2b, 0xf0, 0x72];
+    let entry = [&[0; 16][..], b"made up"].concat();
+    let sizes = [28 + entry.len() as u32, 0, entry.len() as u32].map(u32::to_le_bytes).concat();
+    std::fs::write(w.dir.join(vars).join(DB), [&[7, 0, 0, 0][..], &x509, &sizes, &entry].concat()).unwrap();
+    assert!(offered(), "it has only to be switched on");
+    root_on("made-up-plain");
+    assert!(!offered(), "only Secure Boot");
+    root_on("made-up-crypt");
+    var("SetupMode", 1);
+    assert!(!offered(), "the keys were cleared later");
+    var("SetupMode", 0);
+    var("SecureBoot", 1);
+    std::fs::remove_file(w.dir.join(vars).join(DB)).unwrap();
+    assert!(offered(), "Secure Boot is on, no matter whose keys the firmware holds");
+}
+
 #[test]
 fn without_a_device_list_or_devices_nothing_happens() {
     let w = World::new("nothing");

@@ -82,60 +82,74 @@ pub enum Decision {
     Refused(String),
 }
 
-/// What the install found, all of it read once, at the start of step 7, before the boot loader is installed.
-pub struct Found<'a> {
+/// What this computer and the system image say of it: all but what is on the disk. The install program reads it of the new system, once,
+/// at the start of step 7, before the boot loader is installed; the installer's window of the live one, which is the same image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Here {
     pub state: State,
-    pub loader: Loader,
     pub tpm2: bool,
     pub sbctl_present: bool,
     pub keys_in_image: bool,
+    /// sbctl set up another way by the image (a configuration file, or the old /usr/share/secureboot folder): its files are elsewhere
     pub sbctl_configured: bool,
-    pub others: &'a [String],
-    /// the file system of an encrypted /
-    pub encrypted: Option<&'a str>,
 }
 
-/// Whether Secure Boot is set up (GRUB's options depend on this), for an OS that asked for it. A TPM 2.0 is needed on GRUB only: its
-/// `tpm` module is what verifies the files GRUB loads (`GRUB_OPTIONS`). On systemd-boot the firmware itself checks each
-/// unified kernel image's file, with the kernel, start-up image and command line inside it (not what the image's stub takes from
-/// outside it, which is the OS's choice of stub in its presets). A signed start-up image for an encrypted / has to tell the disk
-/// from another one with the same UUID, by a secret on it, and btrfs alone leaves room for one.
-pub fn decide(found: &Found) -> Decision {
-    let Found { state, loader, tpm2, sbctl_present, keys_in_image, sbctl_configured, others, encrypted } = *found;
-    let not = |why: &str| Decision::Not(why.to_string());
-    match state {
-        State::SetupMode => {}
-        State::On | State::Off => {
-            return Decision::Not(format!(
-                "the firmware is not in setup mode ({}); clear its Secure Boot keys before installing to have it set up",
-                state.words().to_lowercase()
-            ))
+impl Here {
+    /// Of the system under `root`, the firmware's folder `efi` (/sys/firmware/efi) and the kernel's list of TPMs (`tpm`, /sys/class/tpm).
+    pub fn read(root: &Path, efi: &Path, tpm: &Path) -> Here {
+        let at = |path: &str| root.join(path.trim_start_matches('/'));
+        Here {
+            state: yggdrasil_conf::secure_boot::state(&efi.join("efivars")),
+            tpm2: tpm2(tpm),
+            sbctl_present: at("/usr/bin/sbctl").exists(),
+            keys_in_image: yggdrasil_conf::secure_boot::own_keys(root),
+            sbctl_configured: SBCTL_CONFIG.iter().any(|p| at(p).symlink_metadata().is_ok()),
         }
-        State::Absent => return not("this computer's firmware has no Secure Boot"),
-        State::Unknown => return not("Secure Boot's state could not be read"),
     }
-    if loader == Loader::Grub && !tpm2 {
-        return not("this computer has no TPM 2.0, which GRUB needs under Secure Boot");
+
+    /// Whether Secure Boot is set up (GRUB's options depend on this), for an OS that asked for it. `others`: the other boot loaders on
+    /// the EFI partition; `encrypted`: the file system of an encrypted /. A TPM 2.0 is needed on GRUB only: its `tpm` module is what
+    /// verifies the files GRUB loads (`GRUB_OPTIONS`). On systemd-boot the firmware itself checks each unified kernel image's file,
+    /// with the kernel, start-up image and command line inside it (not what the image's stub takes from outside it, which is the OS's
+    /// choice of stub in its presets). A signed start-up image for an encrypted / has to tell the disk from another one with the same
+    /// UUID, by a secret on it, and btrfs alone leaves room for one.
+    pub fn decide(self, loader: Loader, others: &[String], encrypted: Option<&str>) -> Decision {
+        let Here { state, tpm2, sbctl_present, keys_in_image, sbctl_configured } = self;
+        let not = |why: &str| Decision::Not(why.to_string());
+        match state {
+            State::SetupMode => {}
+            State::On | State::Off => {
+                return Decision::Not(format!(
+                    "the firmware is not in setup mode ({}); clear its Secure Boot keys before installing to have it set up",
+                    state.words().to_lowercase()
+                ))
+            }
+            State::Absent => return not("this computer's firmware has no Secure Boot"),
+            State::Unknown => return not("Secure Boot's state could not be read"),
+        }
+        if loader == Loader::Grub && !tpm2 {
+            return not("this computer has no TPM 2.0, which GRUB needs under Secure Boot");
+        }
+        if !sbctl_present {
+            return not("the system has no sbctl to make and use the keys");
+        }
+        if keys_in_image {
+            return Decision::Refused("Secure Boot keys came with the system image: they are never reused".to_string());
+        }
+        if sbctl_configured {
+            return Decision::Refused("the system image configures sbctl itself".to_string());
+        }
+        if !others.is_empty() {
+            return Decision::Not(format!(
+                "another system's boot loader is on the EFI partition ({}) and may stop starting unless Microsoft signed it",
+                others.join(", ")
+            ));
+        }
+        if let Some(kind) = encrypted.filter(|kind| loader == Loader::SystemdBoot && *kind != "btrfs") {
+            return Decision::Not(format!("on an encrypted disk it needs btrfs, and / is {kind}; choose btrfs for / to have it set up"));
+        }
+        Decision::SetUp
     }
-    if !sbctl_present {
-        return not("the system has no sbctl to make and use the keys");
-    }
-    if keys_in_image {
-        return Decision::Refused("Secure Boot keys came with the system image: they are never reused".to_string());
-    }
-    if sbctl_configured {
-        return Decision::Refused("the system image configures sbctl itself".to_string());
-    }
-    if !others.is_empty() {
-        return Decision::Not(format!(
-            "another system's boot loader is on the EFI partition ({}) and may stop starting unless Microsoft signed it",
-            others.join(", ")
-        ));
-    }
-    if let Some(kind) = encrypted.filter(|kind| loader == Loader::SystemdBoot && *kind != "btrfs") {
-        return Decision::Not(format!("on an encrypted disk it needs btrfs, and / is {kind}; choose btrfs for / to have it set up"));
-    }
-    Decision::SetUp
 }
 
 /// GRUB's boot files to sign, as paths inside the new system, in the order they are signed (each with `sbctl sign -s`): GRUB's own file (`loader_id`'s folder on the EFI partition), the fallback copy when one was written,
@@ -486,25 +500,14 @@ mod tests {
 
     /// The decision for an unencrypted /.
     fn decide(state: State, loader: Loader, tpm2: bool, sbctl: bool, keys: bool, configured: bool, others: &[String]) -> Decision {
-        let found =
-            Found { state, loader, tpm2, sbctl_present: sbctl, keys_in_image: keys, sbctl_configured: configured, others, encrypted: None };
-        super::decide(&found)
+        Here { state, tpm2, sbctl_present: sbctl, keys_in_image: keys, sbctl_configured: configured }.decide(loader, others, None)
     }
 
     #[test]
     fn an_encrypted_disk_needs_btrfs_on_systemd_boot() {
         let on = |loader, kind| {
-            let found = Found {
-                state: State::SetupMode,
-                loader,
-                tpm2: true,
-                sbctl_present: true,
-                keys_in_image: false,
-                sbctl_configured: false,
-                others: &[],
-                encrypted: Some(kind),
-            };
-            super::decide(&found)
+            let here = Here { state: State::SetupMode, tpm2: true, sbctl_present: true, keys_in_image: false, sbctl_configured: false };
+            here.decide(loader, &[], Some(kind))
         };
         assert_eq!([on(Loader::SystemdBoot, "btrfs"), on(Loader::Grub, "ext4")], [Decision::SetUp, Decision::SetUp]);
         for kind in ["ext4", "xfs"] {

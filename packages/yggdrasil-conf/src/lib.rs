@@ -19,6 +19,7 @@ pub fn own_session() -> bool {
 pub mod dirs;
 pub mod display;
 pub mod dock;
+pub mod encryption;
 pub mod fonts;
 pub mod greeter;
 pub mod hold;
@@ -27,6 +28,7 @@ pub mod keep_running;
 pub mod keyboard;
 pub mod lighting;
 pub mod lock;
+pub mod needs;
 pub mod nightlight;
 pub mod notifyrules;
 pub mod osk;

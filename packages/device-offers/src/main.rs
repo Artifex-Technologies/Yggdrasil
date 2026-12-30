@@ -19,15 +19,16 @@
 //!   yggdrasil-device-offers --install ID...  installs those offers now (as the Install button does)
 //!   yggdrasil-device-offers --ask-again ID...  undoes "Don't ask again" for them
 //!
-//! For tests only: DEVICE_OFFERS_ROOT (another / for /sys and /proc/cpuinfo), DEVICE_OFFERS_INTEGRATIONS (folders with integration files,
+//! For tests only: DEVICE_OFFERS_ROOT (another / for all that is read of the computer), DEVICE_OFFERS_INTEGRATIONS (folders with integration files,
 //! separated by ':'), DEVICE_OFFERS_AGORA_SUDO (another password box).
 
-use device_offers::{self as offers, Hardware, Offer};
+use device_offers::{self as offers, Computer, Hardware, Offer};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use yggdrasil_conf::integrations::{self, Integration};
+use yggdrasil_conf::{needs::Need, secure_boot};
 
 const AGORA_SUDO: &str = "/usr/lib/agora/sudo";
 
@@ -111,7 +112,14 @@ fn look(os: &Os, asked: &HashSet<String>, with_never: bool) -> Vec<Offer> {
     let mut leave = if with_never { HashSet::new() } else { offers::read_ids(&never_file()) };
     leave.extend(asked.iter().cloned());
     let exists = |p: &str| root.join(p.trim_start_matches('/')).exists();
-    offers::offers(&list, &comps, &hw, &exists, &installed(), &leave, &pending)
+    let efivars = root.join(secure_boot::EFIVARS.trim_start_matches('/'));
+    let have = |need: Need| match need {
+        // on, no matter with whose keys (what uses the reader asks no more), or only to be switched on, which takes our install's
+        // key in the firmware; what the firmware does not say counts as no
+        Need::SecureBoot => secure_boot::on(&efivars) || secure_boot::keys_enrolled(&root, &efivars) == Some(true),
+        Need::Encryption => yggdrasil_conf::encryption::root_encrypted(&root),
+    };
+    offers::offers(&list, &comps, &Computer { hw: &hw, exists: &exists, have: &have }, &installed(), &leave, &pending)
 }
 
 fn names(list: &[Offer]) -> String {
