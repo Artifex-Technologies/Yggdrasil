@@ -22,10 +22,16 @@ eframe = { version = "0.38.0", default-features = false, features = ["accesskit"
 # feature of their own, which eframe leaves off (it would take emoji from the system font scan instead)
 egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 yggdrasil-conf = { path = "../yggdrasil-conf" }
+# fonts.rs: the CJK and Arabic fonts mapped from their files, not read (already in the tree through winit's Wayland side)
+memmap2 = "0.9"
+
+# the desktop's own parts, which a program on Windows does without (lib.rs)
+[target.'cfg(unix)'.dependencies]
 # a finger's drag moves and resizes the window through the compositor (touchmove.rs)
 yggdrasil-wm = { path = "../wm" }
 # the privacy pack's switches file (privacy_prefs.rs)
 serde_json = "1"
+# the icons (sysicon.rs)
 resvg = { version = "0.48", default-features = false, features = ["raster-images"] }
 # dnd.rs: files dragged in from other programs and out to them on Wayland (winit has no drag and drop there); Minos and
 # Settings > Appearance > Fonts. All already in the tree through winit
@@ -33,5 +39,3 @@ wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
 libc = "0.2"
-# fonts.rs: the CJK and Arabic fonts mapped from their files, not read (already in the tree through winit's Wayland side)
-memmap2 = "0.9"

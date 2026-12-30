@@ -22,7 +22,8 @@ compositor is the heaviest crate; build it only when it changed.
 CI (`.github/workflows/checks.yml`, an Arch container, every pull request and `main` after each merge): for every crate `cargo fmt --check`, `cargo clippy
 --all-targets -- -D warnings`, `cargo test` and `cargo audit` (the ignored advisories are listed with their reason in the
 workflow); the panel's leak stress test on headless sway and on the own compositor; Yggdrasil's programs on the headless
-compositor; the login screen in cage on three screens; the package recipes parsed. After a push, watch
+compositor; the login screen in cage on three screens; the package recipes parsed; no file name that Windows refuses. `windows.yml` builds
+yggdrasil-ui and yggdrasil-conf on Windows when one of them changes. After a push, watch
 the run for the full commit: `gh run list --commit <sha>`.
 
 Package recipes: `packages/pkgbuilds/<name>/PKGBUILD` (`makepkg -f` there). `VERSION` is the system version shared with

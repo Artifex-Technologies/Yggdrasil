@@ -3,6 +3,9 @@
 //! folder, reads it again as it is written. Plain `key = value` lines; unknown keys are ignored (and
 //! kept) and values are clamped to what makes sense, so a hand-edited file can never break the panel.
 
+// The apps' look (yggdrasil-ui) is also built for Windows, for a program of mine that runs there. It gets the built-in settings: there
+// are no files of the desktop's to read (conffile.rs, integrations.rs), and the modules that need its system are left out.
+
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;
@@ -17,11 +20,14 @@ pub fn own_session() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|x| x == "Yggdrasil"))
 }
 pub mod dirs;
+#[cfg(unix)]
 pub mod display;
 pub mod dock;
 pub mod encryption;
 pub mod fonts;
+#[cfg(unix)]
 pub mod greeter;
+#[cfg(unix)]
 pub mod hold;
 pub mod integrations;
 pub mod keep_running;
@@ -29,11 +35,15 @@ pub mod keyboard;
 pub mod lighting;
 pub mod lock;
 pub mod needs;
+#[cfg(unix)]
 pub mod nightlight;
+#[cfg(unix)]
 pub mod notifyrules;
 pub mod osk;
 pub mod power_supply;
+#[cfg(unix)]
 pub mod restart;
+#[cfg(unix)]
 pub mod scaler;
 pub mod scheme;
 pub mod secure_boot;
@@ -43,8 +53,11 @@ pub mod start_picture;
 pub mod tiling;
 pub mod timezone;
 pub mod tools;
+#[cfg(unix)]
 pub mod wallcolours;
+#[cfg(unix)]
 pub mod wallfacts;
+#[cfg(unix)]
 pub mod wallpapers;
 pub mod zones;
 

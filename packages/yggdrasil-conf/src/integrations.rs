@@ -62,6 +62,7 @@ impl Integration {
     /// Whether every program the file names under `keys` (command values) is installed: an executable file at its absolute
     /// path. A key that is not there names nothing. An integration whose program is not installed is left out wherever it would
     /// show (docs/INTEGRATIONS.md, "A program that is not installed leaves no trace").
+    #[cfg(unix)]
     pub fn programs_installed(&self, keys: &[&str]) -> bool {
         use std::os::unix::fs::PermissionsExt;
         keys.iter()
@@ -164,6 +165,8 @@ pub fn read_from(folders: Vec<PathBuf>) {
 pub fn all() -> Vec<Integration> {
     match FOLDERS.get() {
         Some(folders) => all_in(folders),
+        // (on Windows anybody may make such a folder, C:\\usr\\share, for all who use the computer)
+        None if !cfg!(unix) => vec![],
         None => all_in(&[crate::dirs::system_data().join("integrations"), crate::dirs::system_config().join("integrations")]),
     }
 }

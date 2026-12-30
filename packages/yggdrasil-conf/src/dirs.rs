@@ -23,7 +23,10 @@ static MIGRATED: std::sync::Once = std::sync::Once::new();
 
 /// The first time any folder is asked for, the old files are moved (see `migrate`); no program has to remember to do it.
 fn ready() {
-    MIGRATED.call_once(migrate);
+    // (Windows never had them, and has no folder that this would be allowed to make)
+    if cfg!(unix) {
+        MIGRATED.call_once(migrate);
+    }
 }
 
 pub fn config() -> PathBuf {

@@ -18,6 +18,7 @@
 //! bold: its file's default weight need not be the regular one (Atkinson Hyperlegible Mono's is ExtraLight).
 
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use eframe::epaint::text::VariationCoords;
@@ -35,27 +36,24 @@ fn file_ok(p: PathBuf) -> Option<PathBuf> {
     (p.is_file() && matches!(ext.as_str(), "ttf" | "otf")).then_some(p)
 }
 
+/// fc-match, started: what it says of `pattern`, in `format`. None where there is no fontconfig: Windows, where a program of that name
+/// in the folder of the app would be run, has egui's own fonts.
+fn fc_match(format: &str, pattern: &str) -> Option<Child> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let mut c = Command::new("fc-match");
+    c.args(["-f", format, pattern]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()
+}
+
+fn said(c: Option<Child>) -> Option<String> {
+    Some(String::from_utf8_lossy(&c?.wait_with_output().ok()?.stdout).into_owned())
+}
+
 /// Several patterns at once (one fc-match each, side by side: starting them one after the other would add their times).
 pub fn fc_files(patterns: &[&str]) -> Vec<Option<PathBuf>> {
-    let children: Vec<_> = patterns
-        .iter()
-        .map(|p| {
-            std::process::Command::new("fc-match")
-                .args(["-f", "%{file}", p])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok()
-        })
-        .collect();
-    children
-        .into_iter()
-        .map(|c| {
-            let out = c?.wait_with_output().ok()?;
-            file_ok(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
-        })
-        .collect()
+    let children: Vec<_> = patterns.iter().map(|p| fc_match("%{file}", p)).collect();
+    children.into_iter().map(|c| file_ok(PathBuf::from(said(c)?.trim()))).collect()
 }
 
 /// The system's three faces: regular, bold and monospace (None where fontconfig names nothing egui can read).
@@ -225,25 +223,9 @@ pub fn match_of(out: &str, family: &str) -> Option<PathBuf> {
 /// Every font to choose from, text ones first, and whether it is here (one fc-match each, side by side).
 pub fn find_choices() -> Vec<Found> {
     let all: Vec<&'static Choice> = yggdrasil_conf::fonts::SANS.iter().chain(yggdrasil_conf::fonts::MONO).collect();
-    let children: Vec<_> = all
-        .iter()
-        .map(|c| {
-            std::process::Command::new("fc-match")
-                .args(["-f", "%{family}\t%{file}", &format!("{}:weight=regular", c.family)])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok()
-        })
-        .collect();
-    all.into_iter()
-        .zip(children)
-        .map(|(choice, child)| {
-            let out = child.and_then(|c| c.wait_with_output().ok()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-            Found { choice, file: out.and_then(|o| match_of(&o, choice.family)) }
-        })
-        .collect()
+    let children: Vec<_> = all.iter().map(|c| fc_match("%{family}\t%{file}", &format!("{}:weight=regular", c.family))).collect();
+    let found = |(choice, child): (&'static Choice, _)| Found { choice, file: said(child).and_then(|o| match_of(&o, choice.family)) };
+    all.into_iter().zip(children).map(found).collect()
 }
 
 /// The family a choice's preview is drawn in (`show_previews`).
@@ -348,13 +330,8 @@ fn match_any(out: &str, families: &[String]) -> Option<(PathBuf, u32)> {
 /// The installed font for `script`: one fc-match, run the first time a letter of it is drawn.
 fn find(script: Script) -> Option<(PathBuf, u32)> {
     let families = script.families(&language());
-    let out = std::process::Command::new("fc-match")
-        .args(["-f", "%{family}\t%{file}\t%{index}", &format!("{}:weight=regular", families.join(","))])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    match_any(&String::from_utf8_lossy(&out.stdout), &families)
+    let out = said(fc_match("%{family}\t%{file}\t%{index}", &format!("{}:weight=regular", families.join(","))))?;
+    match_any(&out, &families)
 }
 
 /// The face `index` of `file`, mapped into memory rather than read: only what is drawn (the character map, the glyphs used)

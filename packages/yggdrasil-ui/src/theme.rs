@@ -475,6 +475,13 @@ struct Watch {
     windows: std::sync::Mutex<Vec<egui::Context>>,
 }
 
+impl Watch {
+    /// (for as long as the program runs, as the thread that watches)
+    fn new() -> &'static Watch {
+        Box::leak(Box::new(Watch { changes: 0.into(), windows: std::sync::Mutex::new(vec![]) }))
+    }
+}
+
 static WATCH: std::sync::OnceLock<Option<&'static Watch>> = std::sync::OnceLock::new();
 
 /// True at the first call for `who` in a window, and again after a file in the settings folder (`~/.config/yggdrasil`:
@@ -517,10 +524,18 @@ fn watched() -> Vec<std::path::PathBuf> {
     dirs
 }
 
+/// The settings there are on Windows are the built-in ones: they are read once.
+#[cfg(not(unix))]
+fn start_watch(_: &[std::path::PathBuf]) -> Option<&'static Watch> {
+    Some(Watch::new())
+}
+
 /// How long the last folder (the list of the installed fonts, made again file by file) is quiet before the windows are woken.
+#[cfg(unix)]
 const SETTLED: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Whether one of the events that were read (`struct inotify_event`s, one behind the other) is from the watch `wd`.
+#[cfg(unix)]
 fn from_watch(mut events: &[u8], wd: i32) -> bool {
     const HEAD: usize = std::mem::size_of::<libc::inotify_event>();
     while let Some(head) = events.get(..HEAD) {
@@ -536,6 +551,7 @@ fn from_watch(mut events: &[u8], wd: i32) -> bool {
 
 /// Watches `dirs` (the user's two are made when missing, as writing a setting would; the system's are not touched). The last one
 /// is waited for until it is `SETTLED`.
+#[cfg(unix)]
 fn start_watch(dirs: &[std::path::PathBuf]) -> Option<&'static Watch> {
     // SAFETY: inotify on a descriptor of our own, read into a buffer of our own
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
@@ -557,7 +573,7 @@ fn start_watch(dirs: &[std::path::PathBuf]) -> Option<&'static Watch> {
         unsafe { libc::close(fd) };
         return None;
     }
-    let w: &'static Watch = Box::leak(Box::new(Watch { changes: 0.into(), windows: std::sync::Mutex::new(vec![]) }));
+    let w = Watch::new();
     std::thread::Builder::new()
         .name("settings-watch".into())
         .spawn(move || {
@@ -594,6 +610,7 @@ fn start_watch(dirs: &[std::path::PathBuf]) -> Option<&'static Watch> {
     Some(w)
 }
 
+#[cfg(unix)]
 fn wake(w: &Watch) {
     w.changes.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     for c in w.windows.lock().unwrap_or_else(|e| e.into_inner()).iter() {

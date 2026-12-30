@@ -108,15 +108,21 @@ fn end_with(ui: &mut egui::Ui, pal: &Palette, layout: DesktopLayout) {
     controls_for(ui, pal, layout);
 }
 
+/// The window goes with what presses on it, until that lets go.
+fn start_move(ctx: &egui::Context) {
+    // a finger: winit asks for a move with the pointer's press only (touchmove.rs)
+    #[cfg(unix)]
+    if ctx.input(|i| i.any_touches()) {
+        crate::touchmove::move_window();
+        return;
+    }
+    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+}
+
 /// A press and drag on `resp` moves the window; a double-click maximizes or restores it.
 fn drag(ctx: &egui::Context, resp: &egui::Response) {
     if resp.drag_started_by(egui::PointerButton::Primary) {
-        if ctx.input(|i| i.any_touches()) {
-            // a finger: winit asks for a move with the pointer's press only (touchmove.rs)
-            crate::touchmove::move_window();
-        } else {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
+        start_move(ctx);
     }
     if resp.double_clicked() {
         let m = maximized(ctx);
@@ -405,12 +411,15 @@ fn minimize(ctx: &egui::Context) {
 /// The outer EDGE pixels of the window resize it (not while maximized or full screen).
 pub fn resize_edges(ctx: &egui::Context) {
     let touch = ctx.input(|i| i.any_touches());
+    #[cfg(unix)]
     let zoom = ctx.zoom_factor() as f64;
     // a finger's resize under way (touchmove.rs): follow the finger until it lifts. A press now is another finger's: the first
     // one lifted since the last picture (a slow one), and is not down any more though a finger is
+    #[cfg(unix)]
     if crate::touchmove::active() && ctx.input(|i| i.pointer.primary_pressed()) {
         crate::touchmove::end();
     }
+    #[cfg(unix)]
     if crate::touchmove::active() {
         match ctx.input(|i| i.pointer.interact_pos()).filter(|_| touch && ctx.input(|i| i.pointer.primary_down())) {
             Some(p) => {
@@ -448,14 +457,15 @@ pub fn resize_edges(ctx: &egui::Context) {
     if let Some((d, cursor)) = dir {
         ctx.set_cursor_icon(cursor);
         if pressed {
+            #[cfg(unix)]
             if touch {
                 crate::touchmove::begin(
                     crate::touchmove::Edges { left: l, right: r, top: t, bottom: b },
                     (pos.x as f64 * zoom, pos.y as f64 * zoom),
                 );
-            } else {
-                ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
+                return;
             }
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
         }
     }
 }
