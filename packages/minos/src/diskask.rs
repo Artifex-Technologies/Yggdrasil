@@ -100,7 +100,7 @@ impl DiskAsk {
                 ui.horizontal(|ui| {
                     let stay = ui.button(no);
                     // it has the keyboard, also when something else had it, so an Enter too many opens nothing
-                    if std::mem::take(&mut self.fresh) || ctx.memory(|m| m.focused().is_none()) {
+                    if std::mem::take(&mut self.fresh) || crate::stop::free(ctx) {
                         stay.request_focus();
                     }
                     if stay.clicked() {
