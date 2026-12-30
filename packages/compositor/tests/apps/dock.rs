@@ -43,7 +43,7 @@ impl Dock {
             for app in 0..APPS {
                 let icon = home.join(format!("{}.png", id(app)));
                 solid_png(&icon, (128, 128), colour(app));
-                let file = format!("[Desktop Entry]\nType=Application\nName=App {app}\nExec=true\nIcon={}\n", icon.display());
+                let file = format!("[Desktop Entry]\nType=Application\nName=App {app}\nExec=dock-app {app}\nIcon={}\n", icon.display());
                 std::fs::write(home.join(format!(".local/share/applications/{}.desktop", id(app))), file).unwrap();
             }
             let list: String = (0..pinned).map(|app| id(app) + "\n").collect();
@@ -54,6 +54,7 @@ impl Dock {
             let main = "main_make = Yggdrasil\nmain_model = headless\nmain_connector = HEADLESS-2\n";
             std::fs::write(home.join(".config/yggdrasil/display.conf"), main).unwrap();
             std::fs::create_dir_all(dir.join("bin")).unwrap();
+            write_script(&dir.join("bin/dock-app"), "#!/bin/sh\necho \"$1\" >> \"$HOME/started\"\n");
             write_script(&dir.join("bin/minos"), "#!/bin/sh\necho \"$@\" > \"$HOME/minos-was-started\"\n");
         });
         let c = d.comp.connect();

@@ -43,6 +43,11 @@ for all of them. Without the tick a folder is shown the usual way again. It goes
 it is kept in Minos's own state, never in the folder. Columns and the thumbnail size are the same everywhere. Code:
 `src/folder_views.rs` (the rule), `src/views.rs` (the menu). Tests: `cargo test view` in packages/minos.
 
+**Trash and Settings** are at the bottom of the left pane, below a line, and stay there while the places above them scroll. A click
+on Trash (Recycle Bin in the Windows layout) opens it, a middle click opens it in a new tab, files let go on it are deleted as with
+the Delete key, and a right-click offers to empty it while it holds something. Its picture shows whether it does, also when another
+program changed it. Settings are Minos's own. Code: `src/foot.rs`. Tests: `cargo test foot_tests` in packages/minos.
+
 **A picture in the clipboard** (a screenshot, "Copy image" in the browser) becomes a file with Ctrl+V: a PNG in the open folder, named
 after the time ("Picture 2026-12-29 22.15.png"), and its name can be typed at once. Text in the clipboard is not made
 into a file. Ctrl+Z puts the picture in the Trash. Code: `fileops::new_picture`.

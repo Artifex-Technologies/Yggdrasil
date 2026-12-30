@@ -135,6 +135,9 @@ pub struct Entry {
     /// Looked at by the operating system's makers (only in its own catalog).
     pub reviewed: bool,
     pub note: String,
+    /// What to know before it is installed ("It reports how you use it to ..."): shown on its page, and asked about before every
+    /// first install (`caution_dialog`); empty: nothing. Only from the operating system's catalog.
+    pub caution: String,
     pub tags: Vec<String>,
     /// The catalog this came from.
     pub from: String,
@@ -231,6 +234,7 @@ pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, S
             subcategory: s(a, "subcategory"),
             reviewed: trusted && a.get("reviewed").and_then(|r| r.as_bool()).unwrap_or(false),
             note: s(a, "note"),
+            caution: if trusted { s(a, "caution") } else { String::new() },
             tags: strings(&a["tags"]),
             from: from.to_string(),
             publisher: if trusted { s(a, "publisher") } else { String::new() },
@@ -328,6 +332,7 @@ pub fn parse_omarchy(text: &str, from: &str) -> Result<Catalog, String> {
                 icon_url: String::new(),
                 recommends: vec![],
                 addon_of: String::new(),
+                caution: String::new(),
             });
         }
     }
@@ -1181,9 +1186,11 @@ mod tests {
         let t = r#"{"name":"x","apps":[
           {"id":"a","name":"A","category":"Work","source":{"type":"component","id":"steam"}},
           {"id":"b","name":"B","category":"Work","source":{"type":"pacman","packages":["ok-name","bad; rm -rf ~"]}},
-          {"id":"c","name":"C","category":"Work","reviewed":true,"source":{"type":"pacman","packages":["fine"]}}]}"#;
+          {"id":"c","name":"C","category":"Work","reviewed":true,"caution":"Known","source":{"type":"pacman","packages":["fine"]}}]}"#;
         let c = parse_catalog(t, "x", false).unwrap();
         assert_eq!(c.apps.len(), 1);
+        assert_eq!(c.apps[0].caution, "", "nor speak as the system does");
+        assert_eq!(parse_catalog(t, "x", true).unwrap().apps.iter().find(|a| a.id == "c").unwrap().caution, "Known");
         assert_eq!(c.apps[0].id, "c");
         assert!(!c.apps[0].reviewed, "an added repository cannot mark itself reviewed");
         // a name that pacman, yay or flatpak would read as an option is no name: "--noconfirm" among the packages would
