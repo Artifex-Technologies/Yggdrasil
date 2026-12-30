@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::flush::{self, Drive, Kind, What};
 use crate::hidden;
+use crate::notes;
 use crate::undo::{self, Pair};
 
 // emptying the trash and removing for good: shared with Settings' Free up space
@@ -1089,6 +1090,8 @@ struct Run<'a> {
     broken: bool,
     /// For [`Outcome::placed`].
     placed: Vec<Placed>,
+    /// What was given another name because its own was taken: where it was and where it is.
+    numbered: Vec<(PathBuf, PathBuf)>,
     /// It is in a folder that it made.
     inside: bool,
     /// For [`Outcome::gone`].
@@ -1122,6 +1125,7 @@ impl<'a> Run<'a> {
             reads: Reads::default(),
             broken: false,
             placed: vec![],
+            numbered: vec![],
             inside: false,
             gone: 0,
             new_dirs: vec![],
@@ -1179,6 +1183,12 @@ impl<'a> Run<'a> {
         self.may_go(src, dest).inspect_err(|e| self.refused(src, dest, e))?;
         let name = src.file_name().unwrap_or_default();
         let t = self.target(dest);
+        // the drawing of a note that has another name here by now
+        let beside = self.numbered.iter().find_map(|(at, new)| notes::drawing_beside(src, at, new.file_name()?));
+        if let Some(name) = beside {
+            let dst = dest.join(name);
+            return self.merge(src, &dst, t).map(|()| dst);
+        }
         if src.parent() != Some(dest) {
             let dst = dest.join(name);
             return self.merge(src, &dst, t).map(|()| dst);
@@ -1190,7 +1200,9 @@ impl<'a> Run<'a> {
         let name = name.to_string_lossy();
         if self.targets[t].place.kind == Kind::Removable {
             let dst = unique_path(dest, &name)?;
-            return self.merge(src, &dst, t).map(|()| dst);
+            self.merge(src, &dst, t)?;
+            self.numbered.push((src.into(), dst.clone()));
+            return Ok(dst);
         }
         self.prog.begin(src, dest, src.is_dir(), 0);
         let copied = first_free(candidates(dest, &name).filter(|p| p != src), |dst| copy_recursive(self.prog, src, dst));
@@ -1199,6 +1211,7 @@ impl<'a> Run<'a> {
                 self.prog.end(src, FileState::Done);
                 self.stats.copied += 1;
                 self.is_new(src, dst, false);
+                self.numbered.push((src.into(), dst.clone()));
             }
             Err(e) => self.prog.end_err(src, e),
         }
@@ -1395,7 +1408,12 @@ impl<'a> Run<'a> {
                 let old = Stamp::of(&dm).with(|| self.reads.read(|| content(dst)));
                 match (self.ask)(src, dst).ok_or_else(cancelled)? {
                     Decision::Replace => return self.put(src, dst, sm.len(), FileState::Replaced, Some(old), t),
-                    Decision::KeepBoth => return self.put(src, &unique_path(parent, name)?, sm.len(), FileState::KeptBoth, None, t),
+                    Decision::KeepBoth => {
+                        let new = unique_path(parent, name)?;
+                        self.put(src, &new, sm.len(), FileState::KeptBoth, None, t)?;
+                        self.numbered.push((src.into(), new));
+                        return Ok(());
+                    }
                     Decision::Skip => {
                         self.stats.skipped += 1;
                         FileState::Skipped
@@ -2343,6 +2361,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    /// YGG-729: "Keep both" gives the note another name, and its drawing that name too, without another question.
+    #[test]
+    fn the_drawing_of_a_note_that_is_kept_beside_another_is_called_like_it() {
+        let d = tmp("keep-note");
+        std::fs::create_dir_all(d.join("dest")).unwrap();
+        for f in ["Trip.md", "Trip.mtzy", "dest/Trip.md", "dest/Trip.mtzy"] {
+            std::fs::write(d.join(f), f).unwrap();
+        }
+        for (mv, new) in [(false, "Trip (2).md"), (true, "Trip (3).md")] {
+            let mut asked = vec![];
+            let mut ask = |src: &Path, _: &Path| {
+                asked.push(src.to_path_buf());
+                Some(Decision::KeepBoth)
+            };
+            let srcs = [d.join("Trip.md"), d.join("Trip.mtzy")];
+            let out = super::transfer(&srcs, &d.join("dest"), mv, &mut ask, &Progress::default(), Arc::new(flush::Drives));
+            assert_eq!((asked, out.stats.errors.len(), out.placed.len()), (vec![d.join("Trip.md")], 0, 2));
+            let words = |n: &str| std::fs::read_to_string(d.join("dest").join(n)).unwrap();
+            assert_eq!((words(new), words(&format!("{new}.mtzy"))), ("Trip.md".into(), "Trip.mtzy".into()));
+            assert_eq!((words("Trip.md"), words("Trip.mtzy")), ("dest/Trip.md".into(), "dest/Trip.mtzy".into()));
+            assert_eq!((srcs[0].exists(), srcs[1].exists()), (!mv, !mv));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

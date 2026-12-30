@@ -59,6 +59,7 @@ use minos_core::hibernated::{self, Doubt};
 use minos_core::hidden::Draft;
 use minos_core::later;
 use minos_core::listing::{self, Entry, Sort, SortKey};
+use minos_core::names;
 use minos_core::own_actions::{self, OwnAction};
 use minos_core::places::{self, CloudPlace, CloudState};
 use minos_core::preview::{self, Body, PreviewData};
@@ -68,7 +69,7 @@ use minos_core::search::{display_relative, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
-use minos_core::undo::{Deed, Journal, Pair, Side, Step};
+use minos_core::undo::{self, Deed, Journal, Pair, Side, Step};
 use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use springs::{Opens, Spot};
@@ -5792,19 +5793,19 @@ impl eframe::App for App {
         if let Some(done) = rename_done {
             self.rename = None;
             if let Some((path, name)) = done {
-                let (from, to) = (path.clone(), name.clone());
+                let to = name.clone();
                 self.ask_drive(
                     &ctx,
                     &format!("Renaming to {name}"),
-                    move || fileops::rename(&from, &to),
+                    move || names::rename_one(&path, &to),
                     move |app, renamed| {
                         match renamed {
-                            Ok(new) => {
-                                app.st.rekey(&path, &new);
-                                app.drawer.follow(&[Pair { from: path.clone(), to: new.clone() }]);
-                                app.dirty = true;
-                                app.status = format!("Renamed to {name}");
-                                app.journal.add(Deed::renamed(&path, &new));
+                            Ok(r) => {
+                                app.renamed(&r.done);
+                                let mut parts = vec![format!("Renamed to {name}")];
+                                parts.extend(undo::trouble(&r.problems()));
+                                app.status = parts.join("; ");
+                                app.journal.add(Deed::renamed(&r.done, 1));
                             }
                             Err(e) => app.status = format!("Rename failed: {e}"),
                         }

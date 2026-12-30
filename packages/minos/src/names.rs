@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use crate::fileops;
 use crate::fmt;
+use crate::notes;
 use crate::undo::Pair;
 
 /// What the form of a name has instead of these. No name has them already: a file with `<` in its name cannot be on most drives.
@@ -253,6 +254,24 @@ pub fn rename_all(ways: &[Pair]) -> Renamed {
     out
 }
 
+/// The same, and the drawing of each note among them gets its note's new name (notes.rs): these are `done` after all the others.
+pub fn rename_with_drawings(ways: &[Pair]) -> Renamed {
+    let drawings = notes::drawings(ways);
+    let mut out = rename_all(ways);
+    out.drawings(drawings);
+    out
+}
+
+/// One file or folder, and its drawing when it is a note.
+pub fn rename_one(path: &Path, name: &str) -> io::Result<Renamed> {
+    let way = Pair { from: path.into(), to: path.with_file_name(name) };
+    let drawings = notes::drawings(std::slice::from_ref(&way));
+    fileops::rename(path, name)?;
+    let mut out = Renamed { done: vec![way], ..Default::default() };
+    out.drawings(drawings);
+    Ok(out)
+}
+
 fn in_one_folder(ways: &[Pair], out: &mut Renamed) {
     // who waits for the name that this one has
     let waits: HashMap<&Path, usize> = ways.iter().enumerate().map(|(i, w)| (w.to.as_path(), i)).collect();
@@ -299,6 +318,16 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 impl Renamed {
+    /// The `drawings` whose notes were renamed.
+    fn drawings(&mut self, mut drawings: Vec<(Pair, Pair)>) {
+        let done: HashSet<&Path> = self.done.iter().map(|w| w.from.as_path()).collect();
+        drawings.retain(|(note, _)| done.contains(note.from.as_path()));
+        let r = rename_all(&drawings.into_iter().map(|(_, w)| w).collect::<Vec<_>>());
+        self.done.extend(r.done);
+        self.taken.extend(r.taken);
+        self.failed.extend(r.failed);
+    }
+
     /// `w` was not renamed, and is `aside` if it went there.
     fn failed(&mut self, w: &Pair, aside: Option<PathBuf>, e: io::Error) {
         let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -342,6 +371,29 @@ mod tests {
 
     fn rule(form: &str) -> Rule {
         Rule { form: form.into(), ..Default::default() }
+    }
+
+    /// Two notes that change places keep each its own drawing, and one that keeps its name keeps its drawing's too.
+    #[test]
+    fn the_drawings_go_with_the_notes_that_were_renamed() {
+        let t = Tmp::new("drawings", &["a.md", "a.mtzy", "b.md", "b.md.mtzy", "c.md", "c.mtzy"]);
+        let r = t.rename_notes(&[("a.md", "b.md"), ("b.md", "a.md")]);
+        assert_eq!((r.done.len(), r.problems()), (4, vec![]));
+        let swapped = ["a.md.mtzy=b.md.mtzy", "a.md=b.md", "b.md.mtzy=a.mtzy", "b.md=a.md", "c.md=c.md", "c.mtzy=c.mtzy"];
+        assert_eq!(t.files(), swapped);
+        assert_eq!(rename_all(&Renamed::back(&r.done)).problems(), [""; 0]);
+        assert_eq!(t.files(), ["a.md=a.md", "a.mtzy=a.mtzy", "b.md.mtzy=b.md.mtzy", "b.md=b.md", "c.md=c.md", "c.mtzy=c.mtzy"]);
+        // the note's new name is taken: both stay
+        let r = t.rename_notes(&[("c.md", "a.md")]);
+        assert_eq!((r.done.len(), r.taken.len()), (0, 1));
+        assert!(t.0.join("c.mtzy").exists());
+        // only the drawing's is: that is said
+        let r = rename_one(&t.0.join("b.md"), "d.md").unwrap();
+        assert_eq!(r.done.len(), 2);
+        std::fs::write(t.0.join("e.md.mtzy"), "left over").unwrap();
+        let r = rename_one(&t.0.join("d.md"), "e.md").unwrap();
+        assert_eq!((r.done.len(), r.problems()), (1, vec!["something else is called e.md.mtzy by now".to_string()]));
+        assert!(t.0.join("d.md.mtzy").exists());
     }
 
     #[test]
@@ -430,6 +482,12 @@ mod tests {
             let ways = ways(&self.items(&from), &new);
             let r = rename_all(&ways);
             (ways, r)
+        }
+
+        /// The same as the window does it.
+        fn rename_notes(&self, all: &[(&str, &str)]) -> Renamed {
+            let (from, new): (Vec<_>, Vec<_>) = all.iter().map(|(a, b)| (*a, b.to_string())).unzip();
+            rename_with_drawings(&ways(&self.items(&from), &new))
         }
 
         /// Every file, and the name it had at first.

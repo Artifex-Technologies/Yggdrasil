@@ -234,16 +234,18 @@ impl App {
         }
         let ways = names::ways(&r.items, &r.new);
         let what = format!("Renaming {}", items_word(ways.len()));
+        let asked: HashSet<PathBuf> = ways.iter().map(|w| w.from.clone()).collect();
         self.ask_drive(
             ctx,
             &what,
-            move || names::rename_all(&ways),
-            |app, r| {
+            move || names::rename_with_drawings(&ways),
+            move |app, r| {
                 app.renamed(&r.done);
-                let mut parts = vec![format!("{} renamed", items_word(r.done.len()))];
+                let asked = r.done.iter().filter(|w| asked.contains(&w.from)).count();
+                let mut parts = vec![format!("{} renamed", items_word(asked))];
                 parts.extend(undo::trouble(&r.problems()));
                 app.status = parts.join("; ");
-                app.journal.add(Deed::renamed_all(&r.done));
+                app.journal.add(Deed::renamed(&r.done, asked));
                 app.reload_all();
             },
         );
@@ -254,7 +256,7 @@ impl App {
         self.ask_drive(
             ctx,
             what,
-            move || names::rename_all(&ways),
+            move || names::rename_with_drawings(&ways),
             move |app, r: Renamed| {
                 app.renamed(&r.done);
                 let way = (!r.done.is_empty()).then(|| Way::Names(Renamed::back(&r.done)));
@@ -264,7 +266,7 @@ impl App {
     }
 
     /// Tags, colors and what is chosen follow the names.
-    fn renamed(&mut self, done: &[Pair]) {
+    pub(crate) fn renamed(&mut self, done: &[Pair]) {
         self.st.rekey_all(done);
         self.drawer.follow(done);
         self.dirty = true;
