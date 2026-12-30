@@ -1,0 +1,129 @@
+//! Asking the services, and what is kept of their answers: the bar, its card and the weather app show the same numbers, because they
+//! ask here, with the same addresses and the same kept answers.
+
+use crate::config::{self, Config};
+use crate::consensus::{self, Hour};
+use crate::observe::{self, Station};
+use crate::openmeteo::{self, Forecast};
+use crate::timeutil::now_epoch;
+use crate::verify::{self, Obs, Record};
+use crate::{locate, nowcast};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// How many scored forecasts a model needs before its accuracy counts.
+pub const MIN_SCORED: usize = 24;
+pub const MAX_STATION_KM: f64 = 60.0;
+
+pub fn http_get(url: &str) -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(12))).build().into();
+    let mut resp = agent.get(url).header("User-Agent", &crate::user_agent()).call().map_err(|e| e.to_string())?;
+    resp.body_mut().read_to_string().map_err(|e| e.to_string())
+}
+
+/// `url`'s answer, from the cache when it is younger than `max_age` seconds (0: always asked again). Every answer is cached; when
+/// the service cannot be reached, an answer up to six hours old is used instead. The card asks again after each press, so it reads
+/// from here and stays quick.
+pub fn get_cached(url: &str, max_age: u64) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    let path = yggdrasil_conf::dirs::cache().join("weather").join(format!("{:016x}.txt", h.finish()));
+    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs());
+    if max_age > 0 && age.is_some_and(|a| a < max_age) {
+        if let Ok(t) = std::fs::read_to_string(&path) {
+            return Ok(t);
+        }
+    }
+    match http_get(url) {
+        Ok(t) => {
+            let _ = std::fs::create_dir_all(path.parent().unwrap());
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, &t).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+            Ok(t)
+        }
+        Err(e) if age.is_some_and(|a| a < 6 * 3600) => std::fs::read_to_string(&path).map_err(|_| e),
+        Err(e) => Err(e),
+    }
+}
+
+/// How long the card and the bar reuse an answer.
+pub const PANEL_CACHE_S: u64 = 600;
+
+type Ensemble = (Vec<String>, Vec<Vec<Option<f64>>>);
+
+pub struct Fetched {
+    pub forecast: Forecast,
+    pub ensemble: Option<Ensemble>,
+    /// The nearest measured one, and how many kilometres away it is.
+    pub station: Option<(Station, f64)>,
+}
+
+pub fn fetch(cfg: &Config, max_age: u64) -> Result<Fetched, String> {
+    let forecast = openmeteo::parse_multi(&get_cached(&openmeteo::forecast_url(cfg.lat, cfg.lon, openmeteo::DEFAULT_MODELS, 3), max_age)?)?;
+    // The ensemble and the measured station are extras: their failure must not break the bar.
+    let ensemble = get_cached(&openmeteo::ensemble_url(cfg.lat, cfg.lon, 3), max_age).ok().and_then(|t| openmeteo::parse_ensemble(&t).ok());
+    let station = get_cached(&observe::metar_url(cfg.lat, cfg.lon), max_age)
+        .ok()
+        .and_then(|t| observe::parse_metar(&t).ok())
+        .and_then(|s| observe::nearest(&s, cfg.lat, cfg.lon, MAX_STATION_KM));
+    Ok(Fetched { forecast, ensemble, station })
+}
+
+pub fn history_paths() -> Option<(PathBuf, PathBuf)> {
+    let d = config::data_dir()?;
+    Some((d.join("records.jsonl"), d.join("observations.jsonl")))
+}
+
+pub fn learned_weights() -> HashMap<String, f64> {
+    let Some((rp, op)) = history_paths() else { return HashMap::new() };
+    let (records, obs): (Vec<Record>, Vec<Obs>) = (verify::read_jsonl(&rp), verify::read_jsonl(&op));
+    verify::weights(&verify::score(&records, &obs, 1800), MIN_SCORED)
+}
+
+/// The place to use: the saved one, or the time zone's main city (when nothing is saved, or that mode is chosen). The time
+/// zone place is worked out each time, offline, and never written.
+pub fn load_config() -> Result<Config, String> {
+    let path = config::config_path().ok_or("no config directory on this system")?;
+    let saved = config::load(&path);
+    if let Some(c) = saved.as_ref().filter(|c| c.mode != "timezone") {
+        return Ok(c.clone());
+    }
+    let f = locate::from_timezone().map_err(|e| format!("no place: {e}; choose one in Weather's settings"))?;
+    // the time zone's place, with what else was saved (units, the last chosen place)
+    let base = saved.unwrap_or(Config {
+        name: String::new(),
+        lat: 0.0,
+        lon: 0.0,
+        units: "metric".into(),
+        mode: "timezone".into(),
+        detected_at: 0,
+        chosen: None,
+        kp: Default::default(),
+    });
+    Ok(Config { name: f.name, lat: f.lat, lon: f.lon, mode: "timezone".into(), detected_at: 0, ..base })
+}
+
+/// Saves the place and says so to the panel, which watches the folder of this file (weather.conf, `watch`): the pill then shows the
+/// new place within a minute, also when it was chosen in Settings.
+pub fn save_place(c: &Config) -> Result<(), String> {
+    let path = config::config_path().ok_or("No config folder on this system.")?;
+    config::save(&path, c).map_err(|e| format!("Could not save: {e}"))?;
+    let told = yggdrasil_conf::dirs::cache().join("weather-place");
+    let _ = std::fs::create_dir_all(&told).and_then(|()| std::fs::write(told.join("changed"), ""));
+    Ok(())
+}
+
+pub fn hours_for(f: &Fetched, weights: &HashMap<String, f64>) -> Vec<Hour> {
+    let ens = f.ensemble.as_ref().map(|(t, m)| (t.as_slice(), m.as_slice()));
+    consensus::consensus(&f.forecast, ens, weights)
+}
+
+/// The rain outlook from now, or None when the nowcast could not be fetched.
+pub fn fetch_nowcast(cfg: &Config, max_age: u64) -> Option<nowcast::Outlook> {
+    let steps = nowcast::parse(&get_cached(&nowcast::url(cfg.lat, cfg.lon), max_age).ok()?).ok()?;
+    nowcast::outlook(&steps, now_epoch())
+}

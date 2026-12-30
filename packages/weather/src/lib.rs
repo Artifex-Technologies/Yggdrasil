@@ -17,6 +17,7 @@ pub fn user_agent() -> String {
     format!("yggdrasil-weather/{VERSION}")
 }
 
+pub mod ask;
 pub mod card;
 pub mod config;
 pub mod consensus;
