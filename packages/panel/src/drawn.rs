@@ -320,6 +320,23 @@ mod tests {
         let _ = pixmap;
     }
 
+    /// YGG-730: a card that is drawn smaller asks about places in its own units.
+    #[test]
+    fn a_smaller_cards_places_are_the_surfaces() {
+        let ask = |p| {
+            crate::paint::asking(|| {
+                let (_units, s, p) = crate::paint::in_units(0.5, 2.0, p);
+                assert_eq!((s, p), (1.0, (12.0, 4.0)));
+                crate::paint::over(p, (10.0, 0.0, 10.0, 10.0))
+            })
+        };
+        let (on, asked) = ask((6.0, 2.0));
+        assert!(on && asked == [crate::paint::Asked { rect: (5.0, 0.0, 5.0, 5.0), answer: true }], "{asked:?}");
+        assert!(!asked[0].on((12.0, 2.0)));
+        let whole = crate::paint::asking(|| crate::paint::over((12.0, 2.0), (10.0, 0.0, 10.0, 10.0))).1;
+        assert_eq!(whole[0].rect, (10.0, 0.0, 10.0, 10.0), "and then the surface's own again");
+    }
+
     #[test]
     fn a_movement_waits_for_the_screen_and_not_for_ever() {
         let (mut s, start) = (Surface::default(), Instant::now());
