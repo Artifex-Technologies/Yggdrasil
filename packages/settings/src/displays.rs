@@ -206,6 +206,40 @@ pub fn arrange(outs: &mut [Output], name: &str, want: (i32, i32), align: i32) {
     place(outs, &idx, &rects);
 }
 
+/// Where the screen `name` goes for `arrange` to stand at that end of the others (-1, 0: left of them all; 0, 1: below), in line with
+/// the one that was there. None when it is alone.
+pub fn end(outs: &[Output], name: &str, (dx, dy): (i32, i32)) -> Option<(i32, i32)> {
+    let me = rect_of(outs.iter().find(|o| placed(o) && o.name == name)?);
+    let others = outs.iter().filter(|o| placed(o) && o.name != name).map(rect_of);
+    // how far each reaches that way
+    let last = others.max_by_key(|r| match (dx, dy) {
+        (-1, _) => -r.x,
+        (1, _) => r.right(),
+        (_, -1) => -r.y,
+        _ => r.bottom(),
+    })?;
+    Some(match (dx, dy) {
+        (-1, _) => (last.x - me.w, last.y),
+        (1, _) => (last.right(), last.y),
+        (_, -1) => (last.x, last.y - me.h),
+        _ => (last.x, last.bottom()),
+    })
+}
+
+/// Where the screen `name` stands, for who does not see the box: "left of Display 2".
+pub fn stands(outs: &[Output], name: &str) -> String {
+    let Some(me) = outs.iter().find(|o| placed(o) && o.name == name).map(rect_of) else { return String::new() };
+    let to = |r: Rect| match () {
+        _ if me.right() <= r.x => "left of",
+        _ if me.x >= r.right() => "right of",
+        _ if me.bottom() <= r.y => "above",
+        _ => "below",
+    };
+    let others = outs.iter().filter(|o| placed(o) && o.name != name);
+    let said: Vec<String> = others.map(|o| format!("{} Display {}", to(rect_of(o)), number_of(outs, &o.name))).collect();
+    said.join(", ")
+}
+
 /// After a screen changed size (resolution, scale, turned) or one came or went: the others move to stay edge to edge with the
 /// main display (one that still fits stays), and the main display is at 0,0.
 pub fn tidy(outs: &mut [Output]) {

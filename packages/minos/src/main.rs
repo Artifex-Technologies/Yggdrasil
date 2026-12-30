@@ -1335,6 +1335,26 @@ fn files_for_readers(ui: &egui::Ui) {
     });
 }
 
+/// The edges to drag between the columns of an egui_extras table, which gives them no name of its own. `at` is where the table begins,
+/// `columns` the ones that have an edge at their right. (Their ids are the table's own: they are known by their shape, as narrow as
+/// the mouse needs and as high as the table, heading and all.)
+fn edges_for_readers<'a>(ui: &egui::Ui, at: egui::Pos2, columns: impl Iterator<Item = &'a str>) {
+    let (layer, wide) = (ui.layer_id(), 2.0 * ui.style().interaction.resize_grab_radius_side + 1.0);
+    let edge =
+        |w: &egui::WidgetRect| w.sense == Sense::click_and_drag() && w.rect.width() <= wide && w.rect.top() <= at.y && w.rect.left() > at.x;
+    let mut edges: Vec<(f32, egui::Id)> =
+        ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).filter(|w| edge(w)).map(|w| (w.rect.left(), w.id)).collect());
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    edges.dedup_by_key(|e| e.1);
+    for ((_, id), name) in edges.into_iter().zip(columns) {
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_role(egui::Role::Splitter);
+            node.set_label(format!("Right edge of {name}"));
+            node.set_description("A double-click fits the column to what is in it");
+        });
+    }
+}
+
 fn entry_icon(ui: &mut egui::Ui, pal: &Palette, st: &State, e: &Entry, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     paint_entry_icon(ui.painter(), pal, st, e, rect);
@@ -2163,6 +2183,7 @@ fn draw_pane(
             };
             if in_pc {
                 let margin = cell_margin(ui);
+                let at = ui.cursor().min;
                 let mut tb = TableBuilder::new(ui).cell_margin(margin).edge_margin(false);
                 if let Some(r) = want_row {
                     tb = tb.scroll_to_row(r, None);
@@ -2218,6 +2239,7 @@ fn draw_pane(
                             entry_interact(&ectx, &r, e, pos, &order, shown, selected, anchor, &cx, actions);
                         });
                     });
+                edges_for_readers(ui, at, ["Name", "Type", "Size"].into_iter());
             } else {
                 // The chosen columns, all of them and in their order after Name, at any width: in a narrow pane (the preview
                 // pane open, split view) they all give up room alike rather than some going. Until 2026-11-26 a pane under
@@ -2246,6 +2268,7 @@ fn draw_pane(
                 // a pane too narrow for them start fitted again (the widths are the table's id).
                 let salt: Vec<u32> = cols.iter().map(|c| *c as u32).chain(widths.iter().map(|w| *w as u32)).collect();
                 let margin = cell_margin(ui);
+                let at = ui.cursor().min;
                 let mut tb = TableBuilder::new(ui)
                     .id_salt(("details", salt))
                     .cell_margin(margin)
@@ -2319,6 +2342,7 @@ fn draw_pane(
                         entry_interact(&ectx, &r, e, pos, &order, shown, selected, anchor, &cx, actions);
                     });
                 });
+                edges_for_readers(ui, at, cols.iter().map(|c| c.label()));
                 if let Some(c) = toggled.get() {
                     actions.push(Action::ToggleColumn(c));
                 }
