@@ -502,9 +502,12 @@ mod tests {
         let (_, r) = t.rename(&[("d/1", "2"), ("d/2", "1")]);
         mode(0o755);
         // SAFETY: always succeeds
-        if unsafe { libc::geteuid() } != 0 {
+        if unsafe { libc::geteuid() } == 0 {
+            // (nothing is shut for root, which CI runs as)
+            assert_eq!(t.files(), ["d/1=d/2", "d/2=d/1"]);
+        } else {
             assert_eq!((r.done.len(), r.failed.len(), r.taken.len()), (0, 1, 1), "{r:?}");
+            assert_eq!(t.files(), ["d/1=d/1", "d/2=d/2"]);
         }
-        assert_eq!(t.files(), ["d/1=d/1", "d/2=d/2"]);
     }
 }
