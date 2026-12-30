@@ -1058,8 +1058,7 @@ fn vrr_wanted(policy: VrrPolicy, fullscreen: bool) -> bool {
 /// refresh the screen themselves. It is a frame at 30 a second (33.3 ms) and a quarter more, so that a game capped at 30, the
 /// most common cap below 60, stays paced: its frames come a millisecond or more late now and then, and with the bound at
 /// exactly 1/30 s (Valve's gamescope, its adaptive_sync_cursor_min_fps) such a frame would come just after the pointer's own
-/// flip and wait for the refresh that flip started (up to 7 ms at 144 Hz), the judder this is for. Hyprland's
-/// cursor:min_refresh_rate is 24 too. A bound from the lowest rate (48 Hz on many monitors) would let the pointer break the
+/// flip and wait for the refresh that flip started (up to 7 ms at 144 Hz), the judder this is for. A bound from the lowest rate (48 Hz on many monitors) would let the pointer break the
 /// pace of every game running between 30 and 48 frames a second.
 const GAME_WAIT: Duration = Duration::from_nanos(1_000_000_000 / 24);
 
@@ -1072,8 +1071,7 @@ enum Flip {
 }
 
 /// Under variable refresh a screen refreshes when a frame is flipped, so every flip that is not the game's starts a refresh
-/// early: the game's frames judder, and some monitors flicker in their brightness (what Hyprland's cursor:no_break_fs_vrr is
-/// for). So while it is `paced` (variable refresh is on and a full screen window, the game, covers the screen and shows) only
+/// early: the game's frames judder, and some monitors flicker in their brightness. So while it is `paced` (variable refresh is on and a full screen window, the game, covers the screen and shows) only
 /// the game's commits flip at once: the pointer moving or changing its picture, a notification, the panels, a window over the
 /// game and the compositor's own animations wait for the game's next frame and go out with it, and at the latest
 /// `GAME_WAIT` after the game's last commit (`game_last`). A game that has not committed for that long (paused, or under 24

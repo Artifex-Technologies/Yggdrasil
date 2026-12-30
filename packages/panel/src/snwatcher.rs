@@ -1,7 +1,7 @@
 //! The tray's registry (StatusNotifierWatcher): apps with a tray icon register here, and tray hosts (the panel's tray, tray.rs) ask it
 //! which icons exist. The name is org.kde.StatusNotifierWatcher because that is what every app and toolkit looks for (the protocol
-//! started at KDE); nothing of KDE is used. While another program holds the name (KDE's kded), this waits and takes over the moment
-//! it is free; apps register again by themselves when the registry changes owner.
+//! started at KDE); nothing of KDE is used. While another program holds the name, this waits and takes over the moment it is free;
+//! apps register again by themselves when the registry changes owner.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -117,7 +117,7 @@ pub fn spawn() {
         let mut told = false;
         loop {
             let w = Watcher::default();
-            // no replace_existing_names: kded's watcher is left alone until it goes away by itself
+            // no replace_existing_names: another program's is left alone until it goes away by itself
             let built = crate::bus::session().and_then(|b| b.name(NAME)).and_then(|b| b.serve_at(PATH, w.clone())).and_then(|b| b.build());
             match built {
                 Ok(conn) => {
