@@ -498,7 +498,7 @@ mod tests {
     /// The table's size, and the keys that go on while held: the magnifier's two and the volume and brightness keys.
     #[test]
     fn the_table_has_its_size_and_the_keys_that_repeat() {
-        assert_eq!(as_listed().len(), 76);
+        assert_eq!(as_listed().len(), 77);
         let mut repeating: Vec<(u32, String)> = defaults().iter().filter(|b| b.repeat).map(listed).map(|(m, k, _, _)| (m, k)).collect();
         repeating.sort();
         let want: Vec<(u32, String)> = [
