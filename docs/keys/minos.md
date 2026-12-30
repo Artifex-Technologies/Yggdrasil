@@ -90,7 +90,9 @@ background; an item that cannot be deleted is named in the status line and the r
 is removed too, once it is older than a minute (the record of an item being trashed at that moment is written before the item
 arrives, so a younger one is left alone); names that are not UTF-8 find their record byte for byte. `minos
 trash: --empty-trash` (the dock's Empty Trash) shows only a small pop-up with that question and **OK** / **Cancel** (Cancel
-chosen first), loads no file window, and on OK deletes the counted items with the same code; when something could not be
+chosen first), loads no file window, and on OK deletes the counted items with the same code. When that takes longer than two
+seconds, the pop-up says which item it is at and how many files and folders are gone so far. A trash that is not used at all (its
+folder is a link, or is not yours) is not called empty: the pop-up says why nothing can be deleted. When something could not be
 deleted, the pop-up stays open, names each item with the reason, and **OK** closes it. In the trash, **Delete** (the key, the
 trash button on the bar and the right-click entry) deletes the selected items for good after one ask in the same style (Cancel
 chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record (what has

@@ -60,7 +60,9 @@ find -H "$dir" -mindepth 1 -delete
 // as the real one, it takes what starts with "-" for an option of its own up to a "--"
 const NOTIFY: &str = r#"#!/bin/bash
 [[ "$5" = -- || "$6" != -* ]] || { echo "Unknown option $6" >&2; exit 1; }
-{ for a in "$@"; do printf '[%s]' "$a"; done; echo; } >> "$STANDIN/told"
+printf -v said '[%s]' "$@"
+# (in one piece: a test may read it at any moment)
+printf '%s\n' "$said" >> "$STANDIN/told"
 "#;
 
 /// Answers one question to rclone's control connection, and writes down in `log` what was asked for.
@@ -335,7 +337,8 @@ impl World {
     fn told(&self, n: usize) -> Vec<String> {
         let t = Instant::now();
         loop {
-            let v: Vec<String> = fs::read_to_string(self.standin("told")).unwrap_or_default().lines().map(String::from).collect();
+            let told = fs::read_to_string(self.standin("told")).unwrap_or_default();
+            let v: Vec<String> = told.split_inclusive('\n').filter_map(|l| l.strip_suffix('\n')).map(String::from).collect();
             if v.len() >= n || t.elapsed() > Duration::from_secs(20) {
                 assert_eq!(v.len(), n, "{v:?}, the home has {:?}", tree(&self.home()));
                 return v;
