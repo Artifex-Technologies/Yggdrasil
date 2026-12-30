@@ -5356,6 +5356,7 @@ fn the_wheel_waits_only_once_for_an_x_server_that_stands_still() {
     let xwayland = xwayland_of(&comp).expect("an Xwayland");
     // the order changes, or the window under the mouse has moved
     for change in [format!("minimize {idb}"), format!("place {ida} 110 110 400 300")].iter().cycle().take(4) {
+        let stopped = comp.log_len();
         let moved = change.starts_with("place");
         comp.must(&format!("place {ida} 100 100 400 300"));
         a.settles(&comp, "before the change", false, (100, 100, 400, 300), (100, 100, 400, 300));
@@ -5380,6 +5381,8 @@ fn the_wheel_waits_only_once_for_an_x_server_that_stands_still() {
             comp.must("click");
             comp.wait(5, "the click to go out", |c| c.logged(from, "input waited 100ms "));
         });
+        // (the compositor hears it a moment after the X server's other clients may have: until then no turn waits)
+        comp.wait(10, "XWayland's answer", |c| c.logged(stopped, "the X server answers again"));
     }
 }
 
