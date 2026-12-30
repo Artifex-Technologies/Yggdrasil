@@ -7,7 +7,8 @@ use crate::config::Config;
 use crate::openmeteo::Place;
 use serde_json::{json, Value};
 
-pub const USAGE: &str = "usage: place [auto | timezone | chosen | units metric|us | search CITY | at LAT LON NAME]";
+pub const USAGE: &str =
+    "usage: place [auto | timezone | chosen | units metric|us | kp off|always|from [1-9] | search CITY | at LAT LON NAME]";
 
 /// What a call asks for: the card's press and the state it is made in. `None`: only what is so now.
 pub fn asked(args: &[String]) -> Result<Option<(String, CardState)>, String> {
@@ -19,6 +20,8 @@ pub fn asked(args: &[String]) -> Result<Option<(String, CardState)>, String> {
         ["timezone"] => press("mode:timezone"),
         ["chosen"] => press("mode:manual"),
         ["units", u @ ("metric" | "us")] => press(&format!("units:{u}")),
+        ["kp", show @ ("off" | "always" | "from")] => press(&format!("kp:{show}")),
+        ["kp", "from", n] if matches!(n.parse(), Ok(1..=9u8)) => press(&format!("kp:from:{n}")),
         ["search", city @ ..] if !city.is_empty() => {
             Ok(Some(("search-go".into(), CardState { query: city.join(" ").chars().take(100).collect(), ..Default::default() })))
         }
@@ -48,6 +51,7 @@ pub fn answer(cfg: Option<&Config>, st: &CardState, failed: bool) -> Value {
         "mode": cfg.map(|c| c.mode.as_str()),
         "name": cfg.map(|c| c.name.as_str()),
         "units": cfg.map_or("metric", |c| c.units.as_str()),
+        "kp": cfg.map(|c| c.kp).unwrap_or_default(),
         "found_at": cfg.filter(|c| c.mode == "auto" && c.detected_at > 0).map(|c| c.detected_at),
         "chosen": cfg.and_then(|c| c.chosen.as_ref()).map(|c| c.name.as_str()),
         "said": st.status,
@@ -67,7 +71,14 @@ mod tests {
     #[test]
     fn each_word_is_a_press_of_the_card() {
         assert_eq!(call(""), Ok(None));
-        for (t, id) in [("auto", "mode:auto"), ("timezone", "mode:timezone"), ("chosen", "mode:manual"), ("units us", "units:us")] {
+        for (t, id) in [
+            ("auto", "mode:auto"),
+            ("timezone", "mode:timezone"),
+            ("chosen", "mode:manual"),
+            ("units us", "units:us"),
+            ("kp from", "kp:from"),
+            ("kp from 6", "kp:from:6"),
+        ] {
             assert_eq!(call(t).unwrap().unwrap().0, id);
         }
         let (id, st) = call("search New York").unwrap().unwrap();
@@ -82,6 +93,10 @@ mod tests {
             "automatic",
             "units",
             "units kelvin",
+            "kp",
+            "kp 5",
+            "kp from 0",
+            "kp from 10",
             "search",
             "at 1 2",
             "at 91 0 Nowhere",

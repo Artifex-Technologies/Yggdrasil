@@ -4,6 +4,7 @@
 //! folder only, and forgotten after ten minutes.
 
 use crate::config::{Chosen, Config};
+use crate::kp;
 use crate::locate::Found;
 use crate::openmeteo::Place;
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,7 @@ pub fn press(
         mode: "timezone".into(),
         detected_at: 0,
         chosen: None,
+        kp: Default::default(),
     });
     let at = |f: Found, mode: &str| Config {
         name: f.name,
@@ -127,6 +129,25 @@ pub fn press(
         mode: mode.into(),
         detected_at: if mode == "auto" { now } else { 0 },
         ..base.clone()
+    };
+    // Changes something beside the place. With nothing saved yet (the place comes from the time zone each time) that place is saved
+    // with it; before 2026-11-13 the press did nothing then, so Fahrenheit could not be chosen until a place had been set.
+    let set = |st: &mut CardState, change: &dyn Fn(&mut Config)| {
+        let mut c = base.clone();
+        change(&mut c);
+        if c == base {
+            return None;
+        }
+        if current.is_some() {
+            return Some(c);
+        }
+        match timezone() {
+            Ok(f) => Some(Config { units: c.units, kp: c.kp, ..at(f, "timezone") }),
+            Err(e) => {
+                st.status = e;
+                None
+            }
+        }
     };
     match id {
         "view:settings" => {
@@ -193,23 +214,14 @@ pub fn press(
             }
             None
         }
-        "units:metric" | "units:us" => {
-            let units = &id[6..];
-            match &current {
-                Some(c) => (c.units != units).then(|| Config { units: units.into(), ..base }),
-                // nothing saved yet (the place comes from the time zone each time): save that place, in these units; before,
-                // the press did nothing, so Fahrenheit could not be chosen until a place had been set (2026-11-13)
-                None if units == "metric" => None,
-                None => match timezone() {
-                    Ok(f) => Some(Config { units: units.into(), ..at(f, "timezone") }),
-                    Err(e) => {
-                        st.status = e;
-                        None
-                    }
-                },
-            }
-        }
+        "units:metric" | "units:us" => set(st, &|c| c.units = id[6..].into()),
+        "kp:off" => set(st, &|c| c.kp.show = kp::Show::Off),
+        "kp:always" => set(st, &|c| c.kp.show = kp::Show::Always),
+        "kp:from" => set(st, &|c| c.kp.show = kp::Show::From),
         _ => {
+            if let Some(from) = id.strip_prefix("kp:from:").and_then(|n| n.parse().ok()).filter(|n| (1..=9).contains(n)) {
+                return set(st, &|c| c.kp = kp::Choice { show: kp::Show::From, from });
+            }
             if let Some(p) = id.strip_prefix("pick:").and_then(|n| n.parse::<usize>().ok()).and_then(|n| st.results.get(n).cloned()) {
                 st.status = format!("Using {}.", p.label());
                 st.results.clear();
@@ -259,7 +271,16 @@ mod tests {
         }
     }
     fn cfg(mode: &str) -> Config {
-        Config { name: "Denver".into(), lat: 39.74, lon: -104.98, units: "metric".into(), mode: mode.into(), detected_at: 0, chosen: None }
+        Config {
+            name: "Denver".into(),
+            lat: 39.74,
+            lon: -104.98,
+            units: "metric".into(),
+            mode: mode.into(),
+            detected_at: 0,
+            chosen: None,
+            kp: Default::default(),
+        }
     }
 
     #[test]
@@ -331,6 +352,24 @@ mod tests {
         assert_eq!((st.view.as_str(), st.updated), ("", 6));
         assert_eq!(press("pick:9", None, &mut st, None, 7, tz, offline, no_search), None);
         assert_eq!(press("nonsense", None, &mut st, None, 7, tz, offline, no_search), None);
+    }
+
+    #[test]
+    fn the_kp_index_is_chosen_beside_the_place() {
+        let mut st = CardState::default();
+        let mut go = |id: &str, c: Option<Config>| press(id, None, &mut st, c, 1, tz, offline, no_search);
+        assert_eq!(go("kp:off", Some(cfg("manual"))), None, "off already");
+        let c = go("kp:from:7", Some(cfg("manual"))).unwrap();
+        assert_eq!(c.kp, kp::Choice { show: kp::Show::From, from: 7 });
+        // the level is kept while something else is chosen
+        let c = go("kp:always", Some(c)).unwrap();
+        assert_eq!(go("kp:from", Some(c)).unwrap().kp, kp::Choice { show: kp::Show::From, from: 7 });
+        // nothing saved yet: with the time zone's place
+        let c = go("kp:always", None).unwrap();
+        assert_eq!((c.mode.as_str(), c.valid(), c.kp.show), ("timezone", true, kp::Show::Always));
+        for id in ["kp:from:0", "kp:from:10", "kp:from:x", "kp:"] {
+            assert_eq!(go(id, Some(cfg("manual"))), None, "{id}");
+        }
     }
 
     #[test]
