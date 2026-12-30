@@ -1118,9 +1118,7 @@ fn tile(
     let ink = if on { paint::on_night_accent() } else { WHITE };
     let chev = if more.is_some() { 26.0 } else { 0.0 };
     paint::fill_circle(pix, (x + 24.0) * s, (y + h / 2.0) * s, 14.0 * s, tones::at(ink, if on { 40 } else { 20 }));
-    if let Some(ic) = icons.get_tinted(icon, (16.0 * s) as u32, ink) {
-        paint::draw_pixmap(pix, ic, ((x + 24.0 - 8.0) * s) as i32, ((y + h / 2.0 - 8.0) * s) as i32);
-    }
+    crate::quick::icon(pix, s, icons, icon, (x + 24.0, y + h / 2.0), 16.0, ink);
     let room = (w - 46.0 - chev - 4.0) * s;
     paint::draw_text(pix, &fonts.bold, 12.0 * s, (x + 44.0) * s, (y + h / 2.0 - 7.0) * s, ink, &fit(&fonts.bold, 12.0 * s, label, room));
     paint::draw_text(
@@ -1554,8 +1552,7 @@ fn paint_controls(
         if snap.sinks.is_empty() { None } else { Some(FAct::Picker) },
     );
 
-    // row 2: Night Light, dark mode
-    let hw = (inner - 8.0) / 2.0;
+    // row 2: Night Light, dark mode, calm mode
     let n = &m.fylgja.night;
     let night_sub = match (wait, snap.night, n.schedule) {
         (true, ..) => "…".to_string(),
@@ -1570,7 +1567,7 @@ fn paint_controls(
         icons,
         hits,
         pointer,
-        (x0, y0 + 54.0, hw, 46.0),
+        (x0, y0 + 54.0, tw, 46.0),
         snap.night,
         "night-light-symbolic",
         "Night Light",
@@ -1585,12 +1582,32 @@ fn paint_controls(
         icons,
         hits,
         pointer,
-        (x0 + hw + 8.0, y0 + 54.0, hw, 46.0),
+        (x0 + tw + 8.0, y0 + 54.0, tw, 46.0),
         m.dark,
         "weather-clear-night-symbolic",
         "Dark mode",
         if m.dark { "On" } else { "Off" },
         FAct::Dark,
+        None,
+    );
+    use yggdrasil_conf::Calm;
+    tile(
+        pix,
+        s,
+        fonts,
+        icons,
+        hits,
+        pointer,
+        (x0 + 2.0 * (tw + 8.0), y0 + 54.0, tw, 46.0),
+        m.conf.calm != Calm::Off,
+        "calm-mode-symbolic",
+        "Calm mode",
+        match m.conf.calm {
+            Calm::Off => "Off",
+            Calm::On => "On",
+            Calm::Saver => "Power saver",
+        },
+        FAct::Quick(crate::quick::QAct::Calm),
         None,
     );
 

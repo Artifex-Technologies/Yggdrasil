@@ -978,7 +978,7 @@ fn trash_downloads(
             Ok(_) => Err(io::Error::other(CHANGED)),
         };
         match moved {
-            Ok(()) => gone.push(item),
+            Ok(_) => gone.push(item),
             Err(e) => o.fail(format!("{}: {}", item.name(), not_trashed(&e))),
         }
     }

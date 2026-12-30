@@ -1260,7 +1260,7 @@ mod tests {
             (q(FAct::Quick(QAct::Airplane)), "Airplane mode, off"),
             (q(FAct::Night), "Night light, on"),
             (q(FAct::Dark), "Dark mode, on"),
-            (Action::QuickPage(0, true), "Tiles, page 1 of 1, shown"),
+            (Action::QuickPage(0, true), "Tiles, page 1 of 2, shown"),
             (q(FAct::Mute), "Mute, off"),
             (q(FAct::Quick(QAct::Page(Page::Sound))), "Sound output"),
             (q(FAct::Quick(QAct::Settings)), "Settings"),
