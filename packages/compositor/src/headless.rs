@@ -457,7 +457,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      clock [stop|run|+MS], watch, frame-times NAME, quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
-                     cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
+                     cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
                      transform [NAME N], mounted, exit";
 
@@ -1005,7 +1005,7 @@ fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> 
     let (elements, clear): (Vec<state::Elem>, [f32; 4]) = if !app.power.is_on(&s.output) {
         (vec![], [0.0, 0.0, 0.0, 1.0])
     } else if app.locked {
-        (app.lock_elements(gl, &s.output).into_iter().map(Into::into).collect(), [0.0, 0.0, 0.0, 1.0])
+        (app.lock_elements(gl, &s.output), [0.0, 0.0, 0.0, 1.0])
     } else {
         (app.scene(gl, &s.output), [0.05, 0.05, 0.08, 1.0])
     };

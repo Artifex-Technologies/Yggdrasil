@@ -441,6 +441,63 @@ fn sticky_keys_hold_a_modifier_for_the_next_key_or_click() {
     assert!(told(&c, from).contains(&"-42".into()));
 }
 
+/// Which modifiers sticky keys hold is said in the bottom left corner of every screen, over the lock screen too, and nowhere
+/// once they are let go.
+#[test]
+fn the_modifiers_that_are_held_are_said_on_every_screen() {
+    let _l = limit(60, "the sign of held modifiers");
+    let comp = Compositor::start_with(&["--output", "800x600", "--output", "640x480@1.25"], |dir| {
+        InputConf::parse("sticky_keys = 1\n").save_to(&dir.join("home/.config/yggdrasil/input.conf")).unwrap();
+    });
+    let screens = ["HEADLESS-1", "HEADLESS-2"];
+    let shots = || screens.map(|s| comp.screenshot(s));
+    // where two pictures differ: the box round it
+    let changed = |a: &Picture, b: &Picture| {
+        let at = |i: usize| (i % a.w, i / a.w);
+        let off: Vec<_> = (0..a.w * a.h).filter(|i| a.rgb[i * 3..i * 3 + 3] != b.rgb[i * 3..i * 3 + 3]).map(at).collect();
+        let (x, y) = (off.iter().map(|p| p.0), off.iter().map(|p| p.1));
+        Some((x.clone().min()?, y.clone().min()?, x.max()?, y.max()?))
+    };
+    let corner = |a: &Picture, b: &Picture, scale: f64| {
+        let (x0, y0, x1, y1) = changed(a, b).expect("a sign");
+        let px = |n: f64| (n * scale).round() as usize;
+        assert!(x0.abs_diff(px(16.0)) <= 1 && (a.h - 1 - y1).abs_diff(px(16.0)) <= 1, "{:?}", (x0, y0, x1, y1));
+        assert!(x1 < px(300.0) && y1 - y0 <= px(43.0), "{:?}", (x0, y0, x1, y1));
+    };
+    let without = shots();
+    assert!(comp.must("held").is_empty());
+    comp.must("key shift");
+    comp.must("key ctrl");
+    comp.must("key ctrl");
+    assert_eq!(comp.must("held"), ["Shift", "Ctrl stays"]);
+    let with = shots();
+    corner(&without[0], &with[0], 1.0);
+    corner(&without[1], &with[1], 1.25);
+    if let Some(dir) = std::env::var_os("YGGDRASIL_TEST_SHOTS") {
+        with[0].save(&std::path::Path::new(&dir).join("held.png"));
+        with[1].save(&std::path::Path::new(&dir).join("held-125.png"));
+    }
+    // the next key takes the Shift along, the third press the Ctrl
+    comp.must("key a");
+    assert_eq!(comp.must("held"), ["Ctrl stays"]);
+    comp.must("key ctrl");
+    assert!(comp.must("held").is_empty());
+    let after = shots();
+    assert!(after[0].rgb == without[0].rgb && after[1].rgb == without[1].rgb);
+
+    // over the lock screen
+    let mut l = Locker::ask(&comp);
+    l.draw(0, BLUE);
+    l.draw(1, BLUE);
+    l.until_told();
+    let without = comp.screenshot("HEADLESS-1");
+    comp.must("key shift");
+    corner(&without, &comp.screenshot("HEADLESS-1"), 1.0);
+    comp.must("key a");
+    assert!(comp.screenshot("HEADLESS-1").rgb == without.rgb);
+    l.unlock(&comp);
+}
+
 #[test]
 fn slow_and_bounce_keys_leave_out_a_brush_and_a_tremble() {
     let _l = limit(60, "slow and bounce keys");

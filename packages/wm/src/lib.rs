@@ -10,6 +10,7 @@
 //! Every exchange is bounded in time and size (sock.rs), and a socket is only spoken to when it is this user's own.
 
 pub mod input;
+pub mod keys;
 pub mod own;
 pub mod sock;
 

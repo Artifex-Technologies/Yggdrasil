@@ -145,30 +145,35 @@ through `busctl`, for what holds the computer on, and then the operating system'
   the box and one beside it, and a letter typed while `busctl` hangs. `YGGDRASIL_TEST_SHOTS=DIR cargo test --bin
   yggdrasil-greeter pictures` in `packages/lock` writes pictures of the box into DIR.
 
-## Text size and high contrast (YGG-34)
+## Text size, high contrast and the keyboard (YGG-34, YGG-689)
 
 - The login screen runs as `greeter` and cannot read anyone's panel.conf, so it has a copy of its own:
-  `/var/lib/yggdrasil/greeter/accessibility.conf` (`text_scale = 100..250`, `high_contrast = yes|no`). Settings >
-  Accessibility > Login screen > **Use these at the login screen too** writes the account's text size and high contrast
-  there through the same root helper as the main display (`pkexec /usr/lib/yggdrasil/greeter-display --accessibility SIZE
-  on|off`, polkit action `org.yggdrasil.greeter.main-display`: yes without a password for an account signed in at this
-  computer, no for anyone else), again whenever either changes while it is on; turning it off removes the copy
+  `/var/lib/yggdrasil/greeter/accessibility.conf` (`text_scale = 100..250`, `high_contrast = yes|no`, `sticky_keys = yes|no`,
+  `slow_keys` and `bounce_keys = 50..2000`). Settings > Accessibility > Login screen > **Use these at the login screen too**
+  writes the account's own there through the same root helper as the main display (`pkexec /usr/lib/yggdrasil/greeter-display
+  --accessibility SIZE on|off [STICKY SLOW BOUNCE]`, polkit action `org.yggdrasil.greeter.main-display`: yes without a password
+  for an account signed in at this computer, no for anyone else), again whenever one changes while it is on; turning it off removes the copy
   (`--accessibility off`). The latest account to turn it on wins. Without the copy the login screen looks as it always did.
 - **Bigger text:** the account, the greeting, the field, the line under it and the power buttons (at most 1.75 times) grow
   with it, in every design, as far as the sign-in still fits the screen; the clock is big already.
 - **High contrast:** black instead of the wallpaper, white text, the field and the buttons black with a white outline, the
   accent moved toward white until it reads at 7:1 on black (and black on it, for the initials and a button's question),
   the error line in a light red (10:1).
+- **Sticky, slow and bounce keys** work as on the desktop ([ACCESSIBILITY.md](ACCESSIBILITY.md)); the login screen does them
+  itself (`packages/lock/src/typing.rs`, with yggdrasil-wm's `keys`), as cage has none. The line under the field says which modifier is
+  held ("Shift for the next key", "Shift stays"). Num Lock and Caps Lock are never slow: cage has turned them round by then. Mouse
+  keys are not copied; everything here is reached with the keyboard.
 - Reduce motion is not copied: the login screen has nothing that moves.
 - The copy is read as strictly as the display's: root's, writable by nobody else, a plain file (never through a link), at
-  most 256 bytes, only comments, blank lines and the two keys once each with exactly those values; anything else and it
-  is ignored (`yggdrasil_conf::greeter::parse`, tested with hostile lines). It holds two values and names no program or path.
+  most 256 bytes, only comments, blank lines and the five keys once each with exactly those values; anything else and it
+  is ignored (`yggdrasil_conf::greeter::parse`, tested with hostile lines). It names no program or path.
 - Tests: the copy's parser, its trust checks and the helper's arguments (yggdrasil-conf), the helper writing it (0644
   whatever the umask), Settings' command, the high-contrast colours (`readable_on_black` at 7:1 for several accents) and
   a Split picture at 1.5 times in high contrast (design.rs), and in cage with the test build: a copy saying 150 percent and
   high contrast gives a black screen with the bigger picture in the brightened accent and a black initial; the same copy
   made writable by others is ignored (the test build reads `YGGDRASIL_GREETER_ACCESSIBILITY`, owned by the test, instead
-  of the system's copy).
+  of the system's copy). On Yggdrasil's compositor, with a keyboard, a password typed one key at a time reaches a stand-in for greetd
+  (tests/apps.rs, `a_password_is_typed_at_the_login_screen_one_key_at_a_time`).
 
 ## On-screen keyboard (YGG-32)
 

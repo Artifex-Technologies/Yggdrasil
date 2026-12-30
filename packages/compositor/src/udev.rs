@@ -990,7 +990,7 @@ const USAGE: &str = "outputs, scale NAME S, power NAME on|off, shown NAME, virtu
                      tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
-                     cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
+                     cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
                      transform [NAME N], mounted, exit";
 
@@ -2325,7 +2325,7 @@ macro_rules! frame {
         // the pointer is the first element when there is one
         let pointers = elements.len();
         let (shown, clear): (Vec<$elem>, _) = if $app.locked {
-            ($app.lock_elements(&mut **$renderer, &output).into_iter().map(Into::into).collect(), BLACK)
+            ($app.lock_elements(&mut **$renderer, &output), BLACK)
         } else {
             ($app.scene(&mut **$renderer, &output), BACKGROUND)
         };

@@ -418,13 +418,15 @@ impl App {
     /// is off or another terminal has it, or covered by the lock screen or by a program of ours that covers all of it: the idle watch
     /// (dimmed or black), the splash (after sign-in, or as the screensaver), and the screenshot and the colour picker, which show it
     /// frozen. Nor does it with something drawn over every panel (`scene`): the window switcher, its hint, the question of an empty
-    /// desktop, what is being dragged, or an X11 menu where it lies over the Overlay layer (alerts; some menus stay for hours).
+    /// desktop, what is being dragged, or where it lies over the Overlay layer (alerts) an X11 menu (some stay for hours) or the sign
+    /// of the modifiers that sticky keys hold.
     pub fn note_shown(&mut self) {
         let covers =
             |l: &LayerSurface| matches!(l.namespace(), "yggdrasil-dim" | "yggdrasil-splash" | "yggdrasil-shot" | "yggdrasil-colorpicker");
         let away = self.locked || self.session_paused || self.drag_icons().next().is_some();
         let own = [self.switcher.as_ref().map(|s| &s.output), self.hint.as_ref().map(|h| &h.output), self.chooser.map(|_| &self.output)];
-        let menus: Vec<_> = self.overlays.iter().filter(|x| x.wl_surface().is_some()).map(|x| x.last_configure()).collect();
+        let signs: Vec<_> = self.heads.list.iter().filter_map(|h| self.held_sign_at(&h.output)).collect();
+        let menus: Vec<_> = self.overlays.iter().filter(|x| x.wl_surface().is_some()).map(|x| x.last_configure()).chain(signs).collect();
         for h in &mut self.heads.list {
             let lit = h.enabled && self.power.is_on(&h.output);
             let (map, at) = (layer_map_for_output(&h.output), h.output.current_location());

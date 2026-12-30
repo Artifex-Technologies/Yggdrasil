@@ -441,6 +441,8 @@ pub struct App {
     switcher_back: Option<WlSurface>,
     /// The hint while it shows (switcher.rs): Alt+Tab with no window open, Win+Tab; None (nothing kept or timed) otherwise.
     pub hint: Option<switcher::Hint>,
+    /// Which modifiers sticky keys hold, while they hold any (accesskeys.rs).
+    pub held_sign: Option<switcher::HeldSign>,
     current_ws: usize,
     /// How many workspaces there are now: `WORKSPACES_KEPT` and the ones made past them (at most `WORKSPACES`).
     ws_count: usize,
@@ -1421,6 +1423,7 @@ impl App {
             buttons: vec![],
             switcher_back: None,
             hint: None,
+            held_sign: None,
             current_ws: 0,
             ws_count: WORKSPACES_KEPT,
             ws_conf: tiling::parse(&std::fs::read_to_string(tiling::config_path()).unwrap_or_default()),
@@ -3481,6 +3484,7 @@ impl App {
                 p,
             ));
         }
+        out.extend(self.held_elements(renderer, output));
         if let Some(h) = self.hint.as_mut().filter(|h| h.output == *output) {
             out.extend(switcher::hint_elements(renderer, h, self.fonts.as_ref()));
         }
@@ -3907,17 +3911,48 @@ impl App {
         }
     }
 
-    /// While locked: the locker's own picture for this output, and nothing else.
-    pub fn lock_elements<R>(&self, renderer: &mut R, output: &Output) -> Vec<WaylandSurfaceRenderElement<R>>
+    /// While locked: the locker's own picture for this output, and nothing of the session's. Only the modifiers that sticky keys
+    /// hold are said over it.
+    pub fn lock_elements<R: Draw>(&mut self, renderer: &mut R, output: &Output) -> Vec<R::Elem>
     where
-        R: smithay::backend::renderer::Renderer + smithay::backend::renderer::ImportAll,
-        R::TextureId: Clone + 'static,
+        R::TextureId: Send + Clone + 'static,
     {
         let scale = output.current_scale().fractional_scale();
-        match self.lock_surface_on(output) {
-            Some(s) => render_elements_from_surface_tree(renderer, s, (0, 0), scale, 1.0, Kind::Unspecified),
-            None => vec![],
+        let mut out = self.held_elements(renderer, output);
+        if let Some(s) = self.lock_surface_on(output) {
+            let els: Vec<WaylandSurfaceRenderElement<R>> =
+                render_elements_from_surface_tree(renderer, s, (0, 0), scale, 1.0, Kind::Unspecified);
+            out.extend(els.into_iter().map(R::Elem::from));
         }
+        out
+    }
+
+    /// Where the sign of held modifiers may be on a screen, from the screen's own corner: beside the panels, or anywhere over the
+    /// lock screen.
+    fn held_area(&self, output: &Output) -> Rectangle<i32, Logical> {
+        if self.locked {
+            return Rectangle::from_size(logical_size(output));
+        }
+        let mut free = self.free_area(output);
+        free.loc -= output.current_location();
+        free
+    }
+
+    /// Where the sign is on a screen, in the space.
+    pub fn held_sign_at(&self, output: &Output) -> Option<Rectangle<i32, Logical>> {
+        let sign = self.held_sign.as_ref()?;
+        let mut r = sign.rect(self.fonts.as_ref(), self.held_area(output));
+        r.loc += output.current_location();
+        Some(r)
+    }
+
+    fn held_elements<R: Draw>(&mut self, renderer: &mut R, output: &Output) -> Vec<R::Elem>
+    where
+        R::TextureId: Send + Clone + 'static,
+    {
+        let area = self.held_area(output);
+        let fonts = self.fonts.as_ref();
+        self.held_sign.as_mut().map(|s| s.elements(renderer, fonts, output, area)).unwrap_or_default()
     }
 
     /// The output a point of the space is on (the first one when it is on none).
