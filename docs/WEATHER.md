@@ -1,9 +1,10 @@
 # Weather
 
-**Optional component** (`labyrinth-apps install weather`; part of the `everything` preset, not of the base
-system). `packages/yggdrasil-weather` (Rust). It does not claim to out-forecast the weather
-services. What it does is combine several independent ones, show how much they
-disagree, and learn from measurements which to trust at your location.
+The pill in the top bar and its card. It comes with Labyrinth's image and is a component, so it can be removed
+(`labyrinth-apps remove weather`). `packages/weather` (Rust) is a program for the bar and a library: its `ask.rs` asks the
+services and keeps their answers, so an app that uses it shows the bar's numbers. It does not claim to out-forecast the
+weather services. What it does is combine several independent ones, show how much they disagree, and learn from
+measurements which to trust at your location.
 
 ## Which services
 
