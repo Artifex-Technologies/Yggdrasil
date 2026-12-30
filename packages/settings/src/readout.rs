@@ -190,8 +190,7 @@ impl Window {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.kind.title()).size(16.0).strong());
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width((ui.available_width() - 14.0).max(0.0));

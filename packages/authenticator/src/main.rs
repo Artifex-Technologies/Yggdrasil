@@ -285,12 +285,11 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 10, top: 6, bottom: 12 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(if self.demo { "Authenticator (demo)" } else { "Authenticator" }).strong().color(pal.text));
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 ui.add_space(6.0);
                 match &self.state {
@@ -487,6 +486,7 @@ mod reader_tests {
         };
         let mut w = Window::open(app, vec2(420.0, 520.0));
         w.all_named();
+        w.margins(12.0);
         assert_eq!(w.at(), "Search accounts");
         assert_eq!(w.node("Forge").description(), Some("ada 123 456"));
         w.press(egui::Key::ArrowDown);

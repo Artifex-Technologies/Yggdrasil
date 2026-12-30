@@ -5511,8 +5511,7 @@ impl eframe::App for App {
                     ui.add_space(6.0);
                 }
                 // The strip is the title bar: empty space moves the window, buttons at the end.
-                chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                chrome::window_controls(ui, &pal);
+                chrome::strip_end(ui, &pal);
             });
         });
 

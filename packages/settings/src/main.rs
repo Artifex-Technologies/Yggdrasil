@@ -2123,8 +2123,7 @@ impl App {
                             (back, named) = App::nav_header(ui, &pal, &path);
                         });
                     }
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 if !narrow {
                     ui.scope(|ui| {

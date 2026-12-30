@@ -2341,8 +2341,7 @@ impl eframe::App for App {
                             self.page = p;
                         }
                     }
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width((ui.available_width() - 20.0).min(1100.0));

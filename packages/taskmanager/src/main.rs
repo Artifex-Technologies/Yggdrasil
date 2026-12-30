@@ -1120,7 +1120,7 @@ impl eframe::App for App {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 8, top: 6, bottom: 8 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 8 }))
             .show(ui, |ui| {
                 // title row: search in the middle, window buttons at the right
                 ui.horizontal(|ui| {
@@ -1135,8 +1135,7 @@ impl eframe::App for App {
                         )
                         .accessible_name("Search");
                     }
-                    chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
-                    chrome::window_controls(ui, &pal);
+                    chrome::strip_end(ui, &pal);
                 });
                 ui.add_space(4.0);
                 match self.tab {
