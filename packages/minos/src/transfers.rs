@@ -113,7 +113,7 @@ impl Question {
             let (s, p, c) = (said.clone(), p.clone(), ctx.clone());
             let read = move || {
                 if let Ok(m) = std::fs::metadata(p) {
-                    let changed = m.modified().ok().map(crate::fmt_time).unwrap_or_default();
+                    let changed = m.modified().ok().map(minos_core::fmt::local).unwrap_or_default();
                     let _ = s.set(format!("{}, {changed}", listing::human_size(m.len())));
                 }
             };

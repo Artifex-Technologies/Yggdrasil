@@ -128,7 +128,7 @@ fn common_details(p: &Path, meta: Option<&std::fs::Metadata>, kind_label: &str) 
             d.push(("Size".into(), listing::human_size(m.len())));
         }
         if let Ok(t) = m.modified() {
-            d.push(("Modified".into(), crate::fmt::datetime(t)));
+            d.push(("Modified".into(), crate::fmt::local(t)));
         }
     }
     if let Some(parent) = p.parent() {

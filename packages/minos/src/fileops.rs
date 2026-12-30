@@ -1801,7 +1801,7 @@ pub fn new_file(dir: &Path) -> io::Result<PathBuf> {
 /// A picture from the clipboard as a PNG in `dir`, named after the time it is `now`.
 pub fn new_picture(dir: &Path, png: &[u8], now: SystemTime) -> io::Result<PathBuf> {
     refuse_trash(dir)?;
-    let name = format!("Picture {}.png", crate::fmt::datetime(now).replace(':', "."));
+    let name = format!("Picture {}.png", crate::fmt::local(now).replace(':', "."));
     first_free(candidates(dir, &name), |p| {
         let mut f = make_new(&Progress::default(), p, |p| File::create_new(p))?;
         // half a picture (the disk is full) is not left there; the file is the one made just now

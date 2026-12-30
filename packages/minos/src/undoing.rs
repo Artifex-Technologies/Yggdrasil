@@ -175,7 +175,7 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                     for (i, s) in self.steps.iter().enumerate().rev() {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(crate::fmt_time(UNIX_EPOCH + Duration::from_secs(s.at))).weak());
+                            ui.label(RichText::new(minos_core::fmt::local(UNIX_EPOCH + Duration::from_secs(s.at))).weak());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let button = if Some(i) == last {
                                     Some(("Undo", "Ctrl+Z", Side::Undo))

@@ -150,13 +150,7 @@ pub fn arrange(entries: &[Entry], order: &[usize], by: GroupBy, now: SystemTime,
 
 /// The computer's time zone now, in seconds east of UTC (0 when it cannot be read).
 pub fn utc_offset() -> i64 {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as libc::time_t).unwrap_or(0);
-    // SAFETY: localtime_r fills the tm given; both live on this stack
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
-        return 0;
-    }
-    tm.tm_gmtoff as i64
+    crate::fmt::utc_offset(crate::fmt::seconds(SystemTime::now()))
 }
 
 /// The gallery's row above or below position `cur` (YGG-183): each group starts a line of its own under its heading, so the

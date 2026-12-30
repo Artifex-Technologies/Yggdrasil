@@ -151,8 +151,9 @@ fn civil_to_epoch(y: i64, m: i64, d: i64, hh: i64, mm: i64, ss: i64) -> i64 {
     (era * 146_097 + doe - 719_468) * 86_400 + hh * 3600 + mm * 60 + ss
 }
 
-/// "2026-10-10 13:21:59.7960023" -> time (treated as UTC; 7-Zip does not say).
-fn parse_time(s: &str) -> Option<SystemTime> {
+/// "2026-10-10 13:21:59.7960023" -> time. 7-Zip writes the time of this computer's zone, EAST seconds east of UTC, with what that is now
+/// for a day in the other half of the year too, and sets the files it takes out by the same: so the list says what they get.
+fn parse_time(s: &str, east: i64) -> Option<SystemTime> {
     let s = s.trim();
     let (date, time) = s.split_once(' ')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
@@ -160,7 +161,7 @@ fn parse_time(s: &str) -> Option<SystemTime> {
     let t = time.split('.').next()?;
     let mut tp = t.split(':').map(|x| x.parse::<i64>().ok());
     let (h, mi, se) = (tp.next()??, tp.next()??, tp.next()??);
-    let e = civil_to_epoch(y, mo, da, h, mi, se);
+    let e = civil_to_epoch(y, mo, da, h, mi, se) - east;
     (e >= 0).then(|| UNIX_EPOCH + Duration::from_secs(e as u64))
 }
 
@@ -168,6 +169,7 @@ fn parse_time(s: &str) -> Option<SystemTime> {
 pub fn parse_listing(text: &str) -> Vec<ArcEntry> {
     let mut out = Vec::new();
     let mut cur: BTreeMap<&str, &str> = BTreeMap::new();
+    let east = crate::grouping::utc_offset();
     let flush = |cur: &mut BTreeMap<&str, &str>, out: &mut Vec<ArcEntry>| {
         if let Some(p) = cur.get("Path") {
             // a tar made of "./a" lists it so: without the "." there is no folder "." to go into, only a
@@ -179,7 +181,7 @@ pub fn parse_listing(text: &str) -> Vec<ArcEntry> {
                     size: cur.get("Size").and_then(|s| s.parse().ok()).unwrap_or(0),
                     is_dir,
                     encrypted: cur.get("Encrypted") == Some(&"+"),
-                    modified: cur.get("Modified").and_then(|m| parse_time(m)),
+                    modified: cur.get("Modified").and_then(|m| parse_time(m, east)),
                 });
             }
         }
@@ -2294,10 +2296,11 @@ pub(crate) mod tests {
 
     #[test]
     fn time_parsing() {
-        let t = parse_time("2026-10-10 13:21:59.7960023").unwrap();
+        let t = parse_time("2026-10-10 13:21:59.7960023", 0).unwrap();
         assert_eq!(t.duration_since(UNIX_EPOCH).unwrap().as_secs(), 1_791_638_519);
-        assert!(parse_time("garbage").is_none());
-        assert!(parse_time("").is_none());
+        assert_eq!(parse_time("2026-10-10 06:21:59", -7 * 3600), Some(t));
+        assert!(parse_time("garbage", 0).is_none());
+        assert!(parse_time("", 0).is_none());
     }
 
     /// 7-Zip rewrites one line with backspaces; the percentage is read from it as it comes, also when a read ends in
