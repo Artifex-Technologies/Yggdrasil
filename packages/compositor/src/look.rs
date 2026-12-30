@@ -368,12 +368,15 @@ pub struct Art {
     shadow_edges: [MemoryRenderBuffer; 4],
 }
 
+/// The pictures made so far: the scale's bits, the look, the pictures.
+pub type ArtCache = Vec<(u64, Look, Arc<Art>)>;
+
 /// How many scales' pictures are kept: the screens' scales, each times the magnifier's zoom (from 1 to 8 in any step).
 const ART_KEPT: usize = 8;
 
 /// The pictures for an output's scale (times the magnifier's zoom), made the first time they are needed and kept, the
 /// `ART_KEPT` used last: every zoom ever used stayed (a zoom can be any number from 1 to 8, `yggdrasil-wm zoom`).
-pub fn art(cache: &mut Vec<(u64, Look, Arc<Art>)>, look: &Look, scale: f64) -> Arc<Art> {
+pub fn art(cache: &mut ArtCache, look: &Look, scale: f64) -> Arc<Art> {
     let key = scale.to_bits();
     if let Some(i) = cache.iter().position(|(k, l, _)| *k == key && l == look) {
         // the used last at the end

@@ -70,6 +70,7 @@ mod vpn;
 mod wallday;
 mod wallmatch;
 mod wallpaper;
+mod weather_ui;
 mod wifi_live;
 mod wifi_ui;
 mod wifihealth;
@@ -104,6 +105,8 @@ enum Page {
     SoftwareUpdate,
     /// Inside General: the system's language and region.
     Language,
+    /// Inside General, only with the weather installed: its place and units (weather_ui.rs).
+    Weather,
     /// A computer with a battery only (battery.rs).
     Battery,
     /// NetworkManager's VPN and WireGuard connections, and Tailscale (vpn.rs).
@@ -181,7 +184,7 @@ enum AppSub {
 // top. Settings opens on General all the same. The words after the name are
 // what the search also finds the page by: what is inside it, not only its title. A page with a parent (`parent`) is a row on
 // that page instead of in the sidebar; the search still finds it.
-const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
+const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
     (Page::Network, "Wi-Fi & Network", Icon::Wifi, "Connections", "internet ethernet proxy"),
     (Page::Bluetooth, "Bluetooth", Icon::Bluetooth, "Connections", "headphones controller pair"),
     (Page::Vpn, "VPN", Icon::Key, "Connections", "vpn wireguard openvpn ikev2 tailscale tunnel"),
@@ -261,6 +264,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
     ),
     (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),
+    (Page::Weather, "Weather", Icon::Cloud, "General", "location place city temperature celsius fahrenheit units forecast"),
 ];
 
 /// What this computer has that decides which pages show: a battery, and the programs a page is for. A page whose program is
@@ -274,6 +278,8 @@ struct Computer {
     firewall: bool,
     /// Snapper, set up for the system disk (Restore points).
     restore: bool,
+    /// The weather in the top bar (Weather).
+    weather: bool,
 }
 
 impl Computer {
@@ -283,6 +289,7 @@ impl Computer {
             printing: tools_ui::installed("lpstat"),
             firewall: tools_ui::installed("ufw"),
             restore: restore::set_up(),
+            weather: weather_ui::installed(),
         }
     }
 }
@@ -292,14 +299,15 @@ fn search_finds(name: &str, words: &str, q: &str) -> bool {
     name.to_lowercase().contains(q) || words.contains(q)
 }
 
-/// Whether a page has a place on this computer (Battery only with a battery of its own; Printers, Firewall and Restore points
-/// only with their programs).
+/// Whether a page has a place on this computer (Battery only with a battery of its own; Printers, Firewall, Restore points
+/// and Weather only with their programs).
 fn shown(page: Page, c: Computer) -> bool {
     match page {
         Page::Battery => c.battery,
         Page::Printers => c.printing,
         Page::Firewall => c.firewall,
         Page::Restore => c.restore,
+        Page::Weather => c.weather,
         _ => true,
     }
 }
@@ -824,12 +832,12 @@ mod visibility_tests {
 
     #[test]
     fn a_page_for_a_program_that_is_not_installed_is_not_listed() {
-        let pages = [Page::Printers, Page::Firewall, Page::Restore];
+        let pages = [Page::Printers, Page::Firewall, Page::Restore, Page::Weather];
         for p in pages {
             assert!(!shown(p, Computer::default()), "{p:?} without its program");
             assert_eq!(instead(p), Page::General, "{p:?}");
         }
-        let all = Computer { battery: false, printing: true, firewall: true, restore: true };
+        let all = Computer { battery: false, printing: true, firewall: true, restore: true, weather: true };
         assert!(pages.into_iter().all(|p| shown(p, all)));
         assert!(!shown(Page::Printers, Computer { printing: false, ..all }) && shown(Page::Firewall, Computer { printing: false, ..all }));
     }
@@ -838,7 +846,7 @@ mod visibility_tests {
 /// The page a page is a row on (it is not in the sidebar of its own).
 fn parent(page: Page) -> Option<Page> {
     match page {
-        Page::About | Page::DateTime | Page::Storage | Page::SoftwareUpdate | Page::Language => Some(Page::General),
+        Page::About | Page::DateTime | Page::Storage | Page::SoftwareUpdate | Page::Language | Page::Weather => Some(Page::General),
         Page::DefaultApps => Some(Page::Apps),
         _ => None,
     }
@@ -870,6 +878,9 @@ enum Msg {
     SudoLog(Vec<security::LogEntry>),
     Password(Result<(), String>),
     Time(sys::Time),
+    Weather(weather_ui::Weather),
+    /// The weather's answer to a choice or a search made on its page.
+    WeatherAnswer(Result<weather_ui::Weather, String>),
     Storage(general::Storage),
     /// Software Update: the kept answer (true: read when the page opened) or a check's.
     SysUpdates(sysupdate::State, bool),
@@ -931,6 +942,7 @@ struct Data {
     vpn: Option<vpn::State>,
     access: Option<accessibility::State>,
     language: Option<general::Language>,
+    weather: Option<weather_ui::Weather>,
     apps: Option<Vec<sys::Component>>,
     installed: Option<Vec<appmgr::AppInfo>>,
     tablet: Option<laptop_ui::Tablet>,
@@ -1088,6 +1100,8 @@ struct App {
     name_edit: Option<(String, String)>,
     /// Date & time's map and list of time zones (made when the page is first shown).
     zone_picker: Option<yggdrasil_tzpicker::Picker>,
+    /// General > Weather: the search being typed and what it found (weather_ui.rs).
+    weather: weather_ui::State,
     /// What the icon-pack install box holds: a folder, an archive or a link.
     icon_src: String,
     /// Appearance > Fonts: the fonts to choose from as found here (None: look again on the next visit).
@@ -1322,6 +1336,7 @@ impl App {
             other_pw: (false, String::new(), String::new()),
             name_edit: None,
             zone_picker: None,
+            weather: Default::default(),
             icon_src: String::new(),
             font_found: None,
             font_lib: Default::default(),
@@ -1609,6 +1624,8 @@ impl App {
                 Msg::Access(v) => self.data.access = Some(v),
                 Msg::Media(v) => self.media_info = Some(v),
                 Msg::Language(v) => self.data.language = Some(v),
+                Msg::Weather(v) => self.data.weather = Some(v),
+                Msg::WeatherAnswer(v) => self.weather_answered(v),
                 Msg::Apps(v) => self.data.apps = Some(v),
                 Msg::Installed(v) => self.data.installed = Some(v),
                 Msg::Tablet(v) => {
@@ -2007,7 +2024,14 @@ impl App {
         // read differs from what the page shows.
         let refreshable = matches!(
             self.page,
-            Page::About | Page::Displays | Page::Sound | Page::Appearance | Page::Firewall | Page::DateTime | Page::Security
+            Page::About
+                | Page::Displays
+                | Page::Sound
+                | Page::Appearance
+                | Page::Firewall
+                | Page::DateTime
+                | Page::Weather
+                | Page::Security
         ) || self.page == Page::Vpn && !self.vpn_add
             || self.page == Page::Power && !self.power_gpu && !self.power_cpu && !self.power_fans;
         // a sub-page's panel (and its once-a-second reader) lives only while it is shown
@@ -2220,6 +2244,7 @@ impl App {
                         Page::Vpn => self.page_vpn(ui, &pal, &ctx),
                         Page::Accessibility => self.page_accessibility(ui, &pal, &ctx),
                         Page::Language => self.page_language(ui, &pal, &ctx),
+                        Page::Weather => self.page_weather(ui, &pal, &ctx),
                         Page::About => self.page_about(ui, &pal, &ctx),
                         Page::Network => self.page_network(ui, &pal, &ctx),
                         Page::Bluetooth => self.page_bluetooth(ui, &pal, &ctx),
@@ -2427,6 +2452,7 @@ fn read_page(page: Page, tx: &Sender<Msg>) -> Vec<Msg> {
             Msg::Media(media::load())
         }
         Page::Language => Msg::Language(general::language()),
+        Page::Weather => Msg::Weather(weather_ui::load().unwrap_or_default()),
         Page::Apps => {
             ahead.push(Msg::Installed(load_installed(tx)));
             Msg::Apps(sys::apps())
@@ -6045,6 +6071,7 @@ impl App {
         let mut zone: Option<String> = None;
         let mut autozone = t.autozone;
         let mut autozone_changed = false;
+        let mut weather = false;
         // in Windows' order: the time zone (automatically, or chosen), then the time
         ui::group(ui, pal, None, |ui| {
             ui::row(
@@ -6077,7 +6104,17 @@ impl App {
             ui::row(ui, pal, false, "24-hour clock", Some("In the top bar and the calendar; off shows AM/PM"), |ui| {
                 clock_changed = ui::switch(ui, pal, &mut clock.clock_24h).changed();
             });
+            if let Some(w) = &t.weather {
+                let short = w.short();
+                weather =
+                    ui::nav_row(ui, pal, false, "Weather", Some("Has a switch of its own to follow this computer's location"), |ui| {
+                        ui.label(egui::RichText::new(&short).color(pal.dim));
+                    });
+            }
         });
+        if weather {
+            self.open_page(Page::Weather, ctx);
+        }
         if autozone_changed {
             // on: the timer is enabled and the first check runs now; off: nothing is asked any more
             self.change(ctx, move || {

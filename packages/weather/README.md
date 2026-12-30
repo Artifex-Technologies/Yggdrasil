@@ -5,7 +5,7 @@ uncertainty range, and rain for the next two hours in 15-minute steps.
 
 ## Your place
 
-No terminal needed: click the weather in the top bar, then Settings on its card. The card (drawn by the panel, like every
+No terminal needed: Settings > General > Weather, or click the weather in the top bar, then Settings on its card. The card (drawn by the panel, like every
 top bar add-on; no window) offers three ways to know where you are:
 
 | Choice | How | What leaves this computer |
@@ -25,6 +25,7 @@ and `units metric|us`.
 |---|---|
 | `panel` | One JSON object for the Yggdrasil panel's bar add-on slot (`weather.conf`, kind `bar-item`): the temperature and, when rain is coming, "rain in 25 min"; while it rains, the rate in mm/h. The card lists the models' range, the nearest measured temperature, and each 15-minute step when any rain is expected. |
 | `press ID [TEXT]` | A press on the card, run by the panel (`act` in `weather.conf`): `view:settings`, `view:normal`, `mode:auto` (asks beaconDB, only then), `mode:timezone`, `mode:manual`, `search TEXT` (only stores it), `search-go`, `pick:N`, `units:metric`, `units:us`. The panel then runs `panel` again, which reads the forecast from a 10-minute cache (`~/.cache/yggdrasil/weather/`), so the card answers at once. |
+| `place [...]` | The same choices for another program (Settings > Weather asks it), answered as one JSON object: `place` (what is so now), `place auto`, `timezone` or `chosen`, `place units metric` or `us`, `place kp off`, `always` or `from [1-9]` (the Kp index in the pill), `place search CITY` (the answer has the `results`), `place at LAT LON NAME` (one of them). `said` is what the card would say, `failed` whether it could not be done; the place is then the one from before. |
 | `watch` | Run every 10 minutes by `yggdrasil-weather-nowcast.timer`: one desktop notification when rain is expected to start within 30 minutes ("Rain in about 20 min", with its intensity and when it should be dry again). A shower is announced once, even when its expected start moves by a step or two. |
 | `locate` | Switch to the automatic place and find it now (beaconDB, from the IP address; not while a VPN is on). |
 | `bar` | One line of Waybar-style JSON (text and tooltip). |
@@ -43,14 +44,20 @@ The two timers run in people's accounts only, not in system accounts such as the
   [omarchy-weather-nowcast](https://github.com/Hizoul/omarchy-weather-nowcast), whose rain view this follows: the idea
   only, written anew here, no code taken from it, as it is GPL-3.0)
   is not used: it covers only those two countries.
+- The Kp index, only while it is switched on (off by default; Settings > General > Weather): the measured and forecast values of
+  NOAA's [Space Weather Prediction Center](https://www.swpc.noaa.gov/), public domain, one file that is the same for everybody, so no
+  place is sent. It says how disturbed the Earth's magnetic field is, from 0 to 9. The pill shows it right of the weather, always or
+  from a chosen level on; the card has it in words, with the highest of the next 24 hours.
 - Measured temperatures: airport reports (METAR) from aviationweather.gov.
 
-These services receive the coordinates of the place in use, rounded to two decimals (about 1 km) whichever way the place was
+These services (all but the one for the Kp index) receive the coordinates of the place in use, rounded to two decimals (about 1 km) whichever way the place was
 found, and nothing else.
 
 ## Files
 
 - `~/.config/yggdrasil/weather.json`: the place, how it was found (`mode`: manual, timezone or auto) and units. Without
   it, the time zone's city is used and nothing is written.
+- `~/.cache/yggdrasil/weather-place/changed`: written when the place or the units change. The panel watches that folder, so the pill
+  follows a change made in Settings within a minute.
 - `~/.local/share/yggdrasil/weather/`: recorded predictions and measurements, and `nowcast-state.json` (the
   last rain start that was announced).

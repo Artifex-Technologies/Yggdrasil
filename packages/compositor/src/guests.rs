@@ -1,0 +1,258 @@
+//! Windows of Limbo's guests (YGG-746): each has a frame in its guest's colour and a tag with its name, so that nobody takes one
+//! for a window of this computer. What a guest is called and which colour it has says the socket its programs come in through
+//! (wp_security_context_v1), which Limbo makes and names; nothing a program sends can change it, or take the frame away.
+//!
+//! The frame is there in full screen and maximized too, inside the window's edges, and round every menu. A guest's picture never
+//! reaches past its frame: a menu is cut to the size it gave, a drag's picture to `ICON_MAX`, and a pointer's picture that is larger
+//! than `POINTER_MAX` or lies away from the pointer is not taken (`pointer_as_shown`).
+//!
+//! The tag hangs from the middle of the window's top edge. It goes while the pointer is on it, so that what lies under it can be
+//! seen and pressed (it never takes a press), and in full screen a few seconds after the window came to the front (`TAG_FULL`).
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
+use smithay::backend::renderer::element::Id;
+use smithay::desktop::Window;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::Resource;
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
+use smithay::wayland::compositor::with_states;
+use tiny_skia::Pixmap;
+
+use crate::draw::{draw_text, fill_rounded, text_width, Fonts};
+use crate::look::{Look, Strip};
+use crate::state::ClientState;
+
+/// The engine Limbo tells the compositor its sockets are made by.
+pub const LIMBO: &str = "io.github.artifex_technologies.limbo";
+/// How an app id of Limbo's begins when a guest is behind the socket: `guest/NAME/COLOUR`.
+const GUEST: &str = "guest/";
+
+/// How wide the frame is, and how high the tag, in logical pixels.
+pub const FRAME: i32 = 3;
+pub const TAG_H: i32 = 20;
+const TAG_TEXT: f32 = 14.0;
+const TAG_PAD: f32 = 9.0;
+/// The widest tag; a longer name is cut.
+const TAG_MAX: f32 = 220.0;
+/// How long the tag shows in full screen once the window is in front.
+pub const TAG_FULL: Duration = Duration::from_secs(5);
+/// The largest picture a guest may show at the pointer, and beside it in a drag.
+pub const POINTER_MAX: i32 = 128;
+pub const ICON_MAX: i32 = 256;
+
+/// The colours a guest can have, by the words Limbo uses.
+pub const COLOURS: [(&str, [u8; 3]); 8] = [
+    ("blue", [61, 132, 245]),
+    ("teal", [38, 162, 158]),
+    ("green", [52, 168, 83]),
+    ("yellow", [230, 176, 30]),
+    ("orange", [240, 120, 40]),
+    ("red", [224, 60, 70]),
+    ("pink", [220, 90, 160]),
+    ("purple", [124, 84, 214]),
+];
+/// The colour of a guest whose own is not known here (a Limbo newer than this).
+const GREY: [u8; 3] = [140, 140, 150];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guest {
+    pub name: String,
+    pub colour: [u8; 3],
+}
+
+impl Guest {
+    /// The guest that a security context's engine and app id name; None: not a guest of Limbo's. One that is not written as it
+    /// should be is still a guest, without a name.
+    pub fn named(engine: Option<&str>, app_id: Option<&str>) -> Option<Guest> {
+        let rest = app_id.filter(|_| engine == Some(LIMBO))?.strip_prefix(GUEST)?;
+        let (name, colour) = rest.split_once('/').unwrap_or((rest, ""));
+        let good = (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        let name = if good { name.to_string() } else { "a Limbo guest".into() };
+        let colour = COLOURS.iter().find(|(w, _)| *w == colour).map_or(GREY, |(_, c)| *c);
+        Some(Guest { name, colour })
+    }
+
+    /// The guest whose program made `surface`.
+    pub fn of(surface: &WlSurface) -> Option<Guest> {
+        let client = surface.client()?;
+        let context = client.get_data::<ClientState>()?.security_context.as_ref()?;
+        Guest::named(context.sandbox_engine.as_deref(), context.app_id.as_deref())
+    }
+
+    pub fn of_window(w: &Window) -> Option<Guest> {
+        Guest::of(w.toplevel()?.wl_surface())
+    }
+
+    /// A window's title as the lists of windows have it: the guest's name first, where a long title does not cut it off.
+    pub fn titled(&self, title: &str) -> String {
+        if title.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}: {title}", self.name)
+        }
+    }
+
+    /// The look of its windows: the session's with a wider border in the guest's colour, with the keyboard and without.
+    pub fn look(&self, look: &Look) -> Look {
+        let [r, g, b] = self.colour;
+        Look { border: FRAME, active: [r, g, b, 255], inactive: [r, g, b, 255], ..look.clone() }
+    }
+}
+
+/// What is kept with a guest's surface: the ids of its frame's four sides, and since when it is in front in full screen.
+#[derive(Default)]
+pub struct Kept {
+    ids: RefCell<Option<[Id; 4]>>,
+    full_since: Cell<Option<Duration>>,
+}
+
+fn with_kept<T>(surface: &WlSurface, f: impl FnOnce(&Kept) -> T) -> T {
+    with_states(surface, |st| {
+        st.data_map.insert_if_missing(Kept::default);
+        f(st.data_map.get::<Kept>().expect("kept with the surface just now"))
+    })
+}
+
+/// Since when a full screen window is in front, asked with every frame that is drawn (`front`: whether it is now).
+pub fn full_since(surface: &WlSurface, front: bool, now: Duration) -> Option<Duration> {
+    with_kept(surface, |k| {
+        k.full_since.set(front.then(|| k.full_since.get().unwrap_or(now)));
+        k.full_since.get()
+    })
+}
+
+/// What `full_since` found with the last frame.
+pub fn shown_since(surface: &WlSurface) -> Option<Duration> {
+    with_kept(surface, |k| k.full_since.get())
+}
+
+/// A square frame of `px` pixels in `colour` round `rect`, or inside its edges.
+pub fn frame(surface: &WlSurface, rect: Rectangle<i32, Physical>, px: i32, colour: [u8; 3], inside: bool) -> Vec<Strip> {
+    let ids = with_kept(surface, |k| k.ids.borrow_mut().get_or_insert_with(|| std::array::from_fn(|_| Id::new())).clone());
+    let [r, g, b] = colour;
+    sides(rect, px, inside).into_iter().zip(ids).map(|(geo, id)| Strip::new(id, geo, [r, g, b, 255])).collect()
+}
+
+/// The frame's top, bottom, left and right.
+fn sides(rect: Rectangle<i32, Physical>, px: i32, inside: bool) -> [Rectangle<i32, Physical>; 4] {
+    let out = if inside { 0 } else { px };
+    let (x, y) = (rect.loc.x - out, rect.loc.y - out);
+    let (w, h) = (rect.size.w + 2 * out, rect.size.h + 2 * out);
+    let px = px.min(w).min(h).max(0);
+    let r = |x: i32, y: i32, w: i32, h: i32| Rectangle::new((x, y).into(), (w, h.max(0)).into());
+    [r(x, y, w, px), r(x, y + h - px, w, px), r(x, y + px, px, h - 2 * px), r(x + w - px, y + px, px, h - 2 * px)]
+}
+
+/// The pictures of the tags, by guest and scale (its bits); a few guests at the scales of the screens.
+#[derive(Default)]
+pub struct Tags(Vec<(Guest, u64, MemoryRenderBuffer)>);
+
+/// How many are kept (the magnifier can have any scale).
+const TAGS_KEPT: usize = 24;
+
+impl Tags {
+    pub fn picture(&mut self, fonts: &Fonts, guest: &Guest, scale: f64) -> &MemoryRenderBuffer {
+        let i = match self.0.iter().position(|(g, s, _)| g == guest && *s == scale.to_bits()) {
+            Some(i) => i,
+            None => {
+                if self.0.len() >= TAGS_KEPT {
+                    self.0.remove(0);
+                }
+                self.0.push((guest.clone(), scale.to_bits(), crate::switcher::to_buffer(&tag(fonts, guest, scale))));
+                self.0.len() - 1
+            }
+        };
+        &self.0[i].2
+    }
+}
+
+/// The name as the tag has it, and the tag's size.
+fn tag_text(fonts: &Fonts, name: &str) -> (String, Size<i32, Logical>) {
+    let text = crate::switcher::clip(fonts, TAG_TEXT, name, TAG_MAX - 2.0 * TAG_PAD);
+    let w = text_width(&fonts.bold, TAG_TEXT, &text) + 2.0 * TAG_PAD;
+    (text, (w.ceil() as i32, TAG_H).into())
+}
+
+fn tag(fonts: &Fonts, guest: &Guest, scale: f64) -> Pixmap {
+    let (text, size) = tag_text(fonts, &guest.name);
+    let (w, h) = crate::switcher::art_px(size, scale);
+    let mut pix = Pixmap::new(w, h).expect("the tag's size");
+    let ([r, g, b], f) = (guest.colour, scale as f32);
+    // (its upper corners lie above the picture: it hangs from the frame)
+    let round = 7.0 * f;
+    fill_rounded(&mut pix, 0.0, -round, w as f32, h as f32 + round, round, (r, g, b, 255));
+    let [r, g, b] = yggdrasil_conf::contrast::text_on(guest.colour);
+    draw_text(&mut pix, &fonts.bold, TAG_TEXT * f, TAG_PAD * f, h as f32 / 2.0, (r, g, b, 255), &text);
+    pix
+}
+
+/// Where the tag of a window that is drawn at `window` hangs.
+pub fn tag_rect(fonts: &Fonts, name: &str, window: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let (_, size) = tag_text(fonts, name);
+    Rectangle::new(Point::from((window.loc.x + (window.size.w - size.w) / 2, window.loc.y)), size)
+}
+
+/// Whether a guest's own pointer picture of `size` with its hotspot at `hot` is taken: not one that could be taken for a window, or
+/// that lies away from the pointer.
+pub fn pointer_taken(size: Size<i32, Logical>, hot: Point<i32, Logical>) -> bool {
+    size.w <= POINTER_MAX && size.h <= POINTER_MAX && Rectangle::from_size(size).to_f64().contains(hot.to_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_limbos_guests_are_guests_and_none_of_them_goes_without_a_frame() {
+        let named = |engine, id| Guest::named(Some(engine), Some(id));
+        assert_eq!(named(LIMBO, "guest/lab/green"), Some(Guest { name: "lab".into(), colour: [52, 168, 83] }));
+        // a program in Limbo's Wine, a Flatpak, one that says nothing
+        assert_eq!(named(LIMBO, "games"), None);
+        assert_eq!(named("org.flatpak", "guest/lab/green"), None);
+        assert_eq!(Guest::named(Some(LIMBO), None), None);
+        assert_eq!(Guest::named(None, Some("guest/lab/green")), None);
+        // a colour from a newer Limbo, none, a name that is not one
+        assert_eq!(named(LIMBO, "guest/lab/plaid"), Some(Guest { name: "lab".into(), colour: GREY }));
+        assert_eq!(named(LIMBO, "guest/lab"), Some(Guest { name: "lab".into(), colour: GREY }));
+        for bad in ["guest/", "guest//red", "guest/a b/red", "guest/a\u{202e}b/red"] {
+            assert_eq!(named(LIMBO, bad).map(|g| g.name).as_deref(), Some("a Limbo guest"), "{bad}");
+        }
+        assert_eq!(named(LIMBO, &format!("guest/{}/red", "a".repeat(65))).unwrap().name, "a Limbo guest");
+    }
+
+    #[test]
+    fn a_title_begins_with_the_guests_name() {
+        let g = Guest { name: "lab".into(), colour: GREY };
+        assert_eq!((g.titled("Files"), g.titled("")), ("lab: Files".into(), "lab".into()));
+    }
+
+    #[test]
+    fn a_frame_goes_all_the_way_round() {
+        let rect = Rectangle::<i32, Physical>::new((10, 20).into(), (30, 12).into());
+        for (inside, outer) in [(true, rect), (false, Rectangle::new((7, 17).into(), (36, 18).into()))] {
+            let s = sides(rect, 3, inside);
+            let on = |x: i32, y: i32| s.iter().filter(|r| r.contains(Point::from((x, y)))).count();
+            for x in 0..60 {
+                for y in 0..60 {
+                    let p = Point::from((x, y));
+                    let hole = Rectangle::new(outer.loc + Point::from((3, 3)), (outer.size.w - 6, outer.size.h - 6).into());
+                    assert_eq!(on(x, y), usize::from(outer.contains(p) && !hole.contains(p)), "{x},{y}");
+                }
+            }
+        }
+        // a sliver is all frame
+        let s = sides(Rectangle::new((0, 0).into(), (40, 2).into()), 3, true);
+        assert!(s.iter().all(|r| r.size.h >= 0) && s[0].size == Size::from((40, 2)));
+    }
+
+    #[test]
+    fn a_guests_pointer_is_small_and_at_the_pointer() {
+        let taken = |w: i32, h: i32, x: i32, y: i32| pointer_taken((w, h).into(), (x, y).into());
+        assert!(taken(24, 24, 0, 0) && taken(128, 128, 64, 64));
+        assert!(!taken(129, 24, 0, 0) && !taken(24, 1000, 0, 0));
+        assert!(!taken(24, 24, -300, 0) && !taken(24, 24, 24, 0));
+    }
+}

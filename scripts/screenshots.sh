@@ -51,7 +51,7 @@ SIZE=1920x1080
 #                                    start menu, quick settings (its Wi-Fi, sound and the rest: tests/screenshots/panel-fixture.json)
 #                                    or the notification centre open (made-up notifications; Do not disturb on, or a Focus of 25
 #                                    minutes running)
-#   lock                             the lock screen (its test-auth build)
+#   lock [DESIGN]                    the lock screen (its test-auth build), in DESIGN (lock.conf's word) or the one it starts with
 #   term                             Ghostty, Labyrinth OS's terminal (the system's /usr/bin/ghostty), with Labyrinth's look and
 #                                    bash (tests/screenshots/ghostty); fastfetch shows a made-up system (tests/screenshots/fastfetch)
 # and what to do in the window before the picture, ";" between the steps: `tap X Y` (a click there), `wait S` (seconds), `window X Y
@@ -111,6 +111,7 @@ shots() {
     shot settings-software-update-available desktop settings software system
     shot settings-software-update-history desktop settings software system
     shot settings-language              desktop settings language system
+    shot settings-weather               desktop settings weather laptop
     shot settings-network               desktop settings network wifi
     shot settings-network-heimdall      desktop settings network wifi
     shot settings-network-before-signin desktop settings network wifi
@@ -143,7 +144,7 @@ shots() {
     shot settings-font-text             desktop settings appearance:font-text system
     shot settings-font-code             desktop settings appearance:font-code system
     shot settings-fonts-installed       desktop settings appearance:font system 420
-    shot settings-lock-screen-designs   desktop settings appearance:lock system
+    shot settings-lock-screen-designs   desktop settings appearance:lock system 390
     shot settings-wallpaper             desktop settings appearance:wallpaper system
     shot settings-assistant             desktop settings assistant system
     shot settings-tools                 desktop settings tools system
@@ -228,6 +229,7 @@ shots() {
     shot installer-browsers             desktop app yggdrasil-installer --demo browsers
     shot installer-extras               desktop app yggdrasil-installer --demo extras
     shot lock-screen                    desktop lock
+    shot lock-screen-mist               desktop lock mist
     shot fastfetch                      desktop term
     # last: the Agents pill stays in the bar once its made-up agents are written
     shot agents                         desktop panel plain
@@ -490,6 +492,7 @@ EOF
         lock)
             # only the test-auth build checks the password against this variable (any other asks PAM): refuse anything else
             grep -qa YGGDRASIL_LOCK_TEST_PASSWORD "$target/test-auth/debug/yggdrasil-lock" || { echo "not a test-auth lock" >&2; return 1; }
+            [ -z "$what" ] || echo "design = $what" > "$HOME/.config/yggdrasil/lock.conf"
             YGGDRASIL_LOCK_TEST_PASSWORD=example "$target/test-auth/debug/yggdrasil-lock" > "$work/$name.log" 2>&1 &
             app=$! ;;
         term)
@@ -539,6 +542,7 @@ EOF
             ctl type example > /dev/null
             ctl key Return > /dev/null
             wait "$app" 2>/dev/null || true
+            rm -f "$HOME/.config/yggdrasil/lock.conf"
             [ "$(ctl lock | head -1)" = unlocked ] || { echo "screenshots: the lock screen did not unlock" >&2; return 1; } ;;
         settings | app | agora | term)
             kill "$app" 2>/dev/null; wait "$app" 2>/dev/null || true

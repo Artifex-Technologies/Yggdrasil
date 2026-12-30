@@ -151,6 +151,9 @@ impl App {
     pub fn let_input_go(&mut self, all: bool) {
         if self.waiting.in_vain.clone().is_some_and(|(x, at)| !x.alive() || !x.is_mapped() || self.x11_ready(&x, at)) {
             self.waiting.in_vain = None;
+            if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
+                eprintln!("the X server answers again");
+            }
         }
         while let Some((until, _)) = self.waiting.input.front() {
             let until = *until;
