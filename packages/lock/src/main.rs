@@ -1013,7 +1013,7 @@ fn main() {
     let (design, look) = (design::chosen(), design::Look::own());
     let characters = design.characters(design::accent(Some(design)));
     let falls = characters.as_ref().is_some_and(|c| c.atlas.is_some());
-    let may_move = !look.high_contrast && !yggdrasil_conf::PanelConf::load().reduce_motion;
+    let may_move = !look.high_contrast && !yggdrasil_conf::PanelConf::load().still();
     let (click_tx, clicks) = channel::<a11y::Clicked>();
     let (light_tx, lights) = channel();
     // a wallpaper that is not there in time (a drive that does not answer) comes to the lock screen later, as another light does

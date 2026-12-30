@@ -424,10 +424,10 @@ fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf, scheme: &s
     if (ctx.zoom_factor() - zoom).abs() > 0.001 {
         ctx.set_zoom_factor(zoom);
     }
-    if REDUCE_MOTION.swap(c.reduce_motion, Ordering::Relaxed) != c.reduce_motion {
+    if REDUCE_MOTION.swap(c.still(), Ordering::Relaxed) != c.still() {
         ctx.request_repaint();
     }
-    let anim = if c.reduce_motion { 0.0 } else { 1.0 / 12.0 };
+    let anim = if c.still() { 0.0 } else { 1.0 / 12.0 };
     ctx.all_styles_mut(|s| s.animation_time = anim);
     crate::fonts::refresh(ctx);
 }

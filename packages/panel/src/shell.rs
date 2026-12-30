@@ -464,9 +464,9 @@ pub fn dock_layout(m: &Model, items: &[DockItem], room: u32) -> Layout {
     Layout::new(&parts, lifted, m.conf.dock_icon, dock_grow(&m.conf), m.conf.dock_pos, room)
 }
 
-/// How much larger the dock's icon under the pointer gets: 0.5 is one and a half times, 0 with Reduce motion.
+/// How much larger the dock's icon under the pointer gets: 0.5 is one and a half times, 0 with Reduce motion or calm mode.
 pub fn dock_grow(c: &PanelConf) -> f32 {
-    if c.reduce_motion {
+    if c.still() {
         0.0
     } else {
         c.dock_grow.saturating_sub(100) as f32 / 100.0

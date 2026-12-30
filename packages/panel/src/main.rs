@@ -18,6 +18,7 @@ mod barkeys;
 mod barplan;
 mod bus;
 mod calendar;
+mod calm;
 mod capture;
 mod centre;
 mod cheatsheet;
@@ -694,6 +695,8 @@ struct State {
     viz: Option<voicewave::Viz>,
     /// Writes panel.conf and the dock's list, away from this thread.
     saver: saver::Saver,
+    /// The power saver is in use.
+    power_saver: bool,
     /// The assistant has been asked to speak (when); its loudness comes from the envelope file the speaking script writes.
     speech_since: Option<std::time::Instant>,
     /// Her voice saying an answer sentence by sentence while the rest is still being written.
@@ -2086,6 +2089,9 @@ impl State {
                 let profile = if on { "power-saver" } else { "balanced" };
                 run(&["busctl", "--system", "set-property", dest, path, iface, "ActiveProfile", "s", profile]);
             }
+            QAct::Calm => self.change_conf(|c| {
+                c.calm = if c.calm == yggdrasil_conf::Calm::Off { yggdrasil_conf::Calm::On } else { yggdrasil_conf::Calm::Off };
+            }),
             QAct::Refresh => self.quick_rescan.store(true, Ordering::Relaxed),
             QAct::Network(ssid) => {
                 // a network joined before joins again; any other asks in Settings (a password, a sign-in page)
@@ -2986,6 +2992,10 @@ impl State {
                 if old.notify_toasts && !self.model.conf.notify_toasts {
                     self.toasts = Default::default();
                     self.toasts_changed();
+                }
+                // Settings: calm mode with the power saver, wanted now or not any more
+                if self.model.conf.calm_with_saver != old.calm_with_saver {
+                    self.saver_is(self.power_saver);
                 }
                 // an end of Do not disturb that has passed, or that Settings' switch left behind, goes
                 self.expire_dnd();
@@ -4197,6 +4207,16 @@ impl State {
             Some(taskbar::MenuChoice::Edge(e)) => self.change_taskbar(|c| c.taskbar_edge = e),
             Some(taskbar::MenuChoice::Lock) => self.change_taskbar(|c| c.taskbar_locked = !c.taskbar_locked),
             None => {}
+        }
+    }
+
+    /// The power saver is in use, or is not (`calm::watch`): calm mode follows it.
+    fn saver_is(&mut self, on: bool) {
+        self.power_saver = on;
+        let mut c = self.model.conf;
+        c.saver_is(on);
+        if c.calm != self.model.conf.calm {
+            self.change_conf(|c| c.saver_is(on));
         }
     }
 
@@ -7819,6 +7839,7 @@ fn main() {
         rec_since: None,
         viz: None,
         saver,
+        power_saver: false,
         speech_since: None,
         speaker: None,
         drop_answers: 0,
@@ -8153,6 +8174,17 @@ fn main() {
             }
         })
         .expect("status channel");
+    // the power saver comes into use, or goes: calm mode with it
+    let (calm_tx, calm_rx) = calloop::channel::channel::<bool>();
+    calm::watch(move |on| calm_tx.send(on).is_ok());
+    event_loop
+        .handle()
+        .insert_source(calm_rx, |event, _, st| {
+            if let calloop::channel::Event::Msg(on) = event {
+                st.saver_is(on);
+            }
+        })
+        .expect("calm mode's channel");
     // the bar add-ons' thread says when what they show changed
     event_loop
         .handle()

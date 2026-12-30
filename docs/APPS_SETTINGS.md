@@ -599,7 +599,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
   size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the
-  compositor draws every screen through at once; a line says software drawing shows none), pointer size, zoom, reduce motion,
+  compositor draws every screen through at once; a line says software drawing shows none), pointer size, zoom, reduce motion, calm mode,
   "Use these at the login screen too" (the text size, high contrast and sticky, slow and bounce keys
   for the login screen, through its root helper: LOGIN_SCREEN.md), mono audio (WirePlumber's
   `node.features.audio.mono`, through `wpctl settings`; no row where the sound server has no such setting), sticky, slow and
@@ -829,7 +829,7 @@ About only when switched on, have no picture.
 
 | Page | |
 | --- | --- |
-| **Accessibility**: text and pointer size, high contrast, colour filters, zoom, reduce motion, mono audio, sticky, slow, bounce and mouse keys. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
+| **Accessibility**: text and pointer size, high contrast, colour filters, zoom, reduce motion, calm mode, mono audio, sticky, slow, bounce and mouse keys. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
 | **General**: the page Settings opens on. | ![Settings > General](../assets/screenshots/settings-general.png) |
 | **General > Software Update**: 6 made-up updates, More options (`system.json`). | ![Settings > General > Software Update](../assets/screenshots/settings-software-update.png) |
 | **General > Software Update > Available Updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available Updates](../assets/screenshots/settings-software-update-available.png) |
