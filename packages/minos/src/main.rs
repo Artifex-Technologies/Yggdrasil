@@ -13,6 +13,9 @@ mod drawer;
 #[cfg(test)]
 mod drawer_tests;
 mod drivetrash;
+mod foot;
+#[cfg(test)]
+mod foot_tests;
 mod icons;
 mod look;
 #[cfg(test)]
@@ -425,7 +428,11 @@ enum Action {
     ManageCloud,
     /// One's own action (own_actions.rs) with these files.
     Own(OwnAction, Vec<PathBuf>),
-    /// Menu > Settings...: Minos's own settings window (settings_win.rs).
+    /// The left pane's trash (foot.rs).
+    OpenTrash {
+        in_tab: bool,
+    },
+    /// Menu > Settings..., and the left pane's: Minos's own settings window (settings_win.rs).
     OpenSettings,
     /// Menu > Event Viewer: the system's logs (yggdrasil-events), in a window of its own.
     OpenEventViewer,
@@ -2820,6 +2827,7 @@ struct App {
     /// Folders that open when files are held over them.
     springs: springs::Springs,
     drawer: drawer::Drawer,
+    foot: foot::Foot,
     look: Option<look::Look>,
     /// Where a drag from another window is hovering (logical pixels).
     ext_hover: Option<(f32, f32)>,
@@ -2991,6 +2999,7 @@ impl App {
             dnd_tried: false,
             springs: Default::default(),
             drawer: Default::default(),
+            foot: Default::default(),
             look: None,
             ext_hover: None,
             props: None,
@@ -3956,6 +3965,7 @@ impl App {
     fn reload_all(&mut self) {
         self.drive_trashes.changed = true;
         self.drawer.again = true;
+        self.foot.seen = false;
         self.read_disks();
         for p in &mut self.panes {
             p.reload(self.st.show_hidden, |_| true);
@@ -4349,6 +4359,7 @@ impl App {
                         Err(e) => format!("{} was not started: {e}", a.name.trim()),
                     };
                 }
+                Action::OpenTrash { in_tab } => self.open_trash(ctx, in_tab),
                 Action::OpenSettings => self.settings_win = Some(settings_win::SettingsWin::open()),
                 Action::OpenEventViewer => {
                     if let Err(e) = open_event_viewer() {
@@ -5564,7 +5575,9 @@ impl eframe::App for App {
         // back in this window: another program can have changed something
         if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) || std::mem::take(&mut self.drawer.again) {
             self.look_in_drawer(&ctx);
+            self.foot.seen = false;
         }
+        self.look_in_trash(&ctx);
         self.drawer_bar(ui, &pal, &mut actions);
         if !self.st.sidebar_hidden {
             // the width it was last dragged to, kept for next time once the drag ends
@@ -5574,7 +5587,7 @@ impl eframe::App for App {
                 .max_size(SIDEBAR_MAX)
                 .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(8, 6)))
                 .show(ui, |ui| {
-                    self.sidebar(ui, &pal, &mut actions);
+                    self.side_pane(ui, &pal, &mut actions);
                 });
             // only a width the edge was dragged to: a narrow window's fallback leaves the remembered width alone
             let width = shown.response.rect.width().round();
