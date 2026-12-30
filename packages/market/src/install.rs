@@ -533,6 +533,31 @@ impl Since {
 /// What pacman's errors begin with. The root helper's pacman speaks English, whatever the session does.
 const ERROR: &str = "error:";
 
+/// What a hook said that stopped pacman before it changed anything: its last line. (An operating system has such hooks: no update
+/// while a rollback waits for the restart, no kernel while /boot is not mounted.) pacman itself says only that one of them failed. Its
+/// errors and what its hooks print can come in another order than they were written.
+fn hooks_reason(said: &[String]) -> Option<String> {
+    if pacmans_reason(said)? != "failed to run transaction hooks" {
+        return None;
+    }
+    // "(1/6) Checking that /boot is mounted..."
+    let step = |l: &String| {
+        let counted = l.strip_prefix('(').and_then(|l| l.split_once(") ")?.0.split_once('/'));
+        counted.is_some_and(|(n, m)| [n, m].iter().all(|x| x.trim().parse::<u32>().is_ok()))
+    };
+    let from = said.iter().rposition(step)? + 1;
+    let own = |l: &&String| !l.trim().is_empty() && !l.contains(ERROR) && !l.starts_with("Errors occurred");
+    let line = said[from..].iter().rfind(own)?.trim();
+    // the program's name before it is nothing for a person
+    let words = match line.split_once(": ") {
+        Some((name, words)) if !name.contains(' ') => words,
+        _ => line,
+    };
+    // one that the job's log has cut goes to its last whole sentence
+    let whole = if line.chars().count() < LINE { words } else { words.rsplit_once(". ").map_or(words, |(whole, _)| whole) };
+    Some(whole.trim_end_matches('.').to_string()).filter(|w| !w.is_empty())
+}
+
 /// pacman's own short reason in what it printed: what the brackets of its last error hold ("failed to commit transaction
 /// (conflicting files)"), else that error's words ("target not found: x"). An error can follow a question on the same line.
 fn pacmans_reason(said: &[String]) -> Option<String> {
@@ -609,7 +634,7 @@ fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step)
                 let from = g.log.iter().rposition(|l| *l == heading).map_or(0, |i| i + 1);
                 let said = &g.log[from..];
                 unanswered = if no_answer(said) { unanswered + 1 } else { 0 };
-                (pacmans_reason(said).unwrap_or_else(|| why(code)), unanswered > 2)
+                (hooks_reason(said).or_else(|| pacmans_reason(said)).unwrap_or_else(|| why(code)), unanswered > 2)
             }
         };
         if !hopeless && group.len() > 1 {
@@ -1000,10 +1025,13 @@ pub fn read_line(job: &mut Job, raw: &str) {
     push_log(job, line);
 }
 
+/// The most letters of a line that a job's log keeps.
+const LINE: usize = 300;
+
 fn push_log(job: &mut Job, line: &str) {
     job.heard = Instant::now();
     if job.log.last().map(|l| l.as_str()) != Some(line) {
-        job.log.push(line.chars().take(300).collect());
+        job.log.push(line.chars().take(LINE).collect());
         if job.log.len() > 400 {
             job.log.remove(0);
         }
@@ -1203,7 +1231,7 @@ pub fn finish(j: &Shared, end: Result<Option<i32>, String>, undo: &Undo, ended: 
         match end {
             Ok(Some(0)) => Status::Done,
             Ok(code @ Some(126 | 127)) => g.failed(format!("Cancelled: {}", why(code))),
-            Ok(code) => g.failed(why(code)),
+            Ok(code) => g.failed(hooks_reason(&g.log).unwrap_or_else(|| why(code))),
             Err(e) => g.failed(e),
         }
     };
@@ -2667,6 +2695,35 @@ log '[ALPM] transaction started'
             assert_eq!(reason(said).as_deref(), Some(why));
         }
         assert_eq!((reason("agora pkg-root: refused"), reason("error:")), (None, None));
+    }
+
+    /// YGG-723: a hook that stops pacman says why, and pacman only that one of them did.
+    #[test]
+    fn a_hook_that_stops_pacman_is_heard() {
+        let reason = |said: &str| {
+            let j = queued("hook", "All updates", Op::UpdateAll);
+            said.lines().for_each(|l| push_log(&mut j.lock().unwrap(), l));
+            let g = j.lock().unwrap();
+            hooks_reason(&g.log)
+        };
+        let ends = "error: command failed to execute correctly\nerror: failed to commit transaction (failed to run transaction hooks)\n\
+                    Errors occurred, no packages were upgraded.\n";
+        let boot = "/boot is not mounted, so nothing is changed. Mount it with `run0 mount /boot` and try again";
+        let hook = format!(":: Running pre-transaction hooks...\n(1/6) Checking that /boot is mounted...\nlabyrinth-boot-keeper: {boot}\n");
+        assert_eq!(reason(&format!("{hook}{ends}")).as_deref(), Some(boot));
+        assert_eq!(reason(&format!("{ends}{hook}")).as_deref(), Some(boot), "pacman's errors came first");
+        // the first one may go through, and a line that is too long for the log ends with a whole sentence
+        let long = format!("restart first: a rollback waits for the restart. Until then {}", "x".repeat(300));
+        let second = format!("(1/6) Checking...\n(2/6) Checking that no rollback waits...\nlabyrinth-boot-keeper: {long}\n{ends}");
+        assert_eq!(reason(&second).as_deref(), Some("restart first: a rollback waits for the restart"));
+        // one without a word, an error of another kind, and a hook after the packages, which stops nothing
+        assert_eq!(reason(&format!("(1/6) Checking...\n{ends}")), None);
+        assert_eq!(reason("(1/2) Checking...\nx: some words\nerror: failed to commit transaction (conflicting files)"), None);
+        assert_eq!(reason("(1/2) Arming...\nx: some words\nerror: command failed to execute correctly"), None);
+        // the job says it in the place of pacman's exit code
+        let j = queued("hook-end", "All updates", Op::UpdateAll);
+        format!("{hook}{ends}").lines().for_each(|l| push_log(&mut j.lock().unwrap(), l));
+        assert_eq!(finish(&j, Ok(Some(1)), &Undo::default(), 0), Status::Failed(boot.into()));
     }
 
     /// YGG-353: what joined the operating system is one install of plain names that the root helper accepts, asked of the

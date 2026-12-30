@@ -127,6 +127,7 @@ Installs, removals and updates of **reviewed** apps now run inside the Marketpla
 - Apps from repositories you added are not run this way: they still open a terminal, so their prompts (an AUR build file, for instance) can be read before saying yes.
 - One package operation runs at a time: another one started meanwhile shows "Waiting" and starts when the one before it ends (they share the package database's lock); one cancelled while it waits is dropped.
 - pacman's lines under "Show details" are English, whatever the desktop's language: Agora reads the bar and the reason of a failure from them.
+- When a hook of the operating system stops pacman before it changes anything (Labyrinth OS has three: a rollback that waits for the restart, a computer that is switching off, a `/boot` that is not mounted), the card says the last line that the hook printed, without its program's name.
 - An AUR build says which package it is on: "Building libexample (1 of 2)", then "Packaging" and "Installing", from yay's `(n/m) Parsing SRCINFO` lines and makepkg's `==> Making package`. The bar follows the builds (each package a share of it), not pacman's installs of build dependencies in between, and makepkg's own steps (its source download, "Removing libtool files") keep the build's words. Tested on a recorded install (`packages/market/tests/fixtures/yay-aur-build.txt`).
 
 ## Cancel, history, smoother bar
