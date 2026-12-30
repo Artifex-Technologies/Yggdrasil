@@ -5460,6 +5460,7 @@ impl eframe::App for App {
         // Above the sidebar too, so it runs the full width like a title bar.
         egui::Panel::top("strip").frame(egui::Frame::new().fill(pal.strip).inner_margin(egui::Margin::symmetric(8, 4))).show(ui, |ui| {
             ui.horizontal(|ui| {
+                chrome::strip_start(ui, &pal);
                 let menu = icon_button(ui, &pal, Icon::Menu, "Menu", true, false);
                 egui::Popup::menu(&menu).show(|ui| {
                     undoing::menu(ui, &self.st, &mut actions);
@@ -5511,7 +5512,7 @@ impl eframe::App for App {
                     tab_strip(ui, &self.panes[0], 0, &pal, self.st.layout, &mut actions);
                     ui.add_space(6.0);
                 }
-                // The strip is the title bar: empty space moves the window, buttons at the end.
+                // The strip is the title bar: empty space moves the window, the buttons are at one end.
                 chrome::strip_end(ui, &pal);
             });
         });

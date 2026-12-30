@@ -296,6 +296,34 @@ pub fn fonts_kept(sans: &str, mono: &str) -> R<Vec<String>> {
     Ok(kept)
 }
 
+/// The side of the window buttons (Settings > Appearance > Layout) for the programs that ask GTK or GNOME for it:
+/// `gtk-decoration-layout` in GTK 3 and 4's settings.ini (X11 programs get it from the compositor's XSETTINGS, which follows
+/// settings.ini, and from xsettingsd's file when there is one), and `button-layout` in GNOME's settings. Written only where it
+/// says something else, and never over an arrangement of the person's own (`buttons::arranged`).
+pub fn apply_side(side: yggdrasil_conf::ButtonSide) -> R<()> {
+    const KEY: &str = "gtk-decoration-layout";
+    const GNOME: (&str, &str) = ("org.gnome.desktop.wm.preferences", "button-layout");
+    for ver in buttons::VERSIONS {
+        let now = ini_get(&gtk_ini(ver), "Settings", KEY)?;
+        let new = buttons::arranged(now.as_deref().unwrap_or(":minimize,maximize,close"), side);
+        if let Some(new) = new.filter(|n| now.as_deref() != Some(n)) {
+            makedirs(&join(&config(), ver))?;
+            ini_set(&gtk_ini(ver), "Settings", KEY, &new)?;
+            if ver == "gtk-3.0" {
+                xsettings(&[("Gtk/DecorationLayout", &new)])?;
+            }
+        }
+    }
+    if which("gsettings") {
+        if let Some(now) = output(&["gsettings", "get", GNOME.0, GNOME.1]).map(|o| unquote_gvariant(&o)) {
+            if let Some(new) = buttons::arranged(&now, side).filter(|n| *n != now) {
+                run(&["gsettings", "set", GNOME.0, GNOME.1, &new]);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// shutil.which(cmd): an executable file of that name in a folder of PATH.
 pub fn which(cmd: &str) -> bool {
     use std::os::unix::ffi::OsStrExt;

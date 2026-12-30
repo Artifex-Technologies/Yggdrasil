@@ -356,6 +356,7 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    chrome::strip_start(ui, &pal);
                     ui.label(RichText::new("Clipboard").strong().color(pal.text));
                     ui.add_space(10.0);
                     for (t, name) in [(Tab::History, "History"), (Tab::Snippets, "Snippets")] {

@@ -731,12 +731,13 @@ impl eframe::App for App {
                 let mut c = ui.new_child(
                     egui::UiBuilder::new().max_rect(top.shrink2(vec2(10.0, 5.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
+                chrome::strip_start(&mut c, &pal);
                 if icon_button(&mut c, &pal, Icon::Open, 28.0, "Open a file (O)").clicked() {
                     actions.push(Box::new(|a, _| a.start_pick()));
                 }
-                // the title: clipped left of the window buttons (room kept to drag the window), scrolling when it does not fit
+                // the title: clipped at the strip's end (room kept to drag the window), scrolling when it does not fit
                 if let Some(n) = &self.now {
-                    let room = c.available_width() - chrome::controls_width() - TITLE_DRAG_ROOM;
+                    let room = c.available_width() - chrome::end_width(&c) - TITLE_DRAG_ROOM;
                     let font = egui::TextStyle::Body.resolve(c.style());
                     marquee::marquee(&mut c, &n.title, font, Color32::from_gray(230), room);
                 }

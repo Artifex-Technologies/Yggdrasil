@@ -68,11 +68,12 @@ declare -A ACTIONS=(
     [settings-wallpaper]="wait 30"
     [settings-font]="wait 20"
     [settings-fonts-installed]="wait 20"
-    [taskmanager]="tap 474 265; wait 3; tap 735 498; wait 5"
+    [taskmanager]="tap 474 304; wait 3; tap 735 498; wait 5"
     [events-security]="tap 1100 395; wait 2"
     [events-problems]="pointer 960 820; wait 1"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
+    [calculator-scientific]="window 370 200 1180 680; wait 1; type 1299*12; key return; wait 1; key escape; type sqrt(2)*sin(30)+3^4"
     [settings-software-update-available]="tap 816 425; wait 2"
     [settings-software-update-history]="tap 806 567; wait 3; tap 795 300; wait 2"
     [settings-network-heimdall]="tap 1435 364; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
@@ -81,7 +82,7 @@ declare -A ACTIONS=(
     [minos-top]="tap 657 354"
     [minos-top-light]="tap 657 354; tap 1224 251; wait 1; tap 1225 322; wait 1"
     [minos-properties]="tap 657 354; key alt+Return; wait 2"
-    [minos-settings]="tap 382 155; wait 1; tap 404 367; wait 2"
+    [minos-settings]="tap 461 157; wait 1; tap 483 369; wait 2"
     [settings-cloud-drives-add]="tap 769 603; wait 2; tap 940 653; wait 1"
     [settings-cloud-drive-page]="tap 1435 371; wait 2"
     [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 794; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
@@ -135,6 +136,7 @@ shots() {
     shot settings-cooling               desktop settings power:cooling system
     shot settings-cooling-curves        desktop settings power:cooling system 700
     shot settings-appearance            desktop settings appearance system
+    shot settings-appearance-layout     desktop settings appearance system 330
     shot settings-appearance-dock       desktop settings appearance:dock system
     shot settings-appearance-taskbar-windows desktop settings appearance:taskbar system
     shot settings-font                  desktop settings appearance:font system
@@ -186,6 +188,7 @@ shots() {
     shot marketplace                    desktop app agora
     shot marketplace-addons             desktop agora detail:paint-studio
     shot calculator                     desktop app yggdrasil-calculator
+    shot calculator-scientific          desktop app yggdrasil-calculator
     shot pictures                       desktop app yggdrasil-pictures "/home/example/Pictures/Evening hills.png"
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
     shot installer-appearance           desktop app yggdrasil-installer --demo appearance

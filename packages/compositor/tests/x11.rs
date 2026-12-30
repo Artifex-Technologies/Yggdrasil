@@ -2372,7 +2372,7 @@ fn an_x11_window_with_buttons_in_both_top_corners_gets_a_bar_and_its_x_window_mo
     }
     assert_eq!(comp.window("X11bar").unwrap().rect(), (x, y, w, h), "listed as before: the bar and the picture together");
     let red = |c: &Compositor| {
-        let p = c.screenshot("HEADLESS-1").at((x + w - 4 - 14) as usize, (y + 15) as usize);
+        let p = c.screenshot("HEADLESS-1").at((x + 4 + 14) as usize, (y + 15) as usize);
         (p.0 as i32 - 255).abs() < 9 && (p.1 as i32 - 95).abs() < 9 && (p.2 as i32 - 87).abs() < 9
     };
     comp.wait(5, "the close button in the bar", red);

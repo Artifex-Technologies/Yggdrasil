@@ -1392,18 +1392,19 @@ fn an_x11_window_moves_with_the_pen() {
     let win = x.window(b"x11draw\0X11draw\0", pointer_events());
     place_x11(&comp, "X11draw", (100, 100));
     x11_drawn(&comp, (100, 100));
-    comp.must("pen-in 150 110");
+    // (right of the window buttons, which are at its left)
+    comp.must("pen-in 350 110");
     comp.must("pen-down");
     x.until(&mut [], "the tip", |e| matches!(e, Event::ButtonPress(_)).then_some(()));
     // as programs send it, to the root window (8: move)
     let moveresize = x.conn.intern_atom(false, b"_NET_WM_MOVERESIZE").unwrap().reply().unwrap().atom;
-    let ask = ClientMessageEvent::new(32, win, moveresize, [150, 110, 8, 1, 1]);
+    let ask = ClientMessageEvent::new(32, win, moveresize, [350, 110, 8, 1, 1]);
     x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask).unwrap();
     x.conn.flush().unwrap();
     comp.wait(5, "the window follows the pen", |c| {
         // (the request comes through the X server: a pen that moves on until then)
-        c.must("pen-move 251 160");
-        c.must("pen-move 250 160");
+        c.must("pen-move 451 160");
+        c.must("pen-move 450 160");
         c.window("X11draw").unwrap().at == (200, 150)
     });
     comp.must("pen-up");

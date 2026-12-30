@@ -2852,6 +2852,7 @@ impl App {
                 let gaps = (look.gaps_in, look.gaps_out, look.border, look.bar_gap)
                     != (self.look.gaps_in, self.look.gaps_out, self.look.border, self.look.bar_gap);
                 let controls = look.controls != self.look.controls;
+                let side = look.side != self.look.side;
                 self.look = look;
                 if gaps {
                     self.retile();
@@ -2862,6 +2863,9 @@ impl App {
                     for c in self.corners.values_mut() {
                         c.look_again(now);
                     }
+                }
+                if side {
+                    self.controls_change_sides();
                 }
             }
         }
@@ -3316,8 +3320,8 @@ impl App {
         self.decorated.contains(&s) && !win_has(w, xdg_toplevel::State::Fullscreen)
     }
 
-    /// The window controls (the pill), in screen coordinates: in the window's top right corner, its top left (corners.rs: the
-    /// right one held the program's own buttons), or at the right end of its bar.
+    /// The window controls (the pill), in screen coordinates: in the window's top corner on their side, the other one
+    /// (corners.rs: the first held the program's own buttons), or at their end of its bar.
     fn bar_rect(&self, w: &Window) -> Option<Rectangle<i32, Logical>> {
         if !self.bar_visible(w) {
             return None;
@@ -3326,15 +3330,12 @@ impl App {
         let size = window_geometry(w).size;
         let layout = self.look.controls;
         let (width, margin) = (deco::width(layout), deco::margin_x(layout));
-        let right = loc.x + size.w - width - margin;
+        let place = self.controls_place(w);
+        let x = if self.controls_at_left(place) { loc.x + margin } else { loc.x + size.w - width - margin };
         // Windows-style buttons sit at the very top, in the corner, on a bar too
         let in_bar = if layout == yggdrasil_conf::DesktopLayout::Windows { 0 } else { (bar_height(w) - deco::PILL_H) / 2 };
-        let at = match self.controls_place(w) {
-            crate::corners::Place::Right => (right, loc.y + deco::MARGIN_Y),
-            crate::corners::Place::Left => (loc.x + margin, loc.y + deco::MARGIN_Y),
-            crate::corners::Place::Bar => (right, loc.y + in_bar),
-        };
-        Some(Rectangle::new(at.into(), (width, deco::PILL_H).into()))
+        let y = if place == crate::corners::Place::Bar { in_bar } else { deco::MARGIN_Y };
+        Some(Rectangle::new((x, loc.y + y).into(), (width, deco::PILL_H).into()))
     }
 
     /// What a window's controls are drawn from: the layout, whether the window is in front and maximized, the button under the
@@ -3346,9 +3347,10 @@ impl App {
             Some([r, g, b]) => 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) < 128_000,
             None => self.look.dark,
         };
-        let in_corner = self.controls_place(w) != crate::corners::Place::Left;
+        let in_corner = self.controls_place(w) != crate::corners::Place::Other;
         BarKey {
             layout: self.look.controls,
+            side: self.look.side,
             active: self.focused_surface().as_ref() == Some(surface),
             hover: self.bar_hover.as_ref().filter(|(s, _)| s == surface).map(|(_, h)| *h),
             maximized: win_has(w, xdg_toplevel::State::Maximized),

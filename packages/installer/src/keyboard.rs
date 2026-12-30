@@ -515,10 +515,10 @@ mod tests {
             }
         } else if state != "installing" {
             // the walk began in the middle: from the page's first control
-            let after = stops.iter().position(|s| s == "Close").map_or(0, |i| i + 1);
+            let after = stops.iter().position(|s| s == "Maximize").map_or(0, |i| i + 1);
             stops.rotate_left(after);
             // (an install that failed is still unmounting the disk: no window buttons)
-            let buttons: &[&str] = if state == "failed" { &[] } else { &["Minimize", "Maximize", "Close"] };
+            let buttons: &[&str] = if state == "failed" { &[] } else { &["Close", "Minimize", "Maximize"] };
             let end = [foot, buttons].concat();
             if !stops.ends_with(&end.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
                 wrong.push(format!("Tab goes {stops:?}, not to {end:?} last"));

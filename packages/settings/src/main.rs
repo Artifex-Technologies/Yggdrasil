@@ -514,6 +514,32 @@ mod layout_tests {
         }
     }
 
+    /// YGG-749: the side of the window buttons is under the layouts, on the side in use; a click on the other one is a choice, and
+    /// one on the layout's own side takes it back.
+    #[test]
+    fn the_window_buttons_side_is_chosen_under_the_layouts() {
+        use yggdrasil_conf::ButtonSide::{Left, Right};
+        for layout in [DesktopLayout::MacOs, DesktopLayout::Windows] {
+            assert!(page(layout, AppSub::Main).iter().any(|t| t == "Window buttons"));
+        }
+        let pal = yggdrasil_ui::theme::palette(true);
+        let ctx = egui::Context::default();
+        let mut conf = PanelConf::default();
+        let mut click = |label: &str| {
+            let shown = texts(&ctx, vec![], |ui| {
+                buttons_row(ui, &pal, &mut conf);
+            });
+            let at = shown.iter().find(|(t, _)| t == label).unwrap().1.center();
+            let mut changed = false;
+            for events in ui::headless::click(at) {
+                texts(&ctx, events, |ui| changed |= buttons_row(ui, &pal, &mut conf));
+            }
+            (changed, conf.window_buttons, conf.buttons())
+        };
+        assert_eq!(click("Right"), (true, Some(Right), Right));
+        assert_eq!(click("Left"), (true, None, Left));
+    }
+
     /// `yggdrasil-settings appearance:taskbar` (the taskbar's "Taskbar settings") opens the bar's page, which is the Taskbar
     /// section in the Windows-style layout.
     #[test]
@@ -1825,6 +1851,20 @@ fn bar_addons(all: Vec<yggdrasil_conf::integrations::Integration>, hidden: &[Str
         .collect()
 }
 
+/// The side of the window buttons; true when it changed.
+fn buttons_row(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::PanelConf) -> bool {
+    let sides = [yggdrasil_conf::ButtonSide::Left, yggdrasil_conf::ButtonSide::Right];
+    let now = sides.iter().position(|s| *s == conf.buttons()).unwrap_or(0);
+    let mut chosen = None;
+    ui::row(ui, pal, false, "Window buttons", Some("The side of a window that Close, Minimize and Maximize are on"), |ui| {
+        chosen = ui::segmented(ui, pal, &["Left", "Right"], now);
+    });
+    if let Some(i) = chosen {
+        conf.set_buttons(sides[i]);
+    }
+    chosen.is_some()
+}
+
 /// The Windows-style layout's Taskbar section: the edge, the alignment (its start called Left on a bottom or top taskbar and Top
 /// on a side one), the lock, auto-hide, and the background it shares with the dock. True when something changed.
 fn taskbar_rows(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::PanelConf) -> bool {
@@ -2084,7 +2124,7 @@ impl App {
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
 
-        // No header bar: the search box tops the sidebar and the window buttons sit at the top right
+        // No header bar: the search box tops the sidebar and the window buttons sit above it or at the top right
         // of the page; empty space at the top moves the window (like Ghostty's single row).
         // A narrow window has no room for the sidebar beside a page: a button at the top left opens the list over it.
         let narrow = ui.available_width() < NARROW;
@@ -2095,7 +2135,10 @@ impl App {
                 .default_size(SIDEBAR)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 10)))
-                .show(ui, |ui| self.pages_list(ui, &pal, &ctx, false));
+                .show(ui, |ui| {
+                    chrome::sidebar_start(ui, &pal);
+                    self.pages_list(ui, &pal, &ctx, false)
+                });
         } else {
             // egui counts the parts of a window: what follows stays the same thing, so a list keeps its place and a text box the
             // keyboard when the window gets narrow
@@ -2117,9 +2160,10 @@ impl App {
                     if narrow {
                         // in one line with the window's buttons: a small window has little height too
                         ui.set_min_height(32.0);
+                        chrome::strip_start(ui, &pal);
                         list = Some(self.pages_button(ui, &pal));
                         ui.vertical(|ui| {
-                            ui.set_max_width(ui.available_width() - chrome::controls_width() - DRAG);
+                            ui.set_max_width(ui.available_width() - chrome::end_width(ui) - DRAG);
                             (back, named) = App::nav_header(ui, &pal, &path);
                         });
                     }
@@ -3617,6 +3661,10 @@ impl App {
                     ui.horizontal(cards);
                 }
                 ui.add_space(8.0);
+                if buttons_row(ui, pal, &mut conf) {
+                    conf_changed = true;
+                    layout_changed = true;
+                }
             });
             if self.layout_later {
                 ui::footnote(ui, pal, LAYOUT_LATER);

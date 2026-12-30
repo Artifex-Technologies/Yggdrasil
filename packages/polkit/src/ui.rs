@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, Key, Layout, Margin, Rect, RichText, Sense, Stroke, TextEdit};
+use eframe::egui::{self, pos2, vec2, Align, CornerRadius, Key, Layout, Margin, Rect, RichText, Sense, Stroke, TextEdit};
 use yggdrasil_ui::theme;
 use yggdrasil_ui::{chrome, focus};
 use zeroize::Zeroize;
@@ -238,26 +238,14 @@ fn padlock(ui: &mut egui::Ui, pal: &theme::Palette, size: f32) {
 }
 
 /// The top strip: drag the window by it; the red dot cancels. True when the box is to close (the dot, or the desktop asks it to).
-pub fn strip(ui: &mut egui::Ui) -> bool {
+pub fn strip(ui: &mut egui::Ui, pal: &theme::Palette) -> bool {
     let mut close = ui.input(|i| i.viewport().close_requested());
-    ui.horizontal(|ui| {
-        chrome::drag_area(ui, ui.available_width() - 26.0);
-        let (r, resp) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::click());
-        let c = r.center();
-        ui.painter().circle_filled(c, 6.5, Color32::from_rgb(255, 95, 87));
-        if resp.hovered() {
-            let ink = Stroke::new(1.4, Color32::from_black_alpha(150));
-            ui.painter().line_segment([c - vec2(2.6, 2.6), c + vec2(2.6, 2.6)], ink);
-            ui.painter().line_segment([c + vec2(-2.6, 2.6), c + vec2(2.6, -2.6)], ink);
-        }
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close, which cancels"));
-        close |= resp.on_hover_text("Cancel").clicked();
-    });
+    close |= chrome::dialog_strip(ui, pal, "Close, which cancels");
     close
 }
 
 fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early, answer: &mut Option<Option<String>>) {
-    if strip(ui) {
+    if strip(ui, pal) {
         *answer = Some(None);
     }
     ui.add_space(4.0);
