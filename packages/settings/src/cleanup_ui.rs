@@ -581,6 +581,7 @@ impl Panel {
         let id = egui::Id::unique("cleanup-question");
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(16);
         let shown = ui::modal(id, "Clean up?", frame).show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
             ui.set_width(440.0_f32.min(screen.x - 60.0));
             ui.label(RichText::new("Clean up?").size(18.0).strong());
             ui.add_space(4.0);

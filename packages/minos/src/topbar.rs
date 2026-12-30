@@ -494,6 +494,7 @@ impl PropsDlg {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 let row = |ui: &mut egui::Ui, k: &str, v: String| {
                     ui.label(RichText::new(k).color(pal.dim));
                     ui.add(egui::Label::new(v).wrap());

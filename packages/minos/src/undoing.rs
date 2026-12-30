@@ -166,6 +166,7 @@ impl App {
             .default_pos(ctx.content_rect().center())
             .open(&mut open)
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 if self.steps.is_empty() {
                     ui.label("Nothing was moved, renamed, copied or deleted since you signed in.");
                 }

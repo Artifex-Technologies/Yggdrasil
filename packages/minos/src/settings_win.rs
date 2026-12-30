@@ -34,6 +34,7 @@ impl SettingsWin {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.set_width(440.0);
                 heading(ui, pal, "Where it opens", true);
                 changed |= choice(

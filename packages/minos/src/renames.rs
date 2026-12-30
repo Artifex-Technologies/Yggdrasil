@@ -61,8 +61,8 @@ impl Renames {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.set_width(room.x.min(620.0));
-                edges(ui, pal);
                 egui::ScrollArea::vertical().max_height((room.y - 40.0).max(60.0)).show(ui, |ui| {
                     self.fields(ui);
                     self.make();
@@ -183,18 +183,6 @@ impl Renames {
                 },
             );
         });
-    }
-}
-
-/// A pop-up has the colour that fields and boxes have elsewhere: here they get their own, and a line around them.
-fn edges(ui: &mut egui::Ui, pal: &Palette) {
-    let v = ui.visuals_mut();
-    v.extreme_bg_color = pal.bg;
-    let w = &mut v.widgets.inactive;
-    (w.bg_fill, w.weak_bg_fill) = (pal.bg, pal.bg);
-    // (a high-contrast theme has a stronger one)
-    if w.bg_stroke.width == 0.0 {
-        w.bg_stroke = egui::Stroke::new(1.0, pal.border);
     }
 }
 

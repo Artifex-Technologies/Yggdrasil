@@ -3198,6 +3198,7 @@ impl App {
                 .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - 120.0 * i as f32))
                 .default_width(380.0)
                 .show(ctx, |ui| {
+                    yggdrasil_ui::theme::edges(ui);
                     ui.set_min_width(360.0);
                     match &job.result {
                         None => {
@@ -3409,6 +3410,7 @@ impl App {
                 .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - 120.0 * (below + i) as f32))
                 .default_width(380.0)
                 .show(ctx, |ui| {
+                    yggdrasil_ui::theme::edges(ui);
                     ui.set_min_width(360.0);
                     match &job.result {
                         None => {
@@ -3716,6 +3718,7 @@ impl App {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 for l in lines {
                     ui.label(l);
                 }
@@ -3775,6 +3778,7 @@ impl App {
         };
         let (mut go, mut cancel) = (false, false);
         egui::Window::new(format!("Format {}", d.display_name())).id(egui::Id::unique("minos-format")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            yggdrasil_ui::theme::edges(ui);
             ui.label(format!("{}{} ({})", if d.model.is_empty() { String::new() } else { format!("{} ", d.model) }, listing::human_size(d.size), d.name));
             ui.add_space(6.0);
             ui.label("File system");
@@ -5671,6 +5675,7 @@ impl eframe::App for App {
         if let Some(f) = &mut self.proton_form {
             let busy = self.proton_busy;
             egui::Window::new("Connect Proton Drive").collapsible(false).show(&ctx, |ui| {
+                yggdrasil_ui::theme::edges(ui);
                 ui.label("Proton email or username");
                 ui.text_edit_singleline(&mut f[0]);
                 ui.label("Password");
