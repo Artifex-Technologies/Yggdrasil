@@ -455,6 +455,13 @@ through that socket are offered no privileged global (the list is in [packages/c
 "Sandboxed programs"). The compositor stops listening when the sandbox closes the other end of the close fd.
 Used by: Flatpak; Limbo's Wine sandbox.
 
+**A guest's windows.** With the engine `io.github.artifex_technologies.limbo` and the app id `guest/NAME/COLOUR`, everything that comes
+through the socket belongs to that guest: its windows get a frame in that colour, a tag with the name, and titles that begin with
+`NAME: `. NAME has 1 to 64 letters, digits, `.`, `_` or `-`; COLOUR is `blue`, `teal`, `green`, `yellow`, `orange`, `red`, `pink` or
+`purple`. A colour this compositor does not know is shown as grey, and a name written in another way as "a Limbo guest": what says
+it is a guest never goes without a frame. Any other app id of Limbo's (a Wine profile's name) is an ordinary sandbox.
+Provided by `packages/compositor/src/guests.rs`. Used by: Limbo (`limbo launch`, `limbo instance open`).
+
 ### Notifications that ask (`org.freedesktop.Notifications`)
 
 A notification with two buttons or more and `expire_timeout` 0 (`notify-send -t 0 -A KEY=LABEL -A KEY=LABEL`) is a question: it
