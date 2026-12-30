@@ -20,6 +20,7 @@ use minos_core::fileops::{self, FileEntry, FileState, Progress};
 use minos_core::flush::{Drive, Drives};
 use minos_core::later;
 use minos_core::listing;
+use minos_core::notes;
 use minos_core::places;
 use minos_core::queue::{Phase, Queue, Slot};
 use minos_core::undo::{Pair, Side, Step};
@@ -306,13 +307,14 @@ impl Job {
         let (tx, rx) = channel();
         let c = ctx.clone();
         let paths = std::mem::take(&mut self.paths);
-        {
-            let (srcs, p) = (paths.clone(), self.prog.clone());
-            std::thread::spawn(move || fileops::scan(&srcs, &p));
-        }
         let (wp, dest, mv, drive) = (self.prog.clone(), self.dest.clone(), self.mv, self.drive.clone());
         let ways = self.going.as_mut().map(|(ways, going)| (std::mem::take(ways), std::mem::take(&mut going.made)));
+        // (counting from the first moment on, though what is to be counted is only known a little later)
+        self.prog.scanning.store(true, Relaxed);
         std::thread::spawn(move || {
+            let paths = if ways.is_none() { notes::with_theirs(paths, &dest, mv) } else { paths };
+            let (srcs, p) = (paths.clone(), wp.clone());
+            std::thread::spawn(move || fileops::scan(&srcs, &p));
             let mut ask = |a: &Path, b: &Path| {
                 let (rt, rr) = channel();
                 tx.send(TEvent::Conflict(a.to_path_buf(), b.to_path_buf(), rt)).ok()?;
@@ -1411,6 +1413,27 @@ pub(crate) mod tests {
             cancel(&mut t);
             run_all(&mut t, &ctx);
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// YGG-433: only the note is chosen, and its pictures and its drawing go with it, counted and to be taken back like it.
+    #[test]
+    fn a_note_goes_with_its_pictures_and_its_drawing() {
+        let d = tmp("note");
+        std::fs::create_dir_all(d.join("dest")).unwrap();
+        std::fs::create_dir_all(d.join("Trip.assets")).unwrap();
+        for f in ["Trip.md", "Trip.assets/map.png", "Trip.mtzy", "Other.md"] {
+            std::fs::write(d.join(f), f).unwrap();
+        }
+        let (ctx, mut t) = (egui::Context::default(), Transfers::default());
+        t.push(&ctx, vec![d.join("Trip.md")], d.join("dest"), true);
+        let ended = run_all(&mut t, &ctx);
+        for f in ["Trip.md", "Trip.assets/map.png", "Trip.mtzy"] {
+            assert!(!d.join(f).exists() && d.join("dest").join(f).exists(), "{f}");
+        }
+        assert!(d.join("Other.md").exists());
+        let out = &ended[0].out;
+        assert_eq!((out.placed.len(), out.done.len(), t.totals().files_total), (3, 3, 3));
         let _ = std::fs::remove_dir_all(&d);
     }
 
