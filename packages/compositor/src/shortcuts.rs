@@ -238,6 +238,7 @@ pub fn defaults() -> Vec<Binding> {
         b("Super+C", Action::Calendar, "Calendar"),
         b("Super+N", exec("yggdrasil-panelctl notifications"), "Notifications"),
         b("Super+A", exec("yggdrasil-panelctl quick-settings"), "Quick settings (Fylgja's Controls in the macOS-style layout)"),
+        b("Super+B", exec("yggdrasil-panelctl keyboard"), "Keyboard to the notification, the dock and the bar (again: to the next)"),
         b("Super+E", exec("minos"), "Files (Minos)"),
         b("Super+I", exec("yggdrasil-settings"), "Settings"),
         b("Super+Return", exec("ghostty"), "Terminal"),

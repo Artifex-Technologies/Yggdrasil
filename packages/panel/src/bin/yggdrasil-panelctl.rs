@@ -15,6 +15,7 @@ const USAGE: &str = "\
 #                    (bind to Super+A)
 #   fylgja [N]       Fylgja on section N (0 Controls, 1 Today, 2 Stats, 3 Notifications, 4 Wallpaper, 5 Power)
 #   clipboard        open or close the clipboard window (yggdrasil-clipboard)   (bind to Super+V)
+#   keyboard         the keyboard to the pop-ups, the dock or taskbar and the bar, again: to the next of them   (bind to Super+B)
 #   ask              start or send a spoken question to the assistant   (bind to Super+S)
 #   ask-press        the talk key went down: a tap starts a hands-free conversation, a tap ends it (bind the press only)
 #   ask-release      the talk key came up (accepted from older bindings; does nothing)
@@ -38,6 +39,7 @@ fn main() {
             let e = Command::new("yggdrasil-clipboard").exec();
             not_started("yggdrasil-clipboard", e)
         }
+        "keyboard" => &["Keyboard"],
         "ask" => &["Ask"],
         "ask-press" => &["AskPress"],
         "ask-release" => &["AskRelease"],

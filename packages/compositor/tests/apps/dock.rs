@@ -600,5 +600,7 @@ fn no_window_moves_when_the_fortieth_app_opens() {
 mod cards;
 #[path = "dock_drag.rs"]
 mod drag;
+#[path = "dock_keys.rs"]
+mod keys;
 #[path = "dock_shelf.rs"]
 mod shelf;

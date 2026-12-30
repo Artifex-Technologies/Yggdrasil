@@ -5311,6 +5311,43 @@ fn a_question_stays_on_screen_until_it_is_answered() {
     assert!(idle <= 4, "a question waiting in the list alone: {idle} wake-ups in 4 s");
 }
 
+/// A question is answered with the keyboard alone (YGG-28): Win + B goes to it, the keys along its buttons, and it does not go while they
+/// are there. A key pressed before it could be read answers nothing.
+#[test]
+fn a_question_is_answered_with_the_keyboard_alone() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "a question by keyboard");
+    let mut t = Asked::start_on(SMALL_SCREEN, &panel, "", &[], |_| {});
+    let on_it = |t: &Asked| t.comp.focus().contains("yggdrasil-toast");
+    let ask = |t: &mut Asked, keys: &[&str], answer: &str| {
+        let mut q = t.ask("Firewall", "A program wants out", &ALLOW_OR_DENY);
+        t.wait(10, "its pop-up", |t| t.shows(&[true]));
+        t.panel_call(&["Keyboard"]);
+        t.wait(10, "the keyboard on it", on_it);
+        std::thread::sleep(3 * SEEN);
+        t.shot("question-keys");
+        for key in keys {
+            t.comp.must(&format!("key {key}"));
+            std::thread::sleep(SEEN);
+        }
+        t.answer(&mut q, answer);
+        t.wait(10, "its pop-up gone with the answer", |t| t.cards().is_empty());
+        t.wait(10, "the keyboard not on it any more", |t| !on_it(t));
+    };
+    ask(&mut t, &["Return"], "allow");
+    ask(&mut t, &["Right", "Right", "space"], "deny");
+
+    // an ordinary one stays for as long as the keyboard is on it, and Escape lets it go
+    t.tell("A message", &["read", "Mark as read"]);
+    t.wait(10, "its pop-up", |t| t.shows(&[true]));
+    t.panel_call(&["Keyboard"]);
+    t.wait(10, "the keyboard on it", on_it);
+    std::thread::sleep(STAYS + Duration::from_secs(2));
+    assert!(t.shows(&[true]), "it stays: {:?}", t.cards());
+    t.comp.must("key Escape");
+    t.wait(10, "gone", |t| t.cards().is_empty() && !on_it(t));
+}
+
 /// A question belongs to the program that asked it, while that one is there and its question waits: another program's message with the
 /// question's number is one of its own, with another number, it cannot close the question, and it does not hear the answer. An
 /// ordinary notification, and a question whose program is gone, can be replaced and closed by anybody, and everybody hears of it.
