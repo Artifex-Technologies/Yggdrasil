@@ -15,6 +15,7 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use dir::{uid, Dir, Reads, Seen, Sweep};
@@ -345,10 +346,22 @@ pub struct Emptied {
     pub failed: Vec<String>,
 }
 
+/// How far a removal is, for whoever shows it meanwhile.
+#[derive(Debug, Default)]
+pub struct Work {
+    /// The items that are done, removed or not.
+    pub items: AtomicUsize,
+    /// The files and folders looked at so far, in all of them.
+    pub entries: AtomicU64,
+}
+
 impl Emptied {
     /// Removes one item, which `was` this; what of it had to stay is one line.
-    fn one(&mut self, was: Seen, remove: impl FnOnce(&mut Sweep) -> bool) {
-        let mut go = || true;
+    fn one(&mut self, was: Seen, work: &Work, remove: impl FnOnce(&mut Sweep) -> bool) {
+        let mut go = || {
+            work.entries.fetch_add(1, Relaxed);
+            true
+        };
         let mut sweep = Sweep::new(&mut go);
         sweep.was = Some(was);
         if remove(&mut sweep) {
@@ -399,6 +412,15 @@ pub fn trash_items(root: &Path) -> Vec<Asked> {
     Asked::all(bin.names().into_iter().map(|n| root.join("files").join(n)))
 }
 
+/// What of the trash at `root` is not used, a line for each: an item in there is not listed either.
+pub fn refused(root: &Path) -> Vec<String> {
+    match Bin::at(root) {
+        Ok(bin) => bin.refused,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        Err(e) => vec![format!("The trash: {}", dir::why(&e))],
+    }
+}
+
 /// Drops the record of `item` in the trash at `root`, when the item has left it by another way than being put back or deleted
 /// (dragged into a folder): the next item of that name would not get one of its own. `turn` is one on the drive of that trash.
 pub fn forget(turn: &Turn, root: &Path, item: &OsStr) {
@@ -411,13 +433,18 @@ pub fn forget(turn: &Turn, root: &Path, item: &OsStr) {
 /// after that stays) with their records, then [`Bin::tidy`]. An item that is already gone is skipped; a failure is noted and
 /// the rest goes on.
 pub fn empty_trash(root: &Path, items: &[Asked]) -> Emptied {
-    delete(root, items, true)
+    empty_trash_seen(root, items, &Work::default())
+}
+
+/// The same, and how far it is in `work`.
+pub fn empty_trash_seen(root: &Path, items: &[Asked], work: &Work) -> Emptied {
+    delete(root, items, true, work)
 }
 
 /// Deletes the chosen items of the trash at `root` for good: an item of `files` with its record, or an item inside a trashed
 /// folder (it has no record of its own). An item outside the trash is refused, one that is not there is named.
 pub fn delete_from_trash(root: &Path, items: &[Asked]) -> Emptied {
-    delete(root, items, false)
+    delete(root, items, false, &Work::default())
 }
 
 /// Deletes `items` for good where they lie: what no trash takes.
@@ -426,7 +453,7 @@ pub fn delete_for_good(items: &[Asked]) -> Emptied {
     for item in items {
         let there = beside(&item.path).and_then(|(dir, name)| dir.meta(name).map(|_| (dir, name)));
         match there.map_err(|e| dir::why(&e)).and_then(|there| Ok((there, item.was.clone()?))) {
-            Ok(((dir, name), was)) => out.one(was, |s| s.remove(&dir, name)),
+            Ok(((dir, name), was)) => out.one(was, &Work::default(), |s| s.remove(&dir, name)),
             Err(why) => out.failed.push(format!("{}: {why}", label(&item.path))),
         }
     }
@@ -438,7 +465,7 @@ fn label(item: &Path) -> String {
     item.file_name().unwrap_or(item.as_os_str()).to_string_lossy().into_owned()
 }
 
-fn delete(root: &Path, items: &[Asked], all: bool) -> Emptied {
+fn delete(root: &Path, items: &[Asked], all: bool, work: &Work) -> Emptied {
     let mut out = Emptied::default();
     let bin = match Bin::at(root) {
         Ok(b) => b,
@@ -450,7 +477,8 @@ fn delete(root: &Path, items: &[Asked], all: bool) -> Emptied {
     };
     out.failed.extend(bin.refused.iter().cloned());
     let Some(files) = &bin.files else { return out };
-    for item in items {
+    for (done, item) in items.iter().enumerate() {
+        work.items.store(done, Relaxed);
         let label = label(&item.path);
         let inside = item.path.strip_prefix(root.join("files")).ok().filter(|r| dir::leads_down(r));
         let Some((rel, name)) = inside.and_then(|r| Some((r, r.file_name()?))) else {
@@ -466,11 +494,12 @@ fn delete(root: &Path, items: &[Asked], all: bool) -> Emptied {
             (_, Err(why)) => out.failed.push(format!("{label}: {why}")),
             (Ok(Some(d)), Ok(was)) => {
                 let top = rel.iter().next().unwrap_or(name);
-                out.one(*was, |s| bin.unless_restored(top, s, |s| s.remove(&d, name)))
+                out.one(*was, work, |s| bin.unless_restored(top, s, |s| s.remove(&d, name)))
             }
-            (Ok(None), Ok(was)) => out.one(*was, |s| bin.remove(name, s)),
+            (Ok(None), Ok(was)) => out.one(*was, work, |s| bin.remove(name, s)),
         }
     }
+    work.items.store(items.len(), Relaxed);
     if all {
         bin.tidy();
     } else {
