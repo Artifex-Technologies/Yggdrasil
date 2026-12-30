@@ -76,6 +76,24 @@ fn local(t: i64) -> libc::tm {
     }
 }
 
+/// `t` on the wall clock here: the day, and the minute of it.
+pub fn local_minute(t: i64) -> ((i32, u32, u32), u32) {
+    let tm = local(t);
+    ((tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32), (tm.tm_hour * 60 + tm.tm_min) as u32)
+}
+
+/// When the wall clock here shows this minute of this day, in seconds since 1970. A time that the clocks skip in spring is the one
+/// as much later; of the two when they go back, either.
+pub fn at((y, m, d): (i32, u32, u32), minute: u32) -> i64 {
+    // SAFETY: tm is plain numbers, all of them set or zero; mktime reads and corrects them
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        (tm.tm_year, tm.tm_mon, tm.tm_mday) = (y - 1900, m as i32 - 1, d as i32);
+        (tm.tm_hour, tm.tm_min, tm.tm_isdst) = (minute as i32 / 60, minute as i32 % 60, -1);
+        libc::mktime(&mut tm) as i64
+    }
+}
+
 fn strftime(tm: &libc::tm, fmt: &std::ffi::CStr) -> String {
     let mut buf = [0u8; 64];
     let n = unsafe { libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), fmt.as_ptr(), tm) };

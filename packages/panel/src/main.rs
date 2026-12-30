@@ -49,6 +49,7 @@ mod previews;
 mod quick;
 #[cfg(test)]
 mod readable;
+mod reminders;
 mod saver;
 mod shell;
 mod sleep;
@@ -1248,7 +1249,9 @@ impl State {
     /// Whether `n` pops up now (yggdrasil_conf::notifyrules).
     fn pops_up(&self, rules: &NotifyRules, n: &notify::Notif) -> bool {
         let minute = yggdrasil_conf::notifyrules::minute_now();
-        rules.pops_up(&n.group_key(), n.urgency, updated::cannot_wait(n), self.quiet(), minute)
+        // (a reminder waits for its answer, but not through Do not disturb: it stays in the list with its buttons)
+        let now = updated::cannot_wait(n) && !reminders::is_one(n);
+        rules.pops_up(&n.group_key(), n.urgency, now, self.quiet(), minute)
     }
 
     /// It got quiet, or an app was muted: the pop-ups go, and the questions that wait for a place, but those that would come now all
@@ -3685,6 +3688,7 @@ impl State {
         matches!(self.popup, Some(Popup { kind: PopupKind::Start(_), .. }))
             || self.reply.as_ref().is_some_and(|r| r.typing)
             || self.model.notifs.typing().is_some()
+            || self.model.fylgja.reminders.typing()
     }
 
     /// Goes to the app a notification came from: asks it to show what the notification is about (its default
@@ -3696,6 +3700,8 @@ impl State {
         }
         if let Some(dev) = n.link.strip_prefix("mount:") {
             run(&open_disk_command(dev));
+        } else if reminders::is_one(&n) {
+            // it said all there is to it
         } else if updated::is_one(&n) {
             run(&updated::OPEN);
         } else if !n.link.is_empty() {
@@ -3984,6 +3990,72 @@ impl State {
         }
     }
 
+    /// The reminders whose time has come are told of, each once.
+    fn remind(&mut self) {
+        let now = self.clock_shown;
+        let due = self.model.fylgja.reminders.due(now);
+        if due.is_empty() {
+            return;
+        }
+        for r in due {
+            self.take_in(reminders::notice(&r, now, self.model.conf.clock_24h));
+        }
+        self.model.fylgja.reminders.told();
+        self.dirty = true;
+    }
+
+    /// Something of the reminders in Today was clicked.
+    fn remind_act(&mut self, act: reminders::Act) {
+        use reminders::Act;
+        let h24 = self.model.conf.clock_24h;
+        let r = &mut self.model.fylgja.reminders;
+        match act {
+            Act::Field => r.on = Some(reminders::On::Field),
+            Act::Keep if r.keep(clock::now(), h24) => {}
+            // (it is no reminder yet: typing goes on)
+            Act::Keep => r.on = Some(reminders::On::Field),
+            Act::Change(id) => r.change(id),
+            Act::Remove(id) => r.remove(id),
+            Act::Page(by) => r.page = r.page().saturating_add_signed(by as isize).min(r.pages() - 1),
+        }
+        if r.typing() {
+            self.list_keyboard();
+        }
+        self.dirty = true;
+    }
+
+    /// A key while Fylgja shows Today: whether it was the reminders' (`Reminders::key`).
+    fn remind_key(&mut self, key: u32) -> bool {
+        let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup else { return false };
+        if !fylgja::titles(st) || st.section != fylgja::TODAY {
+            return false;
+        }
+        let held = |name| self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE));
+        // (Ctrl + C and the like type nothing)
+        let typed = match &self.xkb {
+            Some(x) if ![xkb::MOD_NAME_CTRL, xkb::MOD_NAME_ALT, xkb::MOD_NAME_LOGO].into_iter().any(held) => {
+                x.key_get_utf8(xkb::Keycode::new(key + 8))
+            }
+            _ => String::new(),
+        };
+        let r = &mut self.model.fylgja.reminders;
+        match r.key(key, &typed, clock::now(), self.model.conf.clock_24h) {
+            reminders::Key::Took => st.focus = None,
+            reminders::Key::Title => st.focus = Some(fylgja::TODAY),
+            // from a row, the other keys do what they do on the title
+            reminders::Key::Not if !r.typing() => {
+                r.on = None;
+                return false;
+            }
+            reminders::Key::Not => return true,
+        }
+        if self.model.fylgja.reminders.typing() {
+            self.list_keyboard();
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Sends what is typed into the reply field of `id` in the open list, as `reply_send` does from a pop-up.
     fn list_send(&mut self, id: u32) {
         let typed = self.model.notifs.reply.as_ref().filter(|r| r.id == id).and_then(|r| notify::reply_text(&r.text));
@@ -4139,6 +4211,10 @@ impl State {
             Some(Popup { kind: PopupKind::Fylgja(st), .. }) if fylgja::titles(st) => (Some(st.section), st.focus),
             _ => (None, None),
         };
+        if tab != Some(fylgja::TODAY) {
+            // typing goes to the reminders only while they show
+            self.model.fylgja.reminders.on = None;
+        }
         // looking at the notification list reads it; one just opened shows a question that waits
         let list = tab == Some(fylgja::NOTIFS)
             || (self.model.conf.notify_pane && matches!(self.popup, Some(Popup { kind: PopupKind::Calendar { .. }, .. })))
@@ -4591,6 +4667,7 @@ impl State {
                 self.close_popup();
                 open_task_manager();
             }
+            FAct::Remind(act) => self.remind_act(act),
             FAct::SpeedTest => {
                 stats::run_speedtest(self.model.fylgja.speed.clone());
                 self.dirty = true;
@@ -5138,6 +5215,10 @@ impl State {
         }
         // the carets, buttons and reply fields in the notification list
         if self.list_key(key, shift, at) {
+            return;
+        }
+        // the field and the rows of the reminders in Fylgja's Today
+        if self.remind_key(key) {
             return;
         }
         // Fylgja: the arrows move the focus along the section titles, Enter or Space opens one, Escape closes (fylgja::key_act)
@@ -6084,6 +6165,12 @@ impl State {
             Action::ToastButton(id, i) if self.model.notifs.get(id).is_some_and(updated::is_restart) => {
                 if updated::restarts(i) {
                     self.start_confirm(shell::PowerAct::Restart);
+                }
+                self.remove_notif(id, 2);
+            }
+            Action::ToastButton(id, i) if self.model.notifs.get(id).is_some_and(reminders::is_one) => {
+                if let Some(n) = self.model.notifs.get(id).filter(|_| reminders::is_again(i)) {
+                    self.model.fylgja.reminders.again(n.summary.clone(), clock::now());
                 }
                 self.remove_notif(id, 2);
             }
@@ -7993,6 +8080,7 @@ fn main() {
     let (note_tx, note_rx) = calloop::channel::channel::<notify::NMsg>();
     notify::keep_ids(state.model.notifs.ids());
     state.model.notifs.dnd = state.model.conf.notify_dnd;
+    state.model.fylgja.reminders = reminders::Reminders::load(reminders::file());
     notify::spawn_server(note_tx.clone());
     notify::spawn_security_alerts(note_tx.clone());
     lowspace::spawn(note_tx.clone());
@@ -8638,7 +8726,11 @@ impl State {
         }
         // the first minute (or second) after the time on screen, from the wall clock each time: one that passed while this pass
         // ran fires at once
-        let at = clock::next_wake(self.clock_shown, secs, self.focus_wake(notify::now_secs()));
+        let at = {
+            let focus = self.focus_wake(notify::now_secs());
+            let also = focus.into_iter().chain(self.model.fylgja.reminders.next()).min();
+            clock::next_wake(self.clock_shown, secs, also)
+        };
         if self.clock_armed != Some((secs, at)) {
             if let Some(c) = &self.clock {
                 c.arm(at);
@@ -8682,6 +8774,7 @@ impl State {
         self.tick_confirm();
         // Focus: Do not disturb ends when its time has come; the notification centre's countdown is drawn again
         self.expire_dnd();
+        self.remind();
         if self.model.conf.notify_dnd_until != 0 && matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. })) {
             self.dirty = true;
         }

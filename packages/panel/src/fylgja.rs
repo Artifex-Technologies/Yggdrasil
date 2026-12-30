@@ -26,6 +26,7 @@ use yggdrasil_conf::wallpapers;
 
 pub const SECTIONS: [&str; 6] = ["Controls", "Today", "Stats", "Notifications", "Wallpaper", "Power"];
 pub const CONTROLS: usize = 0;
+pub const TODAY: usize = 1;
 pub const STATS: usize = 2;
 pub const NOTIFS: usize = 3;
 pub const WALLPAPER: usize = 4;
@@ -207,6 +208,8 @@ pub struct FyData {
     /// Whether Task Manager is installed (asked as the notch opens).
     pub task_manager: bool,
     pub speed: Arc<Mutex<crate::stats::Speed>>,
+    /// Today's reminders.
+    pub reminders: crate::reminders::Reminders,
     /// Night Light's settings, as the Controls show them (yggdrasil_conf::nightlight keeps them in nightlight.conf).
     pub night: nightlight::Settings,
     /// What quick settings reads besides the snapshot (the Windows-style layout).
@@ -888,6 +891,8 @@ pub enum FAct {
     SpeedTest,
     /// Stats: opens Task Manager and closes the notch.
     TaskManager,
+    /// Today: something of the reminders.
+    Remind(crate::reminders::Act),
     /// The Windows-style layout's quick settings (quick.rs).
     Quick(crate::quick::QAct),
 }
@@ -963,7 +968,7 @@ pub fn set_volume(target: &Slider, percent: u32) {
 // ---------------------------------------------------------------- drawing
 
 /// Dim text (with high contrast `paint::HC_DIM`).
-fn dim() -> Rgba {
+pub fn dim() -> Rgba {
     paint::hc_or(tones::night().dim, paint::HC_DIM)
 }
 /// Faint lines and tracks (with high contrast `paint::HC_LINE`, lines at 3:1).
@@ -982,6 +987,8 @@ pub fn titles(st: &FyState) -> bool {
 }
 
 const NOTIFS_H: f32 = 372.0;
+/// Where the reminders begin in Today.
+const REMINDERS: f32 = 152.0;
 
 /// How big the notification list is in its card on a surface `h` high: on a small screen with large text the card ends where the
 /// screen does.
@@ -994,6 +1001,7 @@ pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
     if st.open {
         return match st.section {
             0 => (440.0, controls_height(m, st)),
+            TODAY => (440.0, REMINDERS + 14.0 + crate::reminders::height(&m.fylgja.reminders)),
             STATS => (crate::stats::CARD_W, crate::stats::card_h(m)),
             NOTIFS => (440.0, NOTIFS_H),
             WALLPAPER => (440.0, wallpaper_height(m, st)),
@@ -1823,7 +1831,13 @@ pub fn key(k: &mut Key, m: &Model, st: &FyState, slide: f32, now: &Moment, meanw
     }
     match st.section {
         0 => _ = k.add((&d.snap, &d.night, &m.status.net)),
-        1 => _ = k.add((&m.clock_secs, m.today, m.wins.iter().filter(|w| w.listed()).count())),
+        TODAY => {
+            let r = &d.reminders;
+            // (what it understands turns with the minute)
+            let says = crate::reminders::words(r, m.now_secs, m.conf.clock_24h);
+            k.add((&m.clock_secs, m.today, m.wins.iter().filter(|w| w.listed()).count()));
+            k.add((&r.line, r.changes, r.on, r.page(), r.pages(), r.shown(), says, m.conf.clock_24h));
+        }
         STATS => crate::stats::key(k, m, &meanwhile.speed, *focus == Some(TASKS)),
         NOTIFS => crate::notify::list_key(k, &m.notifs, now.secs),
         WALLPAPER => _ = k.add((&d.walls, d.wall_page, &d.wall_current, &d.wall_conf, (&meanwhile.thumbs, &meanwhile.folders))),
@@ -1905,13 +1919,15 @@ pub fn paint(
 
     match section {
         0 => paint_controls(pix, s, m, st, card, pointer, fonts, icons, &mut hits),
-        1 => {
+        TODAY => {
             let tw = paint::text_width(&fonts.bold, 34.0 * s, &m.clock_secs);
             paint::draw_text(pix, &fonts.bold, 34.0 * s, (cx + cw / 2.0) * s - tw / 2.0, (top + 36.0) * s, WHITE, &m.clock_secs);
             let (y, mo, dd) = m.today;
             centred(pix, &fonts.regular, 14.0, top + 78.0, dim(), &crate::calendar::full_date(y, mo, dd, false));
             let open = m.wins.iter().filter(|w| w.listed()).count();
             centred(pix, &fonts.regular, 12.5, top + 108.0, dim(), &format!("{open} window{} open", if open == 1 { "" } else { "s" }));
+            let (now, at) = ((m.now_secs, m.conf.clock_24h), (x0, cy + REMINDERS, inner));
+            crate::reminders::draw(pix, s, &d.reminders, now, at, pointer, fonts, &mut hits);
         }
         STATS => crate::stats::paint(pix, s, m, card, st.focus == Some(TASKS), pointer, at.at, fonts, icons, &mut hits),
         NOTIFS => {
@@ -2351,6 +2367,43 @@ mod tests {
         for (key, does) in rest.into_iter().chain([(ESC, KeyAct::Close), (DOWN, KeyAct::Nothing), (30, KeyAct::Nothing)]) {
             assert_eq!(stats_key(&on(Some(TASKS)), key, false), does, "{key}");
         }
+    }
+
+    /// Today's reminders: each has its place to click, and a reader hears the field, what the line means, and each of them.
+    #[test]
+    fn today_has_the_reminders_for_the_mouse_and_a_reader() {
+        use crate::reminders::{Act, On, Reminders};
+        let Some(fonts) = Fonts::load() else { return };
+        let dir = std::env::temp_dir().join(format!("ygg-today-{}", std::process::id()));
+        let mut m = model();
+        m.now_secs = crate::clock::at((2026, 12, 2), 600);
+        m.conf.clock_24h = true;
+        let r = &mut m.fylgja.reminders;
+        *r = Reminders::load(dir.join("reminders.json"));
+        let st = FyState { open: true, section: TODAY, ..Default::default() };
+        for i in 0..7 {
+            r.line = format!("note {i} 1{i}:30");
+            assert!(r.keep(m.now_secs, true));
+        }
+        (r.page, r.line, r.on) = (0, "tomorrow 15:00 dentist".into(), Some(On::Row(2)));
+        m.notch_tab = Some(TODAY);
+        for s in [1.0f32, 1.25, 2.0] {
+            let mut pix = Pixmap::new((1000.0 * s) as u32, (700.0 * s) as u32).unwrap();
+            let mut icons = Icons::new();
+            let now = Moment { at: Instant::now(), secs: 0, minute: 0 };
+            let (card, hits) = paint(&mut pix, s, &m, &st, 1.0, (0.0, 0.0), &now, &fonts, &mut icons);
+            let bottom = card.1 + card.3;
+            let all: Vec<&Act> = hits.iter().filter_map(|h| if let FAct::Remind(a) = &h.act { Some(a) } else { None }).collect();
+            assert_eq!(all.len(), 2 + 2 * 5 + 2, "{all:?}");
+            assert!(hits.iter().all(|h| h.rect.1 + h.rect.3 <= bottom - 6.0 && h.rect.0 + h.rect.2 <= card.0 + card.2), "{hits:?}");
+        }
+        let (tree, table) = crate::a11y::tree(&m, &[], None);
+        let named = |name: &str| tree.nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap_or_else(|| panic!("no {name}"));
+        let field = named("New reminder");
+        assert_eq!((field.1.value(), field.1.description()), (Some("tomorrow 15:00 dentist"), Some("Tomorrow, 15:00: dentist")));
+        assert_eq!(tree.focus, named("note 1, Today, 11:30").0);
+        assert_eq!(table.get(&named("Remove note 3").0 .0), Some(&crate::shell::Action::Quick(FAct::Remind(Act::Remove(4)))));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A screen reader finds the button while it shows, presses it, and is on it when the keyboard is.
