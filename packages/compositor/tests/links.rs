@@ -51,7 +51,7 @@ impl World {
         let big = c.window("test.big", "Big");
         c.draw(&big, (300, 200), BLUE);
         comp.must("key super+up");
-        c.until("the maximized size", |s| s.wins[0].size == (size.0 - 18, size.1 - 32 - 18));
+        c.until("the maximized size", |s| s.wins[0].size == (size.0, size.1 - 32));
         c.draw(&big, (0, 0), BLUE);
         let small = c.window("test.small", "Small");
         c.draw(&small, (200, 150), BLUE);
@@ -101,7 +101,7 @@ impl World {
             assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= w && r.1 + r.3 <= h, "{when}: {app} on the screen: {r:?}");
         }
         let given = c.state.wins[0].size;
-        assert_eq!(given.0, w - 18, "{when}: the maximized window fits it");
+        assert_eq!(given.0, w, "{when}: the maximized window fits it");
         match self.locker.is_some() {
             true => self.shows_the_lock(name, size, when),
             false => self.shows_the_session(name, size, when),
@@ -110,13 +110,14 @@ impl World {
 
     fn shows_the_session(&mut self, name: &str, (w, h): (i32, i32), when: &str) {
         assert_eq!(self.comp.must("lock"), ["unlocked"]);
-        // a wallpaper put up now is on it
+        // a strip put up now along the lower edge is on it, over the maximized window
         let mut p = self.comp.connect();
-        let wall = p.layer_with(0, Layer::Background, "test-wallpaper", Anchor::all(), (0, 0), -1, KeyboardInteractivity::None);
-        p.draw_layer(&wall, YELLOW);
+        let low = Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let strip = p.layer_with(0, Layer::Top, "test-strip", low, (0, 8), -1, KeyboardInteractivity::None);
+        p.draw_layer(&strip, YELLOW);
         let pic = self.comp.screenshot(name);
         assert_eq!((pic.w as i32, pic.h as i32), (w, h), "{when}");
-        assert!(pic.count((0, 32, w, h), RGB_YELLOW) > 0, "{when}: the wallpaper shows");
+        assert_eq!(pic.count((0, h - 8, w, h), RGB_YELLOW), pic.w * 8, "{when}: the strip shows");
         assert!(pic.count((0, 0, w, h), RGB_BLUE) > 200 * 100, "{when}: the windows show");
     }
 
