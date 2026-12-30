@@ -258,9 +258,9 @@ impl Ctx<'_> {
 
     /// An EFI partition kept as it is, after the Install click. What an earlier install of this OS left on it goes, said in one
     /// INFO line: its UKIs (a newer one would sort first and start a / that is no longer there), and its snapshot entries (a
-    /// `sort-key` of `<id>-snapshot-N`, docs/CONTRACTS.md) with the files under snapshots/ they name; another system's files
-    /// stay, its snapshot entries too. Then systemd-boot's program as bootctl would copy it (`source`; a temporary file,
-    /// flushed to the disk, then renamed) and the Boot Loader Specification's marker (loader/entries.srel).
+    /// `sort-key` that starts with `<id>-snapshot-`, docs/CONTRACTS.md) with the files under snapshots/ they name; another
+    /// system's files stay, its snapshot entries too. Then systemd-boot's program as bootctl would copy it (`source`; a
+    /// temporary file, flushed to the disk, then renamed) and the Boot Loader Specification's marker (loader/entries.srel).
     pub(crate) fn kept_esp(&mut self) -> R<()> {
         let source = self.source();
         let program = std::fs::read(self.t(source)).map_err(|e| py::oserror(&e, source))?;
