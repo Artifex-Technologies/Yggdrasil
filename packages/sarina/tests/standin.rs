@@ -414,7 +414,7 @@ fn the_lists_search_continue_and_review() {
     // nothing outside protocol 1.0's ops was asked
     for r in host.requests() {
         let op = r["op"].as_str().unwrap_or("");
-        assert!(proto::HOST_OPS.contains(&op), "{r}");
+        assert!(proto::HOST_OPS.contains(&op), "{r}: the notes are asked for only once a page wants them");
     }
 }
 

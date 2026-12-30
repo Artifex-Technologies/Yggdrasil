@@ -37,7 +37,7 @@ fn the_app_against_sarinas_own_host() {
     };
     let top = std::env::temp_dir().join(format!("ygg-sarina-apphost-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&top);
-    for d in ["home", "run", "ws", "sessions"] {
+    for d in ["home", "run", "ws", "sessions", "vault/Guides", "vault/.git"] {
         std::fs::create_dir_all(top.join(d)).unwrap();
     }
     std::fs::set_permissions(top.join("run"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -52,6 +52,10 @@ fn the_app_against_sarinas_own_host() {
         "turns": 1, "tool_calls": 0
     });
     std::fs::write(top.join("sessions/s-voice.json"), saved.to_string()).unwrap();
+    // and three notes, one of them hidden
+    std::fs::write(top.join("vault/Home.md"), "# Home\n\nSee [[Second disk]].\n").unwrap();
+    std::fs::write(top.join("vault/Guides/Second disk.md"), "---\ntags: [backup]\n---\n# Second disk\n\nIt spins.\n").unwrap();
+    std::fs::write(top.join("vault/.git/no.md"), "# No\n").unwrap();
     let child = Command::new(&bin)
         .args(["app-host", "--idle-exit", "60", "--cwd"])
         .arg(top.join("ws"))
@@ -64,6 +68,7 @@ fn the_app_against_sarinas_own_host() {
         .env("SARINA_CONTAINED_PATH", top.join("no-lock"))
         .env("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
         .env("OPENAI_MODEL", "made-up-model")
+        .env("SARINA_VAULT", top.join("vault"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -91,7 +96,9 @@ fn the_app_against_sarinas_own_host() {
         }
     };
     until(&mut model, "the link", &|m| m.link == Link::Up && m.tiers.is_some());
-    assert_eq!(model.ops, proto::HOST_OPS);
+    let (notes, others): (Vec<&str>, Vec<&str>) =
+        model.ops.iter().map(String::as_str).partition(|o| [proto::OP_NOTES, proto::OP_NOTE].contains(o));
+    assert_eq!((others.as_slice(), notes.len()), (&proto::HOST_OPS[..], 2));
     until(&mut model, "the newest conversation", &|m| m.session_id == "s-voice" && !m.items.is_empty());
     assert_eq!(model.origin, Origin::Voice);
     assert_eq!(model.items[0], Item::Me("what is in the notes folder?".into()));
@@ -114,4 +121,31 @@ fn the_app_against_sarinas_own_host() {
     }
     model.delete_session("s-voice");
     until(&mut model, "a second delete", &|m| m.notice.as_deref() == Some("That conversation was already gone."));
+
+    // the notes: each with its folder, tags and links; a changed one comes by itself, and so does its text while it is open
+    let settle = |model: &mut Model, what: &str, done: &dyn Fn(&Model) -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done(model) {
+            assert!(Instant::now() < end, "timed out waiting for {what}: {:#?}", model.vault);
+            model.want_notes();
+            for l in model.take_outbox() {
+                link.send(l);
+            }
+            if let Ok(x) = link.rx.recv_timeout(Duration::from_millis(100)) {
+                model.on_inbound(x);
+            }
+        }
+    };
+    settle(&mut model, "the notes", &|m| m.vault.read);
+    assert_eq!(model.vault.notes.keys().collect::<Vec<_>>(), ["Guides/Second disk.md", "Home.md"]);
+    assert_eq!(model.vault.notes["Home.md"].links, ["Guides/Second disk.md"]);
+    let disk = &model.vault.notes["Guides/Second disk.md"];
+    assert_eq!((disk.title.as_str(), disk.folder.as_str(), disk.tags.as_slice()), ("Second disk", "Guides", &["backup".to_owned()][..]));
+    let shows = |m: &Model, words: &str| matches!(&m.vault.open, Some(o) if matches!(&o.text, Some(Ok(t)) if t.text.contains(words)));
+    model.open_note("Guides/Second disk.md");
+    settle(&mut model, "a note's text", &|m| shows(m, "It spins."));
+    std::fs::write(host.top.join("vault/Guides/Second disk.md"), "# Second disk\n\nIt stands still now.\n").unwrap();
+    settle(&mut model, "the changed text", &|m| shows(m, "It stands still now."));
+    std::fs::remove_file(host.top.join("vault/Home.md")).unwrap();
+    settle(&mut model, "the note gone", &|m| m.vault.notes.len() == 1);
 }

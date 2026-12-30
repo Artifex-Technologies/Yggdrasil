@@ -14,9 +14,10 @@
 //! - "replace": an answer streamed, then replaced by the core's corrected one
 //! - "error": a caution, then an error that ends the run
 //! - "hidden": a card for a file write inside the workspace whose path holds a hidden character
+//! - "notes": Sarina looks for a note, reads one, then a card before one is written
 //! - anything else: a short answer
 //!
-//! Its conversations, memory proposals and tiers are made up.
+//! Its conversations, notes, memory proposals and tiers are made up.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -29,6 +30,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+mod notes;
+use notes::Notes;
+
 /// How the stand-in behaves.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -36,8 +40,11 @@ pub struct Options {
     pub protocol: String,
     /// the time between two events of a run (none in the tests)
     pub pace: Duration,
-    /// a run is already waiting on its card when the first client comes (the demo)
+    /// a run is already waiting on its card when the first client comes (the demo); FIRST is what was said to begin it
     pub preplay: bool,
+    pub first: &'static str,
+    /// the least number of notes in its vault
+    pub notes: usize,
     /// the optional ops it answers and lists in its hello (`OPTIONAL_OPS`)
     pub ops: Vec<&'static str>,
     /// a conversation whose file is not this account's own: deleting it is `conflict`
@@ -56,7 +63,7 @@ pub struct Options {
 /// The ops the window cannot do without.
 const CORE_OPS: &[&str] = &["state", "sessions", "session", "start", "cancel", "approve", "events"];
 /// The other ops of the host's hello, which the stand-in answers by default.
-pub const OPTIONAL_OPS: &[&str] = &["session_delete", "memory", "memory_review", "tiers"];
+pub const OPTIONAL_OPS: &[&str] = &["session_delete", "memory", "memory_review", "tiers", "notes", "note"];
 /// The longest line taken from a client, without its newline (the host's `max_line`).
 const MAX_LINE: usize = 1 << 20;
 /// The longest answer sent, without its newline (the host's `max_out_line`); a longer one is `too_large`.
@@ -70,6 +77,8 @@ impl Default for Options {
             protocol: "1.0".into(),
             pace: Duration::ZERO,
             preplay: false,
+            first: "why did the build fail?",
+            notes: 0,
             ops: OPTIONAL_OPS.to_vec(),
             not_own: None,
             workspace: "/home/example/Documents/Sarina".into(),
@@ -112,6 +121,7 @@ struct Hub {
     /// the conversation it had open was deleted: the next run that names none begins a new one
     begin_new: bool,
     memory: Vec<Value>,
+    notes: Notes,
     /// every request taken, for the tests
     requests: Vec<Value>,
     stopping: bool,
@@ -191,12 +201,13 @@ impl StandIn {
                 json!({"entry_id": "m1", "session_id": "s-build", "scope": "user", "action": "add", "old_text": null, "content": "Prefers the exact commands to run in an answer.", "rationale": "Asked for the commands twice.", "created_at": "2026-12-10T09:00:00Z"}),
                 json!({"entry_id": "m2", "session_id": "s-backup", "scope": "project", "action": "replace", "old_text": "Backups go to the USB disk.", "content": "Backups go to the second internal disk.", "rationale": "The backup target changed.", "created_at": "2026-12-09T18:00:00Z"}),
             ],
+            notes: Notes::new(t, opts.notes),
             requests: Vec::new(),
             stopping: false,
         };
         let shared = Arc::new(Shared { hub: Mutex::new(hub), wake: Condvar::new(), opts });
         if shared.opts.preplay {
-            start_run(&shared, "why did the build fail?", Some("s-build".into()));
+            start_run(&shared, shared.opts.first, Some("s-build".into()));
             // until the card is up
             let mut g = shared.lock();
             while g.cards.is_empty() {
@@ -236,6 +247,19 @@ impl StandIn {
     /// An event as the host would send it, outside any run (a voice turn's end, a resync).
     pub fn emit(&self, run_id: &str, event: &str, fields: Value) {
         self.shared.emit(run_id, event, fields);
+    }
+
+    /// The note PATH written (TEXT) or removed (None), as if on the disk, and the event about it.
+    pub fn change_note(&self, path: &str, text: Option<&str>) {
+        let last = {
+            let mut g = self.shared.lock();
+            match text {
+                Some(t) => g.notes.put(path, t, now()),
+                None => g.notes.remove(path),
+            }
+            g.notes.last()
+        };
+        self.shared.emit("", "notes_changed", last);
     }
 
     /// The ring's last sequence number.
@@ -627,6 +651,8 @@ fn request(s: &Arc<Shared>, op: &str, v: &Value) -> Answer {
                 json!({"entry_id": id, "status": "rejected"})
             })
         }
+        "notes" => Ok(s.lock().notes.part(&str_of("index"), v.get("after").and_then(Value::as_u64).unwrap_or(0))),
+        "note" => s.lock().notes.note(&str_of("path")).ok_or(("not_found", "no such note".into())),
         "tiers" => {
             let tier = |name: &str, model: &str, enabled: bool, auto: bool, healthy: bool, why: &str, current: bool, data: &str| {
                 json!({"name": name, "kind": "openai_compat", "base_url": "", "model": model, "api_key_env": "", "api_key_set": false,
@@ -745,6 +771,44 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
                     ),
                     done(true),
                 ],
+            ),
+        ]
+    } else if p.contains("notes") {
+        let found = "Decisions/Backups go to the second disk.md  (Backups go to the second disk)  [keywords]\n  Backups go to the second disk\n\
+                     Guides/Backups.md  (Backups)  [keywords, linked]\n  Backups\nGuides/Second disk.md  (Second disk)  [linked]\n  Second disk\n\
+                     (A hit shows only the start of a note: read it with vault_read before you say what it contains.)";
+        let new = json!({"path": "Guides/Restore a file.md", "mode": "append", "content": "The copies are on the second disk."});
+        let saved = json!({"tool_call_id": "n3", "name": "vault_write", "ok": true, "content": "Updated Guides/Restore a file.md.", "metadata": {}});
+        let not = json!({"tool_call_id": "n3", "name": "vault_write", "ok": false, "content": "not run: denied", "metadata": {}});
+        vec![
+            start,
+            Emit("turn_start", json!({"turn": 0})),
+            Emit(
+                "tool_call",
+                json!({"tool_call_id": "n1", "name": "vault_search", "effect": "read", "arguments": {"query": "where do backups go"}}),
+            ),
+            Emit("tool_result", json!({"tool_call_id": "n1", "name": "vault_search", "ok": true, "content": found, "metadata": {}})),
+            Emit(
+                "tool_call",
+                json!({"tool_call_id": "n2", "name": "vault_read", "effect": "read", "arguments": {"path": "Restore a file"}}),
+            ),
+            Emit(
+                "tool_result",
+                json!({"tool_call_id": "n2", "name": "vault_read", "ok": true, "content": "Guides/Restore a file.md\n\n# Restore a file\n", "metadata": {}}),
+            ),
+            Emit("tool_call", json!({"tool_call_id": "n3", "name": "vault_write", "effect": "write", "arguments": new})),
+            Step::Ask(
+                card(
+                    "ap-n",
+                    "vault_write",
+                    "write",
+                    new,
+                    "vault_write on Guides/Restore a file.md",
+                    "medium: changes files or saved state",
+                    &["allow_once", "deny"],
+                ),
+                vec![Emit("tool_result", saved), done(true)],
+                vec![Emit("tool_result", not), done(true)],
             ),
         ]
     } else if p.contains("replace") {

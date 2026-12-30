@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 yggdrasil-ui = { path = "../yggdrasil-ui" }
+yggdrasil-conf = { path = "../yggdrasil-conf" }
 # eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 # the socket's lines are JSON objects (proto.rs)

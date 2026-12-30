@@ -27,6 +27,9 @@ use yggdrasil_sarina::visible;
 use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
 
+mod map;
+mod notes_page;
+
 const APP_ID: &str = "yggdrasil-sarina";
 /// How long a card's answers take no press after the card is first drawn, and after the window gains focus or is shown again
 /// while a card is open: a run decides when a card comes, so a click or key meant for something else (Send, a tool row, a
@@ -53,6 +56,8 @@ enum Act {
     Retry,
     /// Settings, at its Security page: where Sarina is released
     Security,
+    /// one of Sarina's notes
+    OpenNote(String),
 }
 
 struct App {
@@ -77,6 +82,8 @@ struct App {
     /// the window's focus and visibility in the last frame
     was_focused: bool,
     was_hidden: bool,
+    /// the page with Sarina's notes
+    notes: notes_page::Page,
     /// the demo's stand-in host, kept running while the window is open (it stops when dropped)
     #[cfg(feature = "demo")]
     _stand_in: Option<(standin::StandIn, PathBuf)>,
@@ -113,6 +120,7 @@ impl App {
             regained: f64::NEG_INFINITY,
             was_focused: false,
             was_hidden: false,
+            notes: notes_page::Page::default(),
             #[cfg(feature = "demo")]
             _stand_in: None,
         }
@@ -136,7 +144,7 @@ impl App {
     fn offered(&self, view: View) -> bool {
         match view {
             View::Conversation => true,
-            View::Memory => self.model.offers(proto::OP_MEMORY),
+            View::Memory => self.model.offers(proto::OP_MEMORY) || self.model.offers(proto::OP_NOTES),
             View::Tiers => self.model.offers(proto::OP_TIERS),
         }
     }
@@ -164,6 +172,7 @@ impl App {
             }
             Act::Search => self.model.search(&self.search),
             Act::Review(id, keep) => self.model.review_memory(&id, keep),
+            Act::OpenNote(path) => self.model.open_note(&path),
             Act::Retry => {
                 if let Some(c) = &self.client {
                     self.model.link = Link::Connecting;
@@ -190,7 +199,8 @@ impl App {
             self.regained = ctx.input(|i| i.time);
         }
         (self.was_focused, self.was_hidden) = (focused, hidden);
-        if !self.offered(self.view) {
+        // (a lost link offers nothing: the page stays for when it is back)
+        if self.model.link == Link::Up && !self.offered(self.view) {
             self.view = View::Conversation;
         }
 
@@ -467,7 +477,8 @@ impl App {
         });
     }
 
-    fn memory(&mut self, ui: &mut egui::Ui, pal: &Palette, acts: &mut Vec<Act>) {
+    /// What Sarina proposes to remember; beside the notes when Sarina has any (`notes_page.rs`).
+    fn review(&mut self, ui: &mut egui::Ui, pal: &Palette, acts: &mut Vec<Act>) {
         ui.label(RichText::new("What Sarina proposes to remember. Nothing is kept until you keep it.").color(pal.dim));
         ui.add_space(8.0);
         if let Some(e) = &self.model.memory_error {
@@ -667,7 +678,8 @@ fn group(ui: &mut egui::Ui, pal: &Palette, name: &str) {
 /// the X is under the pointer or has the keyboard (it is there for Tab and screen readers all the same).
 fn session_row(ui: &mut egui::Ui, pal: &Palette, s: &SessionRow, shown: bool, delete: bool, acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
-        let x_w = if delete { 28.0 } else { 0.0 };
+        // (with the gap before the X: a row wider than the panel would make the panel wider, in every frame anew)
+        let x_w = if delete { 24.0 + ui.spacing().item_spacing.x } else { 0.0 };
         let w = ui.available_width() - x_w;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
         if shown {
@@ -962,14 +974,26 @@ impl eframe::App for App {
 /// folder to remove at the end.
 #[cfg(feature = "demo")]
 fn demo() -> Option<Result<(PathBuf, standin::StandIn, PathBuf), String>> {
-    if !std::env::args().skip(1).any(|a| a == "--demo") {
+    let said: Vec<String> = std::env::args().skip(1).collect();
+    if !said.iter().any(|a| a == "--demo") {
         return None;
     }
+    // `--demo notes [HOW MANY]`: Sarina is at work on the notes, and the page Memory is open
+    let notes = said.iter().any(|a| a == "notes");
+    let first = if notes { "what do my notes say about backups?" } else { "why did the build fail?" };
+    let many = said.last().and_then(|n| n.parse().ok()).unwrap_or(0);
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let dir = base.join(format!("yggdrasil-sarina-demo-{}", std::process::id()));
     let path = proto::socket_in(&dir);
     let workspace = format!("{}/Documents/Sarina", std::env::var("HOME").unwrap_or_default());
-    let opts = standin::Options { pace: std::time::Duration::from_millis(150), preplay: true, workspace, ..Default::default() };
+    let opts = standin::Options {
+        pace: std::time::Duration::from_millis(150),
+        preplay: true,
+        first,
+        notes: many,
+        workspace,
+        ..Default::default()
+    };
     Some(standin::StandIn::start(&path, opts).map(|s| (path, s, dir)).map_err(|e| e.to_string()))
 }
 
@@ -1011,6 +1035,9 @@ fn main() -> eframe::Result {
             #[cfg(feature = "demo")]
             {
                 app._stand_in = stand_in;
+                if std::env::args().any(|a| a == "notes") {
+                    app.view = View::Memory;
+                }
             }
             Ok(Box::new(app))
         }),
@@ -1093,6 +1120,24 @@ mod tests {
         (app, s, dir)
     }
 
+    /// Frames until DONE holds (at most 10 seconds).
+    fn until(ctx: &egui::Context, app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done(app) {
+            assert!(
+                Instant::now() < end,
+                "{what} did not come: link {:?}, run {:?}, used {:?}, notes read {} {:?}",
+                app.model.link,
+                app.model.run,
+                app.model.used,
+                app.model.vault.read,
+                app.model.vault.error
+            );
+            frame(ctx, app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// A window with no link at all, whose model a test fills in as a host would: up, answering `ops`.
     fn offline(ctx: &egui::Context, ops: &[&str]) -> App {
         let mut app = App::new(ctx, Err("a test".into()));
@@ -1111,20 +1156,25 @@ mod tests {
         app
     }
 
+    mod notes;
+
     /// Every control has a name for screen readers, and the ones that matter are there, every view visited.
     #[test]
     fn every_control_has_a_name_for_screen_readers() {
         let ctx = context();
         let (mut app, s, dir) = on_stand_in(&ctx, "a11y", standin::Options::default());
         let mut names = HashSet::new();
-        for view in [View::Conversation, View::Memory, View::Tiers] {
-            app.view = view;
+        use notes_page::Tab;
+        let memory = [Tab::Map, Tab::List, Tab::Review].map(|t| (View::Memory, t));
+        for (view, tab) in [(View::Conversation, Tab::Map), (View::Tiers, Tab::Map)].into_iter().chain(memory) {
+            (app.view, app.notes.tab) = (view, tab);
             frame(&ctx, &mut app);
+            until(&ctx, &mut app, "the notes", |app| view != View::Memory || app.model.vault.read);
             let out = frame(&ctx, &mut app);
             let update = out.platform_output.accesskit_update.as_ref().expect("AccessKit is on");
             for (id, n) in &update.nodes {
                 let control = (n.supports_action(Action::Focus) || n.supports_action(Action::Click)) && !n.is_disabled();
-                if !control {
+                if !control || n.role() == egui::accesskit::Role::ScrollBar {
                     continue;
                 }
                 let name = n.label().map(str::to_string).filter(|l| !l.trim().is_empty());
@@ -1145,6 +1195,12 @@ mod tests {
             "Keep: Prefers the exact commands to run in an answer.",
             "Drop: Prefers the exact commands to run in an answer.",
             "Minimize",
+            "Map",
+            "List",
+            "To review (2)",
+            "Search the notes",
+            "Larger",
+            "Whole tree",
         ] {
             assert!(names.contains(want), "{want} missing from {names:?}");
         }

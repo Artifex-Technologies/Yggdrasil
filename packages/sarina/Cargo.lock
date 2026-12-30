@@ -4217,6 +4217,7 @@ dependencies = [
  "eframe",
  "libc",
  "serde_json",
+ "yggdrasil-conf",
  "yggdrasil-sarina",
  "yggdrasil-ui",
 ]

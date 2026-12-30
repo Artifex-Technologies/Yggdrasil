@@ -27,11 +27,19 @@ line; Sarina's docs/CONTRACTS.md, "The app host"), never a network port. Every f
   said in the window.
 - **The folder Sarina works in** is named under the message field. In the home folder, where Sarina's host offers no "Allow for
   the rest of this task", the line says that every change to a file is asked, and why.
-- **Memory**: what Sarina proposes to remember, each kept or dropped.
+- **Memory**: Sarina's notes, and what Sarina proposes to remember, each kept or dropped (To review).
+  - **Map**: the notes as stars on a tree. Each main folder is a branch with a color of its own, the oldest notes stand inside. A
+    star is larger the more links it has and brighter the newer it is; thin threads join linked notes. Drag to turn the tree,
+    scroll or pinch to zoom, hold Shift (or use two fingers) to move it; with the keyboard the arrows, Shift + arrows, + and −,
+    and Home for the whole tree. Pointing at a star lights what it is linked with, a click opens the note beside the map. The
+    tree is the same each time for the same notes. The notes Sarina looks at for an answer glow, and are named above the map.
+  - **List**: the same notes by folder, for the keyboard and for screen readers.
+  - Search (Ctrl + F) finds notes by title, folder and tag; the others grow dim on the map, and Enter opens the first one.
+  - A note is shown as its text, with what it links to and what links to it. It cannot be changed here.
 - **Tiers**: the access tier in force and each compute tier's state, read only. Nothing here changes what Sarina may do.
 
 The host's hello lists the ops it answers (`ops`). Memory and Tiers are in the sidebar only when their op is listed, Keep and
-Drop only with `memory_review`, the X only with `session_delete` (hosts from before 2026-12-11 do not have it); what is not
+Drop only with `memory_review`, the notes only with `notes` (without it Memory is the review list alone), the X only with `session_delete` (hosts from before 2026-12-11 do not have it); what is not
 offered is not shown at all, and nothing is asked of the host that it did not list. Protocol 1.0 has no op for installed
 add-ons, so the window shows none.
 
@@ -66,10 +74,14 @@ nothing is shown twice; when some already left the host's ring (`missed`, `resyn
 conversation again (after the run in progress ends, if one is going; a message sent whose run's start has not come counts as
 one, and if the state read again shows no run, that run is over). `sessions_changed` reads the conversations list again.
 
-Light: a reader thread wakes the window only when a line arrives from Sarina; while nothing happens nothing is drawn.
+Light: a reader thread wakes the window only when a line arrives from Sarina; while nothing happens nothing is drawn. The notes are
+asked for when Memory is first opened, in parts, and after that only what changed. The map is one mesh: with 5,000 notes a frame
+takes about 1.2 ms of the processor before the graphics card has it, and the tree turns at about 50 frames a second or more on a
+desktop PC that draws without one. With Reduce motion the view jumps instead of gliding.
 
     yggdrasil-sarina          the window (running it again closes it)
     yggdrasil-sarina --demo   with the demo feature only: the window on a stand-in host with a made-up run waiting on a card
+    yggdrasil-sarina --demo notes [HOW MANY]   the same on the page Memory, with a run that looks at made-up notes
 
 ## Tests
 
