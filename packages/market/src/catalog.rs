@@ -186,7 +186,7 @@ fn strings(v: &Value) -> Vec<String> {
 /// Whether a package's or an app's name is a plain one. Such names go to a shell: refuse anything else. And to pacman, yay and
 /// flatpak, which read a name that starts with "-" as an option: "--noconfirm" among an entry's packages would answer the very
 /// prompts the terminal is there to show (no package, Flatpak or component is named like that).
-fn plain(x: &str) -> bool {
+pub fn plain(x: &str) -> bool {
     !x.is_empty() && !x.starts_with('-') && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c))
 }
 
@@ -535,7 +535,11 @@ fn component_own(text: &str, pacman: &HashSet<String>) -> Vec<(String, String)> 
 
 impl Installed {
     pub fn has(&self, e: &Entry) -> bool {
-        match &e.source {
+        self.has_source(&e.source)
+    }
+
+    pub fn has_source(&self, source: &Source) -> bool {
+        match source {
             Source::Pacman(p) | Source::Aur(p) => p.iter().all(|x| self.pacman.contains(x)),
             Source::Flatpak(a) => self.flatpak.contains(a),
             Source::Component(id) => self

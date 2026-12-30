@@ -5,6 +5,8 @@
 mod after;
 mod again;
 mod brand;
+mod carry;
+mod carry_page;
 mod catalog;
 mod details;
 mod history;
@@ -38,6 +40,8 @@ enum Page {
     Activity,
     /// Apps installed through the Marketplace.
     History,
+    /// The installed apps as a file, and such a file from another computer (carry.rs).
+    Carry,
     Detail(usize),
     /// Every app of one publisher (a click on the name on an app's page).
     Publisher(String),
@@ -58,6 +62,8 @@ enum Msg {
     Image(String, Option<std::path::PathBuf>),
     /// The result of looking for updates.
     Updates(catalog::Found),
+    /// About a list of apps: saved, opened, or how much there is to download.
+    Carry(carry_page::News),
 }
 
 struct App {
@@ -124,6 +130,7 @@ struct App {
     images: HashMap<String, Option<std::path::PathBuf>>,
     img_loading: HashSet<String>,
     online: Option<bool>,
+    carry: carry_page::Carry,
 }
 
 fn hue_of(id: &str) -> f32 {
@@ -140,7 +147,20 @@ fn tint(id: &str, s: f32, v: f32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test's `run_in_terminal` was given.
+    static TERMINAL: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// The tests open no terminal.
+#[cfg(test)]
+fn run_in_terminal(script: String, _id: String, _tx: Sender<Msg>, _ctx: egui::Context) {
+    TERMINAL.with_borrow_mut(|t| t.push(script));
+}
+
 /// Run `script` in a terminal (password prompts and output are visible there) and tell the app when it ends.
+#[cfg(not(test))]
 fn run_in_terminal(script: String, id: String, tx: Sender<Msg>, ctx: egui::Context) {
     std::thread::spawn(move || {
         let full = format!("{script}; echo; echo 'Finished. Press Enter to close this window.'; read _");
@@ -165,7 +185,7 @@ impl App {
         app.rebuild(ctx, false);
         app.refresh_installed(ctx);
         app.find_again(ctx, &again::Place::here());
-        // AGORA_PAGE=tab:Create | categories | updates | sources | detail:krita | search:word (for screenshots and tests)
+        // AGORA_PAGE=tab:Create | categories | updates | sources | carry:/a/list.json | detail:krita | search:word (for screenshots and tests)
         if let Ok(p) = std::env::var("AGORA_PAGE") {
             let (kind, arg) = p.split_once(':').unwrap_or((p.as_str(), ""));
             app.page = match kind {
@@ -173,6 +193,12 @@ impl App {
                 "categories" => Page::Categories,
                 "updates" => Page::Updates,
                 "sources" => Page::Sources,
+                "carry" => {
+                    if !arg.is_empty() {
+                        app.open_list(ctx, Some(arg.into()));
+                    }
+                    Page::Carry
+                }
                 "detail" => app.apps.iter().position(|a| a.id == arg).map(Page::Detail).unwrap_or(Page::Discover),
                 "search" => {
                     app.search = arg.to_string();
@@ -233,6 +259,7 @@ impl App {
             images: HashMap::new(),
             img_loading: HashSet::new(),
             online: None,
+            carry: Default::default(),
         }
     }
 
@@ -267,6 +294,7 @@ impl App {
             vec![None; self.apps.len()]
         };
         self.catalogs = cats;
+        self.judge_list();
     }
 
     fn fetch_repo(&mut self, i: usize, ctx: &egui::Context) {
@@ -323,6 +351,8 @@ impl App {
                     let u = std::mem::take(&mut self.installed.updates);
                     self.installed = i;
                     self.installed.updates = u;
+                    self.judge_list();
+                    self.bring_the_rest(ctx);
                 }
                 Msg::Updates(found) => {
                     self.checking = false;
@@ -368,6 +398,7 @@ impl App {
                         self.rebuild(ctx, false);
                     }
                 }
+                Msg::Carry(news) => self.carry_news(news),
                 Msg::Details(id, d) => {
                     self.details_loading.remove(&id);
                     self.details.insert(id, d);
@@ -900,6 +931,10 @@ impl App {
 
     fn page_history(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.heading(ui, "History");
+        if ui.button("Take your apps along...").on_hover_text("Save a list of your apps, or open one from another computer").clicked() {
+            self.go(Page::Carry);
+        }
+        ui.add_space(8.0);
         if self.installs.is_empty() {
             ui.label(
                 RichText::new(
@@ -2223,7 +2258,7 @@ impl eframe::App for App {
                     }
                     // History sits just above it
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                    if self.page == Page::History {
+                    if matches!(self.page, Page::History | Page::Carry) {
                         ui.painter().rect_filled(rect, CornerRadius::same(8), pal.select);
                     } else if resp.hovered() {
                         ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
@@ -2267,6 +2302,7 @@ impl eframe::App for App {
                         Page::Updates => self.page_updates(ui, &ctx),
                         Page::Activity => self.page_activity(ui),
                         Page::History => self.page_history(ui, &ctx),
+                        Page::Carry => self.page_carry(ui, &ctx),
                         Page::Detail(i) => self.page_detail(ui, &ctx, i),
                         Page::Publisher(name) => {
                             let list = catalog::by_publisher(&self.apps, &self.listed(), &name);
