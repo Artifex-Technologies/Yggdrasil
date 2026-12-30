@@ -110,6 +110,7 @@ shots() {
     shot settings-software-update-available desktop settings software system
     shot settings-software-update-history desktop settings software system
     shot settings-language              desktop settings language system
+    shot settings-weather               desktop settings weather laptop
     shot settings-network               desktop settings network wifi
     shot settings-network-heimdall      desktop settings network wifi
     shot settings-network-before-signin desktop settings network wifi

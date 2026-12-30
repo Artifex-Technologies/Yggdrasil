@@ -21,6 +21,15 @@ pub struct Config {
     /// The last place picked from a search, kept while another mode is used, so "Chosen place" can go back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<Chosen>,
+    /// When the top bar shows the Kp index, off by default.
+    #[serde(default, deserialize_with = "kp_or_off")]
+    pub kp: crate::kp::Choice,
+}
+
+/// A choice that cannot be read is no choice: it must not cost the place.
+fn kp_or_off<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::kp::Choice, D::Error> {
+    let c: crate::kp::Choice = serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default();
+    Ok(crate::kp::Choice { from: c.from.clamp(1, 9), ..c })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -107,16 +116,35 @@ mod tests {
             mode: "auto".into(),
             detected_at: 5,
             chosen: Some(Chosen { name: "Home".into(), lat: 1.0, lon: 2.0 }),
+            kp: crate::kp::Choice { show: crate::kp::Show::From, from: 6 },
         };
         save(&f, &c).unwrap();
         assert_eq!(load(&f), Some(c));
         assert!(save(
             &f,
-            &Config { name: "x".into(), lat: 91.0, lon: 0.0, units: "metric".into(), mode: "manual".into(), detected_at: 0, chosen: None }
+            &Config {
+                name: "x".into(),
+                lat: 91.0,
+                lon: 0.0,
+                units: "metric".into(),
+                mode: "manual".into(),
+                detected_at: 0,
+                chosen: None,
+                kp: Default::default()
+            }
         )
         .is_err());
         std::fs::write(&f, r#"{"name":"x","lat":1.0,"lon":2.0}"#).unwrap();
         assert_eq!((load(&f).unwrap().units.as_str(), load(&f).unwrap().mode.as_str()), ("metric", "manual"));
+        assert_eq!(load(&f).unwrap().kp, Default::default(), "off until it is chosen");
+        for (text, want) in [
+            (r#"{"show":"sometimes"}"#, Default::default()),
+            ("7", Default::default()),
+            (r#"{"show":"from","from":200}"#, crate::kp::Choice { show: crate::kp::Show::From, from: 9 }),
+        ] {
+            std::fs::write(&f, format!(r#"{{"name":"x","lat":1.0,"lon":2.0,"kp":{text}}}"#)).unwrap();
+            assert_eq!(load(&f).unwrap().kp, want, "{text} does not cost the place");
+        }
         std::fs::write(&f, r#"{"name":"x","lat":200.0,"lon":2.0}"#).unwrap();
         assert!(load(&f).is_none());
         std::fs::write(&f, "garbage").unwrap();

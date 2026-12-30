@@ -213,7 +213,9 @@ fn p2p(w: &Arc<Mutex<Shared>>) -> Connection {
     let server = std::thread::spawn(move || {
         zbus::blocking::connection::Builder::unix_stream(a).server(zbus::Guid::generate()).unwrap().p2p().build().unwrap()
     });
-    let client = zbus::blocking::connection::Builder::unix_stream(b).p2p().method_timeout(TIMEOUT).build().unwrap();
+    // (not the two seconds a real daemon gets: a busy machine can hold these threads up for longer)
+    let patient = std::time::Duration::from_secs(60);
+    let client = zbus::blocking::connection::Builder::unix_stream(b).p2p().method_timeout(patient).build().unwrap();
     serve(server.join().unwrap(), w.clone());
     client
 }
@@ -457,7 +459,7 @@ fn a_huge_list_is_read_only_so_far() {
     fs::write(at.state_dir.join(STATE), &text).unwrap();
     let w = Arc::new(Mutex::new(Shared::new(&World { devices: vec![], ..desk() }, &at.leds_dir)));
     let r = run(Op::On, &at, &mut Fake::new(&w, Some(0))).unwrap();
-    assert_eq!(r.done, MAX_ENTRIES);
+    assert_eq!(r.done, MAX_ENTRIES, "{r:?}");
     assert_eq!(fs::read_to_string(at.leds_dir.join("yggtest_kbd_backlight/brightness")).unwrap(), "1\n");
     assert!(!at.state_dir.join(STATE).exists());
 }

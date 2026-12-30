@@ -20,10 +20,12 @@ pub fn user_agent() -> String {
 pub mod card;
 pub mod config;
 pub mod consensus;
+pub mod kp;
 pub mod locate;
 pub mod nowcast;
 pub mod observe;
 pub mod openmeteo;
+pub mod place;
 pub mod report;
 pub mod timeutil;
 pub mod verify;

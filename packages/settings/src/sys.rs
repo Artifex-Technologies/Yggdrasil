@@ -1748,6 +1748,8 @@ pub struct Time {
     pub ntp: bool,
     /// "Set time zone automatically": the user timer yggdrasil-autozone.timer is enabled.
     pub autozone: bool,
+    /// What the weather goes by; None: the weather is not installed.
+    pub weather: Option<crate::weather_ui::Weather>,
     /// The time zones to choose from (read once: zone.tab and the tz database do not change while Settings is open).
     pub catalog: std::sync::Arc<yggdrasil_tzpicker::Catalog>,
 }
@@ -1763,7 +1765,7 @@ pub fn time() -> Time {
     static CATALOG: std::sync::OnceLock<std::sync::Arc<yggdrasil_tzpicker::Catalog>> = std::sync::OnceLock::new();
     let catalog = CATALOG.get_or_init(|| std::sync::Arc::new(yggdrasil_tzpicker::Catalog::system(&timezone))).clone();
     let autozone = run("systemctl", &["--user", "is-enabled", "yggdrasil-autozone.timer"]).is_some_and(|s| s.trim() == "enabled");
-    Time { timezone, ntp, autozone, catalog }
+    Time { timezone, ntp, autozone, weather: crate::weather_ui::load(), catalog }
 }
 
 // ---------------------------------------------------------------- Apps (the operating system's optional software)

@@ -128,6 +128,23 @@ fn what_is_ticked_is_installed_in_turn() {
     assert_eq!(TERMINAL.take(), [format!("{first}sudo pacman -S --needed vlc; yay -S --needed unknown-bin")], "once");
 }
 
+/// An app with a caution is asked about, and until that is answered nothing else that waits goes on.
+#[test]
+fn a_caution_in_the_list_is_asked_about_before_the_rest_goes_on() {
+    let ctx = egui::Context::default();
+    let mut app = opened(a_list(), Installed::default());
+    (app.apps[0].caution, app.apps[3].caution) = ("One thing.".into(), "Another.".into());
+    click(&ctx, &mut app, "Install 5");
+    assert_eq!(app.cautions, ["painter", "companion"]);
+    app.bring_the_rest(&ctx);
+    assert!(app.jobs.is_empty() && TERMINAL.with_borrow(Vec::is_empty));
+    assert_eq!(app.carry.add_ons, ["cards"], "its app may still come");
+    app.cautions.clear();
+    app.bring_the_rest(&ctx);
+    assert!(app.carry.add_ons.is_empty() && app.jobs.is_empty());
+    assert_eq!(TERMINAL.take().len(), 1);
+}
+
 #[test]
 fn an_add_on_is_forgotten_when_its_app_was_not_installed() {
     let ctx = egui::Context::default();

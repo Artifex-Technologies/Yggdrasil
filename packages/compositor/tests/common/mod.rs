@@ -735,7 +735,9 @@ impl Client {
         let qh = queue.handle();
         let compositor: WlCompositor = globals.bind(&qh, 4..=6, ()).expect("wl_compositor");
         let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
-        let layer_shell: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).expect("wlr-layer-shell");
+        // (a sandboxed program is not offered it: guests.rs, security.rs)
+        let layer_shell: ZwlrLayerShellV1 =
+            globals.bind(&qh, 1..=4, ()).unwrap_or_else(|_| ZwlrLayerShellV1::inert(conn.backend().downgrade()));
         let wm_base: XdgWmBase = globals.bind(&qh, 1..=5, ()).expect("xdg-shell");
         let fractional: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, ()).expect("fractional scale");
         let xdg_mgr: ZxdgOutputManagerV1 = globals.bind(&qh, 1..=3, ()).expect("xdg-output");
