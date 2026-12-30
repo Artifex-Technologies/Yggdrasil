@@ -212,6 +212,11 @@ impl Manual {
         out
     }
 
+    /// The file system that / gets.
+    pub fn root_format(&self) -> Option<&str> {
+        self.uses.iter().find(|(_, u)| u.mount == "/").and_then(|(_, u)| u.format.as_deref())
+    }
+
     /// The parts of the install plan that describe the disk (mode "manual").
     pub fn plan(&self, parts: &[Part]) -> serde_json::Value {
         let kind = |key: &str| match self.use_of(key).map(|u| u.mount.as_str()) {

@@ -9,11 +9,14 @@
 //!   Corsair fan controller is not a Corsair keyboard, and a HyperX mouse (HP's vendor id) is not an HP printer.
 //! - `chosen_if_machine`: what the computer is (Hardware::matches): one rule, or a list of rules of which any one will do.
 //!
+//! And it is offered only where the system has what it `needs` (`useful`).
+//!
 //! Everything here reads files and answers; nothing runs a program.
 
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use yggdrasil_conf::needs::{self, Need};
 
 /// A USB device plugged in: its ids (lowercase hex) and the kinds of device its interfaces say it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -200,6 +203,20 @@ pub fn wanted(e: &Value, hw: &Hardware, exists: &dyn Fn(&str) -> bool) -> bool {
     hw.plugged(&e["chosen_if_usb"], e["usb_kind"].as_str()) || hw.matches_any(&e["chosen_if_machine"], exists)
 }
 
+/// What an entry `needs`, a list of words, for it to be of any use (yggdrasil_conf::needs). None: it says something that is not known here,
+/// or no list, and is not offered anywhere.
+pub fn needs(e: &Value) -> Option<Vec<Need>> {
+    match e.get("needs") {
+        None => Some(vec![]),
+        Some(words) => needs::read(words.as_array()?.iter().map(Value::as_str)),
+    }
+}
+
+/// An entry has all that it `needs`; `have` answers for the system it goes into.
+pub fn useful(e: &Value, have: &dyn Fn(Need) -> bool) -> bool {
+    needs(e).is_some_and(|all| all.into_iter().all(have))
+}
+
 /// The OS's components (its `components` file: `{"components": [{"id", "packages", "aur", "pkgbuild"}, ...]}`): each id with every
 /// package it installs, as Agora counts them.
 pub fn component_packages(text: &str) -> Vec<(String, Vec<String>)> {
@@ -247,14 +264,22 @@ pub struct Offer {
     pub components: Vec<String>,
 }
 
-/// What to offer now: the entries this computer asks for (wanted) whose components are known and not all installed. Left out:
-/// the ids in `leave` (said no to, or offered already), and components in `pending` (the OS installs those by itself at the
-/// first login; an entry with nothing else missing is left to it). In the list's order.
+/// What the entries are matched with.
+pub struct Computer<'a> {
+    pub hw: &'a Hardware,
+    /// A path is there.
+    pub exists: &'a dyn Fn(&str) -> bool,
+    /// The system has what an entry `needs`.
+    pub have: &'a dyn Fn(Need) -> bool,
+}
+
+/// What to offer now: the entries this computer asks for (wanted) that are of use on it (useful), whose components are known and not
+/// all installed. Left out: the ids in `leave` (said no to, or offered already), and components in `pending` (the OS installs those by
+/// itself at the first login; an entry with nothing else missing is left to it). In the list's order.
 pub fn offers(
     extras: &str,
     comps: &[(String, Vec<String>)],
-    hw: &Hardware,
-    exists: &dyn Fn(&str) -> bool,
+    on: &Computer,
     installed: &HashSet<String>,
     leave: &HashSet<String>,
     pending: &HashSet<String>,
@@ -264,7 +289,7 @@ pub fn offers(
     list.iter()
         .filter_map(|e| {
             let id = e["id"].as_str()?.to_string();
-            if leave.contains(&id) || !wanted(e, hw, exists) {
+            if leave.contains(&id) || !wanted(e, on.hw, on.exists) || !useful(e, on.have) {
                 return None;
             }
             let ids: Vec<String> = e["components"].as_array()?.iter().filter_map(|c| c.as_str().map(str::to_string)).collect();
@@ -588,7 +613,8 @@ mod tests {
         let none = HashSet::new();
         let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<String>>();
         let ids = |o: Vec<Offer>| o.into_iter().map(|o| (o.id, o.components)).collect::<Vec<_>>();
-        let got = offers(&list, &c, &hw, &|_| false, &none, &none, &none);
+        let on = Computer { hw: &hw, exists: &|_| false, have: &|_| false };
+        let got = offers(&list, &c, &on, &none, &none, &none);
         assert_eq!(got[0], Offer { id: "razer".into(), name: "Razer".into(), note: String::new(), components: vec!["razer".into()] });
         assert_eq!(
             ids(got),
@@ -601,12 +627,49 @@ mod tests {
             "in the list's order; Sarina is not the hardware's business"
         );
         let installed = set(&["ckb-next", "piper"]);
-        let got = offers(&list, &c, &hw, &|_| false, &installed, &set(&["thermald"]), &set(&["razer"]));
+        let got = offers(&list, &c, &on, &installed, &set(&["thermald"]), &set(&["razer"]));
         assert!(got.is_empty(), "installed, said no to, or the first login's: {got:?}");
         let fp = Hardware { usb: vec![Usb::new("06cb", "00fc", &[])], ..Default::default() };
-        assert!(offers(&list, &c, &fp, &|_| false, &none, &none, &none).is_empty(), "no recipe for the component: nothing to offer");
-        assert!(offers("{}", &c, &hw, &|_| false, &none, &none, &none).is_empty());
-        assert!(offers("not json", &c, &hw, &|_| false, &none, &none, &none).is_empty());
+        assert!(
+            offers(&list, &c, &Computer { hw: &fp, ..on }, &none, &none, &none).is_empty(),
+            "no recipe for the component: nothing to offer"
+        );
+        assert!(offers("{}", &c, &on, &none, &none, &none).is_empty());
+        assert!(offers("not json", &c, &on, &none, &none, &none).is_empty());
+    }
+
+    /// A fingerprint opens nothing without Secure Boot and an encrypted disk: the reader's software is offered where both are.
+    #[test]
+    fn what_a_part_needs_is_asked_of_the_system() {
+        let hw = Hardware { usb: vec![Usb::new("06cb", "00fc", &[])], ..Default::default() };
+        let comps = [("fingerprint".to_string(), vec!["fprintd".to_string()])];
+        let none = HashSet::new();
+        let offered = |needs: Option<Value>, have: &dyn Fn(Need) -> bool| {
+            let mut e = json!({"id": "fingerprint", "components": ["fingerprint"], "chosen_if_usb": ["06cb:00fc"]});
+            if let Some(needs) = needs {
+                e["needs"] = needs;
+            }
+            let list = json!({"extras": [e]}).to_string();
+            !offers(&list, &comps, &Computer { hw: &hw, exists: &|_| false, have }, &none, &none, &none).is_empty()
+        };
+        let both = || Some(json!(["secure-boot", "encryption"]));
+        assert!(offered(both(), &|_| true));
+        assert!(
+            !offered(both(), &|n| n == Need::SecureBoot) && !offered(both(), &|n| n == Need::Encryption) && !offered(both(), &|_| false)
+        );
+        assert!(offered(Some(json!(["encryption"])), &|n| n == Need::Encryption), "only what it says");
+        assert!(offered(None, &|_| false) && offered(Some(json!([])), &|_| false), "it needs nothing");
+        for odd in [
+            json!(["secure-boot", "tpm"]),
+            json!(["Encryption"]),
+            json!([5]),
+            json!("encryption"),
+            json!({"encryption": true}),
+            json!(true),
+            json!(null),
+        ] {
+            assert!(!offered(Some(odd.clone()), &|_| true), "{odd}: not known here, so not offered");
+        }
     }
 
     #[test]

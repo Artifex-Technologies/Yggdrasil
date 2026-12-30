@@ -14,6 +14,7 @@ use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
 use crate::secure_boot::{self, Decision};
 use crate::sys::{Job, Output, System};
 use crate::timing::{self, Timing};
+use yggdrasil_conf::needs::Need;
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
 /// the rest (`READY` between them); the account and the apps come in step 8. Step 7 also puts the boot loader on the EFI
@@ -1921,6 +1922,37 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// The plan without the chosen optional parts that need something this system does not get (`needs` in the OS's list). The window
+    /// leaves out what it can tell, but another system's boot loader on the EFI partition, which keeps Secure Boot from being set up,
+    /// is only seen here: the person chose the part then, so its absence is a warning for the last page.
+    fn without_useless_parts(&mut self, mut p: Py, secure_boot: bool, encrypted: bool) -> R<Py> {
+        let Some(chosen) = p.at("extras").as_list().map(<[Py]>::to_vec) else { return Ok(p) };
+        let parts = catalog::entries(self.os.extras_file.as_deref(), "extras");
+        let mut kept = vec![];
+        for id in chosen {
+            let part = parts.iter().find(|e| id.as_str() == Some(&catalog::id(e)));
+            let missing = match part.map(catalog::needs) {
+                None => None,
+                Some(None) => Some("something this installer does not know"),
+                Some(Some(needs)) => needs.into_iter().find_map(|need| match need {
+                    Need::SecureBoot => (!secure_boot).then_some("Secure Boot, which this install does not set up"),
+                    Need::Encryption => (!encrypted).then_some("an encrypted disk"),
+                }),
+            };
+            match (part, missing) {
+                (Some(part), Some(missing)) => {
+                    let name = part.at("name").as_str().or(id.as_str()).unwrap_or_default();
+                    self.say("WARN", &format!("{name} was not installed: it needs {missing}"))?;
+                }
+                _ => kept.push(id),
+            }
+        }
+        if let Py::Dict(plan) = &mut p {
+            plan.insert("extras".into(), Py::List(kept));
+        }
+        Ok(p)
+    }
+
     /// The optional parts of the medium that were not chosen, out of the new system; the plan for the chosen ones.
     fn remove_other_parts(&mut self, p: &Py) -> R<Option<(crate::pyjson::Dict, catalog::ExtrasPlan)>> {
         let Some(chosen) = p.get("extras") else {
@@ -2167,10 +2199,6 @@ fi
         if !self.os.secure_boot {
             return Ok(false);
         }
-        let state = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
-        let tpm2 = secure_boot::tpm2(std::path::Path::new(&self.host.tpm));
-        let sbctl = py::exists(&self.t("/usr/bin/sbctl"));
-        let keys = yggdrasil_conf::secure_boot::own_keys(std::path::Path::new(&self.t("/")));
         // the OS's own folder there is GRUB's (grub-install writes it again); systemd-boot never writes it, so on systemd-boot it
         // is an earlier install's GRUB, whose system may still be there, and counts as another system's
         let ours = match self.os.boot_loader {
@@ -2178,20 +2206,9 @@ fi
             Loader::SystemdBoot => String::new(),
         };
         let others = secure_boot::other_loaders(std::path::Path::new(&self.t(&format!("{}/EFI", self.layout.esp))), &ours);
-        // sbctl set up another way by the image (a configuration file, or the old /usr/share/secureboot folder): its files are
-        // elsewhere
-        let configured = secure_boot::SBCTL_CONFIG.iter().any(|p| py::lexists(&self.t(p)));
-        let found = secure_boot::Found {
-            state,
-            loader: self.os.boot_loader,
-            tpm2,
-            sbctl_present: sbctl,
-            keys_in_image: keys,
-            sbctl_configured: configured,
-            others: &others,
-            encrypted,
-        };
-        match secure_boot::decide(&found) {
+        let path = std::path::Path::new;
+        let here = secure_boot::Here::read(path(&self.t("/")), path(&self.host.efi), path(&self.host.tpm));
+        match here.decide(self.os.boot_loader, &others, encrypted) {
             Decision::SetUp => {
                 let how = match self.os.boot_loader {
                     Loader::Grub => "GRUB built for it, the boot files signed",
@@ -2618,7 +2635,8 @@ fi
         let esp_formatted = work.esp_formatted();
         let secure_boot = self.new_system(p, &work, None)?;
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
-        let p = &rest(self, &mut |me| me.updates_before_the_click(p, &work, secure_boot))?;
+        let p = rest(self, &mut |me| me.updates_before_the_click(p, &work, secure_boot))?;
+        let p = &self.without_useless_parts(p, secure_boot, encrypted)?;
         self.end_updates();
         // (it has begun already when the click came while the updates went in)
         if self.progress.is_none() {

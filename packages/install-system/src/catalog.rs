@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use crate::py::{decode, universal};
 use crate::pyjson::{loads, Dict, Py, OTHER_NESTING};
+use yggdrasil_conf::needs::{self, Need};
 
 /// The keys that make a browser the default (as /etc/xdg/mimeapps.list sets them).
 pub const BROWSER_MIME: [&str; 6] = [
@@ -158,6 +159,15 @@ pub fn base_packages(path: Option<&str>) -> HashSet<String> {
 /// A component's name for messages (its id when it has none in text).
 pub fn component_name(comps: &Dict, cid: &str) -> String {
     comps.get(cid).and_then(|c| c.at("name").as_str()).unwrap_or(cid).to_string()
+}
+
+/// What an optional part `needs` of the new system (yggdrasil_conf::needs). None: something that is not known here, or no list of words;
+/// such a part is not installed anywhere.
+pub fn needs(e: &Py) -> Option<Vec<Need>> {
+    match e.get("needs") {
+        None => Some(vec![]),
+        Some(words) => needs::read(words.as_list()?.iter().map(Py::as_str)),
+    }
 }
 
 /// What choosing optional parts means for the new system.

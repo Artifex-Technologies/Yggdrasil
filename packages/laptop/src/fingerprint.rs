@@ -133,42 +133,13 @@ impl Trust {
 
     pub fn here() -> Trust {
         let efivars = Path::new(yggdrasil_conf::secure_boot::EFIVARS);
-        Trust::of(Path::new("/"), efivars, root_encrypted(Path::new("/proc/self/mountinfo"), Path::new("/sys/class/block")))
+        Trust::of(Path::new("/"), efivars, yggdrasil_conf::encryption::root_encrypted(Path::new("/")))
     }
 
     fn of(root: &Path, efivars: &Path, encrypted: bool) -> Trust {
         use yggdrasil_conf::secure_boot::{keys_enrolled, on};
         Trust { secure_boot: on(efivars), keys_enrolled: keys_enrolled(root, efivars), encrypted }
     }
-}
-
-/// The block device the root file system is on (`/dev/nvme0n1p2`, `/dev/mapper/root`), from mountinfo's source field.
-pub fn root_source(mountinfo: &str) -> Option<String> {
-    mountinfo.lines().find_map(|l| {
-        let (left, right) = l.split_once(" - ")?;
-        (left.split_whitespace().nth(4)? == "/").then(|| right.split_whitespace().nth(1).map(str::to_string)).flatten()
-    })
-}
-
-/// Whether block device `name` (as /sys/class/block lists it: nvme0n1p2, dm-0) is, or sits on, an encrypted (LUKS, dm-crypt)
-/// device: a device-mapper device whose uuid starts with CRYPT-, here or below it (LVM on LUKS, and so on).
-pub fn encrypted_in(sys_block: &Path, name: &str, depth: u8) -> bool {
-    let dir = sys_block.join(name);
-    if std::fs::read_to_string(dir.join("dm/uuid")).is_ok_and(|u| u.starts_with("CRYPT-")) {
-        return true;
-    }
-    depth < 8
-        && std::fs::read_dir(dir.join("slaves"))
-            .map(|rd| rd.flatten().any(|e| encrypted_in(sys_block, &e.file_name().to_string_lossy(), depth + 1)))
-            .unwrap_or(false)
-}
-
-fn root_encrypted(mountinfo: &Path, sys_block: &Path) -> bool {
-    let Some(src) = std::fs::read_to_string(mountinfo).ok().and_then(|m| root_source(&m)) else { return false };
-    // /dev/mapper/root is a link to /dev/dm-0; its last part is the name /sys/class/block uses
-    let real = std::fs::canonicalize(&src).unwrap_or_else(|_| src.clone().into());
-    let Some(name) = real.file_name().map(|n| n.to_string_lossy().into_owned()) else { return false };
-    encrypted_in(sys_block, &name, 0)
 }
 
 /// What Settings shows (`fingerprint json`).
@@ -294,30 +265,6 @@ pub fn words(result: &str) -> &'static str {
 mod tests {
     #[test]
     fn a_finger_waits_for_secure_boot_and_an_encrypted_disk() {
-        let mi = "24 1 0:22 /@ / rw,relatime shared:1 - btrfs /dev/mapper/root rw\n25 24 0:23 / /boot rw - vfat /dev/nvme0n1p1 rw\n";
-        assert_eq!(root_source(mi).as_deref(), Some("/dev/mapper/root"));
-        // dm-1 (LVM) on dm-0 (LUKS) on nvme0n1p2; and a plain partition
-        let root = std::env::temp_dir().join(format!("ygg-fp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for (dev, uuid, slave) in [
-            ("dm-1", Some("LVM-abc"), Some("dm-0")),
-            ("dm-0", Some("CRYPT-LUKS2-xyz"), Some("nvme0n1p2")),
-            ("nvme0n1p2", None, None),
-            ("sda1", None, None),
-        ] {
-            std::fs::create_dir_all(root.join(dev).join("slaves")).unwrap();
-            if let Some(u) = uuid {
-                std::fs::create_dir_all(root.join(dev).join("dm")).unwrap();
-                std::fs::write(root.join(dev).join("dm/uuid"), u).unwrap();
-            }
-            if let Some(s) = slave {
-                std::fs::create_dir_all(root.join(dev).join("slaves").join(s)).unwrap();
-            }
-        }
-        assert!(encrypted_in(&root, "dm-1", 0), "LVM on LUKS");
-        assert!(encrypted_in(&root, "dm-0", 0));
-        assert!(!encrypted_in(&root, "sda1", 0), "a plain partition");
-        std::fs::remove_dir_all(&root).unwrap();
         let t = Trust { secure_boot: false, keys_enrolled: Some(true), encrypted: false };
         assert!(!t.ok() && t.why_not().contains("Secure Boot") && t.why_not().contains("encrypted"));
         assert!(Trust { secure_boot: true, keys_enrolled: None, encrypted: true }.ok(), "with Secure Boot on nothing else is asked");

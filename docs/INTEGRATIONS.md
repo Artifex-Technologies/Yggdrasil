@@ -103,7 +103,7 @@ through AGORA_SUDO asks every time.
 
 With `devices`, the installed system offers device software by itself (packages/device-offers/README.md): when it comes online,
 when a USB device is plugged in and at sign-in, the entries whose `chosen_if_usb` / `usb_kind` / `chosen_if_machine` match this
-computer and whose components are not installed are offered in one notification (Install, through `component install ID...` and
+computer, whose `needs` this system meets ([CONTRACTS.md](CONTRACTS.md)) and whose components are not installed are offered in one notification (Install, through `component install ID...` and
 AGORA_SUDO; or Don't ask again). Components in the `first_login` list are left to the OS. The list is the installer's own file, so
 the devices are named in one place.
 

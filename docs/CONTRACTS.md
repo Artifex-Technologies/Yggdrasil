@@ -27,6 +27,14 @@ controller). An entry may also say `chosen_if_cmdline`, a word on the live syste
 Yggdrasil ticks nothing by it. Used by: Labyrinth OS's `accessibility` entry (`accessibility=on`, its boot entry with speech).
 `chosen_if_language`, a list of language codes, ticks an entry in the installer while the language or the keyboard chosen there is
 one of them; the device offers and an older Yggdrasil ignore it. Used by: Labyrinth OS's `east-asian-fonts` entry.
+An entry may say what it `needs` to be of any use, a list of words that must all hold: `secure-boot` (in the installer: this
+install is going to set Secure Boot up, as decided before the boot loader is installed, and a set-up that fails after that does not
+take the part out again; on the installed system: Secure Boot is on, no matter whose keys the firmware holds, or the firmware
+holds the key that the install signed with and it has only to be switched on)
+and `encryption` (the system disk is encrypted). Where one does not hold, the installer does not show the entry, its install program
+does not install it, and the device offers do not offer it. A word that is not known, or anything but a list of words, never holds.
+An older Yggdrasil ignores the key and offers the entry everywhere, so a package whose list uses it has to depend on a
+Yggdrasil that knows it. Used by: Labyrinth OS's `fingerprint` entry.
 
 A component with the id `east-asian-fonts` in the packages integration's `components` file is a font for Japanese, Chinese and
 Korean: Settings > Appearance > Fonts offers it by the name and description it has there, and removes it again. A

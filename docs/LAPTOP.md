@@ -42,7 +42,7 @@ tests), not on a laptop.
 ## Fingerprint reader
 
 fprintd and libfprint are an online component (Agora's "Fingerprint reader"; an OS's installer can offer it, ticked when a
-reader libfprint supports is plugged in). Until Secure Boot is on and the system disk is encrypted, a finger cannot be added
+reader libfprint supports is plugged in, and with `needs` in the OS's list only where the reader can be used). Until Secure Boot is on and the system disk is encrypted, a finger cannot be added
 and sudo cannot take one; Settings says which is missing. It says to wait for Secure Boot only on a system that starts with
 it on: the install signed its boot files, and the firmware holds the certificate they are signed with
 (`yggdrasil_conf::secure_boot::keys_enrolled`, no root needed; docs/INSTALLER.md, "Secure Boot"). On every other system
