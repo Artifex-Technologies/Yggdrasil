@@ -125,6 +125,7 @@ pub(crate) mod tests {
             icon_url: String::new(),
             recommends: vec![],
             addon_of: String::new(),
+            caution: String::new(),
         }
     }
 
