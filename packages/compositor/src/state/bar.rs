@@ -19,9 +19,24 @@ pub const STRIP_H: i32 = crate::deco::PILL_H + 12;
 struct BarLook(Id);
 
 impl App {
-    /// Where a window's controls are (top right until its strip has been looked at).
+    /// Where a window's controls are (the corner on their side until its strip has been looked at).
     pub(super) fn controls_place(&self, w: &Window) -> Place {
-        surface_of(w).and_then(|s| self.corners.get(&s).map(|c| c.place)).unwrap_or(Place::Right)
+        surface_of(w).and_then(|s| self.corners.get(&s).map(|c| c.place)).unwrap_or(Place::Chosen)
+    }
+
+    /// Whether controls at `place` are at the window's left.
+    pub(super) fn controls_at_left(&self, place: Place) -> bool {
+        (self.look.side == yggdrasil_conf::ButtonSide::Left) != (place == Place::Other)
+    }
+
+    /// The other side was chosen: every window's controls start there anew, and a bar is there again only when it is needed.
+    pub(super) fn controls_change_sides(&mut self) {
+        self.corners.clear();
+        self.bars.clear();
+        for w in self.space.elements().cloned().collect::<Vec<_>>() {
+            self.apply_bar(&w);
+        }
+        self.wake();
     }
 
     /// The bar a window should have: `BAR_H` when its controls went to a bar and it is decorated, nothing while full screen.
@@ -114,7 +129,7 @@ impl App {
     pub fn corner_found(&mut self, w: &Window, px: &[u8], stride: usize, (width, height): (usize, usize), scale: f64, now: Instant) {
         let Some(s) = surface_of(w) else { return };
         let g = super::picture_geometry(w);
-        let found = corners::decide(px, stride, width, height, scale, self.look.controls);
+        let found = corners::decide(px, stride, width, height, scale, self.look.controls, self.look.side);
         let Some(c) = self.corners.get_mut(&s) else { return };
         let moved = c.seen(found, (g.size.w, g.size.h), now);
         if let Some(at) = c.next() {

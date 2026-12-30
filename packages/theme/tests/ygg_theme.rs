@@ -377,6 +377,46 @@ fn fonts_gives_the_system_font_to_gtk_and_gnomes_settings() {
     assert_eq!(h.run(&["fonts", "--now"], "0").status.code(), Some(2), "an unknown word is refused");
 }
 
+/// YGG-749: the side of the window buttons (panel.conf) reaches GTK's and GNOME's own settings, both ways, and is written only
+/// where it says something else.
+#[test]
+fn buttons_gives_the_side_to_gtk_and_gnomes_settings() {
+    let h = home();
+    let (g3, g4) = (".config/gtk-3.0/settings.ini", ".config/gtk-4.0/settings.ini");
+    h.write(g3, "[Settings]\ngtk-theme-name=Yggdrasil\ngtk-decoration-layout=:minimize,maximize,close\n");
+    h.write(".config/xsettingsd/xsettingsd.conf", "Net/ThemeName \"Yggdrasil\"\n");
+    // GNOME's setting as this desktop's override has it, kept in a file by the stand-in
+    let kept = h.0.join("button-layout");
+    fs::write(&kept, "'appmenu:minimize,maximize,close'\n").unwrap();
+    let k = kept.display();
+    h.write(
+        "bin/gsettings",
+        &format!("#!/bin/sh\n[ \"$2 $3\" = 'org.gnome.desktop.wm.preferences button-layout' ] || exit 1\nif [ $1 = get ]; then read -r v < '{k}'; echo \"$v\"; else echo \"'$4'\" > '{k}'; echo set >> '{k}.sets'; fi\n"),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(h.0.join("bin/gsettings"), fs::Permissions::from_mode(0o755)).unwrap();
+    let sets = || fs::read_to_string(h.0.join("button-layout.sets")).unwrap_or_default().lines().count();
+    let run = |conf: &str| {
+        h.write(".config/yggdrasil/panel.conf", conf);
+        let r = h.run_on(&["buttons"], "0", &h.0.join("bin"));
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let ini = |f: &str| section(&h.read(f), "[Settings]", "gtk-decoration-layout");
+        (ini(g3), ini(g4), fs::read_to_string(&kept).unwrap())
+    };
+    let (left, right) = ("close,minimize,maximize:", ":minimize,maximize,close");
+    let all = |ini: &str, gnome: &str| (Some(ini.to_string()), Some(ini.to_string()), format!("'{gnome}'\n"));
+    assert_eq!(run("layout = macos\n"), all(left, "close,minimize,maximize:appmenu"));
+    assert!(h.read(".config/xsettingsd/xsettingsd.conf").contains("Gtk/DecorationLayout \"close,minimize,maximize:\""));
+    run("layout = macos\n");
+    assert_eq!(sets(), 1, "the same again is not written");
+    assert_eq!(run("layout = windows\n"), all(right, "appmenu:minimize,maximize,close"));
+    assert_eq!(run("layout = windows\nwindow_buttons = left\n"), all(left, "close,minimize,maximize:appmenu"));
+    // an arrangement of the person's own
+    h.write(g3, "[Settings]\ngtk-decoration-layout=:close\n");
+    fs::write(&kept, "'close:'\n").unwrap();
+    assert_eq!(run("window_buttons = right\n"), (Some(":close".into()), Some(right.into()), "'close:'\n".into()));
+}
+
 /// What `fonts` gives gsettings (a font's name with a space, no quotes) is taken as a string: gsettings itself, on its
 /// in-memory backend (nothing of the computer's settings is read or written), where it and GNOME's schema are installed.
 #[test]
@@ -496,7 +536,9 @@ fn the_window_buttons_are_written_only_when_they_change() {
     h.run(&["buttons"], "0");
     let again = fs::metadata(&at).unwrap();
     assert_eq!((m.ino(), m.mtime_nsec()), (again.ino(), again.mtime_nsec()), "not written again");
-    assert_eq!(fs::read_dir(at.parent().unwrap()).unwrap().count(), 1, "no temporary file left");
+    let mut files: Vec<_> = fs::read_dir(at.parent().unwrap()).unwrap().map(|f| f.unwrap().file_name()).collect();
+    files.sort();
+    assert_eq!(files, ["gtk.css", "settings.ini"], "no temporary file left");
 }
 
 /// A link that leads out of the settings folder is left alone, and so is what it leads to; one inside it is written through.

@@ -1,11 +1,14 @@
 //! Minos draws its own title bar, as Vivaldi and Spotify do: the top strip (menu, theme, status)
-//! doubles as the title bar, with the window buttons at its right end, so there is no separate
+//! doubles as the title bar, with the window buttons at one end, so there is no separate
 //! grey system title bar above it and no frame below. The buttons follow Settings > Appearance > Layout (YGG-346): in the
-//! macOS-style layout macOS traffic lights in the Windows order (minimize, maximize, close); in the Windows-style layout
+//! macOS-style layout macOS traffic lights; in the Windows-style layout
 //! Windows 11's plain buttons (a line, a square, or two squares while maximized, an X) the full height of the strip and in the
-//! window's top right corner. A change of layout reaches open windows at once: `theme::apply_accessibility` reads panel.conf
-//! again when the settings folder changes and hands the layout to `set_layout`, so nothing is read per frame. For the keyboard
-//! and screen readers they come last: Tab goes through the window's own controls first (`window_controls`).
+//! window's corner. They are at the left (close, minimize, maximize) in the macOS-style layout and at the right (minimize,
+//! maximize, close) in the Windows-style one, or on the side chosen there (YGG-749): a strip begins with `strip_start` (a
+//! sidebar, where the window has one, with `sidebar_start`) and ends with `strip_end`, and one of the two draws them. A window
+//! that has only the end keeps them at the right. A change of either reaches open windows at once:
+//! `theme::apply_accessibility` reads panel.conf again when the settings folder changes and hands it on (`follow`), so nothing is read per frame. For the keyboard and screen readers they come last: Tab goes through the
+//! window's own controls first (`window_controls`).
 //!
 //! Without a system frame the window manager offers no edges to resize by, so `resize_edges`
 //! turns the outer few pixels of the window into resize handles.
@@ -14,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::viewport::ResizeDirection;
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, ViewportCommand};
-use yggdrasil_conf::DesktopLayout;
+use yggdrasil_conf::{ButtonSide, DesktopLayout};
 
 use crate::focus;
 use crate::theme::Palette;
@@ -35,6 +38,14 @@ const GLYPH: f32 = 10.0;
 /// How near the window's top and right edges the strip may end (the app's own margin) for its Windows-style buttons to be
 /// moved out onto those edges, into the window's corner as Windows 11 has them.
 const SNAP: f32 = 16.0;
+/// How far from the window's left edge the strip or sidebar may begin for the buttons at the left to go to the edge, so they
+/// are in the same place in every window whatever its own margin.
+const SNAP_LEFT: f32 = 40.0;
+/// Where the traffic lights' room begins from the window's left edge, and what is kept free after buttons at the left.
+const LEFT: f32 = 8.0;
+const AFTER: f32 = 6.0;
+/// How far below the window's top most strips begin.
+const TOP: f32 = 6.0;
 /// Close under the pointer: Windows 11's red, and a little darker while pressed.
 const CLOSE_RED: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
 const CLOSE_RED_PRESSED: Color32 = Color32::from_rgb(0xb0, 0x27, 0x19);
@@ -52,9 +63,33 @@ pub fn layout() -> DesktopLayout {
 }
 
 /// The window buttons follow `layout` (Settings > Appearance > Layout, panel.conf's `layout`); true when that changed, so the
-/// window is drawn again. `theme::apply_accessibility` calls it whenever it reads panel.conf.
-pub fn set_layout(layout: DesktopLayout) -> bool {
+/// window is drawn again.
+fn set_layout(layout: DesktopLayout) -> bool {
     swap_layout(&WINDOWS, layout)
+}
+
+/// The side last read from panel.conf (`set_side`): true for the left.
+static LEFT_SIDE: AtomicBool = AtomicBool::new(false);
+
+/// The side the window buttons are on: the right until `set_side` says otherwise.
+pub fn side() -> ButtonSide {
+    if LEFT_SIDE.load(Ordering::Relaxed) {
+        ButtonSide::Left
+    } else {
+        ButtonSide::Right
+    }
+}
+
+/// The window buttons look and stand as panel.conf says; true when either changed.
+pub fn follow(c: &yggdrasil_conf::PanelConf) -> bool {
+    let changed = [set_layout(c.layout), set_side(c.buttons())];
+    changed.contains(&true)
+}
+
+/// The window buttons go to `side` (panel.conf's `window_buttons`, or its layout's own side); true when that changed.
+fn set_side(side: ButtonSide) -> bool {
+    let left = side == ButtonSide::Left;
+    LEFT_SIDE.swap(left, Ordering::Relaxed) != left
 }
 
 fn swap_layout(cell: &AtomicBool, layout: DesktopLayout) -> bool {
@@ -97,10 +132,85 @@ pub fn drag_area(ui: &mut egui::Ui, width: f32) {
     drag(ui.ctx(), &resp);
 }
 
-/// The end of a window's strip, after what stands at its left: the room to drag the window by, and the window buttons at the right margin.
+/// The beginning of a window's strip: the window buttons, where they are on the left; nothing otherwise.
+pub fn strip_start(ui: &mut egui::Ui, pal: &Palette) {
+    start_at(ui, pal, layout(), side(), None);
+}
+
+/// `strip_start` for this layout and side; `top`: where the buttons' room begins, when not at the strip's own top.
+fn start_at(ui: &mut egui::Ui, pal: &Palette, layout: DesktopLayout, side: ButtonSide, top: Option<f32>) {
+    if side == ButtonSide::Right {
+        return;
+    }
+    let (at, window) = (ui.cursor().left(), ui.ctx().viewport_rect().left());
+    let edge = match layout {
+        DesktopLayout::MacOs => window + LEFT,
+        DesktopLayout::Windows => window,
+    };
+    let left = if at > window + SNAP_LEFT { at } else { edge };
+    let height = height(ui, layout);
+    let (room, _) = ui.allocate_exact_size(vec2((left + width(layout) + AFTER - at).max(0.0), height), Sense::hover());
+    let area = Rect::from_min_size(pos2(left, top.unwrap_or(room.top())), vec2(width(layout), height));
+    place(ui, pal, layout, ButtonSide::Left, area);
+    let pass = ui.ctx().cumulative_pass_nr();
+    ending(ui.ctx(), |e| e.at_left = Some(pass));
+}
+
+/// The top of a sidebar that reaches the window's top left corner: a row with the window buttons and room to drag the window
+/// by, where they are on the left; nothing otherwise.
+pub fn sidebar_start(ui: &mut egui::Ui, pal: &Palette) {
+    if side() == ButtonSide::Left {
+        ui.horizontal(|ui| {
+            // as high in the window as a strip has them, whatever the sidebar's own margin
+            let top = ui.ctx().viewport_rect().top() + TOP;
+            start_at(ui, pal, layout(), side(), Some(top).filter(|t| ui.max_rect().top() <= t + SNAP));
+            drag_area(ui, ui.available_width());
+        });
+    }
+}
+
+/// Whether this frame's strip or sidebar has the buttons at the left already.
+fn at_left(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ending(ctx, |e| e.at_left == Some(pass))
+}
+
+/// The end of a window's strip, after what stands at its left: the room to drag the window by, and the window buttons at the right margin
+/// unless the strip or a sidebar began with them.
 /// (The gap that egui leaves between the two counts too: without it the strip, and with it all of the page, is that much too wide.)
 pub fn strip_end(ui: &mut egui::Ui, pal: &Palette) {
-    end_with(ui, pal, layout());
+    if at_left(ui.ctx()) {
+        drag_area(ui, ui.available_width());
+    } else {
+        end_with(ui, pal, layout());
+    }
+}
+
+/// How much of a strip its end takes for the window buttons: nothing once they are at the left.
+pub fn end_width(ui: &egui::Ui) -> f32 {
+    if at_left(ui.ctx()) {
+        0.0
+    } else {
+        controls_width()
+    }
+}
+
+/// The strip of a dialog that can only be closed: room to drag it by and a red dot on the window buttons' side, `name` to
+/// screen readers. True when it is pressed.
+pub fn dialog_strip(ui: &mut egui::Ui, pal: &Palette, name: &str) -> bool {
+    let left = side() == ButtonSide::Left;
+    let layout = if left { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::right_to_left(egui::Align::Center) };
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), layout, |ui| {
+        let (r, resp) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::click());
+        light(ui, r.center(), 2, resp.hovered());
+        if resp.has_focus() {
+            ui.painter().circle_stroke(r.center(), BUTTON / 2.0 + 2.5, focus::stroke(pal));
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        drag_area(ui, ui.available_width());
+        resp.on_hover_text("Cancel").clicked()
+    })
+    .inner
 }
 
 fn end_with(ui: &mut egui::Ui, pal: &Palette, layout: DesktopLayout) {
@@ -142,8 +252,12 @@ fn width(layout: DesktopLayout) -> f32 {
 /// The strip gives them their room here; they are added by `outline`, at the end of the frame, so that they come last for Tab
 /// (egui's order is the order controls are added in) and in a screen reader's tree. A window that does not end its frames with
 /// `outline` gets them at once.
+///
+/// Nothing in a strip that began with them (`strip_start`).
 pub fn window_controls(ui: &mut egui::Ui, pal: &Palette) {
-    controls_for(ui, pal, layout());
+    if !at_left(ui.ctx()) {
+        controls_for(ui, pal, layout());
+    }
 }
 
 /// The window buttons, with the room their strip gave them.
@@ -152,6 +266,7 @@ struct Controls {
     /// The frame they belong to.
     pass: u64,
     layout: DesktopLayout,
+    side: ButtonSide,
     pal: Palette,
     area: Rect,
     clip: Rect,
@@ -165,6 +280,8 @@ struct Controls {
 struct Ending {
     waiting: Option<Controls>,
     ended: Option<u64>,
+    /// The frame whose strip or sidebar began with them.
+    at_left: Option<u64>,
 }
 
 fn ending<R>(ctx: &egui::Context, change: impl FnOnce(&mut Ending) -> R) -> R {
@@ -172,16 +289,26 @@ fn ending<R>(ctx: &egui::Context, change: impl FnOnce(&mut Ending) -> R) -> R {
     ctx.data_mut(|d| change(d.get_temp_mut_or_default(id)))
 }
 
-fn controls_for(ui: &mut egui::Ui, pal: &Palette, layout: DesktopLayout) {
-    let height = match layout {
+fn height(ui: &egui::Ui, layout: DesktopLayout) -> f32 {
+    match layout {
         DesktopLayout::MacOs => 30.0,
         DesktopLayout::Windows => ui.available_height().max(30.0),
-    };
+    }
+}
+
+fn controls_for(ui: &mut egui::Ui, pal: &Palette, layout: DesktopLayout) {
+    let height = height(ui, layout);
     let (area, _) = ui.allocate_exact_size(vec2(width(layout), height), Sense::hover());
+    place(ui, pal, layout, ButtonSide::Right, area);
+}
+
+/// The buttons in `area`: added by `outline`, or at once in a window that does not end its frames with it.
+fn place(ui: &egui::Ui, pal: &Palette, layout: DesktopLayout, side: ButtonSide, area: Rect) {
     let ctx = ui.ctx();
     let pass = ctx.cumulative_pass_nr();
     let (clip, layer, strip, enabled) = (ui.clip_rect(), ui.layer_id(), ui.scope_id(), ui.is_enabled());
-    let controls = Controls { pass, layout, pal: *pal, area, clip, layer, strip, enabled };
+    let clip = if side == ButtonSide::Left { clip.union(area) } else { clip };
+    let controls = Controls { pass, layout, side, pal: *pal, area, clip, layer, strip, enabled };
     let later = ending(ctx, |e| {
         let later = e.ended.is_some_and(|last| last + 1 >= pass);
         e.waiting = later.then_some(controls);
@@ -212,6 +339,14 @@ fn names(maximized: bool) -> [&'static str; 3] {
     ["Minimize", if maximized { "Restore" } else { "Maximize" }, "Close"]
 }
 
+/// The buttons from left to right (0 minimize, 1 maximize, 2 close): close is always the one in the corner.
+fn order(side: ButtonSide) -> [usize; 3] {
+    match side {
+        ButtonSide::Left => [2, 0, 1],
+        ButtonSide::Right => [0, 1, 2],
+    }
+}
+
 /// What button `i` (minimize, maximize, close) does.
 fn press(ctx: &egui::Context, i: usize) {
     match i {
@@ -235,49 +370,54 @@ fn traffic_lights(ui: &mut egui::Ui, w: &Controls) {
     let hover_group = ui.rect_contains_pointer(w.area);
     let ctx = ui.ctx().clone();
     let tips = names(maximized(&ctx));
-    let colours = [MINIMIZE, MAXIMIZE, CLOSE];
-    for (i, rect) in light_rects(w.area).into_iter().enumerate() {
+    for (i, rect) in order(w.side).into_iter().zip(light_rects(w.area)) {
         let tip = tips[i];
         let resp = ui.interact(rect.expand(3.0), w.strip.with(("window-button", i)), Sense::click()).on_hover_text(tip);
         // a button to screen readers, named as its tooltip
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-        let p = ui.painter();
-        p.circle_filled(rect.center(), BUTTON / 2.0, colours[i]);
-        p.circle_stroke(rect.center(), BUTTON / 2.0, Stroke::new(0.5, Color32::from_black_alpha(60)));
         if resp.has_focus() {
-            p.circle_stroke(rect.center(), BUTTON / 2.0 + 2.5, focus::stroke(&w.pal));
+            ui.painter().circle_stroke(rect.center(), BUTTON / 2.0 + 2.5, focus::stroke(&w.pal));
         }
-        if hover_group {
-            let ink = Stroke::new(1.4, Color32::from_black_alpha(150));
-            let c = rect.center();
-            let r = BUTTON * 0.24;
-            match i {
-                0 => {
-                    p.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], ink);
-                }
-                1 => {
-                    p.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], ink);
-                    p.line_segment([c - vec2(0.0, r), c + vec2(0.0, r)], ink);
-                }
-                _ => {
-                    p.line_segment([c - vec2(r, r), c + vec2(r, r)], ink);
-                    p.line_segment([c + vec2(-r, r), c + vec2(r, -r)], ink);
-                }
-            }
-        }
+        light(ui, rect.center(), i, hover_group);
         if resp.clicked() {
             press(&ctx, i);
         }
     }
 }
 
+/// Traffic light `i` about `c`, with its symbol while the pointer is there.
+fn light(ui: &egui::Ui, c: Pos2, i: usize, symbol: bool) {
+    let p = ui.painter();
+    p.circle_filled(c, BUTTON / 2.0, [MINIMIZE, MAXIMIZE, CLOSE][i]);
+    p.circle_stroke(c, BUTTON / 2.0, Stroke::new(0.5, Color32::from_black_alpha(60)));
+    if !symbol {
+        return;
+    }
+    let ink = Stroke::new(1.4, Color32::from_black_alpha(150));
+    let r = BUTTON * 0.24;
+    match i {
+        0 => {
+            p.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], ink);
+        }
+        1 => {
+            p.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], ink);
+            p.line_segment([c - vec2(0.0, r), c + vec2(0.0, r)], ink);
+        }
+        _ => {
+            p.line_segment([c - vec2(r, r), c + vec2(r, r)], ink);
+            p.line_segment([c + vec2(-r, r), c + vec2(r, -r)], ink);
+        }
+    }
+}
+
 /// The Windows-style buttons' cells for the group's allocation `area` in the window `screen`: side by side, `WIN_BUTTON`
 /// wide, down to the strip's bottom; moved out onto the window's right and top edges when the strip ends within `SNAP` of
-/// them (an app's own margin), so they sit in the corner as Windows 11's do. A strip too long for a narrow window (its last
+/// them (an app's own margin), so they sit in the corner as Windows 11's do. (At the left `strip_start` has put them on that
+/// edge already.) A strip too long for a narrow window (its last
 /// item spacing, or a window near its smallest) never pushes them past the right edge: they stay in the corner, over the
 /// strip's end.
-fn windows_cells(area: Rect, screen: Rect) -> [Rect; 3] {
-    let right = if area.right() >= screen.right() - SNAP { screen.right() } else { area.right() };
+fn windows_cells(area: Rect, screen: Rect, side: ButtonSide) -> [Rect; 3] {
+    let right = if side == ButtonSide::Right && area.right() >= screen.right() - SNAP { screen.right() } else { area.right() };
     let top = if area.top() <= screen.top() + SNAP { screen.top() } else { area.top() };
     let left = right - 3.0 * WIN_BUTTON;
     [0, 1, 2].map(|i| {
@@ -296,12 +436,13 @@ fn hit_rect(cell: Rect, screen: Rect, resizable: bool, touch: bool, radius: f32)
     let side = if touch { TOUCH_EDGE } else { EDGE };
     let mut r = cell;
     r.min.y = r.min.y.max(screen.top() + EDGE + radius);
+    r.min.x = r.min.x.max(screen.left() + side + radius);
     r.max.x = r.max.x.min(screen.right() - side - radius);
     r
 }
 
 /// Whether text in `c` is light, so the palette is a dark one.
-fn light(c: Color32) -> bool {
+fn is_light(c: Color32) -> bool {
     299 * u32::from(c.r()) + 587 * u32::from(c.g()) + 114 * u32::from(c.b()) > 128_000
 }
 
@@ -309,7 +450,7 @@ fn light(c: Color32) -> bool {
 /// palette, white on a dark one) and a little more while pressed; close turns red with a white glyph. The glyph is the
 /// palette's text, dimmed while the window is in the background.
 fn windows_look(close: bool, pal: &Palette, hovered: bool, pressed: bool, focused: bool) -> (Option<Color32>, Color32) {
-    let dark = light(pal.text);
+    let dark = is_light(pal.text);
     let ink = if focused || hovered { pal.text } else { pal.dim };
     let grey = |alpha_dark: u8, alpha_light: u8| {
         if dark {
@@ -356,7 +497,7 @@ fn glyph(i: usize, maximized: bool, center: Pos2, ppp: f32, ink: Color32) -> Vec
     }
 }
 
-/// The Windows-style buttons: plain, the full height of the strip, in the window's top right corner.
+/// The Windows-style buttons: plain, the full height of the strip, in the window's top corner.
 fn windows_buttons(ui: &mut egui::Ui, w: &Controls) {
     let area = w.area;
     let ctx = ui.ctx().clone();
@@ -364,7 +505,7 @@ fn windows_buttons(ui: &mut egui::Ui, w: &Controls) {
     let max = maximized(&ctx);
     let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
     let (touch, focused) = ctx.input(|i| (i.any_touches(), i.focused));
-    let cells = windows_cells(area, screen);
+    let cells = windows_cells(area, screen, w.side);
     // the buttons reach past the strip's own room, onto the window's edges: paint and take the pointer there too
     ui.set_clip_rect(w.clip.union(cells[0].union(cells[2])).intersect(screen));
     // what the buttons moved away from, between the strip's drag area and them, still moves the window
@@ -374,7 +515,7 @@ fn windows_buttons(ui: &mut egui::Ui, w: &Controls) {
         drag(&ctx, &resp);
     }
     let tips = names(max);
-    for (i, cell) in cells.into_iter().enumerate() {
+    for (i, cell) in order(w.side).into_iter().zip(cells) {
         let tip = tips[i];
         let hit = hit_rect(cell, screen, !(max || full), touch, ui.style().interaction.interact_radius);
         let resp = ui.interact(hit, w.strip.with(("window-button", i)), Sense::click()).on_hover_text(tip);
@@ -600,7 +741,7 @@ mod tests {
     /// not end its frames with `outline` still has its buttons.
     #[test]
     fn the_window_buttons_come_last_for_tab_and_show_the_keyboard() {
-        let walk = |layout: DesktopLayout, ends: bool| {
+        let walk = |layout: DesktopLayout, side: ButtonSide, ends: bool| {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let pal = crate::theme::palette(true);
@@ -608,8 +749,11 @@ mod tests {
                 let input = egui::RawInput { screen_rect: Some(SCREEN), events, focused: true, ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
                     ui.horizontal(|ui| {
+                        start_at(ui, &pal, layout, side, None);
                         let _ = ui.button("Menu");
-                        end_with(ui, &pal, layout);
+                        if side == ButtonSide::Right {
+                            end_with(ui, &pal, layout);
+                        }
                     });
                     let _ = ui.button("Next");
                     if ends {
@@ -638,8 +782,10 @@ mod tests {
         };
         let stops = |list: [&str; 5]| list.map(|n| (n.to_string(), usize::from(!["Menu", "Next"].contains(&n)))).to_vec();
         for layout in [DesktopLayout::MacOs, DesktopLayout::Windows] {
-            assert_eq!(walk(layout, true), stops(["Menu", "Next", "Minimize", "Maximize", "Close"]), "{layout:?}");
-            assert_eq!(walk(layout, false), stops(["Menu", "Minimize", "Maximize", "Close", "Next"]), "{layout:?}, without outline");
+            let (left, right) = (ButtonSide::Left, ButtonSide::Right);
+            assert_eq!(walk(layout, right, true), stops(["Menu", "Next", "Minimize", "Maximize", "Close"]), "{layout:?}");
+            assert_eq!(walk(layout, right, false), stops(["Menu", "Minimize", "Maximize", "Close", "Next"]), "{layout:?}, without outline");
+            assert_eq!(walk(layout, left, true), stops(["Menu", "Next", "Close", "Minimize", "Maximize"]), "{layout:?}, at the left");
         }
     }
 
@@ -674,23 +820,30 @@ mod tests {
         let rects = |cells: [Rect; 3]| cells.map(|r| (r.left(), r.top(), r.right(), r.bottom()));
         // 12 points from the right edge and 6 from the top: into the corner, down to the strip's bottom
         let area = Rect::from_min_max(pos2(750.0, 6.0), pos2(888.0, 36.0));
-        assert_eq!(rects(windows_cells(area, SCREEN)), [(762.0, 0.0, 808.0, 36.0), (808.0, 0.0, 854.0, 36.0), (854.0, 0.0, 900.0, 36.0)]);
+        assert_eq!(
+            rects(windows_cells(area, SCREEN, ButtonSide::Right)),
+            [(762.0, 0.0, 808.0, 36.0), (808.0, 0.0, 854.0, 36.0), (854.0, 0.0, 900.0, 36.0)]
+        );
         // further in (a strip lower down, or one with more room after it): where the strip put them
         let area = Rect::from_min_max(pos2(500.0, 100.0), pos2(638.0, 130.0));
         assert_eq!(
-            rects(windows_cells(area, SCREEN)),
+            rects(windows_cells(area, SCREEN, ButtonSide::Right)),
             [(500.0, 100.0, 546.0, 130.0), (546.0, 100.0, 592.0, 130.0), (592.0, 100.0, 638.0, 130.0)]
         );
         let area = Rect::from_min_max(pos2(745.0, 17.0), pos2(883.0, 47.0));
-        assert_eq!(windows_cells(area, SCREEN)[2], area.with_min_x(837.0), "17 points from each edge: left as it is");
+        assert_eq!(windows_cells(area, SCREEN, ButtonSide::Right)[2], area.with_min_x(837.0), "17 points from each edge: left as it is");
         let past = Rect::from_min_max(pos2(766.0, 4.0), pos2(904.0, 34.0));
         assert_eq!(
-            windows_cells(past, SCREEN)[2],
+            windows_cells(past, SCREEN, ButtonSide::Right)[2],
             Rect::from_min_max(pos2(854.0, 0.0), pos2(900.0, 34.0)),
             "4 points past the edge: on it"
         );
         let narrow = Rect::from_min_max(pos2(810.0, 4.0), pos2(948.0, 34.0));
-        assert_eq!(windows_cells(narrow, SCREEN).map(|r| r.left()), [762.0, 808.0, 854.0], "a strip too long: still in the corner");
+        assert_eq!(
+            windows_cells(narrow, SCREEN, ButtonSide::Right).map(|r| r.left()),
+            [762.0, 808.0, 854.0],
+            "a strip too long: still in the corner"
+        );
         // the window's resize edges keep a press while it can be resized: the outer 6 points (22 for a finger) of a corner
         // button, and egui's 5 points of reach around a widget
         let corner = Rect::from_min_max(pos2(854.0, 0.0), pos2(900.0, 36.0));
@@ -732,6 +885,64 @@ mod tests {
         assert!(dragged.contains(&ViewportCommand::StartDrag), "{dragged:?}");
         assert_eq!(named_buttons(win, false), ["Minimize", "Maximize", "Close"]);
         assert_eq!(named_buttons(win, true), ["Minimize", "Restore", "Close"]);
+    }
+
+    /// YGG-749: a strip that begins with the buttons has close in the window's corner, then minimize and maximize; what stands in
+    /// it comes after them and its end draws none. The lights are as far from the window's edge
+    /// whatever the strip's margin; the Windows-style ones are on it.
+    #[test]
+    fn a_strip_that_begins_with_the_buttons_has_them_at_the_left() {
+        use egui::accesskit::Role::Button;
+        let pal = crate::theme::palette(true);
+        let draw = |ctx: &egui::Context, layout: DesktopLayout, margin: i8, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(SCREEN), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let margin = egui::Margin { left: margin, right: 12, top: 6, bottom: 0 };
+                egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        start_at(ui, &pal, layout, ButtonSide::Left, None);
+                        let _ = ui.button("Menu");
+                        assert_eq!(end_width(ui), 0.0);
+                        strip_end(ui, &pal);
+                    });
+                });
+                outline(ui.ctx(), &pal);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        for (layout, close, minimize, maximize) in [(DesktopLayout::MacOs, 19.5, 40.5, 61.5), (DesktopLayout::Windows, 23.0, 69.0, 115.0)] {
+            for margin in [8, 28] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                draw(&ctx, layout, margin, vec![]);
+                let nodes = draw(&ctx, layout, margin, vec![]).platform_output.accesskit_update.unwrap().nodes;
+                assert_eq!(nodes.iter().filter(|(_, n)| n.role() == Button).count(), 4, "{layout:?}: each once");
+                let menu = nodes.iter().find(|(_, n)| n.label() == Some("Menu")).unwrap().1.bounds().unwrap();
+                let end = if layout == DesktopLayout::MacOs { 73.0 } else { 138.0 };
+                assert!(menu.x0 >= end + 6.0 && menu.x0 < end + 20.0, "{layout:?}, {margin}: the menu at {}", menu.x0);
+                let click = |x: f32| {
+                    let at = pos2(x, 21.0);
+                    let mut asked = vec![];
+                    for events in [vec![egui::Event::PointerMoved(at)], vec![button(at, true)], vec![button(at, false)]] {
+                        asked.extend(draw(&ctx, layout, margin, events).viewport_output[&egui::ViewportId::ROOT].commands.clone());
+                    }
+                    asked
+                };
+                assert_eq!(click(close), [ViewportCommand::Close], "{layout:?}, {margin}");
+                assert_eq!(click(minimize), [ViewportCommand::Minimized(true)]);
+                assert_eq!(click(maximize), [ViewportCommand::Maximized(true)]);
+                assert_eq!(click(870.0), [], "nothing at the right");
+            }
+        }
+        // at the right a strip's beginning takes no room
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let at = ui.cursor();
+            start_at(ui, &pal, DesktopLayout::MacOs, ButtonSide::Right, None);
+            assert_eq!((ui.cursor(), end_width(ui)), (at, controls_width()));
+        });
+        out.textures_delta.clear();
     }
 
     /// One picture that sees a press and what the pointer did since: the edge it went down on resizes the window, wherever it is by

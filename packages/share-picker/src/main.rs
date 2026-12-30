@@ -13,7 +13,7 @@
 
 use std::io::Write;
 
-use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, pos2, vec2, Align, CornerRadius, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
 use yggdrasil_ui::{chrome, focus, theme};
 use yggdrasil_wm::Screen;
 
@@ -170,13 +170,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 26, right: 26, top: 6, bottom: 20 }))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    chrome::drag_area(ui, ui.available_width() - 26.0);
-                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::click());
-                    ui.painter().circle_filled(r.center(), 6.5, Color32::from_rgb(255, 95, 87));
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close window"));
-                    cancel |= resp.on_hover_text("Cancel").clicked();
-                });
+                cancel |= chrome::dialog_strip(ui, &pal, "Close window");
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     screen_icon(ui, &pal, 48.0);

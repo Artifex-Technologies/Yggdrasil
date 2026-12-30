@@ -1,18 +1,19 @@
-//! Where a decorated window's controls go (YGG-225). The buttons sit in the window's top right corner, over the program's
-//! own picture, which suits a program with a menu or tool bar whose right end is empty (most Qt programs). A program with its
+//! Where a decorated window's controls go (YGG-225). The buttons sit in the window's top corner on the chosen side (Settings >
+//! Appearance > Layout > Window buttons), over the program's
+//! own picture, which suits a program whose menu or tool bar is empty there. A program with its
 //! own buttons there (Spotify's bell, friends and profile; pdfcraft's tools) had them covered. So the compositor looks at the
-//! window's top strip: the top right corner when it is calm (one colour, nothing drawn on it), else the top left when that is,
-//! else a bar of its own above the program's picture, in the colour of the program's top strip, with the buttons at its right
+//! window's top strip: the chosen corner when it is calm (one colour, nothing drawn on it), else the other one when that is,
+//! else a bar of its own above the program's picture, in the colour of the program's top strip, with the buttons at its chosen
 //! end (the owner's choice, 2026-12-01: never a "free spot" somewhere along the edge).
 //!
 //! The strip is looked at a moment after the window first shows, twice more while its program fills it in, and again after its
-//! size changes or the layout changes the controls' size (Settings > Appearance > Layout: the Windows-style ones are wider). A window only ever moves on (top right, then top left, then the bar), so its controls never jump back and
+//! size changes or the layout changes the controls' size (Settings > Appearance > Layout: the Windows-style ones are wider). A window only ever moves on (the chosen corner, the other one, then the bar) until another side is chosen, so its controls never jump back and
 //! forth while its program redraws. The bar is part of the window from then on: placing, maximizing and snapping work on the
 //! bar and the picture together, and the program is given the height less the bar (state.rs: `window_geometry`, `sent_size`).
 
 use std::time::{Duration, Instant};
 
-use yggdrasil_conf::DesktopLayout;
+use yggdrasil_conf::{ButtonSide, DesktopLayout};
 
 use crate::deco::{self, MARGIN_Y, PILL_H};
 
@@ -28,8 +29,11 @@ const AROUND: i32 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
-    Right,
-    Left,
+    /// The top corner on the chosen side.
+    Chosen,
+    /// The other top corner.
+    Other,
+    /// The chosen end of a bar above the picture.
     Bar,
 }
 
@@ -51,7 +55,7 @@ const FIRST: Duration = Duration::from_millis(400);
 
 impl Corner {
     pub fn new(now: Instant) -> Corner {
-        Corner { place: Place::Right, color: [0, 0, 0], checked: None, due: Some(now + FIRST), looks: 0 }
+        Corner { place: Place::Chosen, color: [0, 0, 0], checked: None, due: Some(now + FIRST), looks: 0 }
     }
 
     /// Whether the window (now `size`) should be looked at now: when it is due, or its size changed since the last look (a
@@ -129,9 +133,17 @@ pub fn calm(px: &[u8], stride: usize, (x, y, w, h): (usize, usize, usize, usize)
 }
 
 /// Where the controls of a window can go, from its top strip (`px`, `width` x `height` pixels at `scale`, B G R X): the top
-/// right corner when it is calm, else the top left, else a bar; with the calm corner's main colour, or for a bar the colour of
+/// corner on their `side` when it is calm, else the other, else a bar; with the calm corner's main colour, or for a bar the colour of
 /// the strip's first pixel (its top left, the program's own background there). The controls are as the `layout` draws them.
-pub fn decide(px: &[u8], stride: usize, width: usize, height: usize, scale: f64, layout: DesktopLayout) -> (Place, [u8; 3]) {
+pub fn decide(
+    px: &[u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+    scale: f64,
+    layout: DesktopLayout,
+    side: ButtonSide,
+) -> (Place, [u8; 3]) {
     let p = |v: i32| ((v as f64) * scale).round() as usize;
     let (pill_w, margin) = (deco::width(layout), deco::margin_x(layout));
     // the pill's own rectangle with AROUND pixels of room on its sides and below it
@@ -144,11 +156,12 @@ pub fn decide(px: &[u8], stride: usize, width: usize, height: usize, scale: f64,
     let rx = (width + around).saturating_sub(p(margin) + p(pill_w) + around);
     let right = (rx, top, w.min(width - rx), h);
     let left = (p(margin).saturating_sub(around), top, w.min(width), h);
-    if let Some(c) = calm(px, stride, right) {
-        return (Place::Right, c);
+    let (chosen, other) = if side == ButtonSide::Left { (left, right) } else { (right, left) };
+    if let Some(c) = calm(px, stride, chosen) {
+        return (Place::Chosen, c);
     }
-    if let Some(c) = calm(px, stride, left) {
-        return (Place::Left, c);
+    if let Some(c) = calm(px, stride, other) {
+        return (Place::Other, c);
     }
     (Place::Bar, first)
 }
@@ -174,20 +187,20 @@ mod tests {
     #[test]
     fn a_calm_corner_keeps_the_controls_top_right() {
         let px = strip(800, 40, [18, 18, 18], &[(20, 10, 16, 16)]);
-        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs), (Place::Right, [18, 18, 18]));
+        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs, ButtonSide::Right), (Place::Chosen, [18, 18, 18]));
     }
 
     #[test]
     fn buttons_in_the_top_right_send_them_top_left_when_that_is_calm() {
         // Spotify-like: a bell, a friends button and an avatar at the right end
         let px = strip(800, 40, [0, 0, 0], &[(700, 8, 18, 18), (730, 8, 18, 18), (764, 6, 24, 24)]);
-        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs).0, Place::Left);
+        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs, ButtonSide::Right).0, Place::Other);
     }
 
     #[test]
     fn buttons_in_both_corners_give_a_bar_in_the_strips_colour() {
         let px = strip(800, 40, [12, 12, 12], &[(12, 8, 18, 18), (40, 8, 18, 18), (740, 8, 20, 20)]);
-        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs), (Place::Bar, [12, 12, 12]));
+        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs, ButtonSide::Right), (Place::Bar, [12, 12, 12]));
     }
 
     /// YGG-346: the Windows-style controls are wider (162 pixels, in the very corner): a program's button 140 pixels in from
@@ -195,26 +208,41 @@ mod tests {
     #[test]
     fn the_wider_windows_style_controls_need_a_wider_calm_corner() {
         let px = strip(800, 40, [18, 18, 18], &[(660, 8, 18, 18)]);
-        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs).0, Place::Right);
-        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::Windows).0, Place::Left);
+        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs, ButtonSide::Right).0, Place::Chosen);
+        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0, DesktopLayout::Windows, ButtonSide::Right).0, Place::Other);
         let calm = strip(800, 40, [240, 240, 240], &[(400, 8, 18, 18)]);
-        assert_eq!(decide(&calm, 800 * 4, 800, 40, 1.0, DesktopLayout::Windows), (Place::Right, [240, 240, 240]));
-        assert_eq!(decide(&calm, 150 * 4, 150, 40, 1.0, DesktopLayout::Windows).0, Place::Bar, "narrower than the controls");
+        assert_eq!(decide(&calm, 800 * 4, 800, 40, 1.0, DesktopLayout::Windows, ButtonSide::Right), (Place::Chosen, [240, 240, 240]));
+        assert_eq!(
+            decide(&calm, 150 * 4, 150, 40, 1.0, DesktopLayout::Windows, ButtonSide::Right).0,
+            Place::Bar,
+            "narrower than the controls"
+        );
+    }
+
+    /// YGG-749: with the buttons at the left it is the left corner first, then the right one, then a bar.
+    #[test]
+    fn at_the_left_the_left_corner_comes_first() {
+        let at = |boxes: &[(usize, usize, usize, usize)]| {
+            decide(&strip(800, 40, [18, 18, 18], boxes), 800 * 4, 800, 40, 1.0, DesktopLayout::MacOs, ButtonSide::Left).0
+        };
+        assert_eq!(at(&[(764, 6, 24, 24)]), Place::Chosen);
+        assert_eq!(at(&[(12, 8, 18, 18)]), Place::Other);
+        assert_eq!(at(&[(12, 8, 18, 18), (764, 6, 24, 24)]), Place::Bar);
     }
 
     #[test]
     fn at_a_larger_scale_the_corners_are_scaled_too() {
         // a button 1.5 times as far in, at 1.5 times the size: still in the corner looked at
         let px = strip(1200, 60, [250, 250, 250], &[(1110, 12, 27, 27)]);
-        assert_eq!(decide(&px, 1200 * 4, 1200, 60, 1.5, DesktopLayout::MacOs).0, Place::Left);
+        assert_eq!(decide(&px, 1200 * 4, 1200, 60, 1.5, DesktopLayout::MacOs, ButtonSide::Right).0, Place::Other);
         let calm_px = strip(1200, 60, [250, 250, 250], &[(500, 12, 27, 27)]);
-        assert_eq!(decide(&calm_px, 1200 * 4, 1200, 60, 1.5, DesktopLayout::MacOs).0, Place::Right);
+        assert_eq!(decide(&calm_px, 1200 * 4, 1200, 60, 1.5, DesktopLayout::MacOs, ButtonSide::Right).0, Place::Chosen);
     }
 
     #[test]
     fn a_strip_too_small_is_never_calm_and_a_rectangle_outside_it_is_refused() {
         let px = strip(60, 10, [0, 0, 0], &[]);
-        assert_eq!(decide(&px, 60 * 4, 60, 10, 1.0, DesktopLayout::MacOs).0, Place::Bar, "narrower than the pill");
+        assert_eq!(decide(&px, 60 * 4, 60, 10, 1.0, DesktopLayout::MacOs, ButtonSide::Right).0, Place::Bar, "narrower than the pill");
         assert_eq!(calm(&px, 60 * 4, (50, 0, 20, 5)), None);
         assert_eq!(calm(&px, 60 * 4, (0, 0, 0, 5)), None);
     }
@@ -226,12 +254,12 @@ mod tests {
         assert!(!c.due((800, 600), t0), "not at once: the program has not drawn yet");
         assert!(c.due((800, 600), t0 + FIRST));
         // the first look: still empty, so top right; then the program draws its buttons
-        assert!(!c.seen((Place::Right, [0, 0, 0]), (800, 600), t0 + FIRST));
+        assert!(!c.seen((Place::Chosen, [0, 0, 0]), (800, 600), t0 + FIRST));
         assert!(c.due((800, 600), t0 + FIRST + AGAIN[0]));
         assert!(c.seen((Place::Bar, [9, 9, 9]), (800, 600), t0 + FIRST + AGAIN[0]));
         assert_eq!((c.place, c.color), (Place::Bar, [9, 9, 9]));
         // a later look that finds a calm corner does not move it back, nor change the bar's colour
-        assert!(!c.seen((Place::Right, [200, 200, 200]), (800, 600), t0 + FIRST + AGAIN[1]));
+        assert!(!c.seen((Place::Chosen, [200, 200, 200]), (800, 600), t0 + FIRST + AGAIN[1]));
         assert_eq!((c.place, c.color), (Place::Bar, [9, 9, 9]));
         // three looks, then none until the size changes
         assert!(!c.due((800, 600), t0 + Duration::from_secs(60)));

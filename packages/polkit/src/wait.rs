@@ -166,7 +166,7 @@ impl eframe::App for Wait {
 
 fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> Option<&'static str> {
     let mut answer = None;
-    if strip(ui) || ui.input(|i| i.key_pressed(Key::Escape)) {
+    if strip(ui, pal) || ui.input(|i| i.key_pressed(Key::Escape)) {
         answer = Some("cancel");
     }
     ui.add_space(4.0);

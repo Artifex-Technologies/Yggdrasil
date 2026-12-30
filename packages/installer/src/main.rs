@@ -3379,8 +3379,12 @@ impl App {
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 28, right: 12, top: 8, bottom: 18 })).show(ui, |ui| {
             ui.horizontal(|ui| {
+                let installing = matches!(self.page, Page::Installing);
+                if !installing {
+                    chrome::strip_start(ui, &pal);
+                }
                 ui.label(RichText::new(format!("Install {}", self.os)).color(pal.dim));
-                if matches!(self.page, Page::Installing) {
+                if installing {
                     chrome::drag_area(ui, ui.available_width());
                 } else {
                     chrome::strip_end(ui, &pal);

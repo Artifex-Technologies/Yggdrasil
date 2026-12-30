@@ -473,6 +473,16 @@ impl App {
     }
 
     fn top(&mut self, ui: &mut egui::Ui, pal: &Palette, asks: &mut Vec<Do>) {
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            if !self.full {
+                chrome::strip_start(ui, pal);
+            }
+            self.top_rest(ui, pal, asks);
+        });
+    }
+
+    /// The top row but for window buttons at its left.
+    fn top_rest(&mut self, ui: &mut egui::Ui, pal: &Palette, asks: &mut Vec<Do>) {
         let whole = ui.max_rect();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if self.full {

@@ -396,7 +396,7 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
 }
 
 /// Text size, reduced motion and high contrast from Settings > Accessibility (panel.conf), and from Settings > Appearance the
-/// colour scheme (`set_scheme`), the window buttons for the layout (`chrome::set_layout`) and the system font
+/// colour scheme (`set_scheme`), the window buttons' look and side (`chrome::follow`) and the system font
 /// (`fonts::refresh`): read at the first frame, then again only when a file in the settings folder is written (an
 /// inotify watch on a thread of its own wakes the window then). Nothing wakes an idle app for it: a once-a-second look kept
 /// every app waking (YGG-17). Call it at the top of every frame of every app; it also names the window for screen readers
@@ -434,7 +434,7 @@ pub fn text_zoom(c: &yggdrasil_conf::PanelConf) -> f32 {
 /// Text size, reduced motion and high contrast from `c`, the window buttons for its layout, the colours of `scheme`, and the system
 /// font.
 fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf, scheme: &str) {
-    if crate::chrome::set_layout(c.layout) {
+    if crate::chrome::follow(c) {
         ctx.request_repaint();
     }
     // (both are set before the look is made again)

@@ -458,8 +458,9 @@ impl eframe::App for Calc {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 10, right: 10, top: 6, bottom: 10 }))
             .show(ui, |ui| {
-                // Top row: the history button, window buttons at the right.
+                // Top row: the window buttons on their side, the history button.
                 ui.horizontal(|ui| {
+                    chrome::strip_start(ui, &pal);
                     if !show_hist_pane && clock_icon(ui, &pal, self.show_history_narrow).clicked() {
                         self.show_history_narrow = !self.show_history_narrow;
                     }

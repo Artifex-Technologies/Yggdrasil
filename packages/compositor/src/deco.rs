@@ -1,19 +1,20 @@
 //! Window controls drawn by the compositor for windows that ask for server-side decoration (Qt programs, for example): no title bar of its
-//! own, only a grip and three buttons (minimize, maximize, close) in the top right corner of the window with no background of their own,
+//! own, only a grip and three buttons (minimize, maximize, close) in a top corner of the window with no background of their own,
 //! level with the program's own menu or tool bar, so the program keeps the whole height of its window and they match whatever it looks like. Programs that draw their own controls
 //! (Minos, Settings, the Marketplace) never get one. Move a window by the grip, or with Super and the left mouse button anywhere on it
 //! (Super and the right button resizes).
 //!
 //! The buttons follow Settings > Appearance > Layout (YGG-346): round ones in macOS's colours in the macOS-style layout, Windows 11's
 //! plain ones in the Windows-style layout (a line, a square or two overlapping ones while maximized, an X; 46 pixels wide each, in the
-//! window's very corner, a faint grey behind the one under the pointer and red behind close), their glyphs dark on a light top strip
-//! and light on a dark one.
+//! window's corner itself, a faint grey behind the one under the pointer and red behind close), their glyphs dark on a light top strip
+//! and light on a dark one. They are on the side chosen there too (YGG-749): at the left close is first, then minimize and
+//! maximize, and the grip last; at the right it is the grip, minimize, maximize and close.
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::utils::Transform;
 use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform as SkTransform};
-use yggdrasil_conf::DesktopLayout;
+use yggdrasil_conf::{ButtonSide, DesktopLayout};
 
 use crate::draw::{fill_circle, Rgba};
 
@@ -59,26 +60,40 @@ pub enum Hit {
     Drag,
 }
 
-/// Where the round buttons are: the centre x, measured from the pill's right edge.
-const BUTTONS: [(Hit, f64); 3] = [(Hit::Close, 14.0), (Hit::Maximize, 36.0), (Hit::Minimize, 58.0)];
+/// The buttons from left to right: close is the one in the corner.
+fn order(side: ButtonSide) -> [Hit; 3] {
+    match side {
+        ButtonSide::Left => [Hit::Close, Hit::Minimize, Hit::Maximize],
+        ButtonSide::Right => [Hit::Minimize, Hit::Maximize, Hit::Close],
+    }
+}
+
+/// The round buttons and the x of their centres.
+fn round(side: ButtonSide) -> [(Hit, f64); 3] {
+    let first = if side == ButtonSide::Left { 14.0 } else { MAC_W as f64 - 58.0 };
+    let [a, b, c] = order(side);
+    [(a, first), (b, first + 22.0), (c, first + 44.0)]
+}
+
+/// Where the Windows-style buttons begin: after the grip, or right in the corner.
+fn cells(side: ButtonSide) -> i32 {
+    if side == ButtonSide::Left {
+        0
+    } else {
+        WIN_GRIP_W
+    }
+}
 
 /// What a point `x` along the controls (`width(layout)` wide) is on.
-pub fn hit(layout: DesktopLayout, x: f64) -> Hit {
+pub fn hit(layout: DesktopLayout, side: ButtonSide, x: f64) -> Hit {
     match layout {
-        DesktopLayout::MacOs => {
-            for (h, from_right) in BUTTONS {
-                if (x - (MAC_W as f64 - from_right)).abs() <= 9.0 {
-                    return h;
-                }
-            }
-            Hit::Drag
-        }
+        DesktopLayout::MacOs => round(side).into_iter().find(|(_, at)| (x - at).abs() <= 9.0).map_or(Hit::Drag, |(h, _)| h),
         DesktopLayout::Windows => {
-            let i = (x - WIN_GRIP_W as f64) / WIN_BUTTON as f64;
+            let i = (x - cells(side) as f64) / WIN_BUTTON as f64;
             if !(0.0..3.0).contains(&i) {
                 return Hit::Drag;
             }
-            [Hit::Minimize, Hit::Maximize, Hit::Close][i as usize]
+            order(side)[i as usize]
         }
     }
 }
@@ -87,13 +102,14 @@ pub fn hit(layout: DesktopLayout, x: f64) -> Hit {
 #[derive(Clone, PartialEq)]
 pub struct Key {
     pub layout: DesktopLayout,
+    pub side: ButtonSide,
     pub active: bool,
     pub hover: Option<Hit>,
     /// The window is maximized: the Windows-style maximize button shows restore.
     pub maximized: bool,
     /// The program's top strip under the controls is dark: the Windows-style glyphs are light.
     pub dark: bool,
-    /// How round the window's top right corner is where the Windows-style close button sits in it (0: not in that corner).
+    /// How round the window's top corner is where the Windows-style close button sits in it (0: not in that corner).
     pub corner: i32,
 }
 
@@ -123,23 +139,27 @@ fn mac(pix: &mut Pixmap, key: &Key) {
     let (w, h) = (pix.width(), pix.height());
     // No background: the buttons and the grip are drawn straight onto the program's own picture, so they take on its look.
     // the grip: two columns of three dots
+    let grip = if key.side == ButtonSide::Left { w as f32 - 15.0 } else { 9.0 };
     for col in 0..2 {
         for row in 0..3 {
             fill_circle(
                 pix,
-                9.0 + col as f32 * 6.0,
+                grip + col as f32 * 6.0,
                 h as f32 / 2.0 - 6.0 + row as f32 * 6.0,
                 1.4,
                 (150, 150, 165, if key.hover == Some(Hit::Drag) { 255 } else { 170 }),
             );
         }
     }
-    let colors = [(Hit::Close, (255, 95, 87, 255)), (Hit::Maximize, (39, 201, 63, 255)), (Hit::Minimize, (255, 189, 46, 255))];
-    for (b, c) in colors {
-        let from_right = BUTTONS.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(18.0);
+    for (b, x) in round(key.side) {
+        let c = match b {
+            Hit::Minimize => (255, 189, 46, 255),
+            Hit::Maximize => (39, 201, 63, 255),
+            Hit::Close | Hit::Drag => (255, 95, 87, 255),
+        };
         let shown = if key.active || key.hover == Some(b) { c } else { (90, 90, 104, 255) };
         let r = if key.hover == Some(b) { 7.5 } else { 6.0 };
-        fill_circle(pix, w as f32 - from_right as f32, h as f32 / 2.0, r, shown);
+        fill_circle(pix, x as f32, h as f32 / 2.0, r, shown);
     }
 }
 
@@ -150,19 +170,20 @@ fn windows(pix: &mut Pixmap, key: &Key) {
     let base = if key.dark { (255, 255, 255) } else { (0, 0, 0) };
     let ink = |strong: bool| (base.0, base.1, base.2, if strong { 230 } else { 110 });
     // the grip: two columns of three dots, as Windows 11's gripper
+    let grip = if key.side == ButtonSide::Left { 3 * WIN_BUTTON } else { 0 };
     for col in 0..2 {
         for row in 0..3 {
-            let (x, y) = (WIN_GRIP_W as f32 / 2.0 - 3.0 + col as f32 * 6.0, h as f32 / 2.0 - 6.0 + row as f32 * 6.0);
+            let (x, y) = (grip as f32 + WIN_GRIP_W as f32 / 2.0 - 3.0 + col as f32 * 6.0, h as f32 / 2.0 - 6.0 + row as f32 * 6.0);
             fill_circle(pix, x, y, 1.2, ink(key.hover == Some(Hit::Drag)));
         }
     }
-    for (i, b) in [Hit::Minimize, Hit::Maximize, Hit::Close].into_iter().enumerate() {
-        let x = WIN_GRIP_W + i as i32 * WIN_BUTTON;
+    for (i, b) in order(key.side).into_iter().enumerate() {
+        let x = cells(key.side) + i as i32 * WIN_BUTTON;
         let hovered = key.hover == Some(b);
         let mut glyph_ink = ink(key.active || hovered);
         if hovered && b == Hit::Close {
             // red to the window's own corner, rounded as the window is there
-            red_cell(pix, x, h, key.corner);
+            red_cell(pix, x, h, key.corner, key.side);
             glyph_ink = (255, 255, 255, 255);
         } else if hovered {
             let grey = if key.dark { (255, 255, 255, 20) } else { (0, 0, 0, 15) };
@@ -172,13 +193,15 @@ fn windows(pix: &mut Pixmap, key: &Key) {
     }
 }
 
-/// Close's red cell from `x` to the pill's right end, its top right corner rounded by `r` (the window's own corner).
-fn red_cell(pix: &mut Pixmap, x: i32, h: i32, r: i32) {
-    let (l, right, r) = (x as f32, pix.width() as f32, r.clamp(0, h) as f32);
+/// Close's red cell at `x`, its top corner on the outer `side` rounded by `r` (the window's own corner).
+fn red_cell(pix: &mut Pixmap, x: i32, h: i32, r: i32, side: ButtonSide) {
+    let (l, right, r) = (x as f32, (x + WIN_BUTTON) as f32, r.clamp(0, h) as f32);
+    let (at_left, at_right) = if side == ButtonSide::Left { (r, 0.0) } else { (0.0, r) };
     let mut pb = PathBuilder::new();
-    pb.move_to(l, 0.0);
-    pb.line_to(right - r, 0.0);
-    pb.quad_to(right, 0.0, right, r);
+    pb.move_to(l, at_left);
+    pb.quad_to(l, 0.0, l + at_left, 0.0);
+    pb.line_to(right - at_right, 0.0);
+    pb.quad_to(right, 0.0, right, at_right);
     pb.line_to(right, h as f32);
     pb.line_to(l, h as f32);
     pb.close();
@@ -241,6 +264,11 @@ fn glyph(pix: &mut Pixmap, b: Hit, maximized: bool, l: i32, t: i32, c: Rgba) {
 mod tests {
     use super::*;
 
+    /// At the right, as they were before the side could be chosen.
+    fn hit(layout: DesktopLayout, x: f64) -> Hit {
+        super::hit(layout, ButtonSide::Right, x)
+    }
+
     #[test]
     fn the_buttons_are_where_they_are_drawn() {
         let mac = DesktopLayout::MacOs;
@@ -250,6 +278,23 @@ mod tests {
         assert_eq!(hit(mac, 96.0 - 36.0), Hit::Maximize);
         assert_eq!(hit(mac, 96.0 - 58.0), Hit::Minimize);
         assert_eq!(hit(mac, 9.0), Hit::Drag);
+    }
+
+    /// YGG-749: at the left close is in the corner, then minimize and maximize, and the grip is last, in both layouts.
+    #[test]
+    fn at_the_left_close_comes_first_and_the_grip_last() {
+        let (mac, win, left) = (DesktopLayout::MacOs, DesktopLayout::Windows, ButtonSide::Left);
+        assert_eq!([14.0, 36.0, 58.0, 84.0].map(|x| super::hit(mac, left, x)), [Hit::Close, Hit::Minimize, Hit::Maximize, Hit::Drag]);
+        assert_eq!([0.0, 46.0, 92.0, 138.0].map(|x| super::hit(win, left, x)), [Hit::Close, Hit::Minimize, Hit::Maximize, Hit::Drag]);
+        let at_left = |hover, dark| Key { side: left, ..key(hover, false, dark) };
+        // drawn where they are pressed: close's red in the corner, which is round, and full at its other end
+        let red = |x, y| px(at_left(Some(Hit::Close), true), x, y);
+        assert_eq!(red(45, 0), [0xc4, 0x2b, 0x1c, 255]);
+        assert_eq!(red(0, 0)[3], 0, "the window's round corner");
+        assert_eq!(px(at_left(None, true), 46 + 22, 14), [230, 230, 230, 230], "minimize's line in the second cell");
+        let round = |x| px(Key { layout: mac, ..at_left(None, true) }, x, 14);
+        assert_eq!([round(14), round(36), round(58)], [[255, 95, 87, 255], [255, 189, 46, 255], [39, 201, 63, 255]]);
+        assert_ne!(round(81)[3], round(72)[3], "one of the grip's dots, and nothing before them");
     }
 
     /// YGG-346: in the Windows-style layout the grip's 24 pixels, then three buttons of 46 side by side with no gaps, in the
@@ -283,7 +328,7 @@ mod tests {
     }
 
     fn key(hover: Option<Hit>, maximized: bool, dark: bool) -> Key {
-        Key { layout: DesktopLayout::Windows, active: true, hover, maximized, dark, corner: 10 }
+        Key { layout: DesktopLayout::Windows, side: ButtonSide::Right, active: true, hover, maximized, dark, corner: 10 }
     }
 
     /// The Windows-style look: nothing behind a button at rest; the glyphs light on a dark strip, dark on a light one; a faint

@@ -11,7 +11,7 @@ as one stop with the arrow keys, and no Enter that erases or installs by itself 
 Proof: `everything_the_keyboard_stops_at_shows_it` walks Tab through every page.
 
 **The window buttons** (Minimize, Maximize, Close) come last for Tab and for a screen reader in every app that draws them with
-`yggdrasil-ui`, after the window's own controls, and show a ring when they have the keyboard, in both layouts. Test:
+`yggdrasil-ui`, after the window's own controls, and show a ring when they have the keyboard, in both layouts and on either side. Test:
 `the_window_buttons_come_last_for_tab_and_show_the_keyboard`.
 
 **What the egui apps draw by hand** has a name and a state for screen readers. The on/off

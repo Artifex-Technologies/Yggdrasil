@@ -53,6 +53,8 @@ pub struct Look {
     /// The layout (Settings > Appearance > Layout), which the window controls follow (deco.rs: macOS's round buttons or
     /// Windows 11's).
     pub controls: yggdrasil_conf::DesktopLayout,
+    /// The side of a window they are on (Window buttons, on the same page).
+    pub side: yggdrasil_conf::ButtonSide,
 }
 
 impl Look {
@@ -74,6 +76,7 @@ impl Look {
             animate: !reduce_motion,
             dark,
             controls: yggdrasil_conf::DesktopLayout::MacOs,
+            side: yggdrasil_conf::DesktopLayout::MacOs.buttons(),
         }
     }
 
@@ -82,7 +85,7 @@ impl Look {
         let a = yggdrasil_conf::appearance::load();
         let p = yggdrasil_conf::PanelConf::load();
         let bar_gap = if p.layout == yggdrasil_conf::DesktopLayout::Windows { 0 } else { p.bar_gap() };
-        Look { controls: p.layout, bar_gap, ..Look::new(Some(a.accent()), a.dark, p.still()) }
+        Look { controls: p.layout, side: p.buttons(), bar_gap, ..Look::new(Some(a.accent()), a.dark, p.still()) }
     }
 
     /// The files it is read from, to read it again when one changes.
