@@ -81,6 +81,8 @@ fn kept_part_id(m: &Model, id: u32, on: On) -> Option<NodeId> {
         On::Button(i) => i,
         On::Caret => return Some(hashed(&format!("kept {id} caret"))),
         On::Reply => return Some(hashed(&format!("kept {id} reply"))),
+        // (parts of the notification centre, which has its own: `A11y::on`)
+        On::Row | On::Fold => return None,
     };
     let (name, about) = crate::notify::button_words(m.notifs.get(id)?, i)?;
     Some(button_id("kept", id, i, &name, &about))

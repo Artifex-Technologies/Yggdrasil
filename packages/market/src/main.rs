@@ -13,6 +13,8 @@ mod history;
 mod install;
 mod names;
 mod recent;
+#[cfg(test)]
+mod test_home;
 mod vendor;
 
 use std::collections::{HashMap, HashSet};

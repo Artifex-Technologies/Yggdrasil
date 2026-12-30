@@ -15,7 +15,7 @@ One command makes every picture in the README and docs/ from this repository's o
 desktop: nothing opens on the screen, and it all runs in a bubblewrap sandbox with a blank /home, /run and /tmp, so the desktop's
 runtime folder, its session and system buses, the network and the input devices are not there. The made-up computer is in
 `tests/screenshots` (the account, a home folder with a few files, the processor and memory, a graphics card, a laptop's sensors, and
-stand-ins for the programs the apps run directly) and in Settings' fixtures (`packages/settings/tests/fixtures`: `system.json`,
+stand-ins for the programs the apps run directly, and a small app catalog for the picture of Agora's add-ons) and in Settings' fixtures (`packages/settings/tests/fixtures`: `system.json`,
 `laptop.json`, `wifi.json`, `peripherals.json`, read only by a debug build; the scan in `wifi.json` is what `cargo run --example made_up_scan` in packages/wifiscan prints). It takes about 10 minutes; each picture waits until
 the screen stops changing. The installer pictures use `yggdrasil-installer --demo PAGE`, and the lock screen is its test build
 (a stand-in password check). The `fastfetch` picture, for Labyrinth OS's own pages, is the system's Ghostty with someone

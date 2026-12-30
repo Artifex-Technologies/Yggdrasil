@@ -617,7 +617,6 @@ struct State {
     centre_hits: Vec<centre::CHit>,
     centre_list: centre::Rect,
     centre_month: Option<centre::Rect>,
-    centre_keep: centre::Keep,
     /// The notifications' pop-ups; `toast_hide_tx` is how their timers report.
     toasts: notify::Toasts,
     /// A question's pop-up has only the time of any other now, and comes back after (`check_toasts`).
@@ -1783,7 +1782,7 @@ impl State {
         if self.click_output.is_none() {
             self.click_output = self.dock_output();
         }
-        self.toggle_popup(PopupKind::Centre(centre::CState::new(self.centre_keep)));
+        self.toggle_popup(PopupKind::Centre(centre::CState::new()));
     }
 
     /// Something in the notification centre that the notification list does not have.
@@ -1805,27 +1804,22 @@ impl State {
             CAct::EndFocus => {
                 self.change_dnd(|c| c.set_dnd(false));
             }
-            CAct::Calendar | CAct::Month(_) | CAct::Today | CAct::Minutes(_) => {
+            CAct::Calendar => self.change_conf(|c| c.centre_month = !c.centre_month),
+            CAct::Minutes(up) => self.change_dnd(|c| c.focus_minutes = centre::focus_step(c.focus_minutes, up)),
+            CAct::Month(_) | CAct::Today => {
                 if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
-                    match act {
-                        CAct::Calendar => st.keep.calendar = !st.keep.calendar,
-                        CAct::Month(by) => st.offset = (st.offset + by).clamp(-1200, 1200),
-                        CAct::Today => st.offset = 0,
-                        CAct::Minutes(up) => st.keep.minutes = centre::focus_step(st.keep.minutes, up),
-                        _ => {}
-                    }
-                    self.centre_keep = st.keep;
+                    st.offset = if let CAct::Month(by) = act { (st.offset + by).clamp(-1200, 1200) } else { 0 };
                 }
             }
         }
         self.dirty = true;
     }
 
-    /// Turns Do not disturb on or off (or starts or ends a Focus): written to panel.conf for Settings and the next start, and the
+    /// Turns Do not disturb on or off (or starts, moves or ends a Focus): written to panel.conf for Settings and the next start, and the
     /// pop-ups on screen go (`hush_toasts`) while it is on.
     fn change_dnd(&mut self, f: impl FnOnce(&mut PanelConf)) {
         self.change_conf(f);
-        self.model.notifs.dnd = self.model.conf.notify_dnd;
+        self.model.notifs.dnd = notify::Dnd::of(&self.model.conf);
         if self.model.conf.notify_dnd {
             self.hush_toasts();
         }
@@ -3003,7 +2997,7 @@ impl State {
                 }
                 // an end of Do not disturb that has passed, or that Settings' switch left behind, goes
                 self.expire_dnd();
-                self.model.notifs.dnd = self.model.conf.notify_dnd;
+                self.model.notifs.dnd = notify::Dnd::of(&self.model.conf);
                 self.read_clock(); // 24 or 12 hours
                 self.dirty = true;
             }
@@ -3986,6 +3980,8 @@ impl State {
                 let on = !self.model.conf.notify_dnd;
                 self.change_dnd(|c| c.set_dnd(on));
             }
+            NAct::Focus => self.change_dnd(|c| c.start_focus(notify::now_secs(), c.focus_minutes)),
+            NAct::MoveFocus(later) => self.change_dnd(|c| c.move_focus(notify::now_secs(), later)),
             NAct::Reply(id) => {
                 if self.model.notifs.type_reply(id) {
                     self.list_keyboard();
@@ -4196,6 +4192,7 @@ impl State {
     fn notch_mouse(&mut self) {
         let title = match &mut self.popup {
             Some(Popup { kind: PopupKind::Fylgja(st), .. }) => st.focus.take().is_some(),
+            Some(Popup { kind: PopupKind::Centre(st), .. }) => st.on.take().is_some(),
             _ => false,
         };
         if self.model.notifs.leave() || title {
@@ -5155,6 +5152,13 @@ impl State {
             ListKey::Nothing => return false,
             ListKey::Turn(by) => self.model.notifs.turn(by),
             ListKey::Focus(id, on) => self.model.notifs.go(id, on),
+            ListKey::Press(id, On::Row) => self.notif_act(NAct::Open(id)),
+            ListKey::Press(id, On::Fold) => {
+                if let Some(key) = self.model.notifs.get(id).map(|n| n.group_key()) {
+                    self.notif_act(NAct::Toggle(key));
+                    self.model.notifs.go(id, On::Fold);
+                }
+            }
             ListKey::Press(id, On::Caret) => self.notif_act(NAct::Whole(id)),
             // a button that is out of sight, or only just came there, is not pressed: the list shows it, with the keyboard on it
             ListKey::Press(id, on @ On::Button(i)) if !self.shows(&NAct::Button(id, i), at) => self.model.notifs.go(id, on),
@@ -5175,6 +5179,104 @@ impl State {
         }
         self.dirty = true;
         true
+    }
+
+    /// A key while the notification centre shows: its own buttons and the list between them are gone through as one (`centre::step`,
+    /// `notify::Store::key`), and Delete puts away what the keyboard is on in the list. Whether the key, pressed at `at`, was for it.
+    fn centre_key(&mut self, key: u32, shift: bool, at: Instant) -> bool {
+        use centre::{CAct, Go};
+        use fylgja::{DOWN, TAB, UP};
+        use notify::ListKey;
+        if !matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. })) {
+            return false;
+        }
+        // what is there now counts
+        if self.dirty {
+            self.redraw();
+        }
+        let Some(Popup { kind: PopupKind::Centre(st), .. }) = &self.popup else { return false };
+        let own = centre::own(&self.centre_hits);
+        let on = st.on.as_ref().and_then(|on| centre::still(&own, on));
+        let list = self.model.notifs.end(false).is_some();
+        let back = shift || key == UP;
+        let go = match &on {
+            Some(on) => centre::step(&own, on, key, shift, list),
+            None => {
+                let was = self.model.notifs.focus;
+                match self.model.notifs.key(key, shift) {
+                    // from nowhere: the list first, from the other end the last button
+                    _ if was.is_none() && matches!(key, TAB | UP | DOWN) && (back || !list) => {
+                        let first = if back { own.last() } else { own.first() };
+                        first.cloned().map_or(Go::Stay, Go::To)
+                    }
+                    ListKey::Leave => centre::out(&own, back, key == TAB),
+                    ListKey::Focus(id, on) if key == DOWN && was == Some((id, on)) => centre::out(&own, false, false),
+                    _ if key == fylgja::DELETE && was.is_some() => return self.centre_delete(at),
+                    _ => return self.list_key(key, shift, at),
+                }
+            }
+        };
+        let on = match go {
+            Go::To(act) => {
+                self.model.notifs.leave();
+                Some(act)
+            }
+            Go::List { last } => {
+                if let Some((id, on)) = self.model.notifs.end(last) {
+                    self.model.notifs.go(id, on);
+                }
+                None
+            }
+            Go::Press => {
+                if let Some(act) = on.filter(|a| !matches!(a, CAct::N(a) if !self.shows(a, at))) {
+                    self.centre_act(act);
+                }
+                return true;
+            }
+            Go::Stay => return true,
+            Go::Not => return false,
+        };
+        if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
+            st.on = on;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Delete in the notification centre's list: the notification the keyboard is on goes, or on "+N notifications" all of that app's.
+    /// A question is answered, not put away unread. The keyboard goes on to what is there then.
+    fn centre_delete(&mut self, at: Instant) -> bool {
+        use notify::{NAct, On};
+        let Some((id, on)) = self.model.notifs.focus else { return false };
+        let Some(n) = self.model.notifs.get(id) else { return false };
+        let act = if on == On::Fold { NAct::ClearGroup(n.group_key()) } else { NAct::Dismiss(id) };
+        let list = self.surfs.iter().position(|s| s.kind == Kind::Popup);
+        if (on != On::Fold && n.asks.is_some()) || !list.is_some_and(|i| self.takes(i, &act, at)) {
+            return true;
+        }
+        let row = self.model.notifs.row().unwrap_or(0);
+        self.notif_act(act);
+        if !self.model.notifs.fall(row) {
+            if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
+                st.on = Some(centre::CAct::N(NAct::ToggleDnd));
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// What the keyboard is on in the notification centre, for a screen reader: one of its own buttons, a notification, or what folds a
+    /// group.
+    fn centre_on(&self) -> Option<Action> {
+        use notify::{NAct, On};
+        let Some(Popup { kind: PopupKind::Centre(st), .. }) = &self.popup else { return None };
+        let own = st.on.as_ref().and_then(|on| centre::still(&centre::own(&self.centre_hits), on));
+        let listed = || match self.model.notifs.focus? {
+            (id, On::Row) => Some(centre::CAct::N(NAct::Open(id))),
+            (id, On::Fold) => Some(centre::CAct::N(NAct::Toggle(self.model.notifs.get(id)?.group_key()))),
+            _ => None,
+        };
+        own.or_else(listed).map(Action::Centre)
     }
 
     /// A list of the kept notifications is open: the notch, by its key or a click, the notification centre or the calendar's pane.
@@ -5259,6 +5361,10 @@ impl State {
             if self.list_reply_key(id, key, at) {
                 return;
             }
+        }
+        // the notification centre's buttons and its list
+        if self.centre_key(key, shift, at) {
+            return;
         }
         // the carets, buttons and reply fields in the notification list
         if self.list_key(key, shift, at) {
@@ -5521,6 +5627,11 @@ impl State {
             let Some(mut pix) = Pixmap::new(pw, ph) else { return false };
             self.assets.icons.missed.clear();
             let (hits, asked) = paint::asking(|| self.paint_surface(i, &mut pix, bs, s));
+            // (what is lit is looked for again by these places: in other units, or about another pointer, it would stay lit)
+            #[cfg(debug_assertions)]
+            if let Some(a) = asked.iter().find(|a| drawn::net() && a.on(pointer) != a.answer) {
+                panic!("yggdrasil-panel: the {} was drawn as if the pointer were not at {pointer:?}: {a:?}", self.surface_name(i));
+            }
             self.surfs[i].hits = hits;
             self.surfs[i].drawn.missed = std::mem::take(&mut self.assets.icons.missed);
             self.untold |= self.readers_see(kind);
@@ -6081,7 +6192,7 @@ impl State {
             let open = menu.as_ref().is_some_and(|m| m.key == foldlist::MENU);
             foldlist::arrow(&self.rows_behind(s.id), &self.model, open)
         });
-        let on = self.keys.as_ref().and_then(|k| k.on.clone());
+        let on = self.keys.as_ref().and_then(|k| k.on.clone()).or_else(|| self.centre_on());
         let Some(a) = self.a11y.as_mut() else { return };
         a.on = on;
         let mut parts: Vec<(a11y::Part, Vec<Hit>)> = vec![];
@@ -7926,7 +8037,6 @@ fn main() {
         centre_hits: vec![],
         centre_list: Default::default(),
         centre_month: None,
-        centre_keep: centre::Keep::default(),
         toasts: Default::default(),
         toasts_pass: false,
         toasts_covered: false,
@@ -8123,7 +8233,7 @@ fn main() {
     // notifications: from apps (D-Bus) and from the security monitor; a pop-up's timer ran out
     let (note_tx, note_rx) = calloop::channel::channel::<notify::NMsg>();
     notify::keep_ids(state.model.notifs.ids());
-    state.model.notifs.dnd = state.model.conf.notify_dnd;
+    state.model.notifs.dnd = notify::Dnd::of(&state.model.conf);
     state.model.fylgja.reminders = reminders::Reminders::load(reminders::file());
     notify::spawn_server(note_tx.clone());
     notify::spawn_security_alerts(note_tx.clone());

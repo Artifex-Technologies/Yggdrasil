@@ -51,6 +51,12 @@ files stay as they are. An item renamed or moved in this window is followed; one
 behind. Each window has its own drawer, for as long as it is open; empty, it is not on the screen. Code: `src/drawer.rs`. Tests:
 `cargo test drawer` in packages/minos.
 
+**A note takes its pictures and its drawing along** when it is moved or copied to another folder: for `Name.md` the folder
+`Name.assets` and the drawing `Name.mtzy` or `Name.md.mtzy` beside it, for `Name.txt` the drawing (Saga's file names, its
+docs/MTZY.md). They count as part of the same transfer, also for Ctrl+Z. A copy into the same folder takes nothing along. When another
+note there has the same name before its ending (`Name.txt` beside `Name.md`) and stays, a move leaves with it what both may use.
+Renaming a note does not rename them. Code: `src/notes.rs`. Tests: `cargo test note` in packages/minos.
+
 **Undo:** Ctrl+Z takes back what was done last: moving, copying, renaming, a new file or folder, unpacking, deleting to the Trash and
 restoring from it. What was moved goes back to its place, what was copied or made goes to the Trash. The same two entries, with what
 they are about, are in the Menu and in the right-click menu of an empty place in the list. Menu > Recent changes lists the last 50 and
@@ -209,6 +215,7 @@ list says so.
   same size and time is how Minos knows a file that is already there, so a copy that was given up, or was on a stick that was pulled
   out, is asked about the next time and never taken for a good one. The second flush is the price of both: about 5 milliseconds
   for one small file on the disk I tried, more on a slow stick.
+- **The panel with the transfers stays as you left it**: open, or only the line in the bottom bar, also the next time Minos starts.
 - **To a stick, a card or another drive with an Eject button** a copy, a move or an extraction is done only when everything is
   written. The data is written out as it goes, about two seconds' worth at a time (4 to 64 MB), so the bar tells the truth; at
   the end the list says "Writing to the drive…". A stick may be pulled out once it says "All transfers done".
