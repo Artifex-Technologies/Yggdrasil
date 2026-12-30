@@ -17,7 +17,6 @@ mod procs;
 mod services;
 mod startup;
 mod sys;
-mod table;
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
 use procs::{Group, Kind, Proc};
@@ -26,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, focus, sysicon};
+use yggdrasil_ui::{chrome, focus, sysicon, table};
 
 const APP_ID: &str = "yggdrasil-taskmanager";
 const HISTORY: usize = 60;

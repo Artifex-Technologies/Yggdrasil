@@ -16,6 +16,8 @@ mod pacman;
 mod problems;
 mod problems_page;
 mod reader;
+#[cfg(test)]
+mod reader_tests;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +27,7 @@ use std::sync::Arc;
 use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke};
 use jiff::tz::TimeZone;
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, widgets};
+use yggdrasil_ui::{chrome, focus, table, widgets};
 
 use entry::{Entry, Level};
 use export::Format;
@@ -48,6 +50,9 @@ enum Msg {
     Services(Vec<(String, bool)>),
     Exported(Result<Option<std::path::PathBuf>, String>),
 }
+
+/// The list of a log's entries.
+const ENTRIES: &str = "Entries";
 
 struct App {
     demo: Option<Arc<Demo>>,
@@ -356,6 +361,7 @@ impl App {
         } else if matches!(self.log, Log::Problem { .. }) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.back_to_problems();
         }
+        // (a list that has the keyboard has its own keys: yggdrasil-ui's table.rs)
         if (up || down) && !ctx.egui_wants_keyboard_input() && !self.shown.is_empty() {
             let at = self.selected.and_then(|s| self.shown.iter().position(|&i| self.rows[i].seq == s));
             let next = match (at, down) {
@@ -363,7 +369,9 @@ impl App {
                 (Some(a), true) => (a + 1).min(self.shown.len() - 1),
                 (Some(a), false) => a.saturating_sub(1),
             };
-            self.selected = Some(self.rows[self.shown[next]].seq);
+            let seq = self.rows[self.shown[next]].seq;
+            self.selected = Some(seq);
+            table::take(ctx, ENTRIES, seq);
         }
     }
 }
@@ -417,6 +425,7 @@ impl eframe::App for App {
                 self.table(ui, &pal, &ctx);
             });
         chrome::outline(&ctx, &pal);
+        focus::ring(&ctx, &pal);
     }
 }
 
@@ -449,6 +458,7 @@ impl App {
             }
             ui.add_space(8.0);
             let services = side_row(ui, pal, "Services", false).on_hover_text("A log for each systemd service");
+            ctx.accesskit_node_builder(services.id, |node| node.set_expanded(self.services_open));
             chevron(ui.painter(), egui::pos2(services.rect.right() - 16.0, services.rect.center().y), self.services_open, pal.dim);
             if services.clicked() {
                 self.services_open = !self.services_open;
@@ -466,7 +476,8 @@ impl App {
                         ui.spinner();
                     }
                     Some(list) => {
-                        ui.add(egui::TextEdit::singleline(&mut self.unit_find).hint_text("Find a service").desired_width(f32::INFINITY));
+                        ui.add(egui::TextEdit::singleline(&mut self.unit_find).hint_text("Find a service").desired_width(f32::INFINITY))
+                            .accessible_name("Find a service");
                         let needle = self.unit_find.to_lowercase();
                         let mut open = None;
                         for (name, user) in list.iter().filter(|(n, _)| n.to_lowercase().contains(&needle)).take(400) {
@@ -516,28 +527,38 @@ impl App {
             }
             if choices && self.log.journal() {
                 let label = reader::boot_label(&self.boot, &self.boots, &self.tz);
-                egui::ComboBox::from_id_salt("boot").selected_text(label).width(190.0).show_ui(ui, |ui| {
-                    let mut choices = vec![Boot::Current];
-                    choices.extend(self.boots.iter().filter(|b| b.index < 0).map(|b| Boot::Id(b.id.clone())));
-                    choices.push(Boot::All);
-                    for c in choices {
-                        let text = reader::boot_label(&c, &self.boots, &self.tz);
-                        if ui.selectable_label(self.boot == c, text).clicked() && self.boot != c {
-                            self.boot = c;
-                            reload = true;
+                egui::ComboBox::from_id_salt("boot")
+                    .selected_text(label)
+                    .width(190.0)
+                    .show_ui(ui, |ui| {
+                        let mut choices = vec![Boot::Current];
+                        choices.extend(self.boots.iter().filter(|b| b.index < 0).map(|b| Boot::Id(b.id.clone())));
+                        choices.push(Boot::All);
+                        for c in choices {
+                            let text = reader::boot_label(&c, &self.boots, &self.tz);
+                            if ui.selectable_label(self.boot == c, text).clicked() && self.boot != c {
+                                self.boot = c;
+                                reload = true;
+                            }
                         }
-                    }
-                });
+                    })
+                    .response
+                    .accessible_name("Which start of the computer");
             }
             if choices {
-                egui::ComboBox::from_id_salt("since").selected_text(self.since.name()).width(130.0).show_ui(ui, |ui| {
-                    for s in Since::ALL {
-                        if ui.selectable_label(self.since == s, s.name()).clicked() && self.since != s {
-                            self.since = s;
-                            reload = true;
+                egui::ComboBox::from_id_salt("since")
+                    .selected_text(self.since.name())
+                    .width(130.0)
+                    .show_ui(ui, |ui| {
+                        for s in Since::ALL {
+                            if ui.selectable_label(self.since == s, s.name()).clicked() && self.since != s {
+                                self.since = s;
+                                reload = true;
+                            }
                         }
-                    }
-                });
+                    })
+                    .response
+                    .accessible_name("Since when");
             }
             let find = ui.add(
                 egui::TextEdit::singleline(&mut self.find)
@@ -545,6 +566,7 @@ impl App {
                     .desired_width(220.0)
                     .margin(vec2(8.0, 4.0)),
             );
+            let find = find.accessible_name("Find");
             if self.focus_find {
                 find.request_focus();
                 self.focus_find = false;
@@ -562,7 +584,9 @@ impl App {
             let live_ok = self.log.journal() && self.boot == Boot::Current && self.demo.is_none();
             if choices {
                 ui.add_enabled_ui(live_ok, |ui| {
-                    widgets::switch(ui, pal, &mut self.live).on_hover_text("New entries appear at the top as they are written");
+                    widgets::switch(ui, pal, &mut self.live)
+                        .on_hover_text("New entries appear at the top as they are written")
+                        .accessible_name("Live");
                     ui.label("Live");
                 });
                 if !live_ok {
@@ -643,54 +667,53 @@ impl App {
             ui.vertical_centered(|ui| ui.label(RichText::new(what).color(pal.dim)));
             return;
         }
-        let total = self.shown.len() + usize::from(self.more);
-        let mut clicked = None;
-        let mut older = false;
-        egui::ScrollArea::vertical().id_salt(("rows", self.gen)).auto_shrink([false, false]).show_rows(ui, ROW_H, total, |ui, range| {
-            for n in range {
-                if n >= self.shown.len() {
-                    ui.horizontal(|ui| {
-                        ui.add_enabled_ui(!self.loading, |ui| {
-                            if ui.button("Load older entries").clicked() {
-                                older = true;
-                            }
-                        });
-                    });
-                    continue;
-                }
-                let r = &self.rows[self.shown[n]];
-                let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
-                let sel = self.selected == Some(r.seq);
-                let p = ui.painter();
-                if sel {
-                    p.rect_filled(rect, CornerRadius::same(4), pal.select);
-                } else if resp.hovered() {
-                    p.rect_filled(rect, CornerRadius::same(4), pal.hover);
-                } else if n % 2 == 1 {
-                    p.rect_filled(rect, CornerRadius::ZERO, pal.row_alt);
-                }
-                let y = rect.center().y;
-                let colour = if sel { level_on_select(pal, r.e.level) } else { level_colour(pal, r.e.level) };
-                level_icon(p, egui::pos2(rect.left() + 16.0, y), r.e.level, colour);
-                let text = if r.e.level == Level::Verbose { pal.dim } else { pal.text };
-                let font = FontId::proportional(13.0);
-                let mut x = rect.left() + 28.0;
-                p.text(egui::pos2(x, y), Align2::LEFT_CENTER, r.e.level.name(), font.clone(), colour);
-                x = rect.left() + 8.0 + cols[0];
-                p.text(egui::pos2(x, y), Align2::LEFT_CENTER, entry::time_text(r.e.time_us, &self.tz), font.clone(), text);
-                x += cols[1];
-                let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + cols[2] - 10.0, rect.bottom()));
-                p.with_clip_rect(clip).text(egui::pos2(x, y), Align2::LEFT_CENTER, &r.e.source, font.clone(), text);
-                x += cols[2];
-                let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(rect.right() - 6.0, rect.bottom()));
-                p.with_clip_rect(clip).text(egui::pos2(x, y), Align2::LEFT_CENTER, r.e.first_line(), font, text);
-                if resp.clicked() {
-                    clicked = Some(r.seq);
-                }
+        let (rows, shown, selected, loading, tz) = (&self.rows, &self.shown, self.selected, self.loading, &self.tz);
+        let total = shown.len() + usize::from(self.more);
+        let at = selected.and_then(|s| shown.iter().position(|&i| rows[i].seq == s));
+        let (mut clicked, mut older) = (None, false);
+        let seq = |n: usize| shown.get(n).map(|&i| rows[i].seq);
+        let to = table::lines(ui, ENTRIES, ROW_H, total, at, seq, |ui, n, rect, resp| {
+            let Some(&i) = shown.get(n) else {
+                let button = egui::Button::new("Load older entries");
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                older = ui.add_enabled(!loading, button).clicked();
+                return;
+            };
+            let r = &rows[i];
+            let sel = selected == Some(r.seq);
+            let p = ui.painter();
+            if sel {
+                p.rect_filled(rect, CornerRadius::same(4), pal.select);
+            } else if resp.hovered() {
+                p.rect_filled(rect, CornerRadius::same(4), pal.hover);
+            } else if n % 2 == 1 {
+                p.rect_filled(rect, CornerRadius::ZERO, pal.row_alt);
+            }
+            let y = rect.center().y;
+            let colour = if sel { level_on_select(pal, r.e.level) } else { level_colour(pal, r.e.level) };
+            level_icon(p, egui::pos2(rect.left() + 16.0, y), r.e.level, colour);
+            let text = if r.e.level == Level::Verbose { pal.dim } else { pal.text };
+            let font = FontId::proportional(13.0);
+            let mut x = rect.left() + 28.0;
+            p.text(egui::pos2(x, y), Align2::LEFT_CENTER, r.e.level.name(), font.clone(), colour);
+            x = rect.left() + 8.0 + cols[0];
+            p.text(egui::pos2(x, y), Align2::LEFT_CENTER, entry::time_text(r.e.time_us, tz), font.clone(), text);
+            x += cols[1];
+            let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + cols[2] - 10.0, rect.bottom()));
+            p.with_clip_rect(clip).text(egui::pos2(x, y), Align2::LEFT_CENTER, &r.e.source, font.clone(), text);
+            x += cols[2];
+            let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(rect.right() - 6.0, rect.bottom()));
+            p.with_clip_rect(clip).text(egui::pos2(x, y), Align2::LEFT_CENTER, r.e.first_line(), font, text);
+            let name = format!("{}, {}: {}", r.e.level.name(), r.e.source, r.e.first_line());
+            table::said(resp, &name, sel, None, || entry::time_text(r.e.time_us, tz));
+            if resp.clicked() {
+                clicked = Some(r.seq);
             }
         });
         if let Some(s) = clicked {
             self.selected = if self.selected == Some(s) { None } else { Some(s) };
+        } else if let Some(n) = to {
+            self.selected = seq(n);
         }
         if older {
             self.load_older(ctx);
@@ -716,7 +739,8 @@ impl App {
         ui.add_space(4.0);
         egui::ScrollArea::vertical().id_salt("details").auto_shrink([false, false]).show(ui, |ui| {
             let mut message = e.message.as_str();
-            ui.add(egui::TextEdit::multiline(&mut message).desired_width(f32::INFINITY).desired_rows(2).font(egui::TextStyle::Monospace));
+            ui.add(egui::TextEdit::multiline(&mut message).desired_width(f32::INFINITY).desired_rows(2).font(egui::TextStyle::Monospace))
+                .accessible_name("Message");
             ui.add_space(6.0);
             egui::Grid::new("general").num_columns(2).spacing(vec2(18.0, 4.0)).show(ui, |ui| {
                 let mut row = |k: &str, v: String| {

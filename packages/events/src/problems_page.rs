@@ -1,8 +1,8 @@
 //! The page Problems, and the head over one problem's entries.
 
-use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, FontId, RichText, Sense};
+use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, FontId, RichText};
 use yggdrasil_ui::theme::Palette;
-use yggdrasil_ui::widgets;
+use yggdrasil_ui::{table, widgets};
 
 use crate::entry::{self, Level};
 use crate::logs::Log;
@@ -22,7 +22,7 @@ pub struct Page {
     find: String,
     /// The problem the arrow keys are on, or whose entries were looked at last.
     selected: Option<u128>,
-    /// It is to be scrolled into sight.
+    /// It is to get the keyboard, which shows it as well.
     go_to: bool,
 }
 
@@ -108,6 +108,11 @@ impl App {
         self.problems.go_to = true;
     }
 
+    #[cfg(test)]
+    pub(crate) fn problems_selected(&self) -> Option<u128> {
+        self.problems.selected
+    }
+
     fn mark(&mut self, id: u128, solved: bool) {
         let when = solved.then(|| match &self.demo {
             // (the made-up entries' own time)
@@ -157,10 +162,12 @@ impl App {
             if ui.button("Refresh").on_hover_text("Read the journal again (F5)").clicked() {
                 self.reload(ctx);
             }
-            widgets::switch(ui, pal, &mut self.problems.show_solved).on_hover_text("Show the problems marked solved as well");
+            widgets::switch(ui, pal, &mut self.problems.show_solved)
+                .on_hover_text("Show the problems marked solved as well")
+                .accessible_name("Solved ones too");
             ui.label("Solved ones too");
             let find = egui::TextEdit::singleline(&mut self.problems.find).hint_text("Find").desired_width(220.0).margin(vec2(8.0, 4.0));
-            let find = ui.add(find);
+            let find = ui.add(find).accessible_name("Find");
             if std::mem::take(&mut self.focus_find) {
                 find.request_focus();
             }
@@ -204,21 +211,27 @@ impl App {
             return;
         }
         let (selected, mut open) = (self.problems.selected, None);
-        let mut area = egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]);
-        if self.problems.go_to {
-            if let Some(at) = rows.iter().position(|(_, p)| Some(p.of.id) == selected) {
-                // in the middle: what is before and after it is seen as well
-                let y = at as f32 * (ROW_H + ui.spacing().item_spacing.y);
-                area = area.vertical_scroll_offset((y - (ui.available_height() - ROW_H) / 2.0).max(0.0));
-            }
+        if let Some(id) = selected.filter(|_| self.problems.go_to) {
+            table::take(ctx, PROBLEMS, id);
         }
-        area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
-            for (standing, p) in &rows[range] {
-                if row(ui, pal, *standing, p, Some(p.of.id) == selected, &tz).clicked() {
+        let at = rows.iter().position(|(_, p)| Some(p.of.id) == selected);
+        let to = table::lines(
+            ui,
+            PROBLEMS,
+            ROW_H,
+            rows.len(),
+            at,
+            |i| Some(rows[i].1.of.id),
+            |ui, i, rect, resp| {
+                let (standing, p) = &rows[i];
+                row(ui, pal, *standing, p, Some(p.of.id) == selected, &tz, rect, resp);
+                if resp.clicked() {
                     open = Some(p.of.id);
                 }
-            }
-        });
+            },
+        );
+        let to = to.map(|i| rows[i].1.of.id);
+        self.problems.selected = to.or(selected);
         self.problems.go_to = false;
         if let Some(id) = open {
             self.open_problem(id, ctx);
@@ -263,9 +276,21 @@ impl App {
     }
 }
 
+/// The list of problems.
+const PROBLEMS: &str = "Problems";
+
 /// One problem: its text; its program and times; its days as small bars, and how often it came.
-fn row(ui: &mut egui::Ui, pal: &Palette, standing: Standing, p: &Problem, selected: bool, tz: &jiff::tz::TimeZone) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+#[allow(clippy::too_many_arguments)]
+fn row(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    standing: Standing,
+    p: &Problem,
+    selected: bool,
+    tz: &jiff::tz::TimeZone,
+    rect: egui::Rect,
+    resp: &egui::Response,
+) {
     let paint = ui.painter();
     let fill = if selected { pal.select } else { pal.hover };
     if selected || resp.hovered() {
@@ -303,8 +328,8 @@ fn row(ui: &mut egui::Ui, pal: &Palette, standing: Standing, p: &Problem, select
     if standing != Standing::Open {
         spoken = format!("{}, {spoken}", standing.name());
     }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &spoken));
-    resp.on_hover_text(&p.of.title)
+    table::one_of(resp, egui::Role::ListBoxOption, selected, &spoken);
+    resp.clone().on_hover_text(&p.of.title);
 }
 
 fn mark_colour(pal: &Palette, s: Standing) -> Color32 {

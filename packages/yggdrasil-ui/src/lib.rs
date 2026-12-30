@@ -18,6 +18,7 @@ pub mod marquee;
 pub mod privacy_prefs;
 pub mod single;
 pub mod sysicon;
+pub mod table;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod theme;
