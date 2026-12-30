@@ -1843,7 +1843,7 @@ fn a_password_is_typed_at_the_login_screen_one_key_at_a_time() {
     let (tx, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let Ok((mut s, _)) = listener.accept() else { return };
-        let mut read = |s: &mut std::os::unix::net::UnixStream| {
+        let read = |s: &mut std::os::unix::net::UnixStream| {
             let mut len = [0u8; 4];
             s.read_exact(&mut len).ok()?;
             let mut body = vec![0u8; u32::from_ne_bytes(len) as usize];
