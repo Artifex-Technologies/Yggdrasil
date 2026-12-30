@@ -19,8 +19,11 @@ pub struct Lit {
     again: Option<i64>,
 }
 
-/// The wallpaper in another light, with the picture and its blurred copy for each screen there is; None: it is gone.
-pub type Renewed = Option<Box<(Lit, Vec<([u32; 4], (Pixmap, Pixmap))>)>>;
+/// The picture filling a screen, and its blurred copy when a design shows that (made when it is first needed).
+pub type Pictures = (Pixmap, Option<Pixmap>);
+
+/// The wallpaper in another light, with the pictures for each screen there is; None: it is gone.
+pub type Renewed = Option<Box<(Lit, Vec<([u32; 4], Pictures)>)>>;
 
 impl Lit {
     pub fn load(path: PathBuf) -> Option<Lit> {
@@ -42,7 +45,7 @@ impl Lit {
         Some(Lit { wall: Wall::load(&path)?, path, made, again: None })
     }
 
-    /// Whether it looks different by now. (Asked each second: where the computer is, is looked up once a minute.)
+    /// Whether it looks different by now. (Where the computer is, is looked up once a minute.)
     pub fn is_past(&self, looked: &mut i64) -> bool {
         let Some(again) = self.again else { return false };
         let minute = Moment::clock().div_euclid(60);
@@ -50,18 +53,18 @@ impl Lit {
     }
 }
 
-/// The picture filling a screen, and its blurred copy.
-pub fn make(wall: &Wall, key: [u32; 4]) -> Option<(Pixmap, Pixmap)> {
+/// The picture filling a screen; `soft`: with its blurred copy.
+pub fn make(wall: &Wall, key: [u32; 4], soft: bool) -> Option<Pictures> {
     let picture = wall.cover(key[0], key[1], (key[2], key[3]))?;
-    let blurred = design::blur(&picture)?;
+    let blurred = if soft { Some(design::blur(&picture)?) } else { None };
     Some((picture, blurred))
 }
 
 /// The light of now for these screens. (One whose text file no longer names a day is as good as gone: a package may be just
 /// replacing it. It keeps its light and is looked at again in a minute.)
-pub fn renew(path: &Path, keys: Vec<[u32; 4]>) -> Renewed {
+pub fn renew(path: &Path, keys: Vec<[u32; 4]>, soft: bool) -> Renewed {
     let lit = Lit::load(path.into()).filter(|lit| !lit.wall.facts.day.is_empty())?;
-    let made = keys.into_iter().filter_map(|key| Some((key, make(&lit.wall, key)?))).collect();
+    let made = keys.into_iter().filter_map(|key| Some((key, make(&lit.wall, key, soft)?))).collect();
     Some(Box::new((lit, made)))
 }
 

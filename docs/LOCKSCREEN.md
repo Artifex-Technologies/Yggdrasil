@@ -22,8 +22,8 @@ ends it, and painting the screens can take longer than that.
 
 ## Designs
 
-Pick one in Settings > Appearance > Lock screen, or set `design = characters|doors|split|classic|zen|poster` in
-`~/.config/yggdrasil/lock.conf`. Default: Split. The list is `yggdrasil_conf::lock::DESIGNS`, for the lock and for Settings.
+Pick one in Settings > Appearance > Lock screen, or set `design = characters|doors|split|classic|mist|zen|poster`
+in `~/.config/yggdrasil/lock.conf`. Default: Split. The list is `yggdrasil_conf::lock::DESIGNS`, for the lock and for Settings.
 
 - **Falling characters**: the characters of the start screen and the screensaver, in the accent colour, and in the middle a
   quiet dark ground with the operating system's logo (its branding's `splash_logo`), the clock, the account's name and the
@@ -35,10 +35,19 @@ Pick one in Settings > Appearance > Lock screen, or set `design = characters|doo
 - **Split**: wallpaper on the left, clock bottom-left, frosted sign-in panel on the right.
   Inspired by the Split design in Omarchy's Lock Screen Explorer (MIT, (c) 2026 SirJul1337);
   it is redrawn natively, no QML or Quickshell code is used.
+- **Mist**: our own. The wallpaper out of focus and a little darker, the date and a large clock at the top, and at the bottom the
+  account's picture, its name, the field and one line for messages, or for what the keys do. On a low screen the picture is left
+  out first, then the clock gets smaller and goes, and the name last. On the login screen the clock stands under the drop-downs,
+  and the lower part above the power buttons, or beside them, where they need the room.
 - **Classic**, **Zen**, **Poster**: our own.
 
-Behind all but Falling characters and Classic the wallpaper lies as it does on the desktop: cut around the middle its text
-file names, and a picture of painter's points sharp ([PANEL.md](PANEL.md), "The wallpaper"; `packages/lock/src/wall.rs`).
+Split, Mist, Classic and Zen show the wallpaper and the clock until somebody is there: the next part.
+
+![The lock screen in the Mist design](../assets/screenshots/lock-screen-mist.png)
+
+Behind all but Falling characters and Classic's sign-in the wallpaper lies as it does on the desktop (Mist shows a soft copy of it): cut
+around the middle its text file names, and a picture of painter's points sharp ([PANEL.md](PANEL.md), "The wallpaper";
+`packages/lock/src/wall.rs`).
 The lock screen draws in logical points, though: on a screen with a scale above 100 % the compositor enlarges what it drew,
 so painter's points are softer there than on the desktop. The login screen shows its wallpaper the same way.
 
@@ -46,11 +55,49 @@ The colour scheme chosen in Settings > Appearance ([THEME.md](THEME.md#colour-sc
 Split's panel, the ground where there is no wallpaper, the on-screen keyboard. The paper and wood of the doors, and the dark that the
 characters fall in, are the same in every scheme.
 
+## At rest, and the sign-in (YGG-760)
+
+In Split, Mist, Classic and Zen the lock screen rests as long as nobody is there: the wallpaper sharp and whole, the time and the
+date, and nothing of the sign-in. Somebody's first sign brings the sign-in:
+
+| Design | At rest | The sign-in |
+| --- | --- | --- |
+| Split | the wallpaper over the whole screen, the clock bottom-left | the panel slides in from the right |
+| Classic | the wallpaper, with the clock where it stays | the wallpaper fades to black |
+| Mist | the wallpaper sharp, the clock at the top | it goes out of focus as the sign-in comes up |
+| Zen | the wallpaper a little darker, with the clock | the sign-in is there at once, in half the time of the others |
+
+- **What brings it**: a key, a click, a tap, the wheel or a swipe with two fingers on the touchpad. The mouse only moved does not:
+  a table that shakes is nobody. A click or a tap presses nothing in the sign-in it brings, the second one of a double tap neither.
+- **The password can be typed straight away**: the first key is its first character, and all that is typed on the way counts,
+  Enter too. Enter or Escape as the very first key only brings the sign-in; no empty password is ever checked. (On a screen that
+  was switched off the first key lights it and is not typed, as before.)
+- **What sends it away**: Escape in the empty field (with something typed it clears that first), or 30 seconds in which nothing
+  happens. It stays while something is typed, while a password is checked, and while wrong passwords make you wait. A message has
+  the 30 seconds too, and Escape sends it away.
+- **How long it takes**: 0.3 seconds, Zen 0.15. That is counted by the clock and not in pictures: a slow computer shows fewer of them
+  and is there at the same time. Unlocking never waits for it. With Reduce motion (Settings > Accessibility) there is no way between
+  the two, and neither on a screen that is dark, nor when a key comes before the sign-in's picture is ready, just after locking.
+- **What it costs** (`packages/lock/src/rest.rs`): the rest is painted first, so the screen is locked sooner than with the whole
+  sign-in, and the sign-in's picture (Split's frosted panel, Mist's soft wallpaper) is made once that is on the screen. On the way
+  the two finished pictures are only mixed or moved, and a key typed later paints the field and what is around it, not
+  the screen. With 3440x1440 pixels a picture takes 20 MB; at rest there are up to five of them for a screen (Split, Mist; Zen three).
+- **At rest the lock sleeps**: it waits for the clock's next minute (`packages/lock/src/tick.rs`, a timer that also ends when the clock
+  is set, and a watch for another time zone) and for whatever comes from the compositor, the password's check, a screen reader. Nothing is looked at in between.
+- A screen reader has the password field in both, with the focus. On several screens all of them do the same.
+- Falling characters, Paper doors and Poster always show their sign-in, and so does the login screen in every design.
+- `yggdrasil-lock --preview DESIGN --out FILE --rest` draws a design at rest.
+- Proof: the tests of rest.rs (when it comes and goes, turning round on the way, a late picture), tick.rs and design.rs (nothing of
+  the sign-in at rest, what a key changes lies inside the part that is painted for it); `the_sign_in_comes_up_when_somebody_is_there`
+  and `a_lock_screen_at_rest_sits_still` in packages/compositor/tests/apps.rs (every sign that wakes it and the mouse that does not, a
+  password typed on the way, Escape, the 30 seconds, Reduce motion, and that the program does not run once in four seconds at rest).
+
 ## What moves (YGG-603)
 
 - **In step with the screen** (`packages/lock/src/pace.rs`): the lock paints a screen when the compositor says that it is ready
   for the surface's next frame. Our compositor does not say so for a screen that is dark, others say it late (once a second), and
-  either way nothing is painted then, however long the lock stands: the lock asks again and goes on once the screen is lit. This holds for every
+  either way nothing is painted then, however long the lock stands: the lock asks again (less and less often, down to once in 48 seconds,
+  when no answer comes at all) and goes on once the screen is lit. This holds for every
   design. Those that stand still are painted only when something on them changes (once a minute for the clock), where the lock
   painted one picture each second before. A key or a click is painted at once also on a dark screen: the screen lights up with
   it, and a screen reader is told of what was painted.
@@ -81,6 +128,7 @@ name, the field, the messages) 4.5:1. Where the picture under them is too bright
 lies behind them, the field and Split's panel get darker, and Poster's minutes take a lighter tone of the accent. Over a dark
 picture nothing changes. The paper of the doors and the dark ground among the falling characters need no shade. The same goes for the login screen. Proof: the tests there and in daywall.rs measure every word that a design
 draws over white, over a bright sky, over black and white in turn, and over Himeji at noon and at half past ten in the evening.
+Mist darkens the whole width of the top and the bottom instead, and its field stays lighter than what is around it.
 
 ## Text size and high contrast (YGG-29)
 
@@ -97,8 +145,10 @@ the usual look.
 The lock screen draws its own password field, so a keyboard program (wvkbd, on a layer the lock covers) cannot type into it.
 It has a keyboard of its own instead (`packages/lock/src/osk.rs`, shared with the login screen):
 
-- **Shown by** the round button with the keyboard sign beside the password field (a click or a tap; again: hidden). On a 2-in-1
-  folded into a tablet with no keyboard plugged in it shows as the screen locks: the lock asks the tablet watcher
+- **Shown by** the round button with the keyboard sign beside the password field (a click or a tap; again: hidden). At rest the first
+  click or tap brings the sign-in, and the button with it. On a 2-in-1
+  folded into a tablet with no keyboard plugged in it shows as the screen locks, or at the first tap where the lock screen rests:
+  the lock asks the tablet watcher
   (`keyboard?` on its socket in the runtime folder, off the drawing thread); no watcher, or no answer within a second, and it
   waits for the button.
 - **Keys:** the digits, the letters (QWERTY), Shift (the next letter in capitals; pressed again: off), a page of symbols
@@ -114,7 +164,7 @@ It has a keyboard of its own instead (`packages/lock/src/osk.rs`, shared with th
 - `yggdrasil-lock --preview DESIGN --out FILE --keyboard` draws a design with the keyboard shown.
 - Proof: osk.rs's tests (every printable ASCII character is on a page, Shift for one letter, the pages, the keys inside their
   block and hit where they are drawn, the button beside the field or under it), design.rs's
-  `with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it` (six designs, three screen sizes, the usual
+  `with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it` (every design, three screen sizes, the usual
   look and 150 % in high contrast), a11y.rs's tests (the keys as buttons with their names, no value anywhere, a reader's clicks);
   on the headless compositor `the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps` (packages/compositor/tests/
   apps.rs: the button clicked, the keyboard drawn, a wrong password clicked in and refused, then the right one typed with
@@ -126,7 +176,7 @@ It has a keyboard of its own instead (`packages/lock/src/osk.rs`, shared with th
 
 ## Previews
 
-`yggdrasil-lock --preview DESIGN --out FILE.png [--size WxH] [--typed N] [--message T] [--wallpaper P] [--user U]`
+`yggdrasil-lock --preview DESIGN --out FILE.png [--size WxH] [--typed N] [--message T] [--wallpaper P] [--user U] [--rest]`
 renders a design to a picture without touching Wayland or locking anything. Never test the locker
 on the live session; use a nested compositor.
 

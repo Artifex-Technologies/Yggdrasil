@@ -19,16 +19,18 @@ pub enum Design {
     Doors,
     Classic,
     Split,
+    Mist,
     Zen,
     Poster,
 }
 
 /// Each under its name in lock.conf (yggdrasil_conf::lock).
-pub const ALL: [(&str, Design); 6] = [
+pub const ALL: [(&str, Design); 7] = [
     ("characters", Design::Characters),
     ("doors", Design::Doors),
     ("split", Design::Split),
     ("classic", Design::Classic),
+    ("mist", Design::Mist),
     ("zen", Design::Zen),
     ("poster", Design::Poster),
 ];
@@ -42,6 +44,21 @@ impl Design {
     /// It opens to the desktop, in place of being gone at once (opening.rs).
     pub fn opens(self) -> bool {
         matches!(self, Design::Characters | Design::Doors)
+    }
+
+    /// The lock screen rests in it: the wallpaper with the clock, and the sign-in comes up when somebody is there (`rest`, rest.rs).
+    pub fn rests(self) -> bool {
+        matches!(self, Design::Split | Design::Classic | Design::Mist | Design::Zen)
+    }
+
+    /// It shows the wallpaper out of focus.
+    pub fn softens(self) -> bool {
+        matches!(self, Design::Split | Design::Mist)
+    }
+
+    /// Its field is painted on a picture that stays the same as somebody types (`ground`, `over`).
+    pub fn in_two_parts(self) -> bool {
+        !matches!(self, Design::Characters | Design::Doors)
     }
 
     /// What it draws besides the scene's own: the falling characters have to be drawn once first, in the accent, and the logo read.
@@ -82,6 +99,8 @@ pub struct Scene<'a> {
     pub accent: Rgba,
     /// The login screen's power buttons (the lock has none), drawn bottom right.
     pub power: &'a [PowerButton<'a>],
+    /// How far down the drop-downs in the login screen's top left corner reach (`picker::reach`), 0 without any.
+    pub drops: f32,
     /// The password field has the keyboard focus (not a power button): its accent edge is drawn bright.
     pub field_focus: bool,
     /// Bigger text, high contrast (Settings > Accessibility: the login screen's copy, the lock screen the account's own).
@@ -190,13 +209,24 @@ pub fn at((r, g, b, _): Rgba, a: u8) -> Rgba {
     (r, g, b, a)
 }
 
-/// A power button as the login screen shows it: its label (the question while it asks), and whether it has the keyboard
+/// A power button as the login screen shows it: its label, its question (shown instead while it asks), and whether it has the keyboard
 /// focus or is asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PowerButton<'a> {
     pub label: &'a str,
+    pub question: &'a str,
     pub focused: bool,
     pub asking: bool,
+}
+
+impl<'a> PowerButton<'a> {
+    pub fn says(&self) -> &'a str {
+        if self.asking {
+            self.question
+        } else {
+            self.label
+        }
+    }
 }
 
 const WHITE: Rgba = (255, 255, 255, 255);
@@ -257,6 +287,9 @@ const PAPER: Rgba = (243, 237, 222, 255);
 const LAMPLIT: Rgba = (104, 72, 42, 255);
 const UNLIT: Rgba = (62, 41, 28, 255);
 
+/// A red that reads on what is not quite dark.
+const PALE_ERROR: Rgba = (255, 178, 168, 255);
+
 /// What is written on the paper.
 fn paper_ink(s: &Scene) -> Ink {
     let usual = ink(s);
@@ -272,7 +305,7 @@ fn paper_ink(s: &Scene) -> Ink {
             text: (250, 241, 226, 255),
             dim: (235, 225, 211, 255),
             hint: (240, 231, 218, 255),
-            error: (255, 178, 168, 255),
+            error: PALE_ERROR,
             accent: (r, g, b, 255),
             on_accent: on((r, g, b, 255)),
             ..usual
@@ -361,19 +394,24 @@ fn shade_top_bottom(pix: &mut Pixmap, s: &Scene, top: u8, bottom: u8) {
 }
 
 fn background(pix: &mut Pixmap, s: &Scene, dim: u8) {
+    behind(pix, s, s.wall, dim);
+}
+
+/// A picture as the ground, black at `dim` over it.
+fn behind(pix: &mut Pixmap, s: &Scene, wall: Option<&Pixmap>, dim: u8) {
     if s.look.high_contrast {
         pix.fill(Color::BLACK);
         return;
     }
     let same = |w: &&Pixmap| (w.width(), w.height()) == (pix.width(), pix.height());
     let opaque = |w: &&Pixmap| w.pixels().iter().fold(255, |a, p| a & p.alpha()) == 255;
-    if let Some(w) = s.wall.filter(same).filter(opaque) {
+    if let Some(w) = wall.filter(same).filter(opaque) {
         // (copied, in a tenth of the time, which pays for the shades behind the words)
         pix.data_mut().copy_from_slice(w.data());
     } else {
         let (r, g, b, _) = s.look.tones.ground;
         pix.fill(Color::from_rgba8(r, g, b, 255));
-        if let Some(w) = s.wall {
+        if let Some(w) = wall {
             pix.draw_pixmap(0, 0, w.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         }
     }
@@ -522,18 +560,103 @@ fn message(pix: &mut Pixmap, s: &Scene, ink: &Ink, x: f32, y: f32, size: f32) {
 /// A place in the picture: x, y, w, h.
 pub type Area = (f32, f32, f32, f32);
 
-/// Draws a design; where its password field is, for the on-screen keyboard's button beside it (osk.rs).
-pub fn paint(d: Design, pix: &mut Pixmap, s: &Scene) -> Area {
-    let field = match d {
-        Design::Characters => characters(pix, s),
-        Design::Doors => doors(pix, s),
+/// Where a design has what changes as somebody types, for `typed` to paint it over the rest.
+pub struct Place {
+    ink: Ink,
+    pub field: Area,
+    /// None: the field and the message are in the picture already.
+    said: Option<Said>,
+    /// The part of the picture they lie in begins here: Split's pane.
+    left: f32,
+}
+
+/// The line under the field.
+struct Said {
+    at: Side,
+    cy: f32,
+    size: f32,
+    /// It gets smaller where it would reach further right than this.
+    end: Option<f32>,
+    /// With nothing to say it says what the keys do.
+    help: bool,
+}
+
+enum Side {
+    Left(f32),
+    Middle(f32),
+}
+
+impl Place {
+    /// All that `typed`, the keyboard's button and the keyboard paint lies in this part of a picture `w` x `h`.
+    pub fn part(&self, w: f32, h: f32) -> Area {
+        // (on a very low screen the shade behind what is said reaches further up than the field)
+        let shade = self.said.as_ref().map_or(f32::MAX, |l| l.cy - l.size / 2.0 - (l.size * 1.6).max(24.0));
+        let top = (self.field.1 - 8.0).min(shade).clamp(0.0, h).floor();
+        (self.left, top, w - self.left, h - top)
+    }
+
+    /// Split's pane in a picture `w` x `h`; None: the design has none.
+    pub fn pane(&self, w: f32, h: f32) -> Option<Area> {
+        (self.left > 0.0).then_some((self.left, 0.0, w - self.left, h))
+    }
+}
+
+/// Everything of a design but the field, what is said and the power buttons.
+fn still(d: Design, pix: &mut Pixmap, s: &Scene) -> Place {
+    let drawn = |ink, field| Place { ink, field, said: None, left: 0.0 };
+    match d {
+        Design::Characters => drawn(ink(s), characters(pix, s)),
+        Design::Doors => drawn(paper_ink(s), doors(pix, s)),
         Design::Split => split(pix, s),
         Design::Classic => classic(pix, s),
+        Design::Mist => mist(pix, s, false),
         Design::Zen => zen(pix, s),
         Design::Poster => poster(pix, s),
+    }
+}
+
+/// The field and what is said, over `still`.
+fn typed(pix: &mut Pixmap, s: &Scene, p: &Place) {
+    let Some(said) = &p.said else { return };
+    field(pix, s, &p.ink, p.field);
+    let help = said.help && s.message.is_empty();
+    let text = if help { "Enter signs you in, Escape clears the field" } else { s.message };
+    if text.is_empty() {
+        return;
+    }
+    let (font, end) = (&s.fonts.regular, said.end.unwrap_or(f32::INFINITY));
+    let size = fitting(font, said.size, text, end - 20.0);
+    let x = match said.at {
+        Side::Left(x) => x,
+        Side::Middle(cx) => {
+            let long = draw::text_width(font, size, text);
+            let x = cx - long / 2.0;
+            if said.end.is_some() {
+                x.min(end - long).max(20.0)
+            } else {
+                x
+            }
+        }
     };
-    power_buttons(pix, s);
-    field
+    let ink = if help || s.hint { p.ink.hint } else { p.ink.error };
+    let line = Words { font, size, x, cy: said.cy, ink, text, least: SMALL };
+    if p.ink.over {
+        readable::shade_behind(pix, &[&line]);
+    }
+    line.draw(pix);
+}
+
+/// The lock screen at rest: the wallpaper, sharp and whole, with the time and the date where the design has them, and nothing of the
+/// sign-in.
+pub fn rest(d: Design, pix: &mut Pixmap, s: &Scene) {
+    match d {
+        Design::Split => split_rest(pix, s),
+        Design::Classic => classic_rest(pix, s),
+        Design::Mist => drop(mist(pix, s, true)),
+        Design::Zen => zen_rest(pix, s),
+        // (these have none: `Design::rests`)
+        Design::Poster | Design::Characters | Design::Doors => {}
+    }
 }
 
 /// Where the parts a pointer or a finger can press were drawn (in the picture's pixels).
@@ -550,31 +673,53 @@ pub struct Hits {
 /// A design with the on-screen keyboard's button beside its field and, while `kb` shows, the keyboard: the design is drawn in
 /// the room above it (the field stays in sight, whatever the design), the keyboard on a dark strip at the bottom.
 pub fn paint_all(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> Hits {
+    let place = ground(d, pix, s, kb);
+    over(pix, s, kb, &place)
+}
+
+/// The height a design has in a picture `w` x `h`: all of it, or what the keyboard leaves while it shows.
+fn design_height(s: &Scene, kb: &osk::Keyboard, w: u32, h: u32) -> u32 {
+    if kb.shown {
+        (kb.area(w as f32, h as f32, s.look.text).1.floor() as u32).clamp(1, h)
+    } else {
+        h
+    }
+}
+
+/// `paint_all`'s first part: what stays the same as somebody types.
+pub fn ground(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> Place {
     let (w, h) = (pix.width(), pix.height());
-    let k = s.look.text;
-    let ink = if d == Design::Doors { paper_ink(s) } else { ink(s) };
-    let colours = keyboard_colours(&ink, &s.look.tones);
-    let mut hits = Hits { design_h: h as f32, ..Default::default() };
-    let field = match kb.shown.then(|| kb.area(w as f32, h as f32, k)) {
-        Some((_, top, _, _)) => {
-            let top_h = (top.floor() as u32).clamp(1, h);
-            let Some(mut upper) = Pixmap::new(w, top_h) else { return hits };
-            let field = paint(d, &mut upper, s);
-            let bg = ink.or(s.look.tones.ground, BLACK);
-            // (clear above it where the characters fall)
-            pix.fill(Color::TRANSPARENT);
-            if let Some(strip) = Rect::from_xywh(0.0, top_h as f32, w as f32, (h - top_h) as f32) {
-                pix.fill_rect(strip, &flat(bg.0, bg.1, bg.2, 255), Transform::identity(), None);
-            }
-            pix.draw_pixmap(0, 0, upper.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-            hits.keys = kb.layout(w as f32, h as f32, k);
-            hits.design_h = top_h as f32;
-            osk::draw(pix, s.fonts, kb, &hits.keys, k, &colours);
-            field
+    let top = design_height(s, kb, w, h);
+    let upper = (top < h).then(|| Pixmap::new(w, top)).flatten();
+    let Some(mut upper) = upper else { return still(d, pix, s) };
+    // (the keyboard lies under all of it)
+    let place = Place { left: 0.0, ..still(d, &mut upper, s) };
+    pix.data_mut()[..upper.data().len()].copy_from_slice(upper.data());
+    place
+}
+
+/// Where the field of a design goes whose `ground` is its `rest` (Zen, without the keyboard); None: it is another picture.
+pub fn place_on_rest(d: Design, s: &Scene, kb: &osk::Keyboard, w: u32, h: u32) -> Option<Place> {
+    (d == Design::Zen && !kb.shown).then(|| zen_place(s, w as f32, h as f32))
+}
+
+/// `paint_all`'s second part, over the picture that `ground` painted: the field, what is said, the keyboard and its button.
+pub fn over(pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard, place: &Place) -> Hits {
+    let (w, h, k) = (pix.width(), pix.height(), s.look.text);
+    let top = design_height(s, kb, w, h);
+    let colours = keyboard_colours(&place.ink, &s.look.tones);
+    let mut hits = Hits { design_h: top as f32, ..Default::default() };
+    typed(pix, s, place);
+    power_buttons(pix, s, top as f32);
+    if kb.shown {
+        let bg = place.ink.or(s.look.tones.ground, BLACK);
+        if let Some(strip) = Rect::from_xywh(0.0, top as f32, w as f32, (h - top) as f32) {
+            pix.fill_rect(strip, &flat(bg.0, bg.1, bg.2, 255), Transform::identity(), None);
         }
-        None => paint(d, pix, s),
-    };
-    hits.osk_button = osk::button_rect(field, w as f32, k);
+        hits.keys = kb.layout(w as f32, h as f32, k);
+        osk::draw(pix, s.fonts, kb, &hits.keys, k, &colours);
+    }
+    hits.osk_button = osk::button_rect(place.field, w as f32, k);
     osk::draw_button(pix, hits.osk_button, kb.shown, &colours);
     hits
 }
@@ -620,15 +765,28 @@ pub fn power_layout(fonts: &Fonts, w: f32, h: f32, labels: &[&str], k: f32) -> V
         .collect()
 }
 
-fn power_buttons(pix: &mut Pixmap, s: &Scene) {
+/// Where the power buttons' room begins in a picture `w` x `h`, a gap before the first and above the row, also while one of them asks
+/// its question, which is wider: what makes room for them stays where it is then.
+fn power_reach(s: &Scene, w: f32, h: f32) -> Option<(f32, f32)> {
+    let k = power_scale(&s.look);
+    (0..s.power.len())
+        .filter_map(|asks| {
+            let labels: Vec<&str> = s.power.iter().enumerate().map(|(i, b)| if i == asks { b.question } else { b.label }).collect();
+            let first = *power_layout(s.fonts, w, h, &labels, k).first()?;
+            Some((first.0 - POWER_GAP, first.1 - POWER_GAP))
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+}
+
+fn power_buttons(pix: &mut Pixmap, s: &Scene, height: f32) {
     if s.power.is_empty() {
         return;
     }
-    let labels: Vec<&str> = s.power.iter().map(|b| b.label).collect();
+    let labels: Vec<&str> = s.power.iter().map(PowerButton::says).collect();
     let ink = ink(s);
     let a = ink.accent;
     let k = power_scale(&s.look);
-    for (b, (x, y, w, h)) in s.power.iter().zip(power_layout(s.fonts, pix.width() as f32, pix.height() as f32, &labels, k)) {
+    for (b, (x, y, w, h)) in s.power.iter().zip(power_layout(s.fonts, pix.width() as f32, height, &labels, k)) {
         let fill = match (b.asking, ink.hc) {
             (true, false) => (a.0, a.1, a.2, 235),
             (true, true) => a,
@@ -648,16 +806,16 @@ fn power_buttons(pix: &mut Pixmap, s: &Scene) {
             draw::stroke_rounded(pix, (x - o, y - o, w + 2.0 * o, h + 2.0 * o), (h + 2.0 * o) / 2.0, width, (a.0, a.1, a.2, 255));
         }
         let font = if b.asking { &s.fonts.bold } else { &s.fonts.regular };
-        let tw = draw::text_width(font, POWER_TEXT * k, b.label);
+        let tw = draw::text_width(font, POWER_TEXT * k, b.says());
         let color = if b.asking { ink.on_accent } else { ink.text };
-        draw::draw_text(pix, font, POWER_TEXT * k, x + (w - tw) / 2.0, y + h / 2.0, color, b.label);
+        draw::draw_text(pix, font, POWER_TEXT * k, x + (w - tw) / 2.0, y + h / 2.0, color, b.says());
     }
 }
 
-fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
-    let (w, h) = (pix.width() as f32, pix.height() as f32);
-    let ink = ink(s);
-    let t = text_scale(s, h);
+/// Split without its pane.
+fn split_rest(pix: &mut Pixmap, s: &Scene) {
+    let h = pix.height() as f32;
+    let (ink, t) = (ink(s), text_scale(s, h));
     background(pix, s, 0);
     shade_top_bottom(pix, s, 64, 115);
     // the clock, bottom left
@@ -681,6 +839,12 @@ fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
         least: SMALL,
     };
     readable::say(pix, &[clock, date]);
+}
+
+fn split(pix: &mut Pixmap, s: &Scene) -> Place {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let (ink, t) = (ink(s), text_scale(s, h));
+    split_rest(pix, s);
     // the panel: the wallpaper blurred and darkened, a dark wash over it, a thin edge on its left (high contrast: black, the
     // edge white)
     let pw = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w);
@@ -714,10 +878,8 @@ fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     avatar(pix, s, &ink, left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t);
     draw::draw_text(pix, &s.fonts.regular, 17.0 * t, left, h / 2.0 - 52.0 * t, ink.dim, &s.greeting);
     draw::draw_text(pix, &s.fonts.bold, 30.0 * t, left, h / 2.0 - 18.0 * t, ink.text, s.user);
-    let at = (left, h / 2.0 + 26.0 * t, pw - margin * 2.0, 54.0 * t);
-    field(pix, s, &ink, at);
-    message(pix, s, &ink, left, h / 2.0 + 110.0 * t, 16.0 * t);
-    at
+    let said = Said { at: Side::Left(left), cy: h / 2.0 + 110.0 * t, size: 16.0 * t, end: None, help: false };
+    Place { ink, field: (left, h / 2.0 + 26.0 * t, pw - margin * 2.0, 54.0 * t), said: Some(said), left: px }
 }
 
 fn panel_mask(w: u32, h: u32, from_x: f32) -> tiny_skia::Mask {
@@ -730,7 +892,27 @@ fn panel_mask(w: u32, h: u32, from_x: f32) -> tiny_skia::Mask {
     m
 }
 
-fn classic(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
+/// Classic's clock, on the wallpaper.
+fn classic_rest(pix: &mut Pixmap, s: &Scene) {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let ink = ink(s);
+    background(pix, s, 0);
+    let line = |font, size: f32, cy, ink, text, least| Words {
+        font,
+        size,
+        x: (w - draw::text_width(font, size, text)) / 2.0,
+        cy,
+        ink,
+        text,
+        least,
+    };
+    let k = h / 720.0;
+    let clock = line(&s.fonts.bold, 104.0 * k, h * 0.26, ink.text, &s.time, LARGE);
+    let date = line(&s.fonts.regular, 24.0 * k, h * 0.26 + 76.0 * k, ink.or(s.look.tones.date, HC_DIM), &s.date, SMALL);
+    readable::say(pix, &[clock, date]);
+}
+
+fn classic(pix: &mut Pixmap, s: &Scene) -> Place {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let ink = ink(s);
     let t = text_scale(s, h);
@@ -747,16 +929,139 @@ fn classic(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let (fx, fy) = ((w - fw) / 2.0, h * 0.58);
     let uw = draw::text_width(&f.bold, 18.0 * k * t, s.user);
     draw::draw_text(pix, &f.bold, 18.0 * k * t, (w - uw) / 2.0, fy - 26.0 * k * t, ink.or(name, WHITE), s.user);
-    field(pix, s, &ink, (fx, fy, fw, fh));
-    let mw = draw::text_width(&f.regular, 16.0 * t, s.message);
-    message(pix, s, &ink, (w - mw) / 2.0, fy + fh + 34.0 * k * t, 16.0 * t);
-    (fx, fy, fw, fh)
+    let said = Said { at: Side::Middle(w / 2.0), cy: fy + fh + 34.0 * k * t, size: 16.0 * t, end: None, help: false };
+    Place { ink, field: (fx, fy, fw, fh), said: Some(said), left: 0.0 }
 }
 
-fn zen(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
+/// Black over the whole width of the picture, `dark` from its upper edge to `to` (or from its lower edge up to there), and from there on
+/// less and less over `soft` points.
+fn band(pix: &mut Pixmap, to: f32, soft: f32, dark: u8, below: bool) {
+    if dark == 0 {
+        return;
+    }
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let (whole, clear) = (Color::from_rgba8(0, 0, 0, dark), Color::from_rgba8(0, 0, 0, 0));
+    let (from, long) = if below { (to - soft, h - to + soft) } else { (0.0, to + soft) };
+    gradient(
+        pix,
+        0.0,
+        from,
+        w,
+        long,
+        (Point::from_xy(0.0, to), whole),
+        (Point::from_xy(0.0, if below { to - soft } else { to + soft }), clear),
+    );
+}
+
+/// The wallpaper out of focus and a little darker, the date and a large clock at the top, and who and the field at the bottom.
+/// At `rest` only the wallpaper as it is, with the date and the clock where they stay.
+fn mist(pix: &mut Pixmap, s: &Scene, rest: bool) -> Place {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let (mut ink, t) = (ink(s), text_scale(s, h));
+    if !ink.hc {
+        ink.error = PALE_ERROR;
+    }
+    if rest {
+        background(pix, s, 0);
+    } else {
+        behind(pix, s, s.blurred.or(s.wall), 70);
+        shade_top_bottom(pix, s, 60, 130);
+    }
+    let (regular, bold) = (&s.fonts.regular, &s.fonts.bold);
+    // (on the login screen under its drop-downs)
+    let row = if s.drops > 0.0 { s.drops + POWER_GAP } else { 0.0 };
+    // (no smaller than reads well, as long as the name, the field and the message have room)
+    let k = (h / 900.0).max(((h - row) / (34.0 + 122.0 * t)).min(0.8)).clamp(0.5, 2.0);
+    let (face, name, at_field, said) = (84.0 * k * t, 36.0 * k * t, 48.0 * k * t, 38.0 * k * t);
+    let lower = name + at_field + said;
+    let (date, clock) = (34.0 * t.min(1.5), 134.0);
+    let upper = |k: f32| row.max(44.0 * k) + (date + clock + 16.0) * k;
+    // (what the on-screen keyboard's button takes beside the field, osk.rs)
+    let button = 48.0 * s.look.text.clamp(1.0, 2.5);
+    let mut fw = (320.0 * k * t).min(w - 40.0 - 2.0 * button);
+    // where the power buttons reach to the lower part it goes above them, or beside them when there is too little height for that
+    let half = (fw / 2.0 + button).max(230.0 * k * t);
+    let (mut cx, mut bottom, mut end) = (w / 2.0, h - 34.0 * k, w - 20.0);
+    if let Some((left, above)) = power_reach(s, w, h) {
+        let its = osk::button_rect((0.0, 0.0, fw, at_field), f32::INFINITY, s.look.text);
+        // (the widest field that has room beside them)
+        let room = left - (its.0 + its.2 - fw) - 20.0;
+        let on_drops = above - lower < row;
+        if cx + half <= left {
+            end = left;
+        } else if upper(k) + lower <= above || room < if on_drops { 80.0 } else { fw } {
+            bottom = above;
+        } else {
+            fw = fw.min(room);
+            (cx, end) = ((20.0 + room - fw / 2.0).min(cx), left);
+        }
+    }
+    // with little height the picture is left out first, then the clock gets smaller, down to half its size, or is left out, and at last
+    // the name
+    let with_face = upper(k) + face + lower <= bottom;
+    let fits = |free: f32| k.min(free / (44.0 + date + clock + 16.0)).min((free - row) / (date + clock + 16.0));
+    let mut of_clock = fits(bottom - lower);
+    if rest && of_clock < 0.5 {
+        of_clock = fits(h);
+    }
+    let with_clock = of_clock >= 0.5;
+    let y = bottom - said - at_field;
+    let line = |font, size: f32, cy, ink, text, least| {
+        let size = fitting(font, size, text, 2.0 * cx - 40.0);
+        Words { font, size, x: cx - draw::text_width(font, size, text) / 2.0, cy, ink, text, least }
+    };
+    // (the drop-downs' words are as light as these)
+    let mut dark = if ink.hc { 0 } else { readable::shade_for(pix, (0.0, 0.0, w, s.drops), s.look.tones.text, ink.fill.3, SMALL) };
+    if !with_clock {
+        band(pix, s.drops, h * 0.25, dark, false);
+    } else {
+        let k = of_clock;
+        let top = row.max(44.0 * k);
+        let day = line(regular, 22.0 * k * t.min(1.5), top + date * k / 2.0, ink.or(s.look.tones.date, HC_DIM), &s.date, SMALL);
+        let time = line(bold, 128.0 * k, top + (date + clock / 2.0) * k, ink.text, &s.time, LARGE);
+        if !ink.hc {
+            for l in [&day, &time] {
+                dark = dark.max(readable::shade_for(pix, l.area(), l.ink, 0, l.least));
+            }
+            band(pix, upper(k), h * 0.25, dark, false);
+        }
+        readable::say(pix, &[day, time]);
+    }
+    // under the field what there is to say, on the lock else what the keys do
+    let at = (cx - fw / 2.0, y.max(0.0), fw, at_field);
+    let below = Said {
+        at: Side::Middle(cx),
+        cy: at.1 + at_field + said / 2.0 + 2.0,
+        size: 16.0 * k.max(0.9) * t,
+        end: Some(end),
+        help: s.power.is_empty(),
+    };
+    let place = |ink| Place { ink, field: at, said: Some(below), left: 0.0 };
+    if rest {
+        return place(ink);
+    }
+    if !ink.hc {
+        // (as dark as an error needs, also when nothing is said: it does not get darker with a wrong password; and as the field needs,
+        // which then stays lighter than what is around it)
+        let from = (y - name).max(0.0);
+        let to = if s.power.is_empty() { cx + half } else { w };
+        let part = (cx - half, from, to - cx + half, h - from);
+        let dark = [(ink.error, 0), (ink.dim, ink.fill.3)].map(|(c, veil)| readable::shade_for(pix, part, c, veil, SMALL));
+        band(pix, from, h * 0.25, dark[0].max(dark[1]), true);
+    }
+    if y - name >= 0.0 {
+        readable::say(pix, &[line(bold, 19.0 * k * t, y - name / 2.0 - 2.0 * k, ink.text, s.user, SMALL)]);
+    }
+    if with_face {
+        avatar(pix, s, &ink, cx, y - name - face / 2.0, face / 2.0 - 7.0 * k * t);
+    }
+    place(ink)
+}
+
+/// Zen without its field.
+fn zen_rest(pix: &mut Pixmap, s: &Scene) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let ink = ink(s);
-    let t = text_scale(s, h);
     background(pix, s, 90);
     shade_top_bottom(pix, s, 40, 90);
     let tw = draw::text_width(&s.fonts.regular, h * 0.1, &s.time);
@@ -766,15 +1071,21 @@ fn zen(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let dw = draw::text_width(font, size, &s.date);
     let date = Words { font, size, x: (w - dw) / 2.0, cy: h * 0.38 + h * 0.07, ink: ink.dim, text: &s.date, least: SMALL };
     readable::say(pix, &[clock, date]);
-    let fw = (300.0 * t).min(w - 40.0);
-    let at = ((w - fw) / 2.0, h * 0.58, fw, 44.0 * t);
-    field(pix, s, &ink, at);
-    let mw = draw::text_width(&s.fonts.regular, 16.0 * t, s.message);
-    message(pix, s, &ink, (w - mw) / 2.0, h * 0.58 + 76.0 * t, 16.0 * t);
-    at
 }
 
-fn poster(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
+fn zen(pix: &mut Pixmap, s: &Scene) -> Place {
+    zen_rest(pix, s);
+    zen_place(s, pix.width() as f32, pix.height() as f32)
+}
+
+fn zen_place(s: &Scene, w: f32, h: f32) -> Place {
+    let t = text_scale(s, h);
+    let fw = (300.0 * t).min(w - 40.0);
+    let said = Said { at: Side::Middle(w / 2.0), cy: h * 0.58 + 76.0 * t, size: 16.0 * t, end: None, help: false };
+    Place { ink: ink(s), field: ((w - fw) / 2.0, h * 0.58, fw, 44.0 * t), said: Some(said), left: 0.0 }
+}
+
+fn poster(pix: &mut Pixmap, s: &Scene) -> Place {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let ink = ink(s);
     let t = text_scale(s, h);
@@ -795,10 +1106,8 @@ fn poster(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let size = (h * 0.022).max(14.0) * t;
     let date = Words { font: &s.fonts.regular, size, x: 72.0, cy: h - 150.0 * t, ink: ink.dim, text: &s.date, least: SMALL };
     readable::say(pix, &[date]);
-    let at = (72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t);
-    field(pix, s, &ink, at);
-    message(pix, s, &ink, 72.0, h - 40.0 * t, 16.0 * t);
-    at
+    let said = Said { at: Side::Left(72.0), cy: h - 40.0 * t, size: 16.0 * t, end: None, help: false };
+    Place { ink, field: (72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t), said: Some(said), left: 0.0 }
 }
 
 /// The size at which `text` takes no more than `room`, `size` at most.
@@ -878,7 +1187,7 @@ fn characters(pix: &mut Pixmap, s: &Scene) -> Area {
     let ch = (logo_h + texts + 2.0 * pad).min(h);
     let top = (h - ch) / 2.0;
     // (as far as the power buttons, when it is so high that it comes beside them)
-    let labels: Vec<&str> = s.power.iter().map(|b| b.label).collect();
+    let labels: Vec<&str> = s.power.iter().map(PowerButton::says).collect();
     let end = match power_layout(s.fonts, w, h, &labels, power_scale(&s.look)).first() {
         Some(first) if top + ch > first.1 - POWER_GAP => first.0 - POWER_GAP,
         _ => w,
@@ -1185,39 +1494,37 @@ pub fn greeting(hour: u32) -> String {
     .to_string()
 }
 
+/// Now, in the user's time zone.
+fn now() -> libc::tm {
+    // tzset: glibc keeps the zone it first read; this notices a new /etc/localtime (the time zone changed)
+    unsafe extern "C" {
+        fn tzset();
+    }
+    // (not time(2), which can still give the second before when a timer has just fired on the full minute)
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec as libc::time_t;
+    // SAFETY: tm is plain numbers, and localtime_r fills it in
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        tzset();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    }
+}
+
 /// The time ("14:05") and date ("Friday, 16 October 2026") in the user's locale and time zone.
 pub fn clock_text() -> (String, String) {
-    let fmt = |f: &str| -> String {
+    let tm = now();
+    let fmt = |f: &std::ffi::CStr| -> String {
         let mut buf = [0u8; 96];
-        unsafe {
-            let t = libc::time(std::ptr::null_mut());
-            let mut tm: libc::tm = std::mem::zeroed();
-            // tzset: glibc keeps the zone it first read; this notices a new /etc/localtime (the time zone changed)
-            unsafe extern "C" {
-                fn tzset();
-            }
-            tzset();
-            libc::localtime_r(&t, &mut tm);
-            let cf = std::ffi::CString::new(f).unwrap();
-            let n = libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), cf.as_ptr(), &tm);
-            String::from_utf8_lossy(&buf[..n]).into_owned()
-        }
+        // SAFETY: strftime writes no more than it is given room for
+        let n = unsafe { libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), f.as_ptr(), &tm) };
+        String::from_utf8_lossy(&buf[..n]).into_owned()
     };
-    (fmt("%H:%M"), fmt("%A, %-d %B %Y"))
+    (fmt(c"%H:%M"), fmt(c"%A, %-d %B %Y"))
 }
 
 pub fn current_hour() -> u32 {
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        // tzset: glibc keeps the zone it first read; this notices a new /etc/localtime (the time zone changed)
-        unsafe extern "C" {
-            fn tzset();
-        }
-        tzset();
-        libc::localtime_r(&t, &mut tm);
-        tm.tm_hour as u32
-    }
+    now().tm_hour as u32
 }
 
 /// The desktop's accent colour (Settings > Appearance), else the operating system's default (its branding), else Yggdrasil's: for the lock
@@ -1235,6 +1542,14 @@ fn accent_of(look: &yggdrasil_conf::appearance::Appearance, d: Option<Design>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A design without the keyboard's button; where its field is.
+    fn paint(d: Design, pix: &mut Pixmap, s: &Scene) -> Area {
+        let place = still(d, pix, s);
+        typed(pix, s, &place);
+        power_buttons(pix, s, pix.height() as f32);
+        place.field
+    }
 
     /// (what the falling characters ask for on a screen 64 points wide at 250 % text)
     #[test]
@@ -1275,6 +1590,7 @@ mod tests {
             initials,
             accent: (40, 160, 120, 255),
             power: &[],
+            drops: 0.0,
             field_focus: true,
             look,
             characters: None,
@@ -1345,6 +1661,7 @@ mod tests {
                         initials: Some("E"),
                         accent: (40, 160, 120, 255),
                         power: &[],
+                        drops: 0.0,
                         field_focus: true,
                         look,
                         characters: None,
@@ -1426,6 +1743,7 @@ mod tests {
             initials: Some("E"),
             accent: (40, 160, 120, 255),
             power: &[],
+            drops: 0.0,
             field_focus: true,
             look,
             characters: None,
@@ -1679,7 +1997,7 @@ mod tests {
             eprintln!("skipped: no fonts (fc-match)");
             return;
         };
-        let power = ["Suspend", "Restart", "Shut down"].map(|label| PowerButton { label, focused: false, asking: false });
+        let power = POWER;
         let labels = power.each_ref().map(|b| b.label);
         let ch = Design::Characters.characters((40, 160, 120, 255)).unwrap();
         // (with the on-screen keyboard too: what is left of 1366x768, 1280x720 and 1024x768)
@@ -1713,6 +2031,124 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    const POWER: [PowerButton; 3] = [
+        PowerButton { label: "Suspend", question: "Suspend now?", focused: false, asking: false },
+        PowerButton { label: "Restart", question: "Restart now?", focused: false, asking: false },
+        PowerButton { label: "Shut down", question: "Shut down now?", focused: false, asking: false },
+    ];
+
+    /// Mist, on the lock and on the login screen: the field, its button and the message stay in the picture, apart from each other and from
+    /// the power buttons.
+    #[test]
+    fn the_lower_part_of_mist_makes_room_for_the_power_buttons() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let labels = POWER.map(|b| b.label);
+        for (w, h) in SIZES.into_iter().chain([(1280, 720), (1080, 1920), (1366, 422), (1024, 428)]) {
+            for (text, power) in [1.0, 1.5, 2.0, 2.5].into_iter().flat_map(|t| [(t, &POWER[..]), (t, &[])]) {
+                let look = Look { text, ..Look::default() };
+                let drawn = |message| {
+                    let mut pix = Pixmap::new(w, h).unwrap();
+                    let field = paint(Design::Mist, &mut pix, &Scene { message, power, ..usual(&fonts, look) });
+                    (pix, field)
+                };
+                let ((said, field), (silent, same)) =
+                    (drawn("Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user"), drawn(""));
+                assert_eq!(field, same, "the field stays where it is, whatever is said");
+                let what = format!("{w}x{h}, text {text}, {} power buttons", power.len());
+                for asks in 0..power.len() {
+                    let mut asked = POWER;
+                    asked[asks].asking = true;
+                    let scene = Scene { power: &asked, ..usual(&fonts, look) };
+                    assert_eq!(field, paint(Design::Mist, &mut Pixmap::new(w, h).unwrap(), &scene), "{what}: button {asks} asks");
+                }
+                let message = differs(&said, &silent).map(|(x, y, r, b)| (x as f32, y as f32, (r - x) as f32, (b - y) as f32));
+                let message = message.unwrap_or_else(|| panic!("{what}: the message is not seen"));
+                let button = osk::button_rect(field, w as f32, text);
+                let apart = |a: Area, b: Area| a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1;
+                for part in [field, button, message] {
+                    let inside = part.0 >= 0.0 && part.1 >= 0.0 && part.0 + part.2 <= w as f32 && part.1 + part.3 <= h as f32;
+                    assert!(inside, "{what}: {part:?} leaves the picture");
+                }
+                assert!(
+                    apart(field, button) && apart(message, button) && apart(message, field),
+                    "{what}: {field:?} {button:?} {message:?}"
+                );
+                for b in power_layout(&fonts, w as f32, h as f32, &labels, power_scale(&look)).into_iter().take(power.len()) {
+                    for part in [field, button, message] {
+                        assert!(apart(part, b), "{what}: {part:?} and the power button {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mist on a screen that gets lower: the picture of the account goes first, then the clock, and the name last.
+    #[test]
+    fn what_mist_leaves_out_on_a_low_screen() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for (h, face, clock, name) in [
+            (600, true, true, true),
+            (380, true, true, true),
+            (330, false, true, true),
+            (240, false, true, true),
+            (180, false, false, true),
+            (60, false, false, false),
+        ] {
+            let drawn = |initials, time: &str, user| {
+                let mut pix = Pixmap::new(1024, h).unwrap();
+                let scene = Scene { initials: Some(initials), time: time.into(), user, ..usual(&fonts, Look::default()) };
+                paint(Design::Mist, &mut pix, &scene);
+                pix
+            };
+            let all = drawn("E", "11:11", "example");
+            let seen = [drawn("X", "11:11", "example"), drawn("E", "22:22", "example"), drawn("E", "11:11", "another")].map(|p| p != all);
+            assert_eq!(seen, [face, clock, name], "the picture, the clock and the name at {h}");
+        }
+    }
+
+    /// Mist shows the soft copy of the wallpaper, darker than it is; a bright one gets its bands over the whole width, and the power
+    /// buttons' words read over it, too.
+    #[test]
+    fn mist_lies_over_the_soft_wallpaper() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let plain = |c: u8| {
+            let mut p = Pixmap::new(1280, 720).unwrap();
+            p.fill(Color::from_rgba8(c, c, c, 255));
+            p
+        };
+        let (black, grey, white) = (plain(0), plain(120), plain(255));
+        let drawn = |wall, blurred| {
+            let mut pix = Pixmap::new(1280, 720).unwrap();
+            readable::tests::UNDER.take();
+            let field = paint(Design::Mist, &mut pix, &Scene { wall, blurred, power: &POWER, ..usual(&fonts, Look::default()) });
+            (pix, field)
+        };
+        let at = |p: &Pixmap, x, y| p.pixel(x, y).unwrap().red();
+        let soft = at(&drawn(Some(&black), Some(&grey)).0, 5, 330);
+        assert!(soft > 60 && soft < 100, "the soft copy, a little darker: {soft}");
+        assert!(at(&drawn(Some(&grey), None).0, 5, 330) == soft, "the wallpaper itself where there is no soft copy");
+        let (bright, (x, y, _, h)) = drawn(Some(&white), Some(&white));
+        for y in [60, 700] {
+            assert!(at(&bright, 5, y) == at(&bright, 330, y) && at(&bright, 5, y) + 60 < at(&bright, 5, 360), "a band across at {y}");
+        }
+        let (field, beside) = [x + h, x - h].map(|x| at(&bright, x as u32, (y + h * 0.2) as u32)).into();
+        assert!(field > beside + 15, "the field is lighter than what is around it: {field} and {beside}");
+        let said = readable::tests::UNDER.take();
+        for b in POWER {
+            let ratio = said.iter().find(|w| w.0 == b.label).map(readable::tests::reads).unwrap();
+            assert!(ratio >= SMALL, "{}: {ratio:.2}:1", b.label);
         }
     }
 
@@ -1814,7 +2250,7 @@ mod tests {
         assert!((0..200).all(|x| (0..720).all(|y| (at(&p, x, y).red(), at(&p, x, y).green()) == (0, 0))));
     }
 
-    /// The account's name, the time, the date and what the lock says: each of them is seen in both designs, the logo among the
+    /// The account's name, the time, the date and what the lock says: each of them is seen in these designs, the logo among the
     /// characters, and behind the clock the paper is plain.
     #[test]
     fn all_that_is_said_is_seen() {
@@ -1829,7 +2265,7 @@ mod tests {
         };
         // (one that is clear takes the same room)
         let (with, without) = (of(Color::WHITE), of(Color::TRANSPARENT));
-        for d in [Design::Characters, Design::Doors] {
+        for d in [Design::Characters, Design::Doors, Design::Mist] {
             let usual = || Scene { characters: Some(&without), ..usual(&fonts, Look::default()) };
             let drawn = |s: Scene| {
                 let mut pix = Pixmap::new(1280, 720).unwrap();
@@ -1926,5 +2362,113 @@ mod tests {
         }
         assert_eq!(Design::parse(" Doors "), Some(Design::Doors));
         assert_eq!(Design::parse("no-such-design"), None);
+    }
+
+    /// A picture full of small things, and its soft copy.
+    fn busy(w: u32, h: u32) -> (Pixmap, Pixmap) {
+        let mut wall = Pixmap::new(w, h).unwrap();
+        for (i, p) in wall.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let v = if (x / 3 + y / 3) % 2 == 0 { 30 } else { 150 };
+            *p = tiny_skia::PremultipliedColorU8::from_rgba(v, 180 - v, (x * 255 / w) as u8, 255).unwrap();
+        }
+        let soft = blur(&wall).unwrap();
+        (wall, soft)
+    }
+
+    /// The points that differ from picture to picture: from (x, y) to (x, y), the second not among them.
+    fn changed(a: &Pixmap, b: &Pixmap) -> Area {
+        differs(a, b).map_or((0.0, 0.0, 0.0, 0.0), |(x0, y0, x1, y1)| (x0 as f32, y0 as f32, x1 as f32, y1 as f32))
+    }
+
+    /// At rest there is the wallpaper as it is with the clock, and nothing of the sign-in: no name, no field, no pane.
+    #[test]
+    fn at_rest_there_is_only_the_wallpaper_and_the_clock() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for (w, h) in SIZES {
+            let (wall, soft) = busy(w, h);
+            for (d, look) in ALL.iter().map(|d| d.1).filter(|d| d.rests()).flat_map(|d| looks().map(move |l| (d, l))) {
+                let what = format!("{d:?} {w}x{h} {look:?}");
+                let of = |time: &str, date: &str, user, greeting: &str| {
+                    let words = (time.to_string(), date.to_string(), greeting.to_string());
+                    let s = Scene {
+                        user,
+                        time: words.0,
+                        date: words.1,
+                        greeting: words.2,
+                        wall: Some(&wall),
+                        blurred: Some(&soft),
+                        ..usual(&fonts, look)
+                    };
+                    let mut pix = Pixmap::new(w, h).unwrap();
+                    rest(d, &mut pix, &s);
+                    pix
+                };
+                let (with, without) = (of("23:58", "Wednesday", "example", "Hello,"), of("", "", "example", "Hello,"));
+                assert!(with == of("23:58", "Wednesday", "somebody else", "Good evening,"), "{what}: who");
+                assert!(with != without, "{what}: the clock is there");
+                if look.high_contrast {
+                    assert!(without.pixels().iter().all(|p| (p.red(), p.green(), p.blue()) == (0, 0, 0)), "{what}: black");
+                } else if d == Design::Classic {
+                    // (below the clock and the shade behind it)
+                    let below = (h as usize * 3 / 5) * w as usize * 4;
+                    assert!(without.data()[below..] == wall.data()[below..], "{what}: the wallpaper, to the last point");
+                } else {
+                    // (a shade over it at most: a quarter down, where the shades of Split and Zen are light, it is as sharp as it was)
+                    let sharp = |p: &Pixmap| {
+                        (1..w).map(|x| p.pixel(x, h / 2).unwrap().red().abs_diff(p.pixel(x - 1, h / 2).unwrap().red()) as u32).sum::<u32>()
+                    };
+                    assert!(sharp(&without) * 2 > sharp(&wall) && sharp(&soft) * 4 < sharp(&wall), "{what}: out of focus");
+                }
+            }
+        }
+    }
+
+    /// Painted in two parts: what is typed and said changes only the part that the lock screen tells the compositor of; and what does
+    /// not change as the sign-in comes in is the same in both pictures.
+    #[test]
+    fn what_changes_lies_in_its_part() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for (w, h) in SIZES {
+            let (wall, soft) = busy(w, h);
+            for (d, look) in ALL.iter().map(|d| d.1).filter(|d| d.in_two_parts()).flat_map(|d| looks().map(move |l| (d, l))) {
+                for shown in [false, true] {
+                    let kb = osk::Keyboard { shown, ..Default::default() };
+                    let s = Scene { wall: Some(&wall), blurred: Some(&soft), message: "", dots: 0, ..usual(&fonts, look) };
+                    let mut under = Pixmap::new(w, h).unwrap();
+                    let place = ground(d, &mut under, &s, &kb);
+                    let mut full = under.clone();
+                    over(&mut full, &Scene { dots: 20, message: "Wrong password: wait 16 s", ..s }, &kb, &place);
+                    let within = |(x0, y0, x1, y1): Area, (x, y, pw, ph): Area| x0 >= x && y0 >= y && x1 <= x + pw && y1 <= y + ph;
+                    let (part, hit) = (place.part(w as f32, h as f32), changed(&under, &full));
+                    assert!(within(hit, part), "{d:?} {w}x{h} {look:?} {shown}: {hit:?} in {part:?}");
+                    if !d.rests() || shown {
+                        continue;
+                    }
+                    let mut at_rest = Pixmap::new(w, h).unwrap();
+                    rest(d, &mut at_rest, &Scene { wall: Some(&wall), blurred: Some(&soft), ..usual(&fonts, look) });
+                    let hit = changed(&at_rest, &full);
+                    match d {
+                        Design::Zen => {
+                            assert!(at_rest == under, "{w}x{h} {look:?}: the rest is the ground");
+                            let its = place_on_rest(d, &usual(&fonts, look), &kb, w, h).unwrap();
+                            assert_eq!((its.field, its.left), (place.field, place.left));
+                        }
+                        Design::Split => {
+                            let whole = (0.0, 0.0, w as f32, h as f32);
+                            let pane = place.pane(whole.2, whole.3).unwrap_or(whole);
+                            assert!(within(hit, pane), "{w}x{h} {look:?}: {hit:?} in {pane:?}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 }

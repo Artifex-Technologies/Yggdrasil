@@ -138,7 +138,7 @@ pub mod tests {
     }
 
     /// How well a text reads: its least contrast to what is under its letters, a fiftieth of it left out.
-    fn reads((_, _, c, under): &Said) -> f32 {
+    pub fn reads((_, _, c, under): &Said) -> f32 {
         let mut all: Vec<f32> = under
             .iter()
             .map(|&u| {
@@ -171,6 +171,7 @@ pub mod tests {
                 initials: None,
                 accent: (124, 84, 214, 255),
                 power: &[],
+                drops: 0.0,
                 field_focus: true,
                 look,
                 characters: None,
