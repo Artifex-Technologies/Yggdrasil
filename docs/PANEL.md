@@ -394,7 +394,8 @@ The Trash sits at the end of the dock (the lower end on a side). A click opens i
 **Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash shows
 only a small pop-up with the question ("Delete N items for good? This cannot be undone") and two buttons, **OK** and
 **Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: OK empties the trash and the icon turns
-empty, Cancel deletes nothing. It works with no Minos open. The icon and its menu are about the home trash only: what was deleted
+empty, Cancel deletes nothing. Emptying that takes longer than two seconds says how far it is, and a trash that cannot be used (its
+folder is a link, or belongs to someone else) says why nothing was deleted. It works with no Minos open. The icon and its menu are about the home trash only: what was deleted
 on another drive lies in that drive's trash, which Minos shows. The words follow the layout (**Empty Recycle Bin** in the
 Windows-style layout, which has no trash icon on its taskbar; Minos still words its button and tab that way).
 

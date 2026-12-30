@@ -454,7 +454,7 @@ impl Dir {
     }
 
     /// Gives the owner's rights on this folder back, when it is this user's: Windows does so for read-only items too.
-    fn own(&self) -> io::Result<()> {
+    pub(crate) fn own(&self) -> io::Result<()> {
         let m = std::fs::metadata(self.me())?;
         let owner = m.uid();
         if owner != uid() {

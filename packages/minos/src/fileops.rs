@@ -17,7 +17,7 @@ pub(crate) use yggdrasil_trash::dir::remove_tree;
 use yggdrasil_trash::dir::{digest, no_such_step, why, Dir, Reads, SMALL};
 use yggdrasil_trash::turn::{Turn, PATIENCE};
 use yggdrasil_trash::{beside, drive_top, Bin, Claim};
-pub use yggdrasil_trash::{delete_for_good, delete_from_trash, empty_trash, trash_items, Asked, Emptied};
+pub use yggdrasil_trash::{delete_for_good, delete_from_trash, empty_trash, empty_trash_seen, refused, trash_items, Asked, Emptied, Work};
 
 /// `name`, then `name (2)`, `name (3)` ... in `dir`, without end.
 pub fn candidates<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
