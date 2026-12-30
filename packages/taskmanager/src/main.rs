@@ -2231,6 +2231,63 @@ fn stat(ui: &mut egui::Ui, pal: &Palette, label: &str, value: &str, big: bool) {
     });
 }
 
+/// A page's numbers that change, up to `most` to a row, and its fixed facts: beside them in the right half as on Windows, or further
+/// right when the numbers need more, and under them where the page is too narrow for that (YGG-439).
+fn live_and_fixed(ui: &mut egui::Ui, pal: &Palette, id: &str, most: usize, live: &[(&str, String, bool)], fixed: &[(&str, String)]) {
+    const GAP: f32 = 24.0;
+    let w = ui.available_width();
+    let (small, body) = (egui::TextStyle::Small.resolve(ui.style()), egui::TextStyle::Body.resolve(ui.style()));
+    let long = |text: &str, font: &FontId| ui.painter().layout_no_wrap(text.to_string(), font.clone(), pal.text).size().x;
+    let each: Vec<f32> =
+        live.iter().map(|(k, v, big)| long(k, &small).max(long(v, &FontId::proportional(if *big { 20.0 } else { 14.0 })))).collect();
+    let live_w = |n: usize| {
+        let column = |c: usize| each.iter().skip(c).step_by(n).fold(ui.spacing().interact_size.x, |a, b| a.max(*b));
+        (0..n).map(column).sum::<f32>() + GAP * (n - 1) as f32
+    };
+    let widest = |of: &dyn Fn(&(&str, String)) -> f32| fixed.iter().map(of).fold(ui.spacing().interact_size.x, f32::max);
+    let fixed_w = widest(&|f| long(f.0, &body)) + 16.0 + widest(&|f| long(&f.1, &body));
+    let at = (w / 2.0).max(live_w(most) + GAP);
+    let mut beside = at + fixed_w <= w;
+    let mut n = if beside { most } else { (1..=most).rev().find(|n| live_w(*n) <= w).unwrap_or(1) };
+    // a number that gets a digit more and less from second to second does not move everything to and fro
+    let key = egui::Id::unique((id, "layout"));
+    if let Some((_, b, m)) = ui.data(|d| d.get_temp::<(f32, bool, usize)>(key)).filter(|(was, ..)| *was == w) {
+        (beside, n) = (beside && b, n.min(m));
+    }
+    ui.data_mut(|d| d.insert_temp(key, (w, beside, n)));
+    let numbers = |ui: &mut egui::Ui| {
+        egui::Grid::new((id, "live", n)).num_columns(n).spacing([GAP, 10.0]).show(ui, |ui| {
+            for (i, (k, v, big)) in live.iter().enumerate() {
+                stat(ui, pal, k, v, *big);
+                if i % n == n - 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    };
+    let facts = |ui: &mut egui::Ui| {
+        egui::Grid::new((id, "fixed")).num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+            for (k, v) in fixed {
+                ui.label(RichText::new(*k).color(pal.dim));
+                ui.label(v);
+                ui.end_row();
+            }
+        });
+    };
+    if beside {
+        ui.horizontal_top(|ui| {
+            let left = ui.cursor().left();
+            numbers(ui);
+            ui.add_space(left + at - ui.cursor().left());
+            facts(ui);
+        });
+    } else {
+        numbers(ui);
+        ui.add_space(14.0);
+        facts(ui);
+    }
+}
+
 /// Cache sizes count in 1024s, as processor makers and Windows give them.
 fn cache(bytes: u64) -> String {
     if bytes >= 1 << 20 {
@@ -2415,25 +2472,7 @@ impl App {
             ui.add_space(4.0);
         }
         ui.add_space(8.0);
-        let stats = gpu_stats(g);
-        let facts = gpu_facts(g);
-        ui.columns(2, |cols| {
-            egui::Grid::new("gpu-live").num_columns(3).spacing([24.0, 10.0]).show(&mut cols[0], |ui| {
-                for (n, (k, v, big)) in stats.iter().enumerate() {
-                    stat(ui, pal, k, v, *big);
-                    if n % 3 == 2 {
-                        ui.end_row();
-                    }
-                }
-            });
-            egui::Grid::new("gpu-fixed").num_columns(2).spacing([16.0, 4.0]).show(&mut cols[1], |ui| {
-                for (k, v) in &facts {
-                    ui.label(RichText::new(*k).color(pal.dim));
-                    ui.label(v);
-                    ui.end_row();
-                }
-            });
-        });
+        live_and_fixed(ui, pal, "gpu", 3, &gpu_stats(g), &gpu_facts(g));
         // what runs on the cards: Ollama's models, when it is running
         if let Some(models) = &data.gpu.models {
             ui.add_space(14.0);
@@ -2632,40 +2671,25 @@ impl App {
                 caption(ui, "60 seconds", "0");
                 ui.add_space(10.0);
                 let procs = data.procs.iter().filter(|p| !p.kernel).count();
-                ui.columns(2, |cols| {
-                    egui::Grid::new("cpu-live").num_columns(3).spacing([24.0, 10.0]).show(&mut cols[0], |ui| {
-                        stat(ui, pal, "Utilization", &format!("{:.0}%", data.sys.cpu), true);
-                        stat(
-                            ui,
-                            pal,
-                            "Speed",
-                            &data.sys.speed.map(|s| format!("{:.2} GHz", s as f32 / 1000.0)).unwrap_or("-".into()),
-                            true,
-                        );
-                        ui.end_row();
-                        stat(ui, pal, "Processes", &procs.to_string(), true);
-                        stat(ui, pal, "Threads", &data.threads.to_string(), true);
-                        ui.end_row();
-                        stat(ui, pal, "Up time", &duration(data.sys.uptime), true);
-                        ui.end_row();
-                    });
-                    egui::Grid::new("cpu-fixed").num_columns(2).spacing([16.0, 4.0]).show(&mut cols[1], |ui| {
-                        for (k, v) in [
-                            ("Base speed", ci.base_mhz.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or("-".into())),
-                            ("Sockets", ci.sockets.to_string()),
-                            ("Cores", ci.cores.to_string()),
-                            ("Logical processors", ci.logical.to_string()),
-                            ("Virtualization", if ci.virtualization { "Supported".into() } else { "Not supported".into() }),
-                            ("L1 cache", cache(ci.l1)),
-                            ("L2 cache", cache(ci.l2)),
-                            ("L3 cache", cache(ci.l3)),
-                        ] {
-                            ui.label(RichText::new(k).color(pal.dim));
-                            ui.label(v);
-                            ui.end_row();
-                        }
-                    });
-                });
+                let speed = data.sys.speed.map(|s| format!("{:.2} GHz", s as f32 / 1000.0)).unwrap_or("-".into());
+                let live = [
+                    ("Utilization", format!("{:.0}%", data.sys.cpu), true),
+                    ("Speed", speed, true),
+                    ("Processes", procs.to_string(), true),
+                    ("Threads", data.threads.to_string(), true),
+                    ("Up time", duration(data.sys.uptime), true),
+                ];
+                let fixed = [
+                    ("Base speed", ci.base_mhz.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or("-".into())),
+                    ("Sockets", ci.sockets.to_string()),
+                    ("Cores", ci.cores.to_string()),
+                    ("Logical processors", ci.logical.to_string()),
+                    ("Virtualization", if ci.virtualization { "Supported".into() } else { "Not supported".into() }),
+                    ("L1 cache", cache(ci.l1)),
+                    ("L2 cache", cache(ci.l2)),
+                    ("L3 cache", cache(ci.l3)),
+                ];
+                live_and_fixed(ui, pal, "cpu", 2, &live, &fixed);
             }
             PerfItem::Mem => {
                 let m = &data.sys.mem;
@@ -2877,6 +2901,74 @@ mod tests {
             let r = theme::contrast(ink.expect("the cell's text"), if sel { pal.select } else { pal.bg });
             assert!(r >= 4.5, "dark {dark}, selected {sel}: {r:.2}:1");
         }
+    }
+
+    /// YGG-439: a card that gives every number had its facts written over them.
+    #[test]
+    fn numbers_and_facts_never_touch() {
+        let g = gpu::Device {
+            driver: "nvidia".into(),
+            driver_version: Some("610.43.02".into()),
+            cuda: Some("13.4".into()),
+            integrated: Some(false),
+            util: Some(100.0),
+            dedicated: Some(10 << 30),
+            dedicated_total: Some(11 << 30),
+            shared: Some(20 << 30),
+            shared_total: Some(47 << 30),
+            temp: Some(84.0),
+            power: Some(251.0),
+            power_limit: Some(300.0),
+            clock: Some(1965),
+            clock_max: Some(2160),
+            mem_clock: Some(7000),
+            mem_clock_max: Some(7000),
+            fan_pct: Some(100.0),
+            fan_rpm: Some(3300),
+            link: Some((3, 16)),
+            link_max: Some((4, 16)),
+            pcie_tx: Some(9e8),
+            pcie_rx: Some(9e8),
+            location: Some("0000:01:00.0".into()),
+            ..Default::default()
+        };
+        let (live, fixed) = (gpu_stats(&g), gpu_facts(&g));
+        let pal = theme::palette(true);
+        // the narrowest window's page, up to one over the whole of a wide screen
+        let (mut under, mut beside) = (0, 0);
+        for w in (460..1600).step_by(20) {
+            let ctx = egui::Context::default();
+            let mut texts: Vec<(String, Rect)> = vec![];
+            // (a grid knows its columns from the frame before)
+            for _ in 0..3 {
+                let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 700.0));
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| live_and_fixed(ui, &pal, "gpu", 3, &live, &fixed));
+                out.textures_delta.clear();
+                texts = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some((t.galley.text().into(), t.galley.rect.translate(t.pos.to_vec2()))),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            assert_eq!(texts.len(), 2 * (live.len() + fixed.len()), "at {w}");
+            for (i, (a, ra)) in texts.iter().enumerate() {
+                assert!(ra.right() <= w as f32, "{a:?} ends at {} of {w}", ra.right());
+                for (b, rb) in &texts[i + 1..] {
+                    assert!(!ra.shrink(0.5).intersects(rb.shrink(0.5)), "{a:?} and {b:?} at {w}");
+                }
+            }
+            let top = |of: &str| texts.iter().find(|(t, _)| t == of).unwrap().1.top();
+            if top("Driver") > top("PCIe receive") {
+                under += 1;
+            } else {
+                beside += 1;
+            }
+        }
+        assert!(under > 0 && beside > 0, "{under} {beside}");
     }
 
     #[test]
