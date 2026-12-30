@@ -5521,6 +5521,11 @@ impl State {
             let Some(mut pix) = Pixmap::new(pw, ph) else { return false };
             self.assets.icons.missed.clear();
             let (hits, asked) = paint::asking(|| self.paint_surface(i, &mut pix, bs, s));
+            // (what is lit is looked for again by these places: in other units, or about another pointer, it would stay lit)
+            #[cfg(debug_assertions)]
+            if let Some(a) = asked.iter().find(|a| drawn::net() && a.on(pointer) != a.answer) {
+                panic!("yggdrasil-panel: the {} was drawn as if the pointer were not at {pointer:?}: {a:?}", self.surface_name(i));
+            }
             self.surfs[i].hits = hits;
             self.surfs[i].drawn.missed = std::mem::take(&mut self.assets.icons.missed);
             self.untold |= self.readers_see(kind);

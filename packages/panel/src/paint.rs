@@ -22,6 +22,27 @@ thread_local! {
     static ACCESS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
     /// What the painter at work asked about the pointer so far (`asking`); None while nobody listens.
     static ASKED: std::cell::RefCell<Option<Vec<Asked>>> = const { std::cell::RefCell::new(None) };
+    /// How large the units of the painter at work are, in the surface's own (`in_units`).
+    static UNIT: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// While a painter works in units `fit` times as large as the surface's (`in_units`).
+pub struct Units {
+    was: f32,
+}
+
+impl Drop for Units {
+    fn drop(&mut self) {
+        UNIT.set(self.was);
+    }
+}
+
+/// For a painter that draws all of its card smaller or larger: its scale and the pointer in units `fit` times as large as the surface's.
+/// Until what comes with them goes, `over` takes places in those units, and is remembered in the surface's.
+pub fn in_units(fit: f32, s: f32, pointer: (f32, f32)) -> (Units, f32, (f32, f32)) {
+    let was = UNIT.get();
+    UNIT.set(was * fit);
+    (Units { was }, s * fit, (pointer.0 / fit, pointer.1 / fit))
 }
 
 /// How much bigger the panel draws its text and the controls around it for `c`'s text size (1 to `yggdrasil_conf::PANEL_ZOOM_MAX`).
@@ -39,7 +60,7 @@ pub fn high_contrast() -> bool {
     ACCESS.with(|a| a.get().0)
 }
 
-/// A question a painter asked about the pointer (`over`): whether it is on `rect`, and the answer it was drawn with.
+/// A question a painter asked about the pointer (`over`): whether it is on `rect`, in the surface's units, and the answer it was drawn with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Asked {
     pub rect: (f32, f32, f32, f32),
@@ -57,6 +78,8 @@ impl Asked {
 pub fn over(p: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
     let mut asked = Asked { rect: r, answer: false };
     asked.answer = asked.on(p);
+    let unit = UNIT.get();
+    asked.rect = (r.0 * unit, r.1 * unit, r.2 * unit, r.3 * unit);
     ASKED.with_borrow_mut(|a| a.iter_mut().for_each(|a| a.push(asked)));
     asked.answer
 }
