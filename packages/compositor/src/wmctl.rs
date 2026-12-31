@@ -35,6 +35,8 @@
 //!                               the keyboard: none, exclusive or on-demand (tab separated)
 //!   binds                       one line per shortcut: modifier mask (Shift 1, Ctrl 4, Alt 8, Super 64), key, what it does,
 //!                               its kind (release, repeat, locked, comma separated; - for none); the mouse's two last
+//!   shortcuts                   the same as Settings changes them: keys and action as shortcuts.conf has them, what it does, its
+//!                               kind, and where it comes from (shortcuts.rs `listed_all`); without the mouse's
 //!   reload                      read the config files again when they changed: workspaces.conf, shortcuts.conf, opaque.conf,
 //!                               the look's, the tiling screens, Settings > Displays' monitors.lua, Settings > Peripherals'
 //!                               input.conf and the system's keyboard
@@ -241,6 +243,10 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             })
             .chain(crate::shortcuts::MOUSE.iter().map(|(mask, key, what)| format!("{mask}\t{key}\t{what}\t-")))
             .collect()),
+        ["shortcuts"] => {
+            let text = std::fs::read_to_string(crate::shortcuts::config_path()).unwrap_or_default();
+            Ok(crate::shortcuts::listed_all(&app.bindings, &text).iter().map(|l| l.each_ref().map(|t| field(t)).join("\t")).collect())
+        }
         ["reload"] => {
             app.reload_config();
             Ok(vec![])

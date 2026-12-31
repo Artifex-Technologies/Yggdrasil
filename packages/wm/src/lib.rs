@@ -10,6 +10,7 @@
 
 pub mod input;
 pub mod keys;
+pub mod nextkeys;
 pub mod own;
 pub mod sock;
 
@@ -354,6 +355,16 @@ impl Desk {
     /// The key bindings the compositor has now (None: it did not answer).
     pub fn binds(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Bind>> {
         self.0.binds()
+    }
+
+    /// The same as they can be changed (None: it did not answer, or is from before it could say).
+    pub fn shortcuts(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Line>> {
+        self.0.shortcuts()
+    }
+
+    /// The next keys pressed while this program's window has the keyboard (`nextkeys::NextKeys`).
+    pub fn next_keys(&self, plain: bool, heard: impl FnOnce() + Send + 'static) -> Result<nextkeys::NextKeys, String> {
+        nextkeys::NextKeys::ask(&self.0.ctl, plain, heard)
     }
 
     /// The pointer's theme and size, from now on.

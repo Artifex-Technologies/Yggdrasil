@@ -25,6 +25,9 @@
 //!   frame-times NAME             the connection stays open and gets a line for each page flip of the screen NAME, after the
 //!                                header `frame-times NAME refresh_mhz=N` (frametimes.rs has the line); "error: no output
 //!                                NAME" for a screen there is not
+//!   next-keys [plain]            the connection stays open and gets one line when keys are pressed, which do nothing else then:
+//!                                `shortcut` and them as shortcuts.conf has them; plain: `key` and the kernel's number of one
+//!                                key. Only for the program whose window has the keyboard (nextkeys.rs)
 //!   quit                         end the compositor
 //! The headless backend adds its test commands (sizes, screens plugged in, screenshots, input made inside the compositor, the
 //! clock: headless.rs). The hardware backend makes no input from here: only the devices give input there.
@@ -139,6 +142,13 @@ impl Control {
                 }
                 self.watchers.push(Watcher { to: stream, panel });
                 app.panel_hears |= panel;
+            }
+            return;
+        }
+        // the connection stays open, and gets one line once keys are pressed (nextkeys.rs)
+        if let ["next-keys"] | ["next-keys", "plain"] = words[..] {
+            if let Err((mut to, why)) = app.tell_next_keys(stream, words.len() == 2) {
+                let _ = to.write_all(format!("error: {why}\n").as_bytes());
             }
             return;
         }
@@ -308,7 +318,7 @@ pub fn ctl(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let streams = matches!(words.first().map(String::as_str), Some("frame-times" | "watch"));
+    let streams = matches!(words.first().map(String::as_str), Some("frame-times" | "watch" | "next-keys"));
     let _ = stream.set_read_timeout((!streams).then_some(Duration::from_secs(30)));
     if stream.write_all(format!("{}\n", words.join(" ")).as_bytes()).is_err() {
         return 2;

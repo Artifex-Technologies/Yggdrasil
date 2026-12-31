@@ -456,10 +456,10 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], wheel N, input, leds, touch-down ID X Y, \
                      touch-move ID X Y, touch-up ID, touch-cancel, swipe FINGERS DX DY, pinch FINGERS SCALE, hold FINGERS, pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], \
                      pen-down [PRESSURE], pen-up, pen-button 1|2 press|release, pen-out, pen-unplug, protocol-error lock|NAME, cut lock|NAME, \
-                     clock [stop|run|+MS], watch, frame-times NAME, quit; for the tools: clients, \
+                     clock [stop|run|+MS], watch, frame-times NAME, next-keys [plain], quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
-                     cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
+                     cursor, screens [all], layers, binds, shortcuts, reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
                      transform [NAME N], mounted, copies, varies, exit";
 
@@ -1714,6 +1714,7 @@ fn key_code(name: &str) -> Option<u32> {
         "altgr" => 100,
         "return" | "enter" => 28,
         "escape" | "esc" => 1,
+        "capslock" => 58,
         "tab" => 15,
         "space" => 57,
         "backspace" => 14,
@@ -1887,7 +1888,7 @@ mod tests {
         let pen = ["pen-in", "pen-move", "pen-down", "pen-up", "pen-button", "pen-out", "pen-unplug"];
         let own = OWN
             .iter()
-            .chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "swipe", "pinch", "hold", "watch", "frame-times"])
+            .chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "swipe", "pinch", "hold", "watch", "frame-times", "next-keys"])
             .chain(&pen);
         for c in own.chain(&tools).chain(&common) {
             assert!(named.contains(c), "{c} is not in USAGE");
