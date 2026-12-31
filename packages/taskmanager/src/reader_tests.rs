@@ -278,3 +278,28 @@ fn details_as_a_tree() {
     w.rest();
     assert_eq!((lines(&w), w.app.sel_pid), (1, Some(100)));
 }
+
+/// A disk's page: its health and temperature where they are known, what is wrong with it in words, and nothing where nothing is known.
+#[test]
+fn a_disk_says_how_it_is() {
+    let page = |health: Option<sensors::Health>, front: bool| {
+        let (tab, perf) = (if front { Tab::Processes } else { Tab::Performance }, PerfItem::Disk(0));
+        let mut d = data();
+        d.health.extend(health.map(|h| ("sda".to_string(), h)));
+        Window::open(App::showing(Arc::new(Shared::new(d, tab, perf)), tab, perf), SCREEN)
+    };
+    let says = |w: &Window<App>, words: &str| w.nodes().any(|n| n.label().or(n.value()).is_some_and(|l| l.contains(words)));
+    let w = page(None, false);
+    assert!(says(&w, "Capacity") && !says(&w, "Health") && !says(&w, "Temperature"));
+    let fine = sensors::Health { temp: Some(40.6), hours: Some(1708), used: Some(4), ..Default::default() };
+    let w = page(Some(fine.clone()), false);
+    for words in ["Health", "Good", "Temperature", "41 °C", "Powered on for", "71 days", "Rated life used", "4%"] {
+        assert!(says(&w, words), "{words}");
+    }
+    assert!(!says(&w, "problem") && !says(&w, "Bad sectors"));
+    assert!(!says(&page(Some(fine.clone()), true), "problem"));
+    let bad = sensors::Health { wrong: vec!["It expects to fail soon."], bad_sectors: Some(8), ..fine };
+    let w = page(Some(bad.clone()), false);
+    assert!(says(&w, "This disk reports a problem. It expects to fail soon. Back up what is on it.") && says(&w, "Bad sectors"));
+    assert!(says(&page(Some(bad), true), "This disk reports a problem: see Performance."));
+}

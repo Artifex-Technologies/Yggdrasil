@@ -80,15 +80,20 @@ fn in_and_out(recv: f64, send: f64) -> String {
     }
 }
 
+/// The processor's "4.12 GHz  51 °C", as far as they are known.
+pub fn speed_and_heat(data: &Data) -> String {
+    let ghz = data.sys.speed.map(|s| format!("{:.2} GHz", s as f32 / 1000.0));
+    [ghz, data.cpu_temp.map(degrees)].into_iter().flatten().collect::<Vec<_>>().join("  ")
+}
+
 fn tiles(data: &Data, t: &Tones) -> Vec<Tile> {
     let (h, sys) = (&data.hist, &data.sys);
-    let ghz = sys.speed.map(|s| format!("{:.2} GHz", s as f32 / 1000.0)).unwrap_or_default();
     let mut all = vec![
         Tile {
             to: PerfItem::Cpu,
             name: "CPU".into(),
             value: format!("{:.0} %", sys.cpu),
-            line: ghz,
+            line: speed_and_heat(data),
             color: t.cpu,
             past: h.cpu.clone(),
             most: 100.0,
@@ -326,6 +331,10 @@ impl App {
         for d in &data.sys.disks {
             let name = if d.model.is_empty() { &d.name } else { &d.model };
             part(ui, pal, t.disk, "Storage", name, &format!("{}, {}", size(d.size), d.kind));
+            if data.health.get(&d.name).is_some_and(|h| !h.wrong.is_empty()) {
+                ui.add(egui::Label::new(RichText::new("This disk reports a problem: see Performance.").size(12.0).color(pal.red)).wrap());
+                ui.add_space(12.0);
+            }
         }
         for a in &data.sys.adapters {
             let speed = a.speed.map(|s| if s >= 1000 { format!("{} Gbps", s as f32 / 1000.0) } else { format!("{s} Mbps") });

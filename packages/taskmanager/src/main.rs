@@ -16,6 +16,7 @@ mod net;
 mod nvml;
 mod ollama;
 mod procs;
+mod sensors;
 mod services;
 mod startup;
 mod sys;
@@ -24,13 +25,15 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Marg
 use front::{gpu_names, heat, tones};
 use procs::{Group, Kind, Proc};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yggdrasil_ui::theme::{self, Palette};
 use yggdrasil_ui::{chrome, focus, sysicon, table, widgets};
 
 const APP_ID: &str = "yggdrasil-taskmanager";
+/// How often the disks are asked how they are (udisks itself looks every ten minutes).
+const HEALTH: Duration = Duration::from_secs(60);
 const HISTORY: usize = 60;
 const ROW_H: f32 = 26.0;
 
@@ -151,6 +154,10 @@ struct Data {
     startup_at: Option<Instant>,
     sessions: Vec<Session>,
     sessions_at: Option<Instant>,
+    /// The processor's temperature, that of the disk whose page is open, and what the disks say of themselves (sensors.rs).
+    cpu_temp: Option<f32>,
+    disk_temp: Option<f32>,
+    health: HashMap<String, sensors::Health>,
     threads: u64,
     generation: u64,
 }
@@ -162,6 +169,8 @@ struct Shared {
     refresh_now: AtomicBool,
     /// A graphics card's own page is open on the Performance tab.
     gpu_page: AtomicBool,
+    /// The disk whose page is open there, or usize::MAX.
+    disk_page: AtomicUsize,
     /// When the window last drew a frame (milliseconds after `born`): eframe draws none while the window is minimized or
     /// covered, so the network per process is not read then.
     drawn_ms: AtomicU64,
@@ -176,6 +185,7 @@ impl Shared {
             interval_ms: AtomicU64::new(Speed::Normal.ms()),
             refresh_now: AtomicBool::new(false),
             gpu_page: AtomicBool::new(matches!(perf, PerfItem::Gpu(_))),
+            disk_page: AtomicUsize::new(perf.disk()),
             drawn_ms: AtomicU64::new(0),
             born: Instant::now(),
         }
@@ -216,6 +226,7 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
     let mut ns = net::NetSampler::default();
     let apps = desk::Apps::load();
     let me = unsafe { libc::getuid() };
+    let mut health_at: Option<Instant> = None;
     loop {
         let tab = Tab::from_code(shared.tab.load(Ordering::Relaxed));
         let mut procs = ps.sample();
@@ -250,6 +261,18 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
         let groups = procs::group(&procs, &wins, me, &|c, t, e| apps.name(c, t, e));
         let snap = ss.sample();
         let now = Instant::now();
+        let shows = matches!(tab, Tab::Processes | Tab::Performance) && shared.drawn_lately();
+        let cpu_temp = shows.then(|| sensors::processor(std::path::Path::new("/sys/class/hwmon"))).flatten();
+        let page = snap.disks.get(shared.disk_page.load(Ordering::Relaxed)).filter(|_| shows && tab == Tab::Performance);
+        let disk_temp = page.and_then(|d| sensors::disk(std::path::Path::new(&format!("/sys/block/{}/device", d.name))));
+        if shows && health_at.is_none_or(|t| now.duration_since(t) >= HEALTH) {
+            health_at = Some(now);
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let health = sensors::disks();
+                shared.data.lock().unwrap().health = health;
+            });
+        }
         let stale = |at: Option<Instant>, secs: u64| at.map(|t| now.duration_since(t) >= Duration::from_secs(secs)).unwrap_or(true);
         let forced = shared.refresh_now.swap(false, Ordering::Relaxed);
         let (svc_due, st_due, ses_due) = {
@@ -323,6 +346,7 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
             d.procs = procs;
             d.groups = groups;
             d.sys = snap;
+            (d.cpu_temp, d.disk_temp) = (cpu_temp, disk_temp);
             if want.devices || want.procs {
                 d.gpu = gsnap;
             }
@@ -432,6 +456,19 @@ fn duration(secs: f64) -> String {
         format!("{d}:{h:02}:{m:02}:{s:02}")
     } else {
         format!("{h}:{m:02}:{s:02}")
+    }
+}
+
+fn degrees(celsius: f32) -> String {
+    format!("{celsius:.0} °C")
+}
+
+/// "36 hours", "71 days".
+fn powered(hours: u64) -> String {
+    match hours {
+        1 => "1 hour".into(),
+        0..48 => format!("{hours} hours"),
+        _ => format!("{} days", hours / 24),
     }
 }
 
@@ -707,6 +744,17 @@ enum PerfItem {
     Disk(usize),
     Net(usize),
     Gpu(usize),
+}
+
+impl PerfItem {
+    /// The disk it is, or usize::MAX.
+    fn disk(self) -> usize {
+        if let PerfItem::Disk(i) = self {
+            i
+        } else {
+            usize::MAX
+        }
+    }
 }
 
 struct App {
@@ -2675,14 +2723,7 @@ impl App {
         let h = &data.hist;
         let mem = &data.sys.mem;
         let mut items: Vec<PerfEntry> = vec![
-            (
-                PerfItem::Cpu,
-                "CPU".into(),
-                format!("{:.0}%  {}", data.sys.cpu, data.sys.speed.map(|s| format!("{:.2} GHz", s as f32 / 1000.0)).unwrap_or_default()),
-                cpu_col,
-                &h.cpu,
-                100.0,
-            ),
+            (PerfItem::Cpu, "CPU".into(), format!("{:.0}%  {}", data.sys.cpu, front::speed_and_heat(data)), cpu_col, &h.cpu, 100.0),
             (
                 PerfItem::Mem,
                 "Memory".into(),
@@ -2710,6 +2751,7 @@ impl App {
             items.push((PerfItem::Gpu(i), name, sub, gpu_col, q, 100.0));
         }
         self.shared.gpu_page.store(matches!(self.perf, PerfItem::Gpu(_)), Ordering::Relaxed);
+        self.shared.disk_page.store(self.perf.disk(), Ordering::Relaxed);
         let avail = ui.available_rect_before_wrap();
         let list_w = 230.0;
         let list = Rect::from_min_size(avail.min, vec2(list_w, avail.height()));
@@ -2827,13 +2869,16 @@ impl App {
                 ui.add_space(10.0);
                 let procs = data.procs.iter().filter(|p| !p.kernel).count();
                 let speed = data.sys.speed.map(|s| format!("{:.2} GHz", s as f32 / 1000.0)).unwrap_or("-".into());
-                let live = [
+                let mut live = vec![
                     ("Utilization", format!("{:.0}%", data.sys.cpu), true),
                     ("Speed", speed, true),
                     ("Processes", procs.to_string(), true),
                     ("Threads", data.threads.to_string(), true),
                     ("Up time", duration(data.sys.uptime), true),
                 ];
+                if let Some(t) = data.cpu_temp {
+                    live.push(("Temperature", degrees(t), true));
+                }
                 let fixed = [
                     ("Base speed", ci.base_mhz.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or("-".into())),
                     ("Sockets", ci.sockets.to_string()),
@@ -2893,6 +2938,12 @@ impl App {
                 let empty = (VecDeque::new(), VecDeque::new(), VecDeque::new());
                 let q = h.disks.get(&d.name).unwrap_or(&empty);
                 title(ui, &format!("Disk {i} ({})", d.name), &d.model);
+                let health = data.health.get(&d.name);
+                if let Some(h) = health.filter(|h| !h.wrong.is_empty()) {
+                    let says = format!("This disk reports a problem. {} Back up what is on it.", h.wrong.join(" "));
+                    ui.add(egui::Label::new(RichText::new(says).color(pal.red)).wrap());
+                    ui.add_space(4.0);
+                }
                 caption(ui, "Active time", "100%");
                 let (r, _) = ui.allocate_exact_size(vec2(w, 200.0), Sense::hover());
                 graph(ui, pal, r, &q.0, 100.0, disk_col, true);
@@ -2904,15 +2955,21 @@ impl App {
                 graph(ui, pal, r, &q.1, max, disk_col, true);
                 graph(ui, pal, r, &q.2, max, disk_col.gamma_multiply(0.5), false);
                 ui.add_space(10.0);
-                egui::Grid::new("disk").num_columns(3).spacing([28.0, 10.0]).show(ui, |ui| {
-                    stat(ui, pal, "Active time", &format!("{:.0}%", d.active), true);
-                    stat(ui, pal, "Read speed", &rate(d.read_rate), true);
-                    stat(ui, pal, "Write speed", &rate(d.write_rate), true);
-                    ui.end_row();
-                    stat(ui, pal, "Capacity", &size(d.size), false);
-                    stat(ui, pal, "Type", &d.kind, false);
-                    ui.end_row();
-                });
+                let live = [
+                    ("Active time", format!("{:.0}%", d.active), true),
+                    ("Read speed", rate(d.read_rate), true),
+                    ("Write speed", rate(d.write_rate), true),
+                ];
+                let mut fixed = vec![("Capacity", size(d.size)), ("Type", d.kind.clone())];
+                fixed.extend(data.disk_temp.or(health.and_then(|h| h.temp)).map(|t| ("Temperature", degrees(t))));
+                if let Some(h) = health {
+                    fixed.push(("Health", if h.wrong.is_empty() { "Good" } else { "Problem" }.into()));
+                    fixed.extend(h.used.map(|u| ("Rated life used", format!("{u}%"))));
+                    fixed.extend(h.written.map(|w| ("Written so far", size(w))));
+                    fixed.extend(h.bad_sectors.map(|n| ("Bad sectors", n.to_string())));
+                    fixed.extend(h.hours.map(|n| ("Powered on for", powered(n))));
+                }
+                live_and_fixed(ui, pal, "disk", 3, &live, &fixed);
             }
             PerfItem::Net(i) => {
                 let Some(a) = data.sys.adapters.get(i) else { return };

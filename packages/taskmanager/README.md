@@ -11,7 +11,7 @@ from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one t
 | Tab | What it shows and does |
 |:--|:--|
 | Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. With a card and graphics in the processor the tiles are called dGPU and iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
-| Performance | Live graphs over a minute: CPU (overall or each logical processor), memory, each disk, each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
+| Performance | Live graphs over a minute: CPU (overall or each logical processor, and its temperature), memory, each disk (with its temperature, its health, how much of its rated life is used and how long it has run), each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
 | App history | Processor time and disk read and written for each app since it started |
 | Startup apps | Autostart entries and the background services switched on in your account: enable or disable them |
 | Users | Who is signed in, with their processor and memory use and apps |

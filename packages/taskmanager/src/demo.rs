@@ -140,6 +140,10 @@ fn data() -> Data {
         card("card", "Sample RX 12 GB", false, 42.0, 12 * gb, 3 * gb, 52.0, 86.0),
         card("chip", "Sample Graphics", true, 7.0, gb / 2, gb / 8, 44.0, 9.0),
     ];
+    (d.cpu_temp, d.disk_temp) = (Some(54.0), Some(41.0));
+    let fine = |used, written, hours| sensors::Health { used, written, hours: Some(hours), temp: Some(33.0), ..Default::default() };
+    d.health.insert("nvme0n1".into(), fine(Some(4), Some(35_400_000_000_000), 1708));
+    d.health.insert("sda".into(), fine(None, None, 9120));
     let h = &mut d.hist;
     (h.cpu, h.mem) = (wave(1, 32.0, 24.0), wave(2, 40.6, 1.6));
     h.cores = (0..16).map(|i| wave(i, 32.0, 30.0)).collect();
