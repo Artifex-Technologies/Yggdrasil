@@ -802,22 +802,14 @@ pub fn press_keys(ui: &mut egui::Ui, pal: &Palette, label: &str, listens: bool, 
 /// `hint` describes it, as an example of what goes in it is no name: that is its row's title, or `accessible_name`.
 pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, width: f32, secret: bool) -> egui::Response {
     own_line(ui, width.min(120.0) + 18.0);
-    let field = egui::Frame::new()
+    // (the text field's own frame: one drawn around it is stretched to the height of the row it stands in)
+    let frame = egui::Frame::new()
         .fill(pal.bg)
         .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            // as tall as its text inside this frame (egui gives a text field a button's height at least since 0.37)
-            ui.spacing_mut().interact_size.y = 0.0;
-            let field = egui::TextEdit::singleline(text).hint_text(hint).frame(egui::Frame::NONE).desired_width(width);
-            if secret {
-                yggdrasil_ui::widgets::password(ui, field)
-            } else {
-                ui.add(field)
-            }
-        })
-        .inner;
+        .inner_margin(Margin::symmetric(8, 4));
+    let field = egui::TextEdit::singleline(text).hint_text(hint).frame(frame).desired_width(width);
+    let field = if secret { yggdrasil_ui::widgets::password(ui, field) } else { ui.add(field) };
     field.ctx.accesskit_node_builder(field.id, |node| {
         node.clear_placeholder();
         node.set_description(hint);
@@ -1050,6 +1042,27 @@ mod tests {
             frame(events, &mut colour, &mut text, &mut changed);
         }
         assert_eq!(text, "#ff0000");
+    }
+
+    /// A text box is as tall in a row with a line under its title as in one without, or on its own (YGG-790).
+    #[test]
+    fn a_text_box_is_not_stretched_by_its_row() {
+        let ctx = egui::Context::default();
+        let pal = crate::theme::palette_for(true, None);
+        let mut heights = vec![];
+        for _ in 0..3 {
+            heights.clear();
+            headless::frame(&ctx, vec![], |ui| {
+                let (mut text, mut on) = (String::new(), vec![]);
+                on.push(field(ui, &pal, &mut text, "alone", 200.0, false));
+                row(ui, &pal, true, "Name", None, |ui| on.push(field(ui, &pal, &mut text, "one", 200.0, false)));
+                row(ui, &pal, false, "Password", Some("At least 6 characters"), |ui| {
+                    on.push(field(ui, &pal, &mut text, "two", 200.0, true))
+                });
+                heights = on.iter().map(|r| r.rect.height()).collect();
+            });
+        }
+        assert!(heights.iter().all(|h| (h - heights[0]).abs() < 0.5 && *h < 30.0), "{heights:?}");
     }
 
     /// A row's text and its control stand at one height, in the middle between the lines above and below the row, whatever the
