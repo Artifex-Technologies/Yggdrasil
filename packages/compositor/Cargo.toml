@@ -58,8 +58,8 @@ opt-level = 2
 lto = "thin"
 
 # Smithay's main branch (907cdaa7, merged in by 43889d30; its version is still 0.7.0, so it stands in for the 0.7 above) with
-# thirty-two commits of ours and six taken from Smithay's open pull requests:
-# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (a5e47964).
+# thirty-four commits of ours and six taken from Smithay's open pull requests:
+# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (a925bebe).
 #   514b9ae1  the X11 sockets bound apart from starting XWayland (X11Sockets, XWayland::spawn_with_sockets), so XWayland
 #             starts on the first X11 program (xwayland.rs)
 #   3c8ca3a4  close left an X11 client that cannot be asked running without its window, and now ends it with XKillClient (its
@@ -123,6 +123,10 @@ lto = "thin"
 #   33b74b39  X11 events are read by a thread of their own, with their answers, and a question waits 100 ms at most
 #             (X11Wm::is_silent), so an Xwayland that hangs does not stop the desktop
 #   4431daf4  requests to Xwayland never wait; over 32 MB unsent it is ended
+#   36c791d3  a KeymapNotify made up by an X11 program does not mix up the answers any more (x11rb took its bytes for the X
+#             server's count of the requests, and X11 stood still from then on)
+#   300b3b72  the software renderer draws a big picture small far from the screen's corner (the frame failed: the place times
+#             the scale was too large for pixman's numbers)
 # For tearing (YGG-157), from Smithay's open pull requests with their authors kept (merged in by eee1f0c1):
 #   35a8a6e7  #1948 (Christian Meissl, PolyMeilex): asynchronous page flips in DrmCompositor, and the pending and queued
 #   9874628f  frames readable (with_pending_frame); frame_submitted returns an error when no frame is pending
@@ -137,4 +141,4 @@ lto = "thin"
 #             does nothing; before, it could panic the compositor)
 #   fbc8f512  a surface's render element reports the program's tearing hint (presentation_mode Async)
 [patch.crates-io]
-smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "a5e4796409b666a27121c0adb0eb7a0dbe0daa94" }
+smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "a925bebeb291a05372bd263237d87573a15ce9d3" }
