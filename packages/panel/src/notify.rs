@@ -2654,6 +2654,11 @@ impl Seen {
         self.0 = shown;
     }
 
+    /// Whether every question that was drawn still waits.
+    pub fn all_wait(&self, store: &Store) -> bool {
+        self.0.iter().all(|q| store.get(q.id).is_some_and(|n| n.asks.is_some()))
+    }
+
     /// Where question `id` and its buttons are; nothing when it is not here or no question.
     pub fn places(&self, id: u32) -> &[Rect] {
         self.0.iter().find(|q| q.id == id).map_or(&[], |q| &q.places)
