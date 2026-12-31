@@ -648,7 +648,7 @@ connects (below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it out. What is writt
 X11 programs are told the desktop's pointer theme and size (Xcursor.theme and Xcursor.size in XWayland's X resources, at
 X11's scale, set again when the theme changes; `tests/x11.rs`). X11 programs draw at the screens' resolution (since
 2026-11-22): XWayland is told the screens in pixels and Xft.dpi to match, so on a 1920x1200 screen at 125 % a game is offered
-1920x1200 and a GTK program keeps its size; `stretch = true` in `~/.config/yggdrasil/xwayland.conf` keeps the old way (the
+1920x1200 and a GTK program keeps its size; `stretch = true` in `~/.config/yggdrasil/xwayland.conf` (Settings > Displays > Older programs) keeps the old way (the
 scaled-down 1536x960 stretched, Xft.dpi 96, no larger resolution offered to a game). Xwayland 26.1 makes the X screen as large
 as each screen's mode and offers that mode to games, so with `stretch` XWayland is told the scaled-down size as the screen's
 mode as well (`xwayland::x11_mode`, on XWayland's wl_outputs only; with a new scale alone, before the screen's new size, so it

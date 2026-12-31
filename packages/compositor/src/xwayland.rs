@@ -285,16 +285,6 @@ pub fn parse_opaque(text: &str) -> Vec<String> {
     text.lines().map(|l| l.split('#').next().unwrap_or("").trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect()
 }
 
-/// `~/.config/yggdrasil/xwayland.conf`: `stretch = true` draws X11 programs as before 2026-11-22, stretched to the desktop's
-/// scale like a Wayland program that ignores it (the right size, but soft, and a game offered only the scaled-down resolution).
-pub fn xwayland_conf_path() -> std::path::PathBuf {
-    yggdrasil_conf::dirs::config().join("xwayland.conf")
-}
-
-pub fn parse_stretch(text: &str) -> bool {
-    text.lines().filter_map(|l| l.split('#').next().unwrap_or("").split_once('=')).any(|(k, v)| k.trim() == "stretch" && v.trim() == "true")
-}
-
 /// The scale X11 programs draw at (XWayland's client scale): the largest of the screens' that are on, so XWayland is told each
 /// screen's size in pixels and a game offers, and draws, the screen's own resolution (1920x1200 on a 1920x1200 screen at 125%,
 /// not 1536x960 stretched). As KDE's "apply scaling themselves". Never below 1 (Smithay 0.7
@@ -308,7 +298,7 @@ pub fn x11_scale(scales: impl Iterator<Item = f64>, stretch: bool) -> f64 {
 
 /// `x11_scale` for screens of these scales (those that are on), with `stretch` as xwayland.conf says now.
 pub fn x11_scale_now(scales: impl Iterator<Item = f64>) -> f64 {
-    x11_scale(scales, parse_stretch(&std::fs::read_to_string(xwayland_conf_path()).unwrap_or_default()))
+    x11_scale(scales, yggdrasil_conf::x11::stretch())
 }
 
 /// The resolution XWayland is told a screen has (its wl_output mode): the screen's own, unless X11 programs draw below the
@@ -1216,16 +1206,13 @@ impl RenderElement<GlesRenderer> for OpaqueElement {
 mod tests {
     #[test]
     fn x11_programs_draw_at_the_screens_resolution() {
-        use super::{parse_stretch, with_resources, x11_mode, x11_scale};
+        use super::{with_resources, x11_mode, x11_scale};
         // the largest scale of the screens that are on; never below 1; 1 when xwayland.conf says stretch
         assert_eq!(x11_scale([1.25].into_iter(), false), 1.25);
         assert_eq!(x11_scale([1.0, 2.0].into_iter(), false), 2.0);
         assert_eq!(x11_scale([0.75].into_iter(), false), 1.0);
         assert_eq!(x11_scale(std::iter::empty(), false), 1.0);
         assert_eq!(x11_scale([1.25].into_iter(), true), 1.0);
-        assert!(parse_stretch("# old way\nstretch = true\n"));
-        assert!(!parse_stretch("stretch = false\n# stretch = true\n"));
-        assert!(!parse_stretch(""));
         // the resolution XWayland is told: the screen's own, or with stretch the size X11 programs draw it at
         let mode = |w: i32, h: i32| Size::<i32, Physical>::from((w, h));
         assert_eq!(x11_mode(mode(1920, 1200), 1.25, 1.25), mode(1920, 1200));
