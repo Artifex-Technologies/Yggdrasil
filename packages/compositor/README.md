@@ -267,11 +267,7 @@ after the list):
    tiling, keep-clear, the tools' `place`), 800 ms on a curve that is quick at first and eases out, none with "reduce motion"
    or while dragged. Accent, style and reduce motion are read again as soon as their files change. Drawn in software too:
    corner and shadow pictures made once per scale and stretched along the edges, the window's own picture clipped by damage
-   regions with the curve's pixels at their share. Measured on a release
-   build (1920x1080, a bar, a dock, three 800x600 windows; `tests/look.rs idle_cost`), before and after: idle 0.004 % and
-   0.005 % of a core (350 and 550 µs in 10 s), 25.6 and 26.3 MB resident (22.4 and 23.2 MB proportional), an 800x600 window
-   drawn anew 0.76-0.87 and 0.86-0.98 ms a frame; a window opening costs 90-100 ms of CPU over its 800 ms, closing 40-47 ms,
-   and nothing is drawn after.
+   regions with the curve's pixels at their share. What it costs: "Lightness" below.
 5. **Remembered places and the tiling screens**:
    - **Window places** (`src/places.rs`): when a program's last window closes as a plain floating window (not tiled, maximized,
      full screen or minimized) of at least 120 x 80, its place and size go into
@@ -281,12 +277,6 @@ after the list):
    - **Tiling screens**: a window that opens on a screen named in `~/.config/yggdrasil/tiling` (Settings > Displays) tiles there
      with the look's gaps; decided when the window opens, so a change to the file is for windows opened after it. The
      per-workspace profiles of `workspaces.conf` stay as well.
-   Measured for items 3 and 5 together on release builds (the same `tests/look.rs idle_cost` set: 1920x1080, a bar, a dock,
-   three 800x600 windows; the builds before and after side by side, two runs each, measured twice): idle 530-611 and 580-622 µs
-   of CPU in 10 s (0.005-0.006 % and 0.006 % of a core), 26.2-26.3 and 26.4-26.5 MB resident (22.7-22.8 and 22.9-23.0 MB
-   proportional); an 800x600 window drawn anew 0.77-0.86 and 0.79-1.02 ms a frame (within the runs' spread). The 2-second look
-   reads four more file times (the keyboard's two, the tiling file, monitors.lua); nothing is read or drawn while nothing
-   changes.
 6. **The panel's window previews** (`src/capture.rs`, `src/toplevels.rs`). The panel takes its previews through
    the standard protocols (`packages/panel/src/capture.rs`), so the compositor offers them:
    - **ext-foreign-toplevel-list** (Smithay's): every window, shown, minimized or on another desktop, with its title and app id,
@@ -303,9 +293,8 @@ after the list):
      shadow, transparent where it draws nothing; nothing of a window is copied while the session is locked (a screen's copy
      then shows the lock, as wlr-screencopy's). `paint_cursors` paints the pointer into a screen's copy.
    Proof: `tests/capture.rs` with the tests' own client, and the panel itself in `tests/apps.rs` (its card shows the window).
-   Measured (release build, the `idle_cost` set): an 800x600 window's picture costs 1.1-1.2 ms of the compositor's CPU (the
-   panel asks about once a second per window while its card is open); afterwards it is about 4 MB larger (34.3 from 30.3-30.5 MB
-   resident; it stays at about 36 MB after 50 and after 200 pictures: the allocator keeps the freed picture for the next one).
+   The panel asks for a picture about once a second per window while its card is open; afterwards the compositor is about 4 MB
+   larger (the allocator keeps the freed picture for the next one). What a picture costs: "Lightness" below.
 7. **The pointer** (`src/pointer.rs`):
    - **The theme** as `ygg-theme cursor` stores it: set on the running compositor (`cursor-theme NAME SIZE` through yggdrasil-wm,
      taken at once), else appearance.conf's `cursor` when that theme is installed (read again when the file changes), else
@@ -325,10 +314,7 @@ after the list):
    Yggdrasil's own arrow as ygg-cursors draws it). On the hardware backend the pointer is an element of its own, which Smithay's
    DrmCompositor puts on the cursor plane when the GPU has one; a resting pointer is hidden with the next frame drawn after its
    timeout (a timer of its own draws that frame, armed only after a motion while a timeout is set).
-   Measured for items 6 and 7 (release build, `tests/look.rs idle_cost`, the builds before and after side by side, five runs
-   in all): idle 547-572 and 560-621 µs of CPU in 10 s (0.005-0.006 % and 0.006 % of a core; one run after at 733 µs on a busy
-   machine), 26.6-26.7 and 26.5-26.8 MB resident (23.3-23.5 and 23.3-23.6 MB proportional), an 800x600 window drawn anew
-   688-828 and 693-821 µs a frame. Nothing is drawn for the pointer while it rests: it is painted only into what asks for it.
+   Nothing is drawn for the pointer while it rests: it is painted only into what asks for it.
 8. **Settings > Peripherals' mouse and keyboard settings** (headless and on the hardware backend;
    `src/input.rs`): Settings writes `~/.config/yggdrasil/input.conf` (its form and parser are yggdrasil-wm's `input.rs`); the
    compositor reads it with that parser at start, on `reload` and a moment after it changes (`src/configs.rs`), and Settings
@@ -342,9 +328,8 @@ after the list):
    TrackPoint" below). The control socket's `devices` lists the mice and keyboards, which yggdrasil-wm's `input_devices` reads
    for Settings' "Each mouse". Proof: `tests/input.rs` (the file at start, the client told the repeat, half speed, swapped
    buttons, natural scrolling at twice the distance, the pointer kept on the screens; Settings' change applied through
-   yggdrasil-wm's `reload`, the defaults when the file goes) and a unit test. Measured on the `idle_cost` set: idle
-   592-654 µs in 10 s (633 for the build before, run between them on a busy machine), 26.5-26.7 MB resident; one more file
-   read when it changes.
+   yggdrasil-wm's `reload`, the defaults when the file goes) and a unit test. The file is read once more
+   when it changes.
 9. **No floating window opens bigger than its screen** (`src/placement.rs`'s `open`): a window (dialogs and
    pop-ups too) that opens bigger than the room the bar and the dock leave free is made as big as that room less the outer
    gap (the look's gaps_out, 8) and centred in it;
@@ -615,21 +600,29 @@ pointer) and has not been seen on a real GPU yet ("Games on the hardware backend
 not seen on a GPU yet (the same table); the compositor's own drawing is 8
 bits a colour (no 10-bit); no VR headsets leased (drm-lease).
 
-**Lightness**, measured in the VM (QEMU, 4 vCPUs; CPU of all the compositor's threads from /proc/PID/task/*/schedstat over 60 s
-of idling, nothing moving; release build, 1920x1080 at 75 Hz, the panel's bar, notch and dock; XWayland running):
+**Lightness** (release builds). In the test machine below (QEMU, 4 processors, 1920x1080 at 60 Hz, `drm-vm.sh measure`: all the
+compositor's threads over 60 s in which nothing moves), with the panel's bar, notch and dock:
 
-| Renderer | With the panel only | Panel and Settings open | Resident memory |
-| --- | --- | --- | --- |
-| OpenGL ES (virgl) | 7.2 ms in 60 s = 0.012 % of a core, 34 wake-ups | 4.7 ms = 0.0079 %, 30 wake-ups (before Settings stopped waking to look for changes, 2026-11-15: 185-215 ms = 0.31-0.36 %; docs/APPS_SETTINGS.md) | 62-64 MB (44 MB of it the GPU driver's libraries, file-backed) |
-| pixman, chosen (`YGGDRASIL_COMPOSITOR_RENDERER=pixman`) | 4.4 ms = 0.0074 %, 34 wake-ups | 25.5 ms = 0.043 % | 22.6 MB |
-| pixman, fallen back to (no 3D) | 4.6 ms = 0.0077 % | | 49.5 MB (Mesa's software EGL was loaded to find out, and stays mapped) |
+| Drawn with | Processor time in 60 s, the panel alone | With Settings open too | Memory, the panel alone | With Settings open too |
+| --- | --- | --- | --- | --- |
+| OpenGL ES (virgl) | 1.0 ms | 1.0 ms | 64 MB, 46 MB of it program files such as the driver's | 64 MB |
+| pixman, chosen (`YGGDRASIL_COMPOSITOR_RENDERER=pixman`) | 0.4 ms | 0.6 ms | 22 MB | 29 MB |
+| pixman, fallen back to (no 3D) | 0.7 ms | | 50 MB: Mesa was loaded to find out, and stays | |
 
-The 34 wake-ups a minute in the table were the 2-second look at the config files (and its frame with nothing to send); the
-files are watched now (`src/configs.rs`), and headless an idle compositor is not woken at all (docs/COMPOSITOR.md,
-"Lightness"). For a small machine without a GPU driver, `YGGDRASIL_COMPOSITOR_RENDERER=pixman` keeps Mesa out altogether.
-The table is the Smithay 0.7 build's
-; the Smithay main build, measured beside 0.7 on 2026-11-24, idles the same within the runs' spread and draws a
-window about 5 % dearer a frame (docs/COMPOSITOR.md, "Lightness").
+That is at most 0.002 % of a core. The compositor's threads were switched four times in those 60 s: it sleeps until something happens.
+For a small machine without a graphics driver, `YGGDRASIL_COMPOSITOR_RENDERER=pixman` keeps Mesa out altogether.
+
+Headless and drawn in software (`tests/look.rs idle_cost`, five runs on a Core i9-9900K: 1920x1080, a bar, a dock, and three
+800x600 windows):
+
+| | |
+| --- | --- |
+| 10 s at rest | not woken once |
+| Memory | 32 MB, 27 MB of it its own share |
+| An 800x600 window drawn anew | 0.7 to 1.1 ms |
+| A picture of that window for the dock's list | 1.1 to 1.5 ms |
+| A window that opens (800 ms of animation) | 85 to 100 ms in all |
+| A window that closes | 17 to 21 ms in all |
 
 **The test machine** (`tests/drm-vm.sh`, `tests/drm-vm.py`): an Arch guest of my own, run as me with plain QEMU (no root; Limbo's
 own guests have no display and need root, so it only lends its Arch cloud image as a read-only base), memory capped (4 GB in a

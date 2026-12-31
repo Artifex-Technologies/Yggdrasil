@@ -28,8 +28,8 @@ Limbo's Arch cloud image, with a virtio GPU with and without virgl, a USB keyboa
 and need root): the panel's bar, notch and dock and Settings drawn on the virtual screen, Settings > Displays naming the screen
 from its EDID ("RHT QEMU Monitor (Virtual-1)", 1920x1080 at 75 Hz), a mode change from wlr-randr reaching the CRTC, foot typed
 into and clicked through libinput, Ctrl+Alt+F2/F3/F4 and back with logind and with seatd, with OpenGL ES and with pixman, and
-the console back after `ctl quit` and after SIGTERM. Idle (60 s, only the panel): 0.012 % of a core with OpenGL ES, 0.0074 % with
-pixman (with Settings open too: 0.008 %); 62-64 MB resident with OpenGL ES (44 MB of it the GPU driver's libraries), 22.6 MB with pixman. Every number and what is
+the console back after `ctl quit` and after SIGTERM. At rest it takes about
+a millisecond of processor time in 60 s. Every number and what is
 left: [packages/compositor/README.md](../packages/compositor/README.md#the-hardware-backend).
 
 What the VM taught: logind lets a session switch terminals only through polkit (`org.freedesktop.login1.chvt`, allowed for the
@@ -354,10 +354,9 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
   them live too. The card frames, titles and icons are small pictures drawn once per opening (again only for a card whose
   title or choice changed); the panel is four corner pictures and three solid bands, opaque, so nothing behind it is drawn.
 - **Lightness**: nothing of the switcher runs, is kept or asks for a frame while it is closed; open, it draws one frame and then
-  only when a window changes. Measured 2026-11-19 headless (release build, pixman, 1920x1080, four 800x600 windows, 5 s each,
-  two rounds): closed and still, 0 ms of CPU and no frame; open over still windows, 10 ms (the opening frame: the cards, the
-  icons looked up, the panel) and 1 frame; one window drawing about 20 times a second, 90 ms closed and 110-120 ms open (2.2-2.4 %
-  of a core), the same number of frames either way.
+  only when a window changes. Measured headless (release build, pixman, 1920x1080, three 800x600 windows, 5 s each): 0 ms of processor
+  time at rest, closed or open; opening it 4 ms; one window drawing about 20 times a second 79 ms closed and 105 ms open (2.1 % of a
+  core).
 - Win + Tab (the deck) is not built: it shows the hint above. The grid's layout and moves are plain functions of the cards'
   shapes and the screen's size (`switcher::grid`), for its flat grid to use too.
 
@@ -930,41 +929,19 @@ against 22.3-22.7 ms, about 4.4 ms more for the pass. Idle with the filter on: 0
 Yggdrasil must stay as light and quick as the features allow, on any machine, including old and small ones. For the compositor that means: nothing is drawn while
 nothing changes (a frame is drawn only after a program committed a picture, input arrived or a setting changed, and a frame with no change is not even sent on);
 no polling (the config files are watched with inotify and read only when one of them changes, a tenth of a second after the last change, with a timer only for that tenth); pictures such as the window controls and the switcher are drawn once and kept until what they show changes.
-Measured 2026-10-18 on this computer, nested: the compositor used about 2 % of a core while idle because it redrew 60 times a second; after the change it uses 0 %.
-Measured 2026-11-12 headless (release build, software drawing, 1920x1080, a bar, a dock and three 800x600 windows), before and after
-the window look: idle 0.004 % and 0.005 % of a core, 25.6 and 26.3 MB resident; a window opening costs about 0.1 s of CPU spread
-over its 800 ms animation, and nothing is drawn once it has settled. After the keyboard, screens and window places (items 3
-and 5, the same set): idle 0.006 % of a core, 26.4-26.5 MB resident (before: 0.005-0.006 %, 26.2-26.3 MB). After the window previews and the pointer (items
-6 and 7, the same set, five runs): idle 0.006 % of a core (560-621 µs in 10 s, before 547-572), 26.5-26.8 MB resident (before
-26.6-26.7); a window's picture for the dock costs 1.1-1.2 ms of CPU (800x600), and the pointer costs nothing while it rests. On the hardware (the test machine, 2026-11-15, 60 s with the panel): 0.012 % of a core with OpenGL ES (62-64 MB resident, 44
-MB of it the GPU driver's libraries), 0.0074 % with pixman (22.6 MB); its only wake-ups then are the 2-second look at the config
-files. XWayland on the first X11 program (headless at 1920x1080, three runs each, debug builds): before, an idle
-compositor with XWayland on ran an Xwayland of 90 MB resident (23 MB proportional to what it shares) beside its own 38 MB; after,
-no Xwayland until an X11 program connects, and the compositor 35 MB. Its memory nested (about 117 MB) is mostly the graphics driver's context; the panel is about 89 MB, the idle manager 3 MB, the polkit agent 8 MB.
-Measured 2026-11-24 headless (release builds, software drawing, this PC): the time from starting a program until the compositor
-has its first picture, on a fresh compositor each time (the median of three; the first start after a build is up to 80 ms
-slower): Calculator 91 ms, 2048 92 ms, Player 93 ms, Settings 105 ms, Sudoku 106 ms, the Markdown reader (since folded into Notes) 108 ms, Task Manager 111 ms, Agora
-124 ms (without network), Minos 170 ms. With four 1270x710 windows on a 2560x1440 screen (Minos, Settings, the Markdown reader, Calculator)
-the compositor drew nothing and used no CPU in 30 s idle, at 53 MB resident; dragging one of them over the other three cost
-about 1 ms of CPU a frame (300 ms for 302 frames in 6.8 s). The egui apps themselves draw nothing while idle (YGG-17):
-0 frames in 60 s for Minos and the Calculator. The window switcher: nothing while closed; open, one frame
-and then only what changes (numbers in "Window switching" above).
-Smithay main against Smithay 0.7 (the builds side by side): in the test machine (release builds, 1920x1080 at 75 Hz,
-the own session's environment, every thread of the compositor) idle and a full screen program cost the same within the runs'
-spread: 60 s with the panel took 6.26 against 5.47 ms of CPU with OpenGL ES (0.010 and 0.009 % of a core, 33 wake-ups each,
-62.5 and 62.1 MB resident) and 4.29 against 3.52 ms in software without 3D (48.9 and 47.8 MB); a full screen glxgears at 75
-frames a second, 2.45-2.56 against 2.33-2.62 % of a core. A window drawing 75 frames a second (a 300x300 eglgears, alternating
-runs of 20 s) costs a little more: 11.29 against 10.71 % of a core (11.11-11.48 and 10.55-10.87), about 5 % more a frame.
-Headless (debug builds, `tests/look.rs idle_cost`, two runs each): idle 3243-3279 against 3229-3352 µs in 10 s, an 800x600
-window drawn anew 1.93-1.95 against 1.84 ms, 44.6 against 42.6-43.1 MB resident (about 2 MB more).
-The config files watched instead of looked at every 2 seconds (`packages/compositor/src/configs.rs`), measured
-headless at 1920x1080 on this PC, the builds before and after side by side: with nothing on the screen, 30 s of idling took 15
-passes over the screen, 15 wake-ups of the compositor's main thread and 1.0-1.1 ms of CPU before (release builds; 3.0 ms in debug
-builds), and none of the three after, at the same memory (23.0-23.3 and 23.1-23.2 MB resident). With a bar, a dock and three
-800x600 windows (`tests/look.rs idle_cost`, two runs each): idle 708-782 against 0 µs of CPU in 10 s (release builds; debug
-builds 3569-3837 against 0), 30.5 against 30.6-30.7 MB resident, an 800x600 window drawn anew 0.92-0.98 against 0.92-1.09 ms a
-frame (within the runs' spread). A change to one of the files is in force a moment later (below), and nothing wakes the
-compositor while none changes (`tests/headless.rs`).
+What that comes to, measured with release builds, is in one table in
+[packages/compositor/README.md](../packages/compositor/README.md#the-hardware-backend) ("Lightness"): at rest at most 0.002 % of a core
+on a screen and no wake-up at all headless, 64 MB of memory with OpenGL ES and 22 MB when drawn in software. To measure again:
+`drm-vm.sh measure` in the test machine and `cargo test --release --test look -- --ignored --nocapture idle_cost`
+(with `YGGDRASIL_MEASURE_ANIMATIONS=1` also a window that opens and closes).
+An animation draws one frame a refresh and sleeps in between. A headless compositor did not from 2026-12-16 to 2026-12-31 (YGG-336): it
+went round and round until the next vblank, a whole core for as long as anything moved. The screens of a real computer never had this.
+XWayland starts with the first X11 program, so without one it costs nothing.
+A program's window shows its first picture 0.12 to 0.15 s after its start (Calculator 117 ms, Settings 126 ms, Minos 131 ms, Agora
+145 ms; headless, Mesa drawing on the processor, shaders compiled at an earlier start). The very first start compiles them and takes
+0.22 to 0.31 s. To measure again: the test `start_times` in `tests/look.rs`.
+The config files are watched, not looked at now and then (`packages/compositor/src/configs.rs`): a change to one of them is in force a
+moment later (below), and nothing wakes the compositor while none changes (`tests/headless.rs`).
 A file saved in steps (YGG-138): Vim and Emacs save by renaming the file to a backup, then making, writing and
 closing a new one, and the watch read a file the moment it changed, so a save stalled for a millisecond or two was read while
 the file was missing or half written: monitors.lua read while it was missing set the screens to their own size, pulled the
@@ -979,23 +956,11 @@ read so. A file removed for good is therefore in force 0.2 s later, as any other
 file is a way to go back to the defaults. `tests/headless.rs` saves monitors.lua and input.conf in steps ten times each (2 ms
 between the steps, the backup removed after): each save sets the screens once, as they were, the pointer staying where only
 the file's screen reaches, and tells programs the key repeat once, the file's, and the compositor is asleep again after (the
-build before: the screens set twice a save and the pointer pulled to 1599,599; the default key repeat told first). Idle it
-still costs nothing (`tests/look.rs idle_cost`, debug builds, two runs: 0 µs of CPU in 10 s).
-The panel's window zones and the mouse's left button (`packages/panel/src/zones.rs`, docs/ZONES.md), measured
-headless at 1600x900 on this PC, debug builds of the panel before and after, alternating, three runs each: wake-ups of the
-panel's main thread (its voluntary context switches) and its time on the CPU, with a FIFO in its input folder standing in for
-the mouse (the build before took only real devices, so a measurement-only `LD_PRELOAD` shim, loaded into both, answered their
-device questions for the FIFO and counted them). With window zones off and the button held, 148 wake-ups in 3 s in each run
-before (its 60 ms look for a drag, asking the compositor each time; 6.3-7.0 ms of CPU) and 0-1 after, no more than idle: the
-mouse is not even open while zones are off. With zones on and the button held without a drag, 148 in 3 s both (the look for a
-drag, unchanged). With the drag's sheet open and the pointer still, 536-641 wake-ups and 18.2-20.1 ms of CPU in 4 s before, and
-271-329 and 12.0-12.9 ms after: the sheet's 30 ms look asks the compositor for the pointer alone (before, for the window too, to
-see whether it still followed the pointer), and before the sheet also opened the mouse a second time and asked it 131-132 times
-in those 4 s (`EVIOCGKEY`, 33 a second); after, it holds the mouse once and asks it nothing. With the pointer moving within one
-zone (2 px every 20 ms), 3.18-3.37 s of CPU in 4 s before and 14.6-15.0 ms after: the sheet, the bar and the dock were drawn
-again on each look after the pointer moved, and now only when it goes to another zone (wake-ups 221-230 before and 278-291
-after: the drawing had slowed the looks to about one every 60 ms). The drop was seen 9-27 ms after the release before (at the
-next 30 ms look) and at once after (0 ms, the release's own event). Idle, 0-1 wake-ups in 3 s both. `tests/apps.rs` holds the
+build before: the screens set twice a save and the pointer pulled to 1599,599; the default key repeat told first).
+The panel's window zones and the mouse's left button (`packages/panel/src/zones.rs`, docs/ZONES.md): with zones off the mouse is not
+even open, and a held button wakes the panel no more than rest does. With zones on and the button held, the panel looks for a drag every
+60 ms. While a drag has the sheet of zones open it asks the compositor for the pointer every 30 ms, and draws only when the pointer goes
+to another zone. The drop comes with the button's own event. `tests/apps.rs` holds the
 drag, the drop, the pointer moving within a zone and a held button with zones off to this.
 Settings > Power's root services (tune, casefan, gpufan) are Rust (docs/APPS_SETTINGS.md): about 2.8 MB each on
 their own, plus about 26 MB while libnvidia-ml is initialised (the NVIDIA driver's own cost, the same in any language), and tune

@@ -344,6 +344,31 @@ fn a_window_opens_moves_and_closes_with_the_sessions_animations() {
     assert_eq!(comp.must("clock")[0].split(' ').next(), Some("stopped"));
 }
 
+/// An animation draws a frame a refresh, and the compositor sleeps in between (YGG-336: it went round and round until the next
+/// vblank, a whole core for as long as anything moved). The refresh that never comes makes the wait long enough to measure.
+#[test]
+fn an_animation_sleeps_until_the_next_refresh() {
+    let _l = limit(60, "between two frames");
+    let comp = animated(&["--size", "640x400"]);
+    let mut c = comp.connect();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (240, 160), BLUE);
+    let r = comp.window("test.w").unwrap().rect();
+    comp.screenshot("HEADLESS-1");
+    // it opens, and the screen stops in the middle of it
+    comp.must("flips HEADLESS-1 stop");
+    comp.must("clock run");
+    std::thread::sleep(Duration::from_millis(100));
+    let before = cost(comp.child.id()).0;
+    std::thread::sleep(Duration::from_millis(400));
+    let used = cost(comp.child.id()).0 - before;
+    assert!(used < 100_000, "{used} us at work in 400 ms with a frame on its way");
+    // the refresh comes, and the window opens to its end
+    comp.must("flips HEADLESS-1 run");
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(comp.screenshot("HEADLESS-1").fills(r, RGB_BLUE, 10));
+}
+
 /// YGG-495: a big window begins its opening as five pixels in the middle of a big screen. Drawn in software, the frame ended
 /// there as a failed one, and the bar above the windows kept its last picture.
 #[test]
@@ -567,6 +592,30 @@ fn idle_cost() {
     }
     let (t5, rss3, pss3) = cost(pid);
     println!("an 800x600 window's picture taken 10 times: {} us each, memory {rss3} kB resident, {pss3} kB proportional", (t5 - t4) / 10);
+    // the window switcher, closed and open over the same windows: at rest, then one of them drawn 20 times a second
+    let mut draws = |what: &str| {
+        let (t0, _, _) = cost(pid);
+        std::thread::sleep(Duration::from_secs(5));
+        let (t1, _, _) = cost(pid);
+        for i in 0..100 {
+            wins[0].surface.attach(Some(&pictures[i % 2]), 0, 0);
+            wins[0].surface.damage_buffer(0, 0, size.0, size.1);
+            wins[0].surface.commit();
+            c.roundtrip();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("the switcher {what}: {} us in 5 s at rest, {} us in 5 s with a window drawing", t1 - t0, cost(pid).0 - t1);
+    };
+    draws("closed");
+    let (t6, _, _) = cost(pid);
+    comp.must("key-down alt");
+    comp.must("key tab");
+    comp.wait(5, "the switcher", |c| !c.must("switcher").is_empty());
+    std::thread::sleep(Duration::from_millis(1000));
+    println!("the switcher opened: {} us", cost(pid).0 - t6);
+    draws("open");
+    comp.must("key-up alt");
+    std::thread::sleep(Duration::from_millis(1000));
     if animations {
         // a window opening (800 ms of frames), then closing
         let (t4, _, _) = cost(pid);
@@ -586,6 +635,38 @@ fn idle_cost() {
         std::thread::sleep(Duration::from_secs(5));
         let (t8, _, _) = cost(pid);
         println!("idle again after: {} us over 5 s", t8 - t7);
+    }
+}
+
+/// How long the programs named in YGGDRASIL_MEASURE_PROGRAMS (paths, a space between) take from their start to their window's first
+/// picture: the median of seven starts after one that is not counted. Each start has a home of its own; only Mesa's compiled shaders
+/// are kept from one to the next, as on a computer that has started the program before. Not part of the normal run (it only measures;
+/// best with release builds): `cargo test --release --test look -- --ignored --nocapture start_times`.
+#[test]
+#[ignore]
+fn start_times() {
+    let _l = limit(300, "start times");
+    let programs = std::env::var("YGGDRASIL_MEASURE_PROGRAMS").expect("YGGDRASIL_MEASURE_PROGRAMS");
+    let kept = Compositor::start(&[]); // its folder holds the shaders and goes with it
+    let shaders = kept.dir.join("shaders");
+    let shaders = [("MESA_SHADER_CACHE_DIR", shaders.to_str().unwrap())];
+    for bin in programs.split_whitespace() {
+        let mut took: Vec<Duration> = (0..8)
+            .map(|_| {
+                let comp = Compositor::start(&["--size", "1920x1080"]);
+                let began = Instant::now();
+                let _program = App::start(&comp, std::path::Path::new(bin), None, &shaders);
+                // listed from the moment the program asks for it: only its first picture gives it a size
+                while !comp.windows().iter().any(|w| w.size.0 > 0 && w.size.1 > 0) {
+                    assert!(began.elapsed() < Duration::from_secs(20), "{bin} shows no window");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                began.elapsed()
+            })
+            .skip(1)
+            .collect();
+        took.sort();
+        println!("{bin}: {} ms ({} to {})", took[3].as_millis(), took[0].as_millis(), took[6].as_millis());
     }
 }
 
