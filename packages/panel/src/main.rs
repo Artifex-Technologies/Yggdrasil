@@ -41,6 +41,7 @@ mod letters;
 mod lowspace;
 mod media;
 mod notify;
+mod offered;
 mod osd;
 mod paint;
 mod pills;
@@ -66,6 +67,7 @@ mod tones;
 mod tray;
 mod trayui;
 mod under;
+mod unpack;
 mod updated;
 mod voicewave;
 mod wallpaper;
@@ -743,6 +745,10 @@ struct State {
     slide_timer: Option<(slideshow::Timer, calloop::RegistrationToken)>,
     slide_seen: Option<(bool, u32)>,
     slide_set: Option<String>,
+    /// A change is due and waits for the folders to answer, until then at the latest.
+    slide_waits: Option<i64>,
+    /// The pictures on offer, folder by folder.
+    offered: offered::Offered,
     /// When the app folders last changed: the apps are read again when this does (an install or removal; looked at only without
     /// the folder watch).
     apps_stamp: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)>,
@@ -1978,8 +1984,8 @@ impl State {
             self.start_anim(true);
             self.model.fylgja.task_manager = taskbar::on_path(taskbar::TASK_MANAGER);
             // the pictures on offer, read again each time (a picture added to a folder shows), on the page of the one in use
+            self.model.fylgja.wall_page_goes = true;
             self.list_wallpapers();
-            self.model.fylgja.wall_page = fylgja::page_of(&self.model.fylgja.walls, self.model.fylgja.wall_current.as_deref());
             self.dirty = true;
         }
         self.popup = Some(Popup { kind });
@@ -3084,12 +3090,33 @@ impl State {
         }
     }
 
-    /// The pictures the notch's Wallpaper section offers: the built-in folders' and my own folders' (those that are there).
+    /// The pictures the notch's Wallpaper section offers: the built-in folders' and my own folders' (those that are there). It shows
+    /// what is known of them, and the folders are read again meanwhile.
     fn list_wallpapers(&mut self) {
+        self.offered.look(&self.model.fylgja.wall_conf, false);
+        self.offer_wallpapers();
+    }
+
+    fn offer_wallpapers(&mut self) {
         let fy = &mut self.model.fylgja;
-        *fy.walls = yggdrasil_conf::wallpapers::pictures(&fy.wall_conf);
-        fy.wall_names = fy.walls.iter().map(|p| yggdrasil_conf::wallfacts::name(p)).collect();
-        fy.wall_page = fy.wall_page.min(fy.walls.len().div_ceil(fylgja::WALL_PAGE).max(1) - 1);
+        (*fy.walls, fy.wall_names) = self.offered.pictures(&fy.wall_conf);
+        fy.wall_gone = self.offered.gone(&fy.wall_conf);
+        fy.wall_page = if fy.wall_page_goes {
+            fylgja::page_of(&fy.walls, fy.wall_current.as_deref())
+        } else {
+            fy.wall_page.min(fy.walls.len().div_ceil(fylgja::WALL_PAGE).max(1) - 1)
+        };
+    }
+
+    /// A folder of pictures was read.
+    fn folder_news(&mut self, news: offered::Read) {
+        if self.offered.hear(news) && matches!(self.popup, Some(Popup { kind: PopupKind::Fylgja(_), .. })) {
+            self.offer_wallpapers();
+            self.dirty = true;
+        }
+        if self.slide_waits.is_some() && self.offered.slideshow_is_read(&self.model.fylgja.wall_conf) {
+            self.slideshow_change();
+        }
     }
 
     /// Another picture was chosen: the notch marks it and the wallpaper follows (a screen that had no wallpaper, because none was
@@ -3130,6 +3157,7 @@ impl State {
         let on = c.slideshow && (self.model.conf.own_wallpaper || yggdrasil_conf::own_session());
         let seen = (on, c.every);
         let before = self.slide_seen.replace(seen);
+        self.slide_waits = None;
         if !on {
             if let Some((_, token)) = self.slide_timer.take() {
                 if let Some(h) = &self.handle {
@@ -3151,6 +3179,7 @@ impl State {
         if self.slide_timer.is_none() {
             return;
         }
+        self.slide_waits = None;
         let mut place = slideshow::Place::load();
         place.last = slideshow::now();
         place.save();
@@ -3181,29 +3210,44 @@ impl State {
 
     /// The slideshow's timer fired: the next picture, unless it is not time yet (the clock was set) or a game runs.
     fn slideshow_fire(&mut self) {
-        let c = self.model.fylgja.wall_conf.clone();
-        let mut place = slideshow::Place::load();
+        let c = &self.model.fylgja.wall_conf;
         let now = slideshow::now();
-        let due = slideshow::due(place.last, c.every);
+        let due = slideshow::due(slideshow::Place::load().last, c.every);
         let game = now >= due && slideshow::game_running();
-        match slideshow::on_fire(now, due, game) {
-            slideshow::Fire::Wait(at) => self.slideshow_arm(at),
-            slideshow::Fire::Change => {
-                let pool = yggdrasil_conf::wallpapers::slideshow_pictures(&c);
-                let current = yggdrasil_conf::wallpaper().map(std::path::PathBuf::from);
-                if let Some((pick, shown)) = slideshow::next(&pool, &place.shown, current.as_deref(), slideshow::roll()) {
-                    let pick = pick.display().to_string();
-                    if yggdrasil_conf::set_wallpaper(&pick).is_ok() {
-                        self.slide_set = Some(pick);
-                        place.shown = shown;
-                    }
-                }
-                place.last = now;
-                place.save();
-                self.wallpaper_changed();
-                self.slideshow_arm(slideshow::due(now, c.every));
+        match (slideshow::on_fire(now, due, game), self.slide_waits) {
+            (slideshow::Fire::Wait(at), _) => {
+                self.slide_waits = None;
+                self.slideshow_arm(at);
+            }
+            // (they have had their time; or the clock was set back since)
+            (slideshow::Fire::Change, Some(until)) if now >= until || until > now + slideshow::FOLDERS_WAIT => self.slideshow_change(),
+            (slideshow::Fire::Change, Some(until)) => self.slideshow_arm(until),
+            // its folders are read again, and it changes when all have answered (folder_news)
+            (slideshow::Fire::Change, None) => {
+                self.offered.look(c, true);
+                self.slide_waits = Some(now + slideshow::FOLDERS_WAIT);
+                self.slideshow_arm(now + slideshow::FOLDERS_WAIT);
             }
         }
+    }
+
+    /// Puts up the slideshow's next picture, from the folders that have answered.
+    fn slideshow_change(&mut self) {
+        self.slide_waits = None;
+        let (mut place, now) = (slideshow::Place::load(), slideshow::now());
+        let pool = self.offered.slideshow(&self.model.fylgja.wall_conf);
+        let current = yggdrasil_conf::wallpaper().map(std::path::PathBuf::from);
+        if let Some((pick, shown)) = slideshow::next(&pool, &place.shown, current.as_deref(), slideshow::roll()) {
+            let pick = pick.display().to_string();
+            if yggdrasil_conf::set_wallpaper(&pick).is_ok() {
+                self.slide_set = Some(pick);
+                place.shown = shown;
+            }
+        }
+        place.last = now;
+        place.save();
+        self.wallpaper_changed();
+        self.slideshow_arm(slideshow::due(now, self.model.fylgja.wall_conf.every));
     }
 
     fn tick_confirm(&mut self) {
@@ -4639,9 +4683,11 @@ impl State {
             FAct::WallPage(by) => {
                 let pages = self.model.fylgja.walls.len().div_ceil(fylgja::WALL_PAGE).max(1) as i32;
                 self.model.fylgja.wall_page = (self.model.fylgja.wall_page as i32 + by).rem_euclid(pages) as usize;
+                self.model.fylgja.wall_page_goes = false;
                 self.dirty = true;
             }
             FAct::WallMenu(menu) => {
+                self.list_wallpapers(); // (which of my folders are there)
                 if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
                     st.wall_menu = if st.wall_menu == Some(menu) { None } else { Some(menu) };
                 }
@@ -8021,6 +8067,7 @@ fn main() {
     let (tab_tx, tab_rx) = calloop::channel::channel::<u64>();
     let (thumb_tx, thumb_rx) = calloop::channel::channel::<(String, Pixmap)>();
     let (wall_tx, wall_rx) = calloop::channel::channel::<wallpaper::News>();
+    let (folder_tx, folder_rx) = calloop::channel::channel::<offered::Read>();
     let (look_tx, look_rx) = calloop::channel::channel::<follow::Done>();
     let (osd_hide_tx, osd_hide_rx) = calloop::channel::channel::<u64>();
     let (toast_hide_tx, toast_hide_rx) = calloop::channel::channel::<u32>();
@@ -8236,6 +8283,8 @@ fn main() {
         slide_timer: None,
         slide_seen: None,
         slide_set: None,
+        slide_waits: None,
+        offered: offered::Offered::new(folder_tx),
         apps_stamp: apps::stamp(),
         appwatch: None,
         fy_anim: None,
@@ -8469,6 +8518,14 @@ fn main() {
             }
         })
         .expect("wallpaper channel");
+    event_loop
+        .handle()
+        .insert_source(folder_rx, |event, _, st| {
+            if let calloop::channel::Event::Msg(news) = event {
+                st.folder_news(news);
+            }
+        })
+        .expect("wallpaper folders channel");
     event_loop
         .handle()
         .insert_source(look_rx, |event, _, st| {
@@ -9059,6 +9116,11 @@ impl State {
             && matches!(self.popup, Some(Popup { kind: PopupKind::Calendar { .. }, .. }) | Some(Popup { kind: PopupKind::Fylgja(_), .. }))
         {
             self.dirty = true;
+        }
+        // my folders come and go with their drives, and nothing tells of it: while they are listed they are looked at each second
+        let folders = Some(fylgja::WallMenu::Folders);
+        if secs && matches!(&self.popup, Some(Popup { kind: PopupKind::Fylgja(st), .. }) if st.wall_menu == folders) {
+            self.list_wallpapers();
         }
         self.tick_confirm();
         // Focus: Do not disturb ends when its time has come; the notification centre's countdown is drawn again
