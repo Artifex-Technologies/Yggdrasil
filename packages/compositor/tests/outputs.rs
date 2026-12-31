@@ -967,6 +967,7 @@ fn a_copy_shows_the_lock_before_it_is_confirmed_and_goes_dark_with_its_screen() 
     let off = |on: &str| comp.must(&format!("power HEADLESS-1 {on}"));
     off("off");
     comp.wait(5, "the copy dark", |c| c.screenshot("HEADLESS-2").count((0, 0, 1024, 768), (0, 0, 0)) == 1024 * 768);
+    assert!(comp.must("outputs")[1].contains(" power=off"), "{:?}", comp.must("outputs"));
     off("on");
     comp.wait(5, "the copy lit", |c| c.screenshot("HEADLESS-2").at(100, 400) == (255, 0, 0));
 

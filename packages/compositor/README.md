@@ -659,8 +659,8 @@ A screen's turn from Settings > Displays' file was tried there too: with `transf
 `~/.config/yggdrasil/monitors.lua` the compositor reported `logical=1080x1920` and drew the whole desktop turned (the bar along
 the screen's new top edge, the dock at its new bottom). Taking the line out again left the screen turned: a screen keeps
 its turn until a line or a command sets another (src/outputs.rs), so Settings writes `transform = 0` to turn it back. Settings offers turning
-on this compositor since that day, and a copy of another display and a display's own variable refresh since 2026-12-31 (tested
-headless, not yet on two real screens).
+on this compositor since that day, and a copy of another display and a display's own variable refresh since 2026-12-31 (the copy
+tried in this guest with a second virtual monitor; neither on real screens yet).
 Not shown there: the password box's agent did not register (the guest signs in on a text console by itself beside ssh
 sessions, so polkit sees more than one session; it registers on a computer signed in through the login screen).
 
