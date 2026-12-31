@@ -66,6 +66,32 @@ fn the_package_build_writes_the_natives_only() {
     assert!(minos.contains("fill=\"#7c54d6\""), "{minos}");
 }
 
+/// GTK fills every path of a symbolic icon with the text's colour, so one drawn with lines is a blob in its programs (YGG-472): each is
+/// made of filled shapes (examples/outline.rs). And there is one for what GTK 4's programs usually ask for, as they look nowhere else.
+#[test]
+fn the_symbolic_icons_are_filled_shapes() {
+    use resvg::{tiny_skia, usvg};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("share/symbolic");
+    let mut names = vec![];
+    for f in std::fs::read_dir(&dir).unwrap() {
+        let f = f.unwrap().path();
+        let name = f.file_name().unwrap().to_str().unwrap().strip_suffix("-symbolic.svg").expect("NAME-symbolic.svg").to_string();
+        let svg = std::fs::read_to_string(&f).unwrap();
+        assert!(!svg.contains("stroke") && !svg.contains("\"none\"") && svg.contains("fill=\"currentColor\""), "{name}: lines");
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut pix = tiny_skia::Pixmap::new(24, 24).unwrap();
+        let scale = 24.0 / tree.size().width();
+        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pix.as_mut());
+        let covered = pix.pixels().iter().filter(|p| p.alpha() > 127).count();
+        assert!((4..24 * 24 * 2 / 3).contains(&covered), "{name}: {covered} of its pixels");
+        names.push(name);
+    }
+    for usual in ["tab-new", "edit-undo", "edit-redo", "document-new", "document-print", "format-text-bold", "system-users", "web-browser"]
+    {
+        assert!(names.iter().any(|n| n == usual), "{usual}");
+    }
+}
+
 #[test]
 fn a_build_for_the_user_draws_logos_remembers_and_rebuilds() {
     let d = scratch("user");
@@ -86,7 +112,8 @@ fn a_build_for_the_user_draws_logos_remembers_and_rebuilds() {
     assert!(!d.join("evil").exists() && !d.join("home/.local/share/evil").exists());
     assert!(std::fs::read_to_string(pack.join("apps/scalable/minos.svg")).unwrap().contains("#c86432"));
     let conf = d.join("home/.config/labyrinth/brand-pack.json");
-    assert_eq!(std::fs::read_to_string(&conf).unwrap(), r#"{"shape": "circle", "style": "dark", "name": "Liki"}"#);
+    let kept = std::fs::read_to_string(&conf).unwrap();
+    assert!(kept.starts_with(r#"{"shape": "circle", "style": "dark", "name": "Liki", "from": ""#), "{kept}");
     // --rebuild repeats it; a damaged file leaves the given values (and the pack) alone
     std::fs::write(&conf, r#"{"shape": "triangle", "style": "purple", "name": "../x"}"#).unwrap();
     let (code, stdout, _) = run(env!("CARGO_BIN_EXE_liki-build"), &d, &["--rebuild"], &env);
@@ -95,6 +122,39 @@ fn a_build_for_the_user_draws_logos_remembers_and_rebuilds() {
     std::fs::write(&conf, "[1]").unwrap();
     let (code, stdout, _) = run(env!("CARGO_BIN_EXE_liki-build"), &d, &["--rebuild"], &env);
     assert_eq!((code, stdout.as_str()), (0, "No earlier build to repeat.\n"));
+}
+
+/// An own pack comes before the package's, so it is made again at the first login after an update (YGG-472), once.
+#[test]
+fn an_own_pack_is_made_again_after_an_update() {
+    let d = scratch("renewed");
+    let from = d.join("share/brand-icons");
+    let copied = Command::new("cp").args(["-r", concat!(env!("CARGO_MANIFEST_DIR"), "/share")]).arg(d.join("share")).status().unwrap();
+    assert!(copied.success());
+    let env = [("LIKI_BRAND_ICONS", from.to_str().unwrap())];
+    let login = || run(env!("CARGO_BIN_EXE_liki-minos-icon"), &d, &[], &env);
+    let icon = d.join("home/.local/share/icons/Liki/status/scalable/tab-new-symbolic.svg");
+    assert_eq!(login().0, 0);
+    assert!(!icon.exists(), "nobody made one of their own");
+    let build = env!("CARGO_BIN_EXE_liki-build");
+    assert_eq!(run(build, &d, &["--shape", "circle", "--style", "dark"], &env).0, 0);
+    let update = |text: &str, day: u64| {
+        std::fs::write(d.join("share/symbolic/tab-new-symbolic.svg"), text).unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(day * 86_400);
+        std::fs::File::options().write(true).open(from.join("colors.json")).unwrap().set_modified(time).unwrap();
+    };
+    // (the package that is put back after an update that went wrong is the older one)
+    for (text, day) in [("<svg>new</svg>", 20_000), ("<svg>older</svg>", 19_000)] {
+        update(text, day);
+        assert_eq!(login().0, 0);
+        assert_eq!(std::fs::read_to_string(&icon).unwrap(), text);
+        std::fs::write(&icon, "as it is").unwrap();
+        assert_eq!(login().0, 0);
+        assert_eq!(std::fs::read_to_string(&icon).unwrap(), "as it is", "once is enough");
+    }
+    let kept = std::fs::read_to_string(d.join("home/.config/labyrinth/brand-pack.json")).unwrap();
+    assert!(kept.contains("\"circle\"") && kept.contains("\"dark\""), "the shape and style they chose: {kept}");
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]

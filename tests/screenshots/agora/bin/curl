@@ -1,0 +1,11 @@
+#!/bin/sh
+# a stand-in: the made-up system's list of closed security holes (packages/market/tests/holes); there is no network here
+to=
+while [ $# -gt 1 ]; do
+    [ "$1" != -o ] || to=$2
+    shift
+done
+case "$1" in
+https://example.org/security.json*) cp "/run/ygg/src/packages/market/tests/holes/second${1#https://example.org/security}" "$to" ;;
+*) exit 22 ;;
+esac

@@ -185,7 +185,11 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         // a slider says its level; a reader moves it up and down (`tree`)
         Action::Quick(f) => {
             let (name, desc) = crate::quick::reader_words(f, m)?;
-            let role = if matches!(f, crate::fylgja::FAct::Slide(_)) { Role::Slider } else { Role::Button };
+            let role = match f {
+                crate::fylgja::FAct::Slide(_) => Role::Slider,
+                _ if inert(a) => Role::ListItem,
+                _ => Role::Button,
+            };
             Some((role, name, desc))
         }
         Action::QuickPage(k, shown) => {
@@ -210,9 +214,10 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
     }
 }
 
-/// Whether a click there does nothing: a question beside its buttons. A reader reads it and is offered no click.
+/// Whether a click there does nothing: a question beside its buttons, what quick settings show as in use. A reader reads it and
+/// is offered no click.
 fn inert(a: &Action) -> bool {
-    matches!(a, Action::ToastCard(_) | Action::Centre(CAct::N(NAct::Row(_))))
+    matches!(a, Action::ToastCard(_) | Action::Centre(CAct::N(NAct::Row(_))) | Action::Quick(FAct::Quick(crate::quick::QAct::InUse(..))))
 }
 
 /// Says of a caret whether its row shows the whole text.
@@ -455,7 +460,10 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     for (part, hits) in parts {
         // reading order: left to right along a bar, top to bottom down a side dock
         let mut hits: Vec<&Hit> = hits.iter().collect();
-        hits.sort_by(|a, b| (a.rect.1, a.rect.0).partial_cmp(&(b.rect.1, b.rect.0)).unwrap_or(std::cmp::Ordering::Equal));
+        // (quick settings come in the order to read: the dots beside the two rows of tiles belong after them)
+        if !matches!(part, Part::Quick) {
+            hits.sort_by(|a, b| (a.rect.1, a.rect.0).partial_cmp(&(b.rect.1, b.rect.0)).unwrap_or(std::cmp::Ordering::Equal));
+        }
         for h in hits {
             let Some((role, name, desc)) = describe(&h.action, m) else { continue };
             let id = match h.action {
@@ -1375,6 +1383,23 @@ mod tests {
         assert_eq!(label(&q(FAct::Quick(QAct::Network("Other".into())))).as_deref(), Some("Other, secured, signal 60%"));
         assert_eq!(label(&q(FAct::Quick(QAct::Device("00:00:00:00:00:01".into())))).as_deref(), Some("Headphones, connected"));
         assert_eq!(label(&q(FAct::Quick(QAct::Refresh))).as_deref(), Some("Look for networks again"));
+        // what is in use is read, and offers no click
+        m.fylgja.quick.networks.push(crate::quick::Net { ssid: "Example".into(), signal: 80, secure: true, in_use: true, known: true });
+        m.fylgja.snap.sinks = vec![("out-1".into(), "Speakers".into())];
+        let used = [(Page::Wifi, "Example", "Example, secured, connected, signal 80%"), (Page::Sound, "out-1", "Speakers, in use")];
+        let used = used.map(|(page, name, says)| (q(FAct::Quick(QAct::InUse(page, name.into()))), says));
+        let hits = used.iter().map(|(a, _)| hit(0.0, a.clone())).collect();
+        let (update, actions) = tree(&m, &[(Part::Quick, hits)], None);
+        for (a, says) in &used {
+            let n = update.nodes.iter().find(|(i, _)| *i == id_of(a)).map(|(_, n)| n).expect(says);
+            assert_eq!((n.role(), n.label()), (Role::ListItem, Some(*says)));
+            assert!(!n.supports_action(AkAction::Click) && !actions.contains_key(&id_of(a).0), "{says}");
+        }
+        // the dots stand beside the tiles and are read after them, as they come
+        let beside = vec![hit(0.0, q(FAct::Wifi)), hit(9.0, q(FAct::Dark)), hit(4.0, Action::QuickPage(0, true))];
+        let ids: Vec<NodeId> = beside.iter().map(|h| id_of(&h.action)).collect();
+        let (update, _) = tree(&m, &[(Part::Quick, beside)], None);
+        assert_eq!(update.nodes.iter().find(|(i, _)| *i == QUICK).map(|(_, n)| n.children().to_vec()), Some(ids));
         // closed: no dialog
         let (update, _) = tree(&m, &parts[..1], None);
         assert!(!update.nodes.iter().any(|(i, _)| *i == QUICK));

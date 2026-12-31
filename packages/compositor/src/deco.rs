@@ -9,10 +9,13 @@
 //! window's corner itself, a faint grey behind the one under the pointer and red behind close), their glyphs dark on a light top strip
 //! and light on a dark one. They are on the side chosen there too (YGG-749): at the left close is first, then minimize and
 //! maximize, and the grip last; at the right it is the grip, minimize, maximize and close.
+//!
+//! A button does what it is for when the left mouse button is let go on it, as everywhere (YGG-347): until then it is drawn pressed, and
+//! let go beside it nothing happens. They are drawn at the scale of the window's screen, so their lines are sharp there.
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
-use smithay::utils::Transform;
+use smithay::utils::{Logical, Rectangle, Size, Transform};
 use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform as SkTransform};
 use yggdrasil_conf::{ButtonSide, DesktopLayout};
 
@@ -32,8 +35,9 @@ const WIN_GRIP_W: i32 = 24;
 const WIN_BUTTON: i32 = 46;
 /// The size of a Windows-style glyph (a square this many pixels across).
 const GLYPH: i32 = 10;
-/// Close under the pointer: Windows 11's red.
+/// Close under the pointer: Windows 11's red, and darker while it is pressed (yggdrasil-ui's chrome.rs has the same).
 const CLOSE_RED: Rgba = (0xc4, 0x2b, 0x1c, 255);
+const CLOSE_RED_PRESSED: Rgba = (0xb0, 0x27, 0x19, 255);
 
 /// The controls' width for a layout.
 pub fn width(layout: DesktopLayout) -> i32 {
@@ -105,12 +109,22 @@ pub struct Key {
     pub side: ButtonSide,
     pub active: bool,
     pub hover: Option<Hit>,
+    /// The mouse button is held on `hover`.
+    pub pressed: bool,
     /// The window is maximized: the Windows-style maximize button shows restore.
     pub maximized: bool,
     /// The program's top strip under the controls is dark: the Windows-style glyphs are light.
     pub dark: bool,
     /// How round the window's top corner is where the Windows-style close button sits in it (0: not in that corner).
     pub corner: i32,
+    /// The scale of the window's screen: how many pixels are drawn for each.
+    pub scale: f64,
+}
+
+/// The controls' size in pixels at `scale`, as the renderer rounds it.
+fn pixels(layout: DesktopLayout, scale: f64) -> (i32, i32) {
+    let at = |v: i32| (f64::from(v) * scale).round().max(1.0) as i32;
+    (at(width(layout)), at(PILL_H))
 }
 
 pub struct Bar {
@@ -118,13 +132,16 @@ pub struct Bar {
     pub buffer: MemoryRenderBuffer,
 }
 
-pub fn make(key: Key) -> Bar {
-    let (w, h) = (width(key.layout) as u32, PILL_H as u32);
-    let mut pix = Pixmap::new(w, h).expect("pill size");
-    match key.layout {
-        DesktopLayout::MacOs => mac(&mut pix, &key),
-        DesktopLayout::Windows => windows(&mut pix, &key),
+impl Bar {
+    /// All of its picture, in the picture's own pixels.
+    pub fn whole(&self) -> Rectangle<f64, Logical> {
+        Rectangle::from_size(Size::from(pixels(self.key.layout, self.key.scale)).to_f64())
     }
+}
+
+pub fn make(key: Key) -> Bar {
+    let pix = draw(&key);
+    let (w, h) = (pix.width(), pix.height());
     // tiny-skia is premultiplied RGBA; the buffer wants Argb8888 (BGRA bytes)
     let mut data = Vec::with_capacity((w * h * 4) as usize);
     for p in pix.data().as_chunks::<4>().0 {
@@ -134,68 +151,90 @@ pub fn make(key: Key) -> Bar {
     Bar { key, buffer }
 }
 
+fn draw(key: &Key) -> Pixmap {
+    let (w, h) = pixels(key.layout, key.scale);
+    let mut pix = Pixmap::new(w as u32, h as u32).expect("pill size");
+    match key.layout {
+        DesktopLayout::MacOs => mac(&mut pix, key),
+        DesktopLayout::Windows => windows(&mut pix, key),
+    }
+    pix
+}
+
 /// The macOS-style pill: a grip of two columns of three dots, and the round buttons, coloured while the window is in front.
 fn mac(pix: &mut Pixmap, key: &Key) {
-    let (w, h) = (pix.width(), pix.height());
+    let s = key.scale as f32;
+    let middle = PILL_H as f32 / 2.0;
     // No background: the buttons and the grip are drawn straight onto the program's own picture, so they take on its look.
     // the grip: two columns of three dots
-    let grip = if key.side == ButtonSide::Left { w as f32 - 15.0 } else { 9.0 };
+    let grip = if key.side == ButtonSide::Left { MAC_W as f32 - 15.0 } else { 9.0 };
+    let dots = (150, 150, 165, if key.hover == Some(Hit::Drag) { 255 } else { 170 });
     for col in 0..2 {
         for row in 0..3 {
-            fill_circle(
-                pix,
-                grip + col as f32 * 6.0,
-                h as f32 / 2.0 - 6.0 + row as f32 * 6.0,
-                1.4,
-                (150, 150, 165, if key.hover == Some(Hit::Drag) { 255 } else { 170 }),
-            );
+            fill_circle(pix, (grip + col as f32 * 6.0) * s, (middle - 6.0 + row as f32 * 6.0) * s, 1.4 * s, dots);
         }
     }
     for (b, x) in round(key.side) {
-        let c = match b {
+        let c: Rgba = match b {
             Hit::Minimize => (255, 189, 46, 255),
             Hit::Maximize => (39, 201, 63, 255),
             Hit::Close | Hit::Drag => (255, 95, 87, 255),
         };
-        let shown = if key.active || key.hover == Some(b) { c } else { (90, 90, 104, 255) };
-        let r = if key.hover == Some(b) { 7.5 } else { 6.0 };
-        fill_circle(pix, x as f32, h as f32 / 2.0, r, shown);
+        let hovered = key.hover == Some(b);
+        let darker = |v: u8| (u16::from(v) * 3 / 4) as u8;
+        let shown = match (hovered, key.pressed) {
+            (true, true) => (darker(c.0), darker(c.1), darker(c.2), c.3),
+            (true, false) => c,
+            _ if key.active => c,
+            _ => (90, 90, 104, 255),
+        };
+        fill_circle(pix, x as f32 * s, middle * s, if hovered { 7.5 } else { 6.0 } * s, shown);
     }
 }
 
 /// The Windows-style controls: the grip's dots, then minimize, maximize (restore) and close as thin glyphs with nothing behind
 /// them but under the pointer, in the colour that reads on the program's top strip, dimmed while the window is not in front.
 fn windows(pix: &mut Pixmap, key: &Key) {
-    let h = pix.height() as i32;
+    let (h, s) = (pix.height() as i32, key.scale as f32);
+    let px = |v: i32| (v as f32 * s).round() as i32;
     let base = if key.dark { (255, 255, 255) } else { (0, 0, 0) };
     let ink = |strong: bool| (base.0, base.1, base.2, if strong { 230 } else { 110 });
     // the grip: two columns of three dots, as Windows 11's gripper
     let grip = if key.side == ButtonSide::Left { 3 * WIN_BUTTON } else { 0 };
     for col in 0..2 {
         for row in 0..3 {
-            let (x, y) = (grip as f32 + WIN_GRIP_W as f32 / 2.0 - 3.0 + col as f32 * 6.0, h as f32 / 2.0 - 6.0 + row as f32 * 6.0);
-            fill_circle(pix, x, y, 1.2, ink(key.hover == Some(Hit::Drag)));
+            let x = grip as f32 + WIN_GRIP_W as f32 / 2.0 - 3.0 + col as f32 * 6.0;
+            let y = PILL_H as f32 / 2.0 - 6.0 + row as f32 * 6.0;
+            fill_circle(pix, x * s, y * s, 1.2 * s, ink(key.hover == Some(Hit::Drag)));
         }
     }
     for (i, b) in order(key.side).into_iter().enumerate() {
         let x = cells(key.side) + i as i32 * WIN_BUTTON;
+        let (l, w) = (px(x), px(x + WIN_BUTTON) - px(x));
         let hovered = key.hover == Some(b);
         let mut glyph_ink = ink(key.active || hovered);
         if hovered && b == Hit::Close {
             // red to the window's own corner, rounded as the window is there
-            red_cell(pix, x, h, key.corner, key.side);
+            let red = if key.pressed { CLOSE_RED_PRESSED } else { CLOSE_RED };
+            red_cell(pix, (l, w, h), key.corner as f32 * s, key.side, red);
             glyph_ink = (255, 255, 255, 255);
         } else if hovered {
-            let grey = if key.dark { (255, 255, 255, 20) } else { (0, 0, 0, 15) };
-            fill(pix, x, 0, WIN_BUTTON, h, grey);
+            let alpha = match (key.dark, key.pressed) {
+                (true, false) => 20,
+                (true, true) => 31,
+                (false, false) => 15,
+                (false, true) => 26,
+            };
+            fill(pix, l, 0, w, h, (base.0, base.1, base.2, alpha));
         }
-        glyph(pix, b, key.maximized, x + (WIN_BUTTON - GLYPH) / 2, (h - GLYPH) / 2, glyph_ink);
+        let g = px(GLYPH);
+        glyph(pix, b, key.maximized, (l + (w - g) / 2, (h - g) / 2), s, glyph_ink);
     }
 }
 
-/// Close's red cell at `x`, its top corner on the outer `side` rounded by `r` (the window's own corner).
-fn red_cell(pix: &mut Pixmap, x: i32, h: i32, r: i32, side: ButtonSide) {
-    let (l, right, r) = (x as f32, (x + WIN_BUTTON) as f32, r.clamp(0, h) as f32);
+/// Close's red cell (its left edge, width and height), its top corner on the outer `side` rounded by `r` (the window's own corner).
+fn red_cell(pix: &mut Pixmap, (l, w, h): (i32, i32, i32), r: f32, side: ButtonSide, red: Rgba) {
+    let (l, right, r) = (l as f32, (l + w) as f32, r.clamp(0.0, h as f32));
     let (at_left, at_right) = if side == ButtonSide::Left { (r, 0.0) } else { (0.0, r) };
     let mut pb = PathBuilder::new();
     pb.move_to(l, at_left);
@@ -207,7 +246,7 @@ fn red_cell(pix: &mut Pixmap, x: i32, h: i32, r: i32, side: ButtonSide) {
     pb.close();
     if let Some(path) = pb.finish() {
         let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(CLOSE_RED.0, CLOSE_RED.1, CLOSE_RED.2, CLOSE_RED.3));
+        paint.set_color(Color::from_rgba8(red.0, red.1, red.2, red.3));
         paint.anti_alias = true;
         pix.fill_path(&path, &paint, tiny_skia::FillRule::Winding, SkTransform::identity(), None);
     }
@@ -222,26 +261,29 @@ fn fill(pix: &mut Pixmap, x: i32, y: i32, w: i32, h: i32, c: Rgba) {
     }
 }
 
-/// A Windows-style glyph, `GLYPH` pixels across from its top left (`l`, `t`), in lines a pixel wide: a line, a square (two
-/// overlapping ones while maximized), an X.
-fn glyph(pix: &mut Pixmap, b: Hit, maximized: bool, l: i32, t: i32, c: Rgba) {
-    let g = GLYPH;
-    let square = |pix: &mut Pixmap, x: i32, y: i32, s: i32| {
-        fill(pix, x, y, s, 1, c);
-        fill(pix, x, y + s - 1, s, 1, c);
-        fill(pix, x, y + 1, 1, s - 2, c);
-        fill(pix, x + s - 1, y + 1, 1, s - 2, c);
+/// A Windows-style glyph, `GLYPH` across from its top left (`l`, `t`, in pixels) at the scale `s`, in lines one across (whole pixels,
+/// at least one): a line, a square (two overlapping ones while maximized), an X.
+fn glyph(pix: &mut Pixmap, b: Hit, maximized: bool, (l, t): (i32, i32), s: f32, c: Rgba) {
+    let px = |v: i32| (v as f32 * s).round() as i32;
+    let (g, line) = (px(GLYPH), px(1).max(1));
+    // (no pixel is drawn twice: the ink lets a little through)
+    let square = |pix: &mut Pixmap, x: i32, y: i32, side: i32| {
+        fill(pix, x, y, side, line, c);
+        fill(pix, x, y + side - line, side, line, c);
+        fill(pix, x, y + line, line, side - 2 * line, c);
+        fill(pix, x + side - line, y + line, line, side - 2 * line, c);
     };
     match b {
-        Hit::Minimize => fill(pix, l, t + g / 2, g, 1, c),
+        Hit::Minimize => fill(pix, l, t + g / 2, g, line, c),
         Hit::Maximize if !maximized => square(pix, l, t, g),
         Hit::Maximize => {
             // the front square at the bottom left, and what shows of the one behind it, up and to the right
-            square(pix, l, t + 2, g - 2);
-            fill(pix, l + 2, t, g - 2, 1, c);
-            fill(pix, l + g - 1, t + 1, 1, g - 3, c);
-            fill(pix, l + 2, t + 1, 1, 1, c);
-            fill(pix, l + g - 2, t + g - 3, 1, 1, c);
+            let off = px(2);
+            square(pix, l, t + off, g - off);
+            fill(pix, l + off, t, g - off, line, c);
+            fill(pix, l + g - line, t + line, line, g - off - line, c);
+            fill(pix, l + off, t + line, line, off - line, c);
+            fill(pix, l + g - off, t + g - off - line, off - line, line, c);
         }
         Hit::Close | Hit::Drag => {
             let mut pb = PathBuilder::new();
@@ -253,7 +295,7 @@ fn glyph(pix: &mut Pixmap, b: Hit, maximized: bool, l: i32, t: i32, c: Rgba) {
                 let mut paint = Paint::default();
                 paint.set_color(Color::from_rgba8(c.0, c.1, c.2, c.3));
                 paint.anti_alias = true;
-                let stroke = Stroke { width: 1.0, line_cap: LineCap::Butt, ..Stroke::default() };
+                let stroke = Stroke { width: s, line_cap: LineCap::Butt, ..Stroke::default() };
                 pix.stroke_path(&path, &paint, &stroke, SkTransform::identity(), None);
             }
         }
@@ -317,18 +359,22 @@ mod tests {
 
     /// The pill's pixels, premultiplied RGBA, at (x, y).
     fn px(key: Key, x: u32, y: u32) -> [u8; 4] {
-        let (w, h) = (width(key.layout) as u32, PILL_H as u32);
-        let mut pix = Pixmap::new(w, h).unwrap();
-        match key.layout {
-            DesktopLayout::MacOs => mac(&mut pix, &key),
-            DesktopLayout::Windows => windows(&mut pix, &key),
-        }
-        let p = pix.pixel(x, y).unwrap();
+        let p = draw(&key).pixel(x, y).unwrap();
         [p.red(), p.green(), p.blue(), p.alpha()]
     }
 
     fn key(hover: Option<Hit>, maximized: bool, dark: bool) -> Key {
-        Key { layout: DesktopLayout::Windows, side: ButtonSide::Right, active: true, hover, maximized, dark, corner: 10 }
+        Key {
+            layout: DesktopLayout::Windows,
+            side: ButtonSide::Right,
+            active: true,
+            hover,
+            pressed: false,
+            maximized,
+            dark,
+            corner: 10,
+            scale: 1.0,
+        }
     }
 
     /// The Windows-style look: nothing behind a button at rest; the glyphs light on a dark strip, dark on a light one; a faint
@@ -369,5 +415,35 @@ mod tests {
         assert!(on(true, 93, 9) && on(true, 97, 12), "the square behind");
         assert!(!on(true, 88, 9), "no top left corner: the front square is lower");
         assert!(!on(true, 92, 14), "hollow");
+    }
+
+    /// YGG-347: a button that is held down looks pressed: a little more grey, close a darker red, a round button darker.
+    #[test]
+    fn a_button_that_is_held_down_looks_pressed() {
+        let held = |b, dark| Key { pressed: true, ..key(Some(b), false, dark) };
+        assert_eq!(px(held(Hit::Minimize, true), 30, 3), [31, 31, 31, 31]);
+        assert_eq!(px(held(Hit::Minimize, false), 30, 3), [0, 0, 0, 26]);
+        assert_eq!(px(held(Hit::Close, true), 120, 20), [0xb0, 0x27, 0x19, 255]);
+        let round = Key { layout: DesktopLayout::MacOs, ..held(Hit::Close, true) };
+        assert_eq!(px(round, 96 - 14, 14), [191, 71, 65, 255]);
+    }
+
+    /// YGG-347: at scale 2 every line of the glyphs is two whole pixels, with nothing half drawn beside it; at 1.25 they are one.
+    #[test]
+    fn the_glyphs_are_sharp_at_any_scale() {
+        for (scale, line) in [(1.0, 1), (1.25, 1), (1.5, 2), (2.0, 2), (3.0, 3)] {
+            for maximized in [false, true] {
+                let pix = draw(&Key { scale, ..key(None, maximized, true) });
+                assert_eq!((pix.width() as i32, pix.height() as i32), pixels(DesktopLayout::Windows, scale));
+                let cell = |b: i32| ((24 + b * 46) as f64 * scale).round() as u32;
+                // minimize and maximize: every pixel is all ink or none
+                let alpha = |x, y| pix.pixel(x, y).unwrap().alpha();
+                let all = (cell(0)..cell(2)).flat_map(|x| (0..pix.height()).map(move |y| (x, y)));
+                assert!(all.clone().all(|(x, y)| [0, 230].contains(&alpha(x, y))), "at {scale}, maximized {maximized}");
+                // minimize's line is as thick as it should be
+                let x = (cell(0) + cell(1)) / 2;
+                assert_eq!((0..pix.height()).filter(|y| alpha(x, *y) > 0).count(), line, "at {scale}");
+            }
+        }
     }
 }

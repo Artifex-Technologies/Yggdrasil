@@ -85,6 +85,8 @@ pub enum QAct {
     Device(String),
     /// Pair a new device (Settings > Bluetooth).
     AddDevice,
+    /// The network or the sound output (by its name) that is in use already: a click does nothing, a reader reads it.
+    InUse(Page, String),
 }
 
 /// A Wi-Fi network in reach.
@@ -897,7 +899,8 @@ fn sub_page(
         if selected {
             paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 8.0 * s, p.tile);
         }
-        if act.is_some() && over(pointer, r) {
+        let does = act.as_ref().is_some_and(|a| !matches!(a, FAct::Quick(QAct::InUse(..))));
+        if does && over(pointer, r) {
             paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 8.0 * s, p.hot);
         }
         if !name.is_empty() {
@@ -960,8 +963,11 @@ fn sub_page(
                 } else {
                     "Open"
                 };
-                let act = (!net.in_use).then(|| FAct::Quick(QAct::Network(net.ssid.clone())));
-                text_row(pix, icons, strength, &net.ssid, note, net.in_use, act, net.secure);
+                let act = match net.in_use {
+                    true => QAct::InUse(page, net.ssid.clone()),
+                    false => QAct::Network(net.ssid.clone()),
+                };
+                text_row(pix, icons, strength, &net.ssid, note, net.in_use, Some(FAct::Quick(act)), net.secure);
             }
         }
         Page::Bluetooth => {
@@ -986,8 +992,8 @@ fn sub_page(
             }
             for (name, desc) in &snap.sinks {
                 let on = *name == snap.default_sink;
-                let act = (!on).then(|| FAct::Sink(name.clone()));
-                text_row(pix, icons, "audio-volume-high-symbolic", desc, if on { "In use" } else { "" }, on, act, false);
+                let act = if on { FAct::Quick(QAct::InUse(page, name.clone())) } else { FAct::Sink(name.clone()) };
+                text_row(pix, icons, "audio-volume-high-symbolic", desc, if on { "In use" } else { "" }, on, Some(act), false);
             }
             // the volume mixer: each app that plays, with its own volume
             text_row(pix, icons, "", "Volume mixer", "", false, None, false);
@@ -1125,6 +1131,15 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
                 (format!("{}, {state}", d.name), does.into())
             }
             QAct::AddDevice => ("Add a new device".into(), "Opens Settings".into()),
+            QAct::InUse(Page::Wifi, ssid) => {
+                let n = q.networks.iter().find(|n| &n.ssid == ssid)?;
+                let how = if n.secure { "secured" } else { "open" };
+                (format!("{ssid}, {how}, connected, signal {}%", n.signal), String::new())
+            }
+            QAct::InUse(_, name) => {
+                let (_, desc) = snap.sinks.iter().find(|(n, _)| n == name)?;
+                (format!("{desc}, in use"), String::new())
+            }
         },
         _ => return None,
     })

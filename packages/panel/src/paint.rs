@@ -723,6 +723,8 @@ pub struct Icons {
     pub id: u64,
     /// The person's own picture for the start button (`read_start_picture`).
     start: Option<Pixmap>,
+    /// The operating system's logo for it, a drawing (SVG) (`read_mark`).
+    mark: Option<Vec<u8>>,
     /// The threads that draw the icons (iconwork.rs). Without them (`new`) each is drawn when it is asked for.
     work: Option<Work>,
     /// Without them: the icon files.
@@ -825,6 +827,7 @@ impl Icons {
             fp: 0,
             id: crate::drawn::next(),
             start: None,
+            mark: None,
             work: None,
             index: Default::default(),
             late: vec![],
@@ -1077,17 +1080,25 @@ impl Icons {
         if self.start.is_some() {
             return self.cached(("start-button".into(), size), |i| fitted(i.start.as_ref()?, size));
         }
+        if self.mark.is_some() {
+            let key = (format!("the system's mark#{:02x}{:02x}{:02x}", ink.0, ink.1, ink.2), size);
+            // (one that cannot be drawn is Yggdrasil's own, below)
+            if self.cached(key.clone(), |i| in_one_colour(i.mark.as_ref()?, size, ink)).is_some() {
+                return self.cached(key, |_| None);
+            }
+        }
         self.get_svg("logo-solid", include_str!("../assets/logo-solid.svg"), size, ink)
+    }
+
+    /// Reads the operating system's logo for the start button (`mark` in its branding).
+    pub fn read_mark(&mut self, file: &Path) {
+        self.mark = short_file(file);
+        self.clear();
     }
 
     /// Reads the start button's own picture, now and when its file changes. Whether there is another one now.
     pub fn read_start_picture(&mut self, file: &Path) -> bool {
-        let data = file.is_file().then(|| std::fs::File::open(file).ok()).flatten().and_then(|f| {
-            let mut data = vec![];
-            std::io::Read::read_to_end(&mut std::io::Read::take(f, 1 << 20), &mut data).ok()?;
-            Some(data)
-        });
-        let now = data.filter(|d| yggdrasil_conf::start_picture::is_ours(d)).and_then(|d| Pixmap::decode_png(&d).ok());
+        let now = short_file(file).filter(|d| yggdrasil_conf::start_picture::is_ours(d)).and_then(|d| Pixmap::decode_png(&d).ok());
         let other = now.as_ref().map(|p| p.data()) != self.start.as_ref().map(|p| p.data());
         if other {
             self.start = now;
@@ -1275,6 +1286,28 @@ mod lanes {
 }
 
 /// A picture whole in a square of `size`, in its middle.
+/// What is in a file, at most a megabyte of it.
+fn short_file(file: &Path) -> Option<Vec<u8>> {
+    let f = file.is_file().then(|| std::fs::File::open(file).ok())??;
+    let mut data = vec![];
+    std::io::Read::read_to_end(&mut std::io::Read::take(f, 1 << 20), &mut data).ok()?;
+    Some(data)
+}
+
+/// The shape of a drawing (SVG), in the middle of `size` pixels, all of it in `ink`.
+fn in_one_colour(svg: &[u8], size: u32, ink: Rgba) -> Option<Pixmap> {
+    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).ok()?;
+    let mut pm = Pixmap::new(size, size)?;
+    let (w, h, side) = (tree.size().width(), tree.size().height(), size as f32);
+    let scale = (side / w).min(side / h);
+    let place = Transform::from_row(scale, 0.0, 0.0, scale, (side - w * scale) / 2.0, (side - h * scale) / 2.0);
+    resvg::render(&tree, place, &mut pm.as_mut());
+    for p in pm.pixels_mut() {
+        *p = tiny_skia::Color::from_rgba8(ink.0, ink.1, ink.2, p.alpha()).premultiply().to_color_u8();
+    }
+    Some(pm)
+}
+
 fn fitted(src: &Pixmap, size: u32) -> Option<Pixmap> {
     let mut pm = Pixmap::new(size, size)?;
     let scale = (size as f32 / src.width() as f32).min(size as f32 / src.height() as f32);

@@ -344,6 +344,34 @@ fn a_window_opens_moves_and_closes_with_the_sessions_animations() {
     assert_eq!(comp.must("clock")[0].split(' ').next(), Some("stopped"));
 }
 
+/// YGG-495: a big window begins its opening as five pixels in the middle of a big screen. Drawn in software, the frame ended
+/// there as a failed one, and the bar above the windows kept its last picture.
+#[test]
+fn the_first_frame_of_an_opening_window_is_drawn() {
+    let _l = limit(60, "the first frame of an opening window");
+    let comp = animated(&["--size", "1920x1080"]);
+    let mut c = comp.connect();
+    let (bar, _ls) = c.layer(30);
+    let show = |c: &mut Client, argb: u32| {
+        let picture = c.buffer(1920, 30, argb);
+        bar.attach(Some(&picture), 0, 0);
+        bar.damage_buffer(0, 0, 1920, 30);
+        bar.commit();
+        c.roundtrip();
+    };
+    show(&mut c, BLUE);
+    assert!(comp.screenshot("HEADLESS-1").fills((0, 0, 1920, 30), RGB_BLUE, 0));
+    let w = c.window("test.w", "W");
+    c.draw(&w, (1000, 600), BLUE);
+    let _ = comp.screenshot("HEADLESS-1");
+    show(&mut c, YELLOW);
+    let pic = comp.screenshot("HEADLESS-1");
+    assert!(pic.fills((0, 0, 1920, 30), RGB_YELLOW, 0), "the bar's new picture is there while W has only begun");
+    comp.must("clock +900");
+    let r = comp.window("test.w").unwrap().rect();
+    assert!(comp.screenshot("HEADLESS-1").fills(r, RGB_BLUE, 10), "W is open");
+}
+
 /// YGG-144: a finger resting on one window (a thumb on the touchscreen) does not stop another window's animation: the one
 /// opening meanwhile still grows and fades in.
 #[test]

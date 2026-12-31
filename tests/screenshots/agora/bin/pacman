@@ -1,3 +1,6 @@
 #!/bin/sh
-# a stand-in: what is "installed" on the made-up system; it knows nothing else and changes nothing
-[ "$1" != -Qq ] || printf '%s\n' paint-studio paint-studio-brushes paint-studio-storyboard
+# a stand-in: what is "installed" on the made-up system and what is newer; it knows nothing else and changes nothing
+case "$1" in
+-Qq) printf '%s\n' paint-studio paint-studio-brushes paint-studio-storyboard files-git notes-git ;;
+-Qu) printf '%s\n' 'files-git 1.1.0-6 -> 1.1.0-9' 'gtk4 1:4.22.1-1 -> 1:4.22.2-1' 'notes-git 1.1.0-6 -> 1.2.0-3' 'paint-studio 3.1-1 -> 3.2-1' ;;
+esac

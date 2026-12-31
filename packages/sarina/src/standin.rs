@@ -708,9 +708,9 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
     use Step::Emit;
     let p = prompt.to_lowercase();
     let start = Emit("run_start", json!({"prompt": prompt, "resumed": true, "session_id": session, "access_tier": 2}));
-    let card = |id: &str, tool: &str, effect: &str, args: Value, summary: &str, risk: &str, choices: &[&str]| {
+    let card = |id: &str, call: &str, tool: &str, effect: &str, args: Value, summary: &str, risk: &str, choices: &[&str]| {
         json!({"approval_id": id, "kind": "tool", "run_id": run, "session_id": session, "risk": risk, "created_at": "2026-12-10T10:00:05Z",
-            "summary": summary, "choices": choices, "timeout_seconds": 300, "tool_name": tool, "effect": effect, "arguments": args})
+            "summary": summary, "choices": choices, "timeout_seconds": 300, "tool_name": tool, "tool_call_id": call, "effect": effect, "arguments": args})
     };
     // as the host's: the run's result, or null when it failed
     let done = |ok: bool| {
@@ -736,6 +736,7 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
             Step::Ask(
                 card(
                     "ap-1",
+                    "c2",
                     "bash",
                     "shell",
                     json!({"command": "cargo build"}),
@@ -806,6 +807,7 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
             Step::Ask(
                 card(
                     "ap-n",
+                    "n3",
                     "vault_write",
                     "write",
                     new,
@@ -850,6 +852,7 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
             Step::Ask(
                 card(
                     "ap-h",
+                    "h1",
                     "write_file",
                     "write",
                     json!({"path": "notes/\u{202e}txt.sh", "content": "echo hi\n"}),

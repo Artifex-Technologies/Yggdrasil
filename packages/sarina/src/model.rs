@@ -251,16 +251,21 @@ impl Model {
         self.cards.values().filter(|c| c.resolved.is_none()).count()
     }
 
-    /// The tool calls that wait on an open card: the host's card names no call, so a card belongs to the nearest running
-    /// call of its tool before it in the conversation (its `tool_call` event comes right before its `approval_request`).
-    /// Such a call is not running yet; it runs once the card is allowed.
+    /// The tool calls that wait on an open card: the one the card names, whatever its tool (a helper's card names the `agent`
+    /// call that started the helper). An older host's card names none: it belongs to the nearest running call of its tool
+    /// before it in the conversation (its `tool_call` event comes right before its `approval_request`). Such a call is not
+    /// running yet; it runs once the card is allowed.
     pub fn waiting_tools(&self) -> std::collections::HashSet<String> {
         let mut out = std::collections::HashSet::new();
         for (at, item) in self.items.iter().enumerate() {
             let Item::Card(cid) = item else { continue };
             let Some(c) = self.cards.get(cid).filter(|c| c.resolved.is_none() && !c.approval.plan) else { continue };
+            let its = |id: &String, name: &String| match c.approval.call.as_str() {
+                "" => *name == c.approval.tool && !out.contains(id),
+                call => id == call,
+            };
             let call = self.items[..at].iter().rev().find_map(|i| match i {
-                Item::Tool { id, name, running: true, .. } if *name == c.approval.tool && !out.contains(id) => Some(id.clone()),
+                Item::Tool { id, name, running: true, .. } if its(id, name) => Some(id.clone()),
                 _ => None,
             });
             out.extend(call);
@@ -1002,6 +1007,32 @@ mod tests {
         feed(&mut m, r#"{"seq":5,"event":"approval_resolved","run_id":"r","approval_id":"a1","decision":"allow_once","answered":true}"#);
         assert!(m.waiting_tools().is_empty(), "allowed: it runs");
         assert!(m.items.iter().any(|i| matches!(i, Item::Tool { id, running: true, .. } if id == "c2")));
+    }
+
+    /// A card holds up the call it names: not a later one of the same tool, and whatever the tool is (a helper's card names the
+    /// `agent` call). One that names none (an older host's) is matched by its tool.
+    #[test]
+    fn a_card_holds_up_the_call_that_it_names() {
+        let waiting = |tool: &str, call: &str| {
+            let mut m = Model::new();
+            m.on_inbound(Inbound::Up { protocol: "1.0".into(), first_seq: 1, last_seq: 0, ops: vec![] });
+            feed(&mut m, r#"{"seq":1,"event":"run_start","run_id":"r","prompt":"p","session_id":"s"}"#);
+            for (seq, id, name) in [(2, "c0", "agent"), (3, "c1", "bash"), (4, "c2", "bash")] {
+                let call = json!({"seq": seq, "event": "tool_call", "run_id": "r", "tool_call_id": id, "name": name, "effect": "shell", "arguments": {}});
+                feed(&mut m, &call.to_string());
+            }
+            let mut card = json!({"approval_id": "a1", "kind": "tool", "tool_name": tool, "effect": "shell", "arguments": {}, "choices": ["allow_once", "deny"]});
+            if !call.is_empty() {
+                card["tool_call_id"] = call.into();
+            }
+            feed(&mut m, &json!({"seq": 5, "event": "approval_request", "run_id": "r", "approval": card}).to_string());
+            m.waiting_tools().into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(waiting("bash", "c1"), ["c1"]);
+        assert_eq!(waiting("bash", "c2"), ["c2"]);
+        assert_eq!(waiting("write_file", "c0"), ["c0"], "a helper's");
+        assert!(waiting("bash", "c9").is_empty(), "a call that is not shown is not another one");
+        assert_eq!(waiting("bash", ""), ["c2"], "an older host's");
     }
 
     fn feed(m: &mut Model, line: &str) {

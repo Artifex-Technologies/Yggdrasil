@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::deco::{self, Bar, Hit, Key as BarKey};
 use crate::draw::Fonts;
-use crate::grabs::{ByButton, ByFinger, ByPen, DragGrab, Follow, Move, Resize};
+use crate::grabs::{ByButton, ByFinger, ByPen, DragGrab, Follow, Move, PressedButton, Resize};
 use crate::guests::{self, Guest};
 use crate::shortcuts::{self, Action, Binding, Mods};
 use crate::switcher;
@@ -427,6 +427,8 @@ pub struct App {
     decorated: Vec<WlSurface>,
     decorate_all: bool,
     bar_hover: Option<(WlSurface, Hit)>,
+    /// The window button that the mouse button went down on and is held on: it does what it is for when that is let go there.
+    pub bar_pressed: Option<(WlSurface, Hit)>,
     /// The guest's window whose tag the pointer is on (guests.rs), and the tags' pictures.
     tag_hover: Option<WlSurface>,
     tags: guests::Tags,
@@ -908,6 +910,16 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
                 if told {
                     smithay::input::keyboard::KeyboardTarget::leave(x, seat, data, serial)
                 }
+                // nobody gets it (the window switcher opened): no X11 window is active either. Looked at once this is over: when
+                // another window gets the keyboard, its `enter` says so, and the one that Wine watches is not none in between
+                data.loop_handle.insert_idle(|data| {
+                    let nobody = data.seat.get_keyboard().is_some_and(|k| k.current_focus().is_none());
+                    if nobody && data.x11_active.take().is_some() {
+                        if let Some(r) = &data.x11_reader {
+                            r.activate(0);
+                        }
+                    }
+                });
             }
         }
     }
@@ -1445,6 +1457,7 @@ impl App {
             decorated: vec![],
             decorate_all: std::env::var("YGGDRASIL_COMPOSITOR_DECORATE").map(|v| v == "all").unwrap_or(false),
             bar_hover: None,
+            bar_pressed: None,
             tag_hover: None,
             tags: guests::Tags::default(),
             last_click: None,
@@ -3378,14 +3391,20 @@ impl App {
             None => self.look.dark,
         };
         let in_corner = self.controls_place(w) != crate::corners::Place::Other;
+        // while a button is held down no other one answers to the pointer
+        let hover = self.bar_hover.as_ref().filter(|h| h.0 == *surface && self.bar_pressed.as_ref().is_none_or(|p| p == *h));
+        let hover = hover.map(|(_, h)| *h);
         BarKey {
             layout: self.look.controls,
             side: self.look.side,
             active: self.focused_surface().as_ref() == Some(surface),
-            hover: self.bar_hover.as_ref().filter(|(s, _)| s == surface).map(|(_, h)| *h),
+            hover,
+            pressed: hover.is_some() && self.bar_pressed.is_some(),
             maximized: win_has(w, xdg_toplevel::State::Maximized),
             dark,
             corner: if in_corner && !win_has(w, xdg_toplevel::State::Maximized) { self.look.rounding } else { 0 },
+            // (that of its own screen: another one it reaches onto shows the same picture)
+            scale: self.window_output(w).current_scale().fractional_scale(),
         }
     }
 
@@ -3436,13 +3455,16 @@ impl App {
         }
         let Some((window, hit)) = self.bar_at(pos) else { return false };
         let Some(surface) = surface_of(&window) else { return false };
+        // the other mouse buttons have nothing to do here, and the program under it does not see them
+        if button != 0x110 {
+            return true;
+        }
         self.activate_surface(&surface);
         match hit {
-            Hit::Close => self.close_surface(&surface),
-            Hit::Minimize => self.minimize_surface(&surface),
-            Hit::Maximize => {
-                let on = !self.has_state(&surface, xdg_toplevel::State::Maximized);
-                self.set_maximized(&surface, on);
+            Hit::Close | Hit::Minimize | Hit::Maximize => {
+                self.wake();
+                self.bar_pressed = Some((surface, hit));
+                pointer.set_grab(self, ByButton { start, what: PressedButton }, serial, Focus::Clear);
             }
             Hit::Drag => {
                 let now = self.clock.now();
@@ -3458,6 +3480,28 @@ impl App {
             }
         }
         true
+    }
+
+    /// The window whose controls are under the pointer, and which part of them.
+    fn bar_under_pointer(&self) -> Option<(WlSurface, Hit)> {
+        self.bar_at(self.pointer_location).and_then(|(w, h)| Some((surface_of(&w)?, h)))
+    }
+
+    /// The mouse button that went down on a window button was let go: on it, that does what it is for; beside it, nothing.
+    pub fn bar_released(&mut self, surface: &WlSurface, hit: Hit) {
+        self.wake();
+        if self.bar_under_pointer().is_none_or(|(s, h)| s != *surface || h != hit) {
+            return;
+        }
+        match hit {
+            Hit::Close => self.close_surface(surface),
+            Hit::Minimize => self.minimize_surface(surface),
+            Hit::Maximize => {
+                let on = !self.has_state(surface, xdg_toplevel::State::Maximized);
+                self.set_maximized(surface, on);
+            }
+            Hit::Drag => {}
+        }
     }
 
     /// How this frame sees `output`: its corner and scale, and the magnifier's zoom about the pointer when the pointer is on it.
@@ -3481,6 +3525,8 @@ impl App {
         R::TextureId: Send + Clone + 'static,
     {
         use smithay::backend::renderer::element::AsRenderElements;
+        // a window that changed its place or size under a pointer at rest has another button there now, or none
+        self.bar_hover = self.bar_under_pointer();
         let mut out: Vec<R::Elem> = vec![];
         let origin = output.current_location();
         let cam = self.camera(output);
@@ -3654,8 +3700,8 @@ impl App {
                         at(r.loc),
                         &bar.buffer,
                         None,
-                        None,
-                        zoomed(r.size),
+                        Some(bar.whole()),
+                        zoomed(r.size).or(Some(r.size)),
                         Kind::Unspecified,
                     ) {
                         out.push(R::Elem::from(el));
@@ -4550,10 +4596,7 @@ impl App {
             self.capture_output_changed(&to, true);
         }
         let serial = SERIAL_COUNTER.next_serial();
-        let hover = self.bar_at(pos).and_then(|(w, h)| surface_of(&w).map(|s| (s, h)));
-        if hover != self.bar_hover {
-            self.bar_hover = hover;
-        }
+        self.bar_hover = self.bar_under_pointer();
         self.tag_hover = self.tag_at(pos);
         let under = self.pointer_target();
         let on_program = under.is_some();

@@ -1,0 +1,16 @@
+[
+  {
+    "name": "LSB-2027-001",
+    "packages": [
+      "notes-git",
+      "files-git"
+    ],
+    "status": "Fixed",
+    "severity": "Medium",
+    "type": "Any program could read the notes",
+    "affected": "",
+    "fixed": "1.1.0-7",
+    "issues": [],
+    "published": "2027-01-12"
+  }
+]

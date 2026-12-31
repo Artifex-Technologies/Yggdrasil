@@ -37,6 +37,23 @@ type Under = Option<(PtrFocus, Point<f64, Logical>)>;
 /// What the window does while the button or finger holding it is `moved` from where it went down.
 pub trait Follow: Send + 'static {
     fn follow(&mut self, data: &mut App, moved: Point<f64, Logical>);
+
+    /// The button holding it was let go.
+    fn let_go(&mut self, _data: &mut App) {}
+}
+
+/// One of the compositor's window buttons (deco.rs), held down: `App::bar_pressed` says which.
+pub struct PressedButton;
+
+impl Follow for PressedButton {
+    fn follow(&mut self, _data: &mut App, _moved: Point<f64, Logical>) {}
+
+    fn let_go(&mut self, data: &mut App) {
+        // once the pointer has done with this event: what the button does may move the pointer to another window
+        if let Some((surface, hit)) = data.bar_pressed.take() {
+            data.loop_handle.insert_idle(move |app| app.bar_released(&surface, hit));
+        }
+    }
 }
 
 /// The window moves as far as the pointer or finger has. One that is laid out leaves its place first (`App::drag_out`: a
@@ -222,6 +239,7 @@ impl<F: Follow> PointerGrab<App> for ByButton<F> {
     fn button(&mut self, data: &mut App, handle: &mut PointerInnerHandle<'_, App>, event: &ButtonEvent) {
         handle.button(data, event);
         if !handle.current_pressed().contains(&self.start.button) {
+            self.what.let_go(data);
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
     }
@@ -273,6 +291,7 @@ impl<F: Follow> PointerGrab<App> for ByButton<F> {
     fn unset(&mut self, data: &mut App) {
         data.moving = false;
         data.by_hand = None;
+        data.bar_pressed = None;
     }
 }
 

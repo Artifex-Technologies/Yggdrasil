@@ -86,6 +86,8 @@ devices = /usr/share/labyrinth/installer-extras.json  # optional: the device lis
 first_login = /var/lib/labyrinth/first-login-components.json   # optional: what the OS still installs by itself at the first login
 joined = /usr/bin/labyrinth-apps joined               # optional: prints the packages that belong to the OS and that an update shall bring here
 base = /usr/share/labyrinth/packages.base             # optional: the packages every install has, one name a line, # for comments
+security = https://example.org/security.json          # optional: the security holes the OS's own packages have closed
+security_key = /usr/share/pacman/keyrings/labyrinth.gpg # the key it is signed with
 ```
 
 Without one, Agora lists only the sources the user adds (each marked as not reviewed) and Flathub.
@@ -106,6 +108,11 @@ when a USB device is plugged in and at sign-in, the entries whose `chosen_if_usb
 computer, whose `needs` this system meets ([CONTRACTS.md](CONTRACTS.md)) and whose components are not installed are offered in one notification (Install, through `component install ID...` and
 AGORA_SUDO; or Don't ask again). Components in the `first_login` list are left to the OS. The list is the installer's own file, so
 the devices are named in one place.
+
+With `security` and `security_key`, Agora marks the updates that close a security hole. The list has the format of Arch's security
+tracker (`name`, `packages`, `status`, `severity`, `type`, `fixed`), with `type` as the sentence people read, and a detached
+signature beside it at the same address with `.sig` after it. The address has to begin with `https://`, and the key file is one that
+`gpgv` reads. A list without a good signature is not used.
 
 With `joined`, a system that was installed earlier also gets what became part of the OS later: an update brings newer versions
 of the packages a system has, never a package that is new to it. The command prints those packages, one name a line, and
@@ -369,7 +376,11 @@ kind = branding
 accent = #7c54d6                   # the default accent until the user picks one
 highlight = #ff8c32                # what is picked on a map (the time zone picker's chosen zone); default orange
 wallpaper = /usr/share/wallpapers/labyrinth/labyrinth-purple.png
+mark = /usr/share/example/logo/mark.svg   # the start button's logo; default the arrowhead of Labyrinth OS
 ```
+
+`mark` is an SVG file. The panel draws its shape in the colour of the bar's text, so one drawing does for the dark and the light
+style; a quiet, filled shape reads best, as it is about 15 pixels high.
 
 The operating system's name and logo come from `/etc/os-release` (`NAME`, `LOGO`), not from here.
 

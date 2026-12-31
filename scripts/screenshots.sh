@@ -198,6 +198,7 @@ shots() {
     shot sarina-notes-light             desktop app yggdrasil-sarina --demo notes
     shot marketplace                    desktop app agora
     shot marketplace-addons             desktop agora detail:paint-studio
+    shot marketplace-updates            desktop agora updates
     shot calculator                     desktop app yggdrasil-calculator
     shot calculator-scientific          desktop app yggdrasil-calculator
     shot pictures                       desktop app yggdrasil-pictures "/home/example/Pictures/Evening hills.png"

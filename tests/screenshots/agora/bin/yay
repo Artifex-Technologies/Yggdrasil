@@ -1,0 +1,3 @@
+#!/bin/sh
+# a stand-in: nothing in the AUR is newer (its code for that)
+exit 1

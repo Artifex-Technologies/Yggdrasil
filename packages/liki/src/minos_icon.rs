@@ -1,5 +1,6 @@
 //! liki-minos-icon [R,G,B|- [dark|light|-]]: gives Minos the right icon for the icon pack in use, coloured like the desktop.
 //! Run at each login (autostart), by Settings when the accent or style changes, and by the panel when the icon pack changes.
+//! Without arguments, as at login, it also makes the person's own pack again after an update of the package (build.rs, `renew`).
 //!
 //! - Liki (Yggdrasil's own pack): liki-build draws Minos with the other app icons, so nothing goes into hicolor.
 //! - Another pack that has an icon called "minos": nothing to do, the pack's own is used.
@@ -25,6 +26,14 @@ const FILE_MANAGERS_SVG: [&str; 5] = ["system-file-manager", "file-manager", "or
 const FILE_MANAGERS_PNG: [&str; 3] = ["system-file-manager", "file-manager", "org.kde.dolphin"];
 
 pub fn main(args: &[OsString]) -> i32 {
+    let code = minos(args);
+    if args.is_empty() {
+        crate::build::renew();
+    }
+    code
+}
+
+fn minos(args: &[OsString]) -> i32 {
     let arg = |i: usize| args.get(i).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
     let data = xdg("XDG_DATA_HOME", ".local/share");
     let conf = xdg("XDG_CONFIG_HOME", ".config").join("yggdrasil/appearance.conf");

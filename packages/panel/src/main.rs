@@ -2110,6 +2110,7 @@ impl State {
                 c.calm = if c.calm == yggdrasil_conf::Calm::Off { yggdrasil_conf::Calm::On } else { yggdrasil_conf::Calm::Off };
             }),
             QAct::Refresh => self.quick_rescan.store(true, Ordering::Relaxed),
+            QAct::InUse(..) => {}
             QAct::Network(ssid) => {
                 // a network joined before joins again; any other asks in Settings (a password, a sign-in page)
                 let known = self.model.fylgja.quick.networks.iter().any(|n| n.ssid == ssid && n.known);
@@ -8103,6 +8104,9 @@ fn main() {
     let (icons_come, icons_came) = calloop::ping::make_ping().expect("an eventfd for the icons");
     let mut icons = paint::Icons::drawn_apart(move || icons_come.ping());
     icons.read_start_picture(&yggdrasil_conf::start_picture::path());
+    if let Some(mark) = addons::integration("branding").and_then(|b| b.path("mark")) {
+        icons.read_mark(&mark);
+    }
     let mut state = State {
         qh: qh.clone(),
         conn: conn.clone(),
