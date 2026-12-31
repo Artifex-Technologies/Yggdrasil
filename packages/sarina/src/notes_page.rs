@@ -336,7 +336,15 @@ impl App {
         let open = self.opened();
         let page = &mut self.notes;
         let says = format!("Map of {} notes in {} folders. The list shows the same.", page.paths.len(), page.tree.topics.len());
-        let shown = Shown { tree: &page.tree, titles: &page.titles, fresh: &page.fresh, found: page.found.as_ref(), used: &used, open };
+        let shown = Shown {
+            tree: &page.tree,
+            titles: &page.titles,
+            fresh: &page.fresh,
+            found: page.found.as_ref(),
+            used: &used,
+            open,
+            version: page.of.unwrap_or(0),
+        };
         if let Some(n) = page.map.show(ui, pal, &shown, &says, still) {
             acts.push(Act::OpenNote(page.paths[n as usize].clone()));
         }
