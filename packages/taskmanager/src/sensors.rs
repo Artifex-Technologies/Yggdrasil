@@ -122,19 +122,17 @@ fn ask(args: &[&str]) -> Option<Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
-/// Every disk's report, by its name. Waits for udisks: not for the thread that reads the rest.
-pub fn disks() -> HashMap<String, Health> {
-    let objects = ask(&["/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"]);
+/// Every disk's report, by its name; None when udisks does not answer. Waits for it: not for the thread that reads the rest.
+pub fn disks() -> Option<HashMap<String, Health>> {
+    let objects = ask(&["/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"])?;
     let mut all = HashMap::new();
-    for (name, mut health, drive) in
-        objects.map(|o| reports(&o, |disk| read(&Path::new("/sys/block").join(disk).join("device/serial")))).unwrap_or_default()
-    {
+    for (name, mut health, drive) in reports(&objects, |disk| read(&Path::new("/sys/block").join(disk).join("device/serial"))) {
         if let Some(told) = drive.and_then(|d| ask(&[&d, NVME, "SmartGetAttributes", "a{sv}", "0"])) {
             more(&told, &mut health);
         }
         all.insert(name, health);
     }
-    all
+    Some(all)
 }
 
 #[cfg(test)]

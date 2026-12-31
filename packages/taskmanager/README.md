@@ -102,13 +102,13 @@ the limit, capability and message checks.
 
 ## Graphics cards
 
-Each card gets its own entry on the Performance tab (GPU 0, GPU 1, ... numbered by where it sits, so a laptop's integrated chip
-at 00:02.0 comes before its NVIDIA card), laid out like Windows 11: a graph per engine (3D, compute, copy, video encode, video
+Each card gets its own entry on the Performance tab ("GPU", or "iGPU" and "dGPU" on a computer with both; two of a kind are
+numbered by where they sit), with a graph per engine (3D, compute, copy, video encode, video
 decode, and the memory controller where the driver says how busy it is), dedicated and shared memory over the minute, then
-utilisation, memory, temperature, power and its limit, core and memory clock (with the top clock), fan, PCIe link (and on
+utilization, memory, temperature, power and its limit, core and memory clock (with the top clock), fan, PCIe link (and on
 NVIDIA its traffic), driver and location. Below them, when Ollama runs, the models it has loaded and how much of each sits in
 the card's memory (asked from Ollama's own API on 127.0.0.1:11434 every 5 seconds while that page is open; nothing when it does
-not answer). Per process (Processes and Details): GPU is its busiest engine's share, GPU engine names that engine ("GPU 0 -
+not answer). Per process (Processes and Details): GPU is its busiest engine's share, GPU engine names that engine ("dGPU -
 3D"), GPU memory what it holds on the card, Shared GPU what the card holds for it in system memory; Properties adds the graphics
 libraries it has loaded (CUDA, Vulkan, OpenGL, OpenCL, ggml, ONNX Runtime, PyTorch, NVENC, VA-API, read from /proc/PID/maps at
 most every 30 seconds). A process that holds no card has empty cells, not 0 %.

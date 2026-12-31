@@ -122,8 +122,14 @@ fn data() -> Data {
         disk("nvme0n1", "Sample NVMe 2TB", "SSD (NVMe)", 2_000_398_934_016, 9.0, 5.1e6, 10.4e6),
         disk("sda", "Sample Disk 4TB", "HDD", 4_000_787_030_016, 0.0, 0.0, 0.0),
     ];
-    d.sys.adapters =
-        vec![sys::Adapter { name: "enp5s0".into(), kind: "Ethernet".into(), speed: Some(2500), recv_rate: 21.4e6, send_rate: 1.6e6 }];
+    d.sys.adapters = vec![sys::Adapter {
+        name: "enp5s0".into(),
+        card: true,
+        kind: "Ethernet".into(),
+        speed: Some(2500),
+        recv_rate: 21.4e6,
+        send_rate: 1.6e6,
+    }];
     let card = |key: &str, name: &str, integrated, util, own: u64, used: u64, temp, power| gpu::Device {
         key: key.into(),
         name: name.into(),
@@ -140,7 +146,7 @@ fn data() -> Data {
         card("card", "Sample RX 12 GB", false, 42.0, 12 * gb, 3 * gb, 52.0, 86.0),
         card("chip", "Sample Graphics", true, 7.0, gb / 2, gb / 8, 44.0, 9.0),
     ];
-    (d.cpu_temp, d.disk_temp) = (Some(54.0), Some(41.0));
+    (d.cpu_temp, d.disk_temp) = (Some(54.0), Some(("nvme0n1".into(), 41.0)));
     let fine = |used, written, hours| sensors::Health { used, written, hours: Some(hours), temp: Some(33.0), ..Default::default() };
     d.health.insert("nvme0n1".into(), fine(Some(4), Some(35_400_000_000_000), 1708));
     d.health.insert("sda".into(), fine(None, None, 9120));

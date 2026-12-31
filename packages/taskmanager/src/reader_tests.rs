@@ -97,6 +97,8 @@ fn an_open_drop_down_closes_when_tab_leaves_it() {
 #[test]
 fn a_program_is_read_out_as_its_line_shows_it() {
     let w = open(Tab::Processes);
+    let apps = w.nodes().find(|n| n.value() == Some("Apps (1)")).expect("the section");
+    assert_eq!(apps.description(), Some("CPU 4.5%, memory 150.0 MB, disk 0.0 MB/s"));
     let paint = w.node("Paint (3)");
     assert_eq!((paint.role(), paint.is_selected(), paint.is_expanded()), (Role::ListBoxOption, Some(false), Some(false)));
     assert_eq!(paint.description(), Some("CPU 4.5%, memory 150.0 MB, disk 0.0 MB/s"));
@@ -225,7 +227,8 @@ fn a_narrow_window_has_everything_too() {
 fn a_made_up_system_ends_nothing() {
     let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
     let mut app = demo::app(Tab::Processes, PerfItem::Cpu);
-    app.apply(Act::Signal { pids: vec![child.id()], sig: libc::SIGKILL, what: "End sleep".into() });
+    let started = shown(child.id()).1;
+    app.apply(Act::Signal { pids: vec![child.id()], sig: libc::SIGKILL, what: "End sleep".into() }, &[(child.id(), started)]);
     std::thread::sleep(std::time::Duration::from_millis(100));
     let runs = child.try_wait().unwrap().is_none();
     let _ = child.kill();
@@ -233,6 +236,213 @@ fn a_made_up_system_ends_nothing() {
     assert!(runs, "a real process was ended");
     let names: Vec<_> = gpu_names(&app.shared.data.lock().unwrap().gpu.devices);
     assert_eq!(names, ["dGPU", "iGPU"]);
+}
+
+/// A process of the test's own as the sampler sees it.
+fn shown(pid: u32) -> procs::Seen {
+    let all = procs::Sampler::default().sample();
+    all.iter().find(|p| p.pid == pid).map(|p| (p.pid, p.started)).expect("it runs")
+}
+
+fn click_at(w: &mut Window<App>, at: egui::Pos2) {
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    w.frame(vec![egui::Event::PointerMoved(at)]);
+    w.frame(vec![press(true)]);
+    w.frame(vec![press(false)]);
+    w.rest();
+}
+
+fn place(w: &Window<App>, name: &str) -> egui::accesskit::Rect {
+    w.node(name).bounds().unwrap_or_else(|| panic!("where {name} is"))
+}
+
+fn click_triangle(w: &mut Window<App>, line: &str, from_left: f32) {
+    let r = place(w, line);
+    click_at(w, pos2(r.x0 as f32 + from_left, (r.y0 + r.y1) as f32 / 2.0));
+}
+
+/// "Go ahead" does what was asked about (it was only asked again), Cancel does nothing.
+#[test]
+fn going_ahead_ends_the_program_and_cancel_does_not() {
+    use std::os::unix::process::ExitStatusExt;
+    for (button, ends) in [("Cancel", false), ("Go ahead", true)] {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut d = data();
+        let (pid, started) = shown(child.id());
+        (d.procs[0].pid, d.procs[0].started) = (pid, started);
+        let shared = Arc::new(Shared::new(d, Tab::Details, PerfItem::Cpu));
+        let mut w = Window::open(App::showing(shared, Tab::Details, PerfItem::Cpu), SCREEN);
+        w.app.sel_pid = Some(pid);
+        w.rest();
+        w.tab_to(&format!("paint ({pid})"));
+        w.press(Key::Menu);
+        for _ in 0..2 {
+            w.press(Key::ArrowDown);
+        }
+        assert_eq!(w.at(), "Force it to end");
+        w.press(Key::Enter);
+        w.tab_to(button);
+        w.press(Key::Enter);
+        w.rest();
+        assert!(w.app.confirm.is_none(), "{button}: asked again");
+        std::thread::sleep(Duration::from_millis(100));
+        let gone = child.try_wait().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(gone.map(|s| s.signal()), ends.then_some(Some(libc::SIGKILL)), "{button}");
+    }
+}
+
+/// A process that has ended needs no password to end, and one that has its number now is left alone.
+#[test]
+fn only_the_process_that_was_shown_is_ended() {
+    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let (pid, started) = shown(child.id());
+    assert!(procs::signal(&[(pid, started - 5.0)], libc::SIGKILL).is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(child.try_wait().unwrap().is_none(), "another one with its number was ended");
+    assert!(procs::signal(&[(pid, started)], libc::SIGKILL).is_empty());
+    child.wait().unwrap();
+    assert!(procs::signal(&[(pid, started)], libc::SIGTERM).is_empty(), "gone: not a matter of rights");
+}
+
+/// The chosen program is hidden by the search: the foot's button would end what nobody sees.
+#[test]
+fn what_the_search_hides_is_not_ended() {
+    for tab in [Tab::Details, Tab::Processes] {
+        let app = App::showing(Arc::new(Shared::new(data(), tab, PerfItem::Cpu)), tab, PerfItem::Cpu);
+        let mut w = Window::open(app, vec2(800.0, 600.0));
+        let can = |w: &Window<App>| !w.nodes().find(|n| n.label() == Some("End task")).expect("in the foot").is_disabled();
+        assert!(!can(&w));
+        w.app.sel_pid = Some(100);
+        w.rest();
+        assert!(can(&w), "{tab:?}");
+        w.app.search = "tool-07".into();
+        w.rest();
+        assert!(!can(&w) && w.app.sel_pid == Some(100), "{tab:?}");
+        w.app.search.clear();
+        w.rest();
+        assert!(can(&w), "{tab:?}");
+    }
+}
+
+/// Opened with the keyboard, a page or a list has it: from a tile, from "Go to details", and as the pane's program ends.
+#[test]
+fn the_keyboard_is_never_lost() {
+    let mut w = open(Tab::Processes);
+    w.tab_to("Disk");
+    w.press(Key::Enter);
+    assert_eq!(w.at(), "Disk 0 (sda)");
+
+    let mut w = open(Tab::Processes);
+    w.tab_to("Paint (3)");
+    w.press(Key::Menu);
+    while w.at() != "Go to details" {
+        w.press(Key::ArrowDown);
+    }
+    w.press(Key::Enter);
+    assert_eq!((w.app.tab, w.at()), (Tab::Details, "paint (100)".into()));
+
+    let mut w = open(Tab::Processes);
+    w.app.made_up = true;
+    w.app.sel_pid = Some(200);
+    w.rest();
+    w.tab_to("End task");
+    // it begins to use the graphics card: the buttons go down, and the keyboard stays on one of them
+    {
+        let mut d = w.app.shared.data.lock().unwrap();
+        let g = d.groups.iter_mut().find(|g| g.root == 200).unwrap();
+        (g.gpu, g.gpu_mem) = (Some(3.0), Some(1 << 20));
+    }
+    w.rest();
+    assert_eq!(w.at(), "End task");
+    w.press(Key::Enter);
+    {
+        let mut d = w.app.shared.data.lock().unwrap();
+        d.procs.retain(|p| p.pid != 200);
+        d.groups.retain(|g| g.root != 200);
+    }
+    w.rest();
+    w.rest();
+    assert_eq!((w.at(), w.app.sel_pid), ("Paint (3)".into(), None));
+}
+
+/// Tab goes down the window: the strip, the page, the foot.
+#[test]
+fn tab_goes_from_the_top_to_the_foot() {
+    let mut w = open(Tab::Details);
+    let order: Vec<String> = ["Search", "Name", "paint (100)", "Run new task", "Update speed"].map(String::from).into();
+    let mut met = vec![];
+    for _ in 0..60 {
+        w.press(Key::Tab);
+        if order.contains(&w.at()) && !met.contains(&w.at()) {
+            met.push(w.at());
+        }
+    }
+    let from = met.iter().position(|n| n == "Search").expect("the search");
+    met.rotate_left(from);
+    assert_eq!(met, order);
+}
+
+/// Text at 200 % leaves half the room: the tabs go under the strip, and they and the window buttons all stay in the window.
+#[test]
+fn tabs_that_do_not_fit_stand_under_the_strip() {
+    for wide in [380.0, 550.0, 700.0] {
+        for tab in [Tab::Processes, Tab::Performance] {
+            let app = App::showing(Arc::new(Shared::new(data(), tab, PerfItem::Cpu)), tab, PerfItem::Cpu);
+            let mut w = Window::open(app, vec2(wide, 480.0));
+            w.rest();
+            for name in TABS.iter().map(|t| t.1).chain(["Close", "Minimize", "Update speed"]) {
+                let r = place(&w, name);
+                assert!(r.x0 >= 0.0 && r.x1 <= wide as f64 && r.y1 <= 480.0 && r.x1 - r.x0 > 5.0, "{wide} {tab:?}: {name} at {r:?}");
+            }
+        }
+    }
+}
+
+/// Traffic through a VPN goes through the card as well: it counts once. Two of a kind have their names.
+#[test]
+fn the_network_is_counted_once() {
+    let net = |name: &str, kind: &str, card, recv_rate| sys::Adapter {
+        name: name.into(),
+        kind: kind.into(),
+        card,
+        recv_rate,
+        ..Default::default()
+    };
+    let says = |adapters: Vec<sys::Adapter>| {
+        let mut d = data();
+        d.sys.adapters = adapters;
+        let w = Window::open(App::showing(Arc::new(Shared::new(d, Tab::Processes, PerfItem::Cpu)), Tab::Processes, PerfItem::Cpu), SCREEN);
+        let tile = w.nodes().find(|n| n.role() == Role::Button && n.label() == Some("Network")).expect("a tile");
+        tile.description().unwrap().to_string()
+    };
+    let (card, vpn) = (net("enp5s0", "Ethernet", true, 1.25e6), net("wg0", "VPN", false, 1.2e6));
+    assert_eq!(says(vec![card.clone(), vpn.clone()]), "10.0 Mbps, 10.0 Mbps in, 0 Kbps out");
+    assert_eq!(says(vec![vpn]), "9.6 Mbps, 9.6 Mbps in, 0 Kbps out", "no card there: what there is");
+
+    let mut d = data();
+    d.sys.adapters = vec![card, net("enp6s0", "Ethernet", true, 0.0), net("wlan0", "Wi-Fi", true, 0.0)];
+    let w = Window::open(App::showing(Arc::new(Shared::new(d, Tab::Performance, PerfItem::Cpu)), Tab::Performance, PerfItem::Cpu), SCREEN);
+    for name in ["Ethernet (enp5s0)", "Ethernet (enp6s0)", "Wi-Fi"] {
+        assert_eq!(w.node(name).role(), Role::Tab);
+    }
+}
+
+/// What a line is in keeps its room behind a name that is longer than the column.
+#[test]
+fn a_long_name_leaves_room_for_the_state() {
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for width in [120.0, 200.0, 400.0] {
+            let cell = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, ROW_H));
+            let room = |suspended, efficient| cell.right() - name_cell(ui, cell, 36.0, suspended, efficient).right();
+            assert_eq!(room(false, false), 0.0);
+            assert!((60.0..85.0).contains(&room(true, false)), "{width}: {}", room(true, false));
+            assert!(room(false, true) >= if width > 300.0 { 90.0 } else { 24.0 }, "{width}");
+        }
+    });
+    out.textures_delta.clear();
 }
 
 /// Details as a tree: its switch, the arrows in and out of a branch, what a screen reader hears, and the search.
@@ -264,11 +474,23 @@ fn details_as_a_tree() {
     w.press(Key::ArrowLeft);
     assert_eq!(w.at(), "paint (100)");
 
-    // closed over the chosen one
-    w.app.sel_pid = Some(101);
-    w.app.closed = HashSet::from([100]);
+    // closed over the chosen one, by the line's triangle: the line itself is chosen
+    w.app.sel_pid = Some(102);
     w.rest();
-    assert_eq!(chosen(&w), ["paint (100)"]);
+    click_triangle(&mut w, "paint (100)", 22.0);
+    assert_eq!((chosen(&w), about(&w, "paint (100)")), (vec!["paint (100)"], (Some(1), Some(false))));
+    // twice, quickly: opened and closed, and no Properties
+    click_triangle(&mut w, "paint (100)", 22.0);
+    click_triangle(&mut w, "paint (100)", 22.0);
+    assert_eq!((w.app.props, about(&w, "paint (100)").1), (None, Some(false)));
+    // chosen while its branch was closed (found by a search): it stays the chosen one, and its branch opens
+    w.app.search = "102".into();
+    w.rest();
+    w.app.sel_pid = Some(102);
+    w.app.search.clear();
+    w.rest();
+    assert_eq!((w.app.sel_pid, chosen(&w)), (Some(102), vec!["paint-help (102)"]));
+    w.app.sel_pid = Some(100);
 
     // the search shows what it finds and what that stands under, closed or not; the chosen one stays chosen
     w.app.search = "102".into();
@@ -302,4 +524,14 @@ fn a_disk_says_how_it_is() {
     let w = page(Some(bad.clone()), false);
     assert!(says(&w, "This disk reports a problem. It expects to fail soon. Back up what is on it.") && says(&w, "Bad sectors"));
     assert!(says(&page(Some(bad), true), "This disk reports a problem: see Performance."));
+
+    // what the driver said of another disk is not this one's, and this one is read at once
+    let (mut d, tab) = (data(), Tab::Performance);
+    d.sys.disks.push(sys::Disk { name: "sdb".into(), ..Default::default() });
+    d.disk_temp = Some(("sda".into(), 41.0));
+    let mut w = Window::open(App::showing(Arc::new(Shared::new(d, tab, PerfItem::Disk(0))), tab, PerfItem::Disk(0)), SCREEN);
+    assert!(says(&w, "41 °C") && !w.app.shared.refresh_now.load(Ordering::Relaxed));
+    w.app.perf = PerfItem::Disk(1);
+    w.rest();
+    assert!(!says(&w, "41 °C") && w.app.shared.refresh_now.load(Ordering::Relaxed));
 }

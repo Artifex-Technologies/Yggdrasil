@@ -91,7 +91,7 @@ impl Device {
 pub struct ProcGpu {
     /// Its busiest engine's share, 0-100 (Windows' "GPU" column).
     pub util: f32,
-    /// "GPU 0 - 3D" (Windows' "GPU engine"); empty while it has used none.
+    /// "dGPU - 3D" (front.rs, `gpu_names`); empty while it has used none.
     pub engine: String,
     /// Card memory it holds, bytes; None when the driver does not say.
     pub dedicated: Option<u64>,
@@ -792,7 +792,8 @@ impl GpuSampler {
         snap.per_process = devices.iter().any(|g| g.vendor == Vendor::Nvidia || g.engines_yours);
 
         if want.procs {
-            let index: HashMap<&str, usize> = devices.iter().enumerate().map(|(i, g)| (g.key.as_str(), i)).collect();
+            // (by the names they have in the tiles and on Performance)
+            let names: HashMap<&str, String> = devices.iter().map(|g| g.key.as_str()).zip(crate::front::gpu_names(&devices)).collect();
             let started: HashMap<u32, (u64, u32)> = procs.iter().map(|p| (p.pid, (p.started.to_bits(), p.uid))).collect();
             let now = Instant::now();
             let mut live = HashSet::new();
@@ -807,8 +808,8 @@ impl GpuSampler {
                     }
                     if !label.is_empty() && (pg.engine.is_empty() || u > pg.util) {
                         pg.util = u;
-                        if let Some(i) = index.get(dev.as_str()) {
-                            pg.engine = format!("GPU {i} - {label}");
+                        if let Some(name) = names.get(dev.as_str()) {
+                            pg.engine = format!("{name} - {label}");
                         }
                     }
                 }

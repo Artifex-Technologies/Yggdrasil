@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, focus, sysicon, table, widgets};
+use yggdrasil_ui::{chrome, focus, sysicon, table, widgets, winsize};
 
 const APP_ID: &str = "yggdrasil-taskmanager";
 /// How often the disks are asked how they are (udisks itself looks every ten minutes).
@@ -156,7 +156,7 @@ struct Data {
     sessions_at: Option<Instant>,
     /// The processor's temperature, that of the disk whose page is open, and what the disks say of themselves (sensors.rs).
     cpu_temp: Option<f32>,
-    disk_temp: Option<f32>,
+    disk_temp: Option<(String, f32)>,
     health: HashMap<String, sensors::Health>,
     threads: u64,
     generation: u64,
@@ -264,13 +264,16 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
         let shows = matches!(tab, Tab::Processes | Tab::Performance) && shared.drawn_lately();
         let cpu_temp = shows.then(|| sensors::processor(std::path::Path::new("/sys/class/hwmon"))).flatten();
         let page = snap.disks.get(shared.disk_page.load(Ordering::Relaxed)).filter(|_| shows && tab == Tab::Performance);
-        let disk_temp = page.and_then(|d| sensors::disk(std::path::Path::new(&format!("/sys/block/{}/device", d.name))));
+        let disk_temp =
+            page.and_then(|d| Some((d.name.clone(), sensors::disk(std::path::Path::new(&format!("/sys/block/{}/device", d.name)))?)));
         if shows && health_at.is_none_or(|t| now.duration_since(t) >= HEALTH) {
             health_at = Some(now);
             let shared = shared.clone();
             std::thread::spawn(move || {
-                let health = sensors::disks();
-                shared.data.lock().unwrap().health = health;
+                // (no answer once: what was known of them stays, a warning above all)
+                if let Some(health) = sensors::disks() {
+                    shared.data.lock().unwrap().health = health;
+                }
             });
         }
         let stale = |at: Option<Instant>, secs: u64| at.map(|t| now.duration_since(t) >= Duration::from_secs(secs)).unwrap_or(true);
@@ -699,6 +702,19 @@ fn leaf(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     painter.line_segment([a, a + vec2(-2.5, 2.5)], Stroke::new(1.5, color));
 }
 
+/// Where a name may stand in its column `cell`, `from` its left edge: what the process is in keeps its room behind it, the words of
+/// Efficiency mode only in a wide column (its leaf always).
+fn name_cell(ui: &egui::Ui, cell: Rect, from: f32, suspended: bool, efficient: bool) -> Rect {
+    let wide = |words: &str| ui.painter().layout_no_wrap(words.into(), FontId::proportional(13.0), Color32::WHITE).size().x + 12.0;
+    let keep = match () {
+        _ if suspended => wide("Suspended"),
+        _ if efficient && cell.width() >= 240.0 => wide("Efficiency mode") + 18.0,
+        _ if efficient => 24.0,
+        _ => 0.0,
+    };
+    Rect::from_min_max(pos2(cell.left() + from, cell.top()), pos2((cell.right() - keep).max(cell.left() + from), cell.bottom()))
+}
+
 /// The Status cell, or what follows a name: suspended, or a leaf and "Efficiency mode"; `sel` is a selected row's.
 fn status_cell(ui: &egui::Ui, pal: &Palette, rect: Rect, sel: bool, suspended: bool, efficient: bool) {
     if suspended {
@@ -728,6 +744,8 @@ struct Confirm {
     title: String,
     text: String,
     act: Act,
+    /// Its processes, as they were when it was asked.
+    seen: Vec<procs::Seen>,
 }
 
 struct RunDialog {
@@ -774,6 +792,11 @@ struct App {
     sel_pid: Option<u32>,
     /// On Processes: that process alone, in its opened-out group, not the group it is the first of.
     sel_child: bool,
+    /// The chosen process has a line on this tab now (not when the search hides it, say).
+    sel_shown: bool,
+    /// A tile was opened with the keyboard: the entry of the page's list has it next.
+    to_entry: bool,
+    foot_high: f32,
     /// The system and an account can have a service of the same name.
     sel_service: Option<(services::Scope, String)>,
     sel_startup: Option<String>,
@@ -822,6 +845,9 @@ impl App {
             closed: HashSet::new(),
             sel_pid: None,
             sel_child: false,
+            sel_shown: false,
+            to_entry: false,
+            foot_high: 36.0,
             sel_service: None,
             sel_startup: None,
             sel_hist: None,
@@ -861,6 +887,22 @@ impl App {
         self.shared.tab.store(tab.code(), Ordering::Relaxed);
     }
 
+    fn tabs(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        for (t, name) in TABS {
+            let sel = self.tab == t;
+            let words = tab_words(ui, name, if sel { pal.text } else { pal.dim });
+            let (rect, resp) = ui.allocate_exact_size(vec2(words.size().x + 18.0, 28.0), Sense::click());
+            if sel || resp.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(8), if sel { pal.select } else { pal.hover });
+            }
+            ui.painter().galley(rect.center() - words.size() / 2.0, words, pal.text);
+            table::one_of(&resp, egui::Role::Tab, sel, name);
+            if resp.clicked() {
+                self.open(t);
+            }
+        }
+    }
+
     fn search_box(&mut self, ui: &mut egui::Ui, wide: f32) {
         let hint = egui::TextEdit::singleline(&mut self.search)
             .hint_text("Search by name or PID")
@@ -879,6 +921,12 @@ impl App {
 
     /// Asks first when ending something would hurt (another account's process, the session itself, a forced end, a whole tree).
     fn request(&mut self, act: Act, procs: &[Proc]) {
+        let seen = match &act {
+            Act::Signal { pids, .. } => {
+                pids.iter().filter_map(|pid| procs.iter().find(|p| p.pid == *pid)).map(|p| (p.pid, p.started)).collect()
+            }
+            _ => vec![],
+        };
         if let Act::Efficiency { procs: list, on, name } = &act {
             let alive: HashSet<(u32, u64)> = procs.iter().map(|p| (p.pid, p.started.to_bits())).collect();
             self.efficient.retain(|k, _| alive.contains(k));
@@ -894,6 +942,7 @@ impl App {
                                priority stays low until it restarts.\n\nDo you want to go ahead?"
                             .into(),
                         act,
+                        seen,
                     });
                     return;
                 }
@@ -916,20 +965,21 @@ impl App {
                     text += "Forcing it to end gives it no chance to save anything.\n\n";
                 }
                 text += "Do you want to go ahead?";
-                self.confirm = Some(Confirm { title: format!("{what}?"), text, act });
+                self.confirm = Some(Confirm { title: format!("{what}?"), text, act, seen });
                 return;
             }
         }
-        self.apply(act);
+        self.apply(act, &seen);
     }
 
-    fn apply(&mut self, act: Act) {
+    /// Does it. `seen`: the processes it is about, so that a number which another one has by now is left alone.
+    fn apply(&mut self, act: Act, seen: &[procs::Seen]) {
         if self.made_up {
             return self.say("A made-up system: nothing is changed.");
         }
         match act {
-            Act::Signal { pids, sig, what } => {
-                let failed = procs::signal(&pids, sig);
+            Act::Signal { sig, what, .. } => {
+                let failed = procs::signal(seen, sig);
                 if !failed.is_empty() {
                     // another account's: through polkit (pkexec asks for the password)
                     let sig_name = if sig == libc::SIGKILL {
@@ -1104,12 +1154,24 @@ fn run_task(cmd: &str, admin: bool) -> Result<(), String> {
 
 // ---------------------------------------------------------------- the window
 
+const SIZES: winsize::Sizes = winsize::Sizes { usual: [1100.0, 720.0], least: [760.0, 480.0] };
+
+fn tab_words(ui: &egui::Ui, name: &str, color: Color32) -> Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(name.into(), FontId::proportional(13.5), color)
+}
+
+/// How wide all the tabs are, side by side.
+fn tabs_width(ui: &egui::Ui) -> f32 {
+    TABS.iter().map(|(_, name)| tab_words(ui, name, Color32::WHITE).size().x + 18.0 + 4.0).sum()
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shared.drawn_ms.store(self.shared.ms(), Ordering::Relaxed);
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
+        SIZES.keep(&ctx);
         let accent = theme::system_accent();
         let dark = theme::system_dark();
         theme::apply(&ctx, dark, accent);
@@ -1126,30 +1188,27 @@ impl eframe::App for App {
         let shared = self.shared.clone();
         let data = shared.data.lock().unwrap();
         let mut acts: Vec<Act> = vec![];
+        // the chosen process ended: its number may be another one's later
+        if self.sel_pid.is_some_and(|pid| !data.procs.iter().any(|p| p.pid == pid)) {
+            self.sel_pid = None;
+        }
 
+        // the search stands at the strip's end, or over the page where the tabs leave no room; tabs that do not fit either (large
+        // text, a wide font) stand under the strip
         let mut below = false;
         egui::Panel::top("strip").frame(egui::Frame::new().fill(pal.strip).inner_margin(Margin::symmetric(12, 5))).show(ui, |ui| {
+            let mut fit = true;
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 chrome::strip_start(ui, &pal);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                for (t, name) in TABS {
-                    let sel = self.tab == t;
-                    let words = ui.painter().layout_no_wrap(name.into(), FontId::proportional(13.5), if sel { pal.text } else { pal.dim });
-                    let (rect, resp) = ui.allocate_exact_size(vec2(words.size().x + 18.0, 28.0), Sense::click());
-                    if sel || resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), if sel { pal.select } else { pal.hover });
-                    }
-                    ui.painter().galley(rect.center() - words.size() / 2.0, words, pal.text);
-                    table::one_of(&resp, egui::Role::Tab, sel, name);
-                    if resp.clicked() {
-                        self.open(t);
-                    }
+                fit = tabs_width(ui) <= ui.available_width() - chrome::end_width(ui) - 40.0;
+                if fit {
+                    self.tabs(ui, &pal);
                 }
-                // the search stands at the strip's end, or under it where the tabs leave no room
                 let room = ui.available_width() - chrome::end_width(ui) - 8.0;
                 if self.tab != Tab::Performance {
-                    below = room < 160.0;
+                    below = !fit || room < 160.0;
                     if !below {
                         // (some of the strip stays free, to move the window by)
                         let wide = (room - 34.0).min(240.0);
@@ -1159,29 +1218,43 @@ impl eframe::App for App {
                 }
                 chrome::strip_end(ui, &pal);
             });
+            if !fit {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                    self.tabs(ui, &pal);
+                });
+            }
         });
 
-        egui::Panel::bottom("foot")
-            .frame(egui::Frame::new().fill(pal.strip).inner_margin(Margin::symmetric(12, 6)))
-            .show(ui, |ui| self.foot(ui, &pal, &data, &mut acts));
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 8 }))
-            .show(ui, |ui| {
-                if below {
-                    self.search_box(ui, ui.available_width());
-                    ui.add_space(4.0);
-                }
-                match self.tab {
-                    Tab::Processes => self.front(ui, &pal, &data, &mut acts),
-                    Tab::Performance => self.performance(ui, &pal, &data, &mut acts),
-                    Tab::History => self.history(ui, &pal, &data),
-                    Tab::Startup => self.startup(ui, &pal, &data, &mut acts),
-                    Tab::Users => self.users(ui, &pal, &data),
-                    Tab::Details => self.details(ui, &pal, &data, &mut acts),
-                    Tab::Services => self.services(ui, &pal, &data, &mut acts),
-                }
-            });
+        // the page, then the foot under it: Tab goes through them in this order (egui's is the order they are drawn in)
+        let rest = ui.available_rect_before_wrap();
+        let foot = Rect::from_min_max(pos2(rest.left(), rest.bottom() - self.foot_high), rest.max);
+        ui.painter().rect_filled(rest, CornerRadius::ZERO, pal.bg);
+        let page = Rect::from_min_max(rest.min + vec2(12.0, 10.0), pos2(rest.right() - 12.0, foot.top() - 8.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(page.expand2(vec2(12.0, 8.0))));
+            if below {
+                self.search_box(ui, ui.available_width());
+                ui.add_space(4.0);
+            }
+            match self.tab {
+                Tab::Processes => self.front(ui, &pal, &data, &mut acts),
+                Tab::Performance => self.performance(ui, &pal, &data, &mut acts),
+                Tab::History => self.history(ui, &pal, &data),
+                Tab::Startup => self.startup(ui, &pal, &data, &mut acts),
+                Tab::Users => self.users(ui, &pal, &data),
+                Tab::Details => self.details(ui, &pal, &data, &mut acts),
+                Tab::Services => self.services(ui, &pal, &data, &mut acts),
+            }
+        });
+        ui.painter().rect_filled(foot, CornerRadius::ZERO, pal.strip);
+        let inside = foot.shrink2(vec2(12.0, 6.0));
+        let used = ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| self.foot(ui, &pal, &data, &mut acts)).response.rect;
+        let high = used.height() + 12.0;
+        if (high - self.foot_high).abs() > 0.5 {
+            self.foot_high = high;
+            ctx.request_discard("the foot's height");
+        }
 
         // the properties of a process
         if let Some(pid) = self.props {
@@ -1268,6 +1341,7 @@ impl eframe::App for App {
         }
 
         // asking first
+        let mut agreed = None;
         if let Some(cf) = &self.confirm {
             let (title, text) = (cf.title.clone(), cf.text.clone());
             let mut decided: Option<bool> = None;
@@ -1290,10 +1364,7 @@ impl eframe::App for App {
                 decided = Some(false);
             }
             if let Some(go) = decided {
-                let cf = self.confirm.take().unwrap();
-                if go {
-                    acts.push(cf.act);
-                }
+                agreed = self.confirm.take().filter(|_| go);
             }
         }
 
@@ -1362,6 +1433,10 @@ impl eframe::App for App {
         drop(data);
         for a in acts {
             self.request(a, &procs);
+        }
+        // (past `request`, which would ask again)
+        if let Some(cf) = agreed {
+            self.apply(cf.act, &cf.seen);
         }
         chrome::outline(&ctx, &pal);
         focus::ring(&ctx, &pal);
@@ -1575,6 +1650,7 @@ impl App {
         if ui.button("Go to details").clicked() {
             self.open(Tab::Details);
             (self.sel_pid, self.sel_child) = (Some(g.root), false);
+            table::take(ui.ctx(), "Details", g.root);
             ui.close();
         }
         if ui.button("Properties").clicked() {
@@ -1689,6 +1765,7 @@ impl App {
         };
         let chosen = self.sel_pid.map(|pid| (pid, self.sel_child));
         let at = chosen.and_then(|c| rows.iter().position(|r| line(r) == Some(c)));
+        self.sel_shown = at.is_some();
         let to = table::lines(
             ui,
             "Processes",
@@ -1704,6 +1781,8 @@ impl App {
                     match row {
                         Row::Section(title, all) => {
                             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{title} ({})", all.n)));
+                            let uses = || uses(all.cpu, all.mem, all.disk, all.net, all.gpu, all.gpu_mem);
+                            resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(uses()));
                             let p = ui.painter();
                             let named = p.text(
                                 rect.left_center() + vec2(8.0, 2.0),
@@ -1751,6 +1830,7 @@ impl App {
                             let name_r = cells[0];
                             let many = g.pids.len() > 1;
                             let open = self.expanded.contains(&g.root);
+                            let mut on_triangle = false;
                             if many {
                                 // as in a tree: Right opens it out, Left closes it
                                 if let Some(right) = table::sideways(resp).filter(|right| *right != open) {
@@ -1762,7 +1842,8 @@ impl App {
                                 }
                                 let tri = Rect::from_center_size(pos2(name_r.left() + 12.0, name_r.center().y), vec2(18.0, 18.0));
                                 triangle(ui, pal, tri.center(), open);
-                                if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| tri.expand(4.0).contains(p)) {
+                                on_triangle = resp.interact_pointer_pos().is_some_and(|p| tri.expand(4.0).contains(p));
+                                if resp.clicked() && on_triangle {
                                     if open {
                                         self.expanded.remove(&g.root);
                                     } else {
@@ -1781,15 +1862,9 @@ impl App {
                                 ui.painter().rect_filled(icon_r.shrink(2.0), CornerRadius::same(3), pal.dim);
                             }
                             let label = if many { format!("{} ({})", g.name, g.pids.len()) } else { g.name.clone() };
-                            let end = written(
-                                ui,
-                                pal,
-                                Rect::from_min_max(pos2(name_r.left() + 36.0, name_r.top()), name_r.max),
-                                &label,
-                                false,
-                                None,
-                            );
                             let efficient = by_pid.get(&g.root).is_some_and(|p| p.efficient);
+                            let words = name_cell(ui, name_r, 36.0, g.suspended, efficient);
+                            let end = written(ui, pal, words, &label, false, None);
                             status_cell(ui, pal, Rect::from_min_max(pos2(end, name_r.top()), name_r.max), sel, g.suspended, efficient);
                             cell_text(ui, pal, cells[1], &format!("{:.1}%", g.cpu), true, None);
                             cell_text(ui, pal, cells[2], &mb(g.mem), true, None);
@@ -1809,7 +1884,7 @@ impl App {
                             if resp.clicked() {
                                 (self.sel_pid, self.sel_child) = (Some(g.root), false);
                             }
-                            if resp.double_clicked() {
+                            if resp.double_clicked() && !on_triangle {
                                 if let Some(w) = g.windows.first() {
                                     acts.push(Act::Focus(w.address.clone()));
                                 } else if many && !self.expanded.remove(&g.root) {
@@ -1846,22 +1921,10 @@ impl App {
                                 );
                             }
                             let name_r = cells[0];
-                            let end = written(
-                                ui,
-                                pal,
-                                Rect::from_min_max(pos2(name_r.left() + 44.0, name_r.top()), name_r.max),
-                                &format!("{}  ({})", p.name, p.pid),
-                                false,
-                                Some(pal.dim),
-                            );
-                            status_cell(
-                                ui,
-                                pal,
-                                Rect::from_min_max(pos2(end, name_r.top()), name_r.max),
-                                sel,
-                                matches!(p.state, 'T' | 't'),
-                                p.efficient,
-                            );
+                            let suspended = matches!(p.state, 'T' | 't');
+                            let words = name_cell(ui, name_r, 44.0, suspended, p.efficient);
+                            let end = written(ui, pal, words, &format!("{}  ({})", p.name, p.pid), false, Some(pal.dim));
+                            status_cell(ui, pal, Rect::from_min_max(pos2(end, name_r.top()), name_r.max), sel, suspended, p.efficient);
                             cell_text(ui, pal, cells[1], &format!("{:.1}%", p.cpu), true, None);
                             cell_text(ui, pal, cells[2], &mb(p.mem), true, None);
                             cell_text(ui, pal, cells[3], &rate(p.disk), true, None);
@@ -1923,25 +1986,28 @@ impl App {
         cols.push(c(Col::Cmd, "Command line", 0.0, false));
         let vram: u64 = data.gpu.devices.iter().filter_map(|d| d.dedicated_total).sum();
         header(ui, pal, &cols, Some(&mut self.detail_sort));
+        let searching = !self.search.trim().is_empty();
+        // the chosen one is in sight, whatever branch it is in: another one is never chosen in its place
+        if let Some(pid) = self.sel_pid.filter(|_| self.tree && !searching) {
+            above(&data.procs, pid).for_each(|a| {
+                self.closed.remove(&a);
+            });
+        }
         let found = |p: &Proc| self.matches(&p.name) || self.matches(&p.pid.to_string()) || self.matches(&p.cmd) || self.matches(&p.user);
         let mut ps: Vec<&Proc> = data.procs.iter().filter(|p| !p.kernel && (self.tree || found(p))).collect();
         sort_procs(&mut ps, self.detail_sort);
         let mut open: Vec<Option<bool>> = vec![None; ps.len()];
         let mut depth = vec![0; ps.len()];
-        let searching = !self.search.trim().is_empty();
         if self.tree {
             let lines = procs::tree(&ps, &self.closed, if searching { Some(&found) } else { None });
             ps = lines.iter().map(|l| l.proc).collect();
             (open, depth) = lines.iter().map(|l| (l.open, l.depth)).unzip();
         }
         let found: Vec<bool> = ps.iter().map(|p| !searching || found(p)).collect();
-        // the chosen one went out of sight with a branch that was closed: the one that hides it is chosen
-        if let Some(pid) = self.sel_pid.filter(|pid| self.tree && !searching && !ps.iter().any(|p| p.pid == *pid)) {
-            self.sel_pid = above(&data.procs, pid).find(|a| ps.iter().any(|p| p.pid == *a));
-        }
         let w = widths(&cols, ui.available_width());
         let mem_total = data.sys.mem.total.max(1);
         let at = self.sel_pid.and_then(|pid| ps.iter().position(|p| p.pid == pid));
+        self.sel_shown = at.is_some();
         // the line above that this one stands under, and the one the keyboard goes to
         let up = |i: usize| (0..i).rev().find(|a| depth[*a] < depth[i]).map(|a| ps[a].pid);
         let mut go = None;
@@ -1970,6 +2036,7 @@ impl App {
                     heat(tones(pal).mem, (p.mem as f64 / mem_total as f64 * 4.0) as f32),
                 );
                 let mut name = cells[0];
+                let mut on_triangle = false;
                 if self.tree {
                     // (from a certain depth on they stand under each other: the name keeps its room)
                     name.min.x += depth[i].min(8) as f32 * 14.0 + 14.0;
@@ -1978,10 +2045,15 @@ impl App {
                         triangle(ui, pal, tri.center(), open);
                         // as in every tree: Right opens a line, then goes into it; Left closes it, then goes out of it
                         let side = table::sideways(resp);
-                        let pressed = resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| tri.expand(3.0).contains(p));
+                        on_triangle = resp.interact_pointer_pos().is_some_and(|p| tri.expand(3.0).contains(p));
+                        let pressed = resp.clicked() && on_triangle;
                         if !searching && (pressed || side.is_some_and(|right| right != open)) {
                             if open {
                                 self.closed.insert(p.pid);
+                                // closed over the chosen one: this one is chosen
+                                if self.sel_pid.is_some_and(|pid| above(&data.procs, pid).any(|a| a == p.pid)) {
+                                    (self.sel_pid, self.sel_child) = (Some(p.pid), false);
+                                }
                             } else {
                                 self.closed.remove(&p.pid);
                             }
@@ -2026,7 +2098,7 @@ impl App {
                 if resp.clicked() {
                     (self.sel_pid, self.sel_child) = (Some(p.pid), false);
                 }
-                if resp.double_clicked() {
+                if resp.double_clicked() && !on_triangle {
                     self.props = Some(p.pid);
                 }
                 let p2 = p.clone();
@@ -2740,7 +2812,10 @@ impl App {
         }
         for (i, a) in data.sys.adapters.iter().enumerate() {
             let q = h.nets.get(&a.name).map(|e| &e.1).unwrap_or(&empty);
-            items.push((PerfItem::Net(i), a.kind.clone(), bits(a.recv_rate + a.send_rate), net_col, q, rate_scale(peak(q))));
+            // (two of a kind are told apart by their names, as disks are)
+            let alone = data.sys.adapters.iter().filter(|b| b.kind == a.kind).count() == 1;
+            let name = if alone { a.kind.clone() } else { format!("{} ({})", a.kind, a.name) };
+            items.push((PerfItem::Net(i), name, bits(a.recv_rate + a.send_rate), net_col, q, rate_scale(peak(q))));
         }
         for ((i, g), name) in data.gpu.devices.iter().enumerate().zip(gpu_names(&data.gpu.devices)) {
             let q = h.gpus.get(&g.key).map(|e| &e.util).unwrap_or(&empty);
@@ -2751,7 +2826,11 @@ impl App {
             items.push((PerfItem::Gpu(i), name, sub, gpu_col, q, 100.0));
         }
         self.shared.gpu_page.store(matches!(self.perf, PerfItem::Gpu(_)), Ordering::Relaxed);
-        self.shared.disk_page.store(self.perf.disk(), Ordering::Relaxed);
+        // (another disk's page: read now, also while paused)
+        let disk = self.perf.disk();
+        if self.shared.disk_page.swap(disk, Ordering::Relaxed) != disk && disk != usize::MAX {
+            self.refresh();
+        }
         let avail = ui.available_rect_before_wrap();
         let list_w = 230.0;
         let list = Rect::from_min_size(avail.min, vec2(list_w, avail.height()));
@@ -2767,7 +2846,7 @@ impl App {
                     }
                     let g = Rect::from_min_size(rect.left_top() + vec2(8.0, 10.0), vec2(70.0, 42.0));
                     graph(ui, pal, g, q, *max, *col, true);
-                    ui.painter().text(
+                    ui.painter().with_clip_rect(rect).text(
                         pos2(g.right() + 10.0, rect.top() + 18.0),
                         Align2::LEFT_CENTER,
                         title,
@@ -2783,6 +2862,9 @@ impl App {
                     );
                     table::one_of(&resp, egui::Role::Tab, self.perf == *item, title);
                     resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(sub.trim()));
+                    if self.perf == *item && std::mem::take(&mut self.to_entry) {
+                        resp.request_focus();
+                    }
                     if resp.clicked() {
                         self.perf = *item;
                     }
@@ -2961,7 +3043,8 @@ impl App {
                     ("Write speed", rate(d.write_rate), true),
                 ];
                 let mut fixed = vec![("Capacity", size(d.size)), ("Type", d.kind.clone())];
-                fixed.extend(data.disk_temp.or(health.and_then(|h| h.temp)).map(|t| ("Temperature", degrees(t))));
+                let own = data.disk_temp.as_ref().filter(|(name, _)| *name == d.name).map(|(_, t)| *t);
+                fixed.extend(own.or(health.and_then(|h| h.temp)).map(|t| ("Temperature", degrees(t))));
                 if let Some(h) = health {
                     fixed.push(("Health", if h.wrong.is_empty() { "Good" } else { "Problem" }.into()));
                     fixed.extend(h.used.map(|u| ("Rated life used", format!("{u}%"))));
@@ -3059,12 +3142,7 @@ fn main() -> eframe::Result {
         let _ = std::fs::write(pidfile(), std::process::id().to_string());
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([760.0, 480.0])
-            .with_title("Task Manager")
-            .with_app_id(APP_ID)
-            .with_decorations(false),
+        viewport: SIZES.open(egui::ViewportBuilder::default().with_title("Task Manager").with_app_id(APP_ID).with_decorations(false)),
         ..Default::default()
     };
     let r = eframe::run_native(

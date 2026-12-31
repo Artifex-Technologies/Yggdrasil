@@ -122,10 +122,13 @@ fn tiles(data: &Data, t: &Tones) -> Vec<Tile> {
         });
     }
     if !sys.adapters.is_empty() {
-        let (recv, send) = sys.adapters.iter().fold((0.0, 0.0), |(r, s), a| (r + a.recv_rate, s + a.send_rate));
-        let past = added(sys.adapters.iter().filter_map(|a| h.nets.get(&a.name)).flat_map(|n| [&n.0, &n.1]));
+        // (what goes through a VPN or a bridge goes through a card as well: only the cards count, where there are any)
+        let cards = sys.adapters.iter().any(|a| a.card);
+        let counted = |a: &sys::Adapter| a.card || !cards;
+        let (recv, send) = sys.adapters.iter().filter(|a| counted(a)).fold((0.0, 0.0), |(r, s), a| (r + a.recv_rate, s + a.send_rate));
+        let past = added(sys.adapters.iter().filter(|a| counted(a)).filter_map(|a| h.nets.get(&a.name)).flat_map(|n| [&n.0, &n.1]));
         all.push(Tile {
-            to: PerfItem::Net(busiest(&sys.adapters, |a| a.recv_rate + a.send_rate)),
+            to: PerfItem::Net(busiest(&sys.adapters, |a| if counted(a) { a.recv_rate + a.send_rate } else { -1.0 })),
             name: "Network".into(),
             value: bits(recv + send),
             line: in_and_out(recv, send),
@@ -178,15 +181,16 @@ fn minute(p: &egui::Painter, rect: Rect, past: &VecDeque<f32>, most: f32, color:
 const TILE: f32 = 102.0;
 const GAP: f32 = 8.0;
 
-/// The tiles, side by side over the whole width; the page of the one that was clicked.
-pub fn overview(ui: &mut egui::Ui, pal: &Palette, data: &Data) -> Option<PerfItem> {
+/// The tiles, side by side over the whole width; the page of the one that was clicked, and whether with the keyboard.
+pub fn overview(ui: &mut egui::Ui, pal: &Palette, data: &Data) -> Option<(PerfItem, bool)> {
     let all = tiles(data, &tones(pal));
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), TILE), Sense::hover());
     let wide = (row.width() - GAP * (all.len() - 1) as f32) / all.len() as f32;
     let mut to = None;
     for (i, t) in all.iter().enumerate() {
         let rect = Rect::from_min_size(pos2(row.left() + (wide + GAP) * i as f32, row.top()), vec2(wide, TILE));
-        let resp = ui.interact(rect, ui.scope_id().with(("tile", &t.name)), Sense::click());
+        let id = ui.scope_id().with(("tile", &t.name));
+        let resp = ui.interact(rect, id, Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &t.name));
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(format!("{}, {}", t.value, t.line)));
         let p = ui.painter().with_clip_rect(rect);
@@ -203,7 +207,7 @@ pub fn overview(ui: &mut egui::Ui, pal: &Palette, data: &Data) -> Option<PerfIte
         p.text(pos2(end + 4.0, rect.top() + 45.0), Align2::LEFT_CENTER, unit, FontId::proportional(13.0), pal.dim);
         p.text(pos2(left, rect.top() + 66.0), Align2::LEFT_CENTER, &t.line, FontId::proportional(11.5), pal.dim);
         if resp.on_hover_text("Open its page").clicked() {
-            to = Some(t.to);
+            to = Some((t.to, ui.memory(|m| m.has_focus(id))));
         }
     }
     to
@@ -262,8 +266,8 @@ const WITH_PANE: f32 = 900.0;
 impl App {
     /// The front page: the tiles, the programs and the pane.
     pub fn front(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
-        if let Some(to) = overview(ui, pal, data) {
-            self.perf = to;
+        if let Some((to, by_key)) = overview(ui, pal, data) {
+            (self.perf, self.to_entry) = (to, by_key);
             self.open(Tab::Performance);
         }
         ui.add_space(6.0);
@@ -373,35 +377,42 @@ impl App {
             share(ui, pal, t.gpu, "GPU memory", &mb(m), of(m, all));
         }
         ui.add_space(8.0);
-        let half = vec2((ui.available_width() - 8.0) / 2.0, 30.0);
-        let button = |ui: &mut egui::Ui, label: &str, color: Color32| {
-            ui.add_sized(half, egui::Button::new(RichText::new(label).color(color)).fill(pal.hover).corner_radius(CornerRadius::same(8)))
-                .clicked()
-        };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if button(ui, "End task", pal.red) {
-                acts.push(end_task(&g));
-            }
-            let (label, sig, what) = match g.suspended {
-                true => ("Resume", libc::SIGCONT, "Resume"),
-                false => ("Suspend", libc::SIGSTOP, "Suspend"),
+        // (their ids do not depend on how many parts stand above: a program that takes up the graphics card would take the keyboard
+        // from them)
+        ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("pane-actions")), |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let half = vec2((ui.available_width() - 8.0) / 2.0, 30.0);
+            let button = |ui: &mut egui::Ui, label: &str, color: Color32| {
+                let words = egui::Button::new(RichText::new(label).color(color));
+                ui.add_sized(half, words.fill(pal.hover).corner_radius(CornerRadius::same(8)))
             };
-            if button(ui, label, pal.text) {
-                acts.push(Act::Signal { pids: g.pids.clone(), sig, what: format!("{what} {}", g.name) });
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if button(ui, "Properties", pal.text) {
-                self.props = Some(g.root);
-            }
-            if let Some(w) = g.windows.first() {
-                if button(ui, "Bring to front", pal.text) {
-                    acts.push(Act::Focus(w.address.clone()));
+            ui.horizontal(|ui| {
+                let end = button(ui, "End task", pal.red);
+                if end.clicked() {
+                    acts.push(end_task(&g));
+                    // the button goes with the program: the keyboard is in the table then
+                    if end.has_focus() {
+                        table::take(ui.ctx(), "Processes", (g.root, self.sel_child));
+                    }
                 }
-            }
+                let (label, sig, what) = match g.suspended {
+                    true => ("Resume", libc::SIGCONT, "Resume"),
+                    false => ("Suspend", libc::SIGSTOP, "Suspend"),
+                };
+                if button(ui, label, pal.text).clicked() {
+                    acts.push(Act::Signal { pids: g.pids.clone(), sig, what: format!("{what} {}", g.name) });
+                }
+            });
+            ui.horizontal(|ui| {
+                if button(ui, "Properties", pal.text).clicked() {
+                    self.props = Some(g.root);
+                }
+                if let Some(w) = g.windows.first() {
+                    if button(ui, "Bring to front", pal.text).clicked() {
+                        acts.push(Act::Focus(w.address.clone()));
+                    }
+                }
+            });
         });
         ui.add_space(12.0);
         let facts = [
@@ -427,9 +438,9 @@ impl App {
             if ui.add(button("Run new task")).clicked() {
                 self.run = Some(RunDialog { cmd: String::new(), admin: false, error: String::new(), focus: true });
             }
-            // (beside the programs the pane has it)
+            // (beside the programs the pane has it; and not for a program that the search hides)
             let here = self.tab == Tab::Details || self.tab == Tab::Processes && !pane;
-            if here && ui.add_enabled(self.sel_pid.is_some(), button("End task")).clicked() {
+            if here && ui.add_enabled(self.sel_pid.is_some() && self.sel_shown, button("End task")).clicked() {
                 let whole = self.tab == Tab::Processes && !self.sel_child;
                 let group = self.sel_pid.filter(|_| whole).and_then(|pid| data.groups.iter().find(|g| g.root == pid));
                 if let Some(g) = group {

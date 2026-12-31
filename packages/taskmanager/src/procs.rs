@@ -510,9 +510,21 @@ pub fn group(procs: &[Proc], windows: &[Window], my_uid: u32, name_of: &dyn Fn(&
     out
 }
 
-/// Sends `sig` to each process; the ones it could not reach (another account's) are returned.
-pub fn signal(pids: &[u32], sig: i32) -> Vec<u32> {
-    pids.iter().copied().filter(|&p| p > 1 && unsafe { libc::kill(p as libc::pid_t, sig) } != 0).collect()
+/// A process as it was shown: its number, and when it started (seconds after boot).
+pub type Seen = (u32, f64);
+
+/// Sends `sig` to each process that is still the one that was shown (a number is given out again once its process ended). The ones
+/// it may not reach (another account's) are returned; one that has ended needs nothing.
+pub fn signal(seen: &[Seen], sig: i32) -> Vec<u32> {
+    let tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    let still = |(pid, started): &&Seen| {
+        let now = read(&format!("/proc/{pid}/stat")).as_deref().and_then(parse_stat);
+        *pid > 1 && now.is_some_and(|s| (s.start as f64 / tck - started).abs() < 0.5 / tck)
+    };
+    let refused = |pid: &u32| {
+        (unsafe { libc::kill(*pid as libc::pid_t, sig) }) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    };
+    seen.iter().filter(still).map(|s| s.0).filter(refused).collect()
 }
 
 /// Names that end the desktop session or stop the whole system when they end: asked about first.
