@@ -466,7 +466,12 @@ through the socket belongs to that guest: its windows get a frame in that colour
 `NAME: `. NAME has 1 to 64 letters, digits, `.`, `_` or `-`; COLOUR is `blue`, `teal`, `green`, `yellow`, `orange`, `red`, `pink` or
 `purple`. A colour this compositor does not know is shown as grey, and a name written in another way as "a Limbo guest": what says
 it is a guest never goes without a frame. Any other app id of Limbo's (a Wine profile's name) is an ordinary sandbox.
-Provided by `packages/compositor/src/guests.rs`. Used by: Limbo (`limbo launch`, `limbo instance open`).
+**A throwaway guest** has `guest/NAME/COLOUR/throwaway` (YGG-770). Nothing passes between its programs and any other: no clipboard, no
+primary selection and no drag, in either direction, nor between two programs of that guest. Such a program sees the global
+`yggdrasil_closed_selection_v1` (version 1, no requests), and no other program does: Limbo looks for it on the guest's socket before it
+shows anything, since an older compositor draws the frame and shares the clipboard.
+Provided by `packages/compositor/src/guests.rs`, `src/closed.rs`. Used by: Limbo (`limbo launch`, `limbo instance open`; its viewer for
+untrusted files, LIM-73).
 
 ### Notifications that ask (`org.freedesktop.Notifications`)
 

@@ -16,7 +16,7 @@ use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::Window;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::with_states;
 use tiny_skia::Pixmap;
@@ -27,8 +27,10 @@ use crate::state::ClientState;
 
 /// The engine Limbo tells the compositor its sockets are made by.
 pub const LIMBO: &str = "io.github.artifex_technologies.limbo";
-/// How an app id of Limbo's begins when a guest is behind the socket: `guest/NAME/COLOUR`.
+/// How an app id of Limbo's begins when a guest is behind the socket: `guest/NAME/COLOUR`, for a throwaway one
+/// `guest/NAME/COLOUR/throwaway`.
 const GUEST: &str = "guest/";
+const THROWAWAY: &str = "/throwaway";
 
 /// How wide the frame is, and how high the tag, in logical pixels.
 pub const FRAME: i32 = 3;
@@ -68,6 +70,7 @@ impl Guest {
     /// should be is still a guest, without a name.
     pub fn named(engine: Option<&str>, app_id: Option<&str>) -> Option<Guest> {
         let rest = app_id.filter(|_| engine == Some(LIMBO))?.strip_prefix(GUEST)?;
+        let rest = rest.strip_suffix(THROWAWAY).unwrap_or(rest);
         let (name, colour) = rest.split_once('/').unwrap_or((rest, ""));
         let good = (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
         let name = if good { name.to_string() } else { "a Limbo guest".into() };
@@ -100,6 +103,16 @@ impl Guest {
         let [r, g, b] = self.colour;
         Look { border: FRAME, active: [r, g, b, 255], inactive: [r, g, b, 255], ..look.clone() }
     }
+}
+
+/// Whether a client is a program of a throwaway guest: it has no clipboard and no drags (closed.rs).
+pub fn closed(client: &Client) -> bool {
+    let context = client.get_data::<ClientState>().and_then(|c| c.security_context.as_ref());
+    context.is_some_and(|c| thrown_away(c.sandbox_engine.as_deref(), c.app_id.as_deref()))
+}
+
+fn thrown_away(engine: Option<&str>, app_id: Option<&str>) -> bool {
+    engine == Some(LIMBO) && app_id.is_some_and(|a| a.starts_with(GUEST) && a.ends_with(THROWAWAY))
 }
 
 /// What is kept with a guest's surface: the ids of its frame's four sides, and since when it is in front in full screen.
@@ -221,6 +234,22 @@ mod tests {
             assert_eq!(named(LIMBO, bad).map(|g| g.name).as_deref(), Some("a Limbo guest"), "{bad}");
         }
         assert_eq!(named(LIMBO, &format!("guest/{}/red", "a".repeat(65))).unwrap().name, "a Limbo guest");
+    }
+
+    #[test]
+    fn a_throwaway_guest_is_known_by_its_mark() {
+        let green = Some(Guest { name: "lab".into(), colour: [52, 168, 83] });
+        assert_eq!(Guest::named(Some(LIMBO), Some("guest/lab/green/throwaway")), green);
+        let thrown = |engine, id| thrown_away(Some(engine), Some(id));
+        // one that is not written as it should be has no clipboard either
+        for id in ["guest/lab/green/throwaway", "guest/lab/throwaway", "guest/a b/plaid/throwaway"] {
+            assert!(thrown(LIMBO, id), "{id}");
+            assert!(!thrown("org.flatpak", id), "{id}");
+        }
+        for id in ["guest/lab/green", "guest/throwaway-1/green", "games", "throwaway"] {
+            assert!(!thrown(LIMBO, id), "{id}");
+        }
+        assert!(!thrown_away(None, Some("guest/lab/green/throwaway")) && !thrown_away(Some(LIMBO), None));
     }
 
     #[test]

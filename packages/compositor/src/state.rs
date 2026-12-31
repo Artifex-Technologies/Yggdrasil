@@ -1367,7 +1367,10 @@ impl App {
             syncobj_state: None,
             inhibitors: vec![],
             _idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh),
-            primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Self>(dh),
+            primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState::new_with_filter::<Self, _>(
+                dh,
+                |c| !guests::closed(c),
+            ),
             data_control_state: smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(dh, None, privileged),
             _fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(dh),
             activation_state: smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(dh),
@@ -1377,7 +1380,7 @@ impl App {
             vt_switch: None,
             mode_check: None,
             seat_state,
-            data_device_state: DataDeviceState::new::<Self>(dh),
+            data_device_state: crate::closed::data_devices(dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(dh),
             _viewporter_state: ViewporterState::new::<Self>(dh),
             _pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(dh),
@@ -5251,6 +5254,8 @@ impl DndFocus<App> for PtrFocus {
         serial: &Serial,
     ) -> Option<DragOffer<S>> {
         match self {
+            // (Smithay would take a drop there, though nobody was offered anything)
+            PtrFocus::Wl(s) if s.client().is_none_or(|c| guests::closed(&c)) => None,
             PtrFocus::Wl(s) => DndFocus::enter(s, data, dh, source, seat, at, serial).map(DragOffer::Wl),
             PtrFocus::X11(x, _) if data.has_x11(x) => DndFocus::enter(x, data, dh, source, seat, at, serial).map(DragOffer::X11),
             PtrFocus::X11(..) => None,
