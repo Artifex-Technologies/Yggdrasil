@@ -766,7 +766,12 @@ pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, wi
         .show(ui, |ui| {
             // as tall as its text inside this frame (egui gives a text field a button's height at least since 0.37)
             ui.spacing_mut().interact_size.y = 0.0;
-            ui.add(egui::TextEdit::singleline(text).password(secret).hint_text(hint).frame(egui::Frame::NONE).desired_width(width))
+            let field = egui::TextEdit::singleline(text).hint_text(hint).frame(egui::Frame::NONE).desired_width(width);
+            if secret {
+                yggdrasil_ui::widgets::password(ui, field)
+            } else {
+                ui.add(field)
+            }
         })
         .inner;
     field.ctx.accesskit_node_builder(field.id, |node| {

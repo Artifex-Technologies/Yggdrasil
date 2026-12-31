@@ -741,8 +741,8 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
                 }
             }
             ui.scope(|ui| {
-                let edit = egui::TextEdit::singleline(&mut f.password).hint_text(&hint).password(true);
-                let r = ui.add(edit.desired_width(300.0).margin(vec2(8.0, 6.0))).accessible_name(hint);
+                let edit = egui::TextEdit::singleline(&mut f.password).hint_text(&hint).desired_width(300.0).margin(vec2(8.0, 6.0));
+                let r = yggdrasil_ui::widgets::password(ui, edit).accessible_name(hint);
                 enter = entered(&r);
                 if to_password || wanted(ui) && !(f.hidden && f.ssid.is_empty()) {
                     r.request_focus();

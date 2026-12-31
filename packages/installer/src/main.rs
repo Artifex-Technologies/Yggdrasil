@@ -3201,8 +3201,12 @@ fn next_waits_for(missing: Option<&str>, checking: Option<&str>, no_installer: b
 /// A one-line field; the caller names it for screen readers (`Response::labelled_by` its label, or `accessible_name`). Its id
 /// is its own, not its place on the page: a message that comes or goes above it must not take the keyboard away from it.
 fn field(ui: &mut egui::Ui, id: impl egui::AsIdSalt, text: &mut String, hint: &str, secret: bool) -> egui::Response {
-    let edit = egui::TextEdit::singleline(text).id_salt(id).hint_text(hint).password(secret);
-    ui.add(edit.desired_width(360.0).margin(vec2(8.0, 6.0)))
+    let edit = egui::TextEdit::singleline(text).id_salt(id).hint_text(hint).desired_width(360.0).margin(vec2(8.0, 6.0));
+    if secret {
+        yggdrasil_ui::widgets::password(ui, edit)
+    } else {
+        ui.add(edit)
+    }
 }
 
 /// What is wrong with a field just drawn (`r`), under it (YGG-279): the message in amber, the field outlined in the same colour
