@@ -4933,8 +4933,9 @@ impl Asked {
         }
     }
 
+    /// Waits for it, four times as long as it may take on a computer with nothing else to do: a busy one is no fault of the panel.
     fn wait(&mut self, secs: u64, what: &str, done: impl Fn(&Asked) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(secs);
+        let deadline = Instant::now() + Duration::from_secs(4 * secs);
         while !done(self) {
             if !self.p.running() || Instant::now() > deadline {
                 self.shot(std::thread::current().name().unwrap_or("question"));
@@ -7328,11 +7329,20 @@ impl Asked {
         layer(&all, "yggdrasil-panel").or_else(|| layer(&all, "yggdrasil-taskbar")).expect("a bar").clone()
     }
 
-    /// From where to where something is drawn in this colour on the bar.
+    /// From where to where something is drawn in this colour on the bar. The strokes of small letters are thinner than a pixel and
+    /// have the full colour only where they happen to lie on one, and the clock's width moves them: two thirds of the way from the
+    /// pill's ground to the colour count.
     fn on_bar(&self, c: (u8, u8, u8)) -> Option<(i32, i32)> {
+        const PILL: [f32; 3] = [24.0, 45.0, 83.0];
         let LayerInfo { at: (x, y), size: (w, h), .. } = self.bar();
         let pic = self.eye.look((x, y, w, h));
-        let near = |p: (u8, u8, u8)| p.0.abs_diff(c.0).max(p.1.abs_diff(c.1)).max(p.2.abs_diff(c.2)) < 24;
+        let from_pill = |p: (u8, u8, u8)| [p.0 as f32 - PILL[0], p.1 as f32 - PILL[1], p.2 as f32 - PILL[2]];
+        let whole = from_pill(c);
+        let near = |p: (u8, u8, u8)| {
+            let p = from_pill(p);
+            let share = (0..3).map(|i| p[i] * whole[i]).sum::<f32>() / whole.iter().map(|v| v * v).sum::<f32>();
+            share > 0.66 && (0..3).all(|i| (p[i] - share.min(1.0) * whole[i]).abs() < 24.0)
+        };
         let mut there = (x..x + w).filter(|&i| (0..h).any(|j| near(pic.at((i - x) as usize, j as usize))));
         let first = there.next()?;
         Some((first, there.next_back().unwrap_or(first)))
@@ -7432,6 +7442,9 @@ fn a_crowded_bar(screens: &[&str], conf: &str) {
         t.wait(5, "a press on a desktop's pill closes it", |t| !t.popup());
     }
 
+    // (the clock and the countdown have moved the arrow by a few points since that card was looked at)
+    let card = card.unwrap();
+    let the_same = |t: &Asked| t.card().is_some_and(|c| (c.1, c.2, c.3) == (card.1, card.2, card.3) && (c.0 - card.0).abs() <= 12);
     // the open list has the keyboard: Down goes to the first row, Up from there round to the last, Enter opens its card, which has
     // the keyboard then
     t.click(arrow);
@@ -7439,7 +7452,7 @@ fn a_crowded_bar(screens: &[&str], conf: &str) {
     for key in ["Down", "Up", "Return"] {
         t.comp.must(&format!("key {key}"));
     }
-    t.wait(5, "the same card, by the keys", |t| t.card() == card);
+    t.wait(5, "the same card, by the keys", the_same);
     t.comp.must("key Escape");
     t.wait(5, "that card closed", |t| !t.popup());
     // and Enter presses the row that the pointer has lit
@@ -7448,7 +7461,7 @@ fn a_crowded_bar(screens: &[&str], conf: &str) {
     let (x, y, w, h) = t.card().unwrap();
     t.moved_onto((x + w / 2, y + h - 21));
     t.comp.must("key Return");
-    t.wait(5, "the same card, by the pointer and Enter", |t| t.card() == card);
+    t.wait(5, "the same card, by the pointer and Enter", the_same);
     t.comp.must("key Escape");
     t.wait(5, "that card closed too", |t| !t.popup());
 

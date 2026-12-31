@@ -677,13 +677,10 @@ pub fn start_recording() -> Result<(Child, PathBuf), String> {
     let dir = voice_dir().ok_or("Could not make a private folder for the recording.")?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let path = dir.join(format!("ask-{stamp}.wav"));
-    let child = Command::new("pw-record")
-        .args(record_args(&path))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Recording needs PipeWire (pw-record), which is not installed.".to_string())?;
+    let mut record = Command::new("pw-record");
+    record.args(record_args(&path)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let child =
+        hears_sigint(&mut record).spawn().map_err(|_| "Recording needs PipeWire (pw-record), which is not installed.".to_string())?;
     // the assistant may wake its model while the question is being said, so the answer does not wait for it
     if let Some(w) = crate::assistant::get().and_then(|a| a.warm()) {
         quiet(w);
@@ -691,10 +688,35 @@ pub fn start_recording() -> Result<(Child, PathBuf), String> {
     Ok((child, path))
 }
 
-/// Ends the recording cleanly (pw-record finishes the file on SIGINT).
+/// The program hears SIGINT even when the panel was started without: a shell that puts a program in the background may leave SIGINT
+/// ignored, every child inherits that, and `stop_recording` would ask in vain.
+fn hears_sigint(c: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: signal(2) is one of the calls allowed between fork and exec
+    unsafe {
+        c.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        })
+    }
+}
+
+/// How long pw-record gets to finish the file. The panel waits for it, so it is short.
+const FINISH: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Ends the recording cleanly (pw-record finishes the file on SIGINT), or by force when it does not end: it must neither go on
+/// recording unseen nor hold up the panel.
 pub fn stop_recording(child: &mut Child) {
-    let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).status();
-    let _ = child.wait();
+    let _ = rustix::process::kill_process(rustix::process::Pid::from_child(child), rustix::process::Signal::INT);
+    let asked = std::time::Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if asked.elapsed() >= FINISH {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// What is said aloud for a reply: the answer without the `Heard: "..."` line the card shows above it.
@@ -2013,6 +2035,33 @@ mod tests {
     }
 
     use super::*;
+
+    /// The recording ends by SIGINT also when the panel was started without it, and by force when it does not listen: the panel
+    /// waits for it on its only thread (YGG-655).
+    #[test]
+    fn a_recording_ends_when_it_is_told_to() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut c = Command::new("sleep");
+        c.arg("60");
+        // SAFETY: signal(2) is allowed between fork and exec
+        unsafe {
+            c.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_IGN);
+                Ok(())
+            })
+        };
+        let mut child = hears_sigint(&mut c).spawn().unwrap();
+        stop_recording(&mut child);
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGINT), "asked, not ended by force");
+
+        let mut c = Command::new("sh");
+        let mut child = c.args(["-c", "trap '' INT; echo; exec sleep 60"]).stdout(Stdio::piped()).spawn().unwrap();
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        let asked = std::time::Instant::now();
+        stop_recording(&mut child);
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+        assert!(asked.elapsed() < std::time::Duration::from_secs(20), "{:?}", asked.elapsed());
+    }
 
     /// A reading from before the click does not turn the switch back; the one that agrees ends the wish; a wish the system
     /// never followed ends after its time, and the switch then shows the truth.
