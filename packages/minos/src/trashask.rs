@@ -150,7 +150,7 @@ impl eframe::App for Dialog {
                         ui.label(words);
                         if let Some(part) = part {
                             ui.add_space(4.0);
-                            ui.add(egui::ProgressBar::new(part));
+                            yggdrasil_ui::widgets::progress(ui, egui::ProgressBar::new(part));
                         }
                     }
                     ctx.request_repaint_after(SOON.saturating_sub(more).max(Duration::from_millis(250)));

@@ -700,7 +700,7 @@ impl State {
             match pct {
                 Some(p) => {
                     ui.label(RichText::new(format!("{what}{status} {p:.0}%")).color(pal.dim));
-                    ui.add(egui::ProgressBar::new(p / 100.0));
+                    yggdrasil_ui::widgets::progress(ui, egui::ProgressBar::new(p / 100.0));
                 }
                 None => {
                     ui.label(RichText::new(format!("{what}{status}")).color(pal.dim));

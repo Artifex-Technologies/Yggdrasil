@@ -94,6 +94,11 @@ impl Palette {
         toward_contrast(self.border, &[self.bg, self.field], yggdrasil_conf::contrast::LINES)
     }
 
+    /// The track of a switch that is off, on which its white knob is seen: in the light style darker than a hovered row.
+    pub fn switch_off(&self) -> Color32 {
+        toward_contrast(self.hover, &[Color32::WHITE], yggdrasil_conf::contrast::LINES)
+    }
+
     /// Text and marks that sit on `fill` (the accent, `red_fill`): white or near-black, whichever stands out
     /// more; with high contrast, black or white.
     pub fn on(&self, fill: Color32) -> Color32 {
@@ -349,6 +354,16 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|style| {
         let v = &mut style.visuals;
+        // egui's own marks and lines first: this is done again when the look is changed, and the other look's would stay
+        let own = if dark { egui::Visuals::dark() } else { egui::Visuals::light() }.widgets;
+        for (w, own) in [
+            (&mut v.widgets.inactive, own.inactive),
+            (&mut v.widgets.hovered, own.hovered),
+            (&mut v.widgets.active, own.active),
+            (&mut v.widgets.open, own.open),
+        ] {
+            (w.bg_stroke, w.fg_stroke) = (own.bg_stroke, own.fg_stroke);
+        }
         v.panel_fill = p.bg;
         v.window_fill = p.field;
         v.extreme_bg_color = p.field;
@@ -374,6 +389,14 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
             // egui 0.36's marks on the dark style (a drop-down's arrow, a scroll bar, a check mark): 0.37 made them brighter
             v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, Color32::from_gray(180));
             v.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, Color32::from_gray(240));
+        } else {
+            // white on a page that is nearly white: a line shows where a button, a drop-down and a text box are. (`bg_fill` is a
+            // slider's rail and a tick box; a line does not make a button larger)
+            v.widgets.inactive.bg_fill = p.border;
+            v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.border);
+            v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, p.mark());
+            v.widgets.active.bg_stroke = egui::Stroke::new(1.0, p.accent);
+            v.widgets.open.bg_stroke = egui::Stroke::new(1.0, p.border);
         }
         if p.high_contrast {
             // every button and field outlined, not told apart by a faint fill alone
@@ -982,6 +1005,31 @@ mod tests {
         // The background and text are untouched.
         assert_eq!(p.bg, palette(true).bg);
         assert_eq!(p.text, palette(true).text);
+    }
+
+    #[test]
+    fn controls_of_the_light_style_have_an_edge_and_the_dark_ones_stay_as_they_were() {
+        let ctx = egui::Context::default();
+        apply_opacity(&ctx, false, None, 100);
+        let p = palette_with(false, None, false);
+        let v = ctx.global_style().visuals.clone();
+        for (what, w) in [("at rest", v.widgets.inactive), ("under the pointer", v.widgets.hovered), ("open", v.widgets.open)] {
+            assert!(w.bg_stroke.width >= 1.0 && ![p.bg, p.field].contains(&w.bg_stroke.color), "{what}: {:?}", w.bg_stroke);
+        }
+        assert!(![p.bg, p.field].contains(&v.widgets.inactive.bg_fill), "a slider's rail");
+        for dark in [true, false] {
+            let off = palette_with(dark, None, false).switch_off();
+            assert!(contrast(off, Color32::WHITE) >= 3.0, "the knob of a switch that is off: {off:?}");
+        }
+        // changed in an open window: nothing of the other look stays
+        for first in [true, false] {
+            let new = egui::Context::default();
+            apply_opacity(&new, first, None, 100);
+            apply_opacity(&ctx, !first, None, 100);
+            apply_opacity(&ctx, first, None, 100);
+            assert_eq!(ctx.global_style().visuals, new.global_style().visuals, "dark: {first}");
+        }
+        assert_eq!(palette_with(true, None, false).switch_off(), palette_with(true, None, false).hover);
     }
 
     #[test]

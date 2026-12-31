@@ -3599,7 +3599,10 @@ impl App {
                     match &job.result {
                         None => {
                             let f = job.frac.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
-                            ui.add(egui::ProgressBar::new(f).text(format!("{:.0}%", f * 100.0)).animate(f == 0.0));
+                            yggdrasil_ui::widgets::progress(
+                                ui,
+                                egui::ProgressBar::new(f).text(format!("{:.0}%", f * 100.0)).animate(f == 0.0),
+                            );
                             ui.add_space(4.0);
                             ui.label(RichText::new("Removing aircraft sounds and mains hum; the original stays as it is").small());
                             if ui.button("Stop").clicked() && !job.stopped {
@@ -5921,7 +5924,7 @@ impl eframe::App for App {
                     }
                     if view == ViewMode::Gallery {
                         let mut s = self.st.gallery_size as u8;
-                        if ui.add(egui::Slider::new(&mut s, 0..=3).text("Thumbnail size")).changed() {
+                        if ui.add(egui::Slider::new(&mut s, 0..=3).trailing_fill(true).text("Thumbnail size")).changed() {
                             self.st.gallery_size = s as usize;
                             self.dirty = true;
                         }

@@ -2686,7 +2686,8 @@ impl App {
                 if waiting {
                     // the part still missing shows on the question's own dark ground, too
                     ui.visuals_mut().extreme_bg_color = pal.border;
-                    ui.add(egui::ProgressBar::new(self.updates.share()).fill(pal.accent)).accessible_name("Updates");
+                    yggdrasil_ui::widgets::progress(ui, egui::ProgressBar::new(self.updates.share()).fill(pal.accent))
+                        .accessible_name("Updates");
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(&left).wrap());
                     ui.add(egui::Label::new(RichText::new("The install goes on by itself when they are there.").color(pal.dim)).wrap());
@@ -2920,8 +2921,9 @@ impl App {
     fn installing_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "Installing", "This takes a few minutes. Please keep the computer on.");
         let (n, total, text) = self.step.clone();
-        ui.add(egui::ProgressBar::new(bar(n, total, self.progress)).desired_width(ui.available_width().min(460.0)).fill(pal.accent))
-            .accessible_name("Installing");
+        let done = egui::ProgressBar::new(bar(n, total, self.progress));
+        let done = done.desired_width(ui.available_width().min(460.0)).fill(pal.accent);
+        yggdrasil_ui::widgets::progress(ui, done).accessible_name("Installing");
         ui.add_space(6.0);
         ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
         if !self.doing.is_empty() {

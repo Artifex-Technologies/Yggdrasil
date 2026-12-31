@@ -735,7 +735,7 @@ pub fn gb_slider(ui: &mut egui::Ui, name: &str, says: &str, gib: &mut u64, range
     const FIELD: f32 = 90.0;
     let both = ui.horizontal(|ui| {
         ui.spacing_mut().slider_width = (ui.available_width() - FIELD - 2.0 * ui.spacing().item_spacing.x).max(100.0);
-        let slider = ui.add(egui::Slider::new(gib, range.clone()).show_value(false).step_by(1.0));
+        let slider = ui.add(egui::Slider::new(gib, range.clone()).show_value(false).step_by(1.0).trailing_fill(true));
         let field = egui::DragValue::new(gib).range(range.clone()).speed(1.0).suffix(" GB");
         [slider, ui.add_sized([FIELD, ui.spacing().interact_size.y], field)]
     });
