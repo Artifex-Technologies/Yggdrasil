@@ -61,7 +61,7 @@ use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::session_lock::SessionLockManagerState;
 use smithay::wayland::shell::wlr_layer::{Layer, LayerSurface as WlrLayerSurface, WlrLayerShellHandler, WlrLayerShellState};
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
-use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState};
+use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelStateSet, ToplevelSurface, XdgShellHandler, XdgShellState};
 use smithay::xwayland::xwm::XwmOfferData;
 use smithay::xwayland::X11Surface;
 use std::collections::HashMap;
@@ -1144,10 +1144,23 @@ pub fn is_window_of(w: &Window, s: &WlSurface) -> bool {
     w.wl_surface().is_some_and(|x| *x == *s)
 }
 
-/// Whether a window is maximized or full screen: a Wayland window's xdg state, an X11 window's _NET_WM_STATE.
+/// What a program is told of a window in a tile: it is held on all four sides, so its size is not the program's to choose (one that
+/// is not told opens at its own size, and lies over its neighbours and the screen's edge; YGG-775). A window snapped to a half is
+/// told its own side alone.
+const IN_A_TILE: [xdg_toplevel::State; 4] =
+    [xdg_toplevel::State::TiledLeft, xdg_toplevel::State::TiledRight, xdg_toplevel::State::TiledTop, xdg_toplevel::State::TiledBottom];
+
+/// Whether these states have `st`. Snapped to the left or right is not what a window in a tile is ([`IN_A_TILE`]).
+fn has_among(states: &ToplevelStateSet, st: xdg_toplevel::State) -> bool {
+    use xdg_toplevel::State as S;
+    states.contains(st) && !(matches!(st, S::TiledLeft | S::TiledRight) && states.contains(S::TiledTop))
+}
+
+/// Whether a window is maximized or full screen: a Wayland window's xdg state, an X11 window's _NET_WM_STATE. (Or snapped to a
+/// side, a Wayland window.)
 pub fn win_has(w: &Window, st: xdg_toplevel::State) -> bool {
     if let Some(t) = w.toplevel() {
-        return t.with_committed_state(|c| c.is_some_and(|c| c.states.contains(st)));
+        return t.with_committed_state(|c| c.is_some_and(|c| has_among(&c.states, st)));
     }
     match (w.x11_surface(), st) {
         (Some(x), xdg_toplevel::State::Maximized) => x.is_maximized(),
@@ -1161,15 +1174,17 @@ pub fn win_has(w: &Window, st: xdg_toplevel::State) -> bool {
 /// (at its own size, the state not acked): it is still to be placed by the state, not centred as a floating window.
 fn laid_out_ahead(w: &Window) -> bool {
     use xdg_toplevel::State as S;
-    w.toplevel().is_some_and(|t| {
-        t.with_pending_state(|p| [S::Fullscreen, S::Maximized, S::TiledLeft, S::TiledRight].into_iter().any(|st| p.states.contains(st)))
-    })
+    w.toplevel().is_some() && [S::Fullscreen, S::Maximized, S::TiledLeft, S::TiledRight].into_iter().any(|st| told(w, st))
+}
+
+/// Whether a window is in a state by what its program was told last, drawn or not.
+fn told(w: &Window, st: xdg_toplevel::State) -> bool {
+    w.toplevel().map_or_else(|| win_has(w, st), |t| t.with_pending_state(|p| has_among(&p.states, st)))
 }
 
 /// Whether a window is full screen, or its program was told it is and has not drawn it yet.
 pub fn full_screen_ahead(w: &Window) -> bool {
-    let full = xdg_toplevel::State::Fullscreen;
-    w.toplevel().map_or_else(|| win_has(w, full), |t| t.with_pending_state(|p| p.states.contains(full)))
+    told(w, xdg_toplevel::State::Fullscreen)
 }
 
 /// Logical pixels in the pixels of a screen, `s` of them for each.
@@ -1605,9 +1620,10 @@ impl App {
     }
 
     /// Is this window laid out by tiling (the workspace showing tiles, or it opened on a screen set to tile; and it is not
-    /// floating, maximized or full screen)?
+    /// floating, maximized or full screen)? By what its program was told last: one that is maximized no longer is a tile at once,
+    /// not at whatever lays the tiles out next.
     pub fn is_tiled(&self, w: &Window, s: &WlSurface) -> bool {
-        self.tiles(s) && !win_has(w, xdg_toplevel::State::Maximized) && !win_has(w, xdg_toplevel::State::Fullscreen)
+        self.tiles(s) && !told(w, xdg_toplevel::State::Maximized) && !told(w, xdg_toplevel::State::Fullscreen)
     }
 
     pub fn window_of(&self, surface: &ToplevelSurface) -> Option<Window> {
@@ -1634,6 +1650,8 @@ impl App {
         set_bar_height(window, self.wanted_bar(window, state == xdg_toplevel::State::Fullscreen));
         if let Some(t) = window.toplevel() {
             t.with_pending_state(|s| {
+                // (it leaves its tile, or the other half)
+                IN_A_TILE.iter().for_each(|st| _ = s.states.unset(*st));
                 s.states.set(state);
                 s.size = Some(sent_size(window, area.size));
             });
@@ -1681,13 +1699,8 @@ impl App {
         });
         if let Some(t) = window.toplevel() {
             t.with_pending_state(|s| {
-                for st in [
-                    xdg_toplevel::State::Maximized,
-                    xdg_toplevel::State::Fullscreen,
-                    xdg_toplevel::State::TiledLeft,
-                    xdg_toplevel::State::TiledRight,
-                ] {
-                    s.states.unset(st);
+                for st in [xdg_toplevel::State::Maximized, xdg_toplevel::State::Fullscreen].iter().chain(&IN_A_TILE) {
+                    s.states.unset(*st);
                 }
                 // one maximized before its first picture had no size yet: its program picks one
                 s.size = back.filter(|r| r.size.w > 0 && r.size.h > 0).map(|r| sent_size(window, r.size));
@@ -1808,13 +1821,8 @@ impl App {
         self.unplaced.retain(|s| s != &surface);
         if let Some(t) = window.toplevel() {
             t.with_pending_state(|s| {
-                for st in [
-                    xdg_toplevel::State::Maximized,
-                    xdg_toplevel::State::Fullscreen,
-                    xdg_toplevel::State::TiledLeft,
-                    xdg_toplevel::State::TiledRight,
-                ] {
-                    s.states.unset(st);
+                for st in [xdg_toplevel::State::Maximized, xdg_toplevel::State::Fullscreen].iter().chain(&IN_A_TILE) {
+                    s.states.unset(*st);
                 }
                 s.size = Some(sent_size(window, rect.size));
             });
@@ -2163,8 +2171,9 @@ impl App {
         self.foreign_added(window);
         self.retile();
         // one that opened minimized (an X11 window that asked to) leaves the keyboard where it is, and so does a helper window
-        // that takes no keyboard (Wine's tool and no-activate windows, 1x1 helpers: xwayland.rs, is_quiet) while a window has it
-        if self.is_minimized(window) || (crate::xwayland::is_quiet_window(window) && self.focused_window().is_some()) {
+        // that takes no keyboard (Wine's tool and no-activate windows, 1x1 helpers: xwayland.rs, is_quiet) while a window or an open
+        // menu of the desktop's has it
+        if self.is_minimized(window) || (crate::xwayland::is_quiet_window(window) && self.focused_surface().is_some()) {
             return;
         }
         // the others are told they are no longer active (a full screen game under it would think it still has the keyboard)
@@ -2426,8 +2435,19 @@ impl App {
         self.wake();
         self.peek.retain(|s| s != surface);
         let Some(window) = self.shown_window(surface) else { return };
-        minimized_at(&window).set(self.space.element_location(&window).unwrap_or_default());
-        self.space.unmap_elem(&window);
+        self.put_away(&window);
+        // the keyboard, and the active look, go to the window now on top
+        let next = self.space.elements().rev().find(|w| surface_of(w).is_some()).cloned();
+        if let Some(w) = &next {
+            self.mark_active(w);
+        }
+        self.give_keyboard(next.as_ref().and_then(surface_of), SERIAL_COUNTER.next_serial());
+    }
+
+    /// Takes a window out of sight, to the minimized ones; who has the keyboard then is the caller's to say.
+    pub fn put_away(&mut self, window: &Window) {
+        minimized_at(window).set(self.space.element_location(window).unwrap_or_default());
+        self.space.unmap_elem(window);
         // an X11 program is told it is hidden (_NET_WM_STATE_HIDDEN, and WM_STATE Iconic from Smithay), so a game may stop drawing
         if let Some(x) = window.x11_surface() {
             let _ = x.set_hidden(true);
@@ -2441,15 +2461,9 @@ impl App {
         if let Some(t) = window.toplevel() {
             t.send_pending_configure();
         }
-        self.off_screen(&window);
-        self.minimized.push(window);
+        self.off_screen(window);
+        self.minimized.push(window.clone());
         self.retile();
-        // the keyboard, and the active look, go to the window now on top
-        let next = self.space.elements().rev().find(|w| surface_of(w).is_some()).cloned();
-        if let Some(w) = &next {
-            self.mark_active(w);
-        }
-        self.give_keyboard(next.as_ref().and_then(surface_of), SERIAL_COUNTER.next_serial());
     }
 
     pub fn set_maximized(&mut self, surface: &WlSurface, on: bool) {
@@ -2778,6 +2792,20 @@ impl App {
     pub fn retile(&mut self) {
         self.wake();
         self.refit_maximized();
+        // a window that is in a tile no more is told so: its size is its program's again
+        for w in self.space.elements().filter(|w| surface_of(w).is_some_and(|s| !self.is_tiled(w, &s))) {
+            let Some(t) = w.toplevel() else { continue };
+            let was = t.with_pending_state(|s| {
+                let was = s.states.contains(xdg_toplevel::State::TiledTop);
+                if was {
+                    IN_A_TILE.iter().for_each(|st| _ = s.states.unset(*st));
+                }
+                was
+            });
+            if was {
+                t.send_pending_configure();
+            }
+        }
         // windows in the order they were opened, each on the screen it is on; maximized, full screen and floating ones keep out
         let mut tiled: Vec<(Window, Output)> = self
             .space
@@ -2812,7 +2840,10 @@ impl App {
             .map(|r| Rectangle::new((r.loc.x + b, r.loc.y + b).into(), ((r.size.w - 2 * b).max(1), (r.size.h - 2 * b).max(1)).into()));
         for (w, r) in tiled.iter().zip(boxes) {
             if let Some(t) = w.toplevel() {
-                t.with_pending_state(|s| s.size = Some(sent_size(w, r.size)));
+                t.with_pending_state(|s| {
+                    IN_A_TILE.iter().for_each(|st| _ = s.states.set(*st));
+                    s.size = Some(sent_size(w, r.size));
+                });
                 t.send_pending_configure();
             } else if w.x11_surface().is_some() {
                 x11_place(w, r.loc, r.size);

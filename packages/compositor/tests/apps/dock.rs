@@ -509,6 +509,131 @@ fn the_cards_of_a_hidden_dock_leave_it_free() {
     }
 }
 
+/// How far a surface's near side is from its edge, looked at every few milliseconds until it has kept its place (or been away) for a while.
+fn way(t: &Dock, name: &str, distance: impl Fn(&LayerInfo) -> i32) -> Vec<i32> {
+    let (mut seen, mut still) = (vec![], Instant::now());
+    let _l = limit(60, "it comes to rest");
+    while still.elapsed() < Duration::from_millis(700) {
+        let now = layer(&t.d.comp.layers(), name).filter(|l| l.size.0 > 0).map(&distance);
+        if let Some(d) = now.filter(|d| seen.last() != Some(d)) {
+            seen.push(d);
+            still = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    seen
+}
+
+/// The dock and the taskbar that hide slide out from their edge and back behind it, on every edge; nothing runs once they have
+/// arrived. The pointer that comes back on the way turns them round, and what is under a pointer that rests is lit when they have
+/// arrived. With Reduce motion they are there and gone at once (YGG-360).
+#[test]
+fn what_hides_slides_out_and_back() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(600, "the slide of the dock and the taskbar");
+    let mid = (640, 360);
+    for (what, conf, at_edge) in [
+        ("dock", "dock_pos = bottom\n", (640, 719)),
+        ("dock", "dock_pos = left\n", (0, 360)),
+        ("dock", "dock_pos = right\n", (1279, 360)),
+        ("taskbar", "layout = windows\ntaskbar_edge = bottom\n", (900, 719)),
+        ("taskbar", "layout = windows\ntaskbar_edge = top\n", (900, 0)),
+        ("taskbar", "layout = windows\ntaskbar_edge = left\n", (0, 360)),
+        ("taskbar", "layout = windows\ntaskbar_edge = right\n", (1279, 360)),
+    ] {
+        let mut without = 0;
+        for moves in [false, true] {
+            let what_now = format!("{} moves={moves}", conf.trim().replace('\n', ", "));
+            let name = format!("yggdrasil-{what}");
+            let gone = |c: &Compositor| {
+                let l = c.layers();
+                layer(&l, &format!("yggdrasil-{what}")).is_none() && layer(&l, &format!("yggdrasil-{what}-edge")).is_some()
+            };
+            let still = if moves { "no" } else { "yes" };
+            let conf = format!("{conf}{what}_autohide = yes\nreduce_motion = {still}\n");
+            // (it starts with the dock in sight, which the harness waits for)
+            let mut t = Dock::start(LAPTOP, &panel, 5, "");
+            t.ctl("pointer", mid);
+            t.conf(&conf);
+            t.d.comp.wait(LONG, "it is away", gone);
+            // the distance between the screen's edge and the surface's side there: less than nothing on the way
+            let distance = |l: &LayerInfo| match at_edge {
+                (0, _) => l.at.0,
+                (_, 0) => l.at.1,
+                (1279, _) => 1280 - l.at.0 - l.size.0,
+                _ => 720 - l.at.1 - l.size.1,
+            };
+            t.ctl("pointer", at_edge);
+            let out = way(&t, &name, distance);
+            assert!(out.last().is_some_and(|d| *d >= 0), "{what_now}: in its place: {out:?}");
+            if moves {
+                assert!(out.len() >= 4 && out[0] < 0 && out.windows(2).all(|w| w[0] < w[1]), "{what_now}: slides out: {out:?}");
+            } else {
+                assert_eq!(out.len(), 1, "{what_now}: there at once: {out:?}");
+            }
+            t.d.at_rest();
+            // (while it is out it looks where the pointer is, ten times a second: no more than without the slide)
+            let ticks = wakeups(&t.d.p, 2000);
+            println!("{what_now}: {out:?}, at rest {ticks} wake-ups in 2 s");
+            if moves {
+                assert!(ticks <= without + 15, "{what_now}: out and at rest: {ticks} wake-ups in 2 s, {without} without the slide");
+            } else {
+                without = ticks;
+            }
+
+            t.ctl("pointer", mid);
+            let back = way(&t, &name, distance);
+            assert!(gone(&t.d.comp), "{what_now}: gone");
+            if moves {
+                assert!(back.len() >= 4 && back.windows(2).all(|w| w[0] > w[1]), "{what_now}: slides back: {back:?}");
+                assert_eq!(back[0], *out.last().unwrap(), "{what_now}: from its place");
+            } else {
+                assert_eq!(back.len(), 1, "{what_now}: gone at once: {back:?}");
+            }
+            t.sleep(300);
+            let ticks = wakeups(&t.d.p, 2000);
+            assert!(ticks <= 6, "{what_now}: away: {ticks} wake-ups in 2 s");
+            assert!(t.d.p.running(), "{}", t.d.p.log());
+        }
+    }
+}
+
+/// The pointer comes back while the dock is on its way behind the edge: it turns round where it is, and what lies under the pointer
+/// that rests at the edge is lit once it has arrived.
+#[test]
+fn a_dock_on_its_way_back_turns_round() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "a dock that turns round");
+    let mut t = Dock::start(LAPTOP, &panel, 5, "reduce_motion = no\n");
+    t.conf("dock_autohide = yes");
+    let below = |t: &Dock| layer(&t.d.comp.layers(), "yggdrasil-dock").map(|l| 720 - l.at.1 - l.size.1);
+    t.d.comp.wait(LONG, "it is away", |c| layer(&c.layers(), "yggdrasil-dock-edge").is_some());
+    t.ctl("pointer", (640, 719));
+    let gap = *way(&t, "yggdrasil-dock", |l| 720 - l.at.1 - l.size.1).last().unwrap();
+    let mut turned = 0;
+    for _ in 0..12 {
+        t.ctl("pointer", (640, 300));
+        t.d.comp.wait(LONG, "it sets off", |_| below(&t) != Some(gap));
+        if below(&t).is_none() {
+            // (too late this time)
+            t.ctl("pointer", (640, 719));
+            _ = way(&t, "yggdrasil-dock", |l| 720 - l.at.1 - l.size.1);
+            continue;
+        }
+        t.ctl("pointer", (640, 700));
+        let rest = way(&t, "yggdrasil-dock", |l| 720 - l.at.1 - l.size.1);
+        if rest.last() == Some(&gap) {
+            turned += 1;
+            break;
+        }
+    }
+    assert_eq!(turned, 1, "it came back: {:?}", below(&t));
+    t.d.at_rest();
+    // the pointer has not moved since: the app under it is told
+    t.d.comp.wait(LONG, "the name of the app under the pointer", |c| layer(&c.layers(), "yggdrasil-dock-name").is_some());
+    assert!(t.d.p.running(), "{}", t.d.p.log());
+}
+
 /// An app of the middle part is pinned where it is let go beyond the line, and goes back when it is not let go there; a pinned one that
 /// is dragged out stays pinned, at the end. With the pointer and with a finger.
 #[test]
