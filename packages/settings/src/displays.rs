@@ -460,6 +460,7 @@ pub mod tests {
             turn_kept: false,
             mirror_of: None,
             vrr: None,
+            varies: true,
         }
     }
 

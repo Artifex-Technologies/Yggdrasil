@@ -742,7 +742,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   `~/.config/yggdrasil/monitors.lua` when it is let go, with the main display at 0,0. Click a display to select it (accent
   colour); only its settings show below: resolution, refresh rate and scale, orientation, a variable refresh rate where the
   display has one (as the desktop sets it, full-screen games, always or off), "Make this my main display" ([PANEL.md](PANEL.md),
-  "The main display"), the tiling switch, and the mode: Extend (the default), Duplicate (the same picture as another display)
+  "The main display"), the tiling switch, and the mode: Extend (the default), Duplicate (the same picture as another display,
+  whole and in the middle; it is no desktop of its own meanwhile, and becomes one again when that display is off or unplugged)
   or Disconnect (`disabled = true` in monitors.lua). A disconnected display stays in the box, smaller and grey, with Connect
   among its settings; the last display showing the desktop cannot be disconnected. A change of resolution, refresh rate,
   orientation or mode asks "Keep these display settings?" and is put back after 15 s unless kept; a thread of Settings' own

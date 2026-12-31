@@ -125,7 +125,12 @@ pub struct Screen {
     /// The strips panels reserve: left, top, right, bottom (logical pixels).
     pub reserved: [i32; 4],
     pub focused: bool,
+    /// It is no part of the desktop: switched off, or showing a copy of another one (`copy_of`).
     pub disabled: bool,
+    /// The screen it shows a copy of.
+    pub copy_of: Option<String>,
+    /// It can vary its refresh rate (FreeSync, G-Sync).
+    pub varies: bool,
     /// The workspace it shows.
     pub active_workspace: Option<i64>,
     /// The refresh rate (Hz) and the modes the screen offers ("2560x1440@59.95Hz"), when the compositor says.

@@ -24,6 +24,7 @@ mod closed;
 mod configs;
 mod constraints;
 mod control;
+mod copies;
 mod corners;
 mod ctm;
 mod deco;

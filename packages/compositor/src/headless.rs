@@ -347,6 +347,8 @@ struct Screen {
     changed: bool,
     /// drawn with OpenGL ES: the picture on the GPU it is drawn into, and the colour filter's pass
     gl: Option<GlScreen>,
+    /// the other screen's picture while it is a copy of it (copies.rs)
+    copied: Option<crate::copies::Kept>,
     /// something changed on it since it was last drawn, and a program's commit did (`commit_dirty`)
     dirty: bool,
     commit_dirty: bool,
@@ -459,7 +461,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      place ID X Y W H, finger-move ID, \
                      cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
-                     transform [NAME N], mounted, exit";
+                     transform [NAME N], mounted, copies, varies, exit";
 
 /// This backend's own commands (`own_command`; the touch ones are `touch_command`'s, the pen's headless/pen.rs's).
 const OWN: [&str; 29] = [
@@ -574,8 +576,9 @@ impl Headless {
 
     /// A picture for every output in the space, none for those that left it.
     fn sync(&mut self, app: &App) {
-        self.screens.retain(|s| app.space.outputs().any(|o| *o == s.output));
-        for o in app.space.outputs() {
+        let shown = || app.space.outputs().chain(app.copies().map(|(copy, _)| copy));
+        self.screens.retain(|s| shown().any(|o| *o == s.output));
+        for o in shown() {
             if self.screens.iter().any(|s| s.output == *o) {
                 continue;
             }
@@ -587,6 +590,7 @@ impl Headless {
                     drawn: false,
                     changed: true,
                     gl: None,
+                    copied: None,
                     dirty: true,
                     commit_dirty: false,
                     epoch: Instant::now(),
@@ -711,7 +715,7 @@ impl Headless {
             // the timed commits due by the time this frame goes out are released first, so it has them
             let target = crate::timing::frame_target(crate::timing::vblanks(&s.output), s.period(), app.mono_now());
             app.release_timers(&s.output, target);
-            let dark = !app.power.is_on(&s.output);
+            let dark = !app.is_lit(&s.output);
             // lit again, it is drawn whole, as the hardware backend does it
             s.drawn &= dark || !s.off;
             let done = draw_screen(&mut self.renderer, self.gl.as_deref_mut(), s, app);
@@ -1002,8 +1006,10 @@ fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> 
         }
     }
     let g = s.gl.as_mut()?;
-    let (elements, clear): (Vec<state::Elem>, [f32; 4]) = if !app.power.is_on(&s.output) {
+    let (elements, clear): (Vec<state::Elem>, [f32; 4]) = if !app.is_lit(&s.output) {
         (vec![], [0.0, 0.0, 0.0, 1.0])
+    } else if let Some(of) = app.copied_by(&s.output).cloned() {
+        (state::Draw::copied(app, gl, s.copied.get_or_insert_default(), &s.output, &of), [0.0, 0.0, 0.0, 1.0])
     } else if app.locked {
         (app.lock_elements(gl, &s.output), [0.0, 0.0, 0.0, 1.0])
     } else {
@@ -1100,6 +1106,9 @@ fn draw_screen(renderer: &mut PixmanRenderer, gl: Option<&mut GlesRenderer>, s: 
         }
     }
     let age = if s.drawn { 1 } else { 0 };
+    if app.copied_by(&s.output).is_none() {
+        s.copied = None;
+    }
     let done = match gl {
         Some(gl) => draw_gl(gl, s, app, age),
         None => {
@@ -1109,10 +1118,15 @@ fn draw_screen(renderer: &mut PixmanRenderer, gl: Option<&mut GlesRenderer>, s: 
                 Err(_) => None,
             };
             s.tear_ask = crate::tearing::Ask::NotFull;
-            if !app.power.is_on(&s.output) {
+            if !app.is_lit(&s.output) {
                 // switched off (wlr-output-power): black, as a screen that is off
                 let none: Vec<state::PixElem> = vec![];
                 changed(s.damage.render_output(renderer, &mut target, age, &none, [0.0f32, 0.0, 0.0, 1.0]))
+            } else if let Some(of) = app.copied_by(&s.output).cloned() {
+                drop(target);
+                let elements = state::Draw::copied(app, renderer, s.copied.get_or_insert_default(), &s.output, &of);
+                let mut target = renderer.bind(&mut s.image).ok()?;
+                changed(s.damage.render_output(renderer, &mut target, age, &elements, [0.0f32, 0.0, 0.0, 1.0]))
             } else if app.locked {
                 let elements = app.lock_elements(renderer, &s.output);
                 changed(s.damage.render_output(renderer, &mut target, age, &elements, [0.0f32, 0.0, 0.0, 1.0]))
@@ -1461,7 +1475,8 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             Ok(vec![])
         }
         ["screenshot", name, path, rest @ ..] if rest.is_empty() || rest == ["pointer"] => {
-            if app.head(name).is_none_or(|hd| !hd.enabled) {
+            // (a copy is lit too, and has a picture)
+            if app.head(name).is_none_or(|hd| !hd.is_used()) {
                 return Err(format!("no output {name} that is on"));
             }
             h.pass(app, true);

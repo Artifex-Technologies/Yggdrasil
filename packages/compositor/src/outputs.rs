@@ -18,6 +18,7 @@
 //!
 //! A screen that goes (removed or switched off) takes its panels with it (they are told `closed`) and its lock surface; the windows
 //! on it move to the first screen, keeping their place on it as far as it fits, and windows on a screen that moves go with it.
+//! A screen may show a copy of another one instead (`mirror = "DP-1"`; copies.rs): it is lit, but no part of the desktop.
 //! At least one screen always stays on. A screen whose link goes (unplugged, or a monitor hunting between its inputs, which
 //! drops and brings back its link within a second) is kept for `UNPLUG_GRACE` with its windows and panels, and goes only when
 //! it has not come back by then. The last one (a monitor that drops its link while it sleeps) is kept for as long as it takes:
@@ -40,6 +41,7 @@ use smithay::utils::{Logical, Point, Rectangle, Transform};
 use smithay::wayland::shell::wlr_layer::Layer;
 
 use crate::state::{self, App};
+use crate::udev::VrrPolicy;
 
 /// One screen the compositor knows, on or off.
 #[derive(Clone)]
@@ -56,7 +58,16 @@ pub struct Head {
     stands_in: bool,
     /// since when it shows the session; None: it does not (`note_shown`)
     pub shown_since: Option<Instant>,
+    /// the screen it is to show a copy of, by name: also while that one is not there and it is a screen of its own
+    copy_of: Option<String>,
+    /// the screen it shows a copy of now: it is not `enabled` then, as it is no part of the desktop
+    copies: Option<Output>,
+    /// when variable refresh is on for it; None: as for every screen (udev.rs)
+    pub vrr: Option<VrrPolicy>,
 }
+
+/// Kept on the `Output` of a screen that can vary its refresh rate (udev.rs), for Settings.
+pub struct VariesRate;
 
 /// What one screen is to be.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +78,9 @@ pub struct Want {
     pub at: Option<Point<i32, Logical>>,
     /// None: the turn it has now
     pub transform: Option<Transform>,
+    /// the screen to show a copy of, by name
+    pub copy_of: Option<String>,
+    pub vrr: Option<VrrPolicy>,
 }
 
 /// One `hl.monitor({ ... })` of monitors.lua. None: what the screen has by itself (its preferred mode, its default scale, the
@@ -82,6 +96,9 @@ pub struct Rule {
     pub scale: Option<f64>,
     pub transform: Option<Transform>,
     pub disabled: bool,
+    /// the screen it shows a copy of (`mirror`), by name
+    pub copy_of: Option<String>,
+    pub vrr: Option<VrrPolicy>,
 }
 
 /// A word in place of a mode, "highrr" or "highres": the fastest (then the largest), or the largest (then the fastest), both of
@@ -301,6 +318,8 @@ pub fn parse_rules(text: &str) -> Vec<Rule> {
                 "scale" => r.scale = crate::headless::parse_scale(&v),
                 "transform" => r.transform = v.trim().parse().ok().and_then(transform_from),
                 "disabled" => r.disabled = v == "true",
+                "mirror" => r.copy_of = Some(v).filter(|v| !v.is_empty()),
+                "vrr" => r.vrr = VrrPolicy::from_number(&v),
                 _ => {}
             }
         }
@@ -316,15 +335,32 @@ pub fn parse_rules(text: &str) -> Vec<Rule> {
 pub fn want_from_rules(rules: &[Rule], name: &str, preferred: Mode, modes: &[Mode], default_scale: f64) -> Want {
     let rule = rules.iter().rev().find(|r| r.output == name).or_else(|| rules.iter().rev().find(|r| r.output.is_empty()));
     match rule {
-        None => Want { enabled: true, mode: own_mode(modes, preferred), scale: default_scale, at: None, transform: None },
+        None => Want {
+            enabled: true,
+            mode: own_mode(modes, preferred),
+            scale: default_scale,
+            at: None,
+            transform: None,
+            copy_of: None,
+            vrr: None,
+        },
         Some(r) => Want {
             enabled: !r.disabled,
             mode: r.mode.or_else(|| r.pick.and_then(|p| pick_mode(modes, preferred, p))).unwrap_or(preferred),
             scale: r.scale.unwrap_or(default_scale),
             at: r.at,
             transform: r.transform,
+            copy_of: r.copy_of.clone(),
+            vrr: r.vrr,
         },
     }
+}
+
+/// What each of `to_be` (name, on, the screen it is to copy) shows a copy of: the place of its source in the list. None for a
+/// screen of its own: one that is to copy none, itself, one that is off or not there, or one that is to be a copy too.
+fn sources(to_be: &[(String, bool, Option<String>)]) -> Vec<Option<usize>> {
+    let source = |name: &str| to_be.iter().position(|(n, on, copy_of)| n == name && *on && copy_of.is_none());
+    to_be.iter().map(|(_, on, copy_of)| copy_of.as_deref().filter(|_| *on).and_then(source)).collect()
 }
 
 impl Head {
@@ -332,14 +368,26 @@ impl Head {
         self.output.preferred_mode().or_else(|| self.output.current_mode()).unwrap_or(Mode { size: (1920, 1080).into(), refresh: 60_000 })
     }
 
+    /// The screen it shows a copy of, while it does.
+    pub fn copies(&self) -> Option<&Output> {
+        self.copies.as_ref()
+    }
+
+    /// Whether it shows anything: a part of the desktop, or a copy.
+    pub fn is_used(&self) -> bool {
+        self.enabled || self.copies.is_some()
+    }
+
     /// What it is now.
     pub fn now(&self) -> Want {
         Want {
-            enabled: self.enabled,
+            enabled: self.is_used(),
             mode: self.output.current_mode().unwrap_or_else(|| self.preferred()),
             scale: self.output.current_scale().fractional_scale(),
             at: self.fixed_at,
             transform: Some(self.output.current_transform()),
+            copy_of: self.copy_of.clone(),
+            vrr: self.vrr,
         }
     }
 
@@ -374,7 +422,18 @@ impl App {
     /// out first, at the left: also when it comes back after the lid.
     pub fn add_output(&mut self, output: Output, default_scale: f64) {
         let name = output.name();
-        let mut new = Head { output, enabled: false, global: None, default_scale, fixed_at: None, stands_in: false, shown_since: None };
+        let mut new = Head {
+            output,
+            enabled: false,
+            global: None,
+            default_scale,
+            fixed_at: None,
+            stands_in: false,
+            shown_since: None,
+            copy_of: None,
+            copies: None,
+            vrr: None,
+        };
         let mut to_be = self.as_they_are();
         let at = match to_be.iter().position(|(h, _)| h.output.name() == name) {
             Some(i) => {
@@ -389,6 +448,7 @@ impl App {
         let preferred = new.preferred();
         let mut want = want_from_rules(&self.heads.rules, &name, preferred, &new.output.modes(), default_scale);
         want.enabled &= !self.kept_off(&name);
+        want.copy_of = want.copy_of.filter(|_| !self.is_virtual(&name));
         if want.enabled {
             self.stand_ins_off(&mut to_be);
         }
@@ -398,7 +458,7 @@ impl App {
         let off = (!want.enabled).then(|| new.output.clone());
         let want = new.fit(want).unwrap_or_else(|e| {
             eprintln!("yggdrasil-compositor: {e}; it keeps its own mode and scale");
-            Want { enabled: true, mode: preferred, scale: 1.0, at: None, transform: None }
+            Want { enabled: true, mode: preferred, scale: 1.0, at: None, transform: None, copy_of: None, vrr: None }
         });
         to_be.insert(at, (new, want));
         // (never refused: a screen is on)
@@ -523,7 +583,7 @@ impl App {
                 self.heads.leaving.push(Leaving { output: o.clone(), timer: None });
                 self.settle_lock();
                 // a laptop taken from its dock: its own screen, off while a monitor is used
-                let own = self.heads.list.iter().find(|h| !h.enabled && crate::laptop::is_internal(&h.output.name()));
+                let own = self.heads.list.iter().find(|h| !h.is_used() && crate::laptop::is_internal(&h.output.name()));
                 if let Some(own) = own.map(|h| h.output.clone()) {
                     self.stand_in(&own);
                 }
@@ -535,7 +595,7 @@ impl App {
     fn output_back(&mut self, o: &Output) {
         self.forget_leaving(|x| x == o);
         eprintln!("yggdrasil-compositor: {} came back: kept as it was", o.name());
-        if self.heads.list.iter().any(|h| h.output == *o && h.enabled && !h.stands_in) && self.heads.list.iter().any(|h| h.stands_in) {
+        if self.heads.list.iter().any(|h| h.output == *o && h.is_used() && !h.stands_in) && self.heads.list.iter().any(|h| h.stands_in) {
             let mut to_be = self.as_they_are();
             self.stand_ins_off(&mut to_be);
             let _ = self.set_outputs(to_be, false);
@@ -562,7 +622,7 @@ impl App {
     /// Whether the screen on the connector `name` is on, or would be once it is set up, as Settings' file has it.
     pub fn on_once_set_up(&self, name: &str) -> bool {
         match self.head(name) {
-            Some(h) => h.enabled,
+            Some(h) => h.is_used(),
             None => want_from_rules(&self.heads.rules, name, Mode { size: (1, 1).into(), refresh: 0 }, &[], 1.0).enabled,
         }
     }
@@ -634,6 +694,14 @@ impl App {
         }
         if test_only {
             return Ok(());
+        }
+        // the copies: lit, and off as far as the desktop goes. (A source is a screen of its own, so one of those is always on.)
+        let asked: Vec<(String, bool, Option<String>)> =
+            to_be.iter().map(|(h, w)| (h.output.name(), w.enabled, w.copy_of.clone().filter(|n| *n != h.output.name()))).collect();
+        let of: Vec<Option<Output>> = sources(&asked).into_iter().map(|i| i.map(|i| to_be[i].0.output.clone())).collect();
+        for (((h, w), of), (_, _, copy_of)) in to_be.iter_mut().zip(of).zip(asked) {
+            w.enabled &= of.is_none();
+            (h.copies, h.copy_of, h.vrr) = (of, copy_of, w.vrr);
         }
         self.wake();
         // where each screen was, for the windows on it
@@ -784,7 +852,9 @@ impl App {
                 let mut want = want_from_rules(&self.heads.rules, &name, h.preferred(), &h.output.modes(), h.default_scale);
                 want.enabled &= !self.kept_off(&name);
                 // one that has the session to itself stays at the corner
-                want.at = if self.is_virtual(&name) { h.fixed_at } else { want.at };
+                if self.is_virtual(&name) {
+                    (want.at, want.copy_of) = (h.fixed_at, None);
+                }
                 (name, want)
             })
             .collect();
@@ -811,7 +881,7 @@ impl App {
         }
         let made = crate::headless::Connector::new(name.to_string(), *spec).output();
         let mode = made.preferred_mode().ok_or("a screen without a mode")?;
-        check(&Want { enabled: true, mode, scale: spec.scale, at: None, transform: None })?;
+        check(&Want { enabled: true, mode, scale: spec.scale, at: None, transform: None, copy_of: None, vrr: None })?;
         if self.is_virtual(name) {
             let h = self.heads.list.iter_mut().find(|h| h.output.name() == name).ok_or_else(|| format!("no output {name}"))?;
             h.default_scale = spec.scale;
@@ -834,7 +904,7 @@ impl App {
         }
         if alone {
             let others: Vec<(String, Want)> = (self.heads.list.iter())
-                .filter(|h| h.enabled && h.output.name() != name)
+                .filter(|h| h.is_used() && h.output.name() != name)
                 .map(|h| (h.output.name(), Want { enabled: false, ..h.now() }))
                 .collect();
             let own = self.head(name).ok_or_else(|| format!("no output {name}"))?.now();
@@ -869,7 +939,7 @@ impl App {
         let v = self.heads.virtuals.iter().position(|v| v.name == name).ok_or_else(|| format!("no virtual screen {name}"))?;
         let (o, own) = self.head(name).map(|h| (h.output.clone(), h.now())).ok_or_else(|| format!("no output {name}"))?;
         let back: Vec<(String, Want)> = (self.heads.list.iter())
-            .filter(|h| !h.enabled && self.heads.virtuals[v].off.contains(&h.output.name()))
+            .filter(|h| !h.is_used() && self.heads.virtuals[v].off.contains(&h.output.name()))
             .map(|h| (h.output.name(), Want { enabled: true, ..h.now() }))
             .collect();
         if back.is_empty() && !self.heads.list.iter().any(|h| h.enabled && h.output.name() != name) {
@@ -900,6 +970,21 @@ impl App {
         self.heads.mgmt.changed(&dh, &heads);
     }
 
+    /// The screens that show a copy, each with the one it copies.
+    pub fn copies(&self) -> impl Iterator<Item = (&Output, &Output)> {
+        self.heads.list.iter().filter_map(|h| Some((&h.output, h.copies.as_ref()?)))
+    }
+
+    /// The screen that `o` shows a copy of, while it does.
+    pub fn copied_by(&self, o: &Output) -> Option<&Output> {
+        self.copies().find(|(copy, _)| *copy == o).map(|(_, of)| of)
+    }
+
+    /// What monitors.lua says of variable refresh for the screen.
+    pub fn vrr_of(&self, o: &Output) -> Option<VrrPolicy> {
+        self.heads.list.iter().find(|h| h.output == *o)?.vrr
+    }
+
     /// A screen by name, on or off.
     pub fn head(&self, name: &str) -> Option<&Head> {
         self.heads.list.iter().find(|h| h.output.name() == name)
@@ -916,6 +1001,12 @@ impl App {
     /// Each screen's name and turn (`transform`).
     pub fn transforms(&self) -> Vec<String> {
         self.heads.list.iter().map(|h| format!("{}\t{}", h.output.name(), transform_number(h.output.current_transform()))).collect()
+    }
+
+    /// The screens that can vary their refresh rate (`varies`).
+    pub fn varies(&self) -> Vec<String> {
+        let can = |h: &&Head| h.output.user_data().get::<VariesRate>().is_some();
+        self.heads.list.iter().filter(can).map(|h| h.output.name()).collect()
     }
 
     /// Each built-in panel mounted turned in its case and that turn (`mounted`; the tablet watcher adds its readings to it).
@@ -937,6 +1028,32 @@ mod tests {
     }
 
     #[test]
+    fn a_screens_copy_and_its_own_refresh_are_read() {
+        let r = parse_rules(
+            "hl.monitor({ output = \"HDMI-A-1\", mode = \"1920x1080@60.00\", position = \"auto\", scale = 1, mirror = \"DP-1\", vrr = 0 })\n\
+             hl.monitor({ output = \"DP-1\", vrr = 1 })\nhl.monitor({ output = \"DP-2\", mirror = \"\", vrr = 3 })\n",
+        );
+        assert_eq!((r[0].copy_of.as_deref(), r[0].vrr), (Some("DP-1"), Some(VrrPolicy::Never)));
+        assert_eq!((r[1].copy_of.as_deref(), r[1].vrr), (None, Some(VrrPolicy::Always)));
+        assert_eq!((r[2].copy_of.as_deref(), r[2].vrr), (None, None));
+    }
+
+    #[test]
+    fn a_copy_needs_a_screen_of_its_own_to_copy() {
+        let list = |l: &[(&str, bool, Option<&str>)]| -> Vec<(String, bool, Option<String>)> {
+            l.iter().map(|(n, on, of)| (n.to_string(), *on, of.map(String::from))).collect()
+        };
+        assert_eq!(sources(&list(&[("A", true, None), ("B", true, Some("A"))])), [None, Some(0)]);
+        // its source is off, or not there: a screen of its own
+        assert_eq!(sources(&list(&[("A", false, None), ("B", true, Some("A"))])), [None, None]);
+        assert_eq!(sources(&list(&[("B", true, Some("A"))])), [None]);
+        // off itself; copies of each other; a copy of a copy
+        assert_eq!(sources(&list(&[("A", true, None), ("B", false, Some("A"))])), [None, None]);
+        assert_eq!(sources(&list(&[("A", true, Some("B")), ("B", true, Some("A"))])), [None, None]);
+        assert_eq!(sources(&list(&[("A", true, None), ("B", true, Some("A")), ("C", true, Some("B"))])), [None, Some(0), None]);
+    }
+
+    #[test]
     fn settings_monitors_file_is_read() {
         // as packages/settings (monitors_lua) writes it
         let text = "-- Written by Settings > Displays. Loaded by Yggdrasil's compositor.\n\
@@ -954,7 +1071,9 @@ mod tests {
                 at: Some((0, 0).into()),
                 scale: Some(1.0),
                 transform: None,
-                disabled: false
+                disabled: false,
+                copy_of: None,
+                vrr: None
             }
         );
         assert!(r[1].disabled && r[1].output == "HDMI-A-1" && r[1].mode.is_none());
@@ -1004,11 +1123,11 @@ mod tests {
         let pref = mode(1600, 900, 60_000);
         assert_eq!(
             want_from_rules(&rules, "A", pref, &[], 1.0),
-            Want { enabled: true, mode: pref, scale: 1.5, at: Some((100, 0).into()), transform: None }
+            Want { enabled: true, mode: pref, scale: 1.5, at: Some((100, 0).into()), transform: None, copy_of: None, vrr: None }
         );
         assert_eq!(
             want_from_rules(&rules, "B", pref, &[], 1.25),
-            Want { enabled: true, mode: pref, scale: 1.25, at: None, transform: None }
+            Want { enabled: true, mode: pref, scale: 1.25, at: None, transform: None, copy_of: None, vrr: None }
         );
         let all = parse_rules("hl.monitor({ output = \"\", disabled = true })\nhl.monitor({ output = \"B\", scale = 2 })\n");
         assert!(!want_from_rules(&all, "A", pref, &[], 1.0).enabled, "the rule for every screen");
