@@ -573,10 +573,13 @@ fn what_hides_slides_out_and_back() {
             }
             t.d.at_rest();
             // (while it is out it looks where the pointer is, ten times a second: no more than without the slide)
-            let ticks = wakeups(&t.d.p, 2000);
+            // (a slide that went on would add some 120. On a busy computer the count differs by up to 17 from one time to the next, so
+            // too many are counted again)
+            let most = if moves { without + 20 } else { u64::MAX };
+            let ticks = at_rest(&t.d.p, 2000, most);
             println!("{what_now}: {out:?}, at rest {ticks} wake-ups in 2 s");
             if moves {
-                assert!(ticks <= without + 15, "{what_now}: out and at rest: {ticks} wake-ups in 2 s, {without} without the slide");
+                assert!(ticks <= most, "{what_now}: out and at rest: {ticks} wake-ups in 2 s, {without} without the slide");
             } else {
                 without = ticks;
             }
