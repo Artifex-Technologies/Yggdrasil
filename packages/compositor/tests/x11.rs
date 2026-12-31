@@ -5740,3 +5740,31 @@ fn a_program_that_changes_two_things_at_once_is_understood() {
         }
     }
 }
+
+/// An X11 program sends the window manager a made-up KeymapNotify. The X server leaves its bytes as the sender chose them, also where
+/// every other event has the server's own count of the requests: who takes that for the count waits for answers that never come.
+#[test]
+fn a_made_up_keymap_event_does_not_stop_x11() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a made-up event");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    let check = prog.atom("_NET_SUPPORTING_WM_CHECK");
+    let of_wm = prog.conn.get_property(false, prog.root, check, AtomEnum::WINDOW, 0, 1).unwrap().reply().unwrap();
+    let of_wm = of_wm.value32().and_then(|mut w| w.next()).expect("the window manager's own window");
+    for (round, count) in [0x7fffu16, 0, 0xffff, 1, 0x8000].into_iter().enumerate() {
+        let mut made_up = [0xffu8; 32];
+        made_up[0] = x11rb::protocol::xproto::KEYMAP_NOTIFY_EVENT;
+        made_up[2..4].copy_from_slice(&count.to_ne_bytes());
+        prog.conn.send_event(false, of_wm, EventMask::NO_EVENT, made_up).unwrap();
+        let title = format!("after {round}");
+        prog.conn.change_property8(PropMode::REPLACE, prog.win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes()).unwrap();
+        prog.conn.flush().unwrap();
+        comp.wait(10, "the title", |c| c.window("Prog").is_some_and(|w| w.title == title));
+    }
+    assert_eq!(xwayland_of(&comp), Some(xwayland), "XWayland was not started again");
+}
