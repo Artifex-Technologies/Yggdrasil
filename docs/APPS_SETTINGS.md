@@ -822,6 +822,11 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
+  - **Keyboard > Keys that act as another:** Caps Lock as Ctrl or Esc, for instance, or a key that does nothing. The key is
+    pressed (any but Fn, which most keyboards do not report), and what it acts as is pressed too or chosen from a list. It holds
+    at once, for every keyboard, in programs, shortcuts and on the lock screen; the sign-in screen has the keys as they are, and
+    so does the on-screen keyboard. Two keys set to act as each other change places. Kept in `input.conf` by the kernel's
+    numbers of the keys (`key.58 = 29`; 0 does nothing). `src/acting_ui.rs`, `packages/wm/src/acting.rs`.
   - **Keyboard > Shortcuts:** every shortcut of the desktop with its keys, in groups and with a search. A click on the keys asks
     for new ones: press them, and they hold at once. Meanwhile the compositor hands the keys to Settings and starts nothing with
     them (its control socket's `next-keys`, which answers only the program whose window has the keyboard), so Win + Q can be

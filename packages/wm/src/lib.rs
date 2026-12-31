@@ -8,6 +8,7 @@
 //!
 //! Every exchange is bounded in time and size (sock.rs), and a socket is only spoken to when it is this user's own.
 
+pub mod acting;
 pub mod input;
 pub mod keys;
 pub mod nextkeys;
@@ -360,6 +361,11 @@ impl Desk {
     /// The same as they can be changed (None: it did not answer, or is from before it could say).
     pub fn shortcuts(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Line>> {
         self.0.shortcuts()
+    }
+
+    /// What each of these keys (the kernel's numbers) types on the layout in use: "A", "Ö", else its symbol's name (None as above).
+    pub fn key_names(&self, keys: &[u32]) -> Option<Vec<(u32, String)>> {
+        self.0.key_names(keys)
     }
 
     /// The next keys pressed while this program's window has the keyboard (`nextkeys::NextKeys`).

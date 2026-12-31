@@ -15,6 +15,7 @@
 use std::time::{Duration, Instant};
 
 use smithay::backend::input::{ButtonState, InputTime, KeyState};
+use smithay::input::keyboard::xkb::{keysym_get_name, keysym_to_utf8, Keysym};
 use smithay::input::keyboard::Keycode;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point};
@@ -114,6 +115,15 @@ impl App {
             let layout = xkb.active_layout();
             xkb.raw_syms_for_key_in_layout(code.into(), layout).first().map(|s| s.raw()).unwrap_or(0)
         })
+    }
+
+    /// What a key (the kernel's number) types on the layout in use, or its symbol's name.
+    pub fn key_types(&mut self, key: u32) -> String {
+        let sym = Keysym::new(self.plain_symbol(key + 8));
+        match keysym_to_utf8(sym).trim_end_matches('\0') {
+            t if t.trim().is_empty() || t.chars().any(char::is_control) => keysym_get_name(sym),
+            t => t.to_uppercase(),
+        }
     }
 
     fn hear(&mut self, keys: Vec<Heard>, time: InputTime) {

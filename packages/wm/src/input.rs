@@ -17,6 +17,7 @@
 //! slow_keys = 300            milliseconds a key must be held before it counts, 50 to 2000; 0 or without it: off
 //! bounce_keys = 300          milliseconds after a key was let go in which it is not heard again, 50 to 2000; 0: off
 //! mouse_keys = 1             the number pad moves the pointer while Num Lock is off
+//! key.58 = 29                a key that acts as another, by the kernel's numbers (here Caps Lock as Ctrl; 0: does nothing)
 //! [example-gaming-mouse]    one mouse, by the compositor's name for it (without the -1, -2 ... of its other parts)
 //! sensitivity = -0.5         what that mouse does differently (the pointer keys above)
 //! [touchpad]                 every touchpad (and [trackpoint]: every TrackPoint); a device's own section comes first
@@ -38,6 +39,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use crate::acting::{KEYS, NOTHING};
 
 pub const DEFAULT_REPEAT_RATE: u32 = 25;
 pub const DEFAULT_REPEAT_DELAY: u32 = 600;
@@ -288,6 +291,8 @@ pub struct InputConf {
     /// None: on
     pub numlock: Option<NumLock>,
     pub keys: Keys,
+    /// Keys that act as another one, or do nothing (acting.rs).
+    pub acting: BTreeMap<u32, u32>,
     /// One mouse's own settings, by its name (`group_name`).
     pub devices: BTreeMap<String, Pointer>,
 }
@@ -360,6 +365,14 @@ mod keys_tests {
         let c = InputConf::parse("sticky_keys = perhaps\nslow_keys = 0\nbounce_keys = 9999\n[some-mouse]\nmouse_keys = 1\n");
         assert_eq!(c.keys, Keys { bounce: Some(2000), ..Keys::default() });
     }
+
+    #[test]
+    fn keys_that_act_as_another_are_kept_in_the_file() {
+        let c = InputConf { acting: BTreeMap::from([(58, 29), (99, 0)]), ..Default::default() };
+        assert!(c.text().contains("key.58 = 29\nkey.99 = 0\n"));
+        assert_eq!(InputConf::parse(&c.text()), c);
+        assert_eq!(InputConf::parse("key.0 = 1\nkey.x = 1\nkey.58 = Ctrl\nkey.9999 = 1\nkey.1 = -1\n"), InputConf::default());
+    }
 }
 
 impl InputConf {
@@ -387,9 +400,15 @@ impl InputConf {
                 (None, "mouse_keys") => c.keys.mouse = yes_no(v).unwrap_or(false),
                 (None, "slow_keys") => c.keys.slow = whole(v, KEY_WAIT).filter(|_| v != "0"),
                 (None, "bounce_keys") => c.keys.bounce = whole(v, KEY_WAIT).filter(|_| v != "0"),
-                (None, _) => {
-                    c.all.set(k, v);
-                }
+                (None, _) => match k.strip_prefix("key.") {
+                    Some(key) => {
+                        let number = |n: &str| n.parse().ok().filter(|n| KEYS.contains(n) || *n == NOTHING);
+                        if let (Some(key), Some(to)) = (number(key).filter(|k| *k != NOTHING), number(v)) {
+                            c.acting.insert(key, to);
+                        }
+                    }
+                    None => c.all.set(k, v),
+                },
                 (Some(d), _) => {
                     if let Some(p) = c.devices.get_mut(d) {
                         p.set(k, v);
@@ -424,6 +443,9 @@ impl InputConf {
             if let Some(ms) = ms {
                 out.push_str(&format!("{key} = {ms}\n"));
             }
+        }
+        for (key, to) in &self.acting {
+            out.push_str(&format!("key.{key} = {to}\n"));
         }
         for (name, p) in self.devices.iter().filter(|(n, p)| device_name_ok(n) && !p.is_empty()) {
             out.push_str(&format!("\n[{name}]\n"));

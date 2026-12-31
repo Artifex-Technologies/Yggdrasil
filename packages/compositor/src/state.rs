@@ -417,6 +417,8 @@ pub struct App {
     pub tap: Option<(u32, Action)>,
     /// Sticky, slow, bounce and mouse keys (accesskeys.rs).
     pub access: crate::accesskeys::AccessKeys,
+    /// The keys held down, as what they act (input.conf's `key.N`).
+    pub acting: yggdrasil_wm::acting::Acting,
     /// The panel listens on its connection to the control socket (control.rs); the lines it is to be told at the end of this pass
     /// of the loop.
     pub panel_hears: bool,
@@ -1475,6 +1477,7 @@ impl App {
             next_keys: None,
             keys_told: vec![],
             access: Default::default(),
+            acting: Default::default(),
             panel_hears: false,
             for_panel: vec![],
             repeating: None,
@@ -4373,7 +4376,11 @@ impl App {
         if self.key_told(code, state) {
             return;
         }
-        self.key_in(code, state, time);
+        // a key that acts as another one is that one from here on
+        match self.acting.heard(&self.input.acting, u32::from(code).saturating_sub(8), state == KeyState::Pressed) {
+            Some(key) => self.key_in((key + 8).into(), state, time),
+            None => self.input_seen(),
+        }
     }
 
     /// A key as the seat is to hear it: from a real keyboard, after sticky, slow and bounce keys (accesskeys.rs), or one the

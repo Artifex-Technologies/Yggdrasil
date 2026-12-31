@@ -1195,6 +1195,45 @@ fn a_shortcut_gets_the_keys_pressed_in_settings() {
     assert_eq!(s.wait_exit(30), Some(0), "the new ones close the window: {}", s.log());
 }
 
+/// YGG-61: Caps Lock is pressed in Settings and acts as Esc from then on.
+#[test]
+fn a_key_is_changed_in_settings() {
+    let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+    let _l = limit(240, "a key in settings");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    let mut s = App::start_with(&comp, &settings, Some(&bus), &SOFT, &["keyboard"]);
+    wait_for(&comp, &mut s, 120, "the Settings window, drawn", |c| c.window("yggdrasil-settings").is_some_and(|w| w.size.0 > 0));
+    let at = comp.window("yggdrasil-settings").unwrap().at;
+    std::thread::sleep(Duration::from_millis(1500));
+    let click = |x: i32, y: i32| {
+        comp.must(&format!("pointer {} {}", at.0 + x, at.1 + y));
+        comp.must("click");
+        std::thread::sleep(Duration::from_millis(1000));
+    };
+    // "Choose…": the first key pressed is the one to change; "Press the other key": the next is what it acts as
+    click(971, 575);
+    comp.must("key capslock");
+    std::thread::sleep(Duration::from_millis(1000));
+    click(377, 460);
+    comp.must("key Escape");
+    std::thread::sleep(Duration::from_millis(1000));
+    // "Change it"
+    click(330, 460);
+    let conf = comp.dir.join("home/.config/yggdrasil/input.conf");
+    let kept = || std::fs::read_to_string(&conf).unwrap_or_default();
+    wait_for(&comp, &mut s, 10, "the key in input.conf", |_| kept().contains("key.58 = 1\n"));
+    // a window hears Esc for it now
+    let mut c = comp.connect();
+    let _input = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (300, 200), BLUE);
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    comp.must("key capslock");
+    c.until("the key", |s| !s.keys.is_empty());
+    assert_eq!(c.state.keys[0].1, 1);
+}
+
 /// Settings dragged and resized by a finger on its own title area and edge (yggdrasil-ui's touchmove.rs). YGG-500: maximized, it
 /// goes back to its earlier size under the finger once dragged, not by the touch nor by a few pixels, and follows the finger
 /// until it lifts. A floating one follows the finger too, no further than the finger goes, and its left and top edges move with

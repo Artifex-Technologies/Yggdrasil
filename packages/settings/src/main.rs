@@ -6,6 +6,7 @@
 //! thread and every change runs on one too; the window never freezes.
 
 mod accessibility;
+mod acting_ui;
 mod appmgr;
 mod apps_ui;
 mod battery;
@@ -201,7 +202,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         Icon::Keyboard,
         "Devices",
         "mouse keyboard pointer speed acceleration scrolling left-handed buttons repeat numlock num lock layout lights rgb color colour razer logitech corsair \
-         dpi polling rate battery shortcuts keys hotkeys typing spelling spell check languages dictionary words find my mouse \
+         dpi polling rate battery shortcuts keys hotkeys remap caps lock typing spelling spell check languages dictionary words find my mouse \
          color picker screen ruler measure pixels copy text from the screen ocr",
     ),
     (Page::Printers, "Printers", Icon::Printer, "Devices", "print scanner"),
