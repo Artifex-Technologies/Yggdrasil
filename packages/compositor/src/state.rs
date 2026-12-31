@@ -908,6 +908,16 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
                 if told {
                     smithay::input::keyboard::KeyboardTarget::leave(x, seat, data, serial)
                 }
+                // nobody gets it (the window switcher opened): no X11 window is active either. Looked at once this is over: when
+                // another window gets the keyboard, its `enter` says so, and the one that Wine watches is not none in between
+                data.loop_handle.insert_idle(|data| {
+                    let nobody = data.seat.get_keyboard().is_some_and(|k| k.current_focus().is_none());
+                    if nobody && data.x11_active.take().is_some() {
+                        if let Some(r) = &data.x11_reader {
+                            r.activate(0);
+                        }
+                    }
+                });
             }
         }
     }
