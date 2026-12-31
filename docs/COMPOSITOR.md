@@ -492,7 +492,8 @@ which Wine disables while the box is up, looked frozen. Wine's helper windows (a
 which Wine marks skip-taskbar and skip-pager; a 1x1 window; one whose input hint says it takes no keyboard) are drawn, but take
 no keyboard when shown while a window has it, get no window controls and are in neither the dock's window list nor the
 switcher; a click on one still gives it the keyboard. `_NET_ACTIVE_WINDOW` (Wine 10 and later bring a window forward so) is
-granted to the program that has the keyboard (the request names its active window, or comes from the same `_NET_WM_PID`);
+granted to the program that has the keyboard (the request names its active window, or comes from the same `_NET_WM_PID`, unless
+the X server knows the two as different processes: the number a program in a sandbox gives itself is that inside its sandbox);
 from any other the window is marked as wanting attention instead. Proof, in
 `tests/x11.rs`: `a_dialog_stays_in_front_of_its_full_screen_window_and_takes_the_keyboard` and the two tests after it.
 
@@ -647,7 +648,7 @@ connects (below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it out. What is writt
 X11 programs are told the desktop's pointer theme and size (Xcursor.theme and Xcursor.size in XWayland's X resources, at
 X11's scale, set again when the theme changes; `tests/x11.rs`). X11 programs draw at the screens' resolution (since
 2026-11-22): XWayland is told the screens in pixels and Xft.dpi to match, so on a 1920x1200 screen at 125 % a game is offered
-1920x1200 and a GTK program keeps its size; `stretch = true` in `~/.config/yggdrasil/xwayland.conf` keeps the old way (the
+1920x1200 and a GTK program keeps its size; `stretch = true` in `~/.config/yggdrasil/xwayland.conf` (Settings > Displays > Older programs) keeps the old way (the
 scaled-down 1536x960 stretched, Xft.dpi 96, no larger resolution offered to a game). Xwayland 26.1 makes the X screen as large
 as each screen's mode and offers that mode to games, so with `stretch` XWayland is told the scaled-down size as the screen's
 mode as well (`xwayland::x11_mode`, on XWayland's wl_outputs only; with a new scale alone, before the screen's new size, so it

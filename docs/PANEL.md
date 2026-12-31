@@ -284,6 +284,12 @@ box says that the system does not answer, and what it said last, and its button 
 again every ten seconds. It opens at the size my text size needs, and on a screen without that much room all of it is drawn
 smaller, so both buttons are in sight; a text that is too long for it can be scrolled.
 
+**A desktop that does not answer** (it hangs, or the computer is very busy) cannot say which windows are open. Then nothing ends:
+after ten seconds without an answer a notification says so and the screen locks, as when a window stays open. An answer that
+cannot be read counts as none. A desktop that ends by itself while the windows close is something else: no window is left to ask.
+The computer then restarts or shuts down as I had chosen, or, if that comes too late, the login screen appears, with its own
+Restart and Shut down.
+
 An update that begins only after the session has ended is waited for on the console before the computer restarts
 (`yggdrasil-compositor-session`). Any other program is given ten minutes there, and so is a logind that does not answer, from
 its last answer on; then the computer stays on and the console says why. In the middle of an update silence ends no wait there

@@ -285,16 +285,6 @@ pub fn parse_opaque(text: &str) -> Vec<String> {
     text.lines().map(|l| l.split('#').next().unwrap_or("").trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect()
 }
 
-/// `~/.config/yggdrasil/xwayland.conf`: `stretch = true` draws X11 programs as before 2026-11-22, stretched to the desktop's
-/// scale like a Wayland program that ignores it (the right size, but soft, and a game offered only the scaled-down resolution).
-pub fn xwayland_conf_path() -> std::path::PathBuf {
-    yggdrasil_conf::dirs::config().join("xwayland.conf")
-}
-
-pub fn parse_stretch(text: &str) -> bool {
-    text.lines().filter_map(|l| l.split('#').next().unwrap_or("").split_once('=')).any(|(k, v)| k.trim() == "stretch" && v.trim() == "true")
-}
-
 /// The scale X11 programs draw at (XWayland's client scale): the largest of the screens' that are on, so XWayland is told each
 /// screen's size in pixels and a game offers, and draws, the screen's own resolution (1920x1200 on a 1920x1200 screen at 125%,
 /// not 1536x960 stretched). As KDE's "apply scaling themselves". Never below 1 (Smithay 0.7
@@ -308,7 +298,7 @@ pub fn x11_scale(scales: impl Iterator<Item = f64>, stretch: bool) -> f64 {
 
 /// `x11_scale` for screens of these scales (those that are on), with `stretch` as xwayland.conf says now.
 pub fn x11_scale_now(scales: impl Iterator<Item = f64>) -> f64 {
-    x11_scale(scales, parse_stretch(&std::fs::read_to_string(xwayland_conf_path()).unwrap_or_default()))
+    x11_scale(scales, yggdrasil_conf::x11::stretch())
 }
 
 /// The resolution XWayland is told a screen has (its wl_output mode): the screen's own, unless X11 programs draw below the
@@ -744,6 +734,7 @@ impl XwmHandler for App {
         self.space.map_element(w.clone(), place.loc, false);
         // its own icon, for the dock (x11asked.rs)
         if let Some(r) = &self.x11_reader {
+            r.shown(window.window_id());
             r.icon(window.window_id(), &window.class());
         }
         // What it asked for before it was shown (`_NET_WM_STATE`, which Smithay reads before this), from its first frame: full
@@ -774,6 +765,9 @@ impl XwmHandler for App {
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
         self.wake();
         self.overlays.retain(|x| !same(x, &window));
+        if let Some(r) = &self.x11_reader {
+            r.gone(window.window_id());
+        }
         if self.x11_window(&window).is_some() {
             let surface = window.wl_surface();
             self.window_gone(surface.as_ref(), |w| w.x11_surface().is_some_and(|x| same(x, &window)));
@@ -787,6 +781,9 @@ impl XwmHandler for App {
         self.wake();
         // normally it was unmapped first and is already forgotten
         self.overlays.retain(|x| !same(x, &window));
+        if let Some(r) = &self.x11_reader {
+            r.gone(window.window_id());
+        }
         if self.x11_window(&window).is_some() {
             // its surface too, when it still has one: what is kept by surface (the dock's handle, the capture sessions, its place
             // in the focus order, ...) goes with it
@@ -914,17 +911,21 @@ impl XwmHandler for App {
 
     /// A program asks for one of its windows to be the active one (`_NET_ACTIVE_WINDOW`: Wine 10 and later bring a window to
     /// the foreground so). Granted when it comes from the window that has the keyboard: the request names it as the one active
-    /// now, or the window is itself, or of the same program (_NET_WM_PID). Anything else may not take the keyboard from what
-    /// the person uses: the window is marked as wanting attention instead.
+    /// now, or the window is itself, or of the same program (_NET_WM_PID, unless the X server knows the two as different processes: two
+    /// programs in sandboxes can both be number 2). Anything else may not take the keyboard from what the person uses: the window is
+    /// marked as wanting attention instead.
     fn active_window_request(&mut self, _xwm: XwmId, window: X11Surface, _timestamp: u32, currently_active: Option<X11Surface>) {
         let Some(s) = window.wl_surface() else { return };
         let focused = match self.keyboard.current_focus() {
             Some(KbFocus::X11(x)) => Some(x),
             _ => None,
         };
-        let granted = focused.as_ref().is_some_and(|f| {
-            same(f, &window) || currently_active.as_ref().is_some_and(|c| same(c, f)) || (f.pid().is_some() && f.pid() == window.pid())
-        });
+        let known = |x: &X11Surface| self.x11_reader.as_ref().and_then(|r| r.pid(x.window_id()));
+        let one_program =
+            |a: &X11Surface, b: &X11Surface| a.pid().is_some() && a.pid() == b.pid() && known(a).zip(known(b)).is_none_or(|(a, b)| a == b);
+        let granted = focused
+            .as_ref()
+            .is_some_and(|f| same(f, &window) || currently_active.as_ref().is_some_and(|c| same(c, f)) || one_program(f, &window));
         debug(|| format!("activation asked for {}: {}", window.window_id(), if granted { "granted" } else { "refused" }));
         if granted {
             self.activate_surface(&s);
@@ -1205,16 +1206,13 @@ impl RenderElement<GlesRenderer> for OpaqueElement {
 mod tests {
     #[test]
     fn x11_programs_draw_at_the_screens_resolution() {
-        use super::{parse_stretch, with_resources, x11_mode, x11_scale};
+        use super::{with_resources, x11_mode, x11_scale};
         // the largest scale of the screens that are on; never below 1; 1 when xwayland.conf says stretch
         assert_eq!(x11_scale([1.25].into_iter(), false), 1.25);
         assert_eq!(x11_scale([1.0, 2.0].into_iter(), false), 2.0);
         assert_eq!(x11_scale([0.75].into_iter(), false), 1.0);
         assert_eq!(x11_scale(std::iter::empty(), false), 1.0);
         assert_eq!(x11_scale([1.25].into_iter(), true), 1.0);
-        assert!(parse_stretch("# old way\nstretch = true\n"));
-        assert!(!parse_stretch("stretch = false\n# stretch = true\n"));
-        assert!(!parse_stretch(""));
         // the resolution XWayland is told: the screen's own, or with stretch the size X11 programs draw it at
         let mode = |w: i32, h: i32| Size::<i32, Physical>::from((w, h));
         assert_eq!(x11_mode(mode(1920, 1200), 1.25, 1.25), mode(1920, 1200));

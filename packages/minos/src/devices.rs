@@ -219,7 +219,7 @@ fn locks(node: &Path) -> Command {
 
 /// What tells the disk of `node` from another one that gets its name later. None when there is no such disk.
 /// (`MINOS_SYS_BLOCK` names another folder than the kernel's, for tests.)
-fn identity(node: &Path) -> Option<String> {
+pub fn identity(node: &Path) -> Option<String> {
     identity_in(&std::env::var_os("MINOS_SYS_BLOCK").map_or_else(|| "/sys/class/block".into(), PathBuf::from), node)
 }
 
@@ -258,15 +258,38 @@ fn refuse_system(d: &Disk) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a drive was not taken out or made anew.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stuck {
+    /// Something still uses this one of its partitions (its name).
+    InUse(String),
+    Other(String),
+}
+
+impl std::fmt::Display for Stuck {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Stuck::InUse(label) => write!(f, "{label} is still in use (a file open from it, or a terminal in it); close that first"),
+            Stuck::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<String> for Stuck {
+    fn from(e: String) -> Self {
+        Stuck::Other(e)
+    }
+}
+
 /// Unmounts everything on the drive, and locks what is encrypted: udisks2 does not switch off a drive with something unlocked on it.
-fn unmount_all(d: &Disk) -> Result<(), String> {
+fn unmount_all(d: &Disk) -> Result<(), Stuck> {
     let node = |name: &str| node(Path::new("/dev"), name);
     for p in d.parts.iter().filter(|p| !p.mounts.is_empty()) {
         run("udisksctl", &["unmount", "--no-user-interaction", "-b", &node(p.device()).to_string_lossy()]).map_err(|e| {
             if e.contains("busy") || e.contains("target is busy") {
-                format!("{} is still in use (a file open from it, or a terminal in it); close that first", p.label)
+                Stuck::InUse(p.label.clone())
             } else {
-                e
+                Stuck::Other(e)
             }
         })?;
     }
@@ -277,7 +300,7 @@ fn unmount_all(d: &Disk) -> Result<(), String> {
 }
 
 /// Unmounts everything on the drive and powers it off, so it can be pulled out.
-pub fn eject(d: &Disk) -> Result<(), String> {
+pub fn eject(d: &Disk) -> Result<(), Stuck> {
     refuse_system(d)?;
     unmount_all(d)?;
     // a card reader cannot power off; unmounted is safe enough then
@@ -342,11 +365,11 @@ fn format_options(kind: &str, label: &str) -> Vec<String> {
 }
 
 /// Erases the whole drive and makes it one partition of the chosen file system (an MBR table, which every computer reads).
-pub fn format(d: &Disk, fs: usize, label: &str) -> Result<(), String> {
+pub fn format(d: &Disk, fs: usize, label: &str) -> Result<(), Stuck> {
     refuse_system(d)?;
     let (_, kind, mbr, _, _) = FORMATS[fs];
     if !mkfs_here(mkfs(fs)) {
-        return Err(format!("{} cannot be made on this computer (its mkfs program is not installed)", FORMATS[fs].0));
+        return Err(format!("{} cannot be made on this computer (its mkfs program is not installed)", FORMATS[fs].0).into());
     }
     unmount_all(d)?;
     let obj = format!("/org/freedesktop/UDisks2/block_devices/{}", d.name);
