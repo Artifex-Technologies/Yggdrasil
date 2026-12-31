@@ -69,6 +69,7 @@ never on a timer. What it runs is `rest` in the assistant's integration file ([I
 | `heimdall-lan-scan` | who is on the home network; an intruder doesn't wait for my game to end |
 | `labyrinth-sarina-held` | tells me when a program is broken because Heimdall holds its file |
 | `yggdrasil-weather-warnings` | a tornado or a flash flood does not wait for my game to end; it asks one small question every 10 minutes |
+| `yggdrasil-taskmanager-record` | the Task Manager's record, for whoever switched it on: one look a minute, and what was busy while a game stuttered is what one wants to see later |
 | `snapper-timeline` | the hourly restore points: small, and the thing that saves me after a bad change |
 | `sarina-night`, `labyrinth-sarina-reflect` | they already wait for games themselves |
 

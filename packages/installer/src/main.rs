@@ -35,8 +35,9 @@ use install_system::conf::Loader;
 use install_system::plan::{account_problem, Account};
 use install_system::secure_boot;
 use keyboard::{entered, steady, Keyboard, Stop};
-use partitions::size_text;
+use partitions::whole_gb;
 use yggdrasil_conf::needs::Need;
+use yggdrasil_conf::size::human_size;
 use yggdrasil_netjoin::join::{REFUSED, TOO_SHORT};
 use yggdrasil_ui::theme::{self, Palette};
 use yggdrasil_ui::{chrome, focus, widgets};
@@ -654,7 +655,7 @@ fn parse_ntfs(v: &serde_json::Value) -> Option<install_system::ntfs::Ntfs> {
 
 /// A disk by its model and size, as a screen reader names it on the Disk page ("Sample NVMe 1TB, 932 GB").
 fn disk_name(d: &Disk) -> String {
-    format!("{}, {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))
+    format!("{}, {}", if d.model.is_empty() { "Disk" } else { &d.model }, human_size(d.size))
 }
 
 /// The same, with its device when another of `disks` has the same model and size.
@@ -1773,7 +1774,7 @@ impl App {
         let device = |d: &Disk| if alike(d) { format!(", {}", d.path) } else { String::new() };
         let name = |d: &&Disk| {
             let model = if d.model.is_empty() { "the disk" } else { &d.model };
-            format!("{model} ({}{})", size_text(d.size), device(d))
+            format!("{model} ({}{})", human_size(d.size), device(d))
         };
         listed(&self.disks_used().iter().map(name).collect::<Vec<_>>())
     }
@@ -2151,7 +2152,7 @@ impl App {
             ui.add_space(8.0);
         }
         // why a disk cannot be chosen: the OS's own least size (its integration's `min_size_gb`), as the install program says it
-        let too_small = format!("Too small: at least {} GB are needed", self.min_bytes.div_ceil(1 << 30));
+        let too_small = format!("Too small: at least {} are needed", whole_gb(self.min_bytes));
         // the disk chosen has the keyboard first, or the first one that can be
         let first = self.disk.clone().or_else(|| self.disks.iter().find(|d| d.big_enough).map(|d| d.path.clone()));
         for d in self.disks.clone() {
@@ -2160,12 +2161,9 @@ impl App {
             // connected and what is on it
             let (main, sub) = if on { (pal.on_accent(), pal.on_accent()) } else { (pal.text, pal.dim) };
             let mut job = egui::text::LayoutJob::default();
-            RichText::new(format!("{}   {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))).color(main).append_to(
-                &mut job,
-                ui.style(),
-                egui::FontSelection::Default,
-                Align::Center,
-            );
+            RichText::new(format!("{}   {}", if d.model.is_empty() { "Disk" } else { &d.model }, human_size(d.size)))
+                .color(main)
+                .append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
             RichText::new(format!("\n{}", describe_disk(&d))).size(12.5).color(sub).append_to(
                 &mut job,
                 ui.style(),
@@ -2217,7 +2215,7 @@ impl App {
                 Some(partitions::Beside::Shrink { from, to, size, .. }) => partitions::shrink_line(&self.os, *from, *to, *size),
                 Some(partitions::Beside::TooSmall { needs, largest, refused }) => {
                     let mut what =
-                        format!("Needs {} of free space; the largest on this disk is {}", size_text(*needs), size_text(*largest));
+                        format!("Needs {} of free space; the largest on this disk is {}", whole_gb(*needs), human_size(*largest));
                     if self.probing(&d.path) {
                         what.push_str(". Checking whether Windows' C: can be shrunk to make room");
                     } else if let Some(why) = refused {
@@ -2386,8 +2384,8 @@ impl App {
             egui::Label::new(format!(
                 "There is not enough free space beside Windows, so Windows' C: ({windows}, {}, {} of it used) is shrunk to make \
                  room. Windows keeps its files, and at least 20 GB or a tenth of it free.",
-                size_text(from),
-                size_text(used)
+                human_size(from),
+                human_size(used)
             ))
             .wrap(),
         );
@@ -2401,7 +2399,7 @@ impl App {
             self.shrink_to = Some(gib * GIB);
         }
         ui.label(
-            RichText::new(format!("{} for {}, from {} to {}", size_text(size), self.os, size_text(least), size_text(most))).color(pal.dim),
+            RichText::new(format!("{} for {}, from {} to {}", whole_gb(size), self.os, whole_gb(least), whole_gb(most))).color(pal.dim),
         );
         ui.add_space(6.0);
         ui.add(egui::Label::new(format!("{line}. {}", beside_windows_start(self.boot_loader, &self.os, &esp))).wrap());
@@ -2842,7 +2840,7 @@ impl App {
                     chosen = Some(p.clone());
                 }
                 let where_ = match &p.dir {
-                    None => format!("removable drive, {}: opened for the log and closed again", size_text(p.size)),
+                    None => format!("removable drive, {}: opened for the log and closed again", human_size(p.size)),
                     Some(dir) if p.removable => format!("removable drive, {}", dir.display()),
                     Some(dir) => format!("{} (on the live system: in memory until the computer restarts)", dir.display()),
                 };
@@ -5339,7 +5337,7 @@ mod tests {
             (demo_disks()[1].clone(), "/dev/sda · SATA · empty"),
             (linux, "/dev/nvme1n1 · NVMe · Linux (btrfs 464 GB), EFI"),
             (encrypted, "/dev/nvme1n1 · NVMe · Labyrinth-crypt (LUKS 448 GB), swap, EFI"),
-            (stick, "/dev/sdb · USB · removable · STICK (exFAT 58 GB)"),
+            (stick, "/dev/sdb · USB · removable · STICK (exFAT 58.0 GB)"),
             (unknown, "/dev/vda · empty"),
             (whole("btrfs", "Photos"), "/dev/sdd · SATA · Photos (btrfs 932 GB)"),
             (whole("crypto_LUKS", ""), "/dev/sdd · SATA · Encrypted (LUKS 932 GB)"),
@@ -5374,7 +5372,7 @@ mod tests {
         for (p, recovery) in typed.parts.iter_mut().zip([false, false, true]) {
             p.recovery = Some(recovery);
         }
-        assert_eq!(describe_disk(&typed), "/dev/sdc · SATA · Recovery photos (NTFS 100 GB), Windows (NTFS 1 GB), Recovery");
+        assert_eq!(describe_disk(&typed), "/dev/sdc · SATA · Recovery photos (NTFS 100 GB), Windows (NTFS 1.0 GB), Recovery");
         assert_eq!(transport_name("mmc").as_deref(), Some("SD/MMC"));
         assert_eq!(transport_name("fc").as_deref(), Some("FC"), "one not listed: as lsblk says it, in capitals");
         // the demo's erase question names the disk by model and size, and under the title by its description
@@ -5707,7 +5705,8 @@ mod tests {
         assert_eq!(
             beside.1.description(),
             Some(
-                format!("Needs 30 GB of free space; the largest on this disk is 5 GB. Windows' C: cannot be shrunk now: {reason}").as_str()
+                format!("Needs 30 GB of free space; the largest on this disk is 5.0 GB. Windows' C: cannot be shrunk now: {reason}")
+                    .as_str()
             )
         );
         let panel = partitions::refused_hint(&format!("Windows' C: cannot be shrunk now: {reason}"), 30 * GIB, 5 * GIB);
@@ -6092,7 +6091,7 @@ mod tests {
                 let pal = theme::palette(true);
                 let nodes = crate::readers::tests::tree(|ui| app.disk_page(ui, &pal));
                 let beside = nodes.iter().find(|(_, n)| n.label() == Some("Install beside Windows")).unwrap();
-                assert_eq!(beside.1.description(), Some("Needs 30 GB of free space; the largest on this disk is 5 GB"));
+                assert_eq!(beside.1.description(), Some("Needs 30 GB of free space; the largest on this disk is 5.0 GB"));
                 // erasing instead: no hint, nothing waits
                 app.choose_way(Way::Erase);
                 assert!(!page_says(&mut app, App::disk_page).iter().any(|(_, t)| *t == hint));
@@ -6101,7 +6100,7 @@ mod tests {
         }
         assert_eq!(
             partitions::make_room_hint(30 * GIB, 5 * GIB),
-            "Make room in Windows first. The largest free space on this disk is 5 GB, and installing beside Windows needs 30 GB in \
+            "Make room in Windows first. The largest free space on this disk is 5.0 GB, and installing beside Windows needs 30 GB in \
              one piece. In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and \
              hibernation (powercfg /h off, as administrator), so Windows closes its disk fully. Then open Disk Management, \
              right-click C:, choose Shrink Volume and enter at least 30720 MB. Start from this USB stick again afterwards."
@@ -6623,13 +6622,17 @@ mod tests {
             let mut app = App::new();
             app.demo(page);
             app.min_bytes = min_gb << 30;
-            app.disks[1].big_enough = false;
+            // a stick sold as 32 GB: less than the 30 GB of Windows' that are needed, and its size says so (YGG-784)
+            (app.disks[1].size, app.disks[1].big_enough) = (32_000_000_000, false);
             let mut frame = eframe::Frame::_new_kittest();
             let nodes = tree_after(3, |ui| eframe::App::ui(&mut app, ui, &mut frame));
-            nodes.iter().flat_map(|(_, n)| [n.value(), n.description()]).flatten().map(str::to_string).collect::<Vec<_>>()
+            nodes.iter().flat_map(|(_, n)| [n.label(), n.value(), n.description()]).flatten().map(str::to_string).collect::<Vec<_>>()
         };
         let small = said("disk", 45);
         assert!(small.iter().any(|t| t.ends_with(". Too small: at least 45 GB are needed")), "{small:?}");
+        let small = said("disk", 30);
+        assert!(small.iter().any(|t| t == "Sample SSD 512GB, 29.8 GB"), "{small:?}");
+        assert!(small.iter().any(|t| t.ends_with(". Too small: at least 30 GB are needed")), "{small:?}");
         let line = describe_disk(&demo_disks()[0]);
         assert!(said("disk", 30).contains(&line));
         let summary = said("summary", 30);
@@ -6947,13 +6950,9 @@ mod tests {
     }
 
     #[test]
-    fn a_login_from_the_full_name_and_sizes_in_words() {
+    fn a_login_from_the_full_name() {
         assert_eq!(login_from("Ada Lovelace"), "ada");
         assert_eq!(login_from("  Zoë-Ann X"), "zoann");
-        // a disk as Windows counts it, so that its partitions add up to it and one too small says so in the same GB
-        assert_eq!(size_text(1_000_204_886_016), "932 GB");
-        assert_eq!(size_text(2_000_398_934_016), "1.8 TB");
-        assert_eq!(size_text(32_000_000_000), "30 GB");
     }
 
     /// YGG-278: in the window as it opens, with the pointer nowhere near, a page or list with more than fits shows its scroll bar:
@@ -7597,7 +7596,7 @@ mod tests {
             if let Some((answer, line)) = then {
                 let says = window_says(&mut app);
                 assert!(
-                    says.iter().any(|t| t == "Wait for the updates?") && says.iter().any(|t| t.contains("434 MB of 744 MB")),
+                    says.iter().any(|t| t == "Wait for the updates?") && says.iter().any(|t| t.contains("414 MB of 710 MB")),
                     "{says:?}"
                 );
                 assert_eq!(app.page, Page::Summary, "{what}");

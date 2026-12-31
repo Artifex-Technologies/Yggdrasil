@@ -29,7 +29,7 @@ pub enum Vendor {
     Other,
 }
 
-/// The processor's own graphics first (AMD's sit behind the card), then the cards by where they sit.
+/// Integrated graphics first (AMD's sit behind the card), then the cards by where they sit.
 fn in_order(a: &Device, b: &Device) -> std::cmp::Ordering {
     let place = |d: &Device| (d.integrated != Some(true), d.location.is_none(), d.location.clone(), d.key.clone());
     place(a).cmp(&place(b))
@@ -96,7 +96,7 @@ impl Device {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProcGpu {
     /// Its busiest engine's share, 0-100 (Windows' "GPU" column).
-    pub util: f32,
+    pub util: Option<f32>,
     /// "GPU - 3D" (front.rs, `gpu_names`); empty while it has used none.
     pub engine: String,
     /// Card memory it holds, bytes; None when the driver does not say.
@@ -111,6 +111,10 @@ pub struct ProcGpu {
 pub struct Snapshot {
     pub devices: Vec<Device>,
     pub procs: HashMap<u32, ProcGpu>,
+    /// A card sleeps, and was not asked (`Want::minute`).
+    pub asleep: bool,
+    /// A card that does not sleep was not asked, or did not answer: what the others do is not all.
+    pub unknown: bool,
     /// Per-process numbers can be read on this machine (some card gives them).
     pub per_process: bool,
     /// Ollama's loaded models; None when Ollama did not answer or was not asked.
@@ -126,6 +130,19 @@ pub struct Want {
     pub procs: bool,
     /// A card's own page is open: also the slower numbers (PCIe throughput) and Ollama's models.
     pub page: bool,
+    /// One look a minute, for the record: a card that sleeps is left asleep, and NVIDIA's library is not kept loaded.
+    pub minute: bool,
+}
+
+impl Want {
+    /// After so many seconds without a look the next one starts afresh.
+    fn gap(self) -> f64 {
+        if self.minute {
+            95.0
+        } else {
+            5.0
+        }
+    }
 }
 
 /// Library names in /proc/PID/maps and the API each one means.
@@ -294,6 +311,11 @@ fn drm_devices(class: &Path, pci_ids: &mut Option<String>) -> Vec<DrmDev> {
     out
 }
 
+/// Whether the kernel has put a card to sleep: most questions wake it.
+fn asleep(dev_dir: &Path) -> bool {
+    read_trim(&dev_dir.join("power/runtime_status")).is_some_and(|s| s == "suspended")
+}
+
 fn first_hwmon(dev_dir: &Path) -> Option<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dev_dir.join("hwmon")).ok()?.flatten().map(|e| e.path()).collect();
     v.sort();
@@ -409,6 +431,9 @@ type NvFixed = (Option<u32>, Option<u32>, Option<(u32, u32)>);
 /// A process's part on one card: (card, engine, share, card memory, shared memory).
 type ProcRow = (String, String, f32, Option<u64>, Option<u64>);
 
+/// NVIDIA's cards, and by process its rows.
+type Nvidia = (Vec<Device>, Vec<(u32, ProcRow)>);
+
 #[derive(Clone, Copy, Default)]
 struct NvSlow {
     temp: Option<f32>,
@@ -446,6 +471,8 @@ struct ClientPrev {
 pub struct GpuSampler {
     nvml: Option<Option<NvState>>,
     drm: Option<Vec<DrmDev>>,
+    /// What was in /sys/class/drm when `drm` was read.
+    nodes: Vec<std::ffi::OsString>,
     rdev_key: HashMap<u64, String>,
     fds: HashMap<(u32, u64), FdScan>,
     clients: HashMap<(u32, u64, String, u64), ClientPrev>,
@@ -455,6 +482,14 @@ pub struct GpuSampler {
     models_at: Option<Instant>,
     models: Option<Vec<ollama::Model>>,
     rapl: Option<PathBuf>,
+    /// The process that asks NVIDIA's cards for the record, when it hangs in the driver.
+    stuck: Option<libc::pid_t>,
+}
+
+/// Where a client's counter stood at the last look, when it was not there: at 0, as it came since then. None when it has more than
+/// the time between the looks holds: then it is an older one that was not seen.
+fn new_since(busy: u64, time: u64) -> Option<u64> {
+    (busy <= time).then_some(0)
 }
 
 /// One process in the fdinfo walk: (device, engine label, %) per engine it used, its memory, the device it holds.
@@ -507,6 +542,14 @@ impl GpuSampler {
     }
 
     fn drm_devs(&mut self) -> &Vec<DrmDev> {
+        // (a card in a box of its own comes and goes)
+        let mut nodes: Vec<_> = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+        nodes.sort();
+        if self.nodes != nodes {
+            (self.nodes, self.drm) = (nodes, None);
+            self.rdev_key.clear();
+            self.fds.clear();
+        }
         if self.drm.is_none() {
             let mut ids = None;
             let devs = drm_devices(Path::new("/sys/class/drm"), &mut ids);
@@ -522,7 +565,7 @@ impl GpuSampler {
     }
 
     /// Reads the DRM clients of your own processes that hold a card with usage stats.
-    fn walk(&mut self, procs: &[Proc], me: u32) -> Walk {
+    fn walk(&mut self, procs: &[Proc], me: u32, want: Want, sleeping: &HashSet<String>) -> Walk {
         let mut w = Walk::default();
         if self.rdev_key.is_empty() {
             return w;
@@ -530,7 +573,17 @@ impl GpuSampler {
         let now = Instant::now();
         let wall_ns = self.walked_at.map(|t| now.duration_since(t).as_nanos() as f64).unwrap_or(0.0);
         // a share over the minutes another tab was open would not be "now": after a gap the next look starts afresh
-        let fresh = wall_ns > 0.0 && wall_ns < 5e9;
+        let fresh = wall_ns > 0.0 && wall_ns < want.gap() * 1e9;
+        // where each engine's clock stood at the last look, for a client that is new since then
+        let mut clocks: HashMap<(String, String), u64> = HashMap::new();
+        if want.minute && fresh {
+            for ((.., dev, _), c) in &self.clients {
+                for (e, (_, total)) in &c.cycles {
+                    let at = clocks.entry((dev.clone(), e.clone())).or_default();
+                    *at = (*at).max(*total);
+                }
+            }
+        }
         let labels: HashMap<String, String> = self.drm.iter().flatten().map(|d| (d.key.clone(), d.driver.clone())).collect();
         let mut live_fds = HashSet::new();
         let mut live_clients = HashSet::new();
@@ -574,6 +627,9 @@ impl GpuSampler {
             let mut seen: HashSet<(String, u64)> = HashSet::new();
             let entry = w.procs.entry(p.pid).or_default();
             for &(fd, rdev) in &scan.fds {
+                if sleeping.contains(&self.rdev_key[&rdev]) {
+                    continue;
+                }
                 let Some(c) = std::fs::read_to_string(format!("/proc/{}/fdinfo/{fd}", p.pid)).ok().and_then(|s| drm::parse_fdinfo(&s))
                 else {
                     continue;
@@ -606,16 +662,21 @@ impl GpuSampler {
                 let driver = labels.get(&dev).cloned().unwrap_or_default();
                 let mut utils: HashMap<String, f32> = HashMap::new();
                 for (e, ns) in &c.engine_ns {
-                    let before = prev.as_ref().and_then(|pv| pv.engine_ns.get(e).copied()).filter(|_| fresh);
+                    let cap = c.capacity.get(e).copied().unwrap_or(1);
+                    let new = || new_since(*ns, wall_ns as u64 * cap.max(1)).filter(|_| want.minute && prev.is_none());
+                    let before = prev.as_ref().and_then(|pv| pv.engine_ns.get(e).copied()).or_else(new).filter(|_| fresh);
                     // a counter that went back keeps the larger value until it catches up (drm-usage-stats.rst)
                     next.engine_ns.insert(e.clone(), before.map_or(*ns, |b| b.max(*ns)));
                     if let Some(b) = before {
-                        let cap = c.capacity.get(e).copied().unwrap_or(1);
                         *utils.entry(drm::engine_label(&driver, e)).or_default() += drm::ns_util(b, *ns, wall_ns, cap);
                     }
                 }
                 for (e, busy, total) in &c.cycles {
-                    let before = prev.as_ref().and_then(|pv| pv.cycles.get(e).copied()).filter(|_| fresh);
+                    let new = || {
+                        let from = clocks.get(&(dev.clone(), e.clone())).copied().filter(|_| prev.is_none())?;
+                        Some((new_since(*busy, total.checked_sub(from)?)?, from))
+                    };
+                    let before = prev.as_ref().and_then(|pv| pv.cycles.get(e).copied()).or_else(new).filter(|_| fresh);
                     next.cycles.insert(e.clone(), (*busy, *total));
                     if c.engine_ns.iter().any(|(n, _)| n == e) {
                         continue; // counted by its busy time already
@@ -629,31 +690,23 @@ impl GpuSampler {
                 for (label, u) in utils {
                     let u = u.min(100.0);
                     *w.dev_engines.entry(dev.clone()).or_default().entry(label.clone()).or_default() += u;
-                    entry.engines.push((dev.clone(), label, u));
+                    match entry.engines.iter_mut().find(|x| x.0 == dev && x.1 == label) {
+                        Some(x) => x.2 = (x.2 + u).min(100.0),
+                        None => entry.engines.push((dev.clone(), label, u)),
+                    }
                 }
             }
         }
         self.fds.retain(|k, _| live_fds.contains(k));
-        self.clients.retain(|k, _| live_clients.contains(k));
+        self.clients.retain(|k, _| live_clients.contains(k) || (sleeping.contains(&k.2) && live_fds.contains(&(k.0, k.1))));
         w.procs.retain(|_, v| !v.engines.is_empty() || v.dedicated.is_some() || v.shared.is_some());
         self.walked_at = Some(now);
         w
     }
 
-    /// The graphics cards and processes now, as much as `want` asks for.
-    pub fn sample(&mut self, procs: &[Proc], me: u32, want: Want) -> Snapshot {
-        let mut snap = Snapshot::default();
-        if !want.devices && !want.procs {
-            return snap;
-        }
-        let have_drm = !self.drm_devs().is_empty();
-        // engine shares need two looks: until then an engine is unknown, not idle
-        let second_look = self.walked_at.is_some_and(|t| t.elapsed().as_secs_f64() < 5.0);
-        let walk = if have_drm { self.walk(procs, me) } else { Walk::default() };
-        let mut devices: Vec<Device> = vec![];
-        let mut per_proc: HashMap<u32, Vec<ProcRow>> = HashMap::new();
-
-        // NVIDIA, through NVML
+    /// NVIDIA's cards, through NVML, and what each process does on them.
+    fn nvidia(&mut self, want: Want) -> Nvidia {
+        let (mut devices, mut per_proc): Nvidia = Default::default();
         if let Some(nv) = self.nv() {
             let (driver, cuda) = (nv.driver.clone(), nv.cuda.clone());
             for card in nv.cards.iter_mut() {
@@ -716,10 +769,16 @@ impl GpuSampler {
                 }
                 if want.procs {
                     let held = lib.processes(d);
+                    if want.minute {
+                        // (0 is all the driver still has, however old)
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                        card.last_sample = now.saturating_sub(std::time::Duration::from_secs(2)).as_micros() as u64;
+                    }
                     let utils = lib.process_utilization(d, card.last_sample);
                     if let Some((_, newest)) = &utils {
                         card.last_sample = *newest;
                     }
+                    let known = utils.is_some();
                     let utils: HashMap<u32, nvml::ProcUtil> =
                         utils.map(|u| u.0.into_iter().map(|x| (x.pid, x)).collect()).unwrap_or_default();
                     let mut pids: Vec<u32> = held.iter().map(|h| h.0).collect();
@@ -730,14 +789,37 @@ impl GpuSampler {
                             Some(x) => [("3D/Compute", x.sm), ("Video encode", x.enc), ("Video decode", x.dec)]
                                 .into_iter()
                                 .fold(("3D/Compute", 0.0f32), |a, b| if b.1 > a.1 { b } else { a }),
-                            None => ("3D/Compute", 0.0),
+                            // (without a name it is a row about the memory alone)
+                            None => (if known { "3D/Compute" } else { "" }, 0.0),
                         };
-                        per_proc.entry(pid).or_default().push((g.key.clone(), label.into(), u, mem, None));
+                        per_proc.push((pid, (g.key.clone(), label.into(), u, mem, None)));
                     }
                 }
                 devices.push(g);
             }
         }
+        (devices, per_proc)
+    }
+
+    /// The graphics cards and processes now, as much as `want` asks for.
+    pub fn sample(&mut self, procs: &[Proc], me: u32, want: Want) -> Snapshot {
+        let mut snap = Snapshot::default();
+        if !want.devices && !want.procs {
+            return snap;
+        }
+        let have_drm = !self.drm_devs().is_empty();
+        // (asked before their clients are read, which wakes some)
+        let sleeping: HashSet<String> =
+            self.drm_devs().iter().filter(|d| want.minute && asleep(&d.dev_dir)).map(|d| d.key.clone()).collect();
+        // engine shares need two looks: until then an engine is unknown, not idle
+        let second_look = self.walked_at.is_some_and(|t| t.elapsed().as_secs_f64() < want.gap());
+        let walk = if have_drm { self.walk(procs, me, want, &sleeping) } else { Walk::default() };
+        let mut devices: Vec<Device> = vec![];
+        let mut per_proc: HashMap<u32, Vec<ProcRow>> = HashMap::new();
+
+        let (nvidia, rows) = if want.minute { apart::nvidia(&mut self.stuck) } else { self.nvidia(want) };
+        devices.extend(nvidia);
+        rows.into_iter().for_each(|(pid, row)| per_proc.entry(pid).or_default().push(row));
 
         // the others, through /sys and fdinfo
         let drm_devs: Vec<DrmDev> = self.drm.clone().unwrap_or_default();
@@ -745,6 +827,10 @@ impl GpuSampler {
         for d in &drm_devs {
             if devices.iter().any(|g| g.location.is_some() && g.location == d.location) {
                 continue; // an NVIDIA card NVML already gave
+            }
+            if sleeping.contains(&d.key) {
+                snap.asleep = true;
+                continue;
             }
             let mut g = read_drm(d, &mut self.energy, rapl.as_deref());
             let mut engines: HashMap<String, f32> = walk.dev_engines.get(&d.key).cloned().unwrap_or_default();
@@ -765,8 +851,9 @@ impl GpuSampler {
                 v.sort_by(|a, b| drm::engine_rank(&a.0).cmp(&drm::engine_rank(&b.0)).then(a.0.cmp(&b.0)));
                 g.engines = v;
                 g.engines_yours = true;
-                if g.util.is_none() {
-                    g.util = g.engines.iter().map(|e| e.1).reduce(f32::max);
+                // (for a whole minute not only what the card says at its end)
+                if g.util.is_none() || want.minute {
+                    g.util = g.engines.iter().map(|e| e.1).chain(g.util).reduce(f32::max);
                 }
             }
             // without the driver's own counters, what your programs hold
@@ -806,15 +893,15 @@ impl GpuSampler {
                     if shared.is_some() {
                         pg.shared = Some(pg.shared.unwrap_or(0) + shared.unwrap_or(0));
                     }
-                    if !label.is_empty() && (pg.engine.is_empty() || u > pg.util) {
-                        pg.util = u;
+                    if !label.is_empty() && pg.util.is_none_or(|most| u > most) {
+                        pg.util = Some(u);
                         if let Some(name) = names.get(dev.as_str()) {
                             pg.engine = format!("{name} - {label}");
                         }
                     }
                 }
                 // the APIs, for your own processes (another account's maps are not readable)
-                if let Some(&(start, uid)) = started.get(&pid) {
+                if let Some(&(start, uid)) = started.get(&pid).filter(|_| !want.minute) {
                     if uid == me || me == 0 {
                         let key = (pid, start);
                         live.insert(key);
@@ -839,14 +926,220 @@ impl GpuSampler {
             }
             snap.models = self.models.clone();
         }
+        if want.minute && devices.iter().all(|g| g.vendor != Vendor::Nvidia) {
+            let (cards, sleep) = apart::cards_and_asleep();
+            snap.asleep |= sleep > 0;
+            snap.unknown = cards > sleep;
+        }
         snap.devices = devices;
         snap
+    }
+}
+
+/// NVIDIA's cards for the record. Their library takes 26 MB and keeps the card open, so a process of its own loads it for the one
+/// look and is gone again.
+mod apart {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    /// The folders of the cards that the driver has.
+    fn cards(drivers: &Path) -> Vec<PathBuf> {
+        let all = std::fs::read_dir(drivers.join("nvidia")).into_iter().flatten().flatten();
+        all.filter(|e| e.file_name().to_string_lossy().contains(':')).map(|e| e.path()).collect()
+    }
+
+    const DRIVERS: &str = "/sys/bus/pci/drivers";
+
+    /// How many there are, and how many of them sleep.
+    pub fn cards_and_asleep() -> (usize, usize) {
+        let all = cards(Path::new(DRIVERS));
+        (all.len(), all.iter().filter(|c| asleep(c)).count())
+    }
+
+    /// Nothing while one of them sleeps: the library would wake them all.
+    pub fn nvidia(stuck: &mut Option<libc::pid_t>) -> Nvidia {
+        let (all, sleep) = cards_and_asleep();
+        if all == 0 || sleep > 0 {
+            return Default::default();
+        }
+        let want = Want { procs: true, minute: true, ..Default::default() };
+        said_by_a_child(|| words(&GpuSampler::default().nvidia(want)), 5000, stuck).and_then(|s| read(&s)).unwrap_or_default()
+    }
+
+    /// Whether a child has ended (it is no zombie then), waited for `most` milliseconds.
+    fn gone(child: libc::pid_t, most: u64) -> bool {
+        let end = Instant::now() + std::time::Duration::from_millis(most);
+        loop {
+            if unsafe { libc::waitpid(child, std::ptr::null_mut(), libc::WNOHANG) } != 0 {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// What `say` gives, called in a process of its own that ends right after; None when it takes longer than `most` milliseconds.
+    /// (Only for a program with one thread: the record.) One that hangs in a driver cannot be ended: it is left in `stuck`, and no
+    /// other one is started as long as it is there.
+    pub fn said_by_a_child(say: impl FnOnce() -> String, most: i32, stuck: &mut Option<libc::pid_t>) -> Option<String> {
+        *stuck = stuck.filter(|pid| !gone(*pid, 0));
+        if stuck.is_some() {
+            return None;
+        }
+        let mut ends = [0; 2];
+        if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return None;
+        }
+        let [from, to] = ends.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            let words = say();
+            let mut left = words.as_bytes();
+            while !left.is_empty() {
+                let n = unsafe { libc::write(to.as_raw_fd(), left.as_ptr().cast(), left.len()) };
+                let Ok(n @ 1..) = usize::try_from(n) else { break };
+                left = &left[n..];
+            }
+            unsafe { libc::_exit(0) };
+        }
+        drop(to);
+        if child < 0 {
+            return None;
+        }
+        let end = Instant::now() + std::time::Duration::from_millis(most as u64);
+        let (mut from, mut all) = (std::fs::File::from(from), vec![]);
+        let whole = loop {
+            let left = end.saturating_duration_since(Instant::now()).as_millis() as i32;
+            let mut on = libc::pollfd { fd: from.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut some = [0; 4096];
+            match unsafe { libc::poll(&mut on, 1, left) } {
+                1.. => match from.read(&mut some) {
+                    Ok(0) => break true,
+                    Ok(n) => all.extend(&some[..n]),
+                    Err(_) => break false,
+                },
+                0 => break false,
+                _ if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break false,
+            }
+        };
+        if !whole {
+            unsafe { libc::kill(child, libc::SIGKILL) };
+        }
+        *stuck = Some(child).filter(|pid| !gone(*pid, 1000));
+        whole.then(|| String::from_utf8(all).ok()).flatten()
+    }
+
+    /// As much of them as the record needs, in one line.
+    pub fn words((devices, rows): &Nvidia) -> String {
+        let devices: Vec<Value> =
+            devices.iter().map(|g| json!([g.key, g.name, g.location, g.util, g.dedicated, g.dedicated_total])).collect();
+        json!([devices, rows]).to_string()
+    }
+
+    pub fn read(line: &str) -> Option<Nvidia> {
+        let v: Value = serde_json::from_str(line).ok()?;
+        let text = |v: &Value| v.as_str().map(String::from);
+        let share = |v: &Value| v.as_f64().map(|x| x as f32);
+        let device = |d: &Value| {
+            Some(Device {
+                key: text(&d[0])?,
+                name: text(&d[1])?,
+                vendor: Vendor::Nvidia,
+                driver: "nvidia".into(),
+                integrated: Some(false),
+                location: text(&d[2]),
+                util: share(&d[3]),
+                dedicated: d[4].as_u64(),
+                dedicated_total: d[5].as_u64(),
+                ..Default::default()
+            })
+        };
+        let row = |r: &Value| {
+            let of = &r[1];
+            Some((r[0].as_u64()? as u32, (text(&of[0])?, text(&of[1])?, share(&of[2])?, of[3].as_u64(), of[4].as_u64())))
+        };
+        Some((v[0].as_array()?.iter().filter_map(device).collect(), v[1].as_array()?.iter().filter_map(row).collect()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn what_the_child_says_is_read_again() {
+            let card = Device {
+                key: "0000:01:00.0".into(),
+                name: "Sample \"Card\"".into(),
+                vendor: Vendor::Nvidia,
+                driver: "nvidia".into(),
+                integrated: Some(false),
+                location: Some("0000:01:00.0".into()),
+                util: Some(41.0),
+                dedicated: Some(5 << 30),
+                dedicated_total: Some(11 << 30),
+                ..Default::default()
+            };
+            let of = |mem| (card.key.clone(), "3D/Compute".to_string(), 12.5, mem, None);
+            let all = (vec![card.clone()], vec![(77, of(Some(1 << 30))), (78, of(None))]);
+            let (cards, rows) = read(&words(&all)).unwrap();
+            assert_eq!((format!("{cards:?}"), rows), (format!("{:?}", all.0), all.1));
+            assert!(read("").is_none());
+        }
+
+        /// The words of a child that ends, and nothing of one that hangs, which is ended.
+        #[test]
+        fn a_child_that_hangs_is_not_waited_for() {
+            let long = "x".repeat(200_000);
+            let words = long.clone();
+            assert_eq!(said_by_a_child(move || words, 20_000, &mut None), Some(long));
+            let from = Instant::now();
+            let hangs = || loop {
+                unsafe { libc::pause() };
+            };
+            let mut stuck = None;
+            assert_eq!(said_by_a_child(hangs, 200, &mut stuck), None);
+            assert!(from.elapsed().as_secs() < 10 && stuck.is_none(), "it could be ended");
+            // one that cannot be ended: no other one meanwhile, and it goes on once it is gone
+            let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+            stuck = Some(other.id() as i32);
+            assert_eq!(said_by_a_child(|| "x".into(), 20_000, &mut stuck), None);
+            other.kill().unwrap();
+            assert!(gone(other.id() as i32, 10_000));
+            let _ = other.wait(); // (it is waited for already)
+            assert_eq!(said_by_a_child(|| "x".into(), 20_000, &mut stuck).as_deref(), Some("x"));
+            assert_eq!(stuck, None);
+        }
+
+        #[test]
+        fn a_sleeping_card_is_seen_without_asking_it() {
+            let root = std::env::temp_dir().join(format!("ygg-tm-apart-{}", std::process::id()));
+            for (card, status) in [("0000:01:00.0", "active\n"), ("0000:02:00.0", "suspended\n")] {
+                std::fs::create_dir_all(root.join("nvidia").join(card).join("power")).unwrap();
+                std::fs::write(root.join("nvidia").join(card).join("power/runtime_status"), status).unwrap();
+            }
+            std::fs::create_dir_all(root.join("nvidia/module")).unwrap();
+            let mut all = cards(&root);
+            all.sort();
+            assert_eq!(all.iter().map(|c| asleep(c)).collect::<Vec<_>>(), [false, true]);
+            assert!(cards(&root.join("none")).is_empty() && !asleep(&root));
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_came_since_the_last_look_counts_with_all_it_did() {
+        assert_eq!((new_since(57, 60), new_since(60, 60), new_since(61, 60)), (Some(0), Some(0), None));
+    }
 
     #[test]
     fn the_processors_own_graphics_come_first() {
@@ -1013,10 +1306,10 @@ mod tests {
         let procs = ps.sample();
         let mut s = GpuSampler::default();
         assert!(s.sample(&procs, me, Want::default()).devices.is_empty());
-        let snap = s.sample(&procs, me, Want { devices: true, procs: true, page: false });
+        let snap = s.sample(&procs, me, Want { devices: true, procs: true, ..Default::default() });
         assert!(snap.devices.iter().all(|d| d.readable()));
         for p in snap.procs.values() {
-            assert!(p.util <= 100.0);
+            assert!(p.util.is_none_or(|u| u <= 100.0));
         }
     }
 }

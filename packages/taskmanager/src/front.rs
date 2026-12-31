@@ -24,7 +24,7 @@ pub fn tones(pal: &Palette) -> Tones {
     }
 }
 
-/// What the graphics chips are called: "GPU" for the only one; beside a card the processor's own graphics are "iGPU"; two or more cards
+/// What the graphics chips are called: "GPU" for the only one; beside a card integrated graphics are "iGPU"; two or more cards
 /// are "GPU 0", "GPU 1" and so on.
 pub fn gpu_names(devices: &[gpu::Device]) -> Vec<String> {
     let card = devices.iter().any(|d| d.integrated != Some(true));
@@ -118,10 +118,8 @@ fn tiles(data: &Data, t: &Tones) -> Vec<Tile> {
         });
     }
     if !sys.adapters.is_empty() {
-        // (what goes through a VPN or a bridge goes through a card as well: only the cards count, where there are any)
-        let cards = sys.adapters.iter().any(|a| a.card);
-        let counted = |a: &sys::Adapter| a.card || !cards;
-        let (recv, send) = sys.adapters.iter().filter(|a| counted(a)).fold((0.0, 0.0), |(r, s), a| (r + a.recv_rate, s + a.send_rate));
+        let counted = sys::counted(&sys.adapters);
+        let (recv, send) = sys::net_rate(&sys.adapters);
         let past = added(sys.adapters.iter().filter(|a| counted(a)).filter_map(|a| h.nets.get(&a.name)).flat_map(|n| [&n.0, &n.1]));
         all.push(Tile {
             to: PerfItem::Net(busiest(&sys.adapters, |a| if counted(a) { a.recv_rate + a.send_rate } else { -1.0 })),
@@ -457,7 +455,7 @@ impl App {
         }
         for d in &data.sys.disks {
             let name = if d.model.is_empty() { &d.name } else { &d.model };
-            part(ui, pal, t.disk, "Storage", name, &format!("{}, {}", size(d.size), d.kind));
+            part(ui, pal, t.disk, "Storage", name, &format!("{}, {}", human_size(d.size), d.kind));
             if data.health.get(&d.name).is_some_and(|h| !h.wrong.is_empty()) {
                 ui.add(egui::Label::new(RichText::new("This disk reports a problem: see Performance.").size(12.0).color(pal.red)).wrap());
                 ui.add_space(12.0);

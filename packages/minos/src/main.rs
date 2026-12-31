@@ -6877,7 +6877,7 @@ mod out_of_archive_tests {
         quick(&mut app, Action::OpenFile(d.join("big.zip/note.txt")));
         settle(&mut app);
         assert_eq!(app.status, "Not unpacked: big.zip");
-        assert_eq!(app.refusals.current(), Some(("big.zip".into(), "One file in this archive is over the 256 MiB limit".into(), true)));
+        assert_eq!(app.refusals.current(), Some(("big.zip".into(), "One file in this archive is over the 256 MB limit".into(), true)));
         assert!(!app.transfers.is_empty(), "a failure stays listed");
         app.transfers = Default::default();
         let Some(refused::Answer::Allow(again)) = app.refusals.answer(true) else { panic!("Allow") };

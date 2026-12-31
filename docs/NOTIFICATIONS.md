@@ -281,7 +281,7 @@ the Windows-style layout's notification centre its row has the app's buttons and
   `a_chat_is_answered_in_every_list` (`packages/compositor/tests/apps.rs`).
 
 ## When a drive is nearly full
-The panel tells me before a drive is full (`packages/panel/src/lowspace.rs`): "The system drive is nearly full", "31 GB of 500 GB
+The panel tells me before a drive is full (`packages/panel/src/lowspace.rs`): "The system drive is nearly full", "28.9 GB of 466 GB
 left.", with the button **Free up space**. It opens that page in Settings > General > Storage when my home folder is on the drive,
 and Storage itself for another drive; a click on the notification does the same.
 - **Once.** It comes when a drive falls under 10 % free, and again only after more than 15 % of it was free. What was told is kept
@@ -290,9 +290,9 @@ and Storage itself for another drive; a click on the notification does the same.
   popping up, and it waits in the list.
 - **When hardly anything is left** (under 3 %, or under 3 GB on a drive that is under 10 %) one more comes, "Running out of space".
   It is critical, so it pops up through Do not disturb. It comes again when the drive had over 10 % free in between. On a drive
-  under 32 GB, such as a Raspberry Pi's card, 10 % is already under 3 GB, so this one is the only one.
+  under 30 GB, such as a Raspberry Pi's 32 GB card (29.8 GB), 10 % is already under 3 GB, so this one is the only one.
 - **Which drives:** the ones with the system and my home folder, whatever they are, and every other one that stays in the
-  computer: not a stick, a card, a USB or Thunderbolt drive, a mounted disc image or a partition under 8 GB such as `/boot`. Never
+  computer: not a stick, a card, a USB or Thunderbolt drive, a mounted disc image or a partition under 7.5 GB such as `/boot`. Never
   one that cannot be written to, nor a network or cloud mount. A btrfs drive counts once, however often it is mounted; an
   encrypted drive counts as the drive it is on. A drive is named after the folder it is opened at, which has its label; one
   without a label is "Another drive".

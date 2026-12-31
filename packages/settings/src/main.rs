@@ -99,6 +99,7 @@ use theme::Palette;
 use yggdrasil_conf::appearance::Part;
 use yggdrasil_conf::nightlight;
 use yggdrasil_conf::scheme::Scheme;
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::{chrome, focus, theme, winsize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2949,7 +2950,7 @@ impl App {
                 });
             }
             ui::row(ui, pal, false, "Disk", None, |ui| {
-                ui.label(format!("{} free of {}", ui::gib(a.disk_free), ui::gib(a.disk_total)));
+                ui.label(format!("{} free of {}", human_size(a.disk_free), human_size(a.disk_total)));
             });
             ui::row(ui, pal, false, "Kernel", None, |ui| {
                 ui.label(&a.kernel);
@@ -5199,7 +5200,8 @@ impl App {
             ui.add_space(12.0);
             ui::group(ui, pal, Some("Waiting to print"), |ui| {
                 for (i, j) in st.jobs.iter().enumerate() {
-                    ui::row(ui, pal, i == 0, &j.id, Some(&format!("{} · {} bytes, from {}", j.printer, j.size, j.owner)), |ui| {
+                    let size = j.size.parse().map_or_else(|_| j.size.clone(), human_size);
+                    ui::row(ui, pal, i == 0, &j.id, Some(&format!("{} · {size}, from {}", j.printer, j.owner)), |ui| {
                         if ui::quiet(ui, pal, "Cancel").clicked() {
                             todo = Some(Do::Cancel(j.id.clone()));
                         }

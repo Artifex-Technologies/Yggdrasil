@@ -7,6 +7,7 @@
 //! while their tab does.
 //! Ctrl+Shift+Esc opens it, or brings an open one to the front.
 
+mod busy;
 mod connections;
 mod demo;
 mod desk;
@@ -18,6 +19,7 @@ mod net;
 mod nvml;
 mod ollama;
 mod procs;
+mod record;
 mod sensors;
 mod services;
 mod startup;
@@ -30,6 +32,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::theme::{self, Palette};
 use yggdrasil_ui::{chrome, focus, sysicon, table, widgets, winsize};
 
@@ -161,6 +164,8 @@ struct Data {
     /// Who is connected to what (connections.rs), once it was looked at; and whether Linux refused to say.
     links: Option<Vec<connections::Link>>,
     links_refused: bool,
+    /// The record (record.rs), once App history was open.
+    record: Option<record::Kept>,
     /// The processor's temperature, that of the disk whose page is open, and what the disks say of themselves (sensors.rs).
     cpu_temp: Option<f32>,
     disk_temp: Option<(String, f32)>,
@@ -178,6 +183,10 @@ struct Shared {
     gpu_page: AtomicBool,
     /// The disk whose page is open there, or usize::MAX.
     disk_page: AtomicUsize,
+    /// App history shows the record.
+    record_page: AtomicBool,
+    /// The part of the record that App history shows.
+    view: Mutex<record::View>,
     /// When the window last drew a frame (milliseconds after `born`): eframe draws none while the window is minimized or
     /// covered, so the network per process is not read then.
     drawn_ms: AtomicU64,
@@ -193,6 +202,8 @@ impl Shared {
             refresh_now: AtomicBool::new(false),
             gpu_page: AtomicBool::new(matches!(perf, PerfItem::Gpu(_))),
             disk_page: AtomicUsize::new(perf.disk()),
+            record_page: AtomicBool::new(false),
+            view: Default::default(),
             drawn_ms: AtomicU64::new(0),
             born: Instant::now(),
         }
@@ -234,15 +245,18 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
     let apps = desk::Apps::load();
     let me = unsafe { libc::getuid() };
     let mut health_at: Option<Instant> = None;
+    let mut record_at: Option<Instant> = None;
     loop {
         let tab = Tab::from_code(shared.tab.load(Ordering::Relaxed));
         let mut procs = ps.sample();
         // the graphics cards only for the tabs that show them
         let want = match tab {
             // (Processes has a tile for each card)
-            Tab::Processes => gpu::Want { devices: shared.drawn_lately(), procs: true, page: false },
-            Tab::Details => gpu::Want { devices: false, procs: true, page: false },
-            Tab::Performance => gpu::Want { devices: true, procs: false, page: shared.gpu_page.load(Ordering::Relaxed) },
+            Tab::Processes => gpu::Want { devices: shared.drawn_lately(), procs: true, ..Default::default() },
+            Tab::Details => gpu::Want { procs: true, ..Default::default() },
+            Tab::Performance => gpu::Want { devices: true, page: shared.gpu_page.load(Ordering::Relaxed), ..Default::default() },
+            // (the record has its own)
+            Tab::History => gpu::Want { procs: shared.drawn_lately() && !shared.record_page.load(Ordering::Relaxed), ..Default::default() },
             _ => gpu::Want::default(),
         };
         let gsnap = gs.sample(&procs, me, want);
@@ -294,6 +308,15 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
                 tab == Tab::Users && (forced || stale(d.sessions_at, 5)),
             )
         };
+        // (a new minute shows soon after it was written)
+        let kept = (tab == Tab::History && (forced || stale(record_at, 10))).then(|| {
+            let view = *shared.view.lock().unwrap();
+            let before = shared.data.lock().unwrap().record.clone();
+            record::kept(view, before)
+        });
+        if kept.is_some() {
+            record_at = Some(now);
+        }
         let svcs = svc_due.then(services::list);
         let st = st_due.then(startup::list);
         let ses = ses_due.then(|| {
@@ -364,6 +387,9 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
             if let Some(links) = links {
                 (d.links_refused, d.links) = (links.is_none(), links);
             }
+            if kept.is_some() {
+                d.record = kept;
+            }
             if let Some(s) = svcs {
                 d.services = s;
                 d.services_at = Some(now);
@@ -402,21 +428,6 @@ fn mb(bytes: u64) -> String {
         format!("{:.1} GB", m / 1024.0)
     } else {
         format!("{m:.1} MB")
-    }
-}
-
-fn size(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= 1e12 {
-        format!("{:.1} TB", b / 1e12)
-    } else if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
-    } else if b >= 1e6 {
-        format!("{:.1} MB", b / 1e6)
-    } else if b >= 1e3 {
-        format!("{:.0} KB", b / 1e3)
-    } else {
-        format!("{b:.0} B")
     }
 }
 
@@ -696,6 +707,10 @@ enum Act {
         on: bool,
         name: String,
     },
+    /// The record of App history: on or off, how many days it goes back, and its end.
+    Record(bool),
+    RecordDays(u32),
+    DeleteRecord,
 }
 
 /// The Efficiency mode item of a context menu.
@@ -764,13 +779,13 @@ fn uses(cpu: f32, mem: u64, disk: f64, net: Option<f64>, gpu: Option<f32>, gpu_m
     if net.is_some() {
         all += &format!(", network {}", net_text(net));
     }
-    if gpu.is_some() {
-        all += &format!(", GPU {}", gpu_pct(gpu));
-    }
-    if gpu_mem.is_some() {
-        all += &format!(", GPU memory {}", opt_mb(gpu_mem));
-    }
-    all
+    all + &gpu_words(gpu, gpu_mem)
+}
+
+fn gpu_words(gpu: Option<f32>, gpu_mem: Option<u64>) -> String {
+    let share = gpu.map(|_| format!(", GPU {}", gpu_pct(gpu)));
+    let mem = gpu_mem.map(|_| format!(", GPU memory {}", opt_mb(gpu_mem)));
+    [share, mem].into_iter().flatten().collect()
 }
 
 struct Confirm {
@@ -845,6 +860,14 @@ struct App {
     /// An app of App history (its first process), and a line of Users (the account, and an app of theirs).
     sel_hist: Option<u32>,
     sel_user: Option<(u32, Option<u32>)>,
+    /// App history shows the record; None: when it is on.
+    busy_shown: Option<bool>,
+    busy_sort: (Col, bool),
+    sel_busy: Option<String>,
+    /// The part of it that is shown, those before it ("Look closer"), and the chosen moment in it (None: the newest).
+    view: record::View,
+    wider: Vec<record::View>,
+    moment: Option<i64>,
     perf: PerfItem,
     per_core: bool,
     confirm: Option<Confirm>,
@@ -899,6 +922,12 @@ impl App {
             sel_link: None,
             sel_hist: None,
             sel_user: None,
+            busy_shown: None,
+            busy_sort: (Col::Cpu, true),
+            sel_busy: None,
+            view: Default::default(),
+            wider: vec![],
+            moment: None,
             perf,
             per_core: false,
             confirm: None,
@@ -939,7 +968,7 @@ impl App {
             Tab::Processes => self.front(ui, pal, data, acts),
             Tab::Performance => self.performance(ui, pal, data, acts),
             Tab::Connections => self.connections(ui, pal, data),
-            Tab::History => self.history(ui, pal, data),
+            Tab::History => self.history(ui, pal, data, acts),
             Tab::Startup => self.startup(ui, pal, data, acts),
             Tab::Users => self.users(ui, pal, data),
             Tab::Details => self.details(ui, pal, data, acts),
@@ -1035,6 +1064,27 @@ impl App {
                 return;
             }
         }
+        if matches!(act, Act::DeleteRecord) {
+            self.confirm = Some(Confirm {
+                title: "Delete the record?".into(),
+                text: "What was busy until now can no longer be looked up. While the record is on, it begins anew.".into(),
+                act,
+                seen,
+            });
+            return;
+        }
+        if let Act::RecordDays(days) = act {
+            if record::older(&record::folder(), record::now(), days) {
+                let days = busy::days(days);
+                self.confirm = Some(Confirm {
+                    title: format!("Keep only {days}?"),
+                    text: "What was recorded before that is deleted.".into(),
+                    act,
+                    seen,
+                });
+                return;
+            }
+        }
         self.apply(act, &seen);
     }
 
@@ -1076,6 +1126,26 @@ impl App {
                 } else {
                     self.say(format!("Priority set to {}", priority(nice)));
                 }
+                self.refresh();
+            }
+            Act::Record(on) => {
+                let verb = if on { "enable" } else { "disable" };
+                let args = ["--user", verb, "--now", record::UNIT].map(String::from).into();
+                let fail = if on { "The record could not be turned on." } else { "The record could not be turned off." };
+                self.spawn_checked("systemctl", args, fail.into());
+            }
+            Act::RecordDays(days) => {
+                match record::keep_days(days) {
+                    Ok(()) => record::forget(&record::folder(), record::now(), days),
+                    Err(e) => self.say(format!("This could not be saved: {e}")),
+                }
+                self.refresh();
+            }
+            Act::DeleteRecord => {
+                if let Err(e) = record::delete(&record::folder()) {
+                    self.say(format!("The record could not be deleted: {e}"));
+                }
+                self.moment = None;
                 self.refresh();
             }
             Act::Service(s, a) => {
@@ -1257,6 +1327,9 @@ impl eframe::App for App {
         }
 
         let shared = self.shared.clone();
+        if self.made_up {
+            demo::look(&shared);
+        }
         let data = shared.data.lock().unwrap();
         let mut acts: Vec<Act> = vec![];
         // the chosen process ended: its number may be another one's later
@@ -1315,7 +1388,9 @@ impl eframe::App for App {
             let least = match self.tab {
                 Tab::Processes | Tab::Performance => 0.0,
                 Tab::Users => 520.0,
+                Tab::History if self.what_was_busy(&data) => 0.0,
                 Tab::Details => self.detail_columns(&data, ui.available_width()).iter().map(|c| c.width).sum::<f32>() + FLEX_LEAST,
+                Tab::History if data.gpu.per_process => TABLE_LEAST + 150.0,
                 _ => TABLE_LEAST,
             };
             if ui.available_width() < least {
@@ -1365,8 +1440,8 @@ impl eframe::App for App {
                         ("Memory (its own)", mb(p.mem)),
                         ("Threads", p.threads.to_string()),
                         ("Priority", format!("{} (nice {})", priority(p.nice), p.nice)),
-                        ("Read from disk", size(p.read)),
-                        ("Written to disk", size(p.written)),
+                        ("Read from disk", human_size(p.read)),
+                        ("Written to disk", human_size(p.written)),
                     ]
                     .into_iter()
                     .chain(
@@ -1383,7 +1458,7 @@ impl eframe::App for App {
                                 let share = if g.engine.is_empty() {
                                     "holds a graphics card".to_string()
                                 } else {
-                                    format!("{:.1}% ({})", g.util, g.engine)
+                                    format!("{} ({})", gpu_pct(g.util), g.engine)
                                 };
                                 [
                                     ("Graphics", share),
@@ -1597,7 +1672,7 @@ fn above(procs: &[Proc], pid: u32) -> impl Iterator<Item = u32> + '_ {
 }
 
 fn gpu_util(p: &Proc) -> Option<f32> {
-    p.gpu.as_ref().map(|g| g.util)
+    p.gpu.as_ref().and_then(|g| g.util)
 }
 
 fn gpu_engine(p: &Proc) -> &str {
@@ -2196,21 +2271,24 @@ impl App {
         }
     }
 
-    fn history(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data) {
-        ui.label(
-            RichText::new(
-                "What each app and your background programs have used since they started (Linux keeps nothing once a program closes).",
-            )
-            .color(pal.dim),
-        );
+    fn since_start(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data) {
+        let mut words = "What each app and your background programs have used since they started.".to_string();
+        if data.gpu.per_process {
+            words += " GPU and GPU memory: what they use now.";
+        }
+        ui.label(RichText::new(words).color(pal.dim));
         ui.add_space(6.0);
-        let cols = [
+        let mut cols = vec![
             c(Col::Name, "Name", 0.0, false),
             c(Col::Started, "Running for", 120.0, true),
             c(Col::CpuTime, "CPU time", 110.0, true),
             c(Col::Read, "Read from disk", 130.0, true),
             c(Col::Written, "Written to disk", 130.0, true),
         ];
+        if data.gpu.per_process {
+            cols.extend([c(Col::Gpu, "GPU", 70.0, true), c(Col::GpuMem, "GPU memory", 110.0, true)]);
+        }
+        let vram: u64 = data.gpu.devices.iter().filter_map(|d| d.dedicated_total).sum();
         header(ui, pal, &cols, Some(&mut self.hist_sort));
         let mut gs: Vec<&Group> = data.groups.iter().filter(|g| g.kind() != Kind::System && self.matches(&g.name)).collect();
         sort_groups(&mut gs, self.hist_sort);
@@ -2238,11 +2316,17 @@ impl App {
                 cell_text(ui, pal, cells[0], &label, false, None);
                 cell_text(ui, pal, cells[1], &duration(data.sys.uptime - g.started), true, None);
                 cell_text(ui, pal, cells[2], &duration(g.cpu_time), true, None);
-                cell_text(ui, pal, cells[3], &size(g.read), true, None);
-                cell_text(ui, pal, cells[4], &size(g.written), true, None);
+                cell_text(ui, pal, cells[3], &human_size(g.read), true, None);
+                cell_text(ui, pal, cells[4], &human_size(g.written), true, None);
+                gpu_cells(ui, pal, &cols, &cells, 5, (g.gpu, "", g.gpu_mem, None), vram, None);
                 table::said(resp, &label, at == Some(i), None, || {
                     let (runs, cpu) = (duration(data.sys.uptime - g.started), duration(g.cpu_time));
-                    format!("Running for {runs}, CPU time {cpu}, {} read from disk, {} written", size(g.read), size(g.written))
+                    let used = format!(
+                        "Running for {runs}, CPU time {cpu}, {} read from disk, {} written",
+                        human_size(g.read),
+                        human_size(g.written)
+                    );
+                    used + &gpu_words(g.gpu, g.gpu_mem)
                 });
                 if resp.clicked() {
                     self.sel_hist = Some(g.root);
@@ -2660,15 +2744,6 @@ fn live_and_fixed(ui: &mut egui::Ui, pal: &Palette, id: &str, most: usize, live:
     }
 }
 
-/// Cache sizes count in 1024s, as processor makers and Windows give them.
-fn cache(bytes: u64) -> String {
-    if bytes >= 1 << 20 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
-    } else {
-        format!("{} KB", bytes / 1024)
-    }
-}
-
 /// PCIe generation and lanes: "PCIe 3.0 x16".
 fn pcie(link: (u32, u32)) -> String {
     format!("PCIe {}.0 x{}", link.0, link.1)
@@ -3046,9 +3121,9 @@ impl App {
                     ("Cores", ci.cores.to_string()),
                     ("Logical processors", ci.logical.to_string()),
                     ("Virtualization", if ci.virtualization { "Supported".into() } else { "Not supported".into() }),
-                    ("L1 cache", cache(ci.l1)),
-                    ("L2 cache", cache(ci.l2)),
-                    ("L3 cache", cache(ci.l3)),
+                    ("L1 cache", human_size(ci.l1)),
+                    ("L2 cache", human_size(ci.l2)),
+                    ("L3 cache", human_size(ci.l3)),
                 ];
                 live_and_fixed(ui, pal, "cpu", 2, &live, &fixed);
             }
@@ -3121,13 +3196,13 @@ impl App {
                     ("Read speed", rate(d.read_rate), true),
                     ("Write speed", rate(d.write_rate), true),
                 ];
-                let mut fixed = vec![("Capacity", size(d.size)), ("Type", d.kind.clone())];
+                let mut fixed = vec![("Capacity", human_size(d.size)), ("Type", d.kind.clone())];
                 let own = data.disk_temp.as_ref().filter(|(name, _)| *name == d.name).map(|(_, t)| *t);
                 fixed.extend(own.or(health.and_then(|h| h.temp)).map(|t| ("Temperature", degrees(t))));
                 if let Some(h) = health {
                     fixed.push(("Health", if h.wrong.is_empty() { "Good" } else { "Problem" }.into()));
                     fixed.extend(h.used.map(|u| ("Rated life used", format!("{u}%"))));
-                    fixed.extend(h.written.map(|w| ("Written so far", size(w))));
+                    fixed.extend(h.written.map(|w| ("Written so far", human_size(w))));
                     fixed.extend(h.bad_sectors.map(|n| ("Bad sectors", n.to_string())));
                     fixed.extend(h.hours.map(|n| ("Powered on for", powered(n))));
                 }
@@ -3211,6 +3286,9 @@ fn start_tab(args: &[String]) -> Tab {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--record") {
+        record::run();
+    }
     let tab = start_tab(&args);
     let perf = if args.windows(2).any(|w| w[0] == "--tab" && w[1].eq_ignore_ascii_case("gpu")) { PerfItem::Gpu(0) } else { PerfItem::Cpu };
     let made_up = args.iter().any(|a| a == "--demo");
@@ -3255,8 +3333,6 @@ mod tests {
         assert_eq!(priority(0), "Normal");
         assert_eq!(priority(-5), "High");
         assert_eq!(priority(19), "Low");
-        assert_eq!(size(1_500_000_000), "1.5 GB");
-        assert_eq!((cache(512 * 1024), cache(16 << 20)), ("512 KB".to_string(), "16.0 MB".to_string()));
     }
 
     /// "Suspended" as the Status cell draws it reads on the row it is on, selected or not (YGG-503).

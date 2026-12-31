@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use crate::archive::{self, ExtractSpec, Out, Put};
 use crate::fileops::{self, Progress};
 use crate::hidden;
+use crate::listing::human_size;
 
 /// The most a file may unpack to when it is opened from inside an archive: more is refused before anything is unpacked, unless
 /// the person allowed this one. Extract has the file guard's own limits.
@@ -23,7 +24,7 @@ fn not_too_large(size: u64, x: &ExtractSpec) -> Result<(), String> {
     if size > OPEN_LIMIT && !x.allow_large {
         return Err(format!(
             "it unpacks to {}, too large to open from inside the archive (Extract checks it and unpacks it)",
-            archive::binary_size(size)
+            human_size(size)
         ));
     }
     Ok(())
@@ -298,13 +299,13 @@ mod tests {
         let big = s.0.join("big.zip");
         fs::write(&big, zip_claiming("huge.bin", b"hello", 1 << 30)).unwrap();
         let e = open(&s.0, None, &big, "huge.bin").unwrap_err();
-        assert_eq!(e, "it unpacks to 1 GiB, too large to open from inside the archive (Extract checks it and unpacks it)");
+        assert_eq!(e, "it unpacks to 1.0 GB, too large to open from inside the archive (Extract checks it and unpacks it)");
         assert!(!s.0.join("open").exists(), "nothing was unpacked");
         // what comes out is larger than the listing says; Allow lets it through
         let huge = "#!/bin/sh\n[ \"$1\" = extract ] || exit 9\nfor last; do :; done\nmkdir \"$last\" && truncate -s 300M \"$last/a\"\necho \"{\\\"files\\\":[{\\\"path\\\":\\\"$last/a\\\"}],\\\"refused\\\":null}\"\n";
         let (guard, a) = (script(&s.0, "huge", huge), zip(&s.0, "a.zip", "a", "a"));
         let e = open(&s.0, Some(&guard), &a, "a").unwrap_err();
-        assert!(e.starts_with("it unpacks to 300 MiB, too large"), "{e}");
+        assert!(e.starts_with("it unpacks to 300 MB, too large"), "{e}");
         let mine = s.0.join("open").join(std::process::id().to_string());
         assert_eq!(names(&mine), [""; 0]);
         let x = ExtractSpec { allow_large: true, ..spec(&a, &["a"], Put::Open, &s.0.join("open")) };

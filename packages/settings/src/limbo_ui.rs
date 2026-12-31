@@ -15,6 +15,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::theme::Palette;
 
 use crate::icons::Icon;
@@ -208,16 +209,9 @@ pub fn parse(json: &str) -> Option<Shown> {
     Some(Shown::Ready { status, instances, licenses })
 }
 
-/// Bytes as people read them (GB with one decimal from 1 GB on).
+/// Limbo's sizes, which are signed numbers there.
 pub fn size(b: i64) -> String {
-    let b = b.max(0) as f64;
-    if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
-    } else if b >= 1e6 {
-        format!("{:.0} MB", b / 1e6)
-    } else {
-        format!("{:.0} kB", b / 1e3)
-    }
+    human_size(b.max(0) as u64)
 }
 
 /// Memory as it is sold: 4096 MB is "4 GB".
@@ -285,7 +279,7 @@ pub fn defaults_args(cpus: i64, mem: i64) -> Result<Vec<String>, String> {
         return Err("Processors: 0 to 64".into());
     }
     if mem != 0 && !(512..=1 << 20).contains(&mem) {
-        return Err("Memory: 0, or 512 MiB or more".into());
+        return Err("Memory: 0, or 512 MB or more".into());
     }
     Ok(vec!["settings".into(), "defaults".into(), cpus.to_string(), mem.to_string()])
 }
@@ -669,12 +663,12 @@ impl Panel {
             });
             // a new guest's processors and memory when its description names none (YGG-139), root's: with the password
             let (mut cpus, mut mem) = self.defaults.unwrap_or((status.default_cpus, status.default_memory_mb));
-            let sub = "For a guest whose description names none. 0 is Limbo's own: 2 processors, 4096 MiB";
+            let sub = "For a guest whose description names none. 0 is Limbo's own: 2 processors, 4096 MB";
             ui::row(ui, pal, false, "New guests get", Some(sub), |ui| {
                 ui.add_enabled_ui(!self.busy, |ui| {
                     ui.add(egui::DragValue::new(&mut cpus).range(0..=64).suffix(" processors"))
                         .accessible_name("Processors of a new guest");
-                    ui.add(egui::DragValue::new(&mut mem).range(0..=1 << 20).speed(64).suffix(" MiB"))
+                    ui.add(egui::DragValue::new(&mut mem).range(0..=1 << 20).speed(64).suffix(" MB"))
                         .accessible_name("Memory of a new guest");
                     let changed = (cpus, mem) != (status.default_cpus, status.default_memory_mb);
                     match defaults_args(cpus, mem) {
@@ -1589,9 +1583,10 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!(size(21474836480), "21.5 GB");
-        assert_eq!(size(52428800), "52 MB");
-        assert_eq!(size(4096), "4 kB");
+        assert_eq!(size(21474836480), "20.0 GB");
+        assert_eq!(size(52428800), "50.0 MB");
+        assert_eq!(size(4096), "4.0 KB");
+        assert_eq!(size(-1), "0 B");
         assert_eq!(memory(4096), "4 GB");
         assert_eq!(memory(1536), "1.5 GB");
         assert_eq!(memory(512), "512 MB");

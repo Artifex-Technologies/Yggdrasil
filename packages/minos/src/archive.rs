@@ -34,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::fileops::{self, Progress};
 use crate::flush::Drive;
 use crate::hidden::{self, Draft};
+use crate::listing::human_size;
 use crate::listing::Entry;
 
 /// Extensions treated as archives. Office files (docx, xlsx) are zip inside but are documents to
@@ -678,21 +679,6 @@ pub struct Refusal {
     pub listed: Option<u64>,
 }
 
-/// A size in 1024-based units, labelled so: "512 MiB", "7.2 GiB", "900 KiB", "12 bytes".
-pub fn binary_size(b: u64) -> String {
-    const UNITS: [&str; 5] = ["bytes", "KiB", "MiB", "GiB", "TiB"];
-    let (mut v, mut u) = (b as f64, 0);
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        return format!("{b} bytes");
-    }
-    let n = format!("{v:.1}");
-    format!("{} {}", n.strip_suffix(".0").unwrap_or(&n), UNITS[u])
-}
-
 impl Refusal {
     /// The refusal in the guard's document, when it holds one.
     fn from_json(v: &serde_json::Value, listed: Option<u64>) -> Option<Self> {
@@ -718,10 +704,10 @@ impl Refusal {
     /// never shown as a size; Minos's own total from the listing is, when it has one and it is over the limit.
     pub fn plain(&self) -> String {
         let why = self.why.trim_end_matches('.');
-        let max = binary_size(self.max);
+        let max = human_size(self.max);
         match (self.kind.as_str(), self.limit.as_deref()) {
             ("bomb", Some("size")) => match self.listed.filter(|&t| t > self.max) {
-                Some(t) => format!("This archive unpacks to {}, over the {max} limit", binary_size(t)),
+                Some(t) => format!("This archive unpacks to {}, over the {max} limit", human_size(t)),
                 None => format!("This archive is over the {max} limit"),
             },
             ("bomb", Some("file-size")) => format!("One file in this archive is over the {max} limit"),
@@ -946,9 +932,9 @@ fn fits(need: u64, free: Option<u64>, dest: &Path) -> Result<(), String> {
     match free {
         Some(free) if need > free => Err(format!(
             "Not enough free space: it unpacks to {}, and {} has {} free. {MAKE_ROOM}",
-            binary_size(need),
+            human_size(need),
             dest.display(),
-            binary_size(free)
+            human_size(free)
         )),
         _ => Ok(()),
     }
@@ -1482,7 +1468,7 @@ pub(crate) mod tests {
         let r = prog.refused.lock().unwrap().take().expect("the refusal");
         assert!(r.can_allow());
         assert_eq!((r.kind.as_str(), r.limit.as_deref(), r.value, r.max), ("bomb", Some("size"), 7_730_941_133, 536_870_912));
-        assert_eq!(r.plain(), "This archive is over the 512 MiB limit", "no listing here, and the guard's value is no size");
+        assert_eq!(r.plain(), "This archive is over the 512 MB limit", "no listing here, and the guard's value is no size");
         assert!(!dest.exists(), "nothing left behind, not even the folder it made");
         assert!(!std::fs::read_to_string(t.join("calls")).unwrap().contains("--allow-large"));
         // allowed: the same extraction again, with the flag
@@ -1650,28 +1636,21 @@ pub(crate) mod tests {
             why: "w".into(),
             listed,
         };
-        assert_eq!(r("size", 537_001_984, 512 << 20, None).plain(), "This archive is over the 512 MiB limit");
-        assert_eq!(
-            r("size", 537_001_984, 512 << 20, Some(7_730_941_133)).plain(),
-            "This archive unpacks to 7.2 GiB, over the 512 MiB limit"
-        );
+        assert_eq!(r("size", 537_001_984, 512 << 20, None).plain(), "This archive is over the 512 MB limit");
+        assert_eq!(r("size", 537_001_984, 512 << 20, Some(7_730_941_133)).plain(), "This archive unpacks to 7.2 GB, over the 512 MB limit");
         // a listing that says less than the limit (a header that lies) is not shown
-        assert_eq!(r("size", 537_001_984, 512 << 20, Some(1 << 20)).plain(), "This archive is over the 512 MiB limit");
-        assert_eq!(r("file-size", 300 << 20, 256 << 20, None).plain(), "One file in this archive is over the 256 MiB limit");
+        assert_eq!(r("size", 537_001_984, 512 << 20, Some(1 << 20)).plain(), "This archive is over the 512 MB limit");
+        assert_eq!(r("file-size", 300 << 20, 256 << 20, None).plain(), "One file in this archive is over the 256 MB limit");
         assert!(r("file-size", 300 << 20, 256 << 20, None).can_allow());
         assert_eq!(r("ratio", 101, 100, None).plain(), "This archive unpacks to more than 100 times its own size");
         assert_eq!(r("entries", 10_001, 10_000, None).plain(), "This archive holds more than the 10000 files and folders allowed");
-        assert_eq!(
-            [binary_size(12), binary_size(900 << 10), binary_size(512 << 20), binary_size(1 << 30), binary_size(1536 << 20)],
-            ["12 bytes", "900 KiB", "512 MiB", "1 GiB", "1.5 GiB"]
-        );
     }
 
     #[test]
     fn an_allowed_run_that_does_not_fit_is_refused_before_it_starts() {
         let d = Path::new("/x");
         let e = fits(10 << 30, Some(5 << 30), d).unwrap_err();
-        assert!(e.contains("it unpacks to 10 GiB, and /x has 5 GiB free. Free some space on that disk"), "{e}");
+        assert!(e.contains("it unpacks to 10.0 GB, and /x has 5.0 GB free. Free some space on that disk"), "{e}");
         assert!(fits(5 << 30, Some(5 << 30), d).is_ok());
         assert!(fits(0, Some(0), d).is_ok(), "an unknown total goes ahead");
         assert!(fits(1, None, d).is_ok(), "so does an unreadable filesystem");

@@ -193,20 +193,7 @@ pub fn used_fraction(total: u64, free: u64) -> f32 {
     }
 }
 
-pub fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut v = bytes as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", UNITS[u])
-    }
-}
+pub use yggdrasil_conf::size::human_size;
 
 #[cfg(test)]
 mod tests {
@@ -291,11 +278,5 @@ mod tests {
         assert!((used_fraction(100, 8) - 0.92).abs() < 1e-6);
         assert_eq!(used_fraction(0, 0), 0.0);
         assert_eq!(used_fraction(100, 500), 0.0);
-    }
-
-    #[test]
-    fn sizes() {
-        assert_eq!(human_size(10), "10 B");
-        assert_eq!(human_size(1536), "1.5 KB");
     }
 }

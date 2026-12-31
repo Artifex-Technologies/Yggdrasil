@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 use eframe::egui::{self, vec2, RichText};
+use yggdrasil_conf::size::human_size;
 use yggdrasil_report::{Made, Mail, Request, Support, AREAS, WHAT_IT_HOLDS};
 
 use crate::theme::Palette;
@@ -158,7 +159,7 @@ impl ReportUi {
         };
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         ui.label(RichText::new("Your report is ready").strong().size(16.0));
-        ui.label(format!("Saved as {name} in {folder} ({}).", kib(size)));
+        ui.label(format!("Saved as {name} in {folder} ({}).", human_size(size)));
         ui.add_space(8.0);
         let email = self.support.as_ref().and_then(|s| s.email.clone());
         let github = self.support.as_ref().and_then(|s| s.github.clone());
@@ -237,14 +238,6 @@ fn copy_line(ui: &mut egui::Ui, pal: &Palette, title: &str, value: &str) {
             ui.ctx().copy_text(value.to_string());
         }
     });
-}
-
-fn kib(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / 1048576.0)
-    } else {
-        format!("{} KB", bytes.div_ceil(1024))
-    }
 }
 
 /// The screenshots of the last day (Pictures/Screenshots, where Print Screen saves them), newest first, at most six; none ticked.

@@ -24,7 +24,7 @@ use crate::way::way;
 use crate::Stopped;
 
 /// A file is big from here on: it takes this much room.
-pub const BIG: u64 = if cfg!(test) { 50_000 } else { 1_000_000_000 };
+pub const BIG: u64 = if cfg!(test) { 50_000 } else { 1 << 30 };
 /// Disc images and the disks of virtual machines are offered when nothing changed in them for this long, other files after
 /// [`crate::OLD_DAYS`].
 pub const IMAGE_DAYS: i64 = 7;

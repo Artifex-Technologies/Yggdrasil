@@ -7,6 +7,7 @@ use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, Str
 use install_system::conf::Loader;
 use install_system::esp;
 use install_system::plan::BOOT_ROLE;
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::focus;
 use yggdrasil_ui::theme::Palette;
 
@@ -338,7 +339,7 @@ impl Manual {
                 out.push(format!(
                     "Delete {} ({}{})",
                     p.path,
-                    size_text(p.size),
+                    human_size(p.size),
                     if p.label.is_empty() { String::new() } else { format!(", {}", p.label) }
                 ));
             }
@@ -347,7 +348,7 @@ impl Manual {
             let u = self.use_of(&s.key()).filter(|u| !u.mount.is_empty());
             let Some(u) = u else {
                 if let Seg::New(n) = &s {
-                    out.push(format!("new {} partition, not used", size_text(n.size)));
+                    out.push(format!("new {} partition, not used", human_size(n.size)));
                 }
                 continue;
             };
@@ -357,7 +358,7 @@ impl Manual {
             };
             let name = match &s {
                 Seg::Existing(p) => p.path.clone(),
-                Seg::New(_) => format!("new {} partition", size_text(s.size())),
+                Seg::New(_) => format!("new {} partition", human_size(s.size())),
                 Seg::Free { .. } => continue,
             };
             out.push(format!("{} as {}, {}", name, u.mount, what));
@@ -697,10 +698,10 @@ fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Opti
     let room = install_system::ntfs::room(&used, i128::from(disk_size), (i128::from(c.start), i128::from(c.size)), n.smallest());
     let (least, most) = (needs.div_ceil(GB) * GB, room.most.max(0) as u64 / GB * GB);
     if most < least {
-        let can = if room.most > 0 { format!("can give at most {}", size_text(room.most as u64)) } else { "has no room to give".into() };
+        let can = if room.most > 0 { format!("can give at most {}", human_size(room.most as u64)) } else { "has no room to give".into() };
         return too_small(Some(format!(
             "Windows' C: {can}: Windows uses {} of it and keeps 20 GB or a tenth of it free",
-            size_text(n.used.max(0) as u64)
+            human_size(n.used.max(0) as u64)
         )));
     }
     let size = wanted.unwrap_or((most / 2).max(least)).clamp(least, most) / GB * GB;
@@ -714,13 +715,13 @@ fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Opti
 /// Summary use ("Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk at
 /// its next start").
 pub fn shrink_line(os: &str, from: u64, to: u64, size: u64) -> String {
-    format!("{}, {os} goes into the {} made; {CHECKS_ITS_DISK}", shrinks(from, to), size_text(size))
+    format!("{}, {os} goes into the {} made; {CHECKS_ITS_DISK}", shrinks(from, to), human_size(size))
 }
 
 const CHECKS_ITS_DISK: &str = "Windows checks its disk at its next start";
 
 fn shrinks(from: u64, to: u64) -> String {
-    format!("Windows' C: shrinks from {} to {}", size_text(from), size_text(to))
+    format!("Windows' C: shrinks from {} to {}", human_size(from), human_size(to))
 }
 
 /// The same for a shrink chosen among the partitions (YGG-314), where what goes into the room made is chosen too.
@@ -758,7 +759,7 @@ fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: 
         }
         return false;
     };
-    let uses = size_text(n.used.max(0) as u64);
+    let uses = human_size(n.used.max(0) as u64);
     let range = match (&n.refused, m.shrink_range(c, n.smallest().max(0) as u64)) {
         (None, Some(range)) => range,
         (refused, _) => {
@@ -788,12 +789,8 @@ fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: 
         m.shrink_to(c, gib);
     }
     ui.label(
-        RichText::new(format!(
-            "From {} to {}. It uses {uses}, and keeps 20 GB or a tenth of it free.",
-            size_text(range.start() * GB),
-            size_text(range.end() * GB)
-        ))
-        .color(pal.dim),
+        RichText::new(format!("From {} GB to {} GB. It uses {uses}, and keeps 20 GB or a tenth of it free.", range.start(), range.end()))
+            .color(pal.dim),
     );
     ui.add(egui::Label::new(line).wrap());
     if ui.button("Leave Windows as large as it is").clicked() {
@@ -809,14 +806,14 @@ fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: 
 pub fn beside_line(os: &str, size: u64, after: bool) -> String {
     format!(
         "{os} goes into the {} of free space {} Windows; Windows and its files are kept",
-        size_text(size),
+        human_size(size),
         if after { "after" } else { "before" }
     )
 }
 
 /// Why Next waits when the disk has too little free space beside Windows.
 pub fn too_small_line(needs: u64) -> String {
-    format!("Installing beside Windows needs {} of free space: make room in Windows first", size_text(needs))
+    format!("Installing beside Windows needs {} of free space: make room in Windows first", whole_gb(needs))
 }
 
 /// How to make room in Windows first (YGG-274): on the Disk page when the chosen disk holds Windows and has too little free
@@ -846,12 +843,12 @@ fn room_hint(lead: &str, needs: u64, largest: u64, open: &str) -> String {
     let has = if largest == 0 {
         "This disk has no free space".to_string()
     } else {
-        format!("The largest free space on this disk is {}", size_text(largest))
+        format!("The largest free space on this disk is {}", human_size(largest))
     };
     format!(
         "{lead}. {has}, and installing beside Windows needs {} in one piece. {open} Disk Management, right-click C:, choose \
          Shrink Volume and enter at least {} MB. Start from this USB stick again afterwards.",
-        size_text(needs),
+        whole_gb(needs),
         needs.div_ceil(MIB)
     )
 }
@@ -862,15 +859,10 @@ fn sentence(m: String) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// A size in words, of a disk or a partition, in the GB that Windows and Minos count in (1024 MB each).
-pub fn size_text(b: u64) -> String {
-    if b >= 1000 * GB {
-        format!("{:.1} TB", b as f64 / (1024.0 * GB as f64))
-    } else if b >= GB {
-        format!("{:.0} GB", b as f64 / GB as f64)
-    } else {
-        format!("{} MB", b / MIB)
-    }
+/// A size somebody chooses, or the least one that will do, in whole GB as the sliders and fields count (a size that is only
+/// shown: `human_size`).
+pub fn whole_gb(b: u64) -> String {
+    format!("{} GB", b.div_ceil(GB))
 }
 
 fn fs_name(f: &str) -> &str {
@@ -940,7 +932,7 @@ fn holds(p: &Part) -> Holds {
         "ntfs" if p.recovery.is_none() && (named_recovery(p) || (label.is_empty() && p.size < 2 * GB)) => Holds::Short("Recovery"),
         // the 16 MB reserved partition Windows makes, BIOS boot partitions: no file system, small
         "" if p.size < GB => Holds::Nothing,
-        "" => Holds::Named(format!("unknown data ({})", size_text(p.size)), p.size),
+        "" => Holds::Named(format!("unknown data ({})", human_size(p.size)), p.size),
         fs => {
             let name = if !label.is_empty() {
                 label
@@ -955,7 +947,7 @@ fn holds(p: &Part) -> Holds {
                     other => other,
                 }
             };
-            Holds::Named(format!("{name} ({} {})", fs_known_as(fs), size_text(p.size)), p.size)
+            Holds::Named(format!("{name} ({} {})", fs_known_as(fs), human_size(p.size)), p.size)
         }
     }
 }
@@ -1119,9 +1111,9 @@ fn editor(
     let pieces: Vec<String> = segs
         .iter()
         .map(|s| match s {
-            Seg::Existing(p) => format!("{}, {}, {}", p.path, content(p), size_text(p.size)),
-            Seg::New(n) => format!("new partition, {}", size_text(n.size)),
-            Seg::Free { size, .. } => format!("free space, {}", size_text(*size)),
+            Seg::Existing(p) => format!("{}, {}, {}", p.path, content(p), human_size(p.size)),
+            Seg::New(n) => format!("new partition, {}", human_size(n.size)),
+            Seg::Free { size, .. } => format!("free space, {}", human_size(*size)),
         })
         .collect();
     crate::readers::picture(&drawn, "The disk from start to end", &pieces.join("; "));
@@ -1164,7 +1156,7 @@ fn editor(
             let (what, size, sub) = match s {
                 Seg::Existing(p) => {
                     let more = match shrunk.filter(|(c, _)| c.path == p.path) {
-                        Some((c, _)) => format!(" · shrunk from {}", size_text(c.size)),
+                        Some((c, _)) => format!(" · shrunk from {}", human_size(c.size)),
                         None if p.mounted => " · in use".into(),
                         None => String::new(),
                     };
@@ -1173,7 +1165,7 @@ fn editor(
                 Seg::New(n) => ("New partition".to_string(), n.size, "made when installing".to_string()),
                 Seg::Free { size, .. } => ("Free space".to_string(), *size, "select to make a partition here".to_string()),
             };
-            let title = format!("{what}   {}", size_text(size));
+            let title = format!("{what}   {}", human_size(size));
             let role = m
                 .use_of(&key)
                 .filter(|u| !u.mount.is_empty())
@@ -1182,7 +1174,7 @@ fn editor(
             let on = m.selected.as_deref() == Some(&key);
             let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
             let resp = ui.interact(r, row(&key), Sense::click());
-            crate::readers::item(&resp, &format!("{what}, {}", size_text(size)), on);
+            crate::readers::item(&resp, &format!("{what}, {}", human_size(size)), on);
             crate::readers::describe(&resp, &if role.is_empty() { sub.clone() } else { format!("{sub}, {role}") });
             if on {
                 ui.painter().rect_filled(r, 6.0, pal.select);
@@ -1259,7 +1251,7 @@ fn editor(
         }
         Some(Seg::New(n)) => {
             let key = format!("new:{}", n.id);
-            ui.label(RichText::new(format!("New {} partition", size_text(n.size))).strong());
+            ui.label(RichText::new(format!("New {} partition", human_size(n.size))).strong());
             let cur = m.use_of(&key).cloned().unwrap_or(Use { mount: String::new(), format: None });
             let (mut mount, mut fs) = (cur.mount.clone(), cur.format.clone().unwrap_or_default());
             use_choice(ui, &format!("use-{key}"), &mut mount, &mut fs, true, loader);
@@ -1560,7 +1552,7 @@ mod tests {
         // its steps once: the reason gives the Fast Startup ones, making room in Windows the rest
         let panel = refused_hint(&why, 30 * GB, 5 * GB);
         assert_eq!(panel.matches("turn off Fast Startup").count(), 1, "{panel}");
-        assert!(panel.contains(". Or make room in Windows yourself. The largest free space on this disk is 5 GB"), "{panel}");
+        assert!(panel.contains(". Or make room in Windows yourself. The largest free space on this disk is 5.0 GB"), "{panel}");
         assert!(
             panel.ends_with(
                 "After those steps, open Disk Management, right-click C:, choose Shrink Volume and enter at least \
@@ -1576,7 +1568,7 @@ mod tests {
         assert_eq!(why, "Windows' C: has no room to give: Windows uses 460 GB of it and keeps 20 GB or a tenth of it free");
         let tight = Ntfs { used: 440 * GB as i128, min: 430 * GB as i128, ..fine.clone() };
         let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(tight), 30 * GB, None, Loader::Grub) else { panic!() };
-        assert_eq!(why, "Windows' C: can give at most 9 GB: Windows uses 440 GB of it and keeps 20 GB or a tenth of it free");
+        assert_eq!(why, "Windows' C: can give at most 9.1 GB: Windows uses 440 GB of it and keeps 20 GB or a tenth of it free");
         // BitLocker: nothing to read, the steps in Windows instead
         let mut bitlocker = read(fine.clone());
         bitlocker[1].fstype = "BitLocker".into();
@@ -1656,7 +1648,7 @@ mod tests {
         );
         assert!(hint.contains("enter at least 30720 MB"), "{hint}");
         assert!(make_room_hint(40 << 30, 3 << 30)
-            .contains("The largest free space on this disk is 3 GB, and installing beside Windows needs 40 GB"));
+            .contains("The largest free space on this disk is 3.0 GB, and installing beside Windows needs 40 GB"));
     }
 
     #[test]

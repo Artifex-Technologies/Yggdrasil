@@ -650,7 +650,7 @@ afterwards would not have been checked.
 Each opening has a new folder of its own (`~/.cache/yggdrasil/minos-open/PID/N`), so it is always the file out of this archive
 that opens and never one of the same name out of another (YGG-534). The copy can only be read and nothing can be saved beside
 it, so a program that is asked to save offers another place; the status line says "readme.txt is a read-only copy out of a.zip:
-to keep changes, save them as a file of your own". A file that unpacks to more than 256 MiB is not opened from inside the
+to keep changes, save them as a file of your own". A file that unpacks to more than 256 MB is not opened from inside the
 archive (Extract is there for it). The size is the one in the archive's listing; for a .gz that is only its last four bytes, which
 can be anything, so there the guard counts what comes out. The copies of a Minos that has ended are removed the next time something is opened out of an
 archive. One that somebody changed all the same is kept: Minos writes down what it put into the folder (`N.was` beside it: the
@@ -694,12 +694,12 @@ The tests of both, and of the refusals below, use what the older and the newer `
 
 **When Heimdall's file guard refuses an archive** (YGG-367), a pop-up in the middle of the window names the archive and the
 reason in plain words, from the fields of the guard's `extract --json` document (`kind`, `limit`, `value`, `max`, `allowable`):
-"This archive is over the 512 MiB limit" (the guard's `value` is where it stopped counting, never shown as a size; when
-Minos's own listing gives the total, and it is no compressed tar, "This archive unpacks to 7.2 GiB, over the 512 MiB limit"),
-"One file in this archive is over the 256 MiB limit" (`file-size`), "This archive unpacks to more than 100 times its own
-size", "This archive holds more than the 10000 files and folders allowed" (`entries`, for a tar and a ZIP alike). Sizes are
-1024-based and labelled MiB and GiB. Only a refusal of `kind` "bomb" with a `limit` and `allowable` true has **Allow**
-and **Don't allow**: Allow runs that one extraction again with `--allow-large` (or opens that one file, also over the 256 MiB
+"This archive is over the 512 MB limit" (the guard's `value` is where it stopped counting, never shown as a size; when
+Minos's own listing gives the total, and it is no compressed tar, "This archive unpacks to 7.2 GB, over the 512 MB limit"),
+"One file in this archive is over the 256 MB limit" (`file-size`), "This archive unpacks to more than 100 times its own
+size", "This archive holds more than the 10000 files and folders allowed" (`entries`, for a tar and a ZIP alike). (What the
+guard says in its own words keeps its MiB and GiB.) Only a refusal of `kind` "bomb" with a `limit` and `allowable` true has **Allow**
+and **Don't allow**: Allow runs that one extraction again with `--allow-large` (or opens that one file, also over the 256 MB
 for opening; the guard still checks every file, and refuses
 again, with only OK, when the caps stop it; an archive already known to be over those caps, such as a ZIP of more than 100,000
 entries, has only OK from the start); before that run Minos compares the listing's total with the free space on the

@@ -227,7 +227,7 @@ impl Model {
         let id = self.next_id;
         let line = req.line(id);
         if line.len() > proto::MAX_REQUEST {
-            self.notice = Some("That is too long to send to Sarina: a message may be at most 1 MiB.".into());
+            self.notice = Some("That is too long to send to Sarina: a message may be at most 1 MB.".into());
             return false;
         }
         self.next_id += 1;
@@ -388,7 +388,7 @@ impl Model {
         }
         let Some((path, version, text)) = self.vault.save() else { return };
         if text.len() > proto::MAX_NOTE || !self.ask(Req::NoteSave { path: path.clone(), version, text }, Pending::NoteSave(path.clone())) {
-            let message = "it is too long: a note may be at most 512 KiB".into();
+            let message = "it is too long: a note may be at most 512 KB".into();
             self.vault.saved(&path, Err(WireError { code: "too_large".into(), message }));
         }
     }
@@ -915,7 +915,7 @@ impl Model {
 
 /// The notice after an event too long for the window was skipped.
 pub const OVERLONG: &str =
-    "Sarina sent something too long for this window (over 16 MiB), so it was skipped and the conversation read again.";
+    "Sarina sent something too long for this window (over 16 MB), so it was skipped and the conversation read again.";
 
 /// The note after a gap in the events.
 const MISSED: &str = "Part of the run was missed while the window was away; the conversation was read again.";

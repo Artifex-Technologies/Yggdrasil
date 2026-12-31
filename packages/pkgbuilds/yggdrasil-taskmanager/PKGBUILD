@@ -33,4 +33,7 @@ package() {
   install -Dm644 "$_src/yggdrasil-taskmanager.desktop" "$pkgdir/usr/share/applications/yggdrasil-taskmanager.desktop"
   # the icon for icon themes that are not Liki (Liki draws the same glyph from packages/liki)
   install -Dm644 "$_src/yggdrasil-taskmanager.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/yggdrasil-taskmanager.svg"
+  # App history's record: a user service, off until it is switched on there
+  install -Dm644 "$_src/systemd/yggdrasil-taskmanager-record.service" "$pkgdir/usr/lib/systemd/user/yggdrasil-taskmanager-record.service"
+  install -Dm644 "$_src/README.md" "$pkgdir/usr/share/doc/yggdrasil-taskmanager/README.md"
 }

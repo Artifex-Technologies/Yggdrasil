@@ -6,6 +6,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use yggdrasil_conf::size::human_size;
+
 /// The speed is that of the last half minute.
 const LOOK_BACK: Duration = Duration::from_secs(30);
 
@@ -126,7 +128,7 @@ impl Updates {
         const IN: &str = "The updates are installed already";
         match &self.state {
             State::Fetching { packages, of, bytes, of_bytes } if self.in_system && packages < of => {
-                let (bytes, of_bytes) = (megabytes(*bytes), megabytes(*of_bytes));
+                let (bytes, of_bytes) = (human_size(*bytes), human_size(*of_bytes));
                 format!("{IN}. What you chose: {packages} of {of} packages downloaded ({bytes} of {of_bytes})")
             }
             _ if self.in_system => IN.into(),
@@ -134,7 +136,7 @@ impl Updates {
             State::Fetching { of: 0, .. } => "Updates: working out what to download…".into(),
             State::Fetching { packages, of, .. } if packages == of => "Updates: all downloaded, checking them…".into(),
             State::Fetching { packages, of, bytes, of_bytes } => {
-                format!("Updates: {packages} of {of} packages downloaded ({} of {})", megabytes(*bytes), megabytes(*of_bytes))
+                format!("Updates: {packages} of {of} packages downloaded ({} of {})", human_size(*bytes), human_size(*of_bytes))
             }
             State::Ready => "The updates are downloaded: they go in with the install".into(),
             State::Off(why) => format!("Without updates ({why}): get them after the first start"),
@@ -154,7 +156,7 @@ impl Updates {
             self.seen.pop_front();
         }
         let left = of_bytes.saturating_sub(bytes);
-        let what = format!("{} of {} are still to be downloaded", megabytes(left), megabytes(of_bytes));
+        let what = format!("{} of {} are still to be downloaded", human_size(left), human_size(of_bytes));
         match self.seen.front().and_then(|(at, from)| time_left(now.duration_since(*at), bytes.saturating_sub(*from), left)) {
             Some(time) => format!("{what}{time}."),
             None => format!("{what}."),
@@ -172,10 +174,6 @@ impl Updates {
             _ => None,
         }
     }
-}
-
-fn megabytes(bytes: u64) -> String {
-    format!("{} MB", bytes.div_ceil(1_000_000))
 }
 
 /// How long `left` bytes take when `got` came in `over`; None before that can be told.
@@ -224,20 +222,20 @@ mod tests {
         u.heard(State::Fetching { packages: 0, of: 0, bytes: 0, of_bytes: 0 }, at(0));
         assert!(u.missing() && u.left(at(0)).contains("worked out") && u.share() == 0.0);
         u.heard(fetching(0, 0), at(1));
-        assert_eq!(u.left(at(2)), "744 MB of 744 MB are still to be downloaded.", "too early to tell");
+        assert_eq!(u.left(at(2)), "710 MB of 710 MB are still to be downloaded.", "too early to tell");
         // a fast start, then 1 MB a second
         u.heard(fetching(10, 300_000_000), at(5));
         for s in 1..=40 {
             u.heard(fetching(10, 300_000_000 + s * 1_000_000), at(5 + s));
         }
-        assert_eq!(u.left(at(45)), "404 MB of 744 MB are still to be downloaded, about 7 minutes at the speed of the last half minute.");
-        assert_eq!(u.left(at(80)), "404 MB of 744 MB are still to be downloaded, and nothing has come in for half a minute.");
+        assert_eq!(u.left(at(45)), "385 MB of 710 MB are still to be downloaded, about 7 minutes at the speed of the last half minute.");
+        assert_eq!(u.left(at(80)), "385 MB of 710 MB are still to be downloaded, and nothing has come in for half a minute.");
         let mut slow = Updates::default();
         slow.heard(fetching(0, 0), at(0));
         assert!(!slow.left(at(29)).contains("nothing has come in") && slow.left(at(31)).contains("nothing has come in for half a minute"));
         // a new list begins anew
         u.heard(fetching(2, 5_000_000), at(81));
-        assert_eq!(u.left(at(82)), "739 MB of 744 MB are still to be downloaded.");
+        assert_eq!(u.left(at(82)), "705 MB of 710 MB are still to be downloaded.");
         u.heard(fetching(80, 744_000_000), at(90));
         assert!(u.missing() && u.left(at(90)).contains("being checked"));
         u.heard(State::Ready, at(91));
@@ -279,7 +277,7 @@ mod tests {
             assert!(u.fetches() && !u.missing(), "{state:?}");
             assert!(u.done_line().is_some_and(|l| l.contains("are installed")), "{state:?}");
             let line = u.line();
-            let more = ". What you chose: 1 of 3 packages downloaded (20 MB of 90 MB)";
+            let more = ". What you chose: 1 of 3 packages downloaded (19.1 MB of 85.8 MB)";
             assert_eq!(line.strip_prefix("The updates are installed already"), Some(if state == some { more } else { "" }), "{state:?}");
         }
         assert!(u.tell_now("another browser", true, at));

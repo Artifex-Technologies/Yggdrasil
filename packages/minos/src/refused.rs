@@ -109,7 +109,7 @@ mod tests {
         a.push(spec("big.zip"), refusal("bomb", Some("size"), true));
         let (name, why, allow) = a.current().unwrap();
         assert_eq!(name, "big.zip");
-        assert_eq!(why, "This archive is over the 512 MiB limit");
+        assert_eq!(why, "This archive is over the 512 MB limit");
         assert!(allow);
     }
 

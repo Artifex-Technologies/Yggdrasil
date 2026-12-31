@@ -354,13 +354,13 @@ impl Panel {
                 pal,
                 false,
                 "Video memory",
-                &format!("{:.1} GiB", gib(now.vram)),
+                &format!("{:.1} GB", gib(now.vram)),
                 &format!("of {:.0}", gib(now.vram_total)),
                 &h,
                 |s| s.vram / 1024.0,
                 0.0,
                 gib(now.vram_total).max(1.0),
-                " GiB",
+                " GB",
             );
             readout::metric(ui, pal, false, "Fans", &format!("{:.0} %", now.fan), "", &h, |s| s.fan, 0.0, 100.0, " %");
             let why = reasons(now.reasons);

@@ -120,13 +120,23 @@ impl Apps {
         self.find(class).or_else(|| self.find(exe.rsplit('/').next().unwrap_or(exe)))
     }
 
-    /// An app's name for its window class or program (the class itself, tidied, when no menu entry knows either).
-    pub fn name(&self, class: &str, title: &str, exe: &str) -> String {
-        if let Some((guest, _)) = yggdrasil_conf::guest::of(class) {
-            return format!("{guest} (Limbo guest)");
+    /// The app of this name.
+    pub fn named(&self, name: &str) -> Option<&AppInfo> {
+        self.by_key.values().find(|a| a.name == name)
+    }
+
+    /// An app's name for its window class or program, where a menu entry knows either.
+    pub fn known(&self, class: &str, exe: &str) -> Option<String> {
+        match yggdrasil_conf::guest::of(class) {
+            Some((guest, _)) => Some(format!("{guest} (Limbo guest)")),
+            None => self.find_for(class, exe).map(|a| a.name.clone()),
         }
-        if let Some(a) = self.find_for(class, exe) {
-            return a.name.clone();
+    }
+
+    /// The same, or the class itself, tidied, when no menu entry knows either.
+    pub fn name(&self, class: &str, title: &str, exe: &str) -> String {
+        if let Some(name) = self.known(class, exe) {
+            return name;
         }
         let last = class.rsplit('.').next().unwrap_or(class);
         if last.is_empty() {
@@ -189,6 +199,10 @@ mod tests {
         );
         assert_eq!(a.name("com.mitchellh.ghostty", "", ""), "Ghostty");
         assert_eq!(a.name("vivaldi-stable", "", ""), "Vivaldi");
+        // a web app's window has a class made from its address: a list may show it, the record takes only a name that is known
+        let (web, exe) = ("vivaldi-docs.example.com__document_d_ID-Default", "/opt/vivaldi/vivaldi-bin");
+        assert_eq!((a.name(web, "", exe).as_str(), a.known(web, exe)), ("Com__document_d_ID-Default", None));
+        assert_eq!(a.known("Code", "").as_deref(), Some("Visual Studio Code"));
         assert_eq!(a.find("Code").unwrap().icon, "vscode");
         assert_eq!(a.name("org.example.thing", "", ""), "Thing");
         assert_eq!(a.name("", "A title", ""), "A title");

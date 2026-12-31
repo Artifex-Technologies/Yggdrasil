@@ -2097,7 +2097,7 @@ pub(crate) mod tests {
         asks.push(x.spec.clone(), refusal);
         let (name, why, allow) = asks.current().unwrap();
         assert_eq!((name.as_str(), allow), ("x.zip", true));
-        assert_eq!(why, "This archive is over the 512 MiB limit");
+        assert_eq!(why, "This archive is over the 512 MB limit");
         let Some(crate::refused::Answer::Allow(again)) = asks.answer(true) else { panic!("Allow") };
         assert!(again.allow_large);
         t.q.dismiss_finished();
