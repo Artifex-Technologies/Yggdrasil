@@ -130,6 +130,7 @@ fn every_key_runs_what_it_runs_in_the_session() {
         ("super+shift+s", "yggdrasil-shot"),
         ("super+shift+t", "yggdrasil-shot --text"),
         ("super+shift+c", "yggdrasil-colorpicker"),
+        ("super+ctrl+shift+m", "yggdrasil-colorpicker --ruler"),
         ("super+slash", "yggdrasil-panelctl shortcuts"),
         ("super+alt+equal", "yggdrasil-zoom in"),
         ("super+alt+minus", "yggdrasil-zoom out"),
@@ -475,7 +476,7 @@ fn the_bindings_are_listed_with_the_docs_words() {
     let binds = desk.binds().expect("the bindings");
     assert!(binds.iter().any(|b| b.key == "Super_L" && b.release));
     let live = yggdrasil_conf::shortcuts::list(&binds);
-    assert_eq!(live.len(), 76);
+    assert_eq!(live.len(), 77);
     let mut ours: Vec<(String, String, &str)> =
         yggdrasil_conf::shortcuts::ranges(live).iter().map(|s| (s.keys.clone(), s.what.clone(), s.group)).collect();
     ours.sort();

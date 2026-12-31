@@ -1,9 +1,11 @@
 //! Yggdrasil's Color Picker, the parts without a screen: the formats a colour is copied in, the history of picked colours, the
 //! format chosen in Settings, and where the loupe goes. The picker itself is `main.rs`; Settings uses this library for its
-//! Color Picker section.
+//! Color Picker section. `ruler.rs`: what Screen Ruler measures.
 //!
 //!   ~/.config/yggdrasil/tools.conf       `color_format = hex|rgb|hsl|hsv|cmyk|float` (other tools' lines are kept)
 //!   ~/.local/state/yggdrasil/colors.txt  the last picks, newest first, one `#RRGGBB` per line
+
+pub mod ruler;
 
 use std::path::{Path, PathBuf};
 

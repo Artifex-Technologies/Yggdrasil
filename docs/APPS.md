@@ -123,6 +123,10 @@ Installs the operating system from its live medium; every page with a picture: [
 - **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:
   [keys/colorpicker.md](keys/colorpicker.md).
   ![The colour picker over a picture, the pixels under the pointer enlarged](../assets/screenshots/colour-picker.png)
+- **Screen Ruler** (`yggdrasil-colorpicker --ruler`, Win + Ctrl + Shift + M): how wide and high something on the screen is, in
+  pixels: point at it, or drag from corner to corner; a click copies the size:
+  [keys/colorpicker.md](keys/colorpicker.md#screen-ruler).
+  ![Screen Ruler over the calculator, its lines running to the edges of a button](../assets/screenshots/screen-ruler.png)
 - **Text from the screen** (`yggdrasil-shot --text`, Win + Shift + T): mark an area or click a window, and the words in it are
   copied. It needs "Text recognition" from Agora; nothing leaves the computer:
   [keys/lock-and-login.md](keys/lock-and-login.md).

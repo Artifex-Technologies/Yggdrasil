@@ -201,7 +201,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         "Devices",
         "mouse keyboard pointer speed acceleration scrolling left-handed buttons repeat numlock num lock layout lights rgb color colour razer logitech corsair \
          dpi polling rate battery shortcuts keys hotkeys typing spelling spell check languages dictionary words find my mouse \
-         color picker",
+         color picker screen ruler measure pixels copy text from the screen ocr",
     ),
     (Page::Printers, "Printers", Icon::Printer, "Devices", "print scanner"),
     (Page::Power, "Power", Icon::Power, "Devices", "battery sleep suspend graphics card gpu processor cpu fans pump cooling"),
@@ -6313,6 +6313,40 @@ fn open_own_shortcuts() {
     sys::spawn("xdg-open", &[file.to_string_lossy().as_ref()]);
 }
 
+/// The other tools that freeze the screen and take something from it: the words in a part of it (packages/lock's shot.rs, which
+/// offers Agora's Text recognition while that is not installed) and a size (packages/colorpicker's Screen Ruler).
+fn screen_tools(ui: &mut egui::Ui, pal: &Palette) {
+    let tools = [
+        (
+            "Text from the screen",
+            "Win + Shift + T: mark an area or click a window, and the words in it are copied",
+            "Copy text",
+            "yggdrasil-shot",
+            "--text",
+        ),
+        (
+            "Screen ruler",
+            "Win + Ctrl + Shift + M: how wide and high something is, in pixels; a click copies the size",
+            "Measure",
+            "yggdrasil-colorpicker",
+            "--ruler",
+        ),
+    ];
+    let mut there = tools.into_iter().filter(|t| tools_ui::installed(t.3)).peekable();
+    if there.peek().is_none() {
+        return;
+    }
+    ui::group(ui, pal, Some("From the screen"), |ui| {
+        for (i, (title, what, button, program, way)) in there.enumerate() {
+            ui::row(ui, pal, i == 0, title, Some(what), |ui| {
+                if ui::quiet(ui, pal, button).clicked() {
+                    sys::spawn(program, &[way]);
+                }
+            });
+        }
+    });
+}
+
 /// What a new shortcuts.conf starts with: how to write a line (the compositor's own words, packages/compositor/src/shortcuts.rs).
 const OWN_SHORTCUTS: &str =
     "# Your own keyboard shortcuts, one per line (they change Yggdrasil's built-in ones). Lines that make no sense are skipped.\n\
@@ -6333,7 +6367,7 @@ fn color_picker_section(ui: &mut egui::Ui, pal: &Palette) {
     let mut format = colorpicker::chosen_format();
     ui::group(ui, pal, Some("Color Picker"), |ui| {
         ui::row(ui, pal, true, "Color picker", Some("Win + Shift + C: the screen freezes with a loupe; a click copies the color"), |ui| {
-            if installed && ui.button("Pick a color").clicked() {
+            if installed && ui::quiet(ui, pal, "Pick a color").clicked() {
                 sys::spawn("yggdrasil-colorpicker", &[]);
             }
         });
@@ -6431,6 +6465,7 @@ impl App {
         });
         // the tool that lives on a shortcut key (Find my mouse is on the Mouse page)
         color_picker_section(ui, pal);
+        screen_tools(ui, pal);
         self.peri.tool_rows(ui, pal);
     }
 }

@@ -7,17 +7,24 @@ use super::*;
 /// What tesseract "read": to be tidied, and with letters that are markup in a notification.
 const READ: &str = "Fish & <b>chips</b>  \n\n\n\nMenu\n\x0c";
 
-struct Desk {
-    comp: Compositor,
-    shot: PathBuf,
+/// A screen of 800x600 with one of the tools that freeze it, and stand-ins for what it runs.
+pub struct Desk {
+    pub comp: Compositor,
+    tool: PathBuf,
+    way: &'static str,
     dir: PathBuf,
     path: String,
 }
 
 impl Desk {
-    /// A screen of 800x600, `languages` as tesseract lists them, and `text` as what it reads.
+    /// `languages` as tesseract lists them, and `text` as what it reads.
     fn new(languages: &str, text: &str) -> Option<Desk> {
-        let shot = program("YGGDRASIL_TEST_SHOT_TOOL")?;
+        Desk::with("YGGDRASIL_TEST_SHOT_TOOL", "--text", languages, text)
+    }
+
+    /// The tool that `variable` names, started with `way`.
+    pub fn with(variable: &str, way: &'static str, languages: &str, text: &str) -> Option<Desk> {
+        let tool = program(variable)?;
         let comp = Compositor::start(&["--size", "800x600"]);
         let dir = comp.dir.join("tools");
         std::fs::create_dir_all(&dir).unwrap();
@@ -26,24 +33,29 @@ impl Desk {
         for (name, script) in [
             ("tesseract", format!("printf 'List of available languages (9):\\n{languages}'")),
             ("bwrap", format!("printf '%s\\n' \"$*\" > {d}/box; cat > {d}/picture; cat {d}/text")),
-            ("wl-copy", format!("cat > {d}/copied")),
+            // (the text comes as an argument after `--` or through its input)
+            (
+                "wl-copy",
+                format!("if [ \"$1\" = -- ]; then printf %s \"$2\"; else cat; fi > {d}/copied.part; mv {d}/copied.part {d}/copied"),
+            ),
             ("notify-send", format!("printf '%s|' \"$@\" >> {d}/said; echo >> {d}/said; [ -f {d}/answer ] && cat {d}/answer || echo 7")),
             ("agora", format!("echo \"$AGORA_PAGE\" > {d}/agora.part; mv {d}/agora.part {d}/shown")),
         ] {
             write_script(&dir.join(name), &format!("#!/bin/sh\n{script}\n"));
         }
         let path = format!("{d}:/usr/bin");
-        Some(Desk { comp, shot, dir, path })
+        Some(Desk { comp, tool, way, dir, path })
     }
 
     fn start(&self) -> App {
-        App::start_with(&self.comp, &self.shot, None, &[("PATH", &self.path)], &["--text"])
+        App::start_with(&self.comp, &self.tool, None, &[("PATH", &self.path)], &[self.way])
     }
 
     /// The tool with the frozen screen in sight.
-    fn choosing(&self) -> App {
+    pub fn choosing(&self) -> App {
+        let name = self.tool.file_name().unwrap().to_str().unwrap();
         let mut app = self.start();
-        wait_for(&self.comp, &mut app, 20, "the frozen screen", |c| layer(&c.layers(), "yggdrasil-shot").is_some_and(|l| l.size.0 > 0));
+        wait_for(&self.comp, &mut app, 20, "the frozen screen", |c| layer(&c.layers(), name).is_some_and(|l| l.size.0 > 0));
         app
     }
 
@@ -51,7 +63,15 @@ impl Desk {
         std::fs::read(self.dir.join(name)).ok()
     }
 
-    fn words(&self, name: &str) -> String {
+    /// Waits for what a stand-in writes down, and takes it away.
+    pub fn given(&self, name: &str) -> String {
+        self.comp.wait(10, name, |_| self.dir.join(name).exists());
+        let text = self.words(name);
+        std::fs::remove_file(self.dir.join(name)).unwrap();
+        text
+    }
+
+    pub fn words(&self, name: &str) -> String {
         self.file(name).map(|b| String::from_utf8(b).unwrap()).unwrap_or_default()
     }
 
