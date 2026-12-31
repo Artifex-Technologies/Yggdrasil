@@ -156,6 +156,12 @@ mod tests {
                     let _ = ui.button("In the level");
                     self.asks |= ui.button("Remove…").clicked();
                     ui.text_edit_singleline(&mut self.text);
+                    crate::ui::menu(ui, "More for it", "More…".into(), |ui| {
+                        if ui.button("Remove in the menu…").clicked() {
+                            self.asks = true;
+                            ui.close();
+                        }
+                    });
                 }
             });
             self.last = path;
@@ -173,6 +179,21 @@ mod tests {
             windows_closed(&ctx);
             yggdrasil_ui::focus::ring(&ctx, &pal);
         }
+    }
+
+    /// What a menu opens gives the keyboard back to the menu's button: the entry that opened it is gone.
+    #[test]
+    fn a_question_from_a_menu_gives_the_keyboard_back_to_its_button() {
+        let mut w = Window::open(Pages { level: true, ..Default::default() }, vec2(500.0, 400.0));
+        w.tab_to("More for it");
+        w.press(Key::Enter);
+        w.tab_to("Remove in the menu…");
+        w.press(Key::Enter);
+        assert!(w.app.asks);
+        w.tab_to("Cancel");
+        w.press(Key::Enter);
+        w.rest();
+        assert_eq!((w.app.asks, w.at()), (false, "More for it".into()));
     }
 
     fn enter_again(w: &mut Window<Pages>) {

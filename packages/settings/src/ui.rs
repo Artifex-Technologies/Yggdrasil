@@ -687,7 +687,15 @@ pub fn quiet_if(ui: &mut egui::Ui, pal: &Palette, label: &str, enabled: bool) ->
 
 /// A button with `words` on it that opens a menu, whose items are in `add`. To screen readers it is named `name`, and has a menu.
 pub fn menu(ui: &mut egui::Ui, name: &str, words: RichText, add: impl FnOnce(&mut egui::Ui)) {
-    let button = ui.menu_button(words, add).response.accessible_name(name);
+    let menu = ui.menu_button(words, add);
+    let (button, ctx) = (menu.response.accessible_name(name), ui.ctx());
+    // closed from the keyboard: the button has it again, and so has what a window over the page gives it back to (keys.rs)
+    if menu.inner.is_some() && !egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(&button)) {
+        let had = ctx.memory(|m| m.focused()).and_then(|id| ctx.viewport(|v| v.this_pass.widgets.get(id).map(|w| w.layer_id)));
+        if had.is_some_and(|layer| layer != ui.layer_id()) {
+            button.request_focus();
+        }
+    }
     button.ctx.accesskit_node_builder(button.id, |node| node.set_has_popup(egui::accesskit::HasPopup::Menu));
 }
 
