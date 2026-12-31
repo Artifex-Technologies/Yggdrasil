@@ -386,6 +386,8 @@ after the list):
    frame is there maximized and in full screen too, and round each menu. The tag goes while the pointer is on it, and in full
    screen after 5 seconds in front. Nothing a guest draws reaches past its frame: a menu is cut to the size it gave, a drag's
    picture to 256 x 256, and a pointer's picture over 128 x 128, or one that lies away from the pointer, is not taken.
+   A throwaway guest's programs (`src/closed.rs`, YGG-770) have no clipboard and no drags: their `wl_data_device_manager` does
+   nothing, since GTK gives a program no mouse and keyboard without one, and the primary selection they do not see.
    `tests/guests.rs` tries each of these as a guest's program would.
 13. **On-screen keyboards** (zwp-virtual-keyboard-v1, `src/state.rs`'s `VirtualKeys`): wvkbd in tablet mode
    types through it. A virtual keyboard's keys go the way a real keyboard's do (the focused window, the shortcuts, idle),
