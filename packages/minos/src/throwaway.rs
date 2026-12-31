@@ -1,6 +1,6 @@
-//! A stranger's file opens in a guest of Limbo's that is gone with its window (`limbo view`; YGG-773). Limbo writes for which types
-//! there is a viewer in that guest (docs/CONTRACTS.md there, "Which files can be opened in a throwaway guest"); without that file, or
-//! for another type, Minos offers nothing.
+//! A stranger's file opens in a guest of Limbo's that is gone with its window (`limbo view`; YGG-773), or such a guest makes a harmless
+//! copy of it, pictures of its pages (`limbo harmless`; YGG-780). Limbo writes for which types it can do either (docs/CONTRACTS.md
+//! there, "Which files can be opened in a throwaway guest"); without that file, or for another type, Minos offers nothing.
 
 use std::collections::HashMap;
 use std::io;
@@ -18,13 +18,38 @@ fn says() -> PathBuf {
     std::env::var_os("MINOS_LIMBO_VIEWER").map_or_else(|| SAYS.into(), PathBuf::from)
 }
 
-/// The types that Limbo has a viewer for, in small letters.
-fn types_in(text: &[u8]) -> Vec<String> {
-    let v: serde_json::Value = serde_json::from_slice(text).unwrap_or_default();
-    if v["format"].as_i64() != Some(FORMAT) {
-        return vec![];
+/// What Limbo's guest is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Open,
+    OpenWithInternet,
+    HarmlessCopy,
+}
+
+/// The types that Limbo has a viewer for, and those that it makes harmless copies of, in small letters.
+#[derive(Debug, Default, PartialEq)]
+struct Types {
+    opens: Vec<String>,
+    copies: Vec<String>,
+}
+
+impl Types {
+    fn read(text: &[u8]) -> Types {
+        let v: serde_json::Value = serde_json::from_slice(text).unwrap_or_default();
+        if v["format"].as_i64() != Some(FORMAT) {
+            return Types::default();
+        }
+        let list = |key: &str| v[key].as_array().into_iter().flatten().filter_map(|t| Some(t.as_str()?.to_lowercase())).collect();
+        Types { opens: list("types"), copies: list("copies") }
     }
-    v["types"].as_array().into_iter().flatten().filter_map(|t| Some(t.as_str()?.to_lowercase())).collect()
+
+    fn of(&self, way: Way) -> &[String] {
+        if way == Way::HarmlessCopy {
+            &self.copies
+        } else {
+            &self.opens
+        }
+    }
 }
 
 /// What `file` ends with, and the types that this stands for: of the system's list the ones with the greatest weight.
@@ -73,24 +98,29 @@ fn endings() -> &'static Endings {
     })
 }
 
-/// Whether Limbo opens a file of this name in a throwaway guest. Asked for each picture of an open menu: Limbo's word is read again
-/// only when it has changed.
-pub fn opens(name: &str) -> bool {
-    static KNOWN: Mutex<Option<(SystemTime, Vec<String>)>> = Mutex::new(None);
+/// Whether Limbo does this with a file of this name. Asked for each picture of an open menu: Limbo's word is read again only when it
+/// has changed.
+pub fn offers(name: &str, way: Way) -> bool {
+    static KNOWN: Mutex<Option<(SystemTime, Types)>> = Mutex::new(None);
     let says = says();
     let Ok(changed) = std::fs::metadata(&says).and_then(|m| m.modified()) else { return false };
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     if known.as_ref().is_none_or(|(at, _)| *at != changed) {
-        *known = Some((changed, types_in(&std::fs::read(&says).unwrap_or_default())));
+        *known = Some((changed, Types::read(&std::fs::read(&says).unwrap_or_default())));
     }
     let Some((_, types)) = &*known else { return false };
-    endings().types(name).iter().any(|t| types.contains(t)) && crate::privacy::on_path("limbo")
+    endings().types(name).iter().any(|t| types.of(way).contains(t)) && crate::privacy::on_path("limbo")
 }
 
-/// Limbo itself says that the file opens, asks for the password when the guest is to have the internet, and says what went wrong.
-pub fn open(file: &Path, internet: bool) -> io::Result<()> {
+/// Limbo itself says that it begins, asks for the password when the guest is to have the internet, and says how it went.
+pub fn ask(file: &Path, way: Way) -> io::Result<()> {
+    let args: &[&str] = match way {
+        Way::Open => &["view"],
+        Way::OpenWithInternet => &["view", "--internet"],
+        Way::HarmlessCopy => &["harmless"],
+    };
     let mut c = Command::new("limbo");
-    c.arg("view").args(internet.then_some("--internet")).arg("--").arg(file);
+    c.args(args).arg("--").arg(file);
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -117,9 +147,13 @@ mod tests {
 
     #[test]
     fn only_the_known_format_is_read() {
-        assert_eq!(types_in(br#"{"format": 1, "types": ["Application/PDF", 3], "image": {}}"#), ["application/pdf"]);
-        for other in [&br#"{"format": 2, "types": ["application/pdf"]}"#[..], b"{}", b"[]", b"", b"{\"format\": 1}"] {
-            assert!(types_in(other).is_empty());
+        let one = Types::read(br#"{"format": 1, "types": ["Application/PDF", 3], "image": {}}"#);
+        assert!(one.opens == ["application/pdf"] && one.copies.is_empty());
+        assert_eq!(Types::read(br#"{"format": 1, "types": [], "copies": ["Application/PDF"]}"#).copies, ["application/pdf"]);
+        for other in
+            [&br#"{"format": 2, "types": ["application/pdf"], "copies": ["application/pdf"]}"#[..], b"{}", b"[]", b"", b"{\"format\": 1}"]
+        {
+            assert_eq!(Types::read(other), Types::default());
         }
     }
 }

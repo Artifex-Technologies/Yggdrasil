@@ -102,6 +102,7 @@ fn an_action_of_ones_own_gets_the_files() {
 fn a_strangers_file_opens_in_a_throwaway_guest() {
     apart("menu_tests::a_strangers_file_opens_in_a_throwaway_guest", |d| {
         const ENTRY: &str = "Open in a throwaway guest";
+        const COPY: &str = "Make a harmless copy";
         let (says, limbo) = (d.join("viewer.json"), d.join("bin/limbo"));
         // SAFETY: nothing else runs in this process yet
         unsafe { std::env::set_var("MINOS_LIMBO_VIEWER", &says) };
@@ -122,11 +123,16 @@ fn a_strangers_file_opens_in_a_throwaway_guest() {
         menu_of(&mut w, "b.other");
         assert!(!w.tells(ENTRY), "nothing in the guest shows it");
         w.tap(egui::Key::Escape, Default::default());
-        for (entry, extra) in [(ENTRY, ""), ("Open in a throwaway guest with internet", "--internet\n")] {
+        // (an image from before there were harmless copies)
+        menu_of(&mut w, "my $(a).bill");
+        assert!(w.tells(ENTRY) && !w.tells(COPY));
+        w.tap(egui::Key::Escape, Default::default());
+        std::fs::write(&says, r#"{"format": 1, "types": ["A/Bill"], "copies": ["A/Bill"], "made": "later"}"#).unwrap();
+        for (entry, asks) in [(ENTRY, "view\n"), ("Open in a throwaway guest with internet", "view\n--internet\n"), (COPY, "harmless\n")] {
             menu_of(&mut w, "my $(a).bill");
             w.click(entry);
             w.until("limbo is asked", |_| d.join("asked").exists());
-            let want = format!("view\n{extra}--\n{}\n", w.home.join("Documents/my $(a).bill").display());
+            let want = format!("{asks}--\n{}\n", w.home.join("Documents/my $(a).bill").display());
             w.until("with the file as one word", |_| std::fs::read_to_string(d.join("asked")).unwrap() == want);
             std::fs::remove_file(d.join("asked")).unwrap();
         }
