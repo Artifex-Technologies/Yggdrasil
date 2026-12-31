@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use zbus::blocking::{Connection, MessageIterator};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::MatchRule;
 
 use crate::notify::{self, NMsg, Notif};
@@ -42,10 +42,15 @@ fn device_path(p: &HashMap<String, OwnedValue>) -> String {
         .unwrap_or_default()
 }
 
-/// Is this a user's drive (something to tell them about)? Not a system disk, not a hidden device, and it has a file system.
+/// Is this a user's drive (something to tell them about)? Not a system disk, not a hidden device, and it has a file system or is
+/// encrypted. What is in an encrypted one, there once its password was given, is no other drive.
 pub fn drive_from(ifaces: &Props) -> Option<Drive> {
     let block = ifaces.get("org.freedesktop.UDisks2.Block")?;
-    ifaces.get("org.freedesktop.UDisks2.Filesystem")?;
+    ["org.freedesktop.UDisks2.Filesystem", "org.freedesktop.UDisks2.Encrypted"].iter().find_map(|i| ifaces.get(*i))?;
+    let outer = block.get("CryptoBackingDevice").and_then(|v| v.downcast_ref::<ObjectPath>().ok());
+    if outer.is_some_and(|o| o.as_str() != "/") {
+        return None;
+    }
     let flag = |k: &str| block.get(k).and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
     if flag("HintSystem") || flag("HintIgnore") {
         return None;
@@ -209,6 +214,22 @@ mod tests {
         );
         assert_eq!(drive_from(&props(true, true)), None, "system disks are not announced");
         assert_eq!(drive_from(&props(false, false)), None, "no file system: nothing to open");
+    }
+
+    /// YGG-580: Minos asks for its password.
+    #[test]
+    fn an_encrypted_stick_is_announced_once() {
+        let mut stick = props(false, false);
+        stick.insert("org.freedesktop.UDisks2.Encrypted".into(), HashMap::new());
+        let backs = |p: &mut Props, path: &'static str| {
+            let block = p.get_mut("org.freedesktop.UDisks2.Block").unwrap();
+            block.insert("CryptoBackingDevice".into(), ov(ObjectPath::try_from(path).unwrap()));
+        };
+        backs(&mut stick, "/");
+        assert_eq!(drive_from(&stick).map(|d| d.device), Some("/dev/sdb1".into()));
+        let mut content = props(false, true);
+        backs(&mut content, "/org/freedesktop/UDisks2/block_devices/sdb1");
+        assert_eq!(drive_from(&content), None);
     }
 
     /// udisks2, as far as the panel knows it. It finds two drives when it starts, says so to whoever asks, and tells then of one of them

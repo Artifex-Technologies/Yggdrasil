@@ -30,19 +30,28 @@ fn apart(name: &str, test: impl FnOnce(&Path)) {
     std::fs::write(d.join("mountinfo"), "25 1 8:2 / / rw - ext4 /dev/sda2 rw\n").unwrap();
     std::fs::write(d.join("labyrinth-hibernated"), "").unwrap();
     for (name, does) in [
-        // where a partition is mounted stands in disks.json as @sdb1@
+        // where a partition is mounted stands in disks.json as @sdb1@, and what is in an unlocked one as @in-sdb1@
         (
             "lsblk",
-            "s=; for p in sdb1 sdb2 sdb3 sdb4 sdb5 sdb6 sdc1 sdc2 sdc3; do at=; [ -d media/$p ] && at=\"\\\"$PWD/media/$p\\\"\"; s=\"$s;s|@$p@|$at|\"; done
+            "s=; at() { at=; [ -d media/$1 ] && at=\"\\\"$PWD/media/$1\\\"\"; }
+at dm-7; in=\"{\\\"name\\\":\\\"dm-7\\\",\\\"type\\\":\\\"crypt\\\",\\\"fstype\\\":\\\"ext4\\\",\\\"label\\\":\\\"PHOTOS\\\",\\\"mountpoints\\\":[$at]}\"
+for p in sdb sdb1 sdb2 sdb3 sdb4 sdb5 sdb6 sdc1 sdc2 sdc3; do at $p; has=; [ -e open-$p ] && has=$in; s=\"$s;s|@$p@|$at|;s|@in-$p@|$has|\"; done
 /usr/bin/sed \"$s\" disks.json",
         ),
         ("pkexec", "echo \"pkexec $*\" >> calls; . \"$PWD/answers/${3##*/}\""),
         (
             "udisksctl",
-            "echo \"udisksctl $*\" >> calls; at=\"$PWD/media/${4##*/}\"
-case $1 in unmount) /usr/bin/sed -i \"\\|$4 |d\" mountinfo; exec /usr/bin/rmdir \"$at\";; power-off) exit 1;; esac
-[ -e refuse ] && /usr/bin/rm refuse && echo \"Error mounting $4: mount(2) system call failed: Device or resource busy\" >&2 && exit 1
-/usr/bin/mkdir -p \"$at\"; echo \"50 25 8:33 / $at rw - ext4 $4 rw\" >> mountinfo; echo \"Mounted $4 at $at\"",
+            "echo \"udisksctl $*\" >> calls; for dev; do :; done; name=${dev##*/}; at=\"$PWD/media/$name\"
+case $1 in
+unmount) /usr/bin/sed -i \"\\|$dev |d\" mountinfo; exec /usr/bin/rmdir \"$at\";;
+power-off) exit 1;;
+lock) exec /usr/bin/rm -r block/dm-7 open-$name;;
+unlock) IFS= read -r given; [ \"$given\" = \"$(/usr/bin/cat password)\" ] || { echo \"Error unlocking $dev: GDBus.Error:org.freedesktop.UDisks2.Error.Failed: Error unlocking $dev: Failed to activate device: Incorrect passphrase\" >&2; exit 1; }
+/usr/bin/mkdir block/dm-7; echo 253:7 > block/dm-7/dev; : > open-$name; echo \"Unlocked $dev as /dev/dm-7.\"; exit;;
+esac
+case \"$*\" in *no-user*) [ -e inner ] && echo \"Error mounting $dev: GDBus.Error:org.freedesktop.UDisks2.Error.NotAuthorizedCanObtain: Not authorized to perform operation\" >&2 && exit 1;; esac
+[ -e refuse ] && /usr/bin/rm refuse && echo \"Error mounting $dev: mount(2) system call failed: Device or resource busy\" >&2 && exit 1
+/usr/bin/mkdir -p \"$at\"; echo \"50 25 8:33 / $at rw - ext4 $dev rw\" >> mountinfo; echo \"Mounted $dev at $at\"",
         ),
     ] {
         let does = format!("#!/bin/sh\n[ \"$1\" = settle ] && exit\ncd \"${APART}\"\n{does}\n");
@@ -76,7 +85,10 @@ fn plug(d: &Path, name: &str, parts: &[&str]) {
         std::fs::create_dir_all(of.join(&part)).unwrap();
         std::fs::write(of.join(&part).join("dev"), format!("8:{}\n", 33 + i)).unwrap();
         symlink(of.join(&part), d.join("block").join(&part)).unwrap();
-        listed.push(format!(r#"{{"name":"{part}","type":"part","size":1000,"fstype":"{fs}","label":"{label}","mountpoints":[@{part}@]}}"#));
+        let inside = if ["crypto_LUKS", "BitLocker"].contains(&fs) { format!(r#","children":[@in-{part}@]"#) } else { String::new() };
+        listed.push(format!(
+            r#"{{"name":"{part}","type":"part","size":1000,"fstype":"{fs}","label":"{label}","mountpoints":[@{part}@]{inside}}}"#
+        ));
     }
     std::fs::write(of.join("diskseq"), "7\n").unwrap();
     let (parts, rm) = (listed.join(","), name != "sdc");
@@ -93,7 +105,13 @@ fn asked(d: &Path, part: &str) -> String {
     format!("pkexec --disable-internal-agent {}/labyrinth-hibernated /dev/{part}", d.display())
 }
 
+/// After a click. For a disk inside the computer udisks2 has the administrator's password asked for.
 fn mounted(part: &str) -> String {
+    format!("udisksctl mount -b /dev/{part}")
+}
+
+/// By itself: nobody is asked for a password.
+fn mounted_quietly(part: &str) -> String {
     format!("udisksctl mount --no-user-interaction -b /dev/{part}")
 }
 
@@ -370,7 +388,7 @@ fn a_drive_that_was_plugged_in_is_opened_by_itself_where_it_may_be() {
         let mut calls = w.calls();
         calls.sort();
         let all = ["sdb1", "sdb2", "sdb3", "sdb4", "sdb5", "sdb6"].map(|p| asked(d, p));
-        assert_eq!(calls, all.into_iter().chain(["sdb1", "sdb4", "sdb5", "sdb6"].map(mounted)).collect::<Vec<_>>());
+        assert_eq!(calls, all.into_iter().chain(["sdb1", "sdb4", "sdb5", "sdb6"].map(mounted_quietly)).collect::<Vec<_>>());
 
         // the click it speaks of: on the drive, which shows its partitions while one of them can still be opened
         w.until("they are listed as open", |w| w.app.disks.iter().any(|d| d.parts.iter().filter(|p| !p.mounts.is_empty()).count() == 4));
@@ -378,6 +396,21 @@ fn a_drive_that_was_plugged_in_is_opened_by_itself_where_it_may_be() {
         w.until("its partitions are listed", |w| w.says("DATA (sdb3)"));
         w.click("DATA (sdb3)", 2);
         w.until("the window asks", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
+    });
+}
+
+/// A disk that only an administrator may open: by itself Minos asks for no password, a click does (udisks2 asks then).
+#[test]
+fn a_disk_for_an_administrator_opens_at_a_click() {
+    apart("a_disk_for_an_administrator_opens_at_a_click", |d| {
+        plug(d, "sdb", &["PHOTOS"]);
+        answer(d, "sdb1", "echo other");
+        std::fs::write(d.join("inner"), "").unwrap();
+        let mut w = Desk::new(d);
+        w.until("the window says that it stays closed", |w| w.says("PHOTOS (sdb1) was not opened by itself; a click opens it"));
+        w.click("PHOTOS", 1);
+        w.until("it is open", |w| w.dir() == d.join("media/sdb1"));
+        assert_eq!(w.calls(), [asked(d, "sdb1"), mounted_quietly("sdb1"), asked(d, "sdb1"), mounted("sdb1")]);
     });
 }
 
@@ -452,7 +485,7 @@ fn a_drive_that_is_still_being_opened_is_not_ejected() {
         eject(&mut w);
         w.until("it can be taken out", |w| w.says("PHOTOS can be removed safely"));
         assert!(!d.join("media/sdb1").exists());
-        assert_eq!(w.calls()[2], mounted("sdb1"), "opened once, before that");
+        assert_eq!(w.calls()[2], mounted_quietly("sdb1"), "opened once, before that");
         assert!(w.calls()[3..].iter().all(|c| !c.contains(" mount ")));
     });
 }
@@ -507,7 +540,7 @@ fn a_window_started_for_a_disk_opens_it_as_a_click_does() {
         w.until("the window asks", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
         let mut calls = w.calls();
         calls.sort();
-        assert_eq!(calls, [asked(d, "sdb1"), asked(d, "sdb2"), mounted("sdb2")], "each is asked about once");
+        assert_eq!(calls, [asked(d, "sdb1"), asked(d, "sdb2"), mounted_quietly("sdb2")], "each is asked about once");
         assert_eq!(w.dir(), places::this_pc());
         w.read();
         w.click("Open anyway", 1);
@@ -706,20 +739,129 @@ fn a_question_does_not_become_one_about_another_disk() {
 #[test]
 fn what_holds_no_files_is_not_asked_about() {
     apart("what_holds_no_files_is_not_asked_about", |d| {
-        plug(d, "sdc", &["SAFE=crypto_LUKS", "POOL=LVM2_member", "SPARE="]);
+        plug(d, "sdc", &["POOL=LVM2_member", "SPARE="]);
         let mut w = Desk::new(d);
         w.go(places::disk_path("sdc"));
-        w.until("its partitions are listed", |w| w.says("SPARE (sdc3)"));
-        for (name, why) in [
-            ("SAFE (sdc1)", "it is encrypted"),
-            ("POOL (sdc2)", "it is only a part of a larger disk"),
-            ("SPARE (sdc3)", "there is no file system on it"),
-        ] {
+        w.until("its partitions are listed", |w| w.says("SPARE (sdc2)"));
+        for (name, why) in [("POOL (sdc1)", "it is only a part of a larger disk"), ("SPARE (sdc2)", "there is no file system on it")] {
             w.click(name, 2);
             assert!(w.says(&format!("{name} cannot be opened: {why}")), "{:?}", w.words);
         }
         assert!(w.app.dev_busy.is_none() && w.buttons().is_empty());
         assert_eq!(w.calls(), [""; 0]);
+    });
+}
+
+const SECRET: &str = "geheim \u{e4} '$1";
+
+impl Desk<'_> {
+    fn write(&mut self, words: &str) {
+        self.draw(vec![egui::Event::Text(words.into())]);
+    }
+
+    fn asks_password(&self) -> bool {
+        self.says("This disk is encrypted")
+    }
+}
+
+/// Minos's window with an encrypted stick, sdb, after a click on it.
+fn at_the_password<'a>(d: &'a Path, fs: &str) -> Desk<'a> {
+    std::fs::write(d.join("password"), SECRET).unwrap();
+    plug(d, "sdb", &[&format!("SAFE={fs}")]);
+    answer(d, "dm-7", "echo other");
+    let mut w = Desk::new(d);
+    w.until("the stick is listed", |w| w.says("locked, click to open"));
+    assert!(!w.asks_password() && w.calls().is_empty(), "by itself nothing is asked: {:?}", w.calls());
+    w.click("SAFE", 1);
+    assert!(w.asks_password() && w.says("SAFE (sdb1)"), "{:?}", w.words);
+    w
+}
+
+const UNLOCK: &str = "udisksctl unlock --key-file /dev/stdin -b /dev/sdb1";
+const LOCK: &str = "udisksctl lock --no-user-interaction -b /dev/sdb1";
+
+#[test]
+fn an_encrypted_drive_is_opened_with_its_password_and_locked_by_eject() {
+    apart("an_encrypted_drive_is_opened_with_its_password_and_locked_by_eject", |d| {
+        let mut w = at_the_password(d, "crypto_LUKS");
+        // Enter in the empty field is no answer
+        w.press(egui::Key::Enter);
+        assert!(w.asks_password() && w.calls().is_empty());
+        w.write("wrong");
+        w.press(egui::Key::Enter);
+        w.until("it says that this was wrong", |w| w.says("That password does not open it."));
+        assert!(!d.join("open-sdb1").exists());
+        // the field is empty again and has the keyboard
+        w.write(SECRET);
+        assert!(!w.says("geheim"), "it is not shown");
+        w.press(egui::Key::Enter);
+        w.until("it is open", |w| w.dir() == d.join("media/dm-7"));
+        assert!(!w.asks_password());
+        assert_eq!(w.calls(), [UNLOCK.into(), UNLOCK.into(), asked(d, "dm-7"), mounted("dm-7")], "the password is nowhere in them");
+        w.until("it is listed by the name inside", |w| w.says("PHOTOS") && !w.says("click to open"));
+        assert!(d.join("open-sdb1").exists(), "it stays unlocked");
+
+        w.app.apply(&w.ctx, vec![Action::Eject("sdb".into())]);
+        w.until("it can be taken out", |w| w.says("can be removed safely"));
+        let ends = ["udisksctl unmount --no-user-interaction -b /dev/dm-7", LOCK, "udisksctl power-off --no-user-interaction -b /dev/sdb"];
+        assert_eq!(w.calls()[4..], ends);
+        w.until("it is locked", |w| w.says("locked, click to open"));
+    });
+}
+
+#[test]
+fn without_a_password_an_encrypted_drive_stays_as_it_is() {
+    apart("without_a_password_an_encrypted_drive_stays_as_it_is", |d| {
+        let mut w = at_the_password(d, "BitLocker");
+        assert!(w.says("Password or recovery key"), "Windows gives out one: {:?}", w.words);
+        w.write("abc");
+        // (as long as a field takes to remember what stands in it)
+        let typed = Instant::now();
+        w.until("a moment has passed", |_| typed.elapsed() > Duration::from_millis(1500));
+        w.press(egui::Key::Escape);
+        assert!(!w.asks_password());
+        w.click("SAFE", 1);
+        // Ctrl+Z does not bring back what was typed before
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        for modifiers in [ctrl, ctrl | egui::Modifiers::SHIFT, ctrl] {
+            w.draw(vec![egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        }
+        w.press(egui::Key::Enter);
+        assert!(w.asks_password() && w.calls().is_empty(), "the field is empty: {:?}", w.calls());
+        w.click("Cancel", 1);
+        assert!(!w.asks_password());
+        // a click on another disk ends the question about this one
+        w.click("SAFE", 1);
+        w.app.apply(&w.ctx, vec![Action::Mount(0, "sda2".into())]);
+        w.draw(vec![]);
+        assert!(!w.asks_password());
+        assert!(w.calls().iter().all(|c| !c.contains("sdb1")), "{:?}", w.calls());
+    });
+}
+
+/// Nobody can tell whether a hibernated system has it open, and the person says no: it does not stay unlocked behind the window.
+#[test]
+fn what_was_unlocked_and_not_opened_is_locked_again() {
+    apart("what_was_unlocked_and_not_opened_is_locked_again", |d| {
+        let mut w = at_the_password(d, "crypto_LUKS");
+        answer(d, "dm-7", NOT_KNOWN);
+        w.write(SECRET);
+        w.click("Open", 1);
+        w.until("the window asks", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
+        assert!(d.join("open-sdb1").exists());
+        w.press(egui::Key::Escape);
+        w.until("it is locked", |_| !d.join("open-sdb1").exists());
+        assert_eq!(w.calls(), [UNLOCK.to_string(), asked(d, "dm-7"), LOCK.into()]);
+
+        // and when it cannot be mounted
+        answer(d, "dm-7", "echo other");
+        std::fs::write(d.join("refuse"), "").unwrap();
+        w.until("it is listed as locked", |w| w.says("locked, click to open"));
+        w.click("SAFE", 1);
+        w.write(SECRET);
+        w.press(egui::Key::Enter);
+        w.until("the second try opens it", |w| w.dir() == d.join("media/dm-7"));
+        assert!(d.join("open-sdb1").exists());
     });
 }
 

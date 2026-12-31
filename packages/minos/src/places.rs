@@ -310,7 +310,25 @@ pub struct Partition {
     pub mounts: Vec<PathBuf>,
     /// (total, free) of the mounted filesystem.
     pub usage: Option<(u64, u64)>,
+    /// An encrypted one whose password was given: what is in it, by its name in /dev/mapper. `fs` and `volume` are of that.
+    pub unlocked: Option<String>,
 }
+
+impl Partition {
+    /// What is to be mounted: itself, or what is in it.
+    pub fn device(&self) -> &str {
+        self.unlocked.as_deref().unwrap_or(&self.name)
+    }
+
+    /// It is encrypted, and its password was not given yet.
+    pub fn locked(&self) -> bool {
+        self.unlocked.is_none() && self.mounts.is_empty() && ENCRYPTED.contains(&self.fs.as_str())
+    }
+}
+
+/// How lsblk calls what udisks2 opens with a password: Linux's encryption, and that of Windows.
+const ENCRYPTED: [&str; 2] = ["crypto_LUKS", BITLOCKER];
+pub const BITLOCKER: &str = "BitLocker";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Disk {
@@ -361,7 +379,7 @@ impl Disk {
     /// another partition to open.
     pub fn open_path(&self) -> PathBuf {
         let mounted: Vec<&PathBuf> = self.parts.iter().filter_map(|p| p.mounts.first()).collect();
-        if self.removable && mounted.len() == 1 && crate::devices::unmounted_parts(self).is_empty() {
+        if self.removable && mounted.len() == 1 && crate::devices::closed_parts(self).is_empty() {
             mounted[0].clone()
         } else {
             disk_path(&self.name)
@@ -413,8 +431,8 @@ pub fn parse_lsblk(json: &str, usage: &dyn Fn(&Path) -> Option<(u64, u64)>) -> V
         let label = if model.is_empty() { format!("Disk ({name})") } else { format!("{model} ({name})") };
         let mut parts = vec![];
         let mut nodes: Vec<&serde_json::Value> = d["children"].as_array().into_iter().flatten().collect();
-        if nodes.is_empty() {
-            nodes.push(d); // a disk with a filesystem straight on it
+        if nodes.is_empty() || ENCRYPTED.contains(&str_of(&d["fstype"]).as_str()) {
+            nodes = vec![d]; // a disk with a filesystem straight on it, or encrypted as a whole
         }
         for c in nodes {
             let pname = str_of(&c["name"]);
@@ -423,7 +441,9 @@ pub fn parse_lsblk(json: &str, usage: &dyn Fn(&Path) -> Option<(u64, u64)>) -> V
             mounts.sort_by_key(|m| (m.components().count(), m.clone()));
             mounts.dedup();
             let usage = mounts.iter().find_map(|m| usage(m));
-            let plabel = [str_of(&c["label"]), str_of(&c["partlabel"])]
+            let inside = c["children"].as_array().into_iter().flatten().find(|i| str_of(&i["type"]) == "crypt");
+            let shown = inside.filter(|_| ENCRYPTED.contains(&str_of(&c["fstype"]).as_str())).unwrap_or(c);
+            let plabel = [str_of(&shown["label"]), str_of(&c["label"]), str_of(&c["partlabel"])]
                 .into_iter()
                 .find(|s| !s.is_empty())
                 .unwrap_or_else(|| "Partition".to_string());
@@ -434,12 +454,13 @@ pub fn parse_lsblk(json: &str, usage: &dyn Fn(&Path) -> Option<(u64, u64)>) -> V
             parts.push(Partition {
                 name: pname.clone(),
                 label: format!("{plabel} ({pname})"),
-                volume: str_of(&c["label"]),
-                fs: str_of(&c["fstype"]),
+                volume: str_of(&shown["label"]),
+                fs: str_of(&shown["fstype"]),
                 starts,
                 size: num_of(&c["size"]),
                 mounts,
                 usage,
+                unlocked: inside.filter(|i| std::ptr::eq(*i, shown)).map(|i| str_of(&i["name"])),
             });
         }
         let removable = d["rm"].as_bool().unwrap_or(false)
@@ -722,6 +743,40 @@ mod tests {
         assert_eq!(d[0].parts[1].usage, Some((1000, 400)));
         // 600 + 10 used of the 80 GiB disk
         assert_eq!(d[0].usage().1, 85899345920 - 610);
+    }
+
+    /// YGG-580: as lsblk lists an encrypted partition, and a stick that is encrypted as a whole, before and after the password.
+    #[test]
+    fn an_encrypted_disk_is_one_with_what_is_in_it() {
+        let listed = |fs: &str, at: &str, open: bool| {
+            let inside =
+                format!(r#","children":[{{"name":"luks-1","type":"crypt","fstype":"ext4","label":"PHOTOS","mountpoints":[{at}]}}]"#);
+            let inside = if open { inside } else { String::new() };
+            let part = format!(r#"{{"name":"sdb1","type":"part","size":9,"fstype":"{fs}","label":null,"mountpoints":[null]{inside}}}"#);
+            let disks = [
+                format!(r#"{{"name":"sdb","type":"disk","size":10,"rm":true,"fstype":null,"mountpoints":[null],"children":[{part}]}}"#),
+                format!(r#"{{"name":"sdb","type":"disk","size":10,"rm":true,"fstype":"{fs}","label":null,"mountpoints":[null]{inside}}}"#),
+            ];
+            disks.map(|d| {
+                let mut listed = parse_lsblk(&format!(r#"{{"blockdevices":[{d}]}}"#), &|_| None);
+                assert_eq!((listed.len(), listed[0].parts.len()), (1, 1));
+                listed.remove(0).parts.remove(0)
+            })
+        };
+        for (p, name) in listed("crypto_LUKS", "null", false).iter().zip(["sdb1", "sdb"]) {
+            assert_eq!((p.name.as_str(), p.device(), p.locked()), (name, name, true));
+        }
+        for (p, name) in listed("BitLocker", "null", true).iter().zip(["sdb1", "sdb"]) {
+            assert_eq!((p.name.as_str(), p.device(), p.locked()), (name, "luks-1", false));
+            assert_eq!((p.label.clone(), p.fs.as_str()), (format!("PHOTOS ({name})"), "ext4"));
+        }
+        for p in listed("crypto_LUKS", r#""/run/media/me/PHOTOS""#, true) {
+            assert_eq!((p.device(), &p.mounts[..]), ("luks-1", &[PathBuf::from("/run/media/me/PHOTOS")][..]));
+        }
+        // a disk with a partition that is not encrypted is listed by that partition
+        let raid =
+            r#"{"blockdevices":[{"name":"sdb","type":"disk","fstype":"ext4","children":[{"name":"sdb1","type":"part","fstype":"ext4"}]}]}"#;
+        assert_eq!(parse_lsblk(raid, &|_| None)[0].parts[0].name, "sdb1");
     }
 
     #[test]

@@ -44,6 +44,7 @@ mod trashask;
 #[cfg(test)]
 mod undo_tests;
 mod undoing;
+mod unlock;
 mod views;
 #[cfg(test)]
 mod views_tests;
@@ -81,6 +82,7 @@ use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use springs::{Opens, Spot};
 use theme::{palette_for, Palette};
+use unlock::UnlockAsk;
 use yggdrasil_ui::sysicon;
 use yggdrasil_ui::{chrome, theme};
 
@@ -535,6 +537,8 @@ enum DevEvent {
     Done(String, Option<(usize, PathBuf)>),
     /// A job that was to open a disk stopped: a hibernated system has it open, or may have.
     Held(DiskAsk),
+    /// The password for an encrypted disk was the wrong one: it is asked for again.
+    Locked(UnlockAsk),
     /// A drive that was plugged in (its name) is opened by itself, as far as it may be: what to say. No job of `dev_job` was that.
     Arrived(String, String),
 }
@@ -547,12 +551,22 @@ fn opened(p: usize, name: &str, at: Result<PathBuf, String>) -> DevEvent {
     }
 }
 
+/// Opens `device` for pane `p`, or finds that a hibernated system may have it open.
+fn open_device(p: usize, name: String, device: Device) -> DevEvent {
+    match device.open() {
+        Ok(at) => opened(p, &name, at),
+        Err(doubt) => DevEvent::Held(DiskAsk::new(p, name, device, doubt)),
+    }
+}
+
 /// Opens partitions (what each is called, and its device name) that nobody clicked on, so nobody is asked either: what a
 /// hibernated system may have open stays closed. Returns what to say of those that are not open.
 fn open_by_itself(parts: &[(String, String)]) -> Vec<String> {
     let open = |(name, part): &(String, String)| {
         let failed = |e| format!("{name} could not be opened: {e}");
-        match Device::named(part).map_err(failed)?.open() {
+        match Device::quietly(part).map_err(failed)?.open() {
+            // (an administrator may, and is asked at a click)
+            Ok(Err(e)) if e.contains("Not authorized") => Err(format!("{name} was not opened by itself; a click opens it")),
             Ok(at) => at.map_err(failed),
             Err(Doubt::InUse(_)) => Err(format!("{name} cannot be opened: a hibernated system has it open")),
             Err(Doubt::Unknown(_)) => Err(format!("{name} was not opened by itself; a click opens it")),
@@ -2917,6 +2931,8 @@ struct App {
     tag_ask: Option<tagging::TagAsk>,
     /// The ask before a disk is opened that a hibernated system may have open.
     disk_ask: Option<DiskAsk>,
+    /// The ask for the password of an encrypted disk.
+    unlock_ask: Option<UnlockAsk>,
     /// The disk this window was started for (`--open-disk`), until its first frame opens it.
     open_disk: Option<String>,
     /// What was deleted on other drives, for the lines over the home trash (drivetrash.rs).
@@ -3099,6 +3115,7 @@ impl App {
             renames: None,
             tag_ask: None,
             disk_ask: None,
+            unlock_ask: None,
             open_disk: None,
             drive_trashes: Default::default(),
             dev_busy: None,
@@ -3832,23 +3849,48 @@ impl App {
     fn open_part(&mut self, ctx: &egui::Context, p: usize, part: String) {
         let name = self.part_label(&part);
         if self.dev_busy.is_none() {
-            self.disk_ask = None; // about another disk: its button must not count for this one
+            // about another disk: their buttons must not count for this one
+            (self.disk_ask, self.unlock_ask) = (None, None);
         }
         let listed = self.disks.iter().flat_map(|d| &d.parts).find(|x| x.name == part);
         if let Some(why) = listed.and_then(devices::no_files) {
             self.status = format!("{name} cannot be opened: {why}");
             return;
         }
+        if let Some(locked) = listed.filter(|x| x.locked() && self.dev_busy.is_none()) {
+            // (what is on it, and so its label, is not known yet)
+            let drive = self.disks.iter().find(|d| d.parts.iter().any(|x| x.name == part) && locked.volume.is_empty());
+            let name = drive.map_or(name.clone(), |d| format!("{} ({part})", d.display_name()));
+            match Device::named(&part) {
+                Ok(device) => self.unlock_ask = Some(UnlockAsk::new(p, name, device, locked.fs == places::BITLOCKER)),
+                Err(e) => self.status = format!("Could not open {name}: {e}"),
+            }
+            return;
+        }
+        let part = listed.map_or(part, |x| x.device().to_string());
         let what = match hibernated::asks() {
             true => format!("Checking whether a hibernated system has {name} open"),
             false => format!("Opening {name}"),
         };
         self.dev_job(ctx, what, move || match Device::named(&part) {
             Err(e) => opened(p, &name, Err(e)),
-            Ok(device) => match device.open() {
-                Ok(at) => opened(p, &name, at),
-                Err(doubt) => DevEvent::Held(DiskAsk::new(p, name, device, doubt)),
-            },
+            Ok(device) => open_device(p, name, device),
+        });
+    }
+
+    /// The ask for the password of an encrypted disk, and what was answered.
+    fn unlock_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(open) = self.unlock_ask.as_mut().and_then(|a| a.show(ctx, pal.red)) else { return };
+        let Some(mut ask) = self.unlock_ask.take().filter(|_| open) else { return };
+        self.dev_job(ctx, format!("Opening {}", ask.name), move || {
+            let mut password = ask.password();
+            let unlocked = ask.device.unlock(&password);
+            zeroize::Zeroize::zeroize(&mut password);
+            match unlocked {
+                Ok(device) => open_device(ask.pane, ask.name.clone(), device),
+                Err(devices::Locked::WrongPassword) => DevEvent::Locked(ask.again()),
+                Err(devices::Locked::Failed(e)) => opened(ask.pane, &ask.name, Err(e)),
+            }
         });
     }
 
@@ -3861,8 +3903,8 @@ impl App {
 
     /// What a click on a drive does: one with a single partition is opened, else it goes to where it is open or to its partitions.
     fn drive_click(&self, d: &places::Disk) -> Action {
-        match &devices::unmounted_parts(d)[..] {
-            [part] if d.removable && d.mounted_usage().is_none() => Action::Mount(self.focus, part.clone()),
+        match &devices::closed_parts(d)[..] {
+            [part] if d.removable && d.mounted_usage().is_none() => Action::Mount(self.focus, part.name.clone()),
             _ => Action::Go(self.focus, d.open_path()),
         }
     }
@@ -4971,6 +5013,7 @@ impl App {
         ui.painter().rect_filled(fill, CornerRadius::same(3), theme::usage_color(pal, frac));
         let line = match usage {
             Some((t, f)) => format!("{} free of {}", listing::human_size(f), listing::human_size(t)),
+            None if d.removable && d.parts.iter().any(|p| p.locked()) => format!("{}, locked, click to open", listing::human_size(d.size)),
             None if d.removable => format!("{}, click to open", listing::human_size(d.size)),
             None => listing::human_size(d.size),
         };
@@ -5340,6 +5383,11 @@ impl eframe::App for App {
                     self.dev_busy = None;
                     self.status = format!("{} was not opened", ask.name);
                     self.disk_ask = Some(ask);
+                }
+                DevEvent::Locked(ask) => {
+                    self.dev_busy = None;
+                    self.status.clear();
+                    self.unlock_ask = Some(ask);
                 }
                 DevEvent::Arrived(disk, msg) => {
                     if let Some(i) = self.arriving.iter().position(|d| *d == disk) {
@@ -5794,7 +5842,7 @@ impl eframe::App for App {
         });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CUT_ID), cut));
         let focus = self.focus;
-        let asking = self.disk_ask.is_some() || self.trash_ask.is_some();
+        let asking = self.disk_ask.is_some() || self.unlock_ask.is_some() || self.trash_ask.is_some();
         if let Some(pk) = self.picker.as_mut() {
             let t = &self.panes[focus].tabs[self.panes[focus].active];
             let cur = t.dir();
@@ -5973,6 +6021,7 @@ impl eframe::App for App {
         self.format_dialog(&ctx);
         self.trash_ask_dialog(&ctx);
         self.disk_ask_dialog(&ctx);
+        self.unlock_dialog(&ctx, &pal);
         self.renames_dialog(&ctx, &pal);
         self.tag_dialog(&ctx, &pal);
         self.show_look(&ctx, &pal, &mut actions);
