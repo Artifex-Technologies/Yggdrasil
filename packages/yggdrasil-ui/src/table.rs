@@ -27,7 +27,11 @@ pub fn lines<K: Hash + Debug>(
     let id = |i: usize| key(i).map(|k| table.with(k));
     let focused = ui.memory(|m| m.focused());
     let on_line = focused.and_then(|f| (0..len).find(|i| id(*i) == Some(f)));
-    let stop = on_line.or(chosen).or_else(|| (0..len).find(|i| key(*i).is_some()));
+    // the line with the keyboard is gone (its process ended, its group was closed): the table still has it, at the same place
+    let had = table.with("had");
+    let lost = ui.data(|d| d.get_temp::<(Id, usize)>(had)).filter(|h| on_line.is_none() && focused == Some(h.0)).map(|h| h.1);
+    let near = |at: usize| (at..len).chain((0..at.min(len)).rev()).find(|i| key(*i).is_some());
+    let stop = on_line.or(chosen).or_else(|| near(lost.unwrap_or(0)));
     let mut to = None;
     egui::ScrollArea::vertical().id_salt(name).auto_shrink([false, false]).show_rows(ui, high, len, |ui, range| {
         let (top, step) = (ui.max_rect().top(), high + ui.spacing().item_spacing.y);
@@ -58,9 +62,7 @@ pub fn lines<K: Hash + Debug>(
             let end = if i + 2 == len && id(i + 1).is_none() { i + 1 } else { i };
             ui.scroll_to_rect_animation(place(i).union(place(end)), None::<Align>, ScrollAnimation::none());
         };
-        // the line with the keyboard is gone (its process ended, its group was closed): the table still has it
-        let had = table.with("had");
-        if on_line.is_none() && focused.is_some() && focused == ui.data(|d| d.get_temp(had)) {
+        if lost.is_some() {
             on.request_focus();
         }
         // chosen by something else than the table, or what stands under the table took its room: it is shown again
@@ -82,7 +84,7 @@ pub fn lines<K: Hash + Debug>(
                 to = Some(next);
             }
         }
-        if let Some(line) = ui.memory(|m| m.focused()).filter(|f| (0..len).any(|i| id(i) == Some(*f))) {
+        if let Some(line) = ui.memory(|m| m.focused()).and_then(|f| Some((f, (0..len).find(|i| id(*i) == Some(f))?))) {
             ui.data_mut(|d| d.insert_temp(had, line));
         }
     });

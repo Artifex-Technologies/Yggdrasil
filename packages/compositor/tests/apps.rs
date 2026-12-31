@@ -1168,7 +1168,7 @@ fn a_shortcut_gets_the_keys_pressed_in_settings() {
     std::thread::sleep(Duration::from_millis(1500));
     // the keys of the second shortcut in the list, "Close the window"
     let ask = || {
-        comp.must(&format!("pointer {} {}", at.0 + 974, at.1 + 249));
+        comp.must(&format!("pointer {} {}", at.0 + 974, at.1 + 213));
         comp.must("click");
         std::thread::sleep(Duration::from_millis(1000));
     };
@@ -1212,7 +1212,7 @@ fn a_key_is_changed_in_settings() {
         std::thread::sleep(Duration::from_millis(1000));
     };
     // "Choose…": the first key pressed is the one to change; "Press the other key": the next is what it acts as
-    click(971, 575);
+    click(971, 539);
     comp.must("key capslock");
     std::thread::sleep(Duration::from_millis(1000));
     click(377, 460);

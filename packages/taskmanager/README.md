@@ -1,34 +1,59 @@
 # Task Manager
 
-Yggdrasil's task manager (`yggdrasil-taskmanager`), laid out like the one on Windows 11, in the desktop's look (light or dark,
-the accent colour from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one to the front.
+Yggdrasil's task manager (`yggdrasil-taskmanager`), in the desktop's look (light or dark, the accent color
+from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one to the front.
 
 | | |
 | --- | --- |
 | ![The Task Manager, Processes](../../assets/screenshots/taskmanager-processes.png) | ![The Task Manager, a graphics card's page](../../assets/screenshots/taskmanager.png) |
-| *Processes, with the GPU, GPU engine and GPU memory columns.* | *Performance: a graphics card's engines and memory (a made-up AMD card; `scripts/screenshots.sh`).* |
+| *Processes: the whole computer in tiles, the programs, and the chosen one at the right.* | *Performance: a graphics card's engines and memory (a made-up AMD card; `scripts/screenshots.sh`).* |
+
+![The Task Manager in a narrow window](../../assets/screenshots/taskmanager-narrow.png)
+
+*A narrow window: the tabs and tiles go sideways, and the chosen program's pane is over the list.*
 
 | Tab | What it shows and does |
 |:--|:--|
-| Processes | Apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
-| Performance | Live graphs over a minute: CPU (overall or each logical processor), memory, each disk, each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
+| Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. Beside a card, the processor's own graphics are called iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. In a narrower window the tiles and the tabs go sideways (the wheel, two fingers, a drag), and that pane slides over the programs when one is clicked; its X and Escape put it away. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
+| Performance | Live graphs over a minute: CPU (overall or each logical processor, and its temperature), memory, each disk (with its temperature, its health, how much of its rated life is used and how long it has run), each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
+| Connections | What every program is connected to (address, port, protocol, status, and what went over it), and below it the open ports: which program waits at which port, and whether only this computer or the network can reach it. A double click, or Go to details, leads to the process |
 | App history | Processor time and disk read and written for each app since it started |
 | Startup apps | Autostart entries and the background services switched on in your account: enable or disable them |
 | Users | Who is signed in, with their processor and memory use and apps |
-| Details | Every process: PID, status, account, CPU, memory, threads, priority (set it, or Efficiency mode), GPU, GPU engine, GPU memory and shared GPU memory, command line |
+| Details | Every process: PID, status, account, CPU, memory, threads, priority (set it, or Efficiency mode), GPU, GPU engine, GPU memory and shared GPU memory, command line. The switch Tree at the foot puts each process under the one that started it: the triangle, or Left and Right, close and open a branch, and a search shows what it finds with everything above it |
 | Services | The system's services and yours: start, stop, restart, start automatically or not |
 
 Run new task starts a program, opens a folder or a web address, with administrator rights when asked (pkexec).
 
-How it reads: a background thread looks at /proc once a second (twice, every 4 seconds or paused, at the bottom of the sidebar),
+How it reads: a background thread looks at /proc once a second (twice, every 4 seconds or paused, at the foot of the window),
 so the window stays smooth; about 3 % of one processor core while it is open, nothing when closed. The graphics cards are asked
 only while Processes, Details or Performance shows (see below), the network per process only while Processes shows in a window
-that is drawn (not while it is minimized or covered), services and sign-ins only while their tab does. Memory is a process's own (resident minus shared), so an app's helper processes add up without counting shared
+that is drawn (not while it is minimized or covered), the connections, services and
+sign-ins only while their tab does. Memory is a process's own (resident minus shared), so an app's helper processes add up without counting shared
 libraries twice. Another account's processes are ended through polkit (it asks for your password), and ending one that
 belongs to the system or the desktop session asks first.
 
-Ideas from [task-manager-for-mac](https://github.com/yatindma/task-manager-for-mac) (MIT, Swift): the seven tabs and the
-heat shading; no code from it (different language and system).
+Ideas from [task-manager-for-mac](https://github.com/yatindma/task-manager-for-mac) (MIT, Swift): most of the tabs and the
+heat shading; and from [Argus](https://github.com/Ray-lea/Argus) (AGPL-3.0): the tiles over the list and the pane beside it. No
+code from either.
+
+`yggdrasil-taskmanager --demo` opens the window with a made-up computer and made-up programs, for pictures; it does nothing to a
+program.
+
+## Connections
+
+The kernel's own list: the TCP sockets with the same request as below, waiting ones included, and the UDP ones from /proc/net/udp
+and udp6. No address is looked up and nothing is sent anywhere, so an address stays a number; the usual use of a well-known port
+stands behind it. The Port column says what a connection is for: the other end's port, or, with "here", the port of this computer that the
+other end connected to. A port that a program opened for IPv4 and for IPv6 is one line.
+
+- "The network" says that the program takes connections from outside; a firewall may still keep them out.
+- Linux tells which program holds a socket only for your own programs. Another account's reads "A program of root", without a PID, and so does one of yours that hides its files, with
+  your name.
+- Not seen: what a program does in a network namespace of its own (some sandboxes, containers and Limbo's guests), and how much
+  went over UDP.
+
+Measured like the graphics below, the page takes 6.6 % of one core with its drawing, and Processes 7.7 % in the same runs.
 
 ## Network per process
 
@@ -66,7 +91,7 @@ gap), and the test's own loopback connection in the real dump, with both kinds o
 As on Windows 11: right-click an app or a process on Processes or Details and tick Efficiency mode. It gets the lowest
 processor priority (nice 19) and the idle disk class (`ioprio_set`, IOPRIO_CLASS_IDLE: it reads and writes only when nothing
 else wants the disk); on an app, all of its processes of yours. Linux keeps both per thread, so every thread is changed, and
-helpers it starts later inherit them. The Status column then shows a green leaf and "Efficiency mode". It is offered only for
+helpers it starts later inherit them. A green leaf and "Efficiency mode" then stand after its name. It is offered only for
 your own programs, and not for the desktop's or the system's own processes (the compositor, the panel, sound, dbus, ...),
 which would slow everything down.
 
@@ -98,13 +123,13 @@ the limit, capability and message checks.
 
 ## Graphics cards
 
-Each card gets its own entry on the Performance tab (GPU 0, GPU 1, ... numbered by where it sits, so a laptop's integrated chip
-at 00:02.0 comes before its NVIDIA card), laid out like Windows 11: a graph per engine (3D, compute, copy, video encode, video
+Each card gets its own entry on the Performance tab ("GPU"; "iGPU" for the processor's own graphics beside a
+card; "GPU 0", "GPU 1" and so on for several cards, by where they sit), with a graph per engine (3D, compute, copy, video encode, video
 decode, and the memory controller where the driver says how busy it is), dedicated and shared memory over the minute, then
-utilisation, memory, temperature, power and its limit, core and memory clock (with the top clock), fan, PCIe link (and on
+utilization, memory, temperature, power and its limit, core and memory clock (with the top clock), fan, PCIe link (and on
 NVIDIA its traffic), driver and location. Below them, when Ollama runs, the models it has loaded and how much of each sits in
 the card's memory (asked from Ollama's own API on 127.0.0.1:11434 every 5 seconds while that page is open; nothing when it does
-not answer). Per process (Processes and Details): GPU is its busiest engine's share, GPU engine names that engine ("GPU 0 -
+not answer). Per process (Processes and Details): GPU is its busiest engine's share, GPU engine names that engine ("GPU -
 3D"), GPU memory what it holds on the card, Shared GPU what the card holds for it in system memory; Properties adds the graphics
 libraries it has loaded (CUDA, Vulkan, OpenGL, OpenCL, ggml, ONNX Runtime, PyTorch, NVENC, VA-API, read from /proc/PID/maps at
 most every 30 seconds). A process that holds no card has empty cells, not 0 %.

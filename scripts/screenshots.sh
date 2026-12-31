@@ -66,14 +66,14 @@ SIZE=1920x1080
 # W H` (the app's window there, at that size), `draw X Y X Y...` (the button held from the first point through the others) or any
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
 declare -A ACTIONS=(
-    [settings-shortcuts-keys]="pointer 1404 407; click; wait 1"
-    [settings-cooling-curves]="tap 1408 273"
-    [settings-peripherals-lighting-effect]="tap 1375 452; wait 1; tap 1344 598; wait 2"
+    [settings-shortcuts-keys]="pointer 1404 371; click; wait 1"
+    [settings-cooling-curves]="tap 1408 237"
+    [settings-peripherals-lighting-effect]="tap 1375 416; wait 1; tap 1344 562; wait 2"
     [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
-    [settings-peripherals-lighting-colour]="tap 1427 280; wait 1; tap 1427 370; wait 2"
-    [settings-displays-connect]="tap 1407 561"
+    [settings-peripherals-lighting-colour]="tap 1427 244; wait 1; tap 1427 334; wait 2"
+    [settings-displays-connect]="tap 1407 525"
     [settings-storage-cleanup-ask]="tap 1424 837; wait 2"
-    [settings-storage-cleanup-big]="tap 1412 702; wait 1"
+    [settings-storage-cleanup-big]="tap 1412 666; wait 1"
     [settings-storage-cleanup-system]="pointer 1100 600; wheel 30; wait 2"
     [settings-lock-screen-designs]="wait 30"
     [lock-screen]="key Left; wait 3"
@@ -81,19 +81,23 @@ declare -A ACTIONS=(
     [settings-wallpaper]="wait 30"
     [settings-font]="wait 20"
     [settings-fonts-installed]="wait 20"
-    [taskmanager]="tap 474 304; wait 3; tap 735 498; wait 5"
+    [taskmanager-processes]="tap 700 503; wait 1"
+    [taskmanager]="wait 3; tap 533 504; wait 5"
+    [taskmanager-disk]="tap 520 360; pointer 960 940; wait 1"
+    [taskmanager-narrow]="window 640 220 640 680; wait 1; tap 700 503; wait 1"
+    [taskmanager-tree]="tap 605 859; wait 1; tap 432 257; wait 1; tap 560 546; wait 1"
     [events-security]="tap 1100 395; wait 2"
     [events-problems]="pointer 960 820; wait 1"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
     [calculator-scientific]="window 370 200 1180 680; wait 1; type 1299*12; key return; wait 1; key escape; type sqrt(2)*sin(30)+3^4"
-    [settings-software-update-available]="tap 816 425; wait 2"
-    [settings-software-update-history]="tap 806 567; wait 3; tap 795 300; wait 2"
-    [settings-network-heimdall]="tap 1435 364; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
+    [settings-software-update-available]="tap 816 389; wait 2"
+    [settings-software-update-history]="tap 806 531; wait 3; tap 795 264; wait 2"
+    [settings-network-heimdall]="tap 1435 328; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
     [agents]="agents-demo; wait 70; tap 1605 14; wait 3"
     [agents-sarina]="agents-demo; wait 70; tap 1605 14; wait 3; tap 1742 92; wait 2"
-    [minos-tags]="pointer 657 392; click right; wait 1; pointer 690 765; wait 1"
-    [minos-convert]="pointer 657 354; click right; wait 1; pointer 700 715; wait 1"
+    [minos-tags]="pointer 657 392; click right; wait 1; pointer 690 789; wait 1"
+    [minos-convert]="pointer 657 354; click right; wait 1; pointer 700 739; wait 1"
     [minos-actions]="tap 657 354; key ctrl+shift+p; wait 1; type co; wait 1; key Down; wait 1"
     [minos-go-to-folder]="key ctrl+k; wait 2"
     [minos-go-to-folder-light]="key ctrl+k; wait 2; type doc; wait 1"
@@ -101,9 +105,9 @@ declare -A ACTIONS=(
     [minos-top-light]="tap 657 354; tap 1224 251; wait 1; tap 1225 322; wait 1"
     [minos-properties]="tap 657 354; key alt+Return; wait 2"
     [minos-settings]="tap 461 157; wait 1; tap 483 427; wait 2"
-    [settings-cloud-drives-add]="tap 769 603; wait 2; tap 940 653; wait 1"
-    [settings-cloud-drive-page]="tap 1435 371; wait 2"
-    [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 794; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
+    [settings-cloud-drives-add]="tap 769 567; wait 2; tap 940 617; wait 1"
+    [settings-cloud-drive-page]="tap 1435 335; wait 2"
+    [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 758; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
     [quick-settings-wifi]="tap 1649 750; wait 2"
     [login-screen]="wait 5"
@@ -166,7 +170,7 @@ shots() {
     shot settings-cooling               desktop settings power:cooling system
     shot settings-cooling-curves        desktop settings power:cooling system 700
     shot settings-appearance            desktop settings appearance system
-    shot settings-appearance-layout     desktop settings appearance system 330
+    shot settings-appearance-layout     desktop settings appearance system 294
     shot settings-appearance-dock       desktop settings appearance:dock system
     shot settings-appearance-taskbar-windows desktop settings appearance:taskbar system
     shot settings-font                  desktop settings appearance:font system
@@ -211,8 +215,12 @@ shots() {
     shot minos-transfers-collapsed      desktop app minos /home/example/Documents --demo-transfers=collapsed
     shot minos-transfers-failed         desktop app minos /home/example/Documents --demo-transfers=failed
     shot minos-transfers-light          desktop app minos /home/example/Documents --demo-transfers
-    shot taskmanager-processes          desktop app yggdrasil-taskmanager
-    shot taskmanager                    desktop app yggdrasil-taskmanager
+    shot taskmanager-processes          desktop app yggdrasil-taskmanager --demo
+    shot taskmanager-narrow             desktop app yggdrasil-taskmanager --demo
+    shot taskmanager                    desktop app yggdrasil-taskmanager --tab gpu
+    shot taskmanager-tree               desktop app yggdrasil-taskmanager --demo --tab details
+    shot taskmanager-disk               desktop app yggdrasil-taskmanager --demo --tab performance
+    shot taskmanager-connections        desktop app yggdrasil-taskmanager --demo --tab connections
     shot events                         desktop app yggdrasil-events --demo
     shot events-security                desktop app yggdrasil-events --demo security
     shot events-setup-light             desktop app yggdrasil-events --demo setup
@@ -235,6 +243,9 @@ shots() {
     shot installer-timezone-light       desktop app yggdrasil-installer --demo timezone
     shot installer-disk                 desktop app yggdrasil-installer --demo disk
     shot installer-disk-manual          desktop app yggdrasil-installer --demo disk-manual
+    shot installer-disk-two             desktop app yggdrasil-installer --demo disk-two
+    shot installer-disk-two-ask         desktop app yggdrasil-installer --demo disk-two-ask
+    shot installer-summary-two          desktop app yggdrasil-installer --demo summary-two
     shot installer-disk-erase           desktop app yggdrasil-installer --demo disk-erase
     shot installer-disk-beside          desktop app yggdrasil-installer --demo disk-beside
     shot installer-disk-beside-light    desktop app yggdrasil-installer --demo disk-beside
@@ -378,7 +389,7 @@ sandbox() {
         local f
         for f in "$drm"/.pci/*; do mv "$f" "$drm/.pci/$(basename "$f" | tr _ :)"; done
         for f in "$drm"/*/device; do ln -sfn "$(readlink "$f" | tr _ :)" "$f"; done
-        args+=(--ro-bind "$drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo)
+        args+=(--ro-bind "$drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo --ro-bind "$data/proc/uptime" /proc/uptime)
     fi
     bwrap "${args[@]}" --setenv PATH /usr/bin --setenv OUT /run/ygg/out --setenv ONLY "$only" --setenv REPO /run/ygg/src \
         /usr/bin/bash /run/ygg/src/scripts/screenshots.sh --inside "$machine"

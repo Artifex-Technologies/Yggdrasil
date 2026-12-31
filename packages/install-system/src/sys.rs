@@ -85,6 +85,9 @@ pub trait System {
     fn fat_free(&mut self, dev: &str) -> Option<i128>;
     /// Whether the file at `path` is on the FAT file system on a partition (esp.rs), None when it cannot be read.
     fn fat_holds(&mut self, dev: &str, path: &str) -> Option<bool>;
+    /// Whether something has the disk or a part of it open for itself (a mount, an LVM, a RAID, an opened encrypted partition), so that
+    /// its partition table cannot be changed. Nothing is written for the look.
+    fn held(&mut self, disk: &str) -> bool;
     /// The first `n` bytes a program writes on its standard output, and no more: once they have come it is stopped (a file
     /// of gigabytes is never read whole). For ntfs.rs's look at the start of Windows' hibernation file and journal.
     fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head>;
@@ -377,6 +380,13 @@ impl System for Real {
 
     fn fat_holds(&mut self, dev: &str, path: &str) -> Option<bool> {
         crate::esp::read_holds(dev, path)
+    }
+
+    fn held(&mut self, disk: &str) -> bool {
+        // the kernel gives a whole disk to one opener alone only while nobody has one of its partitions so
+        use std::os::unix::fs::OpenOptionsExt;
+        let alone = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_EXCL).open(disk);
+        alone.is_err_and(|e| e.raw_os_error() == Some(libc::EBUSY))
     }
 
     fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head> {

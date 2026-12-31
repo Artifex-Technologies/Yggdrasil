@@ -54,7 +54,7 @@ fn an_open_drop_down_closes_when_tab_leaves_it() {
     }
 }
 
-/// The list is one stop for Tab, and the arrows choose in it; a filter that takes the chosen entry away leaves the keyboard there.
+/// The list is one stop for Tab, and the arrows choose in it; a filter that takes the chosen entry away leaves the keyboard at its place.
 #[test]
 fn the_entries_are_gone_through_with_the_keyboard() {
     let mut w = open(Log::System);
@@ -76,8 +76,9 @@ fn the_entries_are_gone_through_with_the_keyboard() {
     w.app.levels[gone.index()] = false;
     w.app.refilter();
     w.rest();
-    assert!(!w.app.shown.is_empty());
-    assert_eq!(w.at(), said(&w, 0));
+    let end = w.app.shown.len() - 1;
+    assert!(end > 0);
+    assert_eq!(w.at(), said(&w, end.min(last - 1)));
 }
 
 /// The button under the last entry is seen with it, and Tab goes there.

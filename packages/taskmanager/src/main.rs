@@ -1,33 +1,41 @@
-//! Task Manager: what runs on the computer and what it uses, laid out like Windows' Task Manager (Processes, Performance,
-//! App history, Startup apps, Users, Details, Services) in the Yggdrasil look, light or dark like the rest of the desktop.
+//! Task Manager: what runs on the computer and what it uses (Processes, Performance, Connections, App history, Startup apps, Users,
+//! Details, Services) in the Yggdrasil look, light or dark like the rest of the desktop.
 //!
 //! The numbers are read in a background thread (once a second by default; the speed can be changed or paused), so the window
 //! stays smooth; the graphics cards are asked only while a tab that shows them is open (Processes, Details, Performance),
-//! the network per process only while Processes shows in a window that is drawn, and services only while their tab does.
+//! the network per process only while Processes shows in a window that is drawn, the connections and services only
+//! while their tab does.
 //! Ctrl+Shift+Esc opens it, or brings an open one to the front.
 
+mod connections;
+mod demo;
 mod desk;
 mod drm;
 mod efficiency;
+mod front;
 mod gpu;
 mod net;
 mod nvml;
 mod ollama;
 mod procs;
+mod sensors;
 mod services;
 mod startup;
 mod sys;
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
+use front::{gpu_names, heat, tones};
 use procs::{Group, Kind, Proc};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, focus, sysicon, table};
+use yggdrasil_ui::{chrome, focus, sysicon, table, widgets, winsize};
 
 const APP_ID: &str = "yggdrasil-taskmanager";
+/// How often the disks are asked how they are (udisks itself looks every ten minutes).
+const HEALTH: Duration = Duration::from_secs(60);
 const HISTORY: usize = 60;
 const ROW_H: f32 = 26.0;
 
@@ -35,6 +43,7 @@ const ROW_H: f32 = 26.0;
 enum Tab {
     Processes,
     Performance,
+    Connections,
     History,
     Startup,
     Users,
@@ -42,9 +51,10 @@ enum Tab {
     Services,
 }
 
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 8] = [
     (Tab::Processes, "Processes"),
     (Tab::Performance, "Performance"),
+    (Tab::Connections, "Connections"),
     (Tab::History, "App history"),
     (Tab::Startup, "Startup apps"),
     (Tab::Users, "Users"),
@@ -148,6 +158,13 @@ struct Data {
     startup_at: Option<Instant>,
     sessions: Vec<Session>,
     sessions_at: Option<Instant>,
+    /// Who is connected to what (connections.rs), once it was looked at; and whether Linux refused to say.
+    links: Option<Vec<connections::Link>>,
+    links_refused: bool,
+    /// The processor's temperature, that of the disk whose page is open, and what the disks say of themselves (sensors.rs).
+    cpu_temp: Option<f32>,
+    disk_temp: Option<(String, f32)>,
+    health: HashMap<String, sensors::Health>,
     threads: u64,
     generation: u64,
 }
@@ -159,6 +176,8 @@ struct Shared {
     refresh_now: AtomicBool,
     /// A graphics card's own page is open on the Performance tab.
     gpu_page: AtomicBool,
+    /// The disk whose page is open there, or usize::MAX.
+    disk_page: AtomicUsize,
     /// When the window last drew a frame (milliseconds after `born`): eframe draws none while the window is minimized or
     /// covered, so the network per process is not read then.
     drawn_ms: AtomicU64,
@@ -173,6 +192,7 @@ impl Shared {
             interval_ms: AtomicU64::new(Speed::Normal.ms()),
             refresh_now: AtomicBool::new(false),
             gpu_page: AtomicBool::new(matches!(perf, PerfItem::Gpu(_))),
+            disk_page: AtomicUsize::new(perf.disk()),
             drawn_ms: AtomicU64::new(0),
             born: Instant::now(),
         }
@@ -213,12 +233,15 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
     let mut ns = net::NetSampler::default();
     let apps = desk::Apps::load();
     let me = unsafe { libc::getuid() };
+    let mut health_at: Option<Instant> = None;
     loop {
         let tab = Tab::from_code(shared.tab.load(Ordering::Relaxed));
         let mut procs = ps.sample();
         // the graphics cards only for the tabs that show them
         let want = match tab {
-            Tab::Processes | Tab::Details => gpu::Want { devices: false, procs: true, page: false },
+            // (Processes has a tile for each card)
+            Tab::Processes => gpu::Want { devices: shared.drawn_lately(), procs: true, page: false },
+            Tab::Details => gpu::Want { devices: false, procs: true, page: false },
             Tab::Performance => gpu::Want { devices: true, procs: false, page: shared.gpu_page.load(Ordering::Relaxed) },
             _ => gpu::Want::default(),
         };
@@ -241,10 +264,26 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
                 p.net = rates.get(&p.pid).copied().flatten();
             }
         }
-        let wins = if matches!(tab, Tab::Processes | Tab::History | Tab::Users) { desk::windows() } else { vec![] };
+        let links = (tab == Tab::Connections && shared.drawn_lately()).then(|| connections::read(&mut ns, &procs, me));
+        let wins = if matches!(tab, Tab::Processes | Tab::Connections | Tab::History | Tab::Users) { desk::windows() } else { vec![] };
         let groups = procs::group(&procs, &wins, me, &|c, t, e| apps.name(c, t, e));
         let snap = ss.sample();
         let now = Instant::now();
+        let shows = matches!(tab, Tab::Processes | Tab::Performance) && shared.drawn_lately();
+        let cpu_temp = shows.then(|| sensors::processor(std::path::Path::new("/sys/class/hwmon"))).flatten();
+        let page = snap.disks.get(shared.disk_page.load(Ordering::Relaxed)).filter(|_| shows && tab == Tab::Performance);
+        let disk_temp =
+            page.and_then(|d| Some((d.name.clone(), sensors::disk(std::path::Path::new(&format!("/sys/block/{}/device", d.name)))?)));
+        if shows && health_at.is_none_or(|t| now.duration_since(t) >= HEALTH) {
+            health_at = Some(now);
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                // (no answer once: what was known of them stays, a warning above all)
+                if let Some(health) = sensors::disks() {
+                    shared.data.lock().unwrap().health = health;
+                }
+            });
+        }
         let stale = |at: Option<Instant>, secs: u64| at.map(|t| now.duration_since(t) >= Duration::from_secs(secs)).unwrap_or(true);
         let forced = shared.refresh_now.swap(false, Ordering::Relaxed);
         let (svc_due, st_due, ses_due) = {
@@ -318,8 +357,12 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
             d.procs = procs;
             d.groups = groups;
             d.sys = snap;
+            (d.cpu_temp, d.disk_temp) = (cpu_temp, disk_temp);
             if want.devices || want.procs {
                 d.gpu = gsnap;
+            }
+            if let Some(links) = links {
+                (d.links_refused, d.links) = (links.is_none(), links);
             }
             if let Some(s) = svcs {
                 d.services = s;
@@ -430,6 +473,19 @@ fn duration(secs: f64) -> String {
     }
 }
 
+fn degrees(celsius: f32) -> String {
+    format!("{celsius:.0} °C")
+}
+
+/// "36 hours", "71 days".
+fn powered(hours: u64) -> String {
+    match hours {
+        1 => "1 hour".into(),
+        0..48 => format!("{hours} hours"),
+        _ => format!("{} days", hours / 24),
+    }
+}
+
 fn priority(nice: i64) -> &'static str {
     match nice {
         i64::MIN..=-10 => "Realtime-like",
@@ -439,19 +495,6 @@ fn priority(nice: i64) -> &'static str {
         1..=9 => "Below normal",
         _ => "Low",
     }
-}
-
-/// The heat behind a busy cell, as on Windows: pale yellow when a little, deep orange-red when a lot (0-1).
-fn heat(pal: &Palette, dark: bool, x: f32) -> Color32 {
-    let x = x.clamp(0.0, 1.0);
-    if x < 0.005 {
-        return Color32::TRANSPARENT;
-    }
-    let (lo, hi) = if dark { ([120u8, 96u8, 24u8], [176u8, 64u8, 24u8]) } else { ([255u8, 236u8, 160u8], [255u8, 160u8, 90u8]) };
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * x) as u8;
-    let a = if dark { (40.0 + 150.0 * x) as u8 } else { (110.0 + 145.0 * x) as u8 };
-    let _ = pal;
-    Color32::from_rgba_unmultiplied(mix(lo[0], hi[0]), mix(lo[1], hi[1]), mix(lo[2], hi[2]), a)
 }
 
 // ---------------------------------------------------------------- tables
@@ -480,6 +523,8 @@ enum Col {
     GpuMem,
     GpuShared,
     Net,
+    Far,
+    Port,
 }
 
 #[derive(Clone, Copy)]
@@ -506,12 +551,12 @@ impl Column {
 fn widths(cols: &[Column], total: f32) -> Vec<f32> {
     let fixed: f32 = cols.iter().map(|c| c.width).sum();
     let flex = cols.iter().filter(|c| c.width == 0.0).count().max(1) as f32;
-    cols.iter().map(|c| if c.width == 0.0 { ((total - fixed) / flex).max(120.0) } else { c.width }).collect()
+    cols.iter().map(|c| if c.width == 0.0 { ((total - fixed) / flex).max(FLEX_LEAST) } else { c.width }).collect()
 }
 
-/// The header row: titles (with a total above, when given) that sort when clicked, where there is a `sort`.
-fn header(ui: &mut egui::Ui, pal: &Palette, cols: &[Column], totals: &HashMap<Col, String>, mut sort: Option<&mut (Col, bool)>) {
-    let h = if totals.is_empty() { 30.0 } else { 44.0 };
+/// The header row: titles that sort when clicked, where there is a `sort`.
+fn header(ui: &mut egui::Ui, pal: &Palette, cols: &[Column], mut sort: Option<&mut (Col, bool)>) {
+    let h = 30.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let w = widths(cols, rect.width());
     let mut x = rect.left();
@@ -533,7 +578,16 @@ fn header(ui: &mut egui::Ui, pal: &Palette, cols: &[Column], totals: &HashMap<Co
                     col.col,
                     !matches!(
                         col.col,
-                        Col::Name | Col::User | Col::Status | Col::Cmd | Col::Desc | Col::Kind | Col::Startup | Col::GpuEngine
+                        Col::Name
+                            | Col::User
+                            | Col::Status
+                            | Col::Cmd
+                            | Col::Desc
+                            | Col::Kind
+                            | Col::Startup
+                            | Col::GpuEngine
+                            | Col::Far
+                            | Col::Port
                     ),
                 );
             }
@@ -545,17 +599,10 @@ fn header(ui: &mut egui::Ui, pal: &Palette, cols: &[Column], totals: &HashMap<Co
             if let Some(down) = sorted {
                 node.set_sort_direction(if down { Descending } else { Ascending });
             }
-            if let Some(total) = totals.get(&col.col) {
-                node.set_description(format!("{total} in all"));
-            }
         });
         let align = if col.right { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
         let tx = if col.right { cell.right() - 8.0 } else { cell.left() + 8.0 };
         let p = ui.painter().with_clip_rect(cell);
-        if let Some(t) = totals.get(&col.col) {
-            let ta = if col.right { Align2::RIGHT_TOP } else { Align2::LEFT_TOP };
-            p.text(pos2(tx, cell.top() + 4.0), ta, t, FontId::proportional(15.0), pal.text);
-        }
         p.text(
             pos2(tx, cell.bottom() - 6.0),
             align,
@@ -574,7 +621,6 @@ fn header(ui: &mut egui::Ui, pal: &Palette, cols: &[Column], totals: &HashMap<Co
             };
             ui.painter().add(egui::Shape::convex_polygon(pts, pal.accent, Stroke::NONE));
         }
-        ui.painter().vline(cell.right(), cell.y_range(), Stroke::new(1.0, pal.border));
         x += cw;
     }
     ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal.border));
@@ -592,13 +638,29 @@ fn cells(widths: &[f32], line: Rect) -> Vec<Rect> {
 
 /// One cell of text, cut at the cell's edge.
 fn cell_text(ui: &egui::Ui, pal: &Palette, rect: Rect, text: &str, right: bool, color: Option<Color32>) {
+    written(ui, pal, rect, text, right, color);
+}
+
+/// The same, and where the words end.
+fn written(ui: &egui::Ui, pal: &Palette, rect: Rect, text: &str, right: bool, color: Option<Color32>) -> f32 {
     let p = ui.painter().with_clip_rect(rect.shrink2(vec2(4.0, 0.0)));
     let (pos, al) = if right {
         (pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER)
     } else {
         (pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER)
     };
-    p.text(pos, al, text, FontId::proportional(13.0), color.unwrap_or(pal.text));
+    p.text(pos, al, text, FontId::proportional(13.0), color.unwrap_or(pal.text)).right().min(rect.right())
+}
+
+/// A heading in a table: its words, and how many lines stand under it.
+fn section(ui: &egui::Ui, pal: &Palette, rect: Rect, resp: &egui::Response, title: &str, n: usize) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{title} ({n})")));
+    let p = ui.painter();
+    let named = p.text(rect.left_center() + vec2(8.0, 2.0), Align2::LEFT_CENTER, title, FontId::proportional(13.5), pal.text);
+    let n = p.layout_no_wrap(n.to_string(), FontId::proportional(11.5), pal.dim);
+    let chip = Rect::from_min_size(pos2(named.right() + 8.0, named.center().y - 8.0), vec2(n.size().x + 12.0, 16.0));
+    p.rect_filled(chip, CornerRadius::same(8), pal.hover);
+    p.galley(chip.center() - n.size() / 2.0, n, pal.dim);
 }
 
 fn triangle(ui: &egui::Ui, pal: &Palette, center: egui::Pos2, open: bool) {
@@ -673,7 +735,20 @@ fn leaf(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     painter.line_segment([a, a + vec2(-2.5, 2.5)], Stroke::new(1.5, color));
 }
 
-/// The Status cell: suspended, or a leaf and "Efficiency mode"; `sel` is a selected row's.
+/// Where a name may stand in its column `cell`, `from` its left edge: what the process is in keeps its room behind it, the words of
+/// Efficiency mode only in a wide column (its leaf always).
+fn name_cell(ui: &egui::Ui, cell: Rect, from: f32, suspended: bool, efficient: bool) -> Rect {
+    let wide = |words: &str| ui.painter().layout_no_wrap(words.into(), FontId::proportional(13.0), Color32::WHITE).size().x + 12.0;
+    let keep = match () {
+        _ if suspended => wide("Suspended"),
+        _ if efficient && cell.width() >= 240.0 => wide("Efficiency mode") + 18.0,
+        _ if efficient => 24.0,
+        _ => 0.0,
+    };
+    Rect::from_min_max(pos2(cell.left() + from, cell.top()), pos2((cell.right() - keep).max(cell.left() + from), cell.bottom()))
+}
+
+/// The Status cell, or what follows a name: suspended, or a leaf and "Efficiency mode"; `sel` is a selected row's.
 fn status_cell(ui: &egui::Ui, pal: &Palette, rect: Rect, sel: bool, suspended: bool, efficient: bool) {
     if suspended {
         cell_text(ui, pal, rect, "Suspended", false, Some(if sel { pal.amber_on_select() } else { pal.amber }));
@@ -702,6 +777,8 @@ struct Confirm {
     title: String,
     text: String,
     act: Act,
+    /// Its processes, as they were when it was asked.
+    seen: Vec<procs::Seen>,
 }
 
 struct RunDialog {
@@ -720,6 +797,17 @@ enum PerfItem {
     Gpu(usize),
 }
 
+impl PerfItem {
+    /// The disk it is, or usize::MAX.
+    fn disk(self) -> usize {
+        if let PerfItem::Disk(i) = self {
+            i
+        } else {
+            usize::MAX
+        }
+    }
+}
+
 struct App {
     shared: Arc<Shared>,
     tab: Tab,
@@ -729,14 +817,31 @@ struct App {
     detail_sort: (Col, bool),
     hist_sort: (Col, bool),
     svc_sort: (Col, bool),
+    link_sort: (Col, bool),
     startup_sort: (Col, bool),
     expanded: HashSet<u32>,
+    /// Details: each process under the one that started it, and the ones that keep theirs to themselves.
+    tree: bool,
+    closed: HashSet<u32>,
     sel_pid: Option<u32>,
     /// On Processes: that process alone, in its opened-out group, not the group it is the first of.
     sel_child: bool,
+    /// The chosen process has a line on this tab now (not when the search hides it, say).
+    sel_shown: bool,
+    /// A program was clicked: in a narrow window its pane is over the list, until it is closed.
+    pane_open: bool,
+    /// When it came there, in the window's own time.
+    pane_at: f64,
+    /// The tab that was last moved into sight, and the room there was.
+    tab_seen: Option<(Tab, i32)>,
+    /// A tile was opened with the keyboard: the entry of the page's list has it next.
+    to_entry: bool,
+    foot_high: f32,
     /// The system and an account can have a service of the same name.
     sel_service: Option<(services::Scope, String)>,
     sel_startup: Option<String>,
+    /// A connection, by its socket.
+    sel_link: Option<u64>,
     /// An app of App history (its first process), and a line of Users (the account, and an app of theirs).
     sel_hist: Option<u32>,
     sel_user: Option<(u32, Option<u32>)>,
@@ -752,6 +857,8 @@ struct App {
     results: Arc<Mutex<Vec<String>>>,
     /// The processes in Efficiency mode (pid, when it started) and what they had before.
     efficient: HashMap<(u32, u64), efficiency::Saved>,
+    /// `--demo`: the numbers are made up (demo.rs), and nothing is done to a program.
+    made_up: bool,
 }
 
 impl App {
@@ -774,12 +881,22 @@ impl App {
             detail_sort: (Col::Name, false),
             hist_sort: (Col::CpuTime, true),
             svc_sort: (Col::Name, false),
+            link_sort: (Col::Name, false),
             startup_sort: (Col::Name, false),
             expanded: HashSet::new(),
+            tree: false,
+            closed: HashSet::new(),
             sel_pid: None,
             sel_child: false,
+            sel_shown: false,
+            pane_open: false,
+            pane_at: 0.0,
+            tab_seen: None,
+            to_entry: false,
+            foot_high: 36.0,
             sel_service: None,
             sel_startup: None,
+            sel_link: None,
             sel_hist: None,
             sel_user: None,
             perf,
@@ -793,6 +910,7 @@ impl App {
             me: unsafe { libc::getuid() },
             results: Arc::new(Mutex::new(vec![])),
             efficient: HashMap::new(),
+            made_up: false,
         }
     }
 
@@ -811,6 +929,54 @@ impl App {
         EffItem { on, blocked, procs: own.iter().map(|p| (p.pid, p.started.to_bits())).collect(), name: name.to_string() }
     }
 
+    fn open(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.shared.tab.store(tab.code(), Ordering::Relaxed);
+    }
+
+    fn page(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
+        match self.tab {
+            Tab::Processes => self.front(ui, pal, data, acts),
+            Tab::Performance => self.performance(ui, pal, data, acts),
+            Tab::Connections => self.connections(ui, pal, data),
+            Tab::History => self.history(ui, pal, data),
+            Tab::Startup => self.startup(ui, pal, data, acts),
+            Tab::Users => self.users(ui, pal, data),
+            Tab::Details => self.details(ui, pal, data, acts),
+            Tab::Services => self.services(ui, pal, data, acts),
+        }
+    }
+
+    /// The tabs; with the `room` they have where they do not all fit and go sideways.
+    fn tabs(&mut self, ui: &mut egui::Ui, pal: &Palette, room: Option<i32>) {
+        for (t, name) in TABS {
+            let sel = self.tab == t;
+            let words = tab_words(ui, name, if sel { pal.text } else { pal.dim });
+            let (rect, resp) = ui.allocate_exact_size(vec2(words.size().x + 18.0, 28.0), Sense::click());
+            if sel || resp.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(8), if sel { pal.select } else { pal.hover });
+            }
+            ui.painter().galley(rect.center() - words.size() / 2.0, words, pal.text);
+            table::one_of(&resp, egui::Role::Tab, sel, name);
+            // (opened from elsewhere, by a tile say, it may be out of sight)
+            if sel && room.is_some() && self.tab_seen != room.map(|r| (t, r)) {
+                ui.scroll_to_rect(rect.expand2(vec2(front::FADE, 0.0)), None);
+                self.tab_seen = room.map(|r| (t, r));
+            }
+            if resp.clicked() {
+                self.open(t);
+            }
+        }
+    }
+
+    fn search_box(&mut self, ui: &mut egui::Ui, wide: f32) {
+        let hint = egui::TextEdit::singleline(&mut self.search)
+            .hint_text(if self.tab == Tab::Connections { "Search by name or address" } else { "Search by name or PID" })
+            .margin(Margin::symmetric(8, 5))
+            .desired_width(wide - 16.0);
+        ui.add(hint).accessible_name("Search");
+    }
+
     fn say(&mut self, msg: impl Into<String>) {
         self.note = Some((msg.into(), Instant::now()));
     }
@@ -821,6 +987,12 @@ impl App {
 
     /// Asks first when ending something would hurt (another account's process, the session itself, a forced end, a whole tree).
     fn request(&mut self, act: Act, procs: &[Proc]) {
+        let seen = match &act {
+            Act::Signal { pids, .. } => {
+                pids.iter().filter_map(|pid| procs.iter().find(|p| p.pid == *pid)).map(|p| (p.pid, p.started)).collect()
+            }
+            _ => vec![],
+        };
         if let Act::Efficiency { procs: list, on, name } = &act {
             let alive: HashSet<(u32, u64)> = procs.iter().map(|p| (p.pid, p.started.to_bits())).collect();
             self.efficient.retain(|k, _| alive.contains(k));
@@ -836,6 +1008,7 @@ impl App {
                                priority stays low until it restarts.\n\nDo you want to go ahead?"
                             .into(),
                         act,
+                        seen,
                     });
                     return;
                 }
@@ -858,17 +1031,21 @@ impl App {
                     text += "Forcing it to end gives it no chance to save anything.\n\n";
                 }
                 text += "Do you want to go ahead?";
-                self.confirm = Some(Confirm { title: format!("{what}?"), text, act });
+                self.confirm = Some(Confirm { title: format!("{what}?"), text, act, seen });
                 return;
             }
         }
-        self.apply(act);
+        self.apply(act, &seen);
     }
 
-    fn apply(&mut self, act: Act) {
+    /// Does it. `seen`: the processes it is about, so that a number which another one has by now is left alone.
+    fn apply(&mut self, act: Act, seen: &[procs::Seen]) {
+        if self.made_up {
+            return self.say("A made-up system: nothing is changed.");
+        }
         match act {
-            Act::Signal { pids, sig, what } => {
-                let failed = procs::signal(&pids, sig);
+            Act::Signal { sig, what, .. } => {
+                let failed = procs::signal(seen, sig);
                 if !failed.is_empty() {
                     // another account's: through polkit (pkexec asks for the password)
                     let sig_name = if sig == libc::SIGKILL {
@@ -1043,12 +1220,29 @@ fn run_task(cmd: &str, admin: bool) -> Result<(), String> {
 
 // ---------------------------------------------------------------- the window
 
+const SIZES: winsize::Sizes = winsize::Sizes { usual: [1100.0, 720.0], least: [600.0, 480.0] };
+
+/// What the tables of Connections, App history, Startup apps and Services need to show all of their columns.
+const TABLE_LEAST: f32 = 736.0;
+/// The same of a column that takes what is left.
+const FLEX_LEAST: f32 = 120.0;
+
+fn tab_words(ui: &egui::Ui, name: &str, color: Color32) -> Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(name.into(), FontId::proportional(13.5), color)
+}
+
+/// How wide all the tabs are, side by side.
+fn tabs_width(ui: &egui::Ui) -> f32 {
+    TABS.iter().map(|(_, name)| tab_words(ui, name, Color32::WHITE).size().x + 18.0 + 4.0).sum()
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shared.drawn_ms.store(self.shared.ms(), Ordering::Relaxed);
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
+        SIZES.keep(&ctx);
         let accent = theme::system_accent();
         let dark = theme::system_dark();
         theme::apply(&ctx, dark, accent);
@@ -1065,90 +1259,83 @@ impl eframe::App for App {
         let shared = self.shared.clone();
         let data = shared.data.lock().unwrap();
         let mut acts: Vec<Act> = vec![];
+        // the chosen process ended: its number may be another one's later
+        if self.sel_pid.is_some_and(|pid| !data.procs.iter().any(|p| p.pid == pid)) {
+            (self.sel_pid, self.pane_open) = (None, false);
+        }
 
-        egui::Panel::left("tabs")
-            .default_size(200.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 12)))
-            .show(ui, |ui| {
-                chrome::sidebar_start(ui, &pal);
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Task Manager").size(17.0).strong());
-                });
-                ui.add_space(14.0);
-                for (t, name) in TABS {
-                    let sel = self.tab == t;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                    if sel {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.select);
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(rect.left_top() + vec2(0.0, 9.0), vec2(3.0, 16.0)),
-                            CornerRadius::same(2),
-                            pal.accent,
-                        );
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
-                    }
-                    ui.painter().text(
-                        rect.left_center() + vec2(14.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        name,
-                        FontId::proportional(14.0),
-                        pal.text,
-                    );
-                    table::one_of(&resp, egui::Role::Tab, sel, name);
-                    if resp.clicked() {
-                        self.tab = t;
-                        self.shared.tab.store(t.code(), Ordering::Relaxed);
-                    }
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    let before = self.speed;
-                    let speeds = egui::ComboBox::from_id_salt("speed").width(ui.available_width()).selected_text(self.speed.label());
-                    let speeds = speeds.show_ui(ui, |ui| {
-                        for s in [Speed::High, Speed::Normal, Speed::Low, Speed::Paused] {
-                            ui.selectable_value(&mut self.speed, s, s.label());
-                        }
+        // the search stands at the strip's end, or over the page where the tabs leave no room; tabs that do not fit either go
+        // sideways in the strip
+        let mut below = false;
+        egui::Panel::top("strip").frame(egui::Frame::new().fill(pal.strip).inner_margin(Margin::symmetric(12, 5))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                chrome::strip_start(ui, &pal);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // (the 40 points: some of the strip stays free, to move the window by)
+                let (wide, room) = (tabs_width(ui), ui.available_width() - chrome::end_width(ui) - 40.0);
+                let fit = wide <= room;
+                if fit {
+                    self.tabs(ui, &pal, None);
+                } else {
+                    // (level with the window buttons: a tab is 28 points high)
+                    let (row, _) = ui.allocate_exact_size(vec2(room.max(60.0), 28.0), Sense::hover());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                        front::sideways(ui, "tabs", pal.strip, wide, |ui| {
+                            ui.horizontal(|ui| self.tabs(ui, &pal, Some(room as i32)));
+                        });
                     });
-                    speeds.response.accessible_name("Update speed");
-                    if self.speed != before {
-                        self.shared.interval_ms.store(self.speed.ms(), Ordering::Relaxed);
-                        self.refresh();
-                    }
-                    ui.label(RichText::new("Update speed").small().color(pal.dim));
-                });
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 8 }))
-            .show(ui, |ui| {
-                // title row: search in the middle, window buttons at the right unless the sidebar has them
-                ui.horizontal(|ui| {
-                    let title = TABS.iter().find(|t| t.0 == self.tab).map(|t| t.1).unwrap_or("");
-                    ui.label(RichText::new(title).size(18.0).strong());
-                    ui.add_space(16.0);
-                    if !matches!(self.tab, Tab::Performance) {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.search)
-                                .hint_text("Type a name, publisher or PID to search")
-                                .desired_width(320.0),
-                        )
-                        .accessible_name("Search");
-                    }
-                    chrome::strip_end(ui, &pal);
-                });
-                ui.add_space(4.0);
-                match self.tab {
-                    Tab::Processes => self.processes(ui, &pal, dark, &data, &mut acts),
-                    Tab::Performance => self.performance(ui, &pal, &data, &mut acts),
-                    Tab::History => self.history(ui, &pal, &data),
-                    Tab::Startup => self.startup(ui, &pal, &data, &mut acts),
-                    Tab::Users => self.users(ui, &pal, dark, &data),
-                    Tab::Details => self.details(ui, &pal, dark, &data, &mut acts),
-                    Tab::Services => self.services(ui, &pal, &data, &mut acts),
                 }
+                let room = ui.available_width() - chrome::end_width(ui) - 8.0;
+                if self.tab != Tab::Performance {
+                    below = !fit || room < 160.0;
+                    if !below {
+                        // (some of the strip stays free, to move the window by)
+                        let wide = (room - 34.0).min(240.0);
+                        chrome::drag_area(ui, room - wide);
+                        self.search_box(ui, wide);
+                    }
+                }
+                chrome::strip_end(ui, &pal);
             });
+        });
+
+        // the page, then the foot under it: Tab goes through them in this order (egui's is the order they are drawn in)
+        let rest = ui.available_rect_before_wrap();
+        let foot = Rect::from_min_max(pos2(rest.left(), rest.bottom() - self.foot_high), rest.max);
+        ui.painter().rect_filled(rest, CornerRadius::ZERO, pal.bg);
+        let page = Rect::from_min_max(rest.min + vec2(12.0, 10.0), pos2(rest.right() - 12.0, foot.top() - 8.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(page.expand2(vec2(12.0, 8.0))));
+            if below {
+                self.search_box(ui, ui.available_width());
+                ui.add_space(4.0);
+            }
+            // a table that needs more room than there is goes sideways
+            let least = match self.tab {
+                Tab::Processes | Tab::Performance => 0.0,
+                Tab::Users => 520.0,
+                Tab::Details => self.detail_columns(&data, ui.available_width()).iter().map(|c| c.width).sum::<f32>() + FLEX_LEAST,
+                _ => TABLE_LEAST,
+            };
+            if ui.available_width() < least {
+                egui::ScrollArea::horizontal().id_salt(self.tab as u8).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width(least);
+                    self.page(ui, &pal, &data, &mut acts);
+                    focus::show(ui);
+                });
+            } else {
+                self.page(ui, &pal, &data, &mut acts);
+            }
+        });
+        ui.painter().rect_filled(foot, CornerRadius::ZERO, pal.strip);
+        let inside = foot.shrink2(vec2(12.0, 6.0));
+        let used = ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| self.foot(ui, &pal, &data, &mut acts)).response.rect;
+        let high = used.height() + 12.0;
+        if (high - self.foot_high).abs() > 0.5 {
+            self.foot_high = high;
+            ctx.request_discard("the foot's height");
+        }
 
         // the properties of a process
         if let Some(pid) = self.props {
@@ -1235,6 +1422,7 @@ impl eframe::App for App {
         }
 
         // asking first
+        let mut agreed = None;
         if let Some(cf) = &self.confirm {
             let (title, text) = (cf.title.clone(), cf.text.clone());
             let mut decided: Option<bool> = None;
@@ -1257,10 +1445,7 @@ impl eframe::App for App {
                 decided = Some(false);
             }
             if let Some(go) = decided {
-                let cf = self.confirm.take().unwrap();
-                if go {
-                    acts.push(cf.act);
-                }
+                agreed = self.confirm.take().filter(|_| go);
             }
         }
 
@@ -1314,9 +1499,11 @@ impl eframe::App for App {
         if let Some((msg, at)) = &self.note {
             if at.elapsed() < Duration::from_secs(5) {
                 let r = ctx.content_rect();
-                let galley = ctx.fonts_mut(|f| f.layout_no_wrap(msg.clone(), FontId::proportional(13.0), pal.text));
-                let w = galley.size().x + 28.0;
-                let rect = Rect::from_center_size(pos2(r.center().x + 100.0, r.bottom() - 30.0), vec2(w, 30.0));
+                // (a long one takes a second line)
+                let galley = ctx.fonts_mut(|f| f.layout(msg.clone(), FontId::proportional(13.0), pal.text, r.width() - 44.0));
+                let size = vec2(galley.size().x + 28.0, (galley.size().y + 14.0).max(30.0));
+                let x = (r.center().x + 100.0).min(r.right() - 8.0 - size.x / 2.0);
+                let rect = Rect::from_center_size(pos2(x, r.bottom() - 15.0 - size.y / 2.0), size);
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("note")));
                 painter.rect(rect, CornerRadius::same(8), pal.field, Stroke::new(1.0, pal.border), StrokeKind::Inside);
                 painter.galley(rect.center() - galley.size() / 2.0, galley, pal.text);
@@ -1329,6 +1516,10 @@ impl eframe::App for App {
         drop(data);
         for a in acts {
             self.request(a, &procs);
+        }
+        // (past `request`, which would ask again)
+        if let Some(cf) = agreed {
+            self.apply(cf.act, &cf.seen);
         }
         chrome::outline(&ctx, &pal);
         focus::ring(&ctx, &pal);
@@ -1399,6 +1590,12 @@ fn sort_procs(v: &mut [&Proc], sort: (Col, bool)) {
     });
 }
 
+/// The processes above `pid`, its parent first.
+fn above(procs: &[Proc], pid: u32) -> impl Iterator<Item = u32> + '_ {
+    let parent = |pid: u32| procs.iter().find(|p| p.pid == pid).map(|p| p.ppid);
+    std::iter::successors(parent(pid), move |pid| parent(*pid)).take(procs.len())
+}
+
 fn gpu_util(p: &Proc) -> Option<f32> {
     p.gpu.as_ref().map(|g| g.util)
 }
@@ -1423,10 +1620,12 @@ fn gpu_columns(data: &Data, width: f32, details: bool) -> Vec<Column> {
         return vec![];
     }
     let mut v = vec![c(Col::Gpu, "GPU", 70.0, true)];
-    if width >= if details { 1100.0 } else { 930.0 } {
+    if width >= if details { 1330.0 } else { 930.0 } {
         v.push(c(Col::GpuEngine, "GPU engine", 150.0, false));
     }
-    v.push(c(Col::GpuMem, "GPU memory", 100.0, true));
+    if details || width >= 700.0 {
+        v.push(c(Col::GpuMem, "GPU memory", 100.0, true));
+    }
     if details && data.procs.iter().any(|p| p.gpu.as_ref().is_some_and(|g| g.shared.is_some())) {
         v.push(c(Col::GpuShared, "Shared GPU", 100.0, true));
     }
@@ -1438,7 +1637,6 @@ fn gpu_columns(data: &Data, width: f32, details: bool) -> Vec<Column> {
 fn gpu_cells(
     ui: &egui::Ui,
     pal: &Palette,
-    dark: bool,
     cols: &[Column],
     cells: &[Rect],
     from: usize,
@@ -1449,13 +1647,13 @@ fn gpu_cells(
     for (col, r) in cols.iter().zip(cells).skip(from) {
         match col.col {
             Col::Gpu => {
-                ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), CornerRadius::ZERO, heat(pal, dark, g.0.unwrap_or(0.0) / 50.0));
+                ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), CornerRadius::same(4), heat(tones(pal).gpu, g.0.unwrap_or(0.0) / 50.0));
                 cell_text(ui, pal, *r, &gpu_pct(g.0), true, color);
             }
             Col::GpuEngine => cell_text(ui, pal, *r, g.1, false, Some(pal.dim)),
             Col::GpuMem => {
                 let x = g.2.map(|m| m as f64 / vram.max(1) as f64 * 4.0).unwrap_or(0.0) as f32;
-                ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), CornerRadius::ZERO, heat(pal, dark, x));
+                ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), CornerRadius::same(4), heat(tones(pal).gpu, x));
                 cell_text(ui, pal, *r, &opt_mb(g.2), true, color);
             }
             Col::GpuShared => cell_text(ui, pal, *r, &opt_mb(g.3), true, color),
@@ -1464,21 +1662,34 @@ fn gpu_cells(
     }
 }
 
-/// The header totals of the graphics columns: the busiest card's share and how full the cards' memory is.
-fn gpu_totals(data: &Data, totals: &mut HashMap<Col, String>) {
-    if let Some(u) = data.gpu.devices.iter().filter_map(|d| d.util).reduce(f32::max) {
-        totals.insert(Col::Gpu, format!("{u:.0}%"));
-    }
-    let used: u64 = data.gpu.devices.iter().filter(|d| !d.mem_yours).filter_map(|d| d.dedicated).sum();
-    let total: u64 = data.gpu.devices.iter().filter(|d| !d.mem_yours && d.dedicated.is_some()).filter_map(|d| d.dedicated_total).sum();
-    if total > 0 {
-        totals.insert(Col::GpuMem, format!("{:.0}%", used as f64 / total as f64 * 100.0));
+/// How many programs a section has and what they use together.
+struct Sum {
+    n: usize,
+    cpu: f32,
+    mem: u64,
+    disk: f64,
+    net: Option<f64>,
+    gpu: Option<f32>,
+    gpu_mem: Option<u64>,
+}
+
+impl Sum {
+    fn of(gs: &[&Group]) -> Sum {
+        Sum {
+            n: gs.len(),
+            cpu: gs.iter().map(|g| g.cpu).sum(),
+            mem: gs.iter().map(|g| g.mem).sum(),
+            disk: gs.iter().map(|g| g.disk).sum(),
+            net: gs.iter().filter_map(|g| g.net).reduce(|a, b| a + b),
+            gpu: gs.iter().filter_map(|g| g.gpu).reduce(|a, b| a + b),
+            gpu_mem: gs.iter().filter_map(|g| g.gpu_mem).reduce(|a, b| a + b),
+        }
     }
 }
 
 /// A row in the Processes tab.
 enum Row<'a> {
-    Section(&'static str, usize),
+    Section(&'static str, Sum),
     Group(&'a Group),
     /// One of a group's processes, and the group's first.
     Child(&'a Proc, u32),
@@ -1522,9 +1733,9 @@ impl App {
             }
         }
         if ui.button("Go to details").clicked() {
-            self.tab = Tab::Details;
-            self.shared.tab.store(Tab::Details.code(), Ordering::Relaxed);
+            self.open(Tab::Details);
             (self.sel_pid, self.sel_child) = (Some(g.root), false);
+            table::take(ui.ctx(), "Details", g.root);
             ui.close();
         }
         if ui.button("Properties").clicked() {
@@ -1588,48 +1799,21 @@ impl App {
         }
     }
 
-    fn processes(&mut self, ui: &mut egui::Ui, pal: &Palette, dark: bool, data: &Data, acts: &mut Vec<Act>) {
+    fn processes(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
         let by_pid: HashMap<u32, &Proc> = data.procs.iter().map(|p| (p.pid, p)).collect();
         let kids = procs::children(&data.procs);
-        let selected_group = self.sel_pid.filter(|_| !self.sel_child).and_then(|pid| data.groups.iter().find(|g| g.root == pid));
-        command_bar(ui, |ui| {
-            if ui.button("Run new task").clicked() {
-                self.run = Some(RunDialog { cmd: String::new(), admin: false, error: String::new(), focus: true });
-            }
-            let end = ui.add_enabled(self.sel_pid.is_some(), egui::Button::new("End task"));
-            if end.clicked() {
-                if let Some(g) = selected_group {
-                    let mut pids = g.pids.clone();
-                    pids.reverse();
-                    acts.push(Act::Signal { pids, sig: libc::SIGTERM, what: format!("End {}", g.name) });
-                } else if let Some(p) = self.sel_pid.and_then(|pid| by_pid.get(&pid)) {
-                    acts.push(Act::Signal { pids: vec![p.pid], sig: libc::SIGTERM, what: format!("End {}", p.name) });
-                }
-            }
-        });
+        let t = tones(pal);
         let mem_total = data.sys.mem.total.max(1);
-        let disk_total: f64 = data.sys.disks.iter().map(|d| d.read_rate + d.write_rate).sum();
-        let disk_active = data.sys.disks.iter().map(|d| d.active).fold(0.0f32, f32::max);
-        let mut totals: HashMap<Col, String> = [
-            (Col::Cpu, format!("{:.0}%", data.sys.cpu)),
-            (Col::Mem, format!("{:.0}%", data.sys.mem.used() as f64 / mem_total as f64 * 100.0)),
-            (Col::Disk, format!("{disk_active:.0}%")),
-        ]
-        .into_iter()
-        .collect();
-        gpu_totals(data, &mut totals);
-        let _ = disk_total;
         let mut cols = vec![
             c(Col::Name, "Name", 0.0, false),
-            c(Col::Status, "Status", 130.0, false),
-            c(Col::Cpu, "CPU", 80.0, true),
+            c(Col::Cpu, "CPU", 70.0, true),
             c(Col::Mem, "Memory", 100.0, true),
             c(Col::Disk, "Disk", 90.0, true),
             c(Col::Net, "Network", 90.0, true).tip(NET_TIP),
         ];
         cols.extend(gpu_columns(data, ui.available_width(), false));
         let vram: u64 = data.gpu.devices.iter().filter_map(|d| d.dedicated_total).sum();
-        header(ui, pal, &cols, &totals, Some(&mut self.proc_sort));
+        header(ui, pal, &cols, Some(&mut self.proc_sort));
 
         let mut rows: Vec<Row> = vec![];
         for (kind, title) in [(Kind::App, "Apps"), (Kind::Background, "Background processes"), (Kind::System, "System processes")] {
@@ -1647,7 +1831,7 @@ impl App {
                 continue;
             }
             sort_groups(&mut gs, self.proc_sort);
-            rows.push(Row::Section(title, gs.len()));
+            rows.push(Row::Section(title, Sum::of(&gs)));
             for g in gs {
                 rows.push(Row::Group(g));
                 if self.expanded.contains(&g.root) && g.pids.len() > 1 {
@@ -1666,6 +1850,7 @@ impl App {
         };
         let chosen = self.sel_pid.map(|pid| (pid, self.sel_child));
         let at = chosen.and_then(|c| rows.iter().position(|r| line(r) == Some(c)));
+        self.sel_shown = at.is_some();
         let to = table::lines(
             ui,
             "Processes",
@@ -1679,15 +1864,22 @@ impl App {
                     let sel = at == Some(i);
                     let cells = cells(&w, rect);
                     match row {
-                        Row::Section(title, n) => {
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{title} ({n})")));
-                            ui.painter().text(
-                                rect.left_center() + vec2(8.0, 2.0),
-                                Align2::LEFT_CENTER,
-                                format!("{title} ({n})"),
-                                FontId::proportional(13.5),
-                                pal.accent,
-                            );
+                        Row::Section(title, all) => {
+                            section(ui, pal, rect, resp, title, all.n);
+                            let uses = || uses(all.cpu, all.mem, all.disk, all.net, all.gpu, all.gpu_mem);
+                            resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(uses()));
+                            let low = |r: Rect| r.translate(vec2(0.0, 2.0));
+                            cell_text(ui, pal, low(cells[1]), &format!("{:.1}%", all.cpu), true, Some(pal.dim));
+                            cell_text(ui, pal, low(cells[2]), &mb(all.mem), true, Some(pal.dim));
+                            cell_text(ui, pal, low(cells[3]), &rate(all.disk), true, Some(pal.dim));
+                            cell_text(ui, pal, low(cells[4]), &net_text(all.net), true, Some(pal.dim));
+                            for (col, r) in cols.iter().zip(&cells).skip(5) {
+                                match col.col {
+                                    Col::Gpu => cell_text(ui, pal, low(*r), &gpu_pct(all.gpu), true, Some(pal.dim)),
+                                    Col::GpuMem => cell_text(ui, pal, low(*r), &opt_mb(all.gpu_mem), true, Some(pal.dim)),
+                                    _ => {}
+                                }
+                            }
                         }
                         Row::Group(g) => {
                             if sel {
@@ -1695,25 +1887,22 @@ impl App {
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(rect, CornerRadius::same(4), pal.hover);
                             }
-                            for (i, (v, scale)) in [
-                                (g.cpu as f64, 25.0f64),
-                                (g.mem as f64 / mem_total as f64 * 100.0, 25.0),
-                                (g.disk / 1_048_576.0, 20.0),
-                                (g.net.unwrap_or(0.0) * 8.0 / 1e6, 100.0),
+                            for (i, (v, scale, color)) in [
+                                (g.cpu as f64, 25.0f64, t.cpu),
+                                (g.mem as f64 / mem_total as f64 * 100.0, 25.0, t.mem),
+                                (g.disk / 1_048_576.0, 20.0, t.disk),
+                                (g.net.unwrap_or(0.0) * 8.0 / 1e6, 100.0, t.net),
                             ]
                             .into_iter()
                             .enumerate()
                             {
-                                let r = cells[2 + i];
-                                ui.painter().rect_filled(
-                                    r.shrink2(vec2(0.0, 1.0)),
-                                    CornerRadius::ZERO,
-                                    heat(pal, dark, (v / scale) as f32),
-                                );
+                                let r = cells[1 + i];
+                                ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), CornerRadius::same(4), heat(color, (v / scale) as f32));
                             }
                             let name_r = cells[0];
                             let many = g.pids.len() > 1;
                             let open = self.expanded.contains(&g.root);
+                            let mut on_triangle = false;
                             if many {
                                 // as in a tree: Right opens it out, Left closes it
                                 if let Some(right) = table::sideways(resp).filter(|right| *right != open) {
@@ -1725,7 +1914,8 @@ impl App {
                                 }
                                 let tri = Rect::from_center_size(pos2(name_r.left() + 12.0, name_r.center().y), vec2(18.0, 18.0));
                                 triangle(ui, pal, tri.center(), open);
-                                if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| tri.expand(4.0).contains(p)) {
+                                on_triangle = resp.interact_pointer_pos().is_some_and(|p| tri.expand(4.0).contains(p));
+                                if resp.clicked() && on_triangle {
                                     if open {
                                         self.expanded.remove(&g.root);
                                     } else {
@@ -1744,21 +1934,15 @@ impl App {
                                 ui.painter().rect_filled(icon_r.shrink(2.0), CornerRadius::same(3), pal.dim);
                             }
                             let label = if many { format!("{} ({})", g.name, g.pids.len()) } else { g.name.clone() };
-                            cell_text(
-                                ui,
-                                pal,
-                                Rect::from_min_max(pos2(name_r.left() + 36.0, name_r.top()), name_r.max),
-                                &label,
-                                false,
-                                None,
-                            );
                             let efficient = by_pid.get(&g.root).is_some_and(|p| p.efficient);
-                            status_cell(ui, pal, cells[1], sel, g.suspended, efficient);
-                            cell_text(ui, pal, cells[2], &format!("{:.1}%", g.cpu), true, None);
-                            cell_text(ui, pal, cells[3], &mb(g.mem), true, None);
-                            cell_text(ui, pal, cells[4], &rate(g.disk), true, None);
-                            cell_text(ui, pal, cells[5], &net_text(g.net), true, g.net.is_none().then_some(pal.dim));
-                            gpu_cells(ui, pal, dark, &cols, &cells, 6, (g.gpu, &g.gpu_engine, g.gpu_mem, g.gpu_shared), vram, None);
+                            let words = name_cell(ui, name_r, 36.0, g.suspended, efficient);
+                            let end = written(ui, pal, words, &label, false, None);
+                            status_cell(ui, pal, Rect::from_min_max(pos2(end, name_r.top()), name_r.max), sel, g.suspended, efficient);
+                            cell_text(ui, pal, cells[1], &format!("{:.1}%", g.cpu), true, None);
+                            cell_text(ui, pal, cells[2], &mb(g.mem), true, None);
+                            cell_text(ui, pal, cells[3], &rate(g.disk), true, None);
+                            cell_text(ui, pal, cells[4], &net_text(g.net), true, g.net.is_none().then_some(pal.dim));
+                            gpu_cells(ui, pal, &cols, &cells, 5, (g.gpu, &g.gpu_engine, g.gpu_mem, g.gpu_shared), vram, None);
                             table::said(resp, &label, sel, many.then_some(open), || {
                                 let state = if g.suspended {
                                     "Suspended, "
@@ -1771,8 +1955,9 @@ impl App {
                             });
                             if resp.clicked() {
                                 (self.sel_pid, self.sel_child) = (Some(g.root), false);
+                                self.pane_open |= !on_triangle;
                             }
-                            if resp.double_clicked() {
+                            if resp.double_clicked() && !on_triangle {
                                 if let Some(w) = g.windows.first() {
                                     acts.push(Act::Focus(w.address.clone()));
                                 } else if many && !self.expanded.remove(&g.root) {
@@ -1793,43 +1978,37 @@ impl App {
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(rect, CornerRadius::same(4), pal.hover);
                             }
-                            for (i, (v, scale)) in [
-                                (p.cpu as f64, 25.0f64),
-                                (p.mem as f64 / mem_total as f64 * 100.0, 25.0),
-                                (p.disk / 1_048_576.0, 20.0),
-                                (p.net.unwrap_or(0.0) * 8.0 / 1e6, 100.0),
+                            for (i, (v, scale, color)) in [
+                                (p.cpu as f64, 25.0f64, t.cpu),
+                                (p.mem as f64 / mem_total as f64 * 100.0, 25.0, t.mem),
+                                (p.disk / 1_048_576.0, 20.0, t.disk),
+                                (p.net.unwrap_or(0.0) * 8.0 / 1e6, 100.0, t.net),
                             ]
                             .into_iter()
                             .enumerate()
                             {
                                 ui.painter().rect_filled(
-                                    cells[2 + i].shrink2(vec2(0.0, 1.0)),
-                                    CornerRadius::ZERO,
-                                    heat(pal, dark, (v / scale) as f32),
+                                    cells[1 + i].shrink2(vec2(0.0, 1.0)),
+                                    CornerRadius::same(4),
+                                    heat(color, (v / scale) as f32),
                                 );
                             }
                             let name_r = cells[0];
-                            cell_text(
-                                ui,
-                                pal,
-                                Rect::from_min_max(pos2(name_r.left() + 44.0, name_r.top()), name_r.max),
-                                &format!("{}  ({})", p.name, p.pid),
-                                false,
-                                Some(pal.dim),
-                            );
-                            status_cell(ui, pal, cells[1], sel, matches!(p.state, 'T' | 't'), p.efficient);
-                            cell_text(ui, pal, cells[2], &format!("{:.1}%", p.cpu), true, None);
-                            cell_text(ui, pal, cells[3], &mb(p.mem), true, None);
-                            cell_text(ui, pal, cells[4], &rate(p.disk), true, None);
-                            cell_text(ui, pal, cells[5], &net_text(p.net), true, p.net.is_none().then_some(pal.dim));
+                            let suspended = matches!(p.state, 'T' | 't');
+                            let words = name_cell(ui, name_r, 44.0, suspended, p.efficient);
+                            let end = written(ui, pal, words, &format!("{}  ({})", p.name, p.pid), false, Some(pal.dim));
+                            status_cell(ui, pal, Rect::from_min_max(pos2(end, name_r.top()), name_r.max), sel, suspended, p.efficient);
+                            cell_text(ui, pal, cells[1], &format!("{:.1}%", p.cpu), true, None);
+                            cell_text(ui, pal, cells[2], &mb(p.mem), true, None);
+                            cell_text(ui, pal, cells[3], &rate(p.disk), true, None);
+                            cell_text(ui, pal, cells[4], &net_text(p.net), true, p.net.is_none().then_some(pal.dim));
                             let pg = p.gpu.as_ref();
                             gpu_cells(
                                 ui,
                                 pal,
-                                dark,
                                 &cols,
                                 &cells,
-                                6,
+                                5,
                                 (gpu_util(p), gpu_engine(p), pg.and_then(|g| g.dedicated), pg.and_then(|g| g.shared)),
                                 vram,
                                 None,
@@ -1848,6 +2027,7 @@ impl App {
                             }
                             if resp.clicked() {
                                 (self.sel_pid, self.sel_child) = (Some(p.pid), p.pid == *root);
+                                self.pane_open = true;
                             }
                             let p2 = (*p).clone();
                             table::menu(resp, |ui| {
@@ -1864,43 +2044,52 @@ impl App {
         }
     }
 
-    fn details(&mut self, ui: &mut egui::Ui, pal: &Palette, dark: bool, data: &Data, acts: &mut Vec<Act>) {
-        let kids = procs::children(&data.procs);
-        let sel = self.sel_pid.and_then(|pid| data.procs.iter().find(|p| p.pid == pid));
-        command_bar(ui, |ui| {
-            if ui.button("Run new task").clicked() {
-                self.run = Some(RunDialog { cmd: String::new(), admin: false, error: String::new(), focus: true });
-            }
-            if ui.add_enabled(sel.is_some(), egui::Button::new("End task")).clicked() {
-                if let Some(p) = sel {
-                    acts.push(Act::Signal { pids: vec![p.pid], sig: libc::SIGTERM, what: format!("End {}", p.name) });
-                }
-            }
-        });
+    fn detail_columns(&self, data: &Data, wide: f32) -> Vec<Column> {
         let mut cols = vec![
-            c(Col::Name, "Name", 190.0, false),
-            c(Col::Pid, "PID", 70.0, true),
-            c(Col::Status, "Status", 100.0, false),
-            c(Col::User, "User", 100.0, false),
+            c(Col::Name, "Name", if self.tree { 230.0 } else { 190.0 }, false),
+            c(Col::Pid, "PID", 64.0, true),
+            c(Col::Status, "Status", 84.0, false),
+            c(Col::User, "User", 80.0, false),
             c(Col::Cpu, "CPU", 64.0, true),
             c(Col::Mem, "Memory", 90.0, true),
             c(Col::Threads, "Threads", 70.0, true),
             c(Col::Priority, "Priority", 100.0, false),
         ];
-        cols.extend(gpu_columns(data, ui.available_width(), true));
+        cols.extend(gpu_columns(data, wide, true));
         cols.push(c(Col::Cmd, "Command line", 0.0, false));
+        cols
+    }
+
+    fn details(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
+        let kids = procs::children(&data.procs);
+        let cols = self.detail_columns(data, ui.available_width());
         let vram: u64 = data.gpu.devices.iter().filter_map(|d| d.dedicated_total).sum();
-        header(ui, pal, &cols, &HashMap::new(), Some(&mut self.detail_sort));
-        let mut ps: Vec<&Proc> = data
-            .procs
-            .iter()
-            .filter(|p| !p.kernel)
-            .filter(|p| self.matches(&p.name) || self.matches(&p.pid.to_string()) || self.matches(&p.cmd) || self.matches(&p.user))
-            .collect();
+        header(ui, pal, &cols, Some(&mut self.detail_sort));
+        let searching = !self.search.trim().is_empty();
+        // the chosen one is in sight, whatever branch it is in: another one is never chosen in its place
+        if let Some(pid) = self.sel_pid.filter(|_| self.tree && !searching) {
+            above(&data.procs, pid).for_each(|a| {
+                self.closed.remove(&a);
+            });
+        }
+        let found = |p: &Proc| self.matches(&p.name) || self.matches(&p.pid.to_string()) || self.matches(&p.cmd) || self.matches(&p.user);
+        let mut ps: Vec<&Proc> = data.procs.iter().filter(|p| !p.kernel && (self.tree || found(p))).collect();
         sort_procs(&mut ps, self.detail_sort);
+        let mut open: Vec<Option<bool>> = vec![None; ps.len()];
+        let mut depth = vec![0; ps.len()];
+        if self.tree {
+            let lines = procs::tree(&ps, &self.closed, if searching { Some(&found) } else { None });
+            ps = lines.iter().map(|l| l.proc).collect();
+            (open, depth) = lines.iter().map(|l| (l.open, l.depth)).unzip();
+        }
+        let found: Vec<bool> = ps.iter().map(|p| !searching || found(p)).collect();
         let w = widths(&cols, ui.available_width());
         let mem_total = data.sys.mem.total.max(1);
         let at = self.sel_pid.and_then(|pid| ps.iter().position(|p| p.pid == pid));
+        self.sel_shown = at.is_some();
+        // the line above that this one stands under, and the one the keyboard goes to
+        let up = |i: usize| (0..i).rev().find(|a| depth[*a] < depth[i]).map(|a| ps[a].pid);
+        let mut go = None;
         let to = table::lines(
             ui,
             "Details",
@@ -1919,13 +2108,44 @@ impl App {
                     ui.painter().rect_filled(rect, CornerRadius::same(4), pal.hover);
                 }
                 let cells = cells(&w, rect);
-                ui.painter().rect_filled(cells[4].shrink2(vec2(0.0, 1.0)), CornerRadius::ZERO, heat(pal, dark, p.cpu / 25.0));
+                ui.painter().rect_filled(cells[4].shrink2(vec2(0.0, 1.0)), CornerRadius::same(4), heat(tones(pal).cpu, p.cpu / 25.0));
                 ui.painter().rect_filled(
                     cells[5].shrink2(vec2(0.0, 1.0)),
-                    CornerRadius::ZERO,
-                    heat(pal, dark, (p.mem as f64 / mem_total as f64 * 4.0) as f32),
+                    CornerRadius::same(4),
+                    heat(tones(pal).mem, (p.mem as f64 / mem_total as f64 * 4.0) as f32),
                 );
-                cell_text(ui, pal, cells[0], &p.name, false, None);
+                let mut name = cells[0];
+                let mut on_triangle = false;
+                if self.tree {
+                    // (from a certain depth on they stand under each other: the name keeps its room)
+                    name.min.x += depth[i].min(8) as f32 * 14.0 + 14.0;
+                    if let Some(open) = open[i] {
+                        let tri = Rect::from_center_size(pos2(name.left(), name.center().y), vec2(18.0, 18.0));
+                        triangle(ui, pal, tri.center(), open);
+                        // as in every tree: Right opens a line, then goes into it; Left closes it, then goes out of it
+                        let side = table::sideways(resp);
+                        on_triangle = resp.interact_pointer_pos().is_some_and(|p| tri.expand(3.0).contains(p));
+                        let pressed = resp.clicked() && on_triangle;
+                        if !searching && (pressed || side.is_some_and(|right| right != open)) {
+                            if open {
+                                self.closed.insert(p.pid);
+                                // closed over the chosen one: this one is chosen
+                                if self.sel_pid.is_some_and(|pid| above(&data.procs, pid).any(|a| a == p.pid)) {
+                                    (self.sel_pid, self.sel_child) = (Some(p.pid), false);
+                                }
+                            } else {
+                                self.closed.remove(&p.pid);
+                            }
+                        } else if side == Some(true) {
+                            go = Some(ps[i + 1].pid);
+                        } else if side == Some(false) {
+                            go = up(i);
+                        }
+                    } else if table::sideways(resp) == Some(false) {
+                        go = up(i);
+                    }
+                }
+                cell_text(ui, pal, name, &p.name, false, (!found[i]).then_some(pal.dim));
                 cell_text(ui, pal, cells[1], &p.pid.to_string(), true, None);
                 cell_text(ui, pal, cells[2], p.state_text(), false, None);
                 cell_text(ui, pal, cells[3], &p.user, false, if p.uid == self.me { None } else { Some(pal.dim) });
@@ -1937,7 +2157,6 @@ impl App {
                 gpu_cells(
                     ui,
                     pal,
-                    dark,
                     &cols[..cols.len() - 1],
                     &cells,
                     8,
@@ -1948,14 +2167,17 @@ impl App {
                 if let Some(last) = cells.last() {
                     cell_text(ui, pal, *last, &p.cmd, false, Some(pal.dim));
                 }
-                table::said(resp, &format!("{} ({})", p.name, p.pid), at == Some(i), None, || {
+                if self.tree {
+                    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_level(depth[i] + 1));
+                }
+                table::said(resp, &format!("{} ({})", p.name, p.pid), at == Some(i), open[i], || {
                     let uses = uses(p.cpu, p.mem, p.disk, p.net, gpu_util(p), pg.and_then(|g| g.dedicated));
                     format!("{}, {}, {uses}, {} threads, priority {}, {}", p.state_text(), p.user, p.threads, priority(p.nice), p.cmd)
                 });
                 if resp.clicked() {
                     (self.sel_pid, self.sel_child) = (Some(p.pid), false);
                 }
-                if resp.double_clicked() {
+                if resp.double_clicked() && !on_triangle {
                     self.props = Some(p.pid);
                 }
                 let p2 = p.clone();
@@ -1967,6 +2189,10 @@ impl App {
         );
         if let Some(i) = to {
             (self.sel_pid, self.sel_child) = (Some(ps[i].pid), false);
+        }
+        if let Some(pid) = go {
+            (self.sel_pid, self.sel_child) = (Some(pid), false);
+            table::take(ui.ctx(), "Details", pid);
         }
     }
 
@@ -1985,7 +2211,7 @@ impl App {
             c(Col::Read, "Read from disk", 130.0, true),
             c(Col::Written, "Written to disk", 130.0, true),
         ];
-        header(ui, pal, &cols, &HashMap::new(), Some(&mut self.hist_sort));
+        header(ui, pal, &cols, Some(&mut self.hist_sort));
         let mut gs: Vec<&Group> = data.groups.iter().filter(|g| g.kind() != Kind::System && self.matches(&g.name)).collect();
         sort_groups(&mut gs, self.hist_sort);
         let w = widths(&cols, ui.available_width());
@@ -2048,7 +2274,7 @@ impl App {
             c(Col::Kind, "Kind", 150.0, false),
             c(Col::Status, "Status", 190.0, false),
         ];
-        header(ui, pal, &cols, &HashMap::new(), Some(&mut self.startup_sort));
+        header(ui, pal, &cols, Some(&mut self.startup_sort));
         let mut items: Vec<&startup::Item> =
             data.startup.iter().filter(|i| self.matches(&i.name) || self.matches(&i.comment) || self.matches(&i.id)).collect();
         items.sort_by(|a, b| {
@@ -2124,7 +2350,7 @@ impl App {
         }
     }
 
-    fn users(&mut self, ui: &mut egui::Ui, pal: &Palette, dark: bool, data: &Data) {
+    fn users(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data) {
         let mem_total = data.sys.mem.total.max(1);
         let cols = [
             c(Col::Name, "User", 0.0, false),
@@ -2133,7 +2359,7 @@ impl App {
             c(Col::Mem, "Memory", 100.0, true),
             c(Col::Pid, "Processes", 100.0, true),
         ];
-        header(ui, pal, &cols, &HashMap::new(), None);
+        header(ui, pal, &cols, None);
         let mut sessions = data.sessions.clone();
         if !sessions.iter().any(|s| s.uid == self.me) {
             sessions.push(Session {
@@ -2181,9 +2407,9 @@ impl App {
                 let mine: Vec<&Proc> = data.procs.iter().filter(|p| p.uid == s.uid && !p.kernel).collect();
                 let cpu: f32 = mine.iter().map(|p| p.cpu).sum();
                 let mem: u64 = mine.iter().map(|p| p.mem).sum();
-                ui.painter().rect_filled(cells[2].shrink2(vec2(0.0, 1.0)), CornerRadius::ZERO, heat(pal, dark, cpu / 25.0));
+                ui.painter().rect_filled(cells[2].shrink2(vec2(0.0, 1.0)), CornerRadius::same(4), heat(tones(pal).cpu, cpu / 25.0));
                 let share = (mem as f64 / mem_total as f64 * 4.0) as f32;
-                ui.painter().rect_filled(cells[3].shrink2(vec2(0.0, 1.0)), CornerRadius::ZERO, heat(pal, dark, share));
+                ui.painter().rect_filled(cells[3].shrink2(vec2(0.0, 1.0)), CornerRadius::same(4), heat(tones(pal).mem, share));
                 let who = format!("{}{}", s.user, if s.uid == self.me { "  (you)" } else { "" });
                 cell_text(ui, pal, cells[0], &who, false, None);
                 let state = match s.state.as_str() {
@@ -2232,7 +2458,7 @@ impl App {
             c(Col::Startup, "Starts", 120.0, false),
             c(Col::Kind, "Whose", 80.0, false),
         ];
-        header(ui, pal, &cols, &HashMap::new(), Some(&mut self.svc_sort));
+        header(ui, pal, &cols, Some(&mut self.svc_sort));
         let mut v: Vec<&services::Service> =
             data.services.iter().filter(|s| self.matches(&s.display()) || self.matches(&s.description)).collect();
         v.sort_by(|a, b| {
@@ -2443,11 +2669,6 @@ fn cache(bytes: u64) -> String {
     }
 }
 
-/// "NVIDIA GeForce RTX 2080 Ti" -> "RTX 2080 Ti", for the narrow list on the left.
-fn short_gpu_name(name: &str) -> String {
-    name.trim_start_matches("NVIDIA ").trim_start_matches("GeForce ").trim_start_matches("AMD ").trim_start_matches("Intel ").to_string()
-}
-
 /// PCIe generation and lanes: "PCIe 3.0 x16".
 fn pcie(link: (u32, u32)) -> String {
     format!("PCIe {}.0 x{}", link.0, link.1)
@@ -2537,7 +2758,7 @@ fn gpu_facts(g: &gpu::Device) -> Vec<(&'static str, String)> {
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    fn gpu_page(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, i: usize, g: &gpu::Device, q: &GpuHistory, col: Color32) {
+    fn gpu_page(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, g: &gpu::Device, q: &GpuHistory, col: Color32) {
         let w = ui.available_width();
         let caption = |ui: &mut egui::Ui, left: &str, right: &str| {
             ui.horizontal(|ui| {
@@ -2547,12 +2768,8 @@ impl App {
                 });
             });
         };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("GPU {i}")).size(24.0).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(&g.name).size(15.0).color(pal.dim));
-            });
-        });
+        ui.label(RichText::new(if g.name.is_empty() { "Graphics" } else { &g.name }).size(17.0).strong());
+        ui.add_space(4.0);
         // the engines, two to a row as on Windows (one large graph when the card gives only its overall share)
         if g.engines.is_empty() {
             caption(ui, "Utilization", "100%");
@@ -2653,22 +2870,11 @@ impl App {
 impl App {
     fn performance(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
         let _ = acts;
-        let cpu_col = pal.accent;
-        let mem_col = Color32::from_rgb(168, 92, 214);
-        let disk_col = pal.green;
-        let net_col = Color32::from_rgb(206, 120, 40);
-        let gpu_col = Color32::from_rgb(60, 140, 220);
+        let front::Tones { cpu: cpu_col, mem: mem_col, disk: disk_col, net: net_col, gpu: gpu_col } = tones(pal);
         let h = &data.hist;
         let mem = &data.sys.mem;
         let mut items: Vec<PerfEntry> = vec![
-            (
-                PerfItem::Cpu,
-                "CPU".into(),
-                format!("{:.0}%  {}", data.sys.cpu, data.sys.speed.map(|s| format!("{:.2} GHz", s as f32 / 1000.0)).unwrap_or_default()),
-                cpu_col,
-                &h.cpu,
-                100.0,
-            ),
+            (PerfItem::Cpu, "CPU".into(), format!("{:.0}%  {}", data.sys.cpu, front::speed_and_heat(data)), cpu_col, &h.cpu, 100.0),
             (
                 PerfItem::Mem,
                 "Memory".into(),
@@ -2685,27 +2891,25 @@ impl App {
         }
         for (i, a) in data.sys.adapters.iter().enumerate() {
             let q = h.nets.get(&a.name).map(|e| &e.1).unwrap_or(&empty);
-            items.push((
-                PerfItem::Net(i),
-                a.kind.clone(),
-                format!("{}  S: {} R: {}", a.name, bits(a.send_rate), bits(a.recv_rate)),
-                net_col,
-                q,
-                rate_scale(peak(q)),
-            ));
+            // (two of a kind are told apart by their names, as disks are)
+            let alone = data.sys.adapters.iter().filter(|b| b.kind == a.kind).count() == 1;
+            let name = if alone { a.kind.clone() } else { format!("{} ({})", a.kind, a.name) };
+            items.push((PerfItem::Net(i), name, bits(a.recv_rate + a.send_rate), net_col, q, rate_scale(peak(q))));
         }
-        for (i, g) in data.gpu.devices.iter().enumerate() {
+        for ((i, g), name) in data.gpu.devices.iter().enumerate().zip(gpu_names(&data.gpu.devices)) {
             let q = h.gpus.get(&g.key).map(|e| &e.util).unwrap_or(&empty);
-            let mut sub = short_gpu_name(&g.name);
-            if let Some(u) = g.util {
-                sub += &format!("  {u:.0}%");
-            }
+            let mut sub = g.util.map(|u| format!("{u:.0}%  ")).unwrap_or_default();
             if let Some(t) = g.temp {
-                sub += &format!(" ({t:.0} °C)");
+                sub += &format!("{t:.0} °C");
             }
-            items.push((PerfItem::Gpu(i), format!("GPU {i}"), sub, gpu_col, q, 100.0));
+            items.push((PerfItem::Gpu(i), name, sub, gpu_col, q, 100.0));
         }
         self.shared.gpu_page.store(matches!(self.perf, PerfItem::Gpu(_)), Ordering::Relaxed);
+        // (another disk's page: read now, also while paused)
+        let disk = self.perf.disk();
+        if self.shared.disk_page.swap(disk, Ordering::Relaxed) != disk && disk != usize::MAX {
+            self.refresh();
+        }
         let avail = ui.available_rect_before_wrap();
         let list_w = 230.0;
         let list = Rect::from_min_size(avail.min, vec2(list_w, avail.height()));
@@ -2721,7 +2925,7 @@ impl App {
                     }
                     let g = Rect::from_min_size(rect.left_top() + vec2(8.0, 10.0), vec2(70.0, 42.0));
                     graph(ui, pal, g, q, *max, *col, true);
-                    ui.painter().text(
+                    ui.painter().with_clip_rect(rect).text(
                         pos2(g.right() + 10.0, rect.top() + 18.0),
                         Align2::LEFT_CENTER,
                         title,
@@ -2737,6 +2941,9 @@ impl App {
                     );
                     table::one_of(&resp, egui::Role::Tab, self.perf == *item, title);
                     resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(sub.trim()));
+                    if self.perf == *item && std::mem::take(&mut self.to_entry) {
+                        resp.request_focus();
+                    }
                     if resp.clicked() {
                         self.perf = *item;
                     }
@@ -2771,13 +2978,10 @@ impl App {
     ) {
         let h = &data.hist;
         let w = ui.available_width();
-        let title = |ui: &mut egui::Ui, left: &str, right: &str| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(left).size(24.0).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(right).size(15.0).color(pal.dim));
-                });
-            });
+        // what it is stands in the list already: here only which one, by its make
+        let title = |ui: &mut egui::Ui, kind: &str, make: &str| {
+            ui.label(RichText::new(if make.trim().is_empty() { kind } else { make }).size(17.0).strong());
+            ui.add_space(4.0);
         };
         let caption = |ui: &mut egui::Ui, left: &str, right: &str| {
             ui.horizontal(|ui| {
@@ -2826,13 +3030,16 @@ impl App {
                 ui.add_space(10.0);
                 let procs = data.procs.iter().filter(|p| !p.kernel).count();
                 let speed = data.sys.speed.map(|s| format!("{:.2} GHz", s as f32 / 1000.0)).unwrap_or("-".into());
-                let live = [
+                let mut live = vec![
                     ("Utilization", format!("{:.0}%", data.sys.cpu), true),
                     ("Speed", speed, true),
                     ("Processes", procs.to_string(), true),
                     ("Threads", data.threads.to_string(), true),
                     ("Up time", duration(data.sys.uptime), true),
                 ];
+                if let Some(t) = data.cpu_temp {
+                    live.push(("Temperature", degrees(t), true));
+                }
                 let fixed = [
                     ("Base speed", ci.base_mhz.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or("-".into())),
                     ("Sockets", ci.sockets.to_string()),
@@ -2847,7 +3054,7 @@ impl App {
             }
             PerfItem::Mem => {
                 let m = &data.sys.mem;
-                title(ui, "Memory", &gib(m.total));
+                title(ui, "Memory", &format!("{} of memory", gib(m.total)));
                 caption(ui, "Memory usage", &gib(m.total));
                 let (r, _) = ui.allocate_exact_size(vec2(w, 260.0), Sense::hover());
                 graph(ui, pal, r, &h.mem, 100.0, mem_col, true);
@@ -2892,6 +3099,12 @@ impl App {
                 let empty = (VecDeque::new(), VecDeque::new(), VecDeque::new());
                 let q = h.disks.get(&d.name).unwrap_or(&empty);
                 title(ui, &format!("Disk {i} ({})", d.name), &d.model);
+                let health = data.health.get(&d.name);
+                if let Some(h) = health.filter(|h| !h.wrong.is_empty()) {
+                    let says = format!("This disk reports a problem. {} Back up what is on it.", h.wrong.join(" "));
+                    ui.add(egui::Label::new(RichText::new(says).color(pal.red)).wrap());
+                    ui.add_space(4.0);
+                }
                 caption(ui, "Active time", "100%");
                 let (r, _) = ui.allocate_exact_size(vec2(w, 200.0), Sense::hover());
                 graph(ui, pal, r, &q.0, 100.0, disk_col, true);
@@ -2903,15 +3116,22 @@ impl App {
                 graph(ui, pal, r, &q.1, max, disk_col, true);
                 graph(ui, pal, r, &q.2, max, disk_col.gamma_multiply(0.5), false);
                 ui.add_space(10.0);
-                egui::Grid::new("disk").num_columns(3).spacing([28.0, 10.0]).show(ui, |ui| {
-                    stat(ui, pal, "Active time", &format!("{:.0}%", d.active), true);
-                    stat(ui, pal, "Read speed", &rate(d.read_rate), true);
-                    stat(ui, pal, "Write speed", &rate(d.write_rate), true);
-                    ui.end_row();
-                    stat(ui, pal, "Capacity", &size(d.size), false);
-                    stat(ui, pal, "Type", &d.kind, false);
-                    ui.end_row();
-                });
+                let live = [
+                    ("Active time", format!("{:.0}%", d.active), true),
+                    ("Read speed", rate(d.read_rate), true),
+                    ("Write speed", rate(d.write_rate), true),
+                ];
+                let mut fixed = vec![("Capacity", size(d.size)), ("Type", d.kind.clone())];
+                let own = data.disk_temp.as_ref().filter(|(name, _)| *name == d.name).map(|(_, t)| *t);
+                fixed.extend(own.or(health.and_then(|h| h.temp)).map(|t| ("Temperature", degrees(t))));
+                if let Some(h) = health {
+                    fixed.push(("Health", if h.wrong.is_empty() { "Good" } else { "Problem" }.into()));
+                    fixed.extend(h.used.map(|u| ("Rated life used", format!("{u}%"))));
+                    fixed.extend(h.written.map(|w| ("Written so far", size(w))));
+                    fixed.extend(h.bad_sectors.map(|n| ("Bad sectors", n.to_string())));
+                    fixed.extend(h.hours.map(|n| ("Powered on for", powered(n))));
+                }
+                live_and_fixed(ui, pal, "disk", 3, &live, &fixed);
             }
             PerfItem::Net(i) => {
                 let Some(a) = data.sys.adapters.get(i) else { return };
@@ -2947,7 +3167,7 @@ impl App {
                 };
                 let empty = GpuHistory::default();
                 let q = h.gpus.get(&g.key).unwrap_or(&empty);
-                self.gpu_page(ui, pal, data, i, g, q, gpu_col);
+                self.gpu_page(ui, pal, data, g, q, gpu_col);
             }
         }
     }
@@ -2976,7 +3196,7 @@ fn already_open() -> bool {
     true
 }
 
-/// `--tab performance` (or processes, history, startup, users, details, services; `gpu` is Performance on the first
+/// `--tab performance` (or processes, connections, history, startup, users, details, services; `gpu` is Performance on the first
 /// graphics card): the tab it opens on.
 fn start_tab(args: &[String]) -> Tab {
     let want = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)).map(|s| s.to_lowercase()).unwrap_or_default();
@@ -2993,17 +3213,15 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let tab = start_tab(&args);
     let perf = if args.windows(2).any(|w| w[0] == "--tab" && w[1].eq_ignore_ascii_case("gpu")) { PerfItem::Gpu(0) } else { PerfItem::Cpu };
-    if already_open() {
-        return Ok(());
+    let made_up = args.iter().any(|a| a == "--demo");
+    if !made_up {
+        if already_open() {
+            return Ok(());
+        }
+        let _ = std::fs::write(pidfile(), std::process::id().to_string());
     }
-    let _ = std::fs::write(pidfile(), std::process::id().to_string());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([760.0, 480.0])
-            .with_title("Task Manager")
-            .with_app_id(APP_ID)
-            .with_decorations(false),
+        viewport: SIZES.open(egui::ViewportBuilder::default().with_title("Task Manager").with_app_id(APP_ID).with_decorations(false)),
         ..Default::default()
     };
     let r = eframe::run_native(
@@ -3011,10 +3229,12 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             yggdrasil_ui::fonts::install(&cc.egui_ctx);
-            Ok(Box::new(App::new(cc, tab, perf)))
+            Ok(Box::new(if made_up { demo::app(tab, perf) } else { App::new(cc, tab, perf) }))
         }),
     );
-    let _ = std::fs::remove_file(pidfile());
+    if !made_up {
+        let _ = std::fs::remove_file(pidfile());
+    }
     r
 }
 
@@ -3123,14 +3343,6 @@ mod tests {
             }
         }
         assert!(under > 0 && beside > 0, "{under} {beside}");
-    }
-
-    #[test]
-    fn heat_grows() {
-        let pal = theme::palette(true);
-        assert_eq!(heat(&pal, true, 0.0), Color32::TRANSPARENT);
-        assert!(heat(&pal, true, 1.0).a() > heat(&pal, true, 0.2).a());
-        assert!(heat(&pal, false, 2.0) == heat(&pal, false, 1.0), "clamped");
     }
 
     #[test]

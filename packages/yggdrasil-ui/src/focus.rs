@@ -95,6 +95,13 @@ pub fn show(ui: &egui::Ui) {
     }
 }
 
+/// The same in a row that goes sideways and fades out at its ends: `clear` points beside the control are in sight too.
+pub fn beside(ui: &egui::Ui, clear: f32) {
+    if let Some(at) = arrived(ui) {
+        ui.scroll_to_rect(at.expand2(vec2(clear, 0.0)), None);
+    }
+}
+
 /// Moves the page `ui`, a scroll area's, until `r` is in sight. egui keeps the room between two controls on both sides of it: for one
 /// that is nearly as high as the page there is no such room, and the page would stay where it is or go the other way.
 fn bring(ui: &egui::Ui, r: Rect) {

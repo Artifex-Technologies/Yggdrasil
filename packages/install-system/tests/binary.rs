@@ -80,7 +80,8 @@ fn the_disks_from_lsblk() {
         ),
         "{out}"
     );
-    assert!(out.trim_end().ends_with(r#""table": "", "partitions": [], "free": [{"start": 1048576, "size": 536868814848}]}]"#), "{out}");
+    assert!(out.contains(r#", "sector": 512, "table": "", "fstype": "", "label": "", "seen": ""#), "{out}");
+    assert!(out.trim_end().ends_with(r#"", "partitions": [], "free": [{"start": 1048576, "size": 536868814848}]}]"#), "{out}");
     let calls = std::fs::read_to_string(dir.path("calls")).unwrap();
     assert!(calls.lines().all(|l| l.contains("/bin/lsblk ") || l.contains("/bin/findmnt ")), "{calls}");
 }

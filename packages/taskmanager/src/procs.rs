@@ -116,9 +116,9 @@ impl Proc {
         match self.state {
             'R' => "Running",
             'S' => "Sleeping",
-            'D' => "Waiting for the disk",
+            'D' => "Disk wait",
             'T' | 't' => "Suspended",
-            'Z' => "Ended (zombie)",
+            'Z' => "Zombie",
             'I' => "Idle",
             _ => "Other",
         }
@@ -282,6 +282,59 @@ pub fn descendants(root: u32, kids: &HashMap<u32, Vec<u32>>) -> Vec<u32> {
                 out.push(c);
                 todo.push(c);
             }
+        }
+    }
+    out
+}
+
+/// A line of the processes as a tree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Branch<'a> {
+    pub proc: &'a Proc,
+    /// How many of those above it are shown.
+    pub depth: usize,
+    /// Its own show under it; None where it has none.
+    pub open: Option<bool>,
+}
+
+/// `procs` as a tree, each under the one that started it; those of one process keep the order they come in. One whose parent is not
+/// among them (it ended, or is the kernel's) stands at the top. `closed` keep theirs to themselves. With `find` the ones it is true of
+/// show, with everything above them, closed or not.
+pub fn tree<'a>(procs: &[&'a Proc], closed: &HashSet<u32>, find: Option<&dyn Fn(&Proc) -> bool>) -> Vec<Branch<'a>> {
+    let by_pid: HashMap<u32, &'a Proc> = procs.iter().map(|p| (p.pid, *p)).collect();
+    let mut kids: HashMap<u32, Vec<&'a Proc>> = HashMap::new();
+    for p in procs {
+        kids.entry(p.ppid).or_default().push(p);
+    }
+    let wanted: Option<HashSet<u32>> = find.map(|find| {
+        let mut wanted = HashSet::new();
+        for p in procs.iter().filter(|p| find(p)) {
+            let mut at = Some(*p);
+            while let Some(p) = at.filter(|p| wanted.insert(p.pid)) {
+                at = by_pid.get(&p.ppid).copied();
+            }
+        }
+        wanted
+    });
+    let shows = |p: &Proc| wanted.as_ref().is_none_or(|w| w.contains(&p.pid));
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    let roots = procs.iter().filter(|p| p.ppid == p.pid || !by_pid.contains_key(&p.ppid));
+    // (the list is read while programs come and go: should two be each other's parent, one of them stands at the top)
+    for root in roots.chain(procs.iter()) {
+        let mut todo = vec![(*root, 0, true)];
+        while let Some((p, depth, shown)) = todo.pop() {
+            if !seen.insert(p.pid) {
+                continue;
+            }
+            let shown = shown && shows(p);
+            let own: Vec<&Proc> = kids.get(&p.pid).into_iter().flatten().copied().filter(|k| !seen.contains(&k.pid)).collect();
+            let open = wanted.is_some() || !closed.contains(&p.pid);
+            if shown {
+                out.push(Branch { proc: p, depth, open: own.iter().any(|k| shows(k)).then_some(open) });
+            }
+            // (those that do not show are gone through as well, or they would stand at the top)
+            todo.extend(own.into_iter().rev().map(|k| (k, depth + 1, shown && open)));
         }
     }
     out
@@ -457,9 +510,21 @@ pub fn group(procs: &[Proc], windows: &[Window], my_uid: u32, name_of: &dyn Fn(&
     out
 }
 
-/// Sends `sig` to each process; the ones it could not reach (another account's) are returned.
-pub fn signal(pids: &[u32], sig: i32) -> Vec<u32> {
-    pids.iter().copied().filter(|&p| p > 1 && unsafe { libc::kill(p as libc::pid_t, sig) } != 0).collect()
+/// A process as it was shown: its number, and when it started (seconds after boot).
+pub type Seen = (u32, f64);
+
+/// Sends `sig` to each process that is still the one that was shown (a number is given out again once its process ended). The ones
+/// it may not reach (another account's) are returned; one that has ended needs nothing.
+pub fn signal(seen: &[Seen], sig: i32) -> Vec<u32> {
+    let tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    let still = |(pid, started): &&Seen| {
+        let now = read(&format!("/proc/{pid}/stat")).as_deref().and_then(parse_stat);
+        *pid > 1 && now.is_some_and(|s| (s.start as f64 / tck - started).abs() < 0.5 / tck)
+    };
+    let refused = |pid: &u32| {
+        (unsafe { libc::kill(*pid as libc::pid_t, sig) }) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    };
+    seen.iter().filter(still).map(|s| s.0).filter(refused).collect()
 }
 
 /// Names that end the desktop session or stop the whole system when they end: asked about first.
@@ -484,6 +549,27 @@ pub fn is_critical(p: &Proc) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processes_stand_under_the_one_that_started_them() {
+        let p = |pid, ppid| Proc { pid, ppid, ..Default::default() };
+        let all = [p(1, 0), p(30, 10), p(10, 1), p(20, 1), p(40, 2), p(31, 10), p(50, 51), p(51, 50), p(60, 60)];
+        let procs: Vec<&Proc> = all.iter().collect();
+        let of = |closed: &[u32], find: Option<&dyn Fn(&Proc) -> bool>| -> Vec<(u32, usize, Option<bool>)> {
+            let lines = tree(&procs, &closed.iter().copied().collect(), find);
+            lines.iter().map(|l| (l.proc.pid, l.depth, l.open)).collect()
+        };
+        let (open, shut) = (Some(true), Some(false));
+        // 40's parent is the kernel's, 50 and 51 are each other's, 60 is its own
+        let rest = [(40, 0, None), (60, 0, None), (50, 0, open), (51, 1, None)];
+        let top = [(1, 0, open), (10, 1, open), (30, 2, None), (31, 2, None), (20, 1, None)];
+        assert_eq!(of(&[], None), [&top[..], &rest].concat());
+        assert_eq!(of(&[10], None), [&[(1, 0, open), (10, 1, shut), (20, 1, None)][..], &rest].concat());
+        assert_eq!(of(&[1, 10], None), [&[(1, 0, shut)][..], &rest].concat());
+        assert_eq!(of(&[1, 10], Some(&|p| p.pid == 31)), [(1, 0, open), (10, 1, open), (31, 2, None)]);
+        assert_eq!(of(&[], Some(&|p| p.pid == 10)), [(1, 0, open), (10, 1, None)]);
+        assert!(of(&[], Some(&|_| false)).is_empty());
+    }
 
     #[test]
     fn stat_lines_with_odd_names() {

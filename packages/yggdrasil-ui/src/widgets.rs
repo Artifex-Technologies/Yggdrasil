@@ -49,6 +49,8 @@ pub enum Glyph {
     ArrowDown,
     /// ×
     Close,
+    /// ⓘ (more about what it stands beside), in the accent colour, as beside a network in Settings
+    Info,
 }
 
 /// A small square button with a glyph (`Glyph`), as in a find box: no frame until hovered, the accent ring while it has the
@@ -68,11 +70,18 @@ pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, glyph: Glyph, name: &str, h
     let ink = Stroke::new(1.5, if enabled { pal.text } else { pal.dim.gamma_multiply(0.6) });
     let c = rect.center();
     let r = 4.5;
+    if glyph == Glyph::Info {
+        let color = if enabled { pal.accent } else { ink.color };
+        p.circle_stroke(c, 7.5, Stroke::new(1.4, color));
+        p.circle_filled(pos2(c.x, c.y - 3.4), 1.1, color);
+        p.line_segment([pos2(c.x, c.y - 0.8), pos2(c.x, c.y + 3.9)], Stroke::new(1.6, color));
+    }
     let lines: &[[egui::Vec2; 2]] = match glyph {
         Glyph::ChevronRight => &[[vec2(-2.0, -r), vec2(2.5, 0.0)], [vec2(2.5, 0.0), vec2(-2.0, r)]],
         Glyph::ChevronDown => &[[vec2(-r, -2.0), vec2(0.0, 2.5)], [vec2(0.0, 2.5), vec2(r, -2.0)]],
         Glyph::ArrowUp => &[[vec2(0.0, r), vec2(0.0, -r)], [vec2(-r, -0.5), vec2(0.0, -r)], [vec2(0.0, -r), vec2(r, -0.5)]],
         Glyph::ArrowDown => &[[vec2(0.0, -r), vec2(0.0, r)], [vec2(-r, 0.5), vec2(0.0, r)], [vec2(0.0, r), vec2(r, 0.5)]],
+        Glyph::Info => &[],
         Glyph::Close => &[[vec2(-r, -r), vec2(r, r)], [vec2(-r, r), vec2(r, -r)]],
     };
     for [a, b] in lines {

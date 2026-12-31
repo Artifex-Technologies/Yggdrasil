@@ -12,7 +12,7 @@
 //!  "font": "lexend", "font_mono": "opendyslexic-mono",     (optional; yggdrasil-conf's font list: /etc/fonts/conf.d/56-yggdrasil-font.conf)
 //!  "layout": "windows"}                                     (optional; macos, the default, or windows: the new account's panel.conf)
 //!
-//! Partitions chosen by hand instead of the whole disk ("mode": "manual"; only on the chosen disk):
+//! Partitions chosen by hand instead of the whole disk ("mode": "manual"; only on the disks the plan names):
 //! {"disk": "/dev/nvme0n1", "mode": "manual", "new_table": false,
 //!  "delete": [4],                                       (partition numbers, removed first)
 //!  "create": [{"id": "a", "start": 512110190592, "size": 214748364800, "kind": "linux"}],   (bytes; kind linux|efi|xbootldr|swap)
@@ -27,6 +27,9 @@
 //! With too little free space beside Windows, the plan can shrink Windows' NTFS partition first, to a size in bytes (its end on
 //! a MiB boundary), and put the new partition in the room made (src/ntfs.rs):
 //!  "shrink": {"part": "/dev/nvme0n1p3", "size": 644245094400}
+//! Partitions on more than one disk (YGG-310): "disk" is the one / goes on, and each further disk is named with what changes there
+//! (nothing: its partitions are used as they are); "use" stays one list, and the new partitions' ids are unique over all disks:
+//!  "more_disks": [{"disk": "/dev/sda", "new_table": true, "delete": [], "create": [{"id": "h", ...}], "shrink": {...}}]
 //!
 //! yggdrasil-install-system --check < plan.json      only check the plan, change nothing
 //! yggdrasil-install-system --preflight              step 1's checks and nothing else (root, with the plan or a two-part plan's first
