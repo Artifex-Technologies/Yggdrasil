@@ -5467,7 +5467,7 @@ impl App {
                     ui::switch(ui, pal, &mut self.acct_form.admin);
                 });
                 ui.label(RichText::new("Password").color(pal.dim));
-                ui.add(egui::TextEdit::singleline(&mut self.acct_form.pw).password(true).desired_width(f32::INFINITY))
+                yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut self.acct_form.pw).desired_width(f32::INFINITY))
                     .accessible_name("Password");
                 let (word, frac) = users::strength(&self.acct_form.pw);
                 if !word.is_empty() {
@@ -5480,7 +5480,7 @@ impl App {
                 }
                 ui.add_space(4.0);
                 ui.label(RichText::new("Password again").color(pal.dim));
-                ui.add(egui::TextEdit::singleline(&mut self.acct_form.pw2).password(true).desired_width(f32::INFINITY))
+                yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut self.acct_form.pw2).desired_width(f32::INFINITY))
                     .accessible_name("Password again");
                 if !self.acct_form.pw2.is_empty() && self.acct_form.pw2 != self.acct_form.pw {
                     ui.label(RichText::new("The two passwords do not match.").small().color(pal.red));
@@ -5603,11 +5603,11 @@ impl App {
                 if self.pw_open {
                     ui.add_space(6.0);
                     ui.label(RichText::new("Current password").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.pw_cur).password(true).desired_width(f32::INFINITY))
+                    yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut self.pw_cur).desired_width(f32::INFINITY))
                         .accessible_name("Current password");
                     ui.add_space(4.0);
                     ui.label(RichText::new("New password").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.pw_new).password(true).desired_width(f32::INFINITY))
+                    yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut self.pw_new).desired_width(f32::INFINITY))
                         .accessible_name("New password");
                     let (word, frac) = users::strength(&self.pw_new);
                     if !word.is_empty() {
@@ -5620,7 +5620,7 @@ impl App {
                     }
                     ui.add_space(4.0);
                     ui.label(RichText::new("New password again").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.pw_confirm).password(true).desired_width(f32::INFINITY))
+                    yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut self.pw_confirm).desired_width(f32::INFINITY))
                         .accessible_name("New password again");
                     ui.add_space(8.0);
                     let mismatch = !self.pw_confirm.is_empty() && self.pw_confirm != self.pw_new;
@@ -5695,11 +5695,11 @@ impl App {
                 if self.other_pw.0 {
                     ui.add_space(6.0);
                     ui.label(RichText::new("New password").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.other_pw.1).password(true).desired_width(f32::INFINITY))
+                    yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut self.other_pw.1).desired_width(f32::INFINITY))
                         .accessible_name("New password");
                     ui.add_space(4.0);
                     ui.label(RichText::new("New password again").color(pal.dim));
-                    ui.add(egui::TextEdit::singleline(&mut self.other_pw.2).password(true).desired_width(f32::INFINITY))
+                    yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut self.other_pw.2).desired_width(f32::INFINITY))
                         .accessible_name("New password again");
                     if !self.other_pw.2.is_empty() && self.other_pw.1 != self.other_pw.2 {
                         ui.label(RichText::new("The two passwords do not match.").small().color(pal.red));

@@ -330,8 +330,8 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early, 
         ui.label(RichText::new(label.as_str()).size(13.0).color(pal.dim));
         ui.add_space(4.0);
         let hint = if early.left_out { "What you typed before was not used" } else { "" };
-        let field = TextEdit::singleline(&mut d.input).password(!*echo).hint_text(hint);
-        let resp = ui.add(field.desired_width(f32::INFINITY).margin(vec2(12.0, 9.0))).accessible_name(label);
+        let field = TextEdit::singleline(&mut d.input).hint_text(hint).desired_width(f32::INFINITY).margin(vec2(12.0, 9.0));
+        let resp = if *echo { ui.add(field) } else { yggdrasil_ui::widgets::password(ui, field) }.accessible_name(label);
         resp.request_focus();
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -126,7 +126,7 @@ impl eframe::App for App {
                 ui.label("Passwords and keys saved in the old keyring (browser sign-ins, saved Wi-Fi passwords, app tokens) will not be available any more. The old keyring file is kept, not deleted, so it can be opened later if you remember the password.");
                 ui.add_space(8.0);
                 ui.label(RichText::new("Your current login password").color(pal.dim));
-                ui.add(TextEdit::singleline(&mut self.current).password(true).desired_width(f32::INFINITY));
+                yggdrasil_ui::widgets::password(ui, TextEdit::singleline(&mut self.current).desired_width(f32::INFINITY));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.busy && !self.current.is_empty(), egui::Button::new("Start a new keyring")).clicked() {
@@ -143,10 +143,10 @@ impl eframe::App for App {
                 ui.label("The keyring that holds saved passwords and keys for your apps is still locked with your previous login password. Enter it once, together with your current password, and it will follow your current password from now on.");
                 ui.add_space(10.0);
                 ui.label(RichText::new("Previous password").color(pal.dim));
-                ui.add(TextEdit::singleline(&mut self.previous).password(true).desired_width(f32::INFINITY));
+                yggdrasil_ui::widgets::password(ui, TextEdit::singleline(&mut self.previous).desired_width(f32::INFINITY));
                 ui.add_space(6.0);
                 ui.label(RichText::new("Current login password").color(pal.dim));
-                let r = ui.add(TextEdit::singleline(&mut self.current).password(true).desired_width(f32::INFINITY));
+                let r = yggdrasil_ui::widgets::password(ui, TextEdit::singleline(&mut self.current).desired_width(f32::INFINITY));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 if !self.error.is_empty() {
                     ui.add_space(6.0);

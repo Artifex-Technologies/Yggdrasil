@@ -58,12 +58,8 @@ impl UnlockAsk {
                 ui.label(RichText::new(&self.name).strong());
                 ui.add_space(6.0);
                 let what = ui.label(if self.windows { "Password or recovery key" } else { "Password" });
-                let field = egui::TextEdit::singleline(&mut self.password).password(true).desired_width(f32::INFINITY);
-                let field = ui.add(field).labelled_by(what.id);
-                // the field's undo would keep the password, and bring it back the next time it is asked for
-                if let Some(mut state) = egui::TextEdit::load_state(ctx, field.id) {
-                    state.clear_undoer();
-                }
+                let field = egui::TextEdit::singleline(&mut self.password).desired_width(f32::INFINITY);
+                let field = yggdrasil_ui::widgets::password(ui, field).labelled_by(what.id);
                 if std::mem::take(&mut self.fresh) {
                     field.request_focus();
                 }

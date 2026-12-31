@@ -149,7 +149,7 @@ pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Reques
         let asks = !r.hidden || r.secured;
         if asks {
             ui.label("Password");
-            let pw = ui.add(egui::TextEdit::singleline(&mut r.password).password(true).desired_width(280.0));
+            let pw = yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut r.password).desired_width(280.0));
             let pw = pw.accessible_name("Password");
             let entered = keys::entered(&pw);
             if !r.hidden && keys::opened(ui.ctx()) || (enter || entered) && r.password.is_empty() && !r.ssid.trim().is_empty() {

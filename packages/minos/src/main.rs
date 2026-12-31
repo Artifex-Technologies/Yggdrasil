@@ -6059,7 +6059,7 @@ impl eframe::App for App {
                 ui.label("Proton email or username");
                 ui.text_edit_singleline(&mut f[0]);
                 ui.label("Password");
-                ui.add(egui::TextEdit::singleline(&mut f[1]).password(true));
+                yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut f[1]));
                 ui.label("Two-factor code (if you use one; it lasts about 30 seconds)");
                 ui.text_edit_singleline(&mut f[3]);
                 ui.label(
