@@ -236,7 +236,7 @@ impl App {
                                 ui.spacing_mut().slider_width = (ui.available_width() * 0.55).clamp(120.0, 260.0);
                                 let v = &mut ui.style_mut().visuals;
                                 v.widgets.inactive.bg_fill = pal.hover;
-                                v.selection.bg_fill = pal.accent;
+                                ui::accent_fill(v, pal);
                                 ui.add(egui::Slider::new(&mut z, 1.0..=8.0).step_by(0.5).trailing_fill(true).fixed_decimals(1).suffix("×"))
                             })
                             .inner;
