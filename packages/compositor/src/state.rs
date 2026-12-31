@@ -3207,14 +3207,15 @@ impl App {
             .collect()
     }
 
-    /// The process a window belongs to: an X11 window's _NET_WM_PID, a Wayland one's client.
-    fn window_pid(&self, w: &Window) -> Option<u32> {
+    /// The process a window belongs to: a Wayland one's client, an X11 one's as the X server knows it (x11asked.rs; until it has
+    /// said, what the window says itself, _NET_WM_PID).
+    pub fn window_pid(&self, w: &Window) -> Option<u32> {
         if let Some(x) = w.x11_surface() {
-            return x.pid();
+            return self.x11_reader.as_ref().and_then(|r| r.pid(x.window_id())).or_else(|| x.pid());
         }
         let s = w.toplevel()?.wl_surface().clone();
         let c = self.display_handle.get_client(s.id()).ok()?;
-        c.get_credentials(&self.display_handle).ok().map(|cr| cr.pid as u32)
+        c.get_credentials(&self.display_handle).ok().and_then(|cr| u32::try_from(cr.pid).ok()).filter(|pid| *pid > 0)
     }
 
     /// An arrow key in the switcher.
