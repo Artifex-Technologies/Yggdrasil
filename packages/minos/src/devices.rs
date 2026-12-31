@@ -4,8 +4,10 @@
 
 use crate::hibernated::{self, Doubt};
 use crate::places::{self, Disk};
+use std::cell::Cell;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// What changes when a drive is plugged in, unplugged, opened or ejected: the block devices and their sizes, and the mount table.
@@ -34,28 +36,105 @@ pub fn signature() -> String {
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(cmd).args(args).output().map_err(|e| format!("could not run {cmd}: {e}"))?;
+    said(Command::new(cmd).args(args).output().map_err(|e| format!("could not run {cmd}: {e}"))?)
+}
+
+/// What a program said, or why it failed: its last line, without the names that only programs have for an error.
+fn said(out: std::process::Output) -> Result<String, String> {
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let err = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim();
-        Err(err.trim_start_matches("Error ").to_string())
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let err = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim();
+    let err = err.split_once("GDBus.Error:").and_then(|(_, e)| Some(e.split_once(": ")?.1)).unwrap_or(err);
+    Err(err.trim_start_matches("Error ").to_string())
 }
 
 /// A partition, or a disk without any, as it was when it was to be opened.
 pub struct Device {
     node: PathBuf,
     identity: String,
+    /// Nobody asked for it, so nobody is asked for a password either, as udisks2 does for a disk inside the computer.
+    quiet: bool,
+    /// The encrypted disk that it is the content of, unlocked for this alone: locked again unless it is mounted.
+    inside: Cell<Option<PathBuf>>,
+}
+
+/// Why an encrypted disk was not unlocked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Locked {
+    WrongPassword,
+    Failed(String),
+}
+
+/// What was unlocked and not mounted is locked again, without holding up the window that lets go of it.
+impl Drop for Device {
+    fn drop(&mut self) {
+        let Some(outer) = self.inside.take() else { return };
+        if let Ok(mut run) = locks(&outer).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            std::thread::spawn(move || run.wait());
+        }
+    }
 }
 
 impl Device {
     /// The one listed as `name`: "sda1".
     pub fn named(name: &str) -> Result<Device, String> {
-        let node = node(Path::new("/dev"), name);
+        Device::at(node(Path::new("/dev"), name))
+    }
+
+    /// The same for one that is opened by itself.
+    pub fn quietly(name: &str) -> Result<Device, String> {
+        let mut device = Device::named(name)?;
+        device.quiet = true;
+        Ok(device)
+    }
+
+    fn at(node: PathBuf) -> Result<Device, String> {
         let identity = identity(&node).ok_or("it is not there any more")?;
-        Ok(Device { node, identity })
+        Ok(Device { node, identity, quiet: false, inside: Cell::new(None) })
+    }
+
+    /// Unlocks an encrypted disk, and returns what is in it. The password goes through a pipe: on a command line every program of this
+    /// computer could read it.
+    pub fn unlock(&self, password: &str) -> Result<Device, Locked> {
+        let failed = |e: std::io::Error| Locked::Failed(format!("could not run udisksctl: {e}"));
+        if identity(&self.node).as_ref() != Some(&self.identity) {
+            return Err(Locked::Failed("the drive was taken out".into()));
+        }
+        let mut run = Command::new("udisksctl")
+            .args(["unlock", "--key-file", "/dev/stdin", "-b"])
+            .arg(&self.node)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        if let Some(mut to) = run.stdin.take() {
+            // one that ended already says why
+            let _ = to.write_all(password.as_bytes());
+        }
+        let (node, ours) = match said(run.wait_with_output().map_err(failed)?) {
+            Ok(said) => (content(&said).ok_or_else(|| Locked::Failed(format!("udisksctl said: {}", said.trim())))?, true),
+            // cryptsetup has no other word for it with a disk from Windows
+            Err(e) if ["Incorrect passphrase", "Operation not permitted"].iter().any(|w| e.contains(w)) => {
+                return Err(Locked::WrongPassword);
+            }
+            // another window was first
+            Err(e) => match e.contains(" is already unlocked as ").then(|| content(&e)).flatten() {
+                Some(node) => (node, false),
+                None => return Err(Locked::Failed(e)),
+            },
+        };
+        let inside = Device::at(node).map_err(Locked::Failed)?;
+        inside.inside.set(ours.then(|| self.node.clone()));
+        Ok(inside)
+    }
+
+    /// It is mounted at `at`, so it stays unlocked.
+    fn stays(&self, at: PathBuf) -> PathBuf {
+        self.inside.take();
+        at
     }
 
     /// Where it is mounted, if it is.
@@ -70,12 +149,12 @@ impl Device {
     /// Returns that doubt, or how mounting it went.
     pub fn open(&self) -> Result<Result<PathBuf, String>, Doubt> {
         if let Some(at) = self.mounted() {
-            return Ok(Ok(at));
+            return Ok(Ok(self.stays(at)));
         }
         match hibernated::ask(&self.node) {
             Ok(()) => Ok(self.mount()),
             // of one that another window has mounted meanwhile nothing can be told either
-            Err(doubt) => self.mounted().map(Ok).ok_or(doubt),
+            Err(doubt) => self.mounted().map(|at| Ok(self.stays(at))).ok_or(doubt),
         }
     }
 
@@ -88,11 +167,14 @@ impl Device {
                 return Err("the drive was taken out".into());
             }
             if let Some(at) = self.mounted() {
-                return Ok(at);
+                return Ok(self.stays(at));
             }
-            match mount(&self.node) {
-                Err(_) if std::mem::take(&mut again) => std::thread::sleep(Duration::from_secs(1)),
-                done => return done,
+            match mount(&self.node, self.quiet) {
+                // who said no to the administrator's password is not asked again
+                Err(e) if !e.contains("Not authorized") && !e.contains("dismissed") && std::mem::take(&mut again) => {
+                    std::thread::sleep(Duration::from_secs(1))
+                }
+                done => return done.map(|at| self.stays(at)),
             }
         }
     }
@@ -105,8 +187,10 @@ fn node(dev: &Path, name: &str) -> PathBuf {
     leads_to(dev.join(name)).or_else(|| leads_to(dev.join("mapper").join(name))).unwrap_or_else(|| dev.join(name))
 }
 
-fn mount(node: &Path) -> Result<PathBuf, String> {
-    let out = run("udisksctl", &["mount", "--no-user-interaction", "-b", &node.to_string_lossy()])?;
+fn mount(node: &Path, quiet: bool) -> Result<PathBuf, String> {
+    let node = node.to_string_lossy();
+    let args = ["mount", "--no-user-interaction", "-b", &node];
+    let out = if quiet { run("udisksctl", &args)? } else { run("udisksctl", &["mount", "-b", &node])? };
     folder(&out).ok_or_else(|| format!("udisksctl said: {}", out.trim()))
 }
 
@@ -114,6 +198,23 @@ fn mount(node: &Path) -> Result<PathBuf, String> {
 fn folder(said: &str) -> Option<PathBuf> {
     let (_, at) = said.trim_end_matches('\n').strip_prefix("Mounted ")?.split_once(" at ")?;
     Some(at.strip_suffix('.').filter(|_| !Path::new(at).is_dir()).unwrap_or(at).into())
+}
+
+/// /dev/dm-0 in "Unlocked /dev/sda1 as /dev/dm-0."
+fn content(said: &str) -> Option<PathBuf> {
+    let node = said.trim_end().rsplit_once(" as ")?.1.trim_end_matches('.');
+    node.starts_with("/dev/").then(|| node.into())
+}
+
+/// Closes the encrypted disk `node`: its files need the password again.
+fn lock(node: &Path) -> Result<(), String> {
+    said(locks(node).output().map_err(|e| format!("could not run udisksctl: {e}"))?).map(|_| ())
+}
+
+fn locks(node: &Path) -> Command {
+    let mut run = Command::new("udisksctl");
+    run.args(["lock", "--no-user-interaction", "-b"]).arg(node);
+    run
 }
 
 /// What tells the disk of `node` from another one that gets its name later. None when there is no such disk.
@@ -134,16 +235,20 @@ fn identity_in(block: &Path, node: &Path) -> Option<String> {
 pub fn no_files(p: &places::Partition) -> Option<&'static str> {
     match p.fs.as_str() {
         "" | "swap" | "swsuspend" => Some("there is no file system on it"),
-        "crypto_LUKS" | "BitLocker" => Some("it is encrypted"),
         // LVM2_member, linux_raid_member, zfs_member
         fs if fs.ends_with("_member") => Some("it is only a part of a larger disk"),
         _ => None,
     }
 }
 
-/// The partitions of a removable disk that have a filesystem and are not mounted: opened when it is plugged in.
+/// The partitions of a disk that a click opens: they are not mounted, and have files to show, or an encrypted one may have some.
+pub fn closed_parts(d: &Disk) -> Vec<&places::Partition> {
+    d.parts.iter().filter(|p| p.mounts.is_empty() && no_files(p).is_none()).collect()
+}
+
+/// Those of a removable disk that are opened when it is plugged in: nobody has to be asked for a password.
 pub fn unmounted_parts(d: &Disk) -> Vec<String> {
-    d.parts.iter().filter(|p| p.mounts.is_empty() && no_files(p).is_none()).map(|p| p.name.clone()).collect()
+    closed_parts(d).into_iter().filter(|p| !p.locked()).map(|p| p.name.clone()).collect()
 }
 
 fn refuse_system(d: &Disk) -> Result<(), String> {
@@ -153,15 +258,20 @@ fn refuse_system(d: &Disk) -> Result<(), String> {
     Ok(())
 }
 
+/// Unmounts everything on the drive, and locks what is encrypted: udisks2 does not switch off a drive with something unlocked on it.
 fn unmount_all(d: &Disk) -> Result<(), String> {
+    let node = |name: &str| node(Path::new("/dev"), name);
     for p in d.parts.iter().filter(|p| !p.mounts.is_empty()) {
-        run("udisksctl", &["unmount", "--no-user-interaction", "-b", &format!("/dev/{}", p.name)]).map_err(|e| {
+        run("udisksctl", &["unmount", "--no-user-interaction", "-b", &node(p.device()).to_string_lossy()]).map_err(|e| {
             if e.contains("busy") || e.contains("target is busy") {
                 format!("{} is still in use (a file open from it, or a terminal in it); close that first", p.label)
             } else {
                 e
             }
         })?;
+    }
+    for p in d.parts.iter().filter(|p| p.unlocked.is_some()) {
+        lock(&node(&p.name)).map_err(|e| format!("{} could not be locked: {e}", p.label))?;
     }
     Ok(())
 }
@@ -335,6 +445,7 @@ mod tests {
                 size: 4 << 30,
                 mounts,
                 usage: None,
+                unlocked: None,
             }],
         }
     }
@@ -423,7 +534,7 @@ mod tests {
         for fs in ["ext4", "vfat", "exfat", "ntfs", "btrfs", "xfs", "iso9660", "squashfs", "apfs"] {
             assert_eq!(no_files(&with(fs)), None, "{fs}");
         }
-        for fs in ["", "swap", "swsuspend", "crypto_LUKS", "BitLocker", "LVM2_member", "linux_raid_member", "zfs_member"] {
+        for fs in ["", "swap", "swsuspend", "LVM2_member", "linux_raid_member", "zfs_member"] {
             assert!(no_files(&with(fs)).is_some(), "{fs}");
             let d = Disk { parts: vec![with(fs), with("ext4")], ..disk(true, "") };
             assert_eq!(unmounted_parts(&d).len(), 1, "{fs}");
@@ -437,8 +548,29 @@ mod tests {
         d.parts.push(Partition { name: "sda2".into(), ..disk(true, "").parts.remove(0) });
         assert_eq!(d.open_path(), crate::places::disk_path("sda"), "else there is no way to it");
         // what is no file system cannot be opened
-        d.parts[1].fs = "crypto_LUKS".into();
+        d.parts[1].fs = "LVM2_member".into();
         assert_eq!(d.open_path(), Path::new("/run/media/me/STICK"));
+        // an encrypted one can, but not by itself
+        d.parts[1].fs = "crypto_LUKS".into();
+        assert_eq!((d.open_path(), unmounted_parts(&d)), (crate::places::disk_path("sda"), vec![]));
+    }
+
+    #[test]
+    fn what_udisks_says_is_understood() {
+        assert_eq!(content("Unlocked /dev/sda1 as /dev/dm-0.\n"), Some("/dev/dm-0".into()));
+        assert_eq!(content("Device /dev/sda1 is already unlocked as /dev/dm-12"), Some("/dev/dm-12".into()));
+        assert_eq!(content("Unlocked.\n"), None);
+        let said = |err: &str| {
+            use std::os::unix::process::ExitStatusExt;
+            said(std::process::Output { status: std::process::ExitStatus::from_raw(256), stdout: vec![], stderr: err.into() }).unwrap_err()
+        };
+        // as udisks2 2.12 says it, without a terminal
+        let no = "Error creating textual authentication agent: No such device or address (polkit-error-quark, 0)\nError mounting /dev/sdc1: GDBus.Error:org.freedesktop.UDisks2.Error.NotAuthorizedCanObtain: Not authorized to perform operation\n";
+        assert_eq!(said(no), "Not authorized to perform operation");
+        let wrong = "Error unlocking /dev/sda1: GDBus.Error:org.freedesktop.UDisks2.Error.Failed: Error unlocking /dev/sda1: Failed to activate device: Incorrect passphrase.";
+        assert_eq!(said(wrong), "unlocking /dev/sda1: Failed to activate device: Incorrect passphrase.");
+        assert_eq!(said("Error mounting /dev/sdb1: busy\n"), "mounting /dev/sdb1: busy");
+        assert_eq!(said(""), "failed");
     }
 
     #[test]
