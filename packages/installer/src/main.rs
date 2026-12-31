@@ -3617,34 +3617,36 @@ impl App {
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 28, right: 12, top: 8, bottom: 18 })).show(ui, |ui| {
             ui.horizontal(|ui| {
+                // (as high as the window's buttons, so what stands before them is in the middle too)
+                ui.set_min_height(30.0);
                 let installing = matches!(self.page, Page::Installing);
                 if !installing {
                     chrome::strip_start(ui, &pal);
                 }
-                ui.label(RichText::new(format!("Install {}", self.os)).color(pal.dim));
+                // where in the steps we are, beside the window's buttons or, with these at the right (or none), where the strip begins:
+                // to screen readers "Step 3 of 10", of which the bars are a picture
+                let pages = self.pages();
+                if let Some(i) = pages.iter().position(|p| *p == self.page) {
+                    // (with room left beside them to move the window by)
+                    let wide = ((ui.available_width() - chrome::end_width(ui) - 60.0) / pages.len() as f32 - ui.spacing().item_spacing.x).clamp(8.0, 44.0);
+                    let bars = ui.horizontal(|ui| {
+                        for (k, _) in pages.iter().enumerate() {
+                            let (r, _) = ui.allocate_exact_size(vec2(wide, 4.0), egui::Sense::hover());
+                            // (told apart by more than their colour: those to come are thinner)
+                            let (r, c) = if k <= i { (r, pal.accent) } else { (r.shrink2(vec2(0.0, 1.0)), pal.mark()) };
+                            ui.painter().rect_filled(r, CornerRadius::same(2), c);
+                        }
+                    });
+                    let said = step_text(i, pages.len());
+                    bars.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
+                    chrome::drag_by(ui, bars.response.rect.expand2(vec2(0.0, 10.0)), "steps");
+                }
                 if installing {
                     chrome::drag_area(ui, ui.available_width());
                 } else {
                     chrome::strip_end(ui, &pal);
                 }
             });
-            // where in the steps we are: to screen readers "Step 3 of 10", of which the bars are a picture
-            let pages = self.pages();
-            if let Some(i) = pages.iter().position(|p| *p == self.page) {
-                ui.add_space(6.0);
-                // (narrower than the window, or the page and its buttons would be as wide as they are)
-                let wide = ((ui.available_width() - 16.0) / pages.len() as f32 - ui.spacing().item_spacing.x).min(44.0);
-                let bars = ui.horizontal(|ui| {
-                    for (k, _) in pages.iter().enumerate() {
-                        let (r, _) = ui.allocate_exact_size(vec2(wide, 4.0), egui::Sense::hover());
-                        // (told apart by more than their colour: those to come are thinner)
-                        let (r, c) = if k <= i { (r, pal.accent) } else { (r.shrink2(vec2(0.0, 1.0)), pal.mark()) };
-                        ui.painter().rect_filled(r, CornerRadius::same(2), c);
-                    }
-                });
-                let said = step_text(i, pages.len());
-                bars.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
-            }
             ui.add_space(16.0);
             let footer = 54.0;
             let body_h = ui.available_height() - footer;
@@ -6295,6 +6297,11 @@ mod tests {
             let steps: Vec<_> = said.filter(|t| t.starts_with("Step ")).map(str::to_string).collect();
             let expected: Vec<_> = (step > 0).then(|| format!("Step {step} of 10")).into_iter().collect();
             assert_eq!(steps, expected, "{page}: the step");
+            // in the window's top strip, which says nothing else (YGG-792)
+            for (_, n) in nodes.iter().filter(|(_, n)| n.value().is_some_and(|t| t.starts_with("Step "))) {
+                assert!(n.bounds().is_some_and(|b| b.y1 < 40.0), "{page}: {:?}", n.bounds());
+            }
+            assert!(!nodes.iter().any(|(_, n)| n.value() == Some("Install Labyrinth OS")), "{page}: the installer's name");
             for (_, n) in &nodes {
                 let called = name(&nodes, n).filter(|t| !t.is_empty());
                 assert_ne!(n.role(), Role::Unknown, "{page}: a node a reader cannot tell the kind of: {n:?}");

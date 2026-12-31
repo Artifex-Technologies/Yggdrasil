@@ -209,7 +209,6 @@ impl App {
     }
 
     pub fn page_carry(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.heading(ui, "Take your apps along");
         let dim = self.pal.dim;
         ui.label(
             RichText::new(

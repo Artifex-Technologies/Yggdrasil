@@ -1889,6 +1889,16 @@ fn list_child() {
         return;
     }
     let ctx = context();
+    // YGG-792: the page's name stands in the strip with the window's buttons, and the four color schemes beside each other
+    let mut r = Rig::new(&ctx, Page::Appearance, None);
+    r.size = SIZES[0];
+    r.frames(3);
+    let things: Vec<Thing> = r.look().things.into_iter().map(|(_, t)| t).collect();
+    let name = things.iter().filter(|t| t.name == "Appearance" && t.rect.left() > 250.0).map(|t| t.rect).next();
+    assert!(name.is_some_and(|r| r.bottom() < 44.0), "the page's name: {name:?}");
+    let cards = yggdrasil_conf::scheme::SCHEMES.iter().map(|s| format!("{}: {}", s.name, s.about));
+    let tops: Vec<f32> = cards.map(|c| things.iter().find(|t| t.name == c).unwrap_or_else(|| panic!("no {c}")).rect.top()).collect();
+    assert!(tops.len() == 4 && tops.iter().all(|t| *t == tops[0]), "{tops:?}");
     let mut r = Rig::new(&ctx, Page::General, None);
     r.size = SIZES[0];
     r.frames(3);

@@ -306,7 +306,7 @@ impl App {
         mouse || keys
     }
 
-    /// The header over the page: Back (on a sub-page) and the path, the last part strong. Whether Back was clicked, and whether
+    /// The header in the window's top strip: Back (on a sub-page) and the path, the last part strong. Whether Back was clicked, and whether
     /// the page's own name is in the path: where there is no room for all of it the page begins with it (`page_name`).
     pub(crate) fn nav_header(ui: &mut egui::Ui, pal: &Palette, path: &[String]) -> (bool, bool) {
         let (mut back, mut named) = (false, true);
@@ -329,7 +329,8 @@ impl App {
             }
             named = fits(&job);
             if named {
-                ui.add(egui::Label::new(job).extend());
+                let name = ui.add(egui::Label::new(job).selectable(false).extend());
+                yggdrasil_ui::chrome::drag_by(ui, name.rect, "path");
             }
         });
         (back, named)

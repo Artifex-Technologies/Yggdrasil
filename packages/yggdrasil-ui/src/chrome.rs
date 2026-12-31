@@ -132,6 +132,12 @@ pub fn drag_area(ui: &mut egui::Ui, width: f32) {
     drag(ui.ctx(), &resp);
 }
 
+/// What stands in a strip (a page's name, how far something is) moves the window too, as the room beside it does; `rect` is where
+/// it was drawn. Only over what takes no click of its own.
+pub fn drag_by(ui: &egui::Ui, rect: Rect, id: &str) {
+    drag(ui.ctx(), &ui.interact(rect, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG));
+}
+
 /// The beginning of a window's strip: the window buttons, where they are on the left; nothing otherwise.
 pub fn strip_start(ui: &mut egui::Ui, pal: &Palette) {
     start_at(ui, pal, layout(), side(), None);

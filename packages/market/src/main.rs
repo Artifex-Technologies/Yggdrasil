@@ -993,7 +993,6 @@ impl App {
     }
 
     fn page_history(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.heading(ui, "History");
         if ui.button("Take your apps along...").on_hover_text("Save a list of your apps, or open one from another computer").clicked() {
             self.go(Page::Carry);
         }
@@ -1077,7 +1076,6 @@ impl App {
     }
 
     fn page_activity(&mut self, ui: &mut egui::Ui) {
-        self.heading(ui, "Activity");
         let jobs: Vec<install::Job> = self.jobs.iter().rev().filter_map(|j| j.lock().ok().map(|g| g.clone())).collect();
         if jobs.is_empty() {
             ui.label(RichText::new("Nothing running. Installs, removals and updates show up here while they work.").color(self.pal.dim));
@@ -1290,10 +1288,22 @@ impl App {
         }
     }
 
-    fn heading(&self, ui: &mut egui::Ui, text: &str) {
-        ui.add_space(6.0);
-        ui.label(RichText::new(text).size(28.0).strong());
-        ui.add_space(8.0);
+    /// The page's name, in the window's top strip; an app's own page begins with the app's.
+    fn title(&self) -> Option<String> {
+        Some(match &self.page {
+            Page::Discover => "Discover".into(),
+            Page::Tab(tab) => (*tab).into(),
+            Page::Categories => "Categories".into(),
+            Page::Sub(_, sub) => sub.clone(),
+            Page::Updates => "Updates".into(),
+            Page::Activity => "Activity".into(),
+            Page::History => "History".into(),
+            Page::Carry => "Take your apps along".into(),
+            Page::Detail(_) => return None,
+            Page::Publisher(name) => format!("From {name}"),
+            Page::Sources => "Sources".into(),
+            Page::Search => format!("Results for \u{201c}{}\u{201d}", self.search.trim()),
+        })
     }
 
     fn section(&mut self, ui: &mut egui::Ui, text: &str, see_all: Option<Page>) {
@@ -1320,7 +1330,6 @@ impl App {
     // ------------------------------------------------------------ pages
 
     fn page_discover(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.heading(ui, "Discover");
         if self.online.is_none() {
             self.consent_banner(ui);
         }
@@ -1364,7 +1373,6 @@ impl App {
     }
 
     fn page_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, tab: &'static str) {
-        self.heading(ui, tab);
         let listed = self.listed();
         let subs = catalog::subcategories(&self.apps, &listed, tab);
         if subs.is_empty() {
@@ -1378,7 +1386,6 @@ impl App {
     }
 
     fn page_categories(&mut self, ui: &mut egui::Ui) {
-        self.heading(ui, "Categories");
         let listed = self.listed();
         let mut cats: Vec<String> = vec![];
         for a in listed.iter().map(|&i| &self.apps[i]) {
@@ -1426,8 +1433,7 @@ impl App {
         }
     }
 
-    fn page_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, title: &str, list: Vec<usize>) {
-        self.heading(ui, title);
+    fn page_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, list: Vec<usize>) {
         if list.is_empty() {
             ui.label(RichText::new("Nothing found.").color(self.pal.dim));
             return;
@@ -1442,7 +1448,6 @@ impl App {
     }
 
     fn page_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.heading(ui, "Updates");
         // before the line below, which may be wider than the page: what comes after it is cut off with it
         // (not while the full update runs, which may begin with what is left to repair)
         if !self.is_running("*update*") {
@@ -1923,7 +1928,6 @@ impl App {
     }
 
     fn page_sources(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.heading(ui, "Sources");
         ui.label(
             RichText::new(format!(
                 "Where apps come from. {}'s own catalog comes with the system and is reviewed. Anything you add is not.",
@@ -2428,12 +2432,23 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 28, right: 12, top: 6, bottom: 18 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(30.0);
                     let can_back = !self.history.is_empty();
                     let back = ui.add_enabled(can_back, egui::Button::new("\u{2039}").min_size(vec2(30.0, 24.0))).accessible_name("Back");
                     if back.clicked() {
                         if let Some(p) = self.history.pop() {
                             self.page = p;
                         }
+                    }
+                    if let Some(title) = self.title() {
+                        ui.add_space(4.0);
+                        // (a long search is cut off, with room left to move the window by)
+                        let room = ui.available_width() - chrome::end_width(ui) - 60.0;
+                        let name = ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            ui.add(egui::Label::new(RichText::new(title).size(20.0).strong()).selectable(false).truncate())
+                        });
+                        chrome::drag_by(ui, name.inner.rect, "title");
                     }
                     chrome::strip_end(ui, &pal);
                 });
@@ -2445,7 +2460,7 @@ impl eframe::App for App {
                         Page::Categories => self.page_categories(ui),
                         Page::Sub(cat, sub) => {
                             let list = catalog::in_subcategory(&self.apps, &self.listed(), &cat, &sub);
-                            self.page_list(ui, &ctx, &sub, list);
+                            self.page_list(ui, &ctx, list);
                         }
                         Page::Updates => self.page_updates(ui, &ctx),
                         Page::Activity => self.page_activity(ui),
@@ -2454,13 +2469,12 @@ impl eframe::App for App {
                         Page::Detail(i) => self.page_detail(ui, &ctx, i),
                         Page::Publisher(name) => {
                             let list = catalog::by_publisher(&self.apps, &self.listed(), &name);
-                            self.page_list(ui, &ctx, &format!("From {name}"), list);
+                            self.page_list(ui, &ctx, list);
                         }
                         Page::Sources => self.page_sources(ui, &ctx),
                         Page::Search => {
                             let list = catalog::search(&self.apps, &self.listed(), &self.search);
-                            let title = format!("Results for \u{201c}{}\u{201d}", self.search.trim());
-                            self.page_list(ui, &ctx, &title, list);
+                            self.page_list(ui, &ctx, list);
                         }
                     }
                     yggdrasil_ui::focus::follow(ui);
