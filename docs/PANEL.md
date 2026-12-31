@@ -402,8 +402,8 @@ only a small pop-up with the question ("Delete N items for good? This cannot be 
 **Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: OK empties the trash and the icon turns
 empty, Cancel deletes nothing. Emptying that takes longer than two seconds says how far it is, and a trash that cannot be used (its
 folder is a link, or belongs to someone else) says why nothing was deleted. It works with no Minos open. The icon and its menu are about the home trash only: what was deleted
-on another drive lies in that drive's trash, which Minos shows. The words follow the layout (**Empty Recycle Bin** in the
-Windows-style layout, which has no trash icon on its taskbar; Minos still words its button and tab that way).
+on another drive lies in that drive's trash, which Minos shows. The words follow the layout: in the
+Windows-style layout it is the **Recycle Bin**, on the taskbar beside the tray, with **Empty Recycle Bin** (below).
 
 ## The keyboard on the pop-ups, the dock and the bar
 
@@ -451,10 +451,10 @@ again, the tile's size, and no wake-ups while it is hidden.
 A second arrangement beside the macOS-style top bar and dock. **Choosing it**: Settings > Appearance > Layout, a card with a
 small picture of each layout, or the installer's Appearance page for the new account ([INSTALLER.md](INSTALLER.md)); macOS-style is the
 default. Settings then has a **Taskbar** page in the place of Top bar and dock (never both): Position (Bottom, Left, Right,
-Top), Alignment (Left or Centre on a bottom or top taskbar, Top or Centre on a side one), Lock the taskbar, Auto-hide and its
+Top), Alignment (Left or Centre on a bottom or top taskbar, Top or Centre on a side one), Lock the taskbar, Auto-hide, Recycle Bin and its
 background; the taskbar's own menu opens it (Taskbar settings). The choices are kept in `~/.config/yggdrasil/panel.conf`
 (yggdrasil-conf): `layout = macos | windows`, `window_buttons = auto | left | right`, `taskbar_edge = bottom | left | right | top`, `taskbar_align = start | center`,
-`taskbar_locked` (yes by default) and `taskbar_autohide` (no by default), and the panel follows the file as it is written, so a
+`taskbar_locked` (yes by default), `taskbar_autohide` (no by default) and `taskbar_bin` (yes by default), and the panel follows the file as it is written, so a
 choice in Settings changes the desktop at once. In the Windows-style layout there is no top bar
 and no dock: one taskbar along an edge of the main display (`packages/panel/src/taskbar.rs`), in Yggdrasil's look (the dock's
 colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or top and 64 px wide on a side, bigger with the text
@@ -466,7 +466,8 @@ size.
   own, and keeps it whole in a square of at most 128 pixels as `~/.config/yggdrasil/start-button.png`. The panel follows that file at
   once and opens no other one; without it, or with one the helper did not write, the logo is there.
 - **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
-  middle; at the far end the bar add-ons, the arrow with what there is no room for ([When the bar is full](#when-the-bar-is-full)),
+  middle; at the far end the Recycle Bin, which works as the dock's Trash does ([above](#the-trash-in-the-dock); Settings can leave it
+  out), the bar add-ons, the arrow with what there is no room for ([When the bar is full](#when-the-bar-is-full)),
   the tray's icons, the status button (the network's and the sound's icons, and a laptop's battery) and the date and time button:
   the time and the date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
   while Do not disturb is on). The focused app has a lit button and a long accent line on the
