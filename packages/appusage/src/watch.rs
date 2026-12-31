@@ -8,11 +8,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::{add_seconds, desktop_ids, match_unit, running_scopes, usage_path, INTERVAL};
+use crate::appbytes::{today, Bytes, Net};
+use crate::{desktop_ids, match_unit, running_scopes, usage_path, INTERVAL};
 
 /// How often the time of apps that keep running is written down (the script wrote every 30 s; Settings reads the file when
 /// its Apps page opens). LABYRINTH_APPUSAGE_FLUSH=SECONDS changes it (tests).
 pub const FLUSH: Duration = Duration::from_secs(300);
+/// How often bytes are written down while no app's scope runs. (The kernel forgets a folder two hours after its last packet.)
+const HOURLY: Duration = Duration::from_secs(3600);
 /// The desktop entries are read again when a scope starts and they are older than this (the script: every ten minutes) ...
 pub const IDS_MAX_AGE: Duration = Duration::from_secs(600);
 /// ... or older than this and the new scope matched none of them (an app installed a moment ago).
@@ -233,14 +236,21 @@ fn flush_interval() -> Duration {
         .unwrap_or(FLUSH)
 }
 
-fn write_down(t: &mut Tracker, path: &Path, now: Instant) {
+/// Writes down how long each app ran and what it received and sent since the last time. `unwritten` are bytes that could not be
+/// written then.
+fn write_down(t: &mut Tracker, root: Option<&Path>, net: &mut Net, unwritten: &mut BTreeMap<String, Bytes>, path: &Path, now: Instant) {
     let secs = t.take(now);
-    if secs.is_empty() {
-        return;
+    root.inspect(|r| net.look(r, &t.ids));
+    for (app, (received, sent)) in net.new_bytes() {
+        let sum = unwritten.entry(app).or_default();
+        *sum = (sum.0 + received, sum.1 + sent);
     }
-    if let Err(e) = add_seconds(path, &secs) {
-        eprintln!("labyrinth-appusage: cannot write {}: {e}", path.display());
-        t.give_back(secs);
+    match crate::write_down(path, &secs, unwritten, &today()) {
+        Ok(()) => unwritten.clear(),
+        Err(e) => {
+            eprintln!("labyrinth-appusage: cannot write {}: {e}", path.display());
+            t.give_back(secs);
+        }
     }
 }
 
@@ -253,6 +263,7 @@ pub fn run() -> i32 {
     let ino = root.as_ref().and_then(|_| Inotify::new().ok());
     let mut t = Tracker::new(desktop_ids(), Instant::now());
     let mut last_flush = Instant::now();
+    let mut last_written = last_flush;
     let read_scopes = |ino: &Option<Inotify>| -> BTreeSet<String> {
         match (&root, ino) {
             (Some(r), Some(i)) => scan(r, |d| i.watch(d)),
@@ -263,10 +274,15 @@ pub fn run() -> i32 {
         eprintln!("labyrinth-appusage: no cgroup tree of this user's systemd: asking systemctl every {INTERVAL} s");
     }
     t.update(&read_scopes(&ino), Instant::now(), &mut desktop_ids);
+    let (mut net, mut unwritten) = (Net::new(), BTreeMap::new());
+    // (the first question also has the table made that counts)
+    write_down(&mut t, root.as_deref(), &mut net, &mut unwritten, &path, Instant::now());
     loop {
         let now = Instant::now();
-        // the next thing to do without an event: write down (while an app runs), or ask systemctl again (the fallback)
-        let mut wait: Option<Duration> = t.any_running().then(|| (last_flush + flush).saturating_duration_since(now));
+        // the next thing to do without an event: write down (while an app runs; once an hour for those that started with the desktop
+        // as a service, before the kernel forgets their bytes), or ask systemctl again (the fallback)
+        let write_at = if t.any_running() { last_flush + flush } else { last_written + HOURLY };
+        let mut wait = Some(write_at.saturating_duration_since(now));
         if ino.is_none() {
             let poll_in = Duration::from_secs(INTERVAL);
             wait = Some(wait.map_or(poll_in, |w| w.min(poll_in)));
@@ -283,11 +299,11 @@ pub fn run() -> i32 {
                 continue;
             }
             eprintln!("labyrinth-appusage: poll: {}", std::io::Error::last_os_error());
-            write_down(&mut t, &path, now);
+            write_down(&mut t, root.as_deref(), &mut net, &mut unwritten, &path, now);
             return 1;
         }
         if fds[0].revents != 0 {
-            write_down(&mut t, &path, now);
+            write_down(&mut t, root.as_deref(), &mut net, &mut unwritten, &path, now);
             return 0;
         }
         let mut changed = false;
@@ -300,13 +316,14 @@ pub fn run() -> i32 {
         if ino.is_none() && n == 0 {
             changed = true;
         }
-        if changed && t.update(&read_scopes(&ino), now, &mut desktop_ids) {
-            write_down(&mut t, &path, now);
-            last_flush = now;
+        let stopped = changed && t.update(&read_scopes(&ino), now, &mut desktop_ids);
+        if let Some(r) = root.as_ref().filter(|_| changed) {
+            net.look(r, &t.ids);
         }
-        if t.any_running() && now.saturating_duration_since(last_flush) >= flush {
-            write_down(&mut t, &path, now);
-            last_flush = now;
+        let write_at = if t.any_running() { last_flush + flush } else { last_written + HOURLY };
+        if stopped || now >= write_at {
+            write_down(&mut t, root.as_deref(), &mut net, &mut unwritten, &path, now);
+            (last_flush, last_written) = (now, now);
         }
         if !t.any_running() {
             // the next app's first write is a full interval after it starts

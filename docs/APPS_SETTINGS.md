@@ -1223,13 +1223,15 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
   need a full restart.
 - The sandbox does not cover Flatpak apps (they have their own); Location is not controlled yet.
 - "Usage" is the time an app has been running (`labyrinth-appusage`, a user service from packages/appusage that follows each app's scopes in the cgroup tree and counts from an app's first scope to its last; apps running before it started are counted from then; it writes when an app stops and every five minutes while one runs), then launches. The sizes are the app's folders in your home, not the package.
+- "Internet" is what an app received and sent in the last 30 days: the kernel counts it for each app's folder in the cgroup tree
+  (packages/appusage/README.md, "Bytes"). Only sums per day are kept, on this computer; no addresses. Counted from the first start
+  after the update; not counted are system services, guests in Limbo, and programs started outside the desktop (a shell on tty2).
 - The Optional software tab and the start of removing packages use pkexec; the live image has a passwordless polkit rule, so
   prompts only appear on an installed system.
 
 ## Known limitations
 
 - Flatpak apps: no per-app Location or "which other apps it can see" here (Flatpak has its own permissions).
-- No network usage per app (the running time is counted).
 - Software Update: the updates count as validated only when an assistant writes the `update_verdict` file (docs/INTEGRATIONS.md);
   there are no advanced options (check automatically, update source, AUR updates).
 - Firmware: one device at a time, always its newest release (fwupd's choice); no downgrades, no other branches, no LVFS

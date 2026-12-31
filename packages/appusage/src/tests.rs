@@ -229,3 +229,23 @@ fn scopes_are_found_in_slices_at_any_depth() {
             .collect();
     assert_eq!(watched, want);
 }
+
+#[test]
+fn an_apps_bytes_are_kept_by_day_beside_its_seconds() {
+    let dir = Tmp::new();
+    let p = dir.0.join("app-usage.json");
+    fs::write(&p, r#"{"web": {"launches": 5, "seconds": 10}, "old": {"net": "odd"}}"#).unwrap();
+    let net = |r, s| BTreeMap::from([("web".to_string(), (r, s)), ("old".to_string(), (1, 1))]);
+    write_down(&p, &BTreeMap::from([("web".to_string(), 30)]), &net(100, 10), "2026-12-30").unwrap();
+    write_down(&p, &BTreeMap::new(), &net(5, 5), "2026-12-30").unwrap();
+    write_down(&p, &BTreeMap::new(), &net(7, 0), "2026-12-31").unwrap();
+    let u = read(&p);
+    assert_eq!(u["web"], json::json!({"launches": 5, "seconds": 40, "net": {"2026-12-30": [105, 15], "2026-12-31": [7, 0]}}));
+    assert_eq!(u["old"], json::json!({"net": {"2026-12-30": [2, 2], "2026-12-31": [1, 1]}}));
+    // the oldest day goes
+    for day in 1..=NET_DAYS {
+        write_down(&p, &BTreeMap::new(), &net(1, 0), &format!("2027-01-{day:02}")).unwrap();
+    }
+    let days = read(&p)["web"]["net"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!((days.len(), days[0].as_str()), (NET_DAYS, "2027-01-01"));
+}
