@@ -83,6 +83,7 @@ declare -A ACTIONS=(
     [settings-fonts-installed]="wait 20"
     [taskmanager-processes]="tap 700 503; wait 1"
     [taskmanager]="wait 3; tap 533 504; wait 5"
+    [taskmanager-tree]="tap 605 859; wait 1; tap 432 257; wait 1; tap 560 546; wait 1"
     [events-security]="tap 1100 395; wait 2"
     [events-problems]="pointer 960 820; wait 1"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
@@ -214,6 +215,7 @@ shots() {
     shot minos-transfers-light          desktop app minos /home/example/Documents --demo-transfers
     shot taskmanager-processes          desktop app yggdrasil-taskmanager --demo
     shot taskmanager                    desktop app yggdrasil-taskmanager --tab gpu
+    shot taskmanager-tree               desktop app yggdrasil-taskmanager --demo --tab details
     shot events                         desktop app yggdrasil-events --demo
     shot events-security                desktop app yggdrasil-events --demo security
     shot events-setup-light             desktop app yggdrasil-events --demo setup

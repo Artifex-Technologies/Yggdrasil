@@ -62,7 +62,7 @@ fn data() -> Data {
                 let x = part(i);
                 d.procs.push(Proc {
                     pid,
-                    ppid: if i == 0 { 1 } else { root },
+                    ppid: [1, root, root].get(i).copied().unwrap_or(root + 7),
                     name: class.rsplit('.').next().unwrap().into(),
                     exe: format!("/usr/bin/{}", class.rsplit('.').next().unwrap()),
                     cmd: format!("/usr/bin/{}", class.rsplit('.').next().unwrap()),

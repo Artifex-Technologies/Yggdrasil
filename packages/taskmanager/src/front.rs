@@ -412,6 +412,7 @@ impl App {
     pub fn foot(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
         let pane = ui.available_width() >= WITH_PANE;
         ui.horizontal(|ui| {
+            ui.set_min_height(24.0);
             ui.spacing_mut().item_spacing.x = 8.0;
             let button = |label: &str| egui::Button::new(label.to_string()).fill(pal.field).corner_radius(CornerRadius::same(6));
             if ui.add(button("Run new task")).clicked() {
@@ -427,6 +428,12 @@ impl App {
                 } else if let Some(p) = self.sel_pid.and_then(|pid| data.procs.iter().find(|p| p.pid == pid)) {
                     acts.push(Act::Signal { pids: vec![p.pid], sig: libc::SIGTERM, what: format!("End {}", p.name) });
                 }
+            }
+            if self.tab == Tab::Details {
+                ui.add_space(4.0);
+                let tree = widgets::switch(ui, pal, &mut self.tree).accessible_name("Tree");
+                tree.on_hover_text("Each process under the one that started it");
+                ui.label("Tree");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let before = self.speed;

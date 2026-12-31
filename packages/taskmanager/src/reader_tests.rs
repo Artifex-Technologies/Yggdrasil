@@ -234,3 +234,47 @@ fn a_made_up_system_ends_nothing() {
     let names: Vec<_> = gpu_names(&app.shared.data.lock().unwrap().gpu.devices);
     assert_eq!(names, ["dGPU", "iGPU"]);
 }
+
+/// Details as a tree: its switch, the arrows in and out of a branch, what a screen reader hears, and the search.
+#[test]
+fn details_as_a_tree() {
+    let mut d = data();
+    for p in d.procs.iter_mut().filter(|p| p.pid == 101 || p.pid == 102) {
+        p.ppid = p.pid - 1;
+    }
+    let mut w = Window::open(App::showing(Arc::new(Shared::new(d, Tab::Details, PerfItem::Cpu)), Tab::Details, PerfItem::Cpu), SCREEN);
+    let about = |w: &Window<App>, name: &str| (w.node(name).level(), w.node(name).is_expanded());
+    let lines = |w: &Window<App>| w.nodes().filter(|n| n.role() == Role::ListBoxOption).count();
+    assert_eq!(about(&w, "paint (100)"), (None, None));
+    w.tab_to("Tree");
+    w.press(Key::Space);
+    assert_eq!(about(&w, "paint (100)"), (Some(1), Some(true)));
+    assert_eq!(about(&w, "paint-help (101)"), (Some(2), Some(true)));
+    assert_eq!(about(&w, "paint-help (102)"), (Some(3), None));
+
+    w.app.sel_pid = Some(100);
+    w.rest();
+    w.tab_to("paint (100)");
+    for (key, at) in [(Key::ArrowRight, 101), (Key::ArrowRight, 102), (Key::ArrowRight, 102), (Key::ArrowLeft, 101)] {
+        w.press(key);
+        assert_eq!((w.at(), w.app.sel_pid), (format!("paint-help ({at})"), Some(at)), "{key:?}");
+    }
+    w.press(Key::ArrowLeft);
+    assert_eq!((w.at(), about(&w, "paint-help (101)")), ("paint-help (101)".into(), (Some(2), Some(false))));
+    w.press(Key::ArrowLeft);
+    assert_eq!(w.at(), "paint (100)");
+
+    // closed over the chosen one
+    w.app.sel_pid = Some(101);
+    w.app.closed = HashSet::from([100]);
+    w.rest();
+    assert_eq!(chosen(&w), ["paint (100)"]);
+
+    // the search shows what it finds and what that stands under, closed or not; the chosen one stays chosen
+    w.app.search = "102".into();
+    w.rest();
+    assert_eq!((lines(&w), about(&w, "paint-help (102)")), (3, (Some(3), None)));
+    w.app.search = "tool-07".into();
+    w.rest();
+    assert_eq!((lines(&w), w.app.sel_pid), (1, Some(100)));
+}

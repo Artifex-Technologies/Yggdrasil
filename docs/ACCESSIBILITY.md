@@ -53,7 +53,7 @@ decides it is in `stop.rs`. Not heard with Orca on a real session yet.
 
 **The Task Manager** by a screen reader and the keyboard (YGG-239): its tabs, tiles (their numbers are the description), column
 titles (with the way they sort) and tables have names; a line of a table is an entry of a list by its program's name, its numbers the description (so a change every second
-is not read out again), chosen or not, a group opened out or not. A table is one stop for Tab with a ring round the line; the
+is not read out again), chosen or not, a group opened out or not; in Details as a tree also how deep it stands. A table is one stop for Tab with a ring round the line; the
 arrow keys, Page Up and Down, Home and End go through it, Right and Left open a group out and close it, and the Menu key or
 Shift + F10 opens the line's menu ([keys/taskmanager.md](keys/taskmanager.md)). The graphs are not read
 out: their numbers stand beside them as text, and each logical processor's says its own. Proof: `packages/taskmanager/src/reader_tests.rs`. Not heard with Orca on a real session yet.

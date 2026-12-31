@@ -15,7 +15,7 @@ from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one t
 | App history | Processor time and disk read and written for each app since it started |
 | Startup apps | Autostart entries and the background services switched on in your account: enable or disable them |
 | Users | Who is signed in, with their processor and memory use and apps |
-| Details | Every process: PID, status, account, CPU, memory, threads, priority (set it, or Efficiency mode), GPU, GPU engine, GPU memory and shared GPU memory, command line |
+| Details | Every process: PID, status, account, CPU, memory, threads, priority (set it, or Efficiency mode), GPU, GPU engine, GPU memory and shared GPU memory, command line. The switch Tree at the foot puts each process under the one that started it: the triangle, or Left and Right, close and open a branch, and a search shows what it finds with everything above it |
 | Services | The system's services and yours: start, stop, restart, start automatically or not |
 
 Run new task starts a program, opens a folder or a web address, with administrator rights when asked (pkexec).

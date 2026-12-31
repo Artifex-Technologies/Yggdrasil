@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, focus, sysicon, table};
+use yggdrasil_ui::{chrome, focus, sysicon, table, widgets};
 
 const APP_ID: &str = "yggdrasil-taskmanager";
 const HISTORY: usize = 60;
@@ -720,6 +720,9 @@ struct App {
     svc_sort: (Col, bool),
     startup_sort: (Col, bool),
     expanded: HashSet<u32>,
+    /// Details: each process under the one that started it, and the ones that keep theirs to themselves.
+    tree: bool,
+    closed: HashSet<u32>,
     sel_pid: Option<u32>,
     /// On Processes: that process alone, in its opened-out group, not the group it is the first of.
     sel_child: bool,
@@ -767,6 +770,8 @@ impl App {
             svc_sort: (Col::Name, false),
             startup_sort: (Col::Name, false),
             expanded: HashSet::new(),
+            tree: false,
+            closed: HashSet::new(),
             sel_pid: None,
             sel_child: false,
             sel_service: None,
@@ -1379,6 +1384,12 @@ fn sort_procs(v: &mut [&Proc], sort: (Col, bool)) {
     });
 }
 
+/// The processes above `pid`, its parent first.
+fn above(procs: &[Proc], pid: u32) -> impl Iterator<Item = u32> + '_ {
+    let parent = |pid: u32| procs.iter().find(|p| p.pid == pid).map(|p| p.ppid);
+    std::iter::successors(parent(pid), move |pid| parent(*pid)).take(procs.len())
+}
+
 fn gpu_util(p: &Proc) -> Option<f32> {
     p.gpu.as_ref().map(|g| g.util)
 }
@@ -1851,10 +1862,10 @@ impl App {
     fn details(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
         let kids = procs::children(&data.procs);
         let mut cols = vec![
-            c(Col::Name, "Name", 190.0, false),
-            c(Col::Pid, "PID", 70.0, true),
-            c(Col::Status, "Status", 100.0, false),
-            c(Col::User, "User", 100.0, false),
+            c(Col::Name, "Name", if self.tree { 230.0 } else { 190.0 }, false),
+            c(Col::Pid, "PID", 64.0, true),
+            c(Col::Status, "Status", 84.0, false),
+            c(Col::User, "User", 80.0, false),
             c(Col::Cpu, "CPU", 64.0, true),
             c(Col::Mem, "Memory", 90.0, true),
             c(Col::Threads, "Threads", 70.0, true),
@@ -1864,16 +1875,28 @@ impl App {
         cols.push(c(Col::Cmd, "Command line", 0.0, false));
         let vram: u64 = data.gpu.devices.iter().filter_map(|d| d.dedicated_total).sum();
         header(ui, pal, &cols, Some(&mut self.detail_sort));
-        let mut ps: Vec<&Proc> = data
-            .procs
-            .iter()
-            .filter(|p| !p.kernel)
-            .filter(|p| self.matches(&p.name) || self.matches(&p.pid.to_string()) || self.matches(&p.cmd) || self.matches(&p.user))
-            .collect();
+        let found = |p: &Proc| self.matches(&p.name) || self.matches(&p.pid.to_string()) || self.matches(&p.cmd) || self.matches(&p.user);
+        let mut ps: Vec<&Proc> = data.procs.iter().filter(|p| !p.kernel && (self.tree || found(p))).collect();
         sort_procs(&mut ps, self.detail_sort);
+        let mut open: Vec<Option<bool>> = vec![None; ps.len()];
+        let mut depth = vec![0; ps.len()];
+        let searching = !self.search.trim().is_empty();
+        if self.tree {
+            let lines = procs::tree(&ps, &self.closed, if searching { Some(&found) } else { None });
+            ps = lines.iter().map(|l| l.proc).collect();
+            (open, depth) = lines.iter().map(|l| (l.open, l.depth)).unzip();
+        }
+        let found: Vec<bool> = ps.iter().map(|p| !searching || found(p)).collect();
+        // the chosen one went out of sight with a branch that was closed: the one that hides it is chosen
+        if let Some(pid) = self.sel_pid.filter(|pid| self.tree && !searching && !ps.iter().any(|p| p.pid == *pid)) {
+            self.sel_pid = above(&data.procs, pid).find(|a| ps.iter().any(|p| p.pid == *a));
+        }
         let w = widths(&cols, ui.available_width());
         let mem_total = data.sys.mem.total.max(1);
         let at = self.sel_pid.and_then(|pid| ps.iter().position(|p| p.pid == pid));
+        // the line above that this one stands under, and the one the keyboard goes to
+        let up = |i: usize| (0..i).rev().find(|a| depth[*a] < depth[i]).map(|a| ps[a].pid);
+        let mut go = None;
         let to = table::lines(
             ui,
             "Details",
@@ -1898,7 +1921,32 @@ impl App {
                     CornerRadius::same(4),
                     heat(tones(pal).mem, (p.mem as f64 / mem_total as f64 * 4.0) as f32),
                 );
-                cell_text(ui, pal, cells[0], &p.name, false, None);
+                let mut name = cells[0];
+                if self.tree {
+                    // (from a certain depth on they stand under each other: the name keeps its room)
+                    name.min.x += depth[i].min(8) as f32 * 14.0 + 14.0;
+                    if let Some(open) = open[i] {
+                        let tri = Rect::from_center_size(pos2(name.left(), name.center().y), vec2(18.0, 18.0));
+                        triangle(ui, pal, tri.center(), open);
+                        // as in every tree: Right opens a line, then goes into it; Left closes it, then goes out of it
+                        let side = table::sideways(resp);
+                        let pressed = resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| tri.expand(3.0).contains(p));
+                        if !searching && (pressed || side.is_some_and(|right| right != open)) {
+                            if open {
+                                self.closed.insert(p.pid);
+                            } else {
+                                self.closed.remove(&p.pid);
+                            }
+                        } else if side == Some(true) {
+                            go = Some(ps[i + 1].pid);
+                        } else if side == Some(false) {
+                            go = up(i);
+                        }
+                    } else if table::sideways(resp) == Some(false) {
+                        go = up(i);
+                    }
+                }
+                cell_text(ui, pal, name, &p.name, false, (!found[i]).then_some(pal.dim));
                 cell_text(ui, pal, cells[1], &p.pid.to_string(), true, None);
                 cell_text(ui, pal, cells[2], p.state_text(), false, None);
                 cell_text(ui, pal, cells[3], &p.user, false, if p.uid == self.me { None } else { Some(pal.dim) });
@@ -1920,7 +1968,10 @@ impl App {
                 if let Some(last) = cells.last() {
                     cell_text(ui, pal, *last, &p.cmd, false, Some(pal.dim));
                 }
-                table::said(resp, &format!("{} ({})", p.name, p.pid), at == Some(i), None, || {
+                if self.tree {
+                    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_level(depth[i] + 1));
+                }
+                table::said(resp, &format!("{} ({})", p.name, p.pid), at == Some(i), open[i], || {
                     let uses = uses(p.cpu, p.mem, p.disk, p.net, gpu_util(p), pg.and_then(|g| g.dedicated));
                     format!("{}, {}, {uses}, {} threads, priority {}, {}", p.state_text(), p.user, p.threads, priority(p.nice), p.cmd)
                 });
@@ -1939,6 +1990,10 @@ impl App {
         );
         if let Some(i) = to {
             (self.sel_pid, self.sel_child) = (Some(ps[i].pid), false);
+        }
+        if let Some(pid) = go {
+            (self.sel_pid, self.sel_child) = (Some(pid), false);
+            table::take(ui.ctx(), "Details", pid);
         }
     }
 

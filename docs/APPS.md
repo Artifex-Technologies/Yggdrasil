@@ -69,6 +69,8 @@ and iGPU), the chosen program beside it, network and GPU columns, Efficiency mod
 
 ![The Task Manager: Processes](../assets/screenshots/taskmanager-processes.png)
 
+![The Task Manager: Details as a tree](../assets/screenshots/taskmanager-tree.png)
+
 ## Event Viewer
 
 The System, Application, Security and Setup logs, the kernel's messages and a log for each desktop program and service, with
