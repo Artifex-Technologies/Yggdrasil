@@ -10,6 +10,7 @@ pub mod compat;
 pub mod devices;
 pub mod drives;
 pub mod fileops;
+pub mod finding;
 pub mod flush;
 pub mod fmt;
 pub mod folder_views;
@@ -39,6 +40,7 @@ pub mod tagged;
 pub mod throwaway;
 pub mod trash;
 pub mod undo;
+pub mod visited;
 
 use std::path::{Path, PathBuf};
 
