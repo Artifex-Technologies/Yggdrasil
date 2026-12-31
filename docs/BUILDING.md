@@ -31,4 +31,4 @@ real programs on it, and the login screen runs in cage on three screens; the pac
 
 ## Version
 
-`VERSION` is the system version, the same as Labyrinth OS's: every package built here has it, like an iPhone's built-in apps, as `VERSION-<build number>`; Settings > About shows it from `/etc/os-release`. How the numbers work and how to make a release: [Labyrinth_OS docs/VERSIONING.md](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/VERSIONING.md).
+`VERSION` is Yggdrasil's own version (until 1.1.0 it was Labyrinth OS's): every package built here has it, as `VERSION-<build number>`. It goes up when a piece of work is finished. Settings > About shows the operating system's version, from `/etc/os-release`. How the numbers work and how to make a release: [Labyrinth_OS docs/VERSIONING.md](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/VERSIONING.md).

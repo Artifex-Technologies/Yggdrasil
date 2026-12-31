@@ -26,8 +26,8 @@ compositor; the login screen in cage on three screens; the package recipes parse
 yggdrasil-ui and yggdrasil-conf on Windows when one of them changes. After a push, watch
 the run for the full commit: `gh run list --commit <sha>`.
 
-Package recipes: `packages/pkgbuilds/<name>/PKGBUILD` (`makepkg -f` there). `VERSION` is the system version shared with
-Labyrinth OS; packages are `VERSION-<build number>`.
+Package recipes: `packages/pkgbuilds/<name>/PKGBUILD` (`makepkg -f` there). `VERSION` is Yggdrasil's own,
+not Labyrinth OS's; packages are `VERSION-<build number>`.
 
 ## Rules
 
