@@ -216,6 +216,10 @@ checks, `check_plan` and `manual_fits`), `beside_windows_the_page_the_question_a
 partition counts as Windows too (lsblk tells the live user no more); the boot menu entry is only written when Windows' boot
 manager is on the EFI partition.
 
+![The Disk page: beside Windows, in the light style](../assets/screenshots/installer-disk-beside-light.png)
+
+![The Summary page, installing beside Windows, in the light style](../assets/screenshots/installer-summary-beside-light.png)
+
 **Too little free space beside Windows** (YGG-274): Install beside Windows stays offered, its description says how much is
 needed and how much there is, Next waits ("Installing beside Windows needs 30 GB of free space: make room in Windows first"),
 and a panel on the page says how to make room in Windows first: turn off Fast Startup (Control Panel > Power Options > Choose
@@ -226,6 +230,10 @@ installer can shrink Windows itself (next paragraph) it does that instead; the p
 refuses to shrink (the reason above the steps) and while Windows' partition has not been read. `--demo disk-beside-full` and
 `--demo disk-manual-full` show it (the sample Windows taking all of the disk but 5 GB); tested by
 `too_little_room_beside_windows_says_how_to_make_it_in_windows`.
+
+![The Disk page: too little free space beside Windows, and how to make room there](../assets/screenshots/installer-disk-beside-full.png)
+
+![The same in the light style](../assets/screenshots/installer-disk-beside-full-light.png)
 
 **Whether Windows is there at all** (YGG-311). The live user sees only the partitions, and an NTFS partition of data beside an EFI
 partition looks like Windows. So the window asks the install program to read such a disk as root (`pkexec COMMAND --probe
@@ -250,6 +258,10 @@ all say the same: "Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes 
 at its next start". The question's button is "Shrink Windows and start copying", the Summary's changes to the disk list it first,
 and the Done page says that Windows checks its disk the next time it starts and to
 let it finish.
+
+![The Disk page: Windows' C: shrunk to make room, with the slider for how much](../assets/screenshots/installer-disk-beside-shrink.png)
+
+![The same in the light style](../assets/screenshots/installer-disk-beside-shrink-light.png)
 
 How much Windows keeps: its used space and 20 GB free, or a tenth of its new size free, whichever is more (a Windows feature
 update asks for about 20 GB free, and NTFS slows and fragments when nearly full), and never less than the smallest size
