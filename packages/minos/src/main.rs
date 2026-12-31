@@ -2895,6 +2895,7 @@ struct App {
     drive_trashes: drivetrash::DriveTrashes,
     /// A drive job is running (what it is), so another is not started on top of it.
     dev_busy: Option<String>,
+    dev_jobs: Jobs,
     proton_tx: Sender<Result<(), String>>,
     proton_rx: Receiver<Result<(), String>>,
     applied_theme: Option<(bool, Option<[u8; 3]>, u32)>,
@@ -3073,6 +3074,7 @@ impl App {
             open_disk: None,
             drive_trashes: Default::default(),
             dev_busy: None,
+            dev_jobs: Default::default(),
             proton_tx,
             proton_rx,
             applied_theme: None,
@@ -3845,7 +3847,7 @@ impl App {
         self.status = format!("{what}...");
         self.dev_busy = Some(what);
         let (tx, c) = (self.dev_tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
+        self.dev_jobs.start(move || {
             let _ = tx.send(job());
             c.request_repaint();
         });
@@ -4453,7 +4455,7 @@ impl App {
                     if pk.save {
                         pk.name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     } else if !pk.dir {
-                        finish_pick(&[p]);
+                        finish_pick(&self.dev_jobs, &[p]);
                     }
                 }
                 Action::Privacy(privacy::Entry::ScrubSounds, p) => self.start_scrub(ctx, p),
@@ -5161,6 +5163,27 @@ impl App {
     }
 }
 
+/// The drive jobs of the window: restoring, deleting, emptying a trash, formatting, ejecting. None of them can be broken off well, so
+/// they go on when the window is closed, and Minos ends after them.
+#[derive(Clone, Default)]
+struct Jobs(Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>);
+
+impl Jobs {
+    fn start(&self, job: impl FnOnce() + Send + 'static) {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|j| !j.is_finished());
+        all.push(std::thread::spawn(job));
+    }
+
+    /// Waits until all have ended.
+    fn finish(&self) {
+        let all = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        for job in all {
+            let _ = job.join();
+        }
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         session::leave();
@@ -5833,7 +5856,7 @@ impl eframe::App for App {
                 },
             );
             if let Some(c) = choose {
-                finish_pick(&c);
+                finish_pick(&self.dev_jobs, &c);
             }
             if cancel {
                 std::process::exit(1);
@@ -6414,6 +6437,25 @@ mod out_of_archive_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// What was being restored or deleted was dropped halfway.
+    #[test]
+    fn what_a_closed_window_was_doing_is_finished() {
+        let Some((d, mut app)) = window("closed", &[]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let (jobs, file) = (app.dev_jobs.clone(), d.join("restored"));
+        let to = file.clone();
+        app.dev_job(&egui::Context::default(), "Restoring".into(), move || {
+            std::thread::sleep(Duration::from_millis(400));
+            std::fs::write(to, "all of it").unwrap();
+            DevEvent::Done(String::new(), None)
+        });
+        eframe::App::on_exit(&mut app);
+        drop(app);
+        assert!(!file.exists(), "the window does not stay for it");
+        jobs.finish();
+        assert!(file.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// An archive that is gone while Minos is in it, and is there again, opens like any other. A folder that takes its name is a
     /// folder.
     #[test]
@@ -6617,13 +6659,14 @@ fn pick_hides(e: &Entry) -> bool {
 }
 
 /// Print the chosen paths and leave, so the portal that started Minos can read them.
-fn finish_pick(paths: &[PathBuf]) -> ! {
+fn finish_pick(jobs: &Jobs, paths: &[PathBuf]) -> ! {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     for p in paths {
         let _ = writeln!(out, "{}", p.display());
     }
     let _ = out.flush();
+    jobs.finish();
     std::process::exit(0)
 }
 
@@ -6696,6 +6739,8 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     tagged::keep_in(yggdrasil_tags::Tags::open());
+    let jobs = Jobs::default();
+    let of_window = jobs.clone();
     let result = eframe::run_native(
         "Minos",
         options,
@@ -6708,6 +6753,7 @@ fn main() -> eframe::Result {
             st.follow_accent = true;
             theme::apply(&cc.egui_ctx, st.dark, if st.follow_accent { theme::system_accent() } else { None });
             let mut app = App::new();
+            app.dev_jobs = of_window;
             // made-up transfers for the screenshots (scripts/screenshots.sh); a debug build only
             #[cfg(debug_assertions)]
             if let Some(a) = argv.iter().find(|a| a.starts_with("--demo-transfers")) {
@@ -6745,6 +6791,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
+    jobs.finish();
     if picking {
         // the window was closed without choosing
         std::process::exit(1);

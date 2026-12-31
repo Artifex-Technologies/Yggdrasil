@@ -145,8 +145,9 @@ name it could not be put back). Files let go on the trash, or on a folder that i
 its record; with Ctrl held nothing is copied there and the status line says so. Nothing is unpacked, compressed or made there
 either, as it would have no record: the menu in the trash does not offer it, and in a folder that is a link into a trash the
 status line says why. What is dragged out of the trash into another
-folder takes its record along. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
-`src/fileops.rs`. In split view each pane has its own tabs, navigation row and command
+folder takes its record along. When the window is closed while something is restored, deleted, formatted or ejected, the window
+goes at once and Minos ends once that is done. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
+`src/fileops.rs`, `Jobs` in `src/main.rs`. In split view each pane has its own tabs, navigation row and command
 bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Code: `src/topbar.rs`, the rules in
 `src/commandbar.rs`, Group by in `src/grouping.rs`.
 
@@ -200,8 +201,9 @@ the wait: what is in its place by then stays, and if it was not written out yet 
 for 60 seconds, nothing is done and the line says "another job keeps the drive busy, in this window or another, try again". A
 transfer ends there, as it does after a flush that failed; it does not wait again for each file. A move within a drive is copied
 only when the drive says that it cannot do it in one step; after any other error nothing is copied and the line says why. Without
-a folder for what runs (a session without systemd) the locks are in `/tmp/minos-drives-<uid>`; where none can be made, Minos says
-so and changes nothing. Settings takes the same locks when it moves old downloads to the trash. **Known limitations:** other
+a folder for what runs (a session without systemd) the locks are in `~/.cache/minos-drives-<uid>`, and in `/tmp` only when the home
+folder cannot be written to: there another user could make the folder first. Where none can be made, Minos says so and changes
+nothing. Settings takes the same locks when it moves old downloads to the trash. **Known limitations:** other
 programs, other users, other computers and a Minos in a container do not know these locks. What one of them puts at a name between
 the look and the rename, a fraction of a millisecond on a disk and longer on a slow drive, is replaced: by Replace on every drive,
 by a new name only where the kernel has no such step. Code: `packages/trash/src/turn.rs`, `put_over` and `rename_no_replace` in

@@ -384,8 +384,10 @@ fn hushed(s: &Slot<Job>) -> bool {
 /// Every transfer's numbers together, for the title, the bar and the bottom bar's line.
 #[derive(Default)]
 struct Totals {
+    /// Files, and whole folders that were moved in one step.
     files_done: u64,
-    files_total: u64,
+    /// None when folders were moved in one step: their files were not done one by one.
+    files_total: Option<u64>,
     bytes_done: u64,
     bytes_total: u64,
     /// Still counting what the running one has to do.
@@ -416,6 +418,14 @@ impl Totals {
             return 0.0;
         }
         (self.bytes_done as f64 / self.bytes_total as f64).clamp(0.0, 1.0) as f32
+    }
+
+    /// "12 of 30", or "12" when there is no telling of how many.
+    fn files(&self) -> String {
+        match self.files_total {
+            Some(all) => format!("{} of {all}{}", self.files_done, if self.scanning { "+" } else { "" }),
+            None => self.files_done.to_string(),
+        }
     }
 
     /// "about 3 min left", once the totals are counted and the speed is known.
@@ -639,7 +649,8 @@ impl Transfers {
     /// The numbers shown: while one runs, its own (as "Copying 477 of 1515" says); when none runs, all the finished ones
     /// together. The failures and the files not fully scanned are always all of them.
     fn totals(&self) -> Totals {
-        let mut t = Totals { queued: self.shown().filter(|s| s.phase == Phase::Queued).count(), ..Default::default() };
+        let queued = self.shown().filter(|s| s.phase == Phase::Queued).count();
+        let mut t = Totals { queued, files_total: Some(0), ..Default::default() };
         let running = self.current().map(|s| s.id);
         for s in self.shown() {
             if s.phase == Phase::Queued {
@@ -658,15 +669,15 @@ impl Transfers {
             }
             let (fd, ft, bd, bt) =
                 (p.done_files.load(Relaxed), p.total_files.load(Relaxed), p.done_bytes.load(Relaxed), p.total_bytes.load(Relaxed));
-            // the count runs beside the work: what was moved before it came there is not in it, and of a folder moved in one go
-            // the files in it were never done one by one
+            // the count runs beside the work: what was moved before it came there is not in it
             let (fd, ft, bt) = match s.phase {
                 Phase::Finished if s.job.stopped || failures > 0 => (fd, ft.max(fd), bt.max(bd)),
                 Phase::Finished => (ft.max(fd), ft.max(fd), bt.max(bd)),
                 _ => (fd, ft, bt),
             };
-            t.files_done += fd;
-            t.files_total += ft;
+            let folders = p.done_folders.load(Relaxed);
+            t.files_done += fd + folders;
+            t.files_total = t.files_total.filter(|_| folders == 0).map(|all| all + ft);
             t.bytes_total += bt;
             if s.phase == Phase::Running {
                 t.bytes_done += bd;
@@ -737,8 +748,8 @@ impl Transfers {
             Some((verb, ..)) => {
                 let what = match t.files_total {
                     // one file out of an archive is known by its name
-                    1 if t.extracting => self.title(&t),
-                    all => format!("{verb} {} of {all}{}", t.files_done, if t.scanning { "+" } else { "" }),
+                    Some(1) if t.extracting => self.title(&t),
+                    _ => format!("{verb} {}", t.files()),
                 };
                 let mut s = format!("{what} · {} of {}", listing::human_size(t.bytes_done), listing::human_size(t.bytes_total));
                 if t.checking {
@@ -749,7 +760,7 @@ impl Transfers {
                 }
                 s
             }
-            None => format!("{} · {} of {} completed", self.title(&t), t.files_done, t.files_total),
+            None => format!("{} · {} completed", self.title(&t), t.files()),
         };
         let line = if t.queued > 0 { format!("{line} · {} waiting", t.queued) } else { line };
         let r = ui.add(egui::Label::new(RichText::new(line).color(pal.text)).sense(Sense::click()).truncate());
@@ -796,7 +807,8 @@ impl Transfers {
                                 ui.vertical(|ui| {
                                     ui.add(egui::Label::new(RichText::new(&title).strong().size(15.0).color(pal.text)).truncate());
                                     ui.add_space(3.0);
-                                    let mut sub = format!("{} of {} transfers completed", t.files_done, t.files_total);
+                                    let one = t.files_total.unwrap_or(t.files_done) == 1;
+                                    let mut sub = format!("{} transfer{} completed", t.files(), if one { "" } else { "s" });
                                     if t.scanning {
                                         sub += " (still counting)";
                                     }
@@ -1466,14 +1478,31 @@ pub(crate) mod tests {
         p.total_files.store(0, Relaxed);
         p.total_bytes.store(0, Relaxed);
         let said = |t: &Transfers| (t.totals().files_done, t.totals().files_total);
-        assert_eq!(said(&t), (1, 1));
-        // a folder moved in one go: its files are counted, and were not done one by one
+        assert_eq!(said(&t), (1, Some(1)));
+        // ended with a failure it says how far it came
         let p = &t.q.iter().next().unwrap().job.prog;
         p.total_files.store(300, Relaxed);
-        assert_eq!(said(&t), (300, 300));
-        // ended with a failure it says how far it came
         p.log.lock().unwrap().failures = 1;
-        assert_eq!(said(&t), (1, 300));
+        assert_eq!((said(&t), t.totals().files()), ((1, Some(300)), "1 of 300".into()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The files in a folder that goes in one step are not done one by one: with a failure beside it the line said "0 of 3 completed".
+    #[test]
+    fn a_folder_moved_in_one_step_counts_as_one() {
+        let d = tmp("step");
+        for dir in ["dest", "a", "b"] {
+            std::fs::create_dir_all(d.join(dir)).unwrap();
+        }
+        for f in ["a/1.txt", "a/2.txt", "b/3.txt"] {
+            std::fs::write(d.join(f), f).unwrap();
+        }
+        let (ctx, mut t) = (egui::Context::default(), Transfers::default());
+        t.push(&ctx, vec![d.join("a"), d.join("b"), d.join("gone")], d.join("dest"), true);
+        run_all(&mut t, &ctx);
+        assert!(d.join("dest/b/3.txt").exists());
+        let said = t.totals();
+        assert_eq!((said.files_done, said.files_total, said.failures, said.files()), (2, None, 1, "2".into()));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1501,7 +1530,7 @@ pub(crate) mod tests {
         // both stay listed (finished) until cleared
         assert_eq!(t.q.iter().count(), 2);
         let tot = t.totals();
-        assert_eq!((tot.files_done, tot.files_total, tot.failures), (2, 2, 0));
+        assert_eq!((tot.files_done, tot.files_total, tot.failures), (2, Some(2), 0));
         assert_eq!(tot.frac(), 1.0);
         t.q.dismiss_finished();
         assert!(t.is_empty());
