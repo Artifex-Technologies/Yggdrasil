@@ -66,14 +66,14 @@ SIZE=1920x1080
 # W H` (the app's window there, at that size), `draw X Y X Y...` (the button held from the first point through the others) or any
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
 declare -A ACTIONS=(
-    [settings-shortcuts-keys]="pointer 1404 407; click; wait 1"
-    [settings-cooling-curves]="tap 1408 273"
-    [settings-peripherals-lighting-effect]="tap 1375 452; wait 1; tap 1344 598; wait 2"
+    [settings-shortcuts-keys]="pointer 1404 371; click; wait 1"
+    [settings-cooling-curves]="tap 1408 237"
+    [settings-peripherals-lighting-effect]="tap 1375 416; wait 1; tap 1344 562; wait 2"
     [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
-    [settings-peripherals-lighting-colour]="tap 1427 280; wait 1; tap 1427 370; wait 2"
-    [settings-displays-connect]="tap 1407 561"
+    [settings-peripherals-lighting-colour]="tap 1427 244; wait 1; tap 1427 334; wait 2"
+    [settings-displays-connect]="tap 1407 525"
     [settings-storage-cleanup-ask]="tap 1424 837; wait 2"
-    [settings-storage-cleanup-big]="tap 1412 702; wait 1"
+    [settings-storage-cleanup-big]="tap 1412 666; wait 1"
     [settings-storage-cleanup-system]="pointer 1100 600; wheel 30; wait 2"
     [settings-lock-screen-designs]="wait 30"
     [lock-screen]="key Left; wait 3"
@@ -87,9 +87,9 @@ declare -A ACTIONS=(
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
     [calculator-scientific]="window 370 200 1180 680; wait 1; type 1299*12; key return; wait 1; key escape; type sqrt(2)*sin(30)+3^4"
-    [settings-software-update-available]="tap 816 425; wait 2"
-    [settings-software-update-history]="tap 806 567; wait 3; tap 795 300; wait 2"
-    [settings-network-heimdall]="tap 1435 364; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
+    [settings-software-update-available]="tap 816 389; wait 2"
+    [settings-software-update-history]="tap 806 531; wait 3; tap 795 264; wait 2"
+    [settings-network-heimdall]="tap 1435 328; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
     [agents]="agents-demo; wait 70; tap 1605 14; wait 3"
     [agents-sarina]="agents-demo; wait 70; tap 1605 14; wait 3; tap 1742 92; wait 2"
     [minos-tags]="pointer 657 392; click right; wait 1; pointer 690 789; wait 1"
@@ -101,9 +101,9 @@ declare -A ACTIONS=(
     [minos-top-light]="tap 657 354; tap 1224 251; wait 1; tap 1225 322; wait 1"
     [minos-properties]="tap 657 354; key alt+Return; wait 2"
     [minos-settings]="tap 461 157; wait 1; tap 483 427; wait 2"
-    [settings-cloud-drives-add]="tap 769 603; wait 2; tap 940 653; wait 1"
-    [settings-cloud-drive-page]="tap 1435 371; wait 2"
-    [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 794; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
+    [settings-cloud-drives-add]="tap 769 567; wait 2; tap 940 617; wait 1"
+    [settings-cloud-drive-page]="tap 1435 335; wait 2"
+    [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 758; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
     [quick-settings-wifi]="tap 1649 750; wait 2"
     [login-screen]="wait 5"
@@ -166,7 +166,7 @@ shots() {
     shot settings-cooling               desktop settings power:cooling system
     shot settings-cooling-curves        desktop settings power:cooling system 700
     shot settings-appearance            desktop settings appearance system
-    shot settings-appearance-layout     desktop settings appearance system 330
+    shot settings-appearance-layout     desktop settings appearance system 294
     shot settings-appearance-dock       desktop settings appearance:dock system
     shot settings-appearance-taskbar-windows desktop settings appearance:taskbar system
     shot settings-font                  desktop settings appearance:font system
