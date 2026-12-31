@@ -133,7 +133,7 @@ pub fn drag_area(ui: &mut egui::Ui, width: f32) {
 }
 
 /// What stands in a strip (a page's name, how far something is) moves the window too, as the room beside it does; `rect` is where
-/// it was drawn. Only over what takes no click of its own.
+/// it stands. Only for what takes no click of its own. Before it is drawn: words that are cut off show whole under the pointer then.
 pub fn drag_by(ui: &egui::Ui, rect: Rect, id: &str) {
     drag(ui.ctx(), &ui.interact(rect, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG));
 }
@@ -656,6 +656,33 @@ pub fn outline(ctx: &egui::Context, pal: &Palette) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name that is cut off in a strip shows whole under the pointer, though the strip is moved by it.
+    #[test]
+    fn a_name_that_moves_the_window_still_shows_whole() {
+        let ctx = egui::Context::default();
+        let name = "A name that is much too long for the strip it stands in";
+        let mut whole = 0;
+        for i in 0..30 {
+            let events = vec![egui::Event::PointerMoved(pos2(40.0, 8.0))];
+            let events = if i == 2 { events } else { vec![] };
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 300.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(i as f64 * 0.1), events, ..Default::default() }, |ui| {
+                drag_by(ui, Rect::from_min_size(ui.cursor().min, vec2(120.0, 30.0)), "name");
+                ui.scope(|ui| {
+                    ui.set_max_width(120.0);
+                    ui.add(egui::Label::new(name).selectable(false).truncate());
+                });
+            });
+            out.textures_delta.clear();
+            let shows = |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text() == name && !t.galley.elided);
+            fn any(s: &egui::Shape, f: &dyn Fn(&egui::Shape) -> bool) -> bool {
+                f(s) || matches!(s, egui::Shape::Vec(v) if v.iter().any(|s| any(s, f)))
+            }
+            whole += usize::from(out.shapes.iter().any(|s| any(&s.shape, &shows)));
+        }
+        assert!(whole > 0);
+    }
 
     /// YGG-75: a compositor's "maximized" for a floating window is not taken; a window that fills its screen beside a bar
     /// is; without sizes the compositor's word stands.

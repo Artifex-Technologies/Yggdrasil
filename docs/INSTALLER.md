@@ -658,7 +658,7 @@ as well, and that a question keeps Tab and the arrow keys on its own buttons. A 
 ### Screen readers
 
 A screen reader (Orca, over AT-SPI) hears every page by name and state, also what the installer
-draws by hand. On every page: the window "Install", the step it is on as "Step 3 of 10" (the bars under the title are only a
+draws by hand. On every page: the window "Install", the step it is on as "Step 3 of 10" (the bars in the window's top strip are only a
 picture of it), and Next (or Skip, or Install) with, while it is greyed out, the reason as its description: the line beside it
 on screen comes after the buttons, so the reason is heard on Next itself ("Choose how: erase the disk, or choose partitions",
 "The two passwords are not the same", "Checking the network…"). Page by page:

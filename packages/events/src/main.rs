@@ -434,7 +434,12 @@ impl App {
             let log = if matches!(self.log, Log::Problem { .. }) { &Log::Problems } else { &self.log };
             // (cut off where it is long, with room left to move the window by)
             let room = ui.available_width() - chrome::end_width(ui) - 60.0;
-            let named = ui.scope(|ui| {
+            chrome::drag_by(
+                ui,
+                egui::Rect::from_min_size(egui::pos2(ui.cursor().left(), ui.max_rect().top()), vec2(room.max(0.0), 30.0)),
+                "log",
+            );
+            ui.scope(|ui| {
                 ui.set_max_width(room);
                 ui.add(egui::Label::new(RichText::new(log.title()).size(17.0).strong()).selectable(false).truncate());
                 ui.add_space(6.0);
@@ -442,7 +447,6 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(log.about()).size(12.5).color(pal.dim)).selectable(false).truncate());
                 }
             });
-            chrome::drag_by(ui, named.response.rect, "log");
             chrome::strip_end(ui, pal);
         });
     }

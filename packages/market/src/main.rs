@@ -2444,11 +2444,12 @@ impl eframe::App for App {
                         ui.add_space(4.0);
                         // (a long search is cut off, with room left to move the window by)
                         let room = ui.available_width() - chrome::end_width(ui) - 60.0;
-                        let name = ui.scope(|ui| {
+                        let words = Rect::from_min_size(pos2(ui.cursor().left(), ui.max_rect().top()), vec2(room.max(0.0), 30.0));
+                        chrome::drag_by(ui, words, "title");
+                        ui.scope(|ui| {
                             ui.set_max_width(room);
-                            ui.add(egui::Label::new(RichText::new(title).size(20.0).strong()).selectable(false).truncate())
+                            ui.add(egui::Label::new(RichText::new(title).size(20.0).strong()).selectable(false).truncate());
                         });
-                        chrome::drag_by(ui, name.inner.rect, "title");
                     }
                     chrome::strip_end(ui, &pal);
                 });
