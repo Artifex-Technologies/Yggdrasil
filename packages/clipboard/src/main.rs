@@ -108,6 +108,9 @@ fn paste_now() {
     }
 }
 
+/// The search line's id: it has the keyboard unless a person has gone elsewhere with Shift+Tab.
+const FIELD: &str = "search";
+
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     History,
@@ -385,23 +388,33 @@ impl eframe::App for App {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+                // Shift+Tab leaves the search line for what is above it, the window buttons too; until Tab is back at the line, the
+                // list's keys are not the list's
+                let away = ctx.memory(|m| m.focused()).is_some_and(|id| id != egui::Id::unique(FIELD));
+                let tab =
+                    |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none());
+                if !away && ctx.input(|i| i.events.iter().any(tab)) {
+                    ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+                    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                     self.tab = if self.tab == Tab::History { Tab::Snippets } else { Tab::History };
                     self.sel = 0;
                 }
                 // Delete with an empty search line removes the entry; while typing it edits the search. (Asked before the field is
                 // drawn: to it any Delete is a change, and a changed search starts at the first entry.)
                 let del = ctx.input_mut(|i| {
-                    self.query.is_empty() && i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::CTRL, Key::Delete)
+                    !away
+                        && (self.query.is_empty() && i.consume_key(Modifiers::NONE, Key::Delete)
+                            || i.consume_key(Modifiers::CTRL, Key::Delete))
                 });
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
+                        .id(egui::Id::unique(FIELD))
                         .hint_text(if self.tab == Tab::History { "Search what you copied" } else { "Search snippets" })
                         .desired_width(f32::INFINITY)
                         .margin(vec2(10.0, 8.0)),
                 );
                 let resp = resp.accessible_name(if self.tab == Tab::History { "Search what you copied" } else { "Search snippets" });
-                if !resp.has_focus() {
+                if ctx.memory(|m| m.focused().is_none()) {
                     resp.request_focus();
                 }
                 if resp.changed() {
@@ -410,6 +423,9 @@ impl eframe::App for App {
                 let shown = self.shown();
                 self.sel = self.sel.min(shown.len().saturating_sub(1));
                 let (down, up, enter, shift_enter, pin, edit, new) = ctx.input_mut(|i| {
+                    if away {
+                        return Default::default();
+                    }
                     (
                         i.consume_key(Modifiers::NONE, Key::ArrowDown),
                         i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -523,8 +539,8 @@ impl eframe::App for App {
                 });
             });
         chrome::outline(&ctx, &pal);
-        // (in the lists the search line keeps the keyboard, and the chosen entry is lit)
-        if self.editor.is_some() {
+        // (in the lists the search line has the keyboard, and the chosen entry is lit; not so once Shift+Tab has left it)
+        if self.editor.is_some() || ctx.memory(|m| m.focused()).is_some_and(|id| id != egui::Id::unique(FIELD)) {
             focus::ring(&ctx, &pal);
         }
     }
@@ -680,6 +696,35 @@ mod reader_tests {
         w.press(Key::Delete);
         assert!(w.app.snippets.is_empty());
         assert_eq!(w.at(), "Search snippets");
+    }
+
+    /// Shift+Tab goes from the search line to what is above it and on to the window buttons; Tab comes back to the line, where it
+    /// changes the list again. The list's keys do nothing meanwhile.
+    #[test]
+    fn the_window_buttons_are_reached() {
+        let mut w = open();
+        let mut seen = vec![];
+        while seen.len() < 20 && w.at() != "Close" {
+            w.press_with(Modifiers::SHIFT, Key::Tab);
+            seen.push(w.at());
+        }
+        assert!(seen.starts_with(&["Snippets".into(), "History".into()]) && seen.last().is_some_and(|l| l == "Close"), "{seen:?}");
+        w.press(Key::Delete);
+        assert_eq!(w.app.history.len(), 3);
+        for _ in 0..20 {
+            if w.at() == "Search what you copied" {
+                break;
+            }
+            w.press(Key::Tab);
+        }
+        assert!(w.at() == "Search what you copied" && w.app.tab == Tab::History, "{}", w.at());
+        w.press(Key::Tab);
+        assert_eq!(w.at(), "Search snippets");
+        // the list's name pressed from the keyboard changes it, and the keyboard stays there
+        w.press_with(Modifiers::SHIFT, Key::Tab);
+        w.press_with(Modifiers::SHIFT, Key::Tab);
+        w.press(Key::Enter);
+        assert!(w.at() == "History" && w.app.tab == Tab::History, "{}", w.at());
     }
 
     #[test]

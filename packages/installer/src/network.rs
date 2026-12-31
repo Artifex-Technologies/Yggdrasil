@@ -311,6 +311,8 @@ pub struct Net {
     asked: bool,
     /// Where the keyboard goes now that what the person asked for is done.
     pub then: Option<Stop>,
+    /// The network whose row has the keyboard, and which row that is.
+    at: Option<(String, usize)>,
 }
 
 impl Net {
@@ -333,6 +335,7 @@ impl Net {
             scroll_to_form: 0,
             asked: false,
             then: None,
+            at: None,
         }
     }
 
@@ -393,7 +396,13 @@ impl Net {
         }
     }
 
-    fn take(&mut self, s: Snapshot) {
+    fn take(&mut self, mut s: Snapshot) {
+        // a network whose form is open stays, with no signal, when a look does not hear it: its password is being typed
+        if let (Some(f), Some(old)) = (self.form.as_ref().filter(|f| !f.hidden && s.has_wifi()), &self.snap) {
+            if !s.networks.iter().any(|w| w.ssid == f.ssid) {
+                s.networks.extend(old.networks.iter().find(|w| w.ssid == f.ssid).map(|w| Wifi { signal: 0, in_use: false, ..w.clone() }));
+            }
+        }
         let wifi = |s: &Snapshot| s.devices.iter().filter(|d| d.kind == "wifi").count();
         if self.snap.as_ref().is_some_and(|old| wifi(&s) > wifi(old)) {
             self.new_adapter = true;
@@ -404,6 +413,11 @@ impl Net {
             self.skipped_without_wifi = false;
         }
         self.snap = Some(s);
+    }
+
+    #[cfg(test)]
+    pub fn heard(&mut self, s: Snapshot) {
+        self.take(s);
     }
 
     /// The adapters only: the networks and addresses stay as they were.
@@ -549,7 +563,7 @@ impl Net {
     }
 
     /// Opens a network's form, nothing typed in it yet.
-    fn open(&mut self, r: Request) {
+    pub fn open(&mut self, r: Request) {
         self.form = Some(r);
         self.fields = Fields::default();
         self.scroll_to_form = 2;
@@ -903,9 +917,18 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyb
             let mut click: Option<Wifi> = None;
             let mut act = FormAct::None;
             let joining = net.joining.is_some();
-            for w in &snap.networks {
+            // the row that had the keyboard is gone with its network: the one in its place has it now (the last one: Hidden network)
+            let gone =
+                net.at.take().filter(|(ssid, _)| snap.networks.iter().all(|w| w.ssid != *ssid)).map(|(_, n)| n.min(snap.networks.len()));
+            for (n, w) in snap.networks.iter().enumerate() {
                 let open = net.form.as_ref().is_some_and(|f| !f.hidden && f.ssid == w.ssid);
                 let row = wifi_row(ui, pal, w, open);
+                if gone == Some(n) {
+                    row.request_focus();
+                }
+                if row.has_focus() {
+                    net.at = Some((w.ssid.clone(), n));
+                }
                 if !net.online() {
                     keyboard.take(Stop::First, &row);
                 }
@@ -925,6 +948,9 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyb
             let (rect, r) = row_frame(ui, pal, "", false, hidden_open);
             crate::readers::button(&r, "Hidden network…");
             r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(hidden_open));
+            if gone == Some(snap.networks.len()) {
+                r.request_focus();
+            }
             ui.painter().text(
                 rect.left_center() + vec2(12.0, 0.0),
                 Align2::LEFT_CENTER,
