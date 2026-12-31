@@ -15,7 +15,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{Anch
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, Rectangle, StackMode, WindowClass,
+    AtomEnum, ColormapAlloc, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, Rectangle, StackMode,
+    WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -5852,4 +5853,62 @@ fn a_made_up_keymap_event_does_not_stop_x11() {
         comp.wait(10, "the title", |c| c.window("Prog").is_some_and(|w| w.title == title));
     }
     assert_eq!(xwayland_of(&comp), Some(xwayland), "XWayland was not started again");
+}
+
+/// The magnifier over a full screen X11 window (YGG-163), which is drawn opaque whatever its alpha channel holds, by the GPU
+/// renderer (Mesa's software device here): it grows about the pointer like every other window and fills the screen, what the
+/// program draws meanwhile is seen where it belongs, and its alpha channel (0 everywhere here) is still ignored. It was moved
+/// and not zoomed, so the wallpaper showed at the right and the bottom.
+#[test]
+fn the_magnifier_grows_a_full_screen_x11_window() {
+    use x11rb::protocol::xproto::{ChangeGCAux, CreateGCAux};
+    if !xwayland_installed() {
+        return;
+    }
+    if !smithay::backend::egl::EGLDevice::enumerate().is_ok_and(|mut all| all.any(|d| d.is_software())) {
+        eprintln!("SKIPPED: no software EGL device (Mesa)");
+        return;
+    }
+    let _l = limit(90, "a full screen X11 window under the magnifier");
+    let (comp, display) = with_xwayland_env(&["--size", "800x600"], &[("YGGDRASIL_COMPOSITOR_RENDERER", "gles")], |_| {});
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let s = &conn.setup().roots[screen];
+    let atom = |n: &[u8]| conn.intern_atom(false, n).unwrap().reply().unwrap().atom;
+    // a window with an alpha channel (32 bits), blue at alpha 0
+    let visual = s.allowed_depths.iter().find(|d| d.depth == 32).expect("a 32 bit depth").visuals[0].visual_id;
+    let (map, win, gc) = (conn.generate_id().unwrap(), conn.generate_id().unwrap(), conn.generate_id().unwrap());
+    conn.create_colormap(ColormapAlloc::NONE, map, s.root, visual).unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0x0000ff).border_pixel(0).colormap(map);
+    conn.create_window(32, win, s.root, 0, 0, 800, 600, 0, WindowClass::INPUT_OUTPUT, visual, &aux).unwrap();
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"game\0Game\0").unwrap();
+    let full = [atom(b"_NET_WM_STATE_FULLSCREEN")];
+    conn.change_property32(PropMode::REPLACE, win, atom(b"_NET_WM_STATE"), AtomEnum::ATOM, &full).unwrap();
+    conn.create_gc(gc, win, &CreateGCAux::new()).unwrap();
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    let draw = |rgb: u32, x: i16, y: i16| {
+        conn.change_gc(gc, &ChangeGCAux::new().foreground(rgb)).unwrap();
+        conn.poly_fill_rectangle(win, gc, &[Rectangle { x, y, width: 50, height: 50 }]).unwrap();
+        conn.flush().unwrap();
+    };
+    let (blue, red, green) = ((0, 0, 255), (255, 0, 0), (0, 255, 0));
+    let count = |c: &Compositor, rect: (i32, i32, i32, i32), rgb| c.screenshot("HEADLESS-1").count(rect, rgb);
+    comp.wait(20, "the window full screen", |c| c.window("Game").is_some_and(|w| w.has("fullscreen")));
+    comp.wait(20, "all of the screen blue", |c| count(c, (0, 0, 800, 600), blue) > 790 * 590);
+    draw(0xff0000, 200, 200);
+    comp.wait(10, "the red square as drawn", |c| count(c, (200, 200, 50, 50), red) == 2500);
+
+    // twice as large about (100,100): the square of 200..250 is at 300..400
+    comp.must("pointer 100 100");
+    comp.must("zoom 2");
+    comp.wait(10, "the red square twice as large", |c| count(c, (302, 302, 96, 96), red) == 96 * 96);
+    // (what is not blue is the square and the pointer)
+    let shot = comp.screenshot("HEADLESS-1");
+    assert_eq!(shot.count((450, 0, 350, 600), blue), 350 * 600, "the window fills the screen to its right edge");
+    assert_eq!(shot.count((200, 450, 600, 150), blue), 600 * 150, "and to its bottom");
+    // drawn while zoomed: 300..350 is at 500..600
+    draw(0x00ff00, 300, 300);
+    comp.wait(10, "the green square where it belongs", |c| count(c, (502, 502, 96, 96), green) == 96 * 96);
+    comp.must("zoom 1");
+    comp.wait(10, "as drawn again", |c| count(c, (200, 200, 50, 50), red) == 2500 && count(c, (300, 300, 50, 50), green) == 2500);
 }

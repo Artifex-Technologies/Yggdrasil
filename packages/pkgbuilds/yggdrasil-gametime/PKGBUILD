@@ -9,7 +9,9 @@ arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
 depends=('gcc-libs' 'glibc' 'systemd')
-optdepends=('clamav: its signature updates move from the freshclam daemon to a timer that waits for games')
+optdepends=('clamav: its signature updates move from the freshclam daemon to a timer that waits for games'
+            'heimdall: says which Wi-Fi networks are untrusted, where updates wait for a VPN'
+            'iproute2: sees whether traffic goes through a VPN')
 makedepends=('cargo')
 backup=('etc/yggdrasil/gametime.conf')
 options=('!lto')
@@ -40,6 +42,11 @@ _wait_user=(
   labyrinth-publish.service          # building and publishing Labyrinth's packages
   labyrinth-sarina-checkup.service   # Sarina's daily check-up
 )
+# Those of them that download, and wait on an untrusted Wi-Fi network without a VPN too, a day at most (docs/GAME_TIME.md)
+_wait_network=(
+  clamav-freshclam-once.service heimdall-intel-update.service heimdall-dns-blocklist.service
+  archlinux-keyring-wkd-sync.service labyrinth-publish.service
+)
 
 build() {
   cd "$_src"
@@ -54,11 +61,18 @@ check() {
 package() {
   install -Dm755 "$srcdir/target/release/yggdrasil-gametime" "$pkgdir/usr/bin/yggdrasil-gametime"
   local u m
+  # the drop-in for a chore: the plain one, or the one that asks about the network too
+  _dropin() {
+    case " ${_wait_network[*]} " in
+      *" $1 "*) echo "$_src/systemd/no-game-network.conf" ;;
+      *) echo "$_src/systemd/no-game.conf" ;;
+    esac
+  }
   for u in "${_wait_system[@]}"; do
-    install -Dm644 "$_src/systemd/no-game.conf" "$pkgdir/usr/lib/systemd/system/$u.d/yggdrasil-gametime.conf"
+    install -Dm644 "$(_dropin "$u")" "$pkgdir/usr/lib/systemd/system/$u.d/yggdrasil-gametime.conf"
   done
   for u in "${_wait_user[@]}"; do
-    install -Dm644 "$_src/systemd/no-game.conf" "$pkgdir/usr/lib/systemd/user/$u.d/yggdrasil-gametime.conf"
+    install -Dm644 "$(_dropin "$u")" "$pkgdir/usr/lib/systemd/user/$u.d/yggdrasil-gametime.conf"
   done
   # ClamAV's own once-timer, every 2 hours (the install script switches to it from the daemon)
   install -Dm644 "$_src/systemd/clamav-freshclam-once.timer.conf" \

@@ -1,5 +1,6 @@
 //! Game time: while a game runs, background chores (definition updates, clean-ups, catalogues) wait and catch up afterwards;
-//! security that watches (the leak watch, the downloads virus scan, Heimdall) keeps running. Nothing stays in memory: systemd
+//! security that watches (the leak watch, the downloads virus scan, Heimdall) keeps running. Chores that download also wait on
+//! an untrusted Wi-Fi network without a VPN ([`network`]). Nothing stays in memory: systemd
 //! asks `yggdrasil-gametime no-game UNIT` before a chore starts (`ExecCondition=`), and a timer runs `catch-up` every 5 minutes.
 //!
 //! A game is running when one of these is found in /proc (no program is started to find out):
@@ -17,7 +18,9 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// The settings file: `games = name, name` adds programs that count as a game.
+pub mod network;
+
+/// The settings file: `games = name, name` adds programs that count as a game; `network = run` is network.rs's.
 pub const CONFIG: &str = "/etc/yggdrasil/gametime.conf";
 /// Where the system manager's waiting chores are noted (a user manager's are in $XDG_RUNTIME_DIR/yggdrasil-gametime).
 pub const SYSTEM_DIR: &str = "/run/yggdrasil-gametime";
@@ -211,7 +214,7 @@ fn read_or_empty(path: &Path) -> io::Result<String> {
     }
 }
 
-/// The chores that are waiting for a game to end: one folder per service manager.
+/// The chores that are waiting (for a game to end, or for a better network): one folder per service manager.
 pub struct Waitlist {
     pub dir: PathBuf,
 }
@@ -302,18 +305,18 @@ fn json_list(items: &[String]) -> String {
     format!("[{}]", items.iter().map(|s| json_str(s)).collect::<Vec<_>>().join(","))
 }
 
-/// `status --json`: {"game", "reason", "kind", "pid", "detail", "waiting": {"system": [...], "user": [...]}}.
-pub fn status_json(game: Option<&Game>, system: &[String], user: &[String]) -> String {
+/// `status --json`: {"game", "reason", "kind", "pid", "detail", "untrusted_network", "waiting": {"system": [...], "user": [...]}}.
+pub fn status_json(game: Option<&Game>, untrusted: bool, system: &[String], user: &[String]) -> String {
     let waiting = format!("{{\"system\":{},\"user\":{}}}", json_list(system), json_list(user));
     match game {
         Some(g) => format!(
-            "{{\"game\":true,\"reason\":{},\"kind\":{},\"pid\":{},\"detail\":{},\"waiting\":{waiting}}}",
+            "{{\"game\":true,\"reason\":{},\"kind\":{},\"pid\":{},\"detail\":{},\"untrusted_network\":{untrusted},\"waiting\":{waiting}}}",
             json_str(&g.reason()),
             json_str(g.kind.as_str()),
             g.pid,
             json_str(&g.detail)
         ),
-        None => format!("{{\"game\":false,\"reason\":null,\"kind\":null,\"pid\":null,\"detail\":null,\"waiting\":{waiting}}}"),
+        None => format!("{{\"game\":false,\"reason\":null,\"kind\":null,\"pid\":null,\"detail\":null,\"untrusted_network\":{untrusted},\"waiting\":{waiting}}}"),
     }
 }
 
@@ -579,12 +582,12 @@ mod tests {
         assert_eq!(json_str("a \"b\" \\ c\n\u{1}"), "\"a \\\"b\\\" \\\\ c\\n\\u0001\"");
         let g = Game { kind: Kind::Steam, pid: 42, detail: "570".into() };
         assert_eq!(
-            status_json(Some(&g), &s(&["fstrim.service"]), &[]),
-            "{\"game\":true,\"reason\":\"Steam is running a game (AppId 570, process 42)\",\"kind\":\"steam\",\"pid\":42,\"detail\":\"570\",\"waiting\":{\"system\":[\"fstrim.service\"],\"user\":[]}}"
+            status_json(Some(&g), false, &s(&["fstrim.service"]), &[]),
+            "{\"game\":true,\"reason\":\"Steam is running a game (AppId 570, process 42)\",\"kind\":\"steam\",\"pid\":42,\"detail\":\"570\",\"untrusted_network\":false,\"waiting\":{\"system\":[\"fstrim.service\"],\"user\":[]}}"
         );
         assert_eq!(
-            status_json(None, &[], &s(&["a.service", "b.service"])),
-            "{\"game\":false,\"reason\":null,\"kind\":null,\"pid\":null,\"detail\":null,\"waiting\":{\"system\":[],\"user\":[\"a.service\",\"b.service\"]}}"
+            status_json(None, true, &[], &s(&["a.service", "b.service"])),
+            "{\"game\":false,\"reason\":null,\"kind\":null,\"pid\":null,\"detail\":null,\"untrusted_network\":true,\"waiting\":{\"system\":[],\"user\":[\"a.service\",\"b.service\"]}}"
         );
     }
 }

@@ -1,7 +1,7 @@
 //! Copies and moves, shown the way Proton Drive shows its transfers. One runs at a time; the ones asked for meanwhile wait
 //! their turn (and can be cancelled before they start). Expanded, a panel above the bottom bar on the right: a title, one
-//! progress bar for everything, "477 of 1515 transfers completed", and the files the worker has reached, each with a mark and
-//! what became of it (failures first). Collapsed, only a slim bar and a line in the bottom bar's right end. The question about
+//! progress bar for everything, "477 of 1515 transfers completed", and the files: the failures, the one being copied, what comes next
+//! (at most a hundred), and the ones before, each with a mark and what became of it. Collapsed, only a slim bar and a line in the bottom bar's right end. The question about
 //! a file that already exists stays a dialog in the middle of the window. Extracting an archive is a transfer too: the same
 //! list, bar, speed and Cancel, with the bytes counted from what has come out against what the archive's listing says. So is a
 //! file pasted or opened out of an archive (YGG-378). Nobody waits behind a long copy for a file to open, so that runs beside the
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense};
 use minos_core::archive::{self, ExtractSpec, Out, Put};
-use minos_core::fileops::{self, FileEntry, FileState, Progress};
+use minos_core::fileops::{self, FileEntry, FileState, Level, Line, Progress, Waiting};
 use minos_core::flush::{Drive, Drives};
 use minos_core::later;
 use minos_core::listing;
@@ -165,12 +165,18 @@ impl Job {
             if n == 1 { paths[0].file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default() } else { format!("{n} items") },
             dest.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| dest.display().to_string())
         );
+        let prog = Arc::new(Progress::default());
+        if let (true, Ok(mut log)) = (n > 1, prog.log.lock()) {
+            // which ones, while it waits its turn (whether they are folders the worker looks up: a drive can take its time)
+            let next = paths.iter().take(fileops::AHEAD).map(|p| Waiting { path: p.clone(), is_dir: false }).collect();
+            log.ahead.push(Level { next, more: n > fileops::AHEAD });
+        }
         Self {
             what,
             mv,
             paths,
             dest,
-            prog: Arc::new(Progress::default()),
+            prog,
             rx: None,
             asked: Instant::now(),
             started: None,
@@ -893,7 +899,7 @@ impl Transfers {
                         ui.painter().rect_filled(line, 0.0, pal.border);
                         // the list: a line per job when there are several, and each job's files
                         let header = usize::from(several);
-                        let total: usize = self.shown().map(|s| header + s.job.prog.log.lock().map(|l| l.len()).unwrap_or(0)).sum();
+                        let total: usize = self.shown().map(|s| header + s.job.prog.log.lock().map(|l| l.lines()).unwrap_or(0)).sum();
                         if total == 0 {
                             egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                                 ui.label(RichText::new("Counting what to copy…").size(12.0).color(pal.dim));
@@ -909,7 +915,7 @@ impl Transfers {
                                 let mut at = 0usize;
                                 for s in self.shown() {
                                     let Ok(log) = s.job.prog.log.lock() else { continue };
-                                    let n = header + log.len();
+                                    let n = header + log.lines();
                                     if at + n <= range.start {
                                         at += n;
                                         continue;
@@ -925,12 +931,13 @@ impl Transfers {
                                                 Some(RowAct::Dismiss) => dismiss = Some(s.id),
                                                 None => {}
                                             }
-                                        } else if let Some(e) = log.row(k - header) {
-                                            if let Some(p) = file_row(ui, pal, e) {
-                                                open = Some(p);
-                                            }
                                         } else {
-                                            ui.allocate_exact_size(vec2(PANEL_W, ROW_H), Sense::hover());
+                                            match log.line(k - header) {
+                                                Some(Line::File(e)) => open = file_row(ui, pal, e).or(open.take()),
+                                                Some(Line::Waiting(w)) => waiting_row(ui, pal, Some(w)),
+                                                Some(Line::More) => waiting_row(ui, pal, None),
+                                                None => drop(ui.allocate_exact_size(vec2(PANEL_W, ROW_H), Sense::hover())),
+                                            }
                                         }
                                     }
                                     at += n;
@@ -1014,6 +1021,8 @@ impl Transfers {
                 log.recent.push_back(entry(&name, 4_200_000 + i * 31_000, 4_200_000 + i * 31_000, state));
             }
             log.recent.push_back(entry("VID_0471.mp4", 640_000_000, 410_000_000, FileState::Copying));
+            let next = (472..472 + fileops::AHEAD).map(|i| Waiting { path: pics.join(format!("IMG_{i:04}.jpg")), is_dir: false });
+            log.ahead = vec![Level { next: next.collect(), more: true }];
         }
         // waiting
         self.q.push(Job::new(vec![home.join("Music")], home.join("Backup"), false));
@@ -1065,6 +1074,22 @@ fn job_row(ui: &mut egui::Ui, pal: &Palette, s: &Slot<Job>, log: &fileops::FileL
         }
     }
     act
+}
+
+/// The line of something not reached yet; None: that more comes than is listed.
+fn waiting_row(ui: &mut egui::Ui, pal: &Palette, w: Option<&Waiting>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(PANEL_W, ROW_H), Sense::hover());
+    let p = ui.painter_at(rect);
+    let x = rect.left() + 46.0;
+    let room = rect.right() - 14.0 - x;
+    let Some(w) = w else {
+        text_line(&p, pos2(x, rect.top() + 15.0), room, "More after these", 12.0, pal.dim);
+        return;
+    };
+    icons::paint(&p, Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(18.0, 18.0)), Icon::Waiting, pal.dim);
+    text_line(&p, pos2(x, rect.top() + 6.0), room, &fileops::name_of(&w.path), 13.0, pal.text);
+    let what = if w.is_dir { "Folder, waiting" } else { "Waiting" };
+    text_line(&p, pos2(x, rect.top() + 25.0), room, what, 11.0, pal.dim);
 }
 
 /// A file's line: its mark, its name, and what became of it in small text (a failure's reason in red; the pointer on it shows
@@ -1317,6 +1342,28 @@ pub(crate) mod tests {
     fn cancel(t: &mut Transfers) {
         let id = t.q.running().next().unwrap().id;
         t.cancel(id);
+    }
+
+    /// YGG-171: a transfer that waits its turn lists its items; of a single one its own line says enough.
+    #[test]
+    fn a_waiting_transfer_lists_its_items() {
+        let d = tmp("waiting-items");
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let (mut t, answer) = waiting_for_the_drive(&d, &ctx);
+        for n in ["b.txt", "c.txt", "e.txt"] {
+            std::fs::write(d.join(n), n).unwrap();
+        }
+        t.push(&ctx, vec![d.join("b.txt"), d.join("c.txt")], d.join("stick"), false);
+        t.push(&ctx, vec![d.join("e.txt")], d.join("stick"), false);
+        t.expanded = true;
+        let panel = drawn(&ctx, None, false, |ui| {
+            t.panel(ui.ctx(), &pal, 28.0);
+        });
+        let count = |what: &str| panel.iter().filter(|(s, _)| s == what).count();
+        assert_eq!((count("b.txt"), count("c.txt"), count("e.txt"), count("Waiting")), (1, 1, 0, 2), "{panel:?}");
+        drop(answer);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// YGG-533: "done" was said while the copy was only in memory. Now the bar, the panel and the list say what is true, the

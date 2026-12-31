@@ -1178,7 +1178,7 @@ mod tests {
         let zoomed = Camera { zoom: 2.0, ..plain };
         let (clip, k, a) = shown(&mut w, ms(900), true, &zoomed);
         assert_eq!(change(made, clip, k, a), Some(Change::Stretched));
-        // faded without being stretched (an X11 game opening: OpaqueElement draws it unstretched)
+        // faded without being stretched
         assert_eq!(change(made, Some((made, 0)), one, 0.5), Some(Change::Faded));
         // a program's own shadow around its full screen window is cut off at the window's edge
         let shadowed = Rectangle::<i32, Physical>::new((-20, -20).into(), (1960, 1120).into());

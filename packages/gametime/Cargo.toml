@@ -12,7 +12,9 @@ path = "src/lib.rs"
 name = "yggdrasil-gametime"
 path = "src/main.rs"
 
-# no dependencies: it reads /proc and a few small files, and runs systemctl after a game
+# it reads /proc and a few small files, runs `ip` on an untrusted Wi-Fi network, and systemctl after a wait
+[dependencies]
+serde_json = "1" # Heimdall's state
 
 [profile.release]
 opt-level = "s"
