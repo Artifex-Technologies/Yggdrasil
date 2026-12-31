@@ -41,7 +41,8 @@ stops it (exit code 130), with nothing to undo. Any other command is `pkexec COM
 Its rules:
 
 - only pacman, and only install (`-S`, `-U`), remove (`-R`, `-Rs`, `-Rns`), mark (`-D` with `--asdeps` or `--asexplicit`),
-  and a refresh that is always a full upgrade (`-S -y` becomes `-Syu`), one at a time, with a short list of plain options;
+  and a full update (`-Syu`; there is no refresh of the package lists without one), one at a time, with a short list of plain
+  options;
 - `--config` may only name `/etc/pacman.conf`, `--ignore` only a plain list of names, `-U` only real package files
   (`/....pkg.tar.zst|xz|gz`); everything after `--` is a package name;
 - the cancel file must be in the invoking user's runtime folder, `/run/user/PKEXEC_UID/agora/`, with no `..`.

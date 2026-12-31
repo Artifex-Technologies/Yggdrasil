@@ -165,15 +165,13 @@ fn test_install_from_file_needs_a_real_package_file() {
 }
 
 #[test]
-fn test_a_refresh_is_always_a_full_upgrade() {
+fn test_a_refresh_alone_is_refused() {
     let y = yay();
-    let r = y.go(&["-S", "-y", "--ignore", "klassy", "--noconfirm", "--config", "/etc/pacman.conf", "--"]);
-    assert_eq!(code(&r), 0, "{}", err(&r));
-    let ran = y.log();
-    let words: Vec<&str> = ran.split_whitespace().collect();
-    assert!(words.contains(&"-Syu"));
-    assert!(!words.contains(&"-y"));
-    assert_eq!(code(&y.go(&["-S", "-y", "--noconfirm", "--", "krita"])), 2, "refresh, then install one package: a partial upgrade");
+    for packages in [&[][..], &["krita"]] {
+        let r = y.go(&[&["-S", "-y", "--noconfirm", "--"], packages].concat());
+        assert_eq!(code(&r), 2, "newer lists without the updates: a partial upgrade");
+        assert!(err(&r).contains("option not allowed: -y"), "{}", err(&r));
+    }
 }
 
 #[test]
