@@ -278,6 +278,8 @@ struct Screen {
     filter: crate::filter::Screen,
     /// variable refresh can be switched on this screen without a modeset (the monitor and the GPU say so)
     vrr_capable: bool,
+    /// the other screen's picture while it is a copy of it (copies.rs)
+    copied: Option<crate::copies::Kept>,
     /// what programs on this screen are told to allocate their GPU buffers as (linux-dmabuf feedback): the renderer's
     /// formats, and for a window the screen tried to show directly the formats its planes scan out first
     /// (`App::send_dmabuf_feedback`)
@@ -992,7 +994,7 @@ const USAGE: &str = "outputs, scale NAME S, power NAME on|off, shown NAME, virtu
                      place ID X Y W H, finger-move ID, \
                      cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
-                     transform [NAME N], mounted, exit";
+                     transform [NAME N], mounted, copies, varies, exit";
 
 /// Two nodes of the same GPU (its card and its render node).
 fn same_gpu(a: DrmNode, b: DrmNode) -> bool {
@@ -1000,14 +1002,34 @@ fn same_gpu(a: DrmNode, b: DrmNode) -> bool {
         || a.node_with_type(NodeType::Render).and_then(|n| n.ok()) == b.node_with_type(NodeType::Render).and_then(|n| n.ok())
 }
 
-/// When variable refresh (VRR) is on: YGGDRASIL_COMPOSITOR_VRR says 0 (never), 1 (always) or 2 (while a full screen window
-/// covers the screen: the default). A desktop at a varying rate makes its animations
+/// When variable refresh (VRR) is on: 0 (never), 1 (always) or 2 (while a full screen window covers the screen: the default), as
+/// monitors.lua's `vrr` says for one screen and YGGDRASIL_COMPOSITOR_VRR for those it says nothing of. A desktop at a varying rate makes its animations
 /// uneven and some monitors flicker in their brightness; a game in full screen is what it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VrrPolicy {
     Never,
     Always,
     FullScreen,
+}
+
+impl VrrPolicy {
+    /// monitors.lua's `vrr`: 0, 1 or 2; anything else says nothing.
+    pub fn from_number(v: &str) -> Option<VrrPolicy> {
+        Some(match v.trim() {
+            "0" => VrrPolicy::Never,
+            "1" => VrrPolicy::Always,
+            "2" => VrrPolicy::FullScreen,
+            _ => return None,
+        })
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            VrrPolicy::Never => "never",
+            VrrPolicy::Always => "always",
+            VrrPolicy::FullScreen => "fullscreen",
+        }
+    }
 }
 
 fn parse_vrr(v: Option<&str>) -> VrrPolicy {
@@ -1588,6 +1610,9 @@ fn scan(
                     Out::Pixman(o) => o.with_compositor(|c| c.vrr_supported(conn.handle()).ok()),
                 };
                 let vrr_capable = matches!(vrr, Some(VrrSupport::Supported));
+                if vrr_capable {
+                    output.user_data().insert_if_missing(|| crate::outputs::VariesRate);
+                }
                 let render_node = dev.node.node_with_type(NodeType::Render).and_then(|n| n.ok()).unwrap_or(dev.node);
                 let feedback = match (&drm, &render_formats) {
                     (Out::Gles(o), Some(f)) => screen_feedback(o, render_node, f),
@@ -1640,6 +1665,7 @@ fn scan(
                         ctm,
                         matrix: None,
                         filter: Default::default(),
+                        copied: None,
                         vrr_capable,
                         feedback,
                         direct: None,
@@ -2317,16 +2343,24 @@ macro_rules! frame {
     ($cache:expr, $app:expr, $renderer:expr, $out:expr, $screen:expr, $elem:ty, $flags:expr, $full:expr, $filter:expr, $meta:expr, $gles:expr, $gpu_async:expr) => {{
         let output = $screen.output.clone();
         let mut elements: Vec<$elem> = vec![];
-        if let Some(p) = pointer_element!($cache, $app, $renderer, &output) {
+        // a copy of another screen has its pointer in the picture (copies.rs)
+        let source = $app.copied_by(&output).cloned();
+        if let Some(p) = source.is_none().then(|| pointer_element!($cache, $app, $renderer, &output)).flatten() {
             elements.push(p.into());
         }
         // the pointer is the first element when there is one
         let pointers = elements.len();
-        let (shown, clear): (Vec<$elem>, _) = if $app.locked {
+        let (shown, clear): (Vec<$elem>, _) = if let Some(of) = &source {
+            let kept = $screen.copied.get_or_insert_default();
+            (crate::state::Draw::copied($app, &mut **$renderer, kept, &output, of), BLACK)
+        } else if $app.locked {
             ($app.lock_elements(&mut **$renderer, &output), BLACK)
         } else {
             ($app.scene(&mut **$renderer, &output), BACKGROUND)
         };
+        if source.is_none() {
+            $screen.copied = None;
+        }
         // through the colour filter's shader while one is on and the CRTC has no colour matrix (the pointer stays outside)
         elements.extend(crate::state::Draw::filtered(&mut $screen.filter, &mut **$renderer, &output, $filter, shown, clear));
         // tearing (tearing.rs): whether the full screen game on top asks, and whether this frame flips asynchronously
@@ -2527,7 +2561,7 @@ fn draw_virtuals(udev: &Rc<RefCell<Udev>>, app: &mut App, drew: &mut bool) -> Op
 /// Whether a screen is not lit: switched off (wlr-output-power: yggdrasil-idle), switched off in Settings (out of the space), or
 /// the laptop's own behind the closed lid (`lid_dark`).
 fn dark(app: &App, o: &Output, lid_dark: bool) -> bool {
-    lid_dark || !app.power.is_on(o) || !app.space.outputs().any(|x| x == o)
+    lid_dark || !app.is_lit(o)
 }
 
 /// The decorated windows' top strips due to be looked at (readback.rs `corners`), drawn with the boot GPU's renderer.
@@ -2637,8 +2671,10 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         eprintln!("yggdrasil-compositor: {} switched on", screen.output.name());
     }
     let full = app.fullscreen_on(&screen.output);
-    // variable refresh: on while a full screen window covers the screen (or always, or never: YGGDRASIL_COMPOSITOR_VRR)
-    let want_vrr = screen.vrr_capable && vrr_wanted(vrr_policy(), full);
+    // variable refresh: on while a full screen window covers the screen (or always, or never: monitors.lua's `vrr` for this
+    // screen, YGGDRASIL_COMPOSITOR_VRR for the others)
+    let policy = app.vrr_of(&screen.output).unwrap_or_else(vrr_policy);
+    let want_vrr = screen.vrr_capable && vrr_wanted(policy, full);
     let (now_vrr, set) = match &mut screen.drm {
         Out::Gles(o) => {
             o.with_compositor(|c| (c.vrr_enabled(), (c.vrr_enabled() != want_vrr).then(|| c.use_vrr(want_vrr).map_err(|e| e.to_string()))))

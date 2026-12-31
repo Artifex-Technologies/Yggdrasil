@@ -61,7 +61,11 @@ impl Own {
 
     /// Every screen, switched-off ones too, with its refresh rate and the modes it offers (Settings > Displays).
     pub fn screens_all(&self) -> Vec<Screen> {
-        self.screens_from("screens all")
+        let mut all = self.screens_from("screens all");
+        // (from a compositor that does not know these: no copies, and no rate that varies)
+        let lines = |c: &str| self.ask(c).unwrap_or_default();
+        copies_and_rates(&mut all, &lines("copies"), &lines("varies"));
+        all
     }
 
     fn screens_from(&self, command: &str) -> Vec<Screen> {
@@ -341,6 +345,15 @@ pub fn parse_turns(lines: &[String]) -> Vec<(String, u32)> {
 /// A `screens` line: name, place, mode size, scale, reserved strips, focused; a `screens all` line then also the refresh rate,
 /// the modes (comma separated) and "on" or "off", and from a newer compositor the monitor's maker and model. `index` is its
 /// number (the output's order). The turn is not in the line (`parse_turns`): 0 here.
+/// `copies` (a screen and the one it shows a copy of, tab separated) and `varies` (a screen on each line) told to `screens`.
+pub fn copies_and_rates(screens: &mut [Screen], copies: &[String], varies: &[String]) {
+    for s in screens {
+        let of = copies.iter().filter_map(|l| l.split_once('\t')).find(|(copy, _)| *copy == s.name);
+        s.copy_of = of.map(|(_, of)| of.to_string());
+        s.varies = varies.contains(&s.name);
+    }
+}
+
 pub fn parse_screen(index: usize, line: &str, workspace: Option<i64>) -> Option<Screen> {
     let p: Vec<&str> = line.split('\t').collect();
     let (base, all, (make, model)) = match p.len() {
@@ -368,6 +381,8 @@ pub fn parse_screen(index: usize, line: &str, workspace: Option<i64>) -> Option<
         reserved: [*l, *t, *rr, *b],
         focused: *focused == "focused",
         disabled: all.is_some_and(|(_, _, on)| on == "off"),
+        copy_of: None,
+        varies: false,
         active_workspace: workspace,
         refresh: all.and_then(|(r, _, _)| r.parse().ok()),
         modes: all.map(|(_, m, _)| m.split(',').filter(|m| !m.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
@@ -384,6 +399,15 @@ pub fn tint_command(m: Option<[f64; 9]>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copies_and_varying_rates_are_told_by_name() {
+        let line = |n: &str, on: &str| format!("{n}\t0,0\t1920x1080\t1\t0,0,0,0\t-\t60.00\t\t{on}\t\t");
+        let mut s: Vec<_> = ["DP-1", "DP-11"].iter().filter_map(|n| super::parse_screen(0, &line(n, "off"), None)).collect();
+        super::copies_and_rates(&mut s, &["DP-11\tDP-2".into()], &["DP-1".into()]);
+        assert_eq!((s[0].copy_of.as_deref(), s[0].varies), (None, true));
+        assert_eq!((s[1].copy_of.as_deref(), s[1].varies), (Some("DP-2"), false));
+    }
+
     use super::*;
 
     #[test]

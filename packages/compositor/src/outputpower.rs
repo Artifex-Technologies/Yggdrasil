@@ -35,6 +35,14 @@ pub fn create_global(dh: &DisplayHandle) {
 }
 
 impl App {
+    /// Whether the screen shows anything: one that is on and has not gone dark. A copy goes dark with the screen it copies.
+    pub fn is_lit(&self, o: &Output) -> bool {
+        match self.copied_by(o) {
+            Some(of) => self.power.is_on(of),
+            None => self.power.is_on(o) && self.space.outputs().any(|x| x == o),
+        }
+    }
+
     /// Whether every screen is off, as yggdrasil-idle leaves them.
     pub fn screens_dark(&self) -> bool {
         let mut screens = self.space.outputs().peekable();

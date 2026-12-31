@@ -206,7 +206,7 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
             });
         });
     }
-    if d.caps.vrr {
+    if d.caps.vrr && o.varies {
         const VRR: [(Option<u8>, &str); 4] =
             [(None, "As the desktop sets it"), (Some(2), "Full-screen games"), (Some(1), "Always"), (Some(0), "Off")];
         let now = VRR.iter().find(|(v, _)| *v == o.vrr).map(|(_, l)| *l).unwrap_or(VRR[0].1);

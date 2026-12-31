@@ -91,6 +91,8 @@ smithay::render_elements! {
     Strip = crate::look::Strip,
     /// the screen drawn through a colour filter's shader (filter.rs)
     Filter = crate::filter::FilterElement,
+    /// another screen's picture (copies.rs)
+    Copied = crate::copies::CopyElement<smithay::backend::renderer::gles::GlesTexture>,
 }
 
 smithay::render_elements! {
@@ -101,6 +103,7 @@ smithay::render_elements! {
     Clipped = crate::look::Clipped<PixmanRenderer>,
     Piece = crate::look::Piece<PixmanRenderer>,
     Strip = crate::look::Strip,
+    Copied = crate::copies::CopyElement<crate::copies::PixTexture>,
 }
 
 impl Elem {
@@ -124,6 +127,7 @@ impl Elem {
             Elem::Piece(_) => "a window's border, corner or shadow",
             Elem::Strip(_) => "a solid strip (a border or the window switcher)",
             Elem::Filter(_) => "the screen's picture through the colour filter",
+            Elem::Copied(_) => "another screen's picture",
             _ => "something else",
         }
     }
@@ -181,6 +185,8 @@ pub trait Draw:
         elements: Vec<Self::Elem>,
         clear: [f32; 4],
     ) -> Vec<Self::Elem>;
+    /// What the screen `copy` shows as a copy of `source`, on black (copies.rs).
+    fn copied(app: &mut App, renderer: &mut Self, kept: &mut crate::copies::Kept, copy: &Output, source: &Output) -> Vec<Self::Elem>;
 }
 
 impl Draw for GlesRenderer {
@@ -211,6 +217,10 @@ impl Draw for GlesRenderer {
     ) -> Vec<Elem> {
         pass.through(renderer, output, matrix, elements, clear)
     }
+
+    fn copied(app: &mut App, renderer: &mut Self, kept: &mut crate::copies::Kept, copy: &Output, source: &Output) -> Vec<Elem> {
+        crate::copies::with_gles(app, renderer, kept, copy, source)
+    }
 }
 
 impl Draw for PixmanRenderer {
@@ -235,6 +245,10 @@ impl Draw for PixmanRenderer {
         _: [f32; 4],
     ) -> Vec<PixElem> {
         els
+    }
+
+    fn copied(app: &mut App, renderer: &mut Self, kept: &mut crate::copies::Kept, copy: &Output, source: &Output) -> Vec<PixElem> {
+        crate::copies::with_pixman(app, renderer, kept, copy, source)
     }
 }
 
@@ -3973,8 +3987,13 @@ impl App {
     }
 
     /// What changed since the last time the backend asked (its ping handler asks once a pass).
+    /// A copy changed with the screen it copies.
     pub fn take_dirty(&self) -> Dirty {
-        std::mem::take(&mut *self.dirty.borrow_mut())
+        let mut d = std::mem::take(&mut *self.dirty.borrow_mut());
+        let copies: Vec<(Output, bool)> =
+            self.copies().filter_map(|(copy, of)| Some((copy.clone(), d.outputs.iter().find(|(o, _)| o == of)?.1))).collect();
+        d.outputs.extend(copies);
+        d
     }
 
     /// Now on the frame clock (CLOCK_MONOTONIC): the time every frame callback is sent with.

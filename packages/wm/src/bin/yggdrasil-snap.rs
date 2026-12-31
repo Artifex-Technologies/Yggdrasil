@@ -75,6 +75,8 @@ mod tests {
             reserved,
             focused: true,
             disabled: false,
+            copy_of: None,
+            varies: false,
             active_workspace: Some(1),
             refresh: None,
             modes: vec![],

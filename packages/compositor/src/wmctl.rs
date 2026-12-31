@@ -54,6 +54,9 @@
 //!                               step, 4 to 7 mirrored); without them each screen's name and turn (tab separated)
 //!   mounted                     each built-in panel mounted turned in its case (a tablet's, a handheld's: its connector's
 //!                               "panel orientation") and that turn (tab separated); none headless
+//!   copies                      each screen that shows a copy of another, and that one (tab separated); `screens all` has the
+//!                               copy as off, since it is no part of the desktop
+//!   varies                      the screens that can vary their refresh rate; none headless
 //!   exit                        end the session (yggdrasil-logout, once every window has closed)
 //! ID is a number from `clients`, or `active` for the window with the keyboard.
 
@@ -122,6 +125,8 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
         ["locker"] => Ok(vec![app.locker_word().to_string()]),
         ["transform"] => Ok(app.transforms()),
         ["mounted"] => Ok(app.mounted()),
+        ["copies"] => Ok(app.copies().map(|(copy, of)| format!("{}\t{}", field(&copy.name()), field(&of.name()))).collect()),
+        ["varies"] => Ok(app.varies()),
         ["transform", name, n] => n
             .parse::<u32>()
             .ok()
