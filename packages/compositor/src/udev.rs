@@ -988,11 +988,11 @@ fn ctm_allowed() -> bool {
 /// (wmctl.rs). `the_usage_names_every_command` holds it complete.
 const USAGE: &str = "outputs, scale NAME S, power NAME on|off, shown NAME, virtual-output add NAME WxH[@S[@HZ]] [alone], \
                      virtual-output remove NAME, switches, lid open|closed, tablet-mode on|off, resumed, input, \
-                     main, pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, frame-times NAME, quit; for the \
+                     main, pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, frame-times NAME, next-keys [plain], quit; for the \
                      tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
-                     cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
+                     cursor, screens [all], layers, binds, shortcuts, key-names N..., reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
                      transform [NAME N], mounted, copies, varies, exit";
 
@@ -3578,7 +3578,7 @@ mod tests {
         let (own, tools, common) = (arms(include_str!("udev.rs")), arms(include_str!("wmctl.rs")), arms(include_str!("control.rs")));
         assert!(own.contains(&"switches") && tools.contains(&"clients") && common.contains(&"quit"), "the arms were read: {own:?}");
         let missing: Vec<&&str> =
-            own.iter().chain(&tools).chain(&common).chain(&["watch", "frame-times"]).filter(|c| !named.contains(c)).collect();
+            own.iter().chain(&tools).chain(&common).chain(&["watch", "frame-times", "next-keys"]).filter(|c| !named.contains(c)).collect();
         assert!(missing.is_empty(), "not in USAGE: {missing:?}");
     }
 

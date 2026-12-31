@@ -128,7 +128,9 @@ fn every_key_runs_what_it_runs_in_the_session() {
         ("ctrl+shift+Escape", "yggdrasil-taskmanager"),
         ("Print", "yggdrasil-shot"),
         ("super+shift+s", "yggdrasil-shot"),
+        ("super+shift+t", "yggdrasil-shot --text"),
         ("super+shift+c", "yggdrasil-colorpicker"),
+        ("super+ctrl+shift+m", "yggdrasil-colorpicker --ruler"),
         ("super+slash", "yggdrasil-panelctl shortcuts"),
         ("super+alt+equal", "yggdrasil-zoom in"),
         ("super+alt+minus", "yggdrasil-zoom out"),
@@ -290,6 +292,165 @@ fn taps_and_untaken_keys_still_reach_the_program() {
     c.roundtrip();
     let keys: Vec<u32> = c.state.keys[before..].iter().map(|(_, k)| *k).collect();
     assert_eq!(keys, [125]);
+}
+
+/// What the control socket's `next-keys` says next, asked by this process (whose window the tests' clients open).
+fn next_keys(comp: &Compositor, plain: bool) -> yggdrasil_wm::nextkeys::NextKeys {
+    let k = yggdrasil_wm::nextkeys::NextKeys::ask(&comp.ctl, plain, || {}).unwrap();
+    // (the compositor takes one connection after the other: this one's turn is over once the next is answered)
+    comp.must("focus");
+    k
+}
+
+/// Settings records a shortcut: keys that would do something, or are a program's, are only told, and the next ones are as ever.
+#[test]
+fn the_next_shortcut_is_told_and_does_nothing() {
+    use yggdrasil_wm::nextkeys::Heard;
+    let _l = limit(60, "the next keys");
+    let (comp, log) = with_stand_ins(&["--size", "800x600"]);
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (300, 200), BLUE);
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    let told = |keys: &str, plain: bool| {
+        let k = next_keys(&comp, plain);
+        assert_eq!(k.heard(), None);
+        comp.must(&format!("key {keys}"));
+        comp.wait(5, "the answer", |_| k.heard().is_some());
+        k.heard().unwrap()
+    };
+    assert_eq!(told("super+n", false), Heard::Shortcut("Super+n".into()));
+    assert_eq!(told("ctrl+shift+alt+a", false), Heard::Shortcut("Ctrl+Alt+Shift+a".into()));
+    assert_eq!(told("super+q", false), Heard::Shortcut("Super+q".into()));
+    // one key by itself: whatever it is, and what is held with it does not count
+    assert_eq!(told("capslock", true), Heard::Key(58));
+    assert_eq!(told("super", true), Heard::Key(125));
+    assert_eq!(told("escape", true), Heard::Key(1));
+    c.roundtrip();
+    assert!(c.state.keys.is_empty(), "the program heard {:?}", c.state.keys);
+    assert!(!c.state.wins[w.index].close_asked && calls(&log).is_empty(), "{:?}", calls(&log));
+    // a modifier alone is no shortcut yet; who asks no longer gets nothing, and the keys work
+    let k = next_keys(&comp, false);
+    comp.must("key ctrl");
+    comp.must("key super");
+    assert_eq!(k.heard(), None);
+    drop(k);
+    assert_eq!(runs(&comp, &log, "super+n"), "yggdrasil-panelctl notifications");
+    assert_eq!(calls(&log).len(), 1, "{:?}", calls(&log));
+    comp.must("key b");
+    c.roundtrip();
+    assert_eq!(c.state.keys.last().map(|(_, k)| *k), Some(48));
+}
+
+/// Nobody listens in: only the process whose window has the keyboard is told, for as long as it has it.
+#[test]
+fn the_next_keys_are_only_for_who_has_the_keyboard() {
+    use yggdrasil_wm::nextkeys::Heard;
+    let _l = limit(60, "whose keys they are");
+    let (comp, log) = with_stand_ins(&["--size", "800x600"]);
+    let nobody = |what: &str| {
+        let k = next_keys(&comp, true);
+        comp.wait(5, what, |_| k.heard() == Some(Heard::Nothing));
+    };
+    nobody("no window at all");
+    let mut c = comp.connect();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (300, 200), BLUE);
+    comp.wait(5, "the keyboard", |c| c.focus().starts_with("window"));
+    // another process (this test's own program for the control socket)
+    let mut other = std::process::Command::new(env!("CARGO_BIN_EXE_yggdrasil-compositor"));
+    let other = other.args(["ctl", "--socket"]).arg(&comp.ctl).args(["next-keys", "plain"]).output().unwrap();
+    assert_eq!(other.status.code(), Some(1), "{}", String::from_utf8_lossy(&other.stderr));
+    // a panel takes the keyboard: the key is the panel's, and the question is over
+    let k = next_keys(&comp, true);
+    let pop = c.layer_with(0, Layer::Overlay, "test-pop", Anchor::Top, (300, 200), 0, KeyboardInteractivity::Exclusive);
+    c.draw_layer(&pop, YELLOW);
+    comp.wait(5, "the panel has the keyboard", |c| c.focus().starts_with("layer"));
+    comp.must("key a");
+    comp.wait(5, "nothing for the window", |_| k.heard() == Some(Heard::Nothing));
+    pop.layer.destroy();
+    pop.surface.destroy();
+    c.roundtrip();
+    comp.wait(5, "the window again", |c| c.focus().starts_with("window"));
+    // the lock
+    let k = next_keys(&comp, true);
+    let _lock = Locker::ask(&comp);
+    comp.wait(5, "locked", |c| c.must("lock")[0] == "locked");
+    comp.must("key a");
+    comp.wait(5, "nothing on the lock screen", |_| k.heard() == Some(Heard::Nothing));
+    nobody("the lock screen's keys");
+    assert!(calls(&log).is_empty());
+}
+
+#[test]
+fn shortcuts_as_settings_changes_them() {
+    let _l = limit(60, "the shortcuts that can be changed");
+    let (comp, log) = with_stand_ins(&["--size", "800x600"]);
+    let line = |keys: &str| -> Vec<String> {
+        let all = comp.must("shortcuts").into_iter();
+        all.filter(|l| l.split('\t').next() == Some(keys)).map(|l| l.split_once('\t').unwrap().1.to_string()).collect()
+    };
+    assert_eq!(line("Super+e"), ["exec minos\tFiles (Minos)\t-\t-"]);
+    assert_eq!(line("Super+Super_L"), ["start\tStart menu\trelease\t-"]);
+    let file = comp.dir.join("home/.config/yggdrasil/shortcuts.conf");
+    let new = yggdrasil_conf::shortcuts::changed(b"", &[], &[("Super+e".into(), "none".into()), ("Super+y".into(), "exec minos".into())]);
+    std::fs::write(&file, new).unwrap();
+    comp.must("reload");
+    assert_eq!(line("Super+e"), ["exec minos\tFiles (Minos)\t-\toff Super+e"]);
+    assert_eq!(line("Super+y"), ["exec minos\tFiles (Minos)\t-\town Super+y"]);
+    assert_eq!(runs(&comp, &log, "super+y"), "minos");
+}
+
+/// input.conf's `key.N`: a key acts as another for programs and shortcuts, or does nothing, and only while it is set.
+#[test]
+fn keys_act_as_others() {
+    use yggdrasil_wm::nextkeys::Heard;
+    let _l = limit(60, "keys that act as others");
+    let (comp, log) = with_stand_ins(&["--size", "800x600"]);
+    let conf = comp.dir.join("home/.config/yggdrasil/input.conf");
+    let set = |text: &str| {
+        std::fs::write(&conf, text).unwrap();
+        comp.must("reload");
+    };
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (300, 200), BLUE);
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    // what the window hears of these keys (each pressed and let go; B is the last)
+    let mut hears = |keys: &str| -> Vec<u32> {
+        c.roundtrip();
+        c.state.keys.clear();
+        comp.must(&format!("key {keys}"));
+        comp.must("key b");
+        c.until("the last key", |s| s.keys.iter().filter(|k| k.1 == B).count() == 1);
+        c.state.keys.iter().map(|k| k.1).filter(|k| *k != B).collect()
+    };
+    const B: u32 = 48;
+    assert_eq!(hears("a"), [30]);
+    // A as Q, Caps Lock as the Super key, Print Screen as nothing
+    set("key.30 = 16\nkey.58 = 125\nkey.99 = 0\n");
+    assert_eq!(hears("a"), [16]);
+    assert!(hears("Print").is_empty());
+    assert!(calls(&log).is_empty(), "nor does it start anything: {:?}", calls(&log));
+    comp.must("key-down capslock");
+    comp.must("key e");
+    comp.must("key-up capslock");
+    comp.wait(5, "Caps Lock + E opens the files", |_| calls(&log).iter().any(|l| l == "minos"));
+    // who asks for a key gets the one on the keyboard, not what it acts as
+    let k = next_keys(&comp, true);
+    comp.must("key a");
+    comp.wait(5, "the answer", |_| k.heard().is_some());
+    assert_eq!(k.heard(), Some(Heard::Key(30)));
+    // set back while one is held: what went down comes up again
+    comp.must("key-down capslock");
+    set("");
+    comp.must("key-up capslock");
+    assert!(!comp.must("modifiers").iter().any(|m| m.contains("super")), "{:?}", comp.must("modifiers"));
+    assert_eq!(hears("a"), [30]);
+    assert_eq!(comp.must("key-names 30 39 1 58"), ["30\tA", "39\t;", "1\tEscape", "58\tCaps_Lock"]);
+    assert!(comp.ctl("key-names x").is_err());
 }
 
 #[test]
@@ -474,7 +635,7 @@ fn the_bindings_are_listed_with_the_docs_words() {
     let binds = desk.binds().expect("the bindings");
     assert!(binds.iter().any(|b| b.key == "Super_L" && b.release));
     let live = yggdrasil_conf::shortcuts::list(&binds);
-    assert_eq!(live.len(), 75);
+    assert_eq!(live.len(), 77);
     let mut ours: Vec<(String, String, &str)> =
         yggdrasil_conf::shortcuts::ranges(live).iter().map(|s| (s.keys.clone(), s.what.clone(), s.group)).collect();
     ours.sort();

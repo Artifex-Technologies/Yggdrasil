@@ -8,8 +8,10 @@
 //!
 //! Every exchange is bounded in time and size (sock.rs), and a socket is only spoken to when it is this user's own.
 
+pub mod acting;
 pub mod input;
 pub mod keys;
+pub mod nextkeys;
 pub mod own;
 pub mod sock;
 
@@ -354,6 +356,21 @@ impl Desk {
     /// The key bindings the compositor has now (None: it did not answer).
     pub fn binds(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Bind>> {
         self.0.binds()
+    }
+
+    /// The same as they can be changed (None: it did not answer, or is from before it could say).
+    pub fn shortcuts(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Line>> {
+        self.0.shortcuts()
+    }
+
+    /// What each of these keys (the kernel's numbers) types on the layout in use: "A", "Ö", else its symbol's name (None as above).
+    pub fn key_names(&self, keys: &[u32]) -> Option<Vec<(u32, String)>> {
+        self.0.key_names(keys)
+    }
+
+    /// The next keys pressed while this program's window has the keyboard (`nextkeys::NextKeys`).
+    pub fn next_keys(&self, plain: bool, heard: impl FnOnce() + Send + 'static) -> Result<nextkeys::NextKeys, String> {
+        nextkeys::NextKeys::ask(&self.0.ctl, plain, heard)
     }
 
     /// The pointer's theme and size, from now on.

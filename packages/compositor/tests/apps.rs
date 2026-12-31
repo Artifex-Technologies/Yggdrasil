@@ -10,6 +10,9 @@
 //!                            password with PAM)
 //!   YGGDRASIL_TEST_SPLASH, YGGDRASIL_TEST_GREETER
 //!                            yggdrasil-splash and yggdrasil-greeter (packages/lock)
+//!   YGGDRASIL_TEST_SHOT_TOOL yggdrasil-shot (packages/lock), for text from the screen (apps/words.rs)
+//!   YGGDRASIL_TEST_COLORPICKER
+//!                            target/debug/yggdrasil-colorpicker, for Screen Ruler (apps/ruler.rs)
 //!   YGGDRASIL_TEST_SNAP      target/debug/yggdrasil-snap (packages/wm)
 //!   YGGDRASIL_TEST_CLOSE     target/debug/yggdrasil-close (packages/wm)
 //!   YGGDRASIL_TEST_LOGOUT    target/debug/yggdrasil-logout (packages/wm); it runs with stand-ins for systemd-cat, notify-send,
@@ -45,6 +48,10 @@ mod day;
 mod dock;
 #[path = "apps/follows.rs"]
 mod follows;
+#[path = "apps/ruler.rs"]
+mod ruler;
+#[path = "apps/words.rs"]
+mod words;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -1141,6 +1148,90 @@ fn settings_opens_centred_maximizes_and_closes() {
     assert_eq!(s.wait_exit(10), Some(0), "Settings closes on SIGTERM: {}", s.log());
     assert!(!sock.exists(), "its socket removed");
     assert!(comp.window("yggdrasil-settings").is_none());
+}
+
+/// YGG-61: a shortcut gets new keys in Settings by pressing them. While Settings waits for them they do nothing else, not even
+/// those that close the window in front.
+#[test]
+fn a_shortcut_gets_the_keys_pressed_in_settings() {
+    let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+    let _l = limit(240, "a shortcut in settings");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let file = comp.dir.join("home/.config/yggdrasil/shortcuts.conf");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "# mine\n").unwrap();
+    comp.must("reload");
+    let bus = Bus::start(&comp.dir);
+    let mut s = App::start_with(&comp, &settings, Some(&bus), &SOFT, &["shortcuts"]);
+    wait_for(&comp, &mut s, 120, "the Settings window, drawn", |c| c.window("yggdrasil-settings").is_some_and(|w| w.size.0 > 0));
+    let at = comp.window("yggdrasil-settings").unwrap().at;
+    std::thread::sleep(Duration::from_millis(1500));
+    // the keys of the second shortcut in the list, "Close the window"
+    let ask = || {
+        comp.must(&format!("pointer {} {}", at.0 + 974, at.1 + 249));
+        comp.must("click");
+        std::thread::sleep(Duration::from_millis(1000));
+    };
+    let listed = |c: &Compositor| c.must("shortcuts").into_iter().filter(|l| l.contains("\tclose\t")).collect::<Vec<_>>();
+    let before = listed(&comp);
+    assert!(before.iter().any(|l| l.starts_with("Super+q\t")), "{before:?}");
+
+    // the keys it has already: nothing changes, and the window stays
+    ask();
+    comp.must("key super+q");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(comp.window("yggdrasil-settings").is_some(), "the keys were taken by Settings: {}", s.log());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+
+    ask();
+    comp.must("key super+alt+j");
+    wait_for(&comp, &mut s, 10, "the new keys in the compositor", |c| listed(c).iter().any(|l| l.starts_with("Super+Alt+j\t")));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text, "# mine\nSuper+q = none\nSuper+Alt+j = close\n");
+    comp.must("key super+q");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(comp.window("yggdrasil-settings").is_some(), "the old keys do nothing any more");
+    comp.must("key super+alt+j");
+    assert_eq!(s.wait_exit(30), Some(0), "the new ones close the window: {}", s.log());
+}
+
+/// YGG-61: Caps Lock is pressed in Settings and acts as Esc from then on.
+#[test]
+fn a_key_is_changed_in_settings() {
+    let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+    let _l = limit(240, "a key in settings");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    let mut s = App::start_with(&comp, &settings, Some(&bus), &SOFT, &["keyboard"]);
+    wait_for(&comp, &mut s, 120, "the Settings window, drawn", |c| c.window("yggdrasil-settings").is_some_and(|w| w.size.0 > 0));
+    let at = comp.window("yggdrasil-settings").unwrap().at;
+    std::thread::sleep(Duration::from_millis(1500));
+    let click = |x: i32, y: i32| {
+        comp.must(&format!("pointer {} {}", at.0 + x, at.1 + y));
+        comp.must("click");
+        std::thread::sleep(Duration::from_millis(1000));
+    };
+    // "Choose…": the first key pressed is the one to change; "Press the other key": the next is what it acts as
+    click(971, 575);
+    comp.must("key capslock");
+    std::thread::sleep(Duration::from_millis(1000));
+    click(377, 460);
+    comp.must("key Escape");
+    std::thread::sleep(Duration::from_millis(1000));
+    // "Change it"
+    click(330, 460);
+    let conf = comp.dir.join("home/.config/yggdrasil/input.conf");
+    let kept = || std::fs::read_to_string(&conf).unwrap_or_default();
+    wait_for(&comp, &mut s, 10, "the key in input.conf", |_| kept().contains("key.58 = 1\n"));
+    // a window hears Esc for it now
+    let mut c = comp.connect();
+    let _input = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (300, 200), BLUE);
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    comp.must("key capslock");
+    c.until("the key", |s| !s.keys.is_empty());
+    assert_eq!(c.state.keys[0].1, 1);
 }
 
 /// Settings dragged and resized by a finger on its own title area and edge (yggdrasil-ui's touchmove.rs). YGG-500: maximized, it

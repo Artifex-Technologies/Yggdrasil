@@ -214,6 +214,16 @@ impl Own {
         Some(self.ask("binds").ok()?.iter().filter_map(|l| parse_bind(l)).collect())
     }
 
+    pub fn shortcuts(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Line>> {
+        Some(self.ask("shortcuts").ok()?.iter().filter_map(|l| yggdrasil_conf::shortcuts::Line::parse(l)).collect())
+    }
+
+    pub fn key_names(&self, keys: &[u32]) -> Option<Vec<(u32, String)>> {
+        let which: Vec<String> = keys.iter().map(u32::to_string).collect();
+        let named = |l: &String| l.split_once('\t').and_then(|(k, n)| Some((k.parse().ok()?, n.to_string())));
+        Some(self.ask(&format!("key-names {}", which.join(" "))).ok()?.iter().filter_map(named).collect())
+    }
+
     pub fn set_cursor(&self, theme: &str, size: u32) -> bool {
         plain_word(theme) && self.act(&format!("cursor-theme {theme} {size}"))
     }

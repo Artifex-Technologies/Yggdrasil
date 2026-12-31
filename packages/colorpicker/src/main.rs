@@ -8,6 +8,9 @@
 //!   Esc, right-click  nothing
 //! Runs only while picking; nothing stays in the background.
 //!
+//!   --ruler           Screen Ruler (Super+Ctrl+Shift+M): lines from the pointer to where the colour changes, with the size between
+//!                     them (ruler.rs); a drag, or Space and the arrows, measures from corner to corner; the wheel sets how much a
+//!                     colour may differ. A click, Enter or the end of a drag copies the size
 //!   --print           also print what was copied
 //!   --format NAME     this once: hex, rgb, hsl, hsv, cmyk or float
 //!   --timeout SECS    give up after SECS (for tests: the picker takes the keyboard)
@@ -19,6 +22,7 @@ mod draw;
 use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
 
+use colorpicker::ruler::{self, Span};
 use colorpicker::{Format, Loupe, Rgb};
 use memmap2::MmapMut;
 use tiny_skia::{Paint, Pixmap, Rect, Transform};
@@ -49,6 +53,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 const KEY_ESC: u32 = 1;
 const KEY_ENTER: u32 = 28;
+const KEY_SPACE: u32 = 57;
 const KEY_KP_ENTER: u32 = 96;
 const KEY_UP: u32 = 103;
 const KEY_LEFT: u32 = 105;
@@ -56,6 +61,8 @@ const KEY_RIGHT: u32 = 106;
 const KEY_DOWN: u32 = 108;
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
+/// A press that moves less than this (in the picture's pixels) is a click.
+const DRAG: u32 = 3;
 /// The loupe's size and its distance from the pointer, in the compositor's (logical) units.
 const LOUPE: f32 = 132.0;
 const GAP: f32 = 24.0;
@@ -78,12 +85,26 @@ impl Img {
     }
 }
 
-/// One of the two buffers a screen draws into: whether it holds the picture yet, and where the loupe was last drawn on it.
+/// One of the two buffers a screen draws into: whether it holds the picture yet, and where the loupe or the ruler was last drawn on it.
 struct Buf {
     buffer: WlBuffer,
     busy: bool,
     filled: bool,
-    loupe: Option<(i32, i32, i32, i32)>,
+    marks: Vec<(i32, i32, i32, i32)>,
+}
+
+/// What was picked: a colour, or with the ruler a size.
+enum Pick {
+    Colour(Rgb),
+    Size((u32, u32)),
+}
+
+struct Ruler {
+    /// Which of [`ruler::TOLERANCES`].
+    tolerance: usize,
+    /// Where a measurement from corner to corner began: the screen and its pixel.
+    from: Option<(usize, u32, u32)>,
+    colour: Rgb,
 }
 
 struct Screen {
@@ -114,7 +135,8 @@ struct App {
     zoom: usize,
     wheel: f64,
     fonts: Option<draw::Fonts>,
-    result: Option<Option<Rgb>>,
+    ruler: Option<Ruler>,
+    result: Option<Option<Pick>>,
 }
 
 impl App {
@@ -130,6 +152,82 @@ impl App {
     fn colour(&self) -> Option<Rgb> {
         let (i, x, y) = self.pixel()?;
         Some(self.screens[i].img.as_ref()?.at(x, y))
+    }
+
+    /// What the ruler measures now.
+    fn span(&self, r: &Ruler) -> Option<(usize, Span)> {
+        let (i, x, y) = self.pixel()?;
+        let img = self.screens[i].img.as_ref()?;
+        Some((
+            i,
+            match r.from {
+                Some((from, fx, fy)) if from == i && self.dragged(r) => Span::between((fx, fy), (x, y)),
+                _ => ruler::reach(|x, y| img.at(x, y), (img.w, img.h), (x, y), ruler::TOLERANCES[r.tolerance]),
+            },
+        ))
+    }
+
+    /// Whether the pointer has left the first corner.
+    fn dragged(&self, r: &Ruler) -> bool {
+        match (r.from, self.pixel()) {
+            (Some((from, fx, fy)), Some((i, x, y))) => from == i && (fx.abs_diff(x) >= DRAG || fy.abs_diff(y) >= DRAG),
+            _ => false,
+        }
+    }
+
+    /// What a click or Enter takes.
+    fn pick(&self) -> Option<Pick> {
+        match &self.ruler {
+            Some(r) => self.span(r).map(|(_, s)| Pick::Size(s.size())),
+            None => self.colour().map(Pick::Colour),
+        }
+    }
+
+    /// The ruler's lines and its label, each drawn on its own (RGBA), and where they go on the screen.
+    fn ruler_marks(&self, r: &Ruler) -> Vec<(Pixmap, i32, i32)> {
+        let (Some((i, s)), Some((_, x, y))) = (self.span(r), self.pixel()) else { return vec![] };
+        let Some(img) = self.screens[i].img.as_ref() else { return vec![] };
+        let f = if self.screens[i].size.0 > 0 { img.w as f32 / self.screens[i].size.0 as f32 } else { 1.0 };
+        let (w, h) = s.size();
+        let thick = f.round().max(1.0) as u32;
+        let mut marks = vec![];
+        // a line of the accent colour between two dark ones, seen on any ground
+        let mut line = |x: u32, y: u32, w: u32, h: u32| {
+            let Some(mut pix) = Pixmap::new(w + 2, h + 2) else { return };
+            draw::fill_rounded(&mut pix, 0.0, 0.0, w as f32 + 2.0, h as f32 + 2.0, 0.0, (0, 0, 0, 150));
+            draw::fill_rounded(&mut pix, 1.0, 1.0, w as f32, h as f32, 0.0, (r.colour.0, r.colour.1, r.colour.2, 255));
+            marks.push((pix, x as i32 - 1, y as i32 - 1));
+        };
+        if self.dragged(r) {
+            let (tw, th) = (thick.min(w), thick.min(h));
+            line(s.x0, s.y0, w, th);
+            line(s.x0, s.y1 + 1 - th, w, th);
+            line(s.x0, s.y0, tw, h);
+            line(s.x1 + 1 - tw, s.y0, tw, h);
+        } else {
+            let end = (9.0 * f) as u32;
+            line(s.x0, y, w, thick);
+            line(x, s.y0, thick, h);
+            for x in [s.x0, s.x1 + 1 - thick.min(w)] {
+                line(x, y.saturating_sub(end / 2), thick, end);
+            }
+            for y in [s.y0, s.y1 + 1 - thick.min(h)] {
+                line(x.saturating_sub(end / 2), y, end, thick);
+            }
+        }
+        if let Some(fonts) = &self.fonts {
+            let (text, size) = (ruler::label((w, h), f), 14.0 * f);
+            let (bw, bh) = ((draw::text_width(&fonts.bold, size, &text) + 20.0 * f).ceil(), (LABEL * f).ceil());
+            if let Some(mut pix) = Pixmap::new(bw as u32, bh as u32) {
+                draw::fill_rounded(&mut pix, 0.0, 0.0, bw, bh, 8.0 * f, (96, 96, 112, 255));
+                draw::fill_rounded(&mut pix, f, f, bw - 2.0 * f, bh - 2.0 * f, 7.0 * f, (24, 24, 30, 255));
+                draw::draw_text(&mut pix, &fonts.bold, size, 10.0 * f, bh / 2.0, (240, 240, 245, 255), &text);
+                let gap = (14.0 * f) as i32;
+                let (lx, ly) = colorpicker::place(x as i32, y as i32, bw as i32, bh as i32, img.w as i32, img.h as i32, gap);
+                marks.push((pix, lx, ly));
+            }
+        }
+        marks
     }
 
     fn to_px(&self, i: usize, x: f64, y: f64) -> (f64, f64) {
@@ -211,9 +309,12 @@ impl App {
     }
 
     fn draw(&mut self, i: usize, qh: &QueueHandle<App>) {
-        let loupe = match self.pixel() {
-            Some((pi, x, y)) if pi == i => self.loupe_image(i, x, y),
-            _ => None,
+        let marks = match self.pixel() {
+            Some((pi, x, y)) if pi == i => match &self.ruler {
+                Some(r) => self.ruler_marks(r),
+                None => self.loupe_image(i, x, y).into_iter().collect(),
+            },
+            _ => vec![],
         };
         let shm = self.shm.clone();
         let s = &mut self.screens[i];
@@ -237,7 +338,7 @@ impl App {
                     buffer: pool.create_buffer((k * one) as i32, w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888, qh, (i, k)),
                     busy: false,
                     filled: false,
-                    loupe: None,
+                    marks: vec![],
                 })
                 .collect();
             pool.destroy();
@@ -247,12 +348,13 @@ impl App {
         let Some(map) = s.map.as_mut() else { return };
         let dst = &mut map[k * one..(k + 1) * one];
         let mut damage: Vec<(i32, i32, i32, i32)> = vec![];
-        // the frozen picture once per buffer; after that only where a loupe was is put back
+        // the frozen picture once per buffer; after that only where something was drawn is put back
         if !s.bufs[k].filled {
             dst.copy_from_slice(&img.px);
             s.bufs[k].filled = true;
             damage.push((0, 0, w as i32, h as i32));
-        } else if let Some((x0, y0, bw, bh)) = s.bufs[k].loupe.take() {
+        }
+        for (x0, y0, bw, bh) in std::mem::take(&mut s.bufs[k].marks) {
             for y in y0.max(0)..(y0 + bh).min(h as i32) {
                 let a = y as usize * stride + x0.max(0) as usize * 4;
                 let b = y as usize * stride + (x0 + bw).min(w as i32) as usize * 4;
@@ -260,7 +362,7 @@ impl App {
             }
             damage.push((x0, y0, bw, bh));
         }
-        if let Some((pix, lx, ly)) = &loupe {
+        for (pix, lx, ly) in &marks {
             let (bw, bh) = (pix.width() as i32, pix.height() as i32);
             let src = pix.data();
             for y in 0..bh {
@@ -286,15 +388,15 @@ impl App {
                     dst[o + 3] = 255;
                 }
             }
-            s.bufs[k].loupe = Some((*lx, *ly, bw, bh));
+            s.bufs[k].marks.push((*lx, *ly, bw, bh));
             damage.push((*lx, *ly, bw, bh));
         }
         s.bufs[k].busy = true;
         surface.attach(Some(&s.bufs[k].buffer), 0, 0);
         // this buffer last held an older frame: what the other buffer changed since must be redrawn here too
         let other = 1 - k;
-        if let Some(r) = s.bufs.get(other).and_then(|b| b.loupe) {
-            damage.push(r);
+        if let Some(b) = s.bufs.get(other) {
+            damage.extend(&b.marks);
         }
         for (x, y, dw, dh) in damage {
             surface.damage_buffer(x, y, dw, dh);
@@ -355,7 +457,8 @@ impl Dispatch<WlSeat, ()> for App {
 impl Dispatch<WlPointer, ()> for App {
     fn event(app: &mut Self, _: &WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         let before = app.pixel();
-        let zoom = app.zoom;
+        let look = |app: &App| (app.zoom, app.ruler.as_ref().map(|r| (r.tolerance, r.from)));
+        let looked = look(app);
         match e {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
                 if let Some(d) = &app.cursor_dev {
@@ -376,25 +479,41 @@ impl Dispatch<WlPointer, ()> for App {
                 if button == BTN_RIGHT {
                     app.result = Some(None);
                 } else if button == BTN_LEFT {
-                    app.result = Some(app.colour());
+                    // the ruler measures from here, or on the way back up what the lines show
+                    let here = app.pixel();
+                    match &mut app.ruler {
+                        Some(r) => r.from = here,
+                        None => app.result = Some(app.pick()),
+                    }
+                }
+            }
+            wl_pointer::Event::Button { button: BTN_LEFT, state: WEnum::Value(wl_pointer::ButtonState::Released), .. } => {
+                if app.ruler.as_ref().is_some_and(|r| r.from.is_some()) {
+                    app.result = Some(app.pick());
                 }
             }
             wl_pointer::Event::Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } => {
-                // down shows more pixels (zooms out), up fewer
+                // down shows more pixels (zooms out), up fewer; with the ruler up lets colours differ more, down less
                 app.wheel += value;
                 while app.wheel >= WHEEL_STEP {
                     app.wheel -= WHEEL_STEP;
-                    app.zoom = (app.zoom + 1).min(colorpicker::ZOOMS.len() - 1);
+                    match &mut app.ruler {
+                        Some(r) => r.tolerance = r.tolerance.saturating_sub(1),
+                        None => app.zoom = (app.zoom + 1).min(colorpicker::ZOOMS.len() - 1),
+                    }
                 }
                 while app.wheel <= -WHEEL_STEP {
                     app.wheel += WHEEL_STEP;
-                    app.zoom = app.zoom.saturating_sub(1);
+                    match &mut app.ruler {
+                        Some(r) => r.tolerance = (r.tolerance + 1).min(ruler::TOLERANCES.len() - 1),
+                        None => app.zoom = app.zoom.saturating_sub(1),
+                    }
                 }
             }
             _ => {}
         }
         let after = app.pixel();
-        if after != before || app.zoom != zoom {
+        if after != before || look(app) != looked {
             app.redraw_all(qh);
         }
     }
@@ -409,7 +528,14 @@ impl Dispatch<WlKeyboard, ()> for App {
             };
             match key {
                 KEY_ESC => app.result = Some(None),
-                KEY_ENTER | KEY_KP_ENTER => app.result = Some(app.colour()),
+                KEY_ENTER | KEY_KP_ENTER => app.result = Some(app.pick()),
+                KEY_SPACE => {
+                    let here = app.pixel();
+                    if let Some(r) = &mut app.ruler {
+                        r.from = here;
+                        app.redraw_all(qh);
+                    }
+                }
                 KEY_LEFT => step(app, -1, 0),
                 KEY_RIGHT => step(app, 1, 0),
                 KEY_UP => step(app, 0, -1),
@@ -560,6 +686,11 @@ fn main() {
         zoom: 3,
         wheel: 0.0,
         fonts: draw::Fonts::load(),
+        ruler: args.iter().any(|a| a == "--ruler").then(|| Ruler {
+            tolerance: ruler::USUAL,
+            from: None,
+            colour: yggdrasil_conf::appearance::load().accent_on(true).into(),
+        }),
         result: None,
     };
     let outputs: Vec<(u32, u32)> =
@@ -633,7 +764,21 @@ fn main() {
     }
     let _ = conn.flush();
     let portal = args.iter().any(|a| a == "--portal");
-    let Some(Some(c)) = app.result else { std::process::exit(if portal { 1 } else { 0 }) };
+    let c = match app.result {
+        Some(Some(Pick::Colour(c))) => c,
+        Some(Some(Pick::Size(size))) => {
+            let text = ruler::text(size);
+            let _ = Command::new("wl-copy").arg("--").arg(&text).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+            let mut n = Command::new("notify-send");
+            n.args(["-a", "Screen Ruler", "-t", "4000", text.as_str(), "Copied (Win + Ctrl + Shift + M measures again)"]);
+            let _ = n.stdin(Stdio::null()).spawn();
+            if args.iter().any(|a| a == "--print") {
+                println!("{text}");
+            }
+            return;
+        }
+        _ => std::process::exit(if portal { 1 } else { 0 }),
+    };
     if portal {
         // the program that asked gets the colour; the person's clipboard, history and notifications are left alone
         println!("{}", portal_text(c));

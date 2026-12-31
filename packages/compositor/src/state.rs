@@ -409,11 +409,16 @@ pub struct App {
     /// The pen near the glass, and who hears it (pen.rs).
     pub pen: crate::pen::Pen,
     pub bindings: Vec<Binding>,
+    /// Who is told the next keys (nextkeys.rs), and the keys told that are still down.
+    pub next_keys: Option<crate::nextkeys::NextKeys>,
+    pub keys_told: Vec<u32>,
     /// A modifier key with a tap binding went down and nothing else was pressed since (its key code and what letting go does):
     /// Super on its own opens the start menu, Ctrl on its own is a tap of Find my mouse.
     pub tap: Option<(u32, Action)>,
     /// Sticky, slow, bounce and mouse keys (accesskeys.rs).
     pub access: crate::accesskeys::AccessKeys,
+    /// The keys held down, as what they act (input.conf's `key.N`).
+    pub acting: yggdrasil_wm::acting::Acting,
     /// The panel listens on its connection to the control socket (control.rs); the lines it is to be told at the end of this pass
     /// of the loop.
     pub panel_hears: bool,
@@ -1469,7 +1474,10 @@ impl App {
                 b
             },
             tap: None,
+            next_keys: None,
+            keys_told: vec![],
             access: Default::default(),
+            acting: Default::default(),
             panel_hears: false,
             for_panel: vec![],
             repeating: None,
@@ -2543,6 +2551,12 @@ impl App {
                 }
             }
             return FilterResult::Forward;
+        }
+        // Settings records a shortcut: its keys go there and do nothing (the lock keys go on working)
+        if state == KeyState::Pressed && (shortcuts::is_modifier(sym) || !modifier) && self.shortcut_told(Mods::of(mods), sym) {
+            (self.tap, self.repeating) = (None, None);
+            self.taken.push(code);
+            return FilterResult::Intercept(Action::None);
         }
         if self.chooser.is_some() {
             // the profile question takes every key while it is open
@@ -4359,7 +4373,14 @@ impl App {
         if self.waits(None) {
             return self.later(move |app| app.key(code, state, time));
         }
-        self.key_in(code, state, time);
+        if self.key_told(code, state) {
+            return;
+        }
+        // a key that acts as another one is that one from here on
+        match self.acting.heard(&self.input.acting, u32::from(code).saturating_sub(8), state == KeyState::Pressed) {
+            Some(key) => self.key_in((key + 8).into(), state, time),
+            None => self.input_seen(),
+        }
     }
 
     /// A key as the seat is to hear it: from a real keyboard, after sticky, slow and bounce keys (accesskeys.rs), or one the

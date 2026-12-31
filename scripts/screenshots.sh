@@ -58,6 +58,7 @@ SIZE=1920x1080
 #   player                           the video player with a film of this repository's (tests/screenshots/films)
 #   clipboard                        the clipboard's window, after a few made-up copies
 #   colorpicker                      the colour picker over a picture in the Picture Viewer
+#   ruler                            Screen Ruler over the calculator
 #   password                         the password box, asked by a made-up installation in Agora
 #   term                             Ghostty, Labyrinth OS's terminal (the system's /usr/bin/ghostty), with Labyrinth's look and
 #                                    bash (tests/screenshots/ghostty); fastfetch shows a made-up system (tests/screenshots/fastfetch)
@@ -65,6 +66,7 @@ SIZE=1920x1080
 # W H` (the app's window there, at that size), `draw X Y X Y...` (the button held from the first point through the others) or any
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
 declare -A ACTIONS=(
+    [settings-shortcuts-keys]="pointer 1404 407; click; wait 1"
     [settings-cooling-curves]="tap 1408 273"
     [settings-peripherals-lighting-effect]="tap 1375 452; wait 1; tap 1344 598; wait 2"
     [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
@@ -107,6 +109,7 @@ declare -A ACTIONS=(
     [login-screen]="wait 5"
     [player]="key Right; key Right; key Right; key space; wait 1; pointer 960 500; pointer-move 10 10"
     [clipboard]="pointer 300 900; wait 1"
+    [screen-ruler]="pointer 890 610; wait 1"
     [colour-picker]="pointer 1101 400; pointer-move 14 10; wait 1"
     [password-box]="wait 1; type example"
     [fastfetch]="wait 2; type fastfetch; key return; wait 3"
@@ -150,6 +153,7 @@ shots() {
     shot settings-peripherals-mouse     desktop settings peripherals:mouse peripherals
     shot settings-peripherals-razer     desktop settings peripherals:mouse peripherals 600
     shot settings-peripherals-keyboard  desktop settings peripherals:keyboard peripherals
+    shot settings-shortcuts-keys        desktop settings peripherals:shortcuts system
     shot settings-peripherals-lighting  desktop settings peripherals:lighting peripherals
     shot settings-peripherals-lighting-colour desktop settings peripherals:lighting peripherals
     shot settings-peripherals-lighting-effect desktop settings peripherals:lighting peripherals
@@ -268,6 +272,7 @@ shots() {
     shot player                         desktop player
     shot clipboard                      desktop clipboard
     shot colour-picker                  desktop colorpicker
+    shot screen-ruler                   desktop ruler
     shot password-box                   desktop password
     shot fastfetch                      desktop term
     # last: the Agents pill stays in the bar once its made-up agents are written
@@ -585,12 +590,18 @@ EOF
             done
             "$target/debug/yggdrasil-clipboard" > "$work/$name.log" 2>&1 &
             app=$! ;;
-        colorpicker)
-            "$target/debug/yggdrasil-pictures" "$HOME/Pictures/Evening hills.png" > "$work/$name-picture.log" 2>&1 &
-            local below=$!
+        colorpicker | ruler)
+            local below tool=()
+            if [ "$kind" = ruler ]; then
+                tool=(--ruler)
+                "$target/debug/yggdrasil-calculator" > "$work/$name-below.log" 2>&1 &
+            else
+                "$target/debug/yggdrasil-pictures" "$HOME/Pictures/Evening hills.png" > "$work/$name-below.log" 2>&1 &
+            fi
+            below=$!
             for i in $(seq 300); do [ -n "$(ctl windows)" ] && break; pause 0.1; done
             pause 3
-            "$target/debug/yggdrasil-colorpicker" > "$work/$name.log" 2>&1 &
+            "$target/debug/yggdrasil-colorpicker" "${tool[@]}" > "$work/$name.log" 2>&1 &
             app=$!
             for i in $(seq 100); do ctl layers | grep -q yggdrasil-colorpicker && break; pause 0.1; done
             ctl layers | grep -q yggdrasil-colorpicker || { echo "screenshots: $name did not open:"; tail -20 "$work/$name.log"; return 1; } ;;
@@ -654,9 +665,9 @@ EOF
             wait "$app" 2>/dev/null || true
             rm -f "$HOME/.config/yggdrasil/lock.conf"
             [ "$(ctl lock | head -1)" = unlocked ] || { echo "screenshots: the lock screen did not unlock" >&2; return 1; } ;;
-        settings | app | agora | term | greeter | player | clipboard | colorpicker | password)
+        settings | app | agora | term | greeter | player | clipboard | colorpicker | ruler | password)
             [ "$kind" != clipboard ] || kill "$daemon" 2>/dev/null
-            [ "$kind" != colorpicker ] || kill "$below" 2>/dev/null
+            [[ "$kind" != @(colorpicker|ruler) ]] || kill "$below" 2>/dev/null
             kill "$app" 2>/dev/null; wait "$app" 2>/dev/null || true
             for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done
             if [[ $name == *-windows* ]]; then

@@ -4,7 +4,7 @@ The desktop's own (Win is the Super key) as Yggdrasil's compositor sets them, th
 is made from the compositor's built-in table (`YGGDRASIL_WRITE_DOCS=1 cargo test the_shortcuts_doc_is_current` in
 `packages/compositor` writes it again; a test fails while it is out of date); the apps' part, from "In the apps" on, is written
 by hand. Settings > Peripherals > Keyboard > Shortcuts and the cheat sheet (Win + /) show the live list, your own additions
-included.
+included; in Settings a click on a shortcut's keys gives it others.
 
 ## Windows
 
@@ -45,6 +45,7 @@ included.
 | Win + Return | Terminal |
 | Ctrl + Shift + Esc | Task Manager (again: brings it to the front) |
 | Win + Shift + C | Color picker |
+| Win + Ctrl + Shift + M | Screen ruler |
 | Win + Alt + − | Magnifier: zoom out |
 | Win + Alt + 0 | Magnifier off |
 | Win + Alt + S | Screen reader (Orca) on or off |
@@ -78,6 +79,7 @@ included.
 | --- | --- |
 | Print Screen | Screenshot (area, window or screen) |
 | Win + Shift + S | Screenshot (area, window or screen) |
+| Win + Shift + T | Copy text from the screen (area, window or screen) |
 
 ## Media keys
 
@@ -110,6 +112,7 @@ Each app's main keys; the link has all of them.
 | Minos (files) | Ctrl + T / W new / close tab, Alt + ← / → back / forward, Ctrl + F search, Ctrl + L address, Ctrl + K go to a folder, Ctrl + Shift + P find an action, Ctrl + Z / Ctrl + Shift + Z undo / redo, F2 rename (also several), Ctrl + D put in the drawer, typing in the right-click menu finds an action there, Delete to the bin, Alt + Enter properties, Space look at a file large, F3 preview | [keys/minos.md](keys/minos.md) |
 | Clipboard (Win + V) | ↑ ↓ move, Enter copies, Shift + Enter pastes, Tab history / snippets, Ctrl + P pin, Ctrl + N new snippet | [keys/clipboard.md](keys/clipboard.md) |
 | Color Picker (Win + Shift + C) | arrows move one pixel, wheel zooms, Enter or click picks, Esc cancels | [keys/colorpicker.md](keys/colorpicker.md) |
+| Screen Ruler (Win + Ctrl + Shift + M) | drag, or Space and the arrows, measures from corner to corner, wheel how much a color may differ, Enter or click copies the size, Esc cancels | [keys/colorpicker.md](keys/colorpicker.md#screen-ruler) |
 | Screenshot, lock and login screens | screenshot: drag an area, click a window, Enter whole screen; lock: Enter unlocks, Esc clears; login: ↑ ↓ another user, F2 session, Tab the power buttons | [keys/lock-and-login.md](keys/lock-and-login.md) |
 | Authenticator | type to search, ↑ ↓ move, Enter copies the code | [keys/authenticator.md](keys/authenticator.md) |
 | Sarina | Enter sends, Shift + Enter starts a new line | [keys/sarina.md](keys/sarina.md) |

@@ -1011,6 +1011,20 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             let new = crate::sysupdate::State { checked, joined: 2, asked: yggdrasil_updates::Asked::Not, ..Default::default() };
             r.app.data.sys_updates = Some(new);
         }),
+        ("system", Page::Peripherals, "keys that act as another", "Change it", |r| {
+            press(r, &["Keyboard"]);
+            r.app.peri.acts();
+        }),
+        ("system", Page::Peripherals, "a shortcut's new keys", "Use them", |r| {
+            press(r, &["Keyboard", "Shortcuts", "Change Win + E: Files (Minos)"]);
+            r.app.shortcuts.asks_twice();
+        }),
+        ("system", Page::Peripherals, "the built-in shortcuts again", "Change them back", |r| {
+            press(r, &["Keyboard", "Shortcuts", "Back to the built-in ones…"]);
+        }),
+        ("system", Page::Peripherals, "a shortcut that has other keys", "Back to Win + C", |r| {
+            press(r, &["Keyboard", "Shortcuts", "Change Win + Shift + D: Calendar"]);
+        }),
         ("system", Page::Displays, "Keep these display settings?", "Revert", |r| {
             let keep = crate::displays::Keep { deadline: Instant::now() + Duration::from_secs(3600) };
             r.app.displays_ui.prompt = Some(crate::displays_ui::Prompt { keep, answer: Default::default() });

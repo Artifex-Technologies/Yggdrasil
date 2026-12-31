@@ -156,6 +156,7 @@ pub struct State {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     conf: InputConf,
+    acting: crate::acting_ui::State,
     /// The last settings given to the compositor, and which change is the newest (an older one still on its way is skipped).
     applied: Arc<Mutex<InputConf>>,
     generation: Arc<AtomicU64>,
@@ -211,6 +212,7 @@ impl Default for State {
             note: None,
             try_text: String::new(),
             star: None,
+            acting: Default::default(),
             offers: vec![],
             offer_busy: None,
         }
@@ -218,6 +220,13 @@ impl Default for State {
 }
 
 impl State {
+    /// For the size test: keys that act as another, and the window that changes one.
+    #[cfg(test)]
+    pub fn acts(&mut self) {
+        self.conf.acting = [(58, 29), (99, 0), (229, 228)].into();
+        self.acting.chosen();
+    }
+
     /// Opening on one of its pages.
     pub fn on(sub: Sub) -> State {
         State { sub, ..Default::default() }
@@ -634,6 +643,11 @@ impl State {
         }
         // a keyboard with a star key (a ThinkPad's F12): what it does
         crate::starkey::group(ui, pal, self.star.get_or_insert_with(crate::starkey::State::read));
+        if sys::session() {
+            if let Some(acting) = self.acting.group(ui, pal, &self.conf.acting) {
+                self.apply_input(InputConf { acting, ..self.conf.clone() }, ctx);
+            }
+        }
         self.layout_group(ui, pal, ctx);
         let mut lights = self.lights_off;
         ui::group(ui, pal, Some("Lights"), |ui| {

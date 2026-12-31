@@ -6,6 +6,7 @@
 //! thread and every change runs on one too; the window never freezes.
 
 mod accessibility;
+mod acting_ui;
 mod appmgr;
 mod apps_ui;
 mod battery;
@@ -56,6 +57,7 @@ mod refresh;
 mod report_ui;
 mod restore;
 mod security;
+mod shortcuts_ui;
 mod single;
 // (it lays out made-up systems, which only a debug build reads: a package is tested as a release build)
 mod saver;
@@ -200,8 +202,8 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         Icon::Keyboard,
         "Devices",
         "mouse keyboard pointer speed acceleration scrolling left-handed buttons repeat numlock num lock layout lights rgb color colour razer logitech corsair \
-         dpi polling rate battery shortcuts keys hotkeys typing spelling spell check languages dictionary words find my mouse \
-         color picker",
+         dpi polling rate battery shortcuts keys hotkeys remap caps lock typing spelling spell check languages dictionary words find my mouse \
+         color picker screen ruler measure pixels copy text from the screen ocr",
     ),
     (Page::Printers, "Printers", Icon::Printer, "Devices", "print scanner"),
     (Page::Power, "Power", Icon::Power, "Devices", "battery sleep suspend graphics card gpu processor cpu fans pump cooling"),
@@ -1176,6 +1178,7 @@ struct App {
     /// The start button's own picture, on the same page (start_picture.rs).
     start_picture: start_picture::StartPicture,
     key_sub: KeySub,
+    shortcuts: shortcuts_ui::State,
     /// Peripherals: its Mouse and Keyboard pages (peripherals.rs).
     peri: peripherals::State,
     spell: spelling::State,
@@ -1403,6 +1406,7 @@ impl App {
             start_picture: Default::default(),
             app_sub: app_sub_from(&start_sub()),
             // `yggdrasil-settings keyboard:shortcuts`, and the old `yggdrasil-settings shortcuts`, open the list itself
+            shortcuts: Default::default(),
             key_sub: if start_sub() == "shortcuts" || std::env::args().nth(1).is_some_and(|a| a.eq_ignore_ascii_case("shortcuts")) {
                 KeySub::Shortcuts
             } else if start_sub() == "spelling" {
@@ -6276,54 +6280,39 @@ fn account_row(ui: &mut egui::Ui, pal: &Palette, first: bool, a: &users::Account
     resp.clicked()
 }
 
-/// The shortcuts of the running session (the compositor's bindings: the built-in ones as the user's shortcuts.conf changed them),
-/// grouped (yggdrasil_conf::shortcuts), read every few seconds.
-fn live_shortcuts() -> Vec<yggdrasil_conf::shortcuts::Shortcut> {
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    use yggdrasil_conf::shortcuts::{self, Bind, Shortcut};
-    static CACHE: Mutex<Option<(Instant, Vec<Shortcut>)>> = Mutex::new(None);
-    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((t, v)) = g.as_ref() {
-        if t.elapsed() < Duration::from_secs(5) {
-            return v.clone();
+/// The other tools that freeze the screen and take something from it: the words in a part of it (packages/lock's shot.rs, which
+/// offers Agora's Text recognition while that is not installed) and a size (packages/colorpicker's Screen Ruler).
+fn screen_tools(ui: &mut egui::Ui, pal: &Palette) {
+    let tools = [
+        (
+            "Text from the screen",
+            "Win + Shift + T: mark an area or click a window, and the words in it are copied",
+            "Copy text",
+            "yggdrasil-shot",
+            "--text",
+        ),
+        (
+            "Screen ruler",
+            "Win + Ctrl + Shift + M: how wide and high something is, in pixels; a click copies the size",
+            "Measure",
+            "yggdrasil-colorpicker",
+            "--ruler",
+        ),
+    ];
+    let mut there = tools.into_iter().filter(|t| tools_ui::installed(t.3)).peekable();
+    if there.peek().is_none() {
+        return;
+    }
+    ui::group(ui, pal, Some("From the screen"), |ui| {
+        for (i, (title, what, button, program, way)) in there.enumerate() {
+            ui::row(ui, pal, i == 0, title, Some(what), |ui| {
+                if ui::quiet(ui, pal, button).clicked() {
+                    sys::spawn(program, &[way]);
+                }
+            });
         }
-    }
-    // a made-up system (a fixture) answers as the compositor's `binds`
-    let binds: Vec<Bind> = match crate::fixture::get() {
-        Some(f) => f
-            .answer("yggdrasil-compositor", &["ctl", "binds"])
-            .map(|t| t.lines().filter_map(yggdrasil_wm::own::parse_bind).collect())
-            .unwrap_or_default(),
-        None => yggdrasil_wm::Desk::detect().and_then(|d| d.binds()).unwrap_or_default(),
-    };
-    let out = shortcuts::list(&binds);
-    *g = Some((Instant::now(), out.clone()));
-    out
+    });
 }
-
-/// Opens the user's own shortcuts, shortcuts.conf (made with a short example the first time).
-fn open_own_shortcuts() {
-    let dir = sys::config_dir().join("yggdrasil");
-    let file = dir.join("shortcuts.conf");
-    if !file.exists() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(&file, OWN_SHORTCUTS);
-    }
-    sys::spawn("xdg-open", &[file.to_string_lossy().as_ref()]);
-}
-
-/// What a new shortcuts.conf starts with: how to write a line (the compositor's own words, packages/compositor/src/shortcuts.rs).
-const OWN_SHORTCUTS: &str =
-    "# Your own keyboard shortcuts, one per line (they change Yggdrasil's built-in ones). Lines that make no sense are skipped.\n\
-#\n\
-#   Super+E = exec minos          a program\n\
-#   Alt+Tab = next-window         one of the actions below\n\
-#   Super+Q = none                removes a built-in shortcut\n\
-#\n\
-# Actions: start, clipboard, assistant, calendar, fylgja N, close, maximize, restore, fullscreen, minimize, minimized,\n\
-# snap-left, snap-right, next-window, prev-window, task-view, toggle-float, workspace N, move-to-workspace N,\n\
-# next-workspace, prev-workspace, lock, quit, exec COMMAND, none. Modifiers: Super (or Win), Ctrl, Alt, Shift.\n";
 
 /// Color Picker (packages/colorpicker, Win + Shift + C): the format a pick is copied in, and the last picks, each copied again by a
 /// click. The format is `color_format` in ~/.config/yggdrasil/tools.conf; the history ~/.local/state/yggdrasil/colors.txt.
@@ -6333,7 +6322,7 @@ fn color_picker_section(ui: &mut egui::Ui, pal: &Palette) {
     let mut format = colorpicker::chosen_format();
     ui::group(ui, pal, Some("Color Picker"), |ui| {
         ui::row(ui, pal, true, "Color picker", Some("Win + Shift + C: the screen freezes with a loupe; a click copies the color"), |ui| {
-            if installed && ui.button("Pick a color").clicked() {
+            if installed && ui::quiet(ui, pal, "Pick a color").clicked() {
                 sys::spawn("yggdrasil-colorpicker", &[]);
             }
         });
@@ -6399,6 +6388,8 @@ impl App {
             // the header above (nav.rs) shows where this is and goes back: Download more languages to Spelling and
             // languages, the others to Keyboard
             match self.key_sub {
+                // Yggdrasil's session: as the compositor has them right now
+                KeySub::Shortcuts if sys::session() => self.shortcuts.page(ui, pal),
                 KeySub::Shortcuts => page_shortcuts(ui, pal),
                 KeySub::SpellDownload => self.page_spell_download(ui, pal, ctx),
                 _ => self.page_spelling(ui, pal, ctx),
@@ -6412,7 +6403,7 @@ impl App {
                 pal,
                 true,
                 "Shortcuts",
-                Some("Every key combination, grouped, with a search (Win + / shows them on a card)"),
+                Some("Every key combination, and changing them or adding your own (Win + / shows them on a card)"),
                 |_| {},
             ) {
                 self.key_sub = KeySub::Shortcuts;
@@ -6431,59 +6422,13 @@ impl App {
         });
         // the tool that lives on a shortcut key (Find my mouse is on the Mouse page)
         color_picker_section(ui, pal);
+        screen_tools(ui, pal);
         self.peri.tool_rows(ui, pal);
     }
 }
 
+/// The shortcuts of a session that is not Yggdrasil's.
 fn page_shortcuts(ui: &mut egui::Ui, pal: &Palette) {
-    // Yggdrasil's session: the shortcuts as the compositor has them right now, with their own descriptions, grouped, with a search
-    if sys::session() {
-        let list = live_shortcuts();
-        let qid = egui::Id::unique("shortcut-search");
-        let mut query = ui.data_mut(|d| d.get_temp::<String>(qid)).unwrap_or_default();
-        ui::beside(ui, |ui| {
-            let search = egui::TextEdit::singleline(&mut query).hint_text("Search shortcuts").desired_width(320.0);
-            ui.add(search).accessible_name("Search shortcuts");
-            ui.label(RichText::new("Win + / shows them all on a card").color(pal.dim));
-        });
-        ui.data_mut(|d| d.insert_temp(qid, query.clone()));
-        let q = query.trim().to_lowercase();
-        let shown: Vec<&yggdrasil_conf::shortcuts::Shortcut> =
-            list.iter().filter(|s| q.is_empty() || s.what.to_lowercase().contains(&q) || s.keys.to_lowercase().contains(&q)).collect();
-        for g in yggdrasil_conf::shortcuts::GROUPS {
-            let rows: Vec<_> = shown.iter().filter(|s| s.group == g).collect();
-            if rows.is_empty() {
-                continue;
-            }
-            ui::group(ui, pal, Some(g), |ui| {
-                for (i, s) in rows.iter().enumerate() {
-                    ui::row(ui, pal, i == 0, &s.what, None, |ui| {
-                        egui::Frame::new().fill(pal.hover).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 3)).show(
-                            ui,
-                            |ui| {
-                                ui.label(RichText::new(&s.keys).monospace());
-                            },
-                        );
-                    });
-                }
-            });
-        }
-        if list.is_empty() {
-            ui.label(RichText::new("The compositor did not answer").color(pal.dim));
-        } else if shown.is_empty() {
-            ui.label(RichText::new("No shortcut matches").color(pal.dim));
-        }
-        ui.add_space(8.0);
-        if ui::quiet(ui, pal, "Add your own shortcuts…")
-            .on_hover_text(
-                "Opens your own shortcuts file (~/.config/yggdrasil/shortcuts.conf); the compositor reads it at the next sign-in or reload",
-            )
-            .clicked()
-        {
-            open_own_shortcuts();
-        }
-        return;
-    }
     let groups: [(&str, &[(&str, &str)]); 3] = [
         (
             "Everywhere",
@@ -6495,6 +6440,7 @@ fn page_shortcuts(ui: &mut egui::Ui, pal: &Palette) {
                 ("Win + L", "Lock"),
                 ("Win + V", "Clipboard history"),
                 ("Win + Shift + S", "Screenshot of a region"),
+                ("Win + Shift + T", "Copy text from the screen"),
                 ("Ctrl + Shift + Esc", "Task manager"),
                 ("Win + Ctrl + Shift + W", "Remove the current desktop"),
                 ("Win + Return", "Terminal"),
