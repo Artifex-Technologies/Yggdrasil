@@ -1,6 +1,7 @@
 //! Picture Viewer (yggdrasil-pictures): one picture in a window, and the others of its folder.
 //!
 //!   yggdrasil-pictures [FILE]
+//!   yggdrasil-pictures --save-as NEW FILE      the picture as a new JPEG or PNG, without a window (src/save.rs)
 //!
 //! Each picture is read by a process of its own that is locked in (src/seal.rs).
 //!
@@ -11,13 +12,25 @@
 
 use eframe::egui;
 use yggdrasil_pictures::window::{App, APP_ID, NAME, SIZES};
-use yggdrasil_pictures::{picker, reader};
+use yggdrasil_pictures::{picker, reader, save};
 
 fn main() -> eframe::Result {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // before anything else: this is the process that reads one, and it has nothing to do with a window
     if args.first().is_some_and(|a| a == reader::READ) {
         reader::main(args.get(1).and_then(|a| a.to_str()));
+    }
+    if let [what, new, file] = args.as_slice() {
+        if what == save::SAVE {
+            let done = save::save("/proc/self/exe".as_ref(), new.as_ref(), file.as_ref());
+            std::process::exit(done.map_or_else(
+                |why| {
+                    eprintln!("{why}");
+                    1
+                },
+                |()| 0,
+            ));
+        }
     }
     let start = args.into_iter().find(|a| a != "--").map(picker::path_of);
     let window = egui::ViewportBuilder::default().with_title(NAME).with_app_id(APP_ID).with_drag_and_drop(true).with_decorations(false);

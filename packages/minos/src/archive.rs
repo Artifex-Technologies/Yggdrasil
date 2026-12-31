@@ -534,7 +534,7 @@ struct Ran {
 }
 
 /// Stops the program and everything it started (it runs as the leader of its own process group).
-fn kill_group(child: &mut std::process::Child) {
+pub(crate) fn kill_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     // SAFETY: kill(2) with the negated id of the group the child leads; it touches no memory.
     unsafe {
@@ -636,7 +636,7 @@ fn run_fed(feeder: Option<Command>, c: Command, what: &str, watched: Option<&Pat
 /// The program `c` starts gets `signal` when the thread that starts it ends: when Minos is killed or quits mid-extraction, the
 /// tool does not go on unpacking alone in its own process group (it would never be asked to stop). It refuses to start
 /// when Minos is already gone.
-fn die_with_parent(c: &mut Command, signal: libc::c_int) {
+pub(crate) fn die_with_parent(c: &mut Command, signal: libc::c_int) {
     #[cfg(target_os = "linux")]
     {
         let parent = std::process::id() as libc::pid_t;

@@ -7,6 +7,7 @@ pub mod cloud;
 pub mod columns;
 pub mod commandbar;
 pub mod compat;
+pub mod convert;
 pub mod devices;
 pub mod drives;
 pub mod fileops;

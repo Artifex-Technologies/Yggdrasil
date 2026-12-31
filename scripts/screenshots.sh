@@ -91,6 +91,7 @@ declare -A ACTIONS=(
     [agents]="agents-demo; wait 70; tap 1605 14; wait 3"
     [agents-sarina]="agents-demo; wait 70; tap 1605 14; wait 3; tap 1742 92; wait 2"
     [minos-tags]="pointer 657 392; click right; wait 1; pointer 690 765; wait 1"
+    [minos-convert]="pointer 657 354; click right; wait 1; pointer 700 715; wait 1"
     [minos-actions]="tap 657 354; key ctrl+shift+p; wait 1; type co; wait 1; key Down; wait 1"
     [minos-go-to-folder]="key ctrl+k; wait 2"
     [minos-go-to-folder-light]="key ctrl+k; wait 2; type doc; wait 1"
@@ -194,6 +195,7 @@ shots() {
     shot minos-explorer                 desktop app minos /home/example/Documents
     shot minos-privacy-menu             desktop app minos /home/example/Music
     shot minos-tags                     desktop app minos /home/example/Documents
+    shot minos-convert                  desktop app minos /home/example/Pictures
     shot minos-actions                  desktop app minos /home/example/Documents
     shot minos-go-to-folder             desktop app minos /home/example/Music
     shot minos-go-to-folder-light       desktop app minos /home/example/Music
@@ -422,6 +424,8 @@ inside() {
         ln -s "$target/debug/libnvml_standin.so" "$work/lib/libnvidia-ml.so.1"
     fi
     ln -s "$target/debug/yggdrasil-lock" "$work/bin/yggdrasil-lock"
+    # what Minos converts pictures with ("Convert to" is there only with it)
+    ln -s "$target/debug/yggdrasil-pictures" "$work/bin/yggdrasil-pictures"
     # the Agents item asks this stand-in instead of the assistant (outside PATH: nothing else finds it)
     mkdir -p "$work/agents"
     ln -s "$data/bin/standin" "$work/agents/sarina"

@@ -67,6 +67,7 @@ use minos_core::archive::{self, ExtractSpec, Format, Put};
 use minos_core::cloud::{self, Badge, Link, Report};
 use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
+use minos_core::convert;
 use minos_core::devices::{self, Device};
 use minos_core::fileops::{self, Asked};
 use minos_core::fmt;
@@ -170,6 +171,29 @@ fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::Sy
             None
         }
     }
+}
+
+/// "Convert to" for files of one kind, with what the programs here can make of them (convert.rs).
+fn convert_menu(ui: &mut menu::Menu, st: &State, shown: &[Entry], targets: &[PathBuf], actions: &mut Vec<Action>) {
+    let files: Vec<&Entry> = shown.iter().filter(|s| targets.contains(&s.path)).collect();
+    // (what is only in the cloud would have to come here first)
+    let local = |f: &Entry| !matches!(drive_avail(st, f), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
+    if files.len() != targets.len() || files.iter().any(|f| f.is_dir || !local(f)) {
+        return;
+    }
+    let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    let Some(kind) = convert::kind(names.iter().copied()) else { return };
+    let offers = convert::offers(kind, &names);
+    if offers.is_empty() {
+        return;
+    }
+    ui.sub("Convert to", |ui| {
+        for to in offers {
+            if ui.entry(&to.label(kind)) {
+                actions.push(Action::Convert(convert::Spec { files: targets.to_vec(), to }));
+            }
+        }
+    });
 }
 
 /// The Privacy part of a file's menu (privacy.rs): nothing is read until the menu is open on the file; then its first bytes, and
@@ -459,6 +483,8 @@ enum Action {
     ManageCloud,
     /// To a throwaway guest of Limbo's (throwaway.rs).
     ToGuest(PathBuf, throwaway::Way),
+    /// Another format for these files (convert.rs).
+    Convert(convert::Spec),
     /// One's own action (own_actions.rs) with these files.
     Own(OwnAction, Vec<PathBuf>),
     /// The left pane's trash (foot.rs).
@@ -1383,6 +1409,7 @@ pub(crate) fn file_entries(
                     actions.push(Action::Compress(targets.to_vec(), Format::SevenZ));
                 }
             });
+            convert_menu(ui, cx.st, shown, targets, actions);
         }
     }
     // one's own actions (Menu > Settings...)
@@ -3835,7 +3862,14 @@ impl App {
     /// Take what the transfers report (the "already exists" dialog shows while one waits for an answer); when one has ended,
     /// moved items' tags follow them and the folders are read again.
     fn poll_transfer(&mut self, ctx: &egui::Context) {
-        for transfers::Finished { out, mv, dest, going, extracted } in self.transfers.poll(ctx) {
+        for transfers::Finished { out, mv, dest, going, extracted, converted } in self.transfers.poll(ctx) {
+            if let Some((spec, done)) = converted {
+                self.status = done.said(&spec);
+                self.journal.add(Deed::made("converted", done.made));
+                self.dirty = true;
+                self.reload_all();
+                continue;
+            }
             if let Some(x) = extracted {
                 self.status = x.said();
                 let opening = x.spec.put == Put::Open;
@@ -4699,6 +4733,10 @@ impl App {
                     self.start_extract(ctx, jobs);
                 }
                 Action::Compress(paths, format) => self.start_compress(ctx, paths, format),
+                Action::Convert(spec) => {
+                    self.status = format!("Converting {}...", spec.what());
+                    self.transfers.push_convert(ctx, spec);
+                }
                 // nothing is cut out of the trash
                 Action::Cut(v) if v.iter().any(|p| in_trash(p) || in_trash_tree(p)) => {}
                 Action::Cut(v) if v.iter().any(|p| archive::inside(p)) => {

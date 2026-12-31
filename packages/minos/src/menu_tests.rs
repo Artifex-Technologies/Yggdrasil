@@ -138,3 +138,42 @@ fn a_strangers_file_opens_in_a_throwaway_guest() {
         }
     });
 }
+
+#[test]
+fn files_of_one_kind_get_another_format() {
+    apart("menu_tests::files_of_one_kind_get_another_format", |d| {
+        let mut w = Window::new(d);
+        for name in ["one.heic", "two.png", "words.txt"] {
+            w.file(&format!("Documents/{name}"), name);
+        }
+        w.until("the list is there", |w| w.says("one.heic") && w.says("words.txt"));
+        menu_of(&mut w, "one.heic");
+        assert!(!w.says("Convert to"), "no program here can do it");
+        w.tap(egui::Key::Escape, Default::default());
+
+        // (one that only copies, and never over anything)
+        let viewer = d.join("bin/yggdrasil-pictures");
+        std::fs::write(&viewer, "#!/bin/sh\n[ \"$1\" = --save-as ] && ! [ -e \"$2\" ] && /usr/bin/cp \"$3\" \"$2\"\n").unwrap();
+        std::fs::set_permissions(&viewer, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        menu_of(&mut w, "words.txt");
+        assert!(!w.says("Convert to"));
+        w.tap(egui::Key::Escape, Default::default());
+        menu_of(&mut w, "one.heic");
+        assert!(w.says("Convert to"));
+        write(&mut w, "convert");
+        assert!(w.tells("Convert to: JPEG") && w.tells("Convert to: PNG"));
+        assert!(!w.says("WebP") && !w.says("MP4"), "ffmpeg is not here");
+        w.tap(egui::Key::Enter, Default::default());
+        w.until("it is there", |w| w.home.join("Documents/one.jpg").exists() && w.tells("Converted one.heic to one.jpg"));
+
+        // two at once, of which one has the format already; and back
+        let two = ["one.heic", "two.png"].map(|n| w.home.join("Documents").join(n)).to_vec();
+        w.act(vec![Action::Convert(convert::Spec { files: two, to: convert::To::Png })]);
+        w.until("both are done", |w| w.tells("Converted 1 file to PNG. 1 file already PNG"));
+        assert_eq!(w.files()["Documents/one.png"], "one.heic");
+        w.undo();
+        w.until("the new one is gone", |w| !w.home.join("Documents/one.png").exists());
+        let names: Vec<_> = w.files().into_keys().collect();
+        assert_eq!(names, ["Documents/one.heic", "Documents/one.jpg", "Documents/two.png", "Documents/words.txt"]);
+    });
+}

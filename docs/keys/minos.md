@@ -563,6 +563,29 @@ info in Minos" is on (the default; `remove_hidden_info` in `~/.config/heimdall/p
 IN OUT` (argv, never a shell) and reads its one JSON line. Code: `src/privacy.rs` and `start_strip` / `poll_strips` in
 `src/main.rs`.
 
+**Right-click > Convert to** (on files that are all of one kind): each gets a copy in another format beside it, under the same name
+with the new ending ("name (2)" when that is taken; nothing is replaced, and the original stays as it is). Nothing is sent
+anywhere. What is offered goes by the names' endings and by the programs that are installed; without them the entry is not there.
+
+| Kind | Can become | Program |
+| --- | --- | --- |
+| pictures (HEIC, AVIF, WebP, TIFF, SVG, ...) | JPEG, PNG; WebP with ffmpeg too | `yggdrasil-pictures --save-as` |
+| moving GIFs | also MP4 | ffmpeg |
+| sound | MP3, M4A, Opus, FLAC, WAV | ffmpeg |
+| films | MP4, MKV, WebM, GIF (the first minute), MP3 (the sound only) | ffmpeg |
+| letters (DOCX, DOC, ODT, RTF) | PDF, DOCX, ODT, plain text | LibreOffice |
+| tables (XLSX, XLS, ODS, CSV) | PDF, XLSX, ODS, CSV (the first sheet) | LibreOffice |
+| slides (PPTX, PPT, ODP) | PDF, PPTX, ODP | LibreOffice |
+
+A film's picture and sound are taken over as they are where the new format can hold them, and only the rest is made anew. An HDR film
+that is made anew gets the colors of an ordinary screen. A JPEG or PNG keeps the date, the camera and the place of a photo (Remove
+hidden info takes them out). A picture with see-through parts gets white there as a JPEG. The files are one transfer in the list
+that copies use, with Cancel, and Ctrl+Z takes the new ones away. ffmpeg and LibreOffice run in a box (bubblewrap) that has the one
+file, a folder for the new one and the system's programs, but no network and nothing else of the home (LibreOffice also sees your
+own fonts). Code: `src/convert.rs`, `Job::conversion` in `src/transfers.rs`, `convert_menu` in `src/main.rs`.
+
+![Right-click > Convert to](../../assets/screenshots/minos-convert.png)
+
 **Extracting an archive** (right-click > Extract here / Extract to a new folder): each archive is a transfer in the same list
 the copies use (the bottom bar's line and bar, the panel above it): its name, the bytes unpacked of the total, the speed, the
 time left and a Cancel button; it waits its turn behind other transfers. The new folder has the archive's name; when all that
