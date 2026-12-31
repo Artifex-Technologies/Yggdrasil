@@ -5636,7 +5636,7 @@ fn an_xwayland_that_hung_and_was_killed_is_started_again() {
         return;
     }
     let _l = limit(90, "a killed XWayland");
-    let (comp, display, mut c, w) = a_wayland_program_beside_xwayland("1000x600");
+    let (comp, mut display, mut c, w) = a_wayland_program_beside_xwayland("1000x600");
     for round in 0..3 {
         let prog = Game::open(&comp, &display, "Prog", (300, 200));
         let id = client_of(&comp, "typed");
@@ -5658,6 +5658,14 @@ fn an_xwayland_that_hung_and_was_killed_is_started_again() {
         comp.wait(10, "its window to go", |c| c.window("Prog").is_none());
         goes_on(&comp, &waits(&comp, &mut c, &w, Duration::from_millis(300)), 100, &format!("round {round}"));
         comp.wait(10, "the old XWayland to go", |c| xwayland_of(c) != Some(xwayland));
+        // the display that programs use from now on: the same, or another when a test beside this one has taken it since
+        let told = |c: &Compositor| {
+            let log = c.log.lock().unwrap();
+            let mut said = log.iter().filter(|l| l.contains("XWayland went away; ")).filter_map(|l| l.split("DISPLAY=").nth(1));
+            said.nth(round).map(|d| d.split([' ', ')']).next().unwrap_or(d).to_string())
+        };
+        comp.wait(10, "the display told", |c| told(c).is_some());
+        display = told(&comp).unwrap();
     }
 }
 
