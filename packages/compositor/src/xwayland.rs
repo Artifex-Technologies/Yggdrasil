@@ -1116,9 +1116,10 @@ void main() {
 }
 "#;
 
-/// A program's picture drawn opaque (see OPAQUE_SHADER).
+/// A program's picture drawn opaque (see OPAQUE_SHADER): never clipped, only stretched where its window is (an animation, the
+/// magnifier), as every other window's picture is.
 pub struct OpaqueElement {
-    pub inner: WaylandSurfaceRenderElement<GlesRenderer>,
+    pub inner: crate::look::Clipped<GlesRenderer>,
     pub program: GlesTexProgram,
 }
 
@@ -1145,6 +1146,10 @@ impl Element for OpaqueElement {
         self.inner.damage_since(scale, commit)
     }
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        // (all of it, also stretched; what a fading picture lies over still shows through it)
+        if self.alpha() < 1.0 {
+            return OpaqueRegions::default();
+        }
         OpaqueRegions::from_slice(&[Rectangle::from_size(self.geometry(scale).size)])
     }
     fn alpha(&self) -> f32 {
@@ -1156,18 +1161,19 @@ impl Element for OpaqueElement {
     }
     // the game's wish for tearing (XWayland's wp_tearing_control for it) while it is drawn as it is (tearing.rs)
     fn presentation_mode(&self) -> PresentationMode {
-        match self.change() {
-            None => self.inner.presentation_mode(),
-            Some(_) => PresentationMode::VSync,
-        }
+        self.inner.presentation_mode()
     }
 }
 
 impl OpaqueElement {
-    /// How the compositor changes the picture beyond ignoring its alpha channel: it draws it as it is (neither rounded nor
-    /// stretched), only faded by an animation.
+    /// The program's picture for a window drawn as `shape` says, without its clip: a game's corners are not rounded.
+    pub fn new(inner: WaylandSurfaceRenderElement<GlesRenderer>, program: GlesTexProgram, shape: crate::look::Shape) -> Self {
+        OpaqueElement { inner: crate::look::Clipped::new(inner, crate::look::Shape { clip: None, ..shape }), program }
+    }
+
+    /// How the compositor changes the picture beyond ignoring its alpha channel: stretched or faded, never rounded or cut.
     pub fn change(&self) -> Option<crate::look::Change> {
-        (self.inner.alpha() < 1.0).then_some(crate::look::Change::Faded)
+        self.inner.change()
     }
 }
 
@@ -1189,12 +1195,9 @@ impl RenderElement<GlesRenderer> for OpaqueElement {
 
     // The program's buffer, for direct scanout of a full screen game: Smithay puts a buffer on the primary plane only as its
     // twin without alpha (Argb8888 as Xrgb8888), which ignores the alpha channel as OPAQUE_SHADER does, and the kind keeps it
-    // off the overlay planes, which would show the alpha channel. Not while an animation fades it.
+    // off the overlay planes, which would show the alpha channel. Not while it is stretched or faded (Clipped hides it then).
     fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
-        match self.change() {
-            None => self.inner.underlying_storage(renderer),
-            Some(_) => None,
-        }
+        self.inner.underlying_storage(renderer)
     }
 }
 
@@ -1295,20 +1298,29 @@ mod tests {
         let Some(mut r) = crate::look::storage::software_gles() else { return };
         let (_display, _server, surface, _conn) = crate::look::storage::one_picture((640, 400));
         let program = r.compile_custom_texture_shader(OPAQUE_SHADER, &[]).expect("the opaque shader builds on OpenGL ES 2");
-        let opaque = |r: &mut GlesRenderer, alpha: f32, kind: Kind| {
+        let opaque = |r: &mut GlesRenderer, alpha: f32, kind: Kind, zoom: f64| {
             let mut els: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                 render_elements_from_surface_tree(r, &surface, (0, 0), 1.0, alpha, kind);
             assert_eq!(els.len(), 1);
-            OpaqueElement { inner: els.remove(0), program: program.clone() }
+            let clip = Some((Rectangle::from_size((640, 400).into()), 10));
+            let shape = crate::look::Shape { scale: 1.0.into(), clip, origin: (0, 0).into(), rescale: zoom.into() };
+            OpaqueElement::new(els.remove(0), program.clone(), shape)
         };
-        let full = opaque(&mut r, 1.0, Kind::Unspecified);
-        assert_eq!(full.change(), None);
+        let full = opaque(&mut r, 1.0, Kind::Unspecified, 1.0);
+        assert_eq!(full.change(), None, "never rounded");
         assert!(matches!(full.underlying_storage(&mut r), Some(UnderlyingStorage::Wayland(_))), "a game's buffer goes on");
-        let fading = opaque(&mut r, 0.4, Kind::Unspecified);
+        let fading = opaque(&mut r, 0.4, Kind::Unspecified, 1.0);
         assert_eq!(fading.change(), Some(crate::look::Change::Faded));
         assert!(fading.underlying_storage(&mut r).is_none(), "a faded game stays composited");
+        assert!(fading.opaque_regions(1.0.into()).is_empty(), "what is behind a fading game is drawn");
+        let zoomed = opaque(&mut r, 1.0, Kind::Unspecified, 2.0);
+        assert_eq!(zoomed.change(), Some(crate::look::Change::Stretched));
+        assert!(zoomed.underlying_storage(&mut r).is_none(), "under the magnifier a game stays composited");
+        let whole = Rectangle::from_size((1280, 800).into());
+        assert_eq!(zoomed.geometry(1.0.into()), whole);
+        assert_eq!(zoomed.opaque_regions(1.0.into()).to_vec(), [whole]);
         for kind in [Kind::Unspecified, Kind::ScanoutCandidate, Kind::Cursor] {
-            assert_eq!(opaque(&mut r, 1.0, kind).kind(), Kind::Unspecified, "{kind:?}: no overlay plane");
+            assert_eq!(opaque(&mut r, 1.0, kind, 1.0).kind(), Kind::Unspecified, "{kind:?}: no overlay plane");
         }
     }
 
