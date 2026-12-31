@@ -37,6 +37,8 @@
 //!                               its kind (release, repeat, locked, comma separated; - for none); the mouse's two last
 //!   shortcuts                   the same as Settings changes them: keys and action as shortcuts.conf has them, what it does, its
 //!                               kind, and where it comes from (shortcuts.rs `listed_all`); without the mouse's
+//!   key-names N...              one line per key (the kernel's number): it and what it types on the layout in use ("A"), or its
+//!                               symbol's name
 //!   reload                      read the config files again when they changed: workspaces.conf, shortcuts.conf, opaque.conf,
 //!                               the look's, the tiling screens, Settings > Displays' monitors.lua, Settings > Peripherals'
 //!                               input.conf and the system's keyboard
@@ -247,6 +249,13 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             let text = std::fs::read_to_string(crate::shortcuts::config_path()).unwrap_or_default();
             Ok(crate::shortcuts::listed_all(&app.bindings, &text).iter().map(|l| l.each_ref().map(|t| field(t)).join("\t")).collect())
         }
+        ["key-names", keys @ ..] => keys
+            .iter()
+            .map(|k| match k.parse::<u32>() {
+                Ok(n) if yggdrasil_wm::acting::KEYS.contains(&n) => Ok(format!("{n}\t{}", field(&app.key_types(n)))),
+                _ => Err(format!("{k:?} is no key's number")),
+            })
+            .collect(),
         ["reload"] => {
             app.reload_config();
             Ok(vec![])

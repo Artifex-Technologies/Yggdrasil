@@ -402,6 +402,57 @@ fn shortcuts_as_settings_changes_them() {
     assert_eq!(runs(&comp, &log, "super+y"), "minos");
 }
 
+/// input.conf's `key.N`: a key acts as another for programs and shortcuts, or does nothing, and only while it is set.
+#[test]
+fn keys_act_as_others() {
+    use yggdrasil_wm::nextkeys::Heard;
+    let _l = limit(60, "keys that act as others");
+    let (comp, log) = with_stand_ins(&["--size", "800x600"]);
+    let conf = comp.dir.join("home/.config/yggdrasil/input.conf");
+    let set = |text: &str| {
+        std::fs::write(&conf, text).unwrap();
+        comp.must("reload");
+    };
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (300, 200), BLUE);
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    // what the window hears of these keys (each pressed and let go; B is the last)
+    let mut hears = |keys: &str| -> Vec<u32> {
+        c.roundtrip();
+        c.state.keys.clear();
+        comp.must(&format!("key {keys}"));
+        comp.must("key b");
+        c.until("the last key", |s| s.keys.iter().filter(|k| k.1 == B).count() == 1);
+        c.state.keys.iter().map(|k| k.1).filter(|k| *k != B).collect()
+    };
+    const B: u32 = 48;
+    assert_eq!(hears("a"), [30]);
+    // A as Q, Caps Lock as the Super key, Print Screen as nothing
+    set("key.30 = 16\nkey.58 = 125\nkey.99 = 0\n");
+    assert_eq!(hears("a"), [16]);
+    assert!(hears("Print").is_empty());
+    assert!(calls(&log).is_empty(), "nor does it start anything: {:?}", calls(&log));
+    comp.must("key-down capslock");
+    comp.must("key e");
+    comp.must("key-up capslock");
+    comp.wait(5, "Caps Lock + E opens the files", |_| calls(&log).iter().any(|l| l == "minos"));
+    // who asks for a key gets the one on the keyboard, not what it acts as
+    let k = next_keys(&comp, true);
+    comp.must("key a");
+    comp.wait(5, "the answer", |_| k.heard().is_some());
+    assert_eq!(k.heard(), Some(Heard::Key(30)));
+    // set back while one is held: what went down comes up again
+    comp.must("key-down capslock");
+    set("");
+    comp.must("key-up capslock");
+    assert!(!comp.must("modifiers").iter().any(|m| m.contains("super")), "{:?}", comp.must("modifiers"));
+    assert_eq!(hears("a"), [30]);
+    assert_eq!(comp.must("key-names 30 39 1 58"), ["30\tA", "39\t;", "1\tEscape", "58\tCaps_Lock"]);
+    assert!(comp.ctl("key-names x").is_err());
+}
+
 #[test]
 fn held_volume_and_magnifier_keys_repeat() {
     let _l = limit(60, "repeat");

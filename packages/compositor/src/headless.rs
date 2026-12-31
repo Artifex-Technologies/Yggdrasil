@@ -459,7 +459,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      clock [stop|run|+MS], watch, frame-times NAME, next-keys [plain], quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
-                     cursor, screens [all], layers, binds, shortcuts, reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
+                     cursor, screens [all], layers, binds, shortcuts, key-names N..., reload, pointer-timeout [S], zoom [FACTOR], modifiers, held, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
                      transform [NAME N], mounted, copies, varies, exit";
 

@@ -428,12 +428,7 @@ impl State {
                 None => "Record keys".into(),
             };
             let ready = action.is_some();
-            let width = ui.available_width().min(420.0);
-            let button =
-                egui::Button::new(RichText::new(label).monospace()).fill(pal.hover).corner_radius(8).min_size(egui::vec2(width, 44.0));
-            let button = if ask.listens { button.stroke(egui::Stroke::new(1.5, pal.mark())) } else { button };
-            let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown);
-            let record = ui.allocate_ui_with_layout(egui::vec2(width, 44.0), middle, |ui| ui.add_enabled(ready, button)).inner;
+            let record = ui::press_keys(ui, pal, &label, ask.listens, ready);
             if record.clicked() && !ask.listens {
                 ask.listen(ctx);
             }

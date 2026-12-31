@@ -789,6 +789,15 @@ pub fn nav_row_with(
     resp.clicked()
 }
 
+/// The button in a dialog that shows keys and takes new ones: framed while it waits for them.
+pub fn press_keys(ui: &mut egui::Ui, pal: &Palette, label: &str, listens: bool, enabled: bool) -> egui::Response {
+    let size = egui::vec2(ui.available_width().min(420.0), 44.0);
+    let b = egui::Button::new(RichText::new(label).monospace()).fill(pal.hover).corner_radius(8).min_size(size);
+    let b = if listens { b.stroke(Stroke::new(1.5, pal.mark())) } else { b };
+    let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown);
+    ui.allocate_ui_with_layout(size, middle, |ui| ui.add_enabled(enabled, b)).inner
+}
+
 /// A text box that can be seen on a card: dark field, hairline border, rounded. `secret` hides what is typed. To screen readers
 /// `hint` describes it, as an example of what goes in it is no name: that is its row's title, or `accessible_name`.
 pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, width: f32, secret: bool) -> egui::Response {
