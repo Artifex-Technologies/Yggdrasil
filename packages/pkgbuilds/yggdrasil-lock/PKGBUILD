@@ -40,6 +40,8 @@ package() {
   # what greetd's config starts for the login screen: cage with the greeter, given the system's keyboard layout (the one the
   # installer and Settings write) in XKB_DEFAULT_LAYOUT, _VARIANT and _OPTIONS
   install -Dm755 "$srcdir/target/release/yggdrasil-greeter-cage" "$pkgdir/usr/lib/yggdrasil/greeter-cage"
+  # and Yggdrasil's pointer, as the theme named "default" that cage asks for (package yggdrasil-theme; else Adwaita)
+  install -Dm644 "$_src/data/pointer.theme" "$pkgdir/usr/share/yggdrasil/pointer/default/index.theme"
   # the screen between signing in and the desktop (Yggdrasil's session starts it)
   install -Dm755 "$srcdir/target/release/yggdrasil-splash" "$pkgdir/usr/bin/yggdrasil-splash"
   # screenshots of anything on the screen (it captures first, then you choose on the frozen picture)

@@ -1,4 +1,5 @@
-//! /usr/lib/yggdrasil/greeter-cage: the login screen in cage, with the system's keyboard layout (YGG-493).
+//! /usr/lib/yggdrasil/greeter-cage: the login screen in cage, with the system's keyboard layout (YGG-493) and Yggdrasil's
+//! pointer (YGG-57).
 //!
 //! greetd's config (Labyrinth OS and LykanOS: /etc/greetd/config.toml) runs this as the `greeter` account. cage builds its
 //! keymap from libxkbcommon's XKB_DEFAULT_LAYOUT, XKB_DEFAULT_VARIANT and XKB_DEFAULT_OPTIONS (US without them), and the greeter
@@ -8,6 +9,10 @@
 //! cage's exit status; cage from PATH). Read at each start of the login screen, so a layout changed in Settings reaches it the
 //! next time it starts. A layout xkb cannot build would leave cage without a keyboard (it drops a keyboard whose keymap fails),
 //! so that one is US instead, as the compositor falls back to xkb's default.
+//!
+//! cage takes the pointer theme named `default` and no other (wlroots; it does not read XCURSOR_THEME), and that is Arch's
+//! Adwaita. wlroots looks for it in XCURSOR_PATH's folders, first come first served, so a folder of ours comes first there: its
+//! `default` is only a name for Yggdrasil's pointer (data/pointer.theme, installed by the package).
 //!
 //! Exit status: cage's; 127 when there is no cage on PATH, 126 when it cannot be started.
 
@@ -20,6 +25,10 @@ use yggdrasil_conf::keyboard::{self, Layout};
 
 /// cage's arguments: VT switching allowed, then the greeter.
 const CAGE_ARGS: [&str; 3] = ["-s", "--", "/usr/bin/yggdrasil-greeter"];
+
+/// Where cage looks for the pointer: our `default` first, then the system's themes (that one among them, and Arch's own `default`
+/// should ours be missing).
+const POINTERS: &str = "/usr/share/yggdrasil/pointer:/usr/share/icons";
 
 /// The variables cage's keymap is built from, for `l`: the layout always, the variant and the options when there are some;
 /// None takes the variable out of cage's environment, so one inherited from the greeter's session (/etc/environment through
@@ -51,7 +60,7 @@ fn main() {
         l = Layout::us();
     }
     let mut cage = Command::new("cage");
-    cage.args(CAGE_ARGS);
+    cage.args(CAGE_ARGS).env("XCURSOR_PATH", POINTERS);
     for (name, value) in environment(&l) {
         match value {
             Some(v) => cage.env(name, v),

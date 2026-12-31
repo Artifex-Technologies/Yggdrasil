@@ -13,11 +13,12 @@ use std::process::Command;
 
 use yggdrasil_conf::keyboard::{self, Layout};
 
-/// What the stand-in prints for `l`: its arguments, then the three variables (`-` for one that is not set) and its PATH.
+/// What the stand-in prints for `l`: its arguments, then the three variables (`-` for one that is not set), its PATH and where it
+/// looks for the pointer.
 fn printed(l: &Layout, path: &Path) -> String {
     let or_unset = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
     format!(
-        "-s\n--\n/usr/bin/yggdrasil-greeter\nXKB_DEFAULT_LAYOUT={}\nXKB_DEFAULT_VARIANT={}\nXKB_DEFAULT_OPTIONS={}\nPATH={}\n",
+        "-s\n--\n/usr/bin/yggdrasil-greeter\nXKB_DEFAULT_LAYOUT={}\nXKB_DEFAULT_VARIANT={}\nXKB_DEFAULT_OPTIONS={}\nPATH={}\nXCURSOR_PATH=/usr/share/yggdrasil/pointer:/usr/share/icons\n",
         l.layout,
         or_unset(&l.variant),
         or_unset(&l.options),
@@ -34,8 +35,8 @@ fn greeter_cage_starts_cage_with_the_greeter_and_the_systems_layout() {
     // builtins only: the PATH holds nothing but this folder
     std::fs::write(
         &stand_in,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\"\nprintf 'XKB_DEFAULT_LAYOUT=%s\\nXKB_DEFAULT_VARIANT=%s\\nXKB_DEFAULT_OPTIONS=%s\\nPATH=%s\\n' \
-         \"${XKB_DEFAULT_LAYOUT--}\" \"${XKB_DEFAULT_VARIANT--}\" \"${XKB_DEFAULT_OPTIONS--}\" \"$PATH\"\nexit 7\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\"\nprintf 'XKB_DEFAULT_LAYOUT=%s\\nXKB_DEFAULT_VARIANT=%s\\nXKB_DEFAULT_OPTIONS=%s\\nPATH=%s\\nXCURSOR_PATH=%s\\n' \
+         \"${XKB_DEFAULT_LAYOUT--}\" \"${XKB_DEFAULT_VARIANT--}\" \"${XKB_DEFAULT_OPTIONS--}\" \"$PATH\" \"${XCURSOR_PATH--}\"\nexit 7\n",
     )
     .unwrap();
     std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -44,6 +45,7 @@ fn greeter_cage_starts_cage_with_the_greeter_and_the_systems_layout() {
         .env_clear()
         .env("PATH", &dir)
         .env("XKB_DEFAULT_LAYOUT", "inherited")
+        .env("XCURSOR_PATH", "inherited")
         .env("XKB_DEFAULT_VARIANT", "inherited")
         .env("XKB_DEFAULT_OPTIONS", "inherited:x")
         .output()

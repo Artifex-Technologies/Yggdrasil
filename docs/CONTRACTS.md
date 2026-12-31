@@ -506,7 +506,7 @@ session runs the switch by itself, so Orca reads the installer).
 What an operating system's greetd config runs for the login screen (package `yggdrasil-lock`,
 `packages/lock/src/greeter_cage.rs`): it takes no arguments, reads the system's keyboard layout
 (`/etc/X11/xorg.conf.d/00-keyboard.conf`, else `/etc/vconsole.conf`, else US) into `XKB_DEFAULT_LAYOUT`, `XKB_DEFAULT_VARIANT`
-and `XKB_DEFAULT_OPTIONS`, and becomes `cage -s -- /usr/bin/yggdrasil-greeter` (cage from PATH), so its exit status is
+and `XKB_DEFAULT_OPTIONS`, puts Yggdrasil's pointer first in `XCURSOR_PATH`, and becomes `cage -s -- /usr/bin/yggdrasil-greeter` (cage from PATH), so its exit status is
 cage's (127 when there is no cage). The login screen gets the same PATH and finds `busctl` and `fc-match` there. Any wrapper
 around it (clearing the console) stays the operating system's ([LOGIN_SCREEN.md](LOGIN_SCREEN.md), "Keyboard layout").
 Used by: Labyrinth OS and LykanOS (`/etc/greetd/config.toml`, and the live medium's `live.toml`).
