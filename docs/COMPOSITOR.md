@@ -487,7 +487,11 @@ same for a full screen X11 window, the kind a Proton game opens.
 Dialogs (YGG-156): a window's dialogs stay in front of it. Raising a window (a click, Alt + Tab, the dock, `activate`) raises
 with it every window whose parent chain reaches it: an X11 window's WM_TRANSIENT_FOR, a Wayland window's xdg parent. The
 keyboard goes to the frontmost dialog that must be answered first: a modal one (`_NET_WM_STATE_MODAL`), or any dialog of a full
-screen window. A Wine or Proton message box over its full screen game was put behind the game by a click on it, and the game,
+screen window or of a window that Wine has disabled. Wine never says that a dialog is modal, but while a window is disabled it takes
+"close" off what may be done to it (`_MOTIF_WM_HINTS`; YGG-398), so its own `_WINE_HWND_STYLE`, which only Valve's Wine writes,
+is not needed. Wine's windows are known by their class: a program's file name (`.exe`, `.tmp`, `.com`, `.scr`), `steam_app_…` or
+`steam_proton`. A tool window that belongs to a disabled one is no helper when no other dialog is there to be answered: it has the
+keyboard as it opens. A Wine or Proton message box over its full screen game was put behind the game by a click on it, and the game,
 which Wine disables while the box is up, looked frozen. Wine's helper windows (a tool window or one that must not be activated,
 which Wine marks skip-taskbar and skip-pager; a 1x1 window; one whose input hint says it takes no keyboard) are drawn, but take
 no keyboard when shown while a window has it, get no window controls and are in neither the dock's window list nor the
@@ -495,11 +499,18 @@ switcher; a click on one still gives it the keyboard. `_NET_ACTIVE_WINDOW` (Wine
 granted to the program that has the keyboard (the request names its active window, or comes from the same `_NET_WM_PID`, unless
 the X server knows the two as different processes: the number a program in a sandbox gives itself is that inside its sandbox);
 from any other the window is marked as wanting attention instead. Proof, in
-`tests/x11.rs`: `a_dialog_stays_in_front_of_its_full_screen_window_and_takes_the_keyboard` and the two tests after it.
+`tests/x11.rs`: `a_dialog_stays_in_front_of_its_full_screen_window_and_takes_the_keyboard` and the four tests after it.
+
+The X input focus stays with the window that has the keyboard (YGG-398). An X11 program can move it without telling the window
+manager. A menu that takes it for itself (dmenu's) keeps it while it is open; when the focus is then left with the root window, with
+nobody or with whatever is under the pointer, it goes back to the window with the keyboard, which had no keys until another window
+was used. That happens after 50 ms, so that a program which closes one menu and opens the next can give it to that one itself. A
+program that takes it away again each time is left alone after three times in a second (`src/x11asked.rs`).
 
 Known limitations: a menu has no grab (a click outside it does not close it, and it does not take the keyboard); a dialog of a
-window that is not full screen takes the keyboard from it only when it says it is modal (Wine's own "disabled" mark on the
-parent, `_WINE_HWND_STYLE`, is not read); the window a workspace shows with the keyboard is the one used last there, which is also the one in front unless a tool raised
+window that is not full screen takes the keyboard from it only when it says it is modal or the window is one that Wine has disabled;
+a disabled Wine window whose message box does not say whose it is still takes the keyboard when clicked; an X11 program that gives
+the X focus to another program's window is not stopped; the window a workspace shows with the keyboard is the one used last there, which is also the one in front unless a tool raised
 another without it; an X11 window cannot ask to stay always on top (`_NET_WM_STATE_ABOVE` is ignored). Not tried headless: real
 games through Proton and XWayland (a full screen X11 window is drawn opaque).
 

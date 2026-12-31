@@ -12,7 +12,8 @@
 //!
 //! A window's dialogs stay in front of it (YGG-156): raising a window raises with it every window whose parent chain reaches it
 //! (an X11 window's WM_TRANSIENT_FOR, a Wayland window's xdg parent), and the keyboard goes to the frontmost dialog that must
-//! be answered first: a modal one (_NET_WM_STATE_MODAL), or any dialog of a full screen window. A Wine or Proton message box
+//! be answered first: a modal one (_NET_WM_STATE_MODAL), or any dialog of a full screen window or of one that Wine says is
+//! disabled. A Wine or Proton message box
 //! (transient for the game, which Wine disables meanwhile) was left behind its full screen game by a click on the game, and the
 //! game looked frozen.
 //!
@@ -254,14 +255,16 @@ impl App {
     }
 
     /// The window that gets the keyboard when `window` is raised: its frontmost dialog that must be answered first (a modal one,
-    /// or any of a full screen window's, but not a tool window that takes no keyboard: `quiet`), else `window` itself.
+    /// or any of a full screen window's or of one its program has disabled, but not a tool window that takes no keyboard, `quiet`, nor
+    /// one that is disabled itself), else `window` itself.
     pub fn keyboard_owner(&self, window: &Window) -> Window {
-        let full = win_has(window, xdg_toplevel::State::Fullscreen);
+        let disabled = |w: &Window| w.x11_surface().is_some_and(crate::xwayland::is_disabled);
+        let first = win_has(window, xdg_toplevel::State::Fullscreen) || disabled(window);
         self.space
             .elements()
             .rev()
-            .filter(|w| *w != window && self.is_dialog_of(w, window))
-            .find(|w| w.x11_surface().is_some_and(|x| !crate::xwayland::is_quiet_window(w) && (x.is_modal() || full)))
+            .filter(|w| *w != window && self.is_dialog_of(w, window) && !disabled(w))
+            .find(|w| w.x11_surface().is_some_and(|x| !crate::xwayland::is_quiet_window(w) && (x.is_modal() || first)))
             .cloned()
             .unwrap_or_else(|| window.clone())
     }
@@ -282,7 +285,7 @@ impl App {
 
     /// The shown window a window belongs to: an X11 window's WM_TRANSIENT_FOR (one of the same XWayland), a Wayland window's
     /// xdg parent.
-    fn parent_window(&self, w: &Window) -> Option<Window> {
+    pub fn parent_window(&self, w: &Window) -> Option<Window> {
         if let Some(x) = w.x11_surface() {
             let id = x.is_transient_for()?;
             return self
