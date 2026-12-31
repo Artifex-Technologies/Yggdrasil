@@ -51,6 +51,7 @@ SIZE=1920x1080
 #                                    start menu, quick settings (its Wi-Fi, sound and the rest: tests/screenshots/panel-fixture.json)
 #                                    or the notification centre open (made-up notifications; Do not disturb on, or a Focus of 25
 #                                    minutes running)
+#   tiled macos|windows              Minos, Settings and Pictures, opened one after the other on a tiling workspace, in that layout
 #   lock [DESIGN]                    the lock screen (its test-auth build), in DESIGN (lock.conf's word) or the one it starts with
 #   term                             Ghostty, Labyrinth OS's terminal (the system's /usr/bin/ghostty), with Labyrinth's look and
 #                                    bash (tests/screenshots/ghostty); fastfetch shows a made-up system (tests/screenshots/fastfetch)
@@ -105,6 +106,8 @@ shots() {
     shot quick-settings-wifi            desktop panel taskbar bottom quick
     shot notification-centre            desktop panel taskbar bottom centre-dnd
     shot notification-centre-left-focus desktop panel taskbar left centre-focus
+    shot tiled                          desktop tiled macos
+    shot tiled-windows                  desktop tiled windows
     shot settings-general               desktop settings general system
     shot settings-accessibility         desktop settings accessibility system
     shot settings-storage               desktop settings storage system
@@ -505,6 +508,24 @@ EOF
                     pause 2 ;;
                 esac ;;
             esac ;;
+        tiled)
+            # as the Tiling switch beside the layout cards writes it
+            echo 'default = tiling' > "$HOME/.config/yggdrasil/workspaces.conf"
+            if [ "$1" = windows ]; then
+                echo 'layout = windows' >> "$HOME/.config/yggdrasil/panel.conf"
+                for i in $(seq 100); do ctl layers | grep -q yggdrasil-taskbar && break; pause 0.1; done
+            fi
+            pause 2
+            local n=0
+            app=()
+            for i in "minos|$HOME/Pictures" "yggdrasil-settings|appearance" "yggdrasil-pictures|$HOME/Pictures/Morning lake.png"; do
+                env YGGDRASIL_SETTINGS_FIXTURE="$fixtures/system.json" "$target/debug/${i%%|*}" "${i#*|}" > "$work/$name-$n.log" 2>&1 &
+                app+=($!)
+                n=$((n + 1))
+                for _ in $(seq 300); do [ "$(ctl windows | wc -l)" = $n ] && break; pause 0.1; done
+                pause 1
+            done
+            [ "$(ctl windows | wc -l)" = 3 ] || { echo "screenshots: $name: not three windows"; tail -20 "$work/$name"-*.log; return 1; } ;;
         lock)
             # only the test-auth build checks the password against this variable (any other asks PAM): refuse anything else
             grep -qa YGGDRASIL_LOCK_TEST_PASSWORD "$target/test-auth/debug/yggdrasil-lock" || { echo "not a test-auth lock" >&2; return 1; }
@@ -568,6 +589,13 @@ EOF
                 for i in $(seq 100); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
                 pause 1
             fi ;;
+        tiled)
+            kill "${app[@]}" 2>/dev/null; wait "${app[@]}" 2>/dev/null || true
+            for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done
+            rm -f "$HOME/.config/yggdrasil/workspaces.conf"
+            [ "$what" = macos ] || sed -i '/^layout =/d' "$HOME/.config/yggdrasil/panel.conf"
+            for i in $(seq 100); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
+            pause 1 ;;
         panel)
             case "$what" in
             start) panel_call ToggleStart ;;

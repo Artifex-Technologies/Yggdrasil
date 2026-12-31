@@ -441,10 +441,13 @@ code (`check_dock_peek`, `add_autohide_edge`): the dock reserves no room, so a m
 (or its side, for a left or right dock) and the tiles of a tiling workspace grow with it. A strip one pixel thick along the
 edge (`yggdrasil-dock-edge`) takes the pointer arriving there and brings the dock out over the windows, which stay as they
 are; it goes 0.4 s after the pointer has left its reach (the dock's thickness, its distance from the edge and 24 px), and a menu
-or window list it opened keeps it out. While it is away nothing ticks: the strip waits for the pointer. Over a full-screen
+or window list it opened keeps it out. It slides out and back in a fifth of a second (`glide.rs`): only its surface's distance from
+the edge changes, a step for each picture of the screen, and nothing is drawn anew. A pointer that comes back while it goes turns
+it round where it is. With Reduce motion or in calm mode it is there, or gone, at once. While it is away nothing ticks: the strip waits for the pointer. Over a full-screen
 window it comes back the old way, by the pointer pushed against the edge. `the_dock_auto_hides_and_the_tiles_follow`
 (`packages/compositor/tests/apps.rs`) checks it on the headless compositor: the free room, the strip, the dock out and away
-again, the tile's size, and no wake-ups while it is hidden.
+again, the tile's size, and no wake-ups while it is hidden; `what_hides_slides_out_and_back` and `a_dock_on_its_way_back_turns_round`
+(`tests/apps/dock.rs`) check the slide on every edge of the dock and the taskbar, with and without motion.
 
 ## The Windows-style layout: the taskbar, quick settings and the notification centre
 
@@ -491,8 +494,8 @@ size.
   at (the screen cut along its diagonals, as Windows decides), and on release the taskbar moves there. The edge and the lock are
   written to panel.conf.
 - **Auto-hide** (`taskbar_autohide`): the taskbar reserves nothing (windows fill the screen) and stays away; a strip one pixel
-  thick along its edge takes the pointer arriving there and brings it out over the windows. It goes 0.4 s after the pointer has
-  left its reach (its thickness and 24 px), and a menu or card it opened keeps it out; the start menu or the notification centre opened
+  thick along its edge takes the pointer arriving there and brings it out over the windows. It slides out and back as the
+  dock does. It goes 0.4 s after the pointer has left its reach (its thickness and 24 px), and a menu or card it opened keeps it out; the start menu or the notification centre opened
   by a key brings it out with them. This is the dock's way back over a full-screen window (`check_dock_peek` in the panel, the same
   code): the pointer is looked at, every 100 ms through the compositor, only while the taskbar is out. While it is away nothing
   ticks: the strip waits for the pointer.
