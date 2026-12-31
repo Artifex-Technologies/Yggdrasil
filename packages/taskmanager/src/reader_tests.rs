@@ -584,6 +584,15 @@ fn a_connection_leads_to_its_program() {
     w.press(Key::Enter);
     assert_eq!((w.app.tab, w.app.sel_pid, w.at()), (Tab::Details, Some(101), "paint-help (101)".into()));
 
+    // an open port's
+    let mut w = open(Tab::Connections);
+    let port = w.app.shared.data.lock().unwrap().links.as_ref().unwrap()[2];
+    w.app.sel_link = Some(port.id());
+    w.rest();
+    w.tab_to("Go to details");
+    w.press(Key::Enter);
+    assert_eq!((w.app.tab, w.app.sel_pid), (Tab::Details, Some(230)));
+
     // another account's: Linux does not say which program it is
     let mut w = open(Tab::Connections);
     let foreign = w.app.shared.data.lock().unwrap().links.as_ref().unwrap()[3];
@@ -625,6 +634,17 @@ fn a_closed_connection_leaves_the_keyboard_in_its_place() {
     w.rest();
     assert_eq!(with_keyboard(&w), line(1031));
     assert!(!w.app.sel_shown);
+}
+
+/// The (i) beside the chosen program's name.
+#[test]
+fn the_pane_opens_the_properties() {
+    let mut w = open(Tab::Processes);
+    w.app.sel_pid = Some(100);
+    w.rest();
+    w.tab_to("Properties");
+    w.press(Key::Enter);
+    assert_eq!(w.app.props, Some(100));
 }
 
 /// Before the first look, and where Linux gives no list, the page says so.

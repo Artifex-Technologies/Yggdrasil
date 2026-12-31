@@ -349,12 +349,17 @@ impl App {
             let info = self.apps.find_for(&g.class, &first.exe);
             let names: Vec<&str> = info.map(|i| i.icon.as_str()).into_iter().chain(["application-x-executable"]).collect();
             sysicon::paint_app(ui.painter(), r, &names);
+            let room = ui.available_width() - 24.0 - ui.spacing().item_spacing.x;
             ui.vertical(|ui| {
+                ui.set_width(room);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(egui::Label::new(RichText::new(&g.name).size(16.0).strong()).truncate());
                 let many = if g.pids.len() > 1 { format!("{} processes, first ", g.pids.len()) } else { String::new() };
                 ui.add(egui::Label::new(RichText::new(format!("{many}PID {}", g.root)).size(12.0).color(pal.dim)).truncate());
             });
+            if widgets::icon_button(ui, pal, widgets::Glyph::Info, "Properties", "Properties").clicked() {
+                self.props = Some(g.root);
+            }
         });
         ui.add_space(10.0);
         let of = |a: u64, b: u64| (a as f64 / b.max(1) as f64) as f32;
@@ -376,7 +381,7 @@ impl App {
         // (their ids do not depend on how many parts stand above: a program that takes up the graphics card would take the keyboard
         // from them)
         ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("pane-actions")), |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
             let half = vec2((ui.available_width() - 8.0) / 2.0, 30.0);
             let button = |ui: &mut egui::Ui, label: &str, color: Color32| {
                 let words = egui::Button::new(RichText::new(label).color(color));
@@ -397,16 +402,6 @@ impl App {
                 };
                 if button(ui, label, pal.text).clicked() {
                     acts.push(Act::Signal { pids: g.pids.clone(), sig, what: format!("{what} {}", g.name) });
-                }
-            });
-            ui.horizontal(|ui| {
-                if button(ui, "Properties", pal.text).clicked() {
-                    self.props = Some(g.root);
-                }
-                if let Some(w) = g.windows.first() {
-                    if button(ui, "Bring to front", pal.text).clicked() {
-                        acts.push(Act::Focus(w.address.clone()));
-                    }
                 }
             });
         });
@@ -446,7 +441,7 @@ impl App {
                 }
             }
             if self.tab == Tab::Connections && ui.add_enabled(self.sel_shown, button("Go to details")).clicked() {
-                let link = data.links.iter().flatten().find(|l| Some(l.inode) == self.sel_link);
+                let link = data.links.iter().flatten().find(|l| Some(l.id()) == self.sel_link);
                 if let Some(pid) = link.and_then(|l| l.pid) {
                     self.show_in_details(ui.ctx(), pid);
                 }
