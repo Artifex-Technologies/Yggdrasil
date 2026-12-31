@@ -43,12 +43,24 @@ running, and Lutris open on its library, do not count.
 gamescope counts whenever it runs. A whole session inside gamescope (a console-style edition) would keep every chore waiting;
 such an edition should rely on Steam's reaper instead.
 
+## An untrusted Wi-Fi network
+
+A chore whose drop-in asks `no-game --network %n` also waits on a Wi-Fi network that Heimdall calls untrusted, while internet
+traffic would leave over that network itself (no VPN, no cable, no phone); why, and which chores: [docs/GAME_TIME.md](../../docs/GAME_TIME.md).
+
+- What the network is comes from Heimdall's `/run/heimdall-wifi-guard/state.json`; without that file nothing waits. Only when it
+  says "untrusted" is `ip route get` asked, twice, which interface traffic would use. It sends nothing.
+- Since when a chore has been waiting is an empty file's date in `/var/lib/yggdrasil-gametime/since/` (an account's:
+  `~/.local/state/yggdrasil-gametime/since/`), kept across restarts. After a day the chore runs anyway, and its next wait is a new one.
+- `network = run` in `/etc/yggdrasil/gametime.conf` switches it off.
+
 ## Commands
 
     yggdrasil-gametime status                is a game running, and why; what waits. Exit 0: a game, 1: none
-    yggdrasil-gametime status --json         the same for programs: {"game", "reason", "kind", "pid", "detail", "waiting"}
+    yggdrasil-gametime status --json         the same for programs: {"game", "reason", "kind", "pid", "detail",
+                                             "untrusted_network", "waiting"}
     yggdrasil-gametime status --proc DIR     the same against a saved /proc tree (tests/fixtures/steam, …)
-    yggdrasil-gametime no-game UNIT          for ExecCondition= (see above)
+    yggdrasil-gametime no-game [--network] UNIT   for ExecCondition= (see above)
     yggdrasil-gametime catch-up [--user|--system]
 
 ## Virus definitions
@@ -64,4 +76,5 @@ Heimdall's held files) keeps running in games. Only the download of new definiti
 
 `cargo test`: the rules on command lines, fixture `/proc` trees in `tests/fixtures` (made by `tests/make-fixtures.sh`: Steam
 running a game with a shell asking pgrep about it first, gamescope after a grep for it, Lutris, only mentions, an idle
-desktop), our own process, zombies, the list, and the JSON.
+desktop), our own process, zombies, the list, and the JSON. `tests/network.rs` runs the program in a box with a network of its own
+(bwrap): home, trusted and untrusted, two kinds of VPN, and the day's limit.

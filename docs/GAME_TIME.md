@@ -31,6 +31,25 @@ it within 5 minutes of the game ending. Nothing stays running.
 | the look at how full the drives are | the panel | the free space of each drive, every 10 minutes ([NOTIFICATIONS.md](NOTIFICATIONS.md), "When a drive is nearly full") | no pop-up over a game and nothing read for it; the panel looks through /proc itself, as above, and 10 minutes later again |
 | what an update left to do | the panel | the question about the restart, and the operating system's note ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update") | no pop-up over a game; the restart itself can wait, and so can a repair. Only when there is something to say does the panel look through /proc, as above, and every 5 minutes again while it waits |
 
+## On an untrusted Wi-Fi network
+
+A computer that fetches its updates tells whoever runs the network which system it is, when it is on and what it lacks. So on a
+Wi-Fi network that Heimdall calls untrusted (every one I have not said I trust), and while no VPN is up, the chores of the table
+above that download wait as they do for a game: the virus definitions, Heimdall's lists and its DNS block list, the Arch
+packagers' keys, and the building and publishing of packages. They start within 5 minutes of a better network or a VPN.
+
+- **A day at most.** A laptop that only ever sees cafés and hotels still needs its virus definitions, so each chore runs once it
+  has waited for a day, and then waits anew.
+- **Any VPN counts**, not only Heimdall's: what matters is that internet traffic does not leave over that Wi-Fi network itself.
+  A cable or a phone that carries the traffic counts the same way.
+- **What never waits for this:** the weather, its warnings and Boreas (a storm on the way matters most when I am out), and
+  whatever I start myself. A cloud drive in Files is something I use, not a chore, so it stays connected. Agora looks for
+  updates only when I open it.
+- **A wired network** is never a reason to wait: Heimdall calls each one untrusted until I make it home, and most are home.
+
+`yggdrasil-gametime status` says "Updates are waiting: untrusted network, no VPN" while it is so. `network = run` in
+`/etc/yggdrasil/gametime.conf` switches it off; without Heimdall nothing waits for a network.
+
 ## What leaves the graphics card
 
 The assistant's models stay on the graphics card for some minutes after a question (Sarina's take 6 to 7 GB), and a game that
@@ -64,5 +83,7 @@ A drop-in `/etc/systemd/system/UNIT.d/gametime.conf` (or `/etc/systemd/user/…`
 
     [Service]
     ExecCondition=+/usr/bin/yggdrasil-gametime no-game %n
+
+With `no-game --network %n` it waits on an untrusted network as well: for a chore that downloads by itself.
 
 Only for a chore whose run can be late. Never for something that protects the computer while I play.
