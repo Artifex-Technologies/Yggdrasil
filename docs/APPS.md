@@ -98,6 +98,8 @@ The lock screen and the login screen, each with selectable designs, the on-scree
 
 ![The lock screen (the Split design)](../assets/screenshots/lock-screen.png)
 
+![The login screen (the Split design)](../assets/screenshots/login-screen.png)
+
 ## Installer
 
 Installs the operating system from its live medium; every page with a picture: [INSTALLER.md](INSTALLER.md#walkthrough).
@@ -110,14 +112,18 @@ Installs the operating system from its live medium; every page with a picture: [
   shows its title, artist and album in the place of the picture. A title too long for the top bar scrolls slowly (it stops
   under the pointer; with reduce motion it ends in "…" and its tooltip has the whole title). Keys:
   [keys/player.md](keys/player.md).
+  ![The video player, paused](../assets/screenshots/player.png)
 - **Picture Viewer** (`yggdrasil-pictures`): PNG, JPEG, HEIC (the photos of an iPhone), AVIF, GIF, WebP, JPEG XL, SVG, TIFF, BMP,
   ICO, TGA, QOI and PNM pictures, one after another from their folder, turned as the camera held them and in their own colors. A
   picture is untrusted: each one is read by a process of its own that can do nothing but hand the pixels over (no file, no
   network, no other program; a damaged picture can only end that process). Keys: [keys/pictures.md](keys/pictures.md).
   ![The Picture Viewer](../assets/screenshots/pictures.png)
 - **Clipboard** (`yggdrasil-clipboard`, Win + V): clipboard history and snippets: [keys/clipboard.md](keys/clipboard.md).
+  ![The clipboard history](../assets/screenshots/clipboard.png)
 - **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:
   [keys/colorpicker.md](keys/colorpicker.md).
+  ![The colour picker over a picture, the pixels under the pointer enlarged](../assets/screenshots/colour-picker.png)
 - **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, Bluetooth pairing, and the box of a
   restart that waits for an update. What was typed for another window as the box opened does not land in it: its field takes keys
   once none came for 0.7 seconds, and says so. Escape and Cancel work at once.
+  ![The password box, asked by an installation in Agora](../assets/screenshots/password-box.png)

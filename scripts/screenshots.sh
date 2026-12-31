@@ -30,7 +30,8 @@
 # YGG_SHOT_FONTS=DIR adds the font files in DIR (the account's own fonts inside), for the Font pages' pictures on a computer
 # that does not have the fonts to choose from installed (Labyrinth's font packages, unpacked).
 #
-# Needs bwrap (bubblewrap), dbus-daemon and busctl, and for the fastfetch picture ghostty and fastfetch. In CI (CI=true,
+# Needs bwrap (bubblewrap), dbus-daemon and busctl; for the fastfetch picture ghostty and fastfetch, for the player VLC's plugins,
+# for the clipboard wl-clipboard, for the colour picker grim. In CI (CI=true,
 # already a throw-away container) it runs without bwrap.
 set -euo pipefail
 
@@ -53,6 +54,11 @@ SIZE=1920x1080
 #                                    minutes running)
 #   tiled macos|windows              Minos, Settings and Pictures, opened one after the other on a tiling workspace, in that layout
 #   lock [DESIGN]                    the lock screen (its test-auth build), in DESIGN (lock.conf's word) or the one it starts with
+#   greeter [DESIGN]                 the login screen, as the whole screen
+#   player                           the video player with a film of this repository's (tests/screenshots/films)
+#   clipboard                        the clipboard's window, after a few made-up copies
+#   colorpicker                      the colour picker over a picture in the Picture Viewer
+#   password                         the password box, asked by a made-up installation in Agora
 #   term                             Ghostty, Labyrinth OS's terminal (the system's /usr/bin/ghostty), with Labyrinth's look and
 #                                    bash (tests/screenshots/ghostty); fastfetch shows a made-up system (tests/screenshots/fastfetch)
 # and what to do in the window before the picture, ";" between the steps: `tap X Y` (a click there), `wait S` (seconds), `window X Y
@@ -97,6 +103,11 @@ declare -A ACTIONS=(
     [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 794; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
     [quick-settings-wifi]="tap 1649 750; wait 2"
+    [login-screen]="wait 5"
+    [player]="key Right; key Right; key Right; key space; wait 1; pointer 960 500; pointer-move 10 10"
+    [clipboard]="pointer 300 900; wait 1"
+    [colour-picker]="pointer 1101 400; pointer-move 14 10; wait 1"
+    [password-box]="wait 1; type example"
     [fastfetch]="wait 2; type fastfetch; key return; wait 3"
 )
 shots() {
@@ -248,6 +259,11 @@ shots() {
     shot installer-extras               desktop app yggdrasil-installer --demo extras
     shot lock-screen                    desktop lock
     shot lock-screen-mist               desktop lock mist
+    shot login-screen                   desktop greeter split
+    shot player                         desktop player
+    shot clipboard                      desktop clipboard
+    shot colour-picker                  desktop colorpicker
+    shot password-box                   desktop password
     shot fastfetch                      desktop term
     # last: the Agents pill stays in the bar once its made-up agents are written
     shot agents                         desktop panel plain
@@ -286,7 +302,8 @@ outside() {
         for p in compositor panel liki; do (cd "$repo/packages/$p" && cargo build --locked); done
     elif [ $build = 1 ]; then
         local p features
-        for p in compositor panel settings minos taskmanager events market calculator pictures installer lock agent-usage sarina liki; do
+        for p in compositor panel settings minos taskmanager events market calculator pictures installer lock agent-usage sarina liki player clipboard \
+            colorpicker polkit; do
             # Sarina's window has its stand-in host (--demo) only with the demo feature
             if [ "$p" = sarina ]; then features=(--features demo); else features=(); fi
             (cd "$repo/packages/$p" && cargo build --locked "${features[@]}")
@@ -542,6 +559,44 @@ EOF
             [ -z "$what" ] || echo "design = $what" > "$HOME/.config/yggdrasil/lock.conf"
             YGGDRASIL_LOCK_TEST_PASSWORD=example "$target/test-auth/debug/yggdrasil-lock" > "$work/$name.log" 2>&1 &
             app=$! ;;
+        greeter)
+            # as on the login screen: no home folder of an account, no greeter.conf of this computer
+            printf 'design = %s\n' "$1" > "$work/greeter.conf"
+            env GREETER_CONF="$work/greeter.conf" YGGDRASIL_GREETER_USERS="example:Example User" \
+                "$target/debug/yggdrasil-greeter" > "$work/$name.log" 2>&1 &
+            app=$! ;;
+        player)
+            "$target/debug/yggdrasil-player" "$data/films/Evening hills.mp4" > "$work/$name.log" 2>&1 &
+            app=$! ;;
+        clipboard)
+            "$target/debug/yggdrasil-clipboard" daemon > "$work/$name-daemon.log" 2>&1 &
+            local daemon=$!
+            pause 2
+            for i in "Rain from 4 pm, take an umbrella" "https://artifextech.sh" "cargo build --locked" "Dentist, Tuesday at 3 pm"; do
+                /usr/bin/wl-copy -- "$i"
+                pause 1
+            done
+            "$target/debug/yggdrasil-clipboard" > "$work/$name.log" 2>&1 &
+            app=$! ;;
+        colorpicker)
+            "$target/debug/yggdrasil-pictures" "$HOME/Pictures/Evening hills.png" > "$work/$name-picture.log" 2>&1 &
+            local below=$!
+            for i in $(seq 300); do [ -n "$(ctl windows)" ] && break; pause 0.1; done
+            pause 3
+            "$target/debug/yggdrasil-colorpicker" > "$work/$name.log" 2>&1 &
+            app=$!
+            for i in $(seq 100); do ctl layers | grep -q yggdrasil-colorpicker && break; pause 0.1; done
+            ctl layers | grep -q yggdrasil-colorpicker || { echo "screenshots: $name did not open:"; tail -20 "$work/$name.log"; return 1; } ;;
+        password)
+            # what the agent tells the box for Agora's helper (packages/polkit/src/agent.rs); its input stays open
+            mkfifo "$work/$name.in"
+            local ask
+            exec {ask}<> "$work/$name.in"
+            "$target/debug/yggdrasil-polkit" --dialog <&"$ask" > "$work/$name.log" 2>&1 &
+            app=$!
+            printf '%s\n' '{"t":"begin","kind":"admin","message":"Authentication is required to install, remove or update software","action_id":"org.yggdrasil.agora.packages","user":"example","program":"/usr/lib/agora/pkg-root","command_line":"/usr/lib/agora/pkg-root 1000 pacman -S -- inkscape"}' \
+                '{"t":"prompt","text":"Password: ","echo":false}' >&"$ask"
+            exec {ask}>&- ;;
         term)
             # Labyrinth's Ghostty (its GTK settings: the dark style, the window buttons at the left) and fastfetch, whose
             # config finds the logo in the account's folder; bash's prompt is the account's .bashrc (Arch's /etc/skel/.bashrc)
@@ -553,7 +608,8 @@ EOF
             /usr/bin/ghostty > "$work/$name.log" 2>&1 &
             app=$! ;;
         esac
-        if [ "$kind" = settings ] || [ "$kind" = app ] || [ "$kind" = agora ] || [ "$kind" = term ]; then
+        if [ "$kind" = settings ] || [ "$kind" = app ] || [ "$kind" = agora ] || [ "$kind" = term ] ||
+            [[ $kind =~ ^(greeter|player|clipboard|password)$ ]]; then
             for i in $(seq 300); do [ -n "$(ctl windows)" ] && break; kill -0 "$app" 2>/dev/null || break; pause 0.1; done
             [ -n "$(ctl windows)" ] || { echo "screenshots: $name opened no window:"; tail -20 "$work/$name.log"; return 1; }
         elif [ "$kind" = lock ]; then
@@ -591,7 +647,9 @@ EOF
             wait "$app" 2>/dev/null || true
             rm -f "$HOME/.config/yggdrasil/lock.conf"
             [ "$(ctl lock | head -1)" = unlocked ] || { echo "screenshots: the lock screen did not unlock" >&2; return 1; } ;;
-        settings | app | agora | term)
+        settings | app | agora | term | greeter | player | clipboard | colorpicker | password)
+            [ "$kind" != clipboard ] || kill "$daemon" 2>/dev/null
+            [ "$kind" != colorpicker ] || kill "$below" 2>/dev/null
             kill "$app" 2>/dev/null; wait "$app" 2>/dev/null || true
             for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done
             if [[ $name == *-windows* ]]; then
