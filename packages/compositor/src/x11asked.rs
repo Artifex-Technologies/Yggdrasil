@@ -23,6 +23,10 @@
 //! icon its theme does not have. The first window of a class gives it; it is read when the window is shown and again when its
 //! title changes (a program that sets its icon after its window shows).
 //!
+//! It also asks the X server which process each window's program is (the X-Resource extension: who opened the connection, by the
+//! number it has out here). What a window says of itself, `_NET_WM_PID`, is the number inside the program's own sandbox, which out here
+//! is nobody or somebody else, and can be anything a program likes (YGG-787).
+//!
 //! It also keeps ICCCM's WM_STATE in step with minimizing: Iconic when a window is minimized, Normal when it is shown again,
 //! sent at once. Wine watches it: a game that minimized itself (old DirectX 9 games do when they lose the focus) is restored
 //! only when WM_STATE goes back to Normal. Smithay 0.7 wrote it only when a window was mapped or unmapped, so Wine kept the
@@ -34,14 +38,16 @@
 //! connection (its _NET_WM_STATE change) before it queues its WM_STATE, and runs before this job is sent, so an older Iconic
 //! of Smithay's is always out before a newer Normal of ours, and the last value written is the newest on both.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use x11rb::connection::Connection;
+use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, EventMask, InputFocus, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -52,7 +58,14 @@ enum Job {
     Activate(u32),
     /// WM_STATE: Iconic (minimized) or Normal
     Iconic(u32, bool),
+    /// this window is shown: its program's process is asked for
+    Shown(u32),
+    /// it is not there any more
+    Gone(u32),
 }
+
+/// The processes of the windows that are shown, by window.
+type Pids = Arc<Mutex<HashMap<u32, u32>>>;
 
 /// Where the compositor leaves jobs for the thread.
 struct Outbox<T> {
@@ -159,6 +172,7 @@ pub struct Reader {
     out: Outbox<Job>,
     /// the X11 window that has the keyboard now (0: none), set before the X focus moves on either connection
     keyboard: Arc<AtomicU32>,
+    pids: Pids,
 }
 
 impl Reader {
@@ -168,6 +182,8 @@ impl Reader {
         let (out, inbox) = mailbox::<Job>().ok()?;
         let keyboard = Arc::new(AtomicU32::new(0));
         let has_keyboard = keyboard.clone();
+        let pids = Pids::default();
+        let found = pids.clone();
         std::thread::Builder::new()
             .name("x11-asked".into())
             .spawn(move || {
@@ -265,6 +281,17 @@ impl Reader {
                                 let _ = conn.change_property32(PropMode::REPLACE, w, wm_state_atom, wm_state_atom, &wm_state(iconic));
                                 let _ = conn.flush();
                             }
+                            Job::Shown(w) => {
+                                let spec = ClientIdSpec { client: w, mask: ClientIdMask::LOCAL_CLIENT_PID };
+                                let said = conn.res_query_client_ids(&[spec]).ok().and_then(|c| c.reply().ok());
+                                let pid = said.and_then(|r| r.ids.iter().find_map(|id| id.value.first().copied())).filter(|pid| *pid > 0);
+                                if let Some(pid) = pid {
+                                    found.lock().unwrap_or_else(PoisonError::into_inner).insert(w, pid);
+                                }
+                            }
+                            Job::Gone(w) => {
+                                found.lock().unwrap_or_else(PoisonError::into_inner).remove(&w);
+                            }
                         }
                     }
                     // events a reply brought in, before sleeping
@@ -284,7 +311,22 @@ impl Reader {
                 }
             })
             .ok()?;
-        Some(Reader { out, keyboard })
+        Some(Reader { out, keyboard, pids })
+    }
+
+    /// This window is shown now: `pid` knows its process soon.
+    pub fn shown(&self, window: u32) {
+        self.out.send(Job::Shown(window));
+    }
+
+    /// This window is not there any more (after `shown`, so in this order for the thread too).
+    pub fn gone(&self, window: u32) {
+        self.out.send(Job::Gone(window));
+    }
+
+    /// The process that this window's program is, as the X server knows it; None while it has not said.
+    pub fn pid(&self, window: u32) -> Option<u32> {
+        self.pids.lock().unwrap_or_else(PoisonError::into_inner).get(&window).copied()
     }
 
     /// Keep this window's own icon for its class (`class`), unless the class has one already.

@@ -230,6 +230,12 @@ fn restart_normally_restarts_once_the_session_has_ended() {
     assert_eq!(w.run(&["session"]), 0);
     assert_eq!(w.log("power"), ["reboot"]);
     assert_eq!(w.log("nmcli").last().map(String::as_str), Some("networking on"), "the network is back on before the restart");
+    // also when the desktop ended badly within its first seconds: no second one, which would restart whenever it ends
+    let w = World::new("reboot-early", true);
+    w.write("plan-after", "reboot\n");
+    w.write("plan-codes", "1\n");
+    assert_eq!(w.run(&["session"]), 0);
+    assert_eq!((w.log("compositor").len(), w.log("power")), (1, vec!["reboot".to_string()]));
 }
 
 #[test]

@@ -8,6 +8,9 @@
 //! what an update left that has to be repaired before this computer starts again. Then a box says so, and it goes on by itself
 //! once nothing is in the way (`Call::wait`). The box's button goes past exactly what the box names, and nothing else.
 //! logind alone says what holds: one that does not answer ends no wait for an update, only the button does.
+//!
+//! A compositor that does not answer (it hangs, or the computer is very busy) says nothing of its windows, so nothing ends then
+//! either: what it was told would be done once it goes on, with programs open that nobody asked.
 
 use std::io::{BufRead, Write};
 use std::os::unix::process::CommandExt;
@@ -421,7 +424,7 @@ impl Call {
                     Err(RecvTimeoutError::Disconnected)
                 }
             };
-            if self.turn.over() || Desk::detect().is_none() {
+            if self.turn.over() || Desk::detect().is_none() || yggdrasil_wm::ended() {
                 return None;
             }
             let mut pressed = false;
@@ -528,26 +531,81 @@ fn allowed(what: &str, turn: &Turn) -> Option<bool> {
     Some(true)
 }
 
-/// Asks every window to close and gives them time for it. Where one stays, the call ends here: the screen is locked.
-fn close_windows(desk: &Desk, what: &str, turn: &Turn) {
-    for w in desk.windows() {
-        desk.close_window(&w.id);
+/// Tells the session's start what to do once the compositor has ended (packages/session): "reboot" or "poweroff" in this file,
+/// nothing for a log-out. Only when nothing is left to ask: in a session that goes on, it would be done whenever that ends.
+fn order(what: &str) -> std::io::Result<()> {
+    let file = runtime_dir().join("yggdrasil-after-session");
+    match (what, std::fs::remove_file(&file)) {
+        ("logout", Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        ("logout", _) => Ok(()),
+        _ => std::fs::write(&file, format!("{what}\n")),
     }
-    for _ in 0..40 {
+}
+
+/// How long the windows get to close once they were asked, and how long a compositor may be silent.
+const CLOSING: Duration = Duration::from_secs(10);
+
+/// Asks every window to close and gives them time for it. Where one stays, or the compositor does not say whether one does, the
+/// call ends here: the screen is locked.
+fn close_windows(desk: &Desk, what: &str, turn: &Turn) {
+    // the windows that are still to be asked, once the compositor has told of them
+    let mut ask = None::<Vec<String>>;
+    let mut until = Instant::now() + CLOSING;
+    let left = loop {
         if turn.over() {
             std::process::exit(1); // something else was chosen while the windows closed
         }
-        if desk.windows().is_empty() {
-            break;
+        let open = desk.try_windows();
+        match &open {
+            Some(open) if open.is_empty() => {
+                return journal(&format!("{what}: every window closed"));
+            }
+            Some(open) => {
+                let ask = ask.get_or_insert_with(|| open.iter().map(|w| w.id.clone()).collect());
+                ask.retain(|id| open.iter().any(|w| w.id == *id));
+                // (one that is not taken: that one and the others at the next look)
+                let asked = ask.iter().take_while(|id| desk.close_window(id)).count();
+                if asked > 0 {
+                    ask.drain(..asked);
+                    until = Instant::now() + CLOSING;
+                }
+            }
+            None if yggdrasil_wm::ended() => {
+                // no window is left to ask. The session's start reads the order in a moment, and this program ends with the panel:
+                // too late, and the login screen comes, with its own Restart and Shut down.
+                let _ = order(what);
+                journal(&format!("{what}: the compositor has ended by itself"));
+                std::process::exit(0);
+            }
+            None => {}
+        }
+        if Instant::now() >= until {
+            break open;
         }
         std::thread::sleep(Duration::from_millis(250));
+    };
+    if turn.over() {
+        std::process::exit(1);
     }
-    let left = names(&desk.windows());
-    if left.is_empty() {
-        return journal(&format!("{what}: every window closed"));
-    }
-    journal(&format!("{what} stopped: still open: {left}"));
-    let text = format!("{left} did not close (it may be asking whether to save). The screen was locked instead; close it, then try again.");
+    let (why, text) = match left {
+        Some(left) => {
+            let left = names(&left);
+            let text = "did not close (it may be asking whether to save). The screen was locked instead; close it, then try again.";
+            (format!("still open: {left}"), format!("{left} {text}"))
+        }
+        None => {
+            let (command, does) = match what {
+                "poweroff" => ("systemctl poweroff", "shuts the computer down"),
+                _ => ("systemctl reboot", "restarts the computer"),
+            };
+            let text = format!(
+                "The desktop does not answer, so it is not known whether a program has something to save. Nothing was ended, and the \
+                 screen locks. Try again in a moment. If that does not help, {command} in a terminal {does} without asking the programs."
+            );
+            ("the compositor does not answer".into(), text)
+        }
+    };
+    journal(&format!("{what} stopped: {why}"));
     run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "Still signed in", &text]);
     run("loginctl", &["lock-session"]);
     std::process::exit(1);
@@ -577,10 +635,11 @@ fn main() {
             if what != "hibernate" {
                 close_windows(desk, &what, &call.turn);
             }
+            let last = call.last_look(go);
             if call.turn.over() {
                 std::process::exit(1); // something else was chosen while the windows closed
             }
-            if let Some(go) = call.last_look(go) {
+            if let Some(go) = last {
                 return go;
             }
         }
@@ -595,11 +654,19 @@ fn main() {
         }
         return;
     }
-    // the compositor ends first, cleanly; the session's start then restarts or shuts down (it reads what to do from this file)
-    if what != "logout" && std::fs::write(runtime_dir().join("yggdrasil-after-session"), format!("{what}\n")).is_err() {
-        systemctl(&what, false); // from here, since that file cannot be written (a full folder)
+    let Some(desk) = desk else {
+        eprintln!("yggdrasil-logout: Yggdrasil's desktop does not run here");
+        std::process::exit(1);
+    };
+    // the compositor ends first, cleanly; the session's start then restarts or shuts down
+    if order(&what).is_err() && what != "logout" {
+        systemctl(&what, false); // from here, since the session's start would not hear of it (a full folder)
     }
-    std::process::exit(if desk.is_some_and(|d| d.exit()) { 0 } else { 1 });
+    if !desk.exit() {
+        // (it hangs, with every window closed: it ends when it goes on)
+        journal(&format!("{what}: the compositor did not say that it ends"));
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
