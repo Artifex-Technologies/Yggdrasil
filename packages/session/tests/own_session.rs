@@ -208,8 +208,8 @@ fn a_restart_that_an_update_holds_up_happens_when_the_update_is_done() {
     done.join().unwrap();
     assert_eq!(code, 0);
     assert_eq!(w.log("power"), ["reboot", "reboot"], "refused, waited for without asking again and again, and then done");
-    assert_eq!(w.journal("waits"), ["-t yggdrasil-compositor-session echo reboot waits: Programs are being updated. 61 of 290 are done."]);
-    assert!(shown.contains("Programs are being updated. 61 of 290 are done. The computer restarts when it is done."), "{shown}");
+    assert_eq!(w.journal("waits"), ["-t yggdrasil-compositor-session echo reboot waits: Updates in progress. 61 of 290 are done."]);
+    assert!(shown.contains("Updates in progress. 61 of 290 are done. The computer restarts when it is done."), "{shown}");
 }
 
 /// logind says nothing for a while in the middle of the update (it hangs, or the disk is too busy for busctl), or what comes is cut
@@ -345,7 +345,7 @@ fn an_update_that_broke_off_is_not_followed_by_a_restart() {
     let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
     done.join().unwrap();
     assert_eq!((code, w.log("power").len()), (0, 1), "{shown}");
-    assert!(shown.contains("Programs are being updated. The computer restarts when it is done."), "{shown}");
+    assert!(shown.contains("Updates in progress. The computer restarts when it is done."), "{shown}");
     let words = "This computer may not start again. The last update did not finish what linux starts with.";
     assert!(
         shown.contains(&format!(

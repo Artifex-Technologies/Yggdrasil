@@ -488,7 +488,7 @@ mod tests {
     fn a_hold_is_told_and_nothing_is_asked() {
         let t = Instant::now();
         let mut c = restart(Answer::Held(vec![update(61)]), t);
-        assert_eq!((c.asking(), title(&c)), (None, Some("Programs are being updated")));
+        assert_eq!((c.asking(), title(&c)), (None, Some("Updates in progress")));
         assert_eq!(c.press(Act::Reboot, t + ms(399)), Step::Nothing, "a double-click");
         // the button again: the numbers of now
         assert_eq!(c.press(Act::Reboot, t + ms(400)), Step::Look);
@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn why_it_was_refused_is_told_unless_something_else_is_open() {
         let t = Instant::now();
-        let why = || "Programs are being updated.".to_string();
+        let why = || "Updates in progress.".to_string();
         let mut c = restart(Answer::Free, t);
         assert_eq!(c.press(Act::Reboot, t + ms(1000)), Step::Go);
         assert!(c.refused(Act::Reboot, why()));
@@ -606,11 +606,11 @@ mod tests {
         };
         assert_eq!(
             text(Act::PowerOff, &[update(290)]),
-            "Programs are being updated|The last steps are left. The computer can shut down once it is done."
+            "Updates in progress|The last steps are left. The computer can shut down once it is done."
         );
         assert_eq!(
             text(Act::Reboot, &[Hold { far: None, ..update(0) }, copy()]),
-            "Programs are being updated|Minos keeps the computer on too. The computer can restart once all of that is done."
+            "Updates in progress|Minos keeps the computer on too. The computer can restart once all of that is done."
         );
         assert_eq!(
             text(Act::Reboot, &[copy()]),
@@ -634,7 +634,7 @@ mod tests {
         );
         assert_eq!(
             restart(Answer::Held(vec![update(61)]), t).says(),
-            "Programs are being updated. 61 of 290 are done. The computer can restart once it is done."
+            "Updates in progress. 61 of 290 are done. The computer can restart once it is done."
         );
         let unread = Note { title: "This computer may not start again".into(), text: "It cannot be read.".into(), command: String::new() };
         assert_eq!(

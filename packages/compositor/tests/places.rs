@@ -137,6 +137,40 @@ fn a_programs_window_comes_back_where_its_last_one_closed() {
     still_kept(&comp, "test.editor\t100\t120\t700\t500\n");
 }
 
+/// A window that cannot be resized comes back around the middle of its last one, at its own size: the next question of the
+/// password box can be longer.
+#[test]
+fn a_window_of_one_size_comes_back_at_its_own() {
+    let _l = limit(60, "a window of one size");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let mut c = comp.connect();
+    let open = |c: &mut Client, size: (i32, i32)| {
+        let w = c.window("test.question", "Question");
+        w.toplevel.set_min_size(size.0, size.1);
+        w.toplevel.set_max_size(size.0, size.1);
+        c.draw(&w, size, BLUE);
+        (settle(&comp, c, &w, "Question", BLUE).rect(), w)
+    };
+    let (_, w) = open(&mut c, (480, 200));
+    comp.must(&format!("place {} 100 120 480 200", id_of(&comp, "Question")));
+    settle(&comp, &mut c, &w, "Question", BLUE);
+    close(&comp, &mut c, w, "Question");
+    kept(&comp, "test.question\t100\t120\t480\t200\n");
+    let (at, w) = open(&mut c, (480, 260));
+    assert_eq!(at, (100, 90, 480, 260), "longer");
+    close(&comp, &mut c, w, "Question");
+    let (at, w) = open(&mut c, (400, 160));
+    assert_eq!(at, (140, 140, 400, 160), "shorter and narrower");
+    // it has more to say at the screen's lower edge: larger, and all of it still on the screen
+    comp.must(&format!("place {} 1150 700 400 160", id_of(&comp, "Question")));
+    settle(&comp, &mut c, &w, "Question", BLUE);
+    w.toplevel.set_min_size(480, 260);
+    w.toplevel.set_max_size(480, 260);
+    c.state.wins[w.index].size = (480, 260);
+    c.draw(&w, (480, 260), BLUE);
+    comp.wait(5, "the larger question on the screen", |comp| comp.window("test.question").unwrap().rect() == (1120, 640, 480, 260));
+}
+
 #[test]
 fn places_kept_before_are_used_kept_clear_of_the_bar_and_skipped_off_screen() {
     let _l = limit(60, "the session's places file");

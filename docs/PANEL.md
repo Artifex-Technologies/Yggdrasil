@@ -249,7 +249,7 @@ Restart, Shut down and Log out ask first, with a countdown, and then `yggdrasil-
 session. A computer switched off in the middle of an update may not start any more, so before it closes the first window it
 asks logind whether a program holds the shutdown. Then it closes nothing yet, and a box says what is going on:
 
-- **An update** ("Programs are being updated", how far it is when the operating system says so, "The computer restarts when it
+- **An update** ("Updates in progress", how far it is when the operating system says so, "The computer restarts when it
   is done."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away. A
   notification says it at the start of those seconds, for when I went on working on another desktop. It comes once: when an
   update makes a pause between two of its parts, it comes in that pause and not again at the end.

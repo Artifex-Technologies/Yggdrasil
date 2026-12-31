@@ -727,12 +727,12 @@ mod tests {
         let (known, unknown) = (way(&[&update(Some((61, 290)))]), way(&[&update(None)]));
         assert_eq!(
             all("reboot", &known, None),
-            "Programs are being updated|61 of 290 are done. The computer restarts when it is done.||\
+            "Updates in progress|61 of 290 are done. The computer restarts when it is done.||\
              Restarting now can leave this computer unable to start.|210"
         );
         assert_eq!(
             all("logout", &unknown, None),
-            "Programs are being updated|You are logged out when it is done.||\
+            "Updates in progress|You are logged out when it is done.||\
              Logging out now can end at a black screen and leave this computer unable to start."
         );
         assert_eq!(
@@ -760,7 +760,7 @@ mod tests {
         // a silent logind: what it said last, as that
         assert_eq!(
             all("reboot", &silent(known.clone()), None),
-            "The system does not answer|It last said: Programs are being updated. 61 of 290 are done. The computer restarts when it is \
+            "The system does not answer|It last said: Updates in progress. 61 of 290 are done. The computer restarts when it is \
              done.||Restarting now can leave this computer unable to start."
         );
         assert_eq!(

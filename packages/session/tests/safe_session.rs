@@ -348,7 +348,7 @@ const NOTE: &str = r#"{"command":"run0 labyrinth-package-hold repair","packages"
 /// there. With a logind that does not answer it says that, and not that nothing holds.
 #[test]
 fn a_restart_from_the_console_that_an_update_holds_says_so() {
-    for (name, why) in [("menu-held", "Programs are being updated."), ("menu-silent", "The system does not answer.")] {
+    for (name, why) in [("menu-held", "Updates in progress."), ("menu-silent", "The system does not answer.")] {
         let w = World::new(name, true);
         w.write("holds", "a(ssssuu) 1 \"shutdown:sleep\" \"Software update\" \"Busy\" \"block\" 0 4711\n");
         if name == "menu-silent" {
