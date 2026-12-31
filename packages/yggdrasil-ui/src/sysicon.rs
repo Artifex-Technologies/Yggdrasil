@@ -8,6 +8,7 @@ use eframe::egui::{self, Color32, ColorImage, Context, Painter, Rect, TextureHan
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use yggdrasil_conf::password_icon;
 
 /// Liki first (the icon pack Yggdrasil ships and uses by default), then hicolor, where programs put their own icons. See docs/ICONS.md.
 const BASE: [&str; 2] = ["Liki", "hicolor"];
@@ -137,16 +138,20 @@ pub fn find(name: &str) -> Option<PathBuf> {
 
 fn render(path: &Path, px: u32) -> Option<ColorImage> {
     let data = std::fs::read(path).ok()?;
+    drawn(&data, path.extension().is_some_and(|e| e == "png"), px)
+}
+
+fn drawn(data: &[u8], png: bool, px: u32) -> Option<ColorImage> {
     let mut pm = resvg::tiny_skia::Pixmap::new(px, px)?;
-    if path.extension().map(|e| e == "png").unwrap_or(false) {
-        let src = resvg::tiny_skia::Pixmap::decode_png(&data).ok()?;
+    if png {
+        let src = resvg::tiny_skia::Pixmap::decode_png(data).ok()?;
         let s = (px as f32 / src.width() as f32).min(px as f32 / src.height() as f32);
         let tx = (px as f32 - src.width() as f32 * s) / 2.0;
         let ty = (px as f32 - src.height() as f32 * s) / 2.0;
         let paint = resvg::tiny_skia::PixmapPaint { quality: resvg::tiny_skia::FilterQuality::Bicubic, ..Default::default() };
         pm.draw_pixmap(0, 0, src.as_ref(), &paint, resvg::tiny_skia::Transform::from_scale(s, s).post_translate(tx, ty), None);
     } else {
-        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
+        let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
         let sz = tree.size();
         let s = (px as f32 / sz.width()).min(px as f32 / sz.height());
         let tx = (px as f32 - sz.width() * s) / 2.0;
@@ -178,11 +183,15 @@ pub fn paint(painter: &Painter, rect: Rect, names: &[&str]) -> bool {
         Err(_) => return false,
     };
     for name in names {
-        let key = (name.to_string(), px);
+        // the password box's is drawn in the accent, whatever the pack has
+        let own = (*name == password_icon::APP).then(|| password_icon::svg(yggdrasil_conf::appearance::load().accent()));
+        let key = (own.clone().unwrap_or_else(|| name.to_string()), px);
         if !c.tex.contains_key(&key) {
-            let path = c.found.entry(name.to_string()).or_insert_with(|| find(name)).clone();
-            let tex =
-                path.and_then(|p| render(&p, px)).map(|img| ctx.load_texture(format!("sysicon-{name}-{px}"), img, TextureOptions::LINEAR));
+            let image = match own {
+                Some(svg) => drawn(svg.as_bytes(), false, px),
+                None => c.found.entry(name.to_string()).or_insert_with(|| find(name)).clone().and_then(|p| render(&p, px)),
+            };
+            let tex = image.map(|img| ctx.load_texture(format!("sysicon-{name}-{px}"), img, TextureOptions::LINEAR));
             c.tex.insert(key.clone(), tex);
         }
         if let Some(Some(t)) = c.tex.get(&key) {
@@ -279,6 +288,12 @@ pub fn file_names(file_name: &str) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_password_boxs_icon_is_there_without_a_pack() {
+        let img = drawn(password_icon::svg([124, 84, 214]).as_bytes(), false, 56).unwrap();
+        assert_eq!((img[(28, 8)], img[(20, 32)], img[(1, 28)].a()), (Color32::from_rgb(124, 84, 214), Color32::WHITE, 0));
+    }
 
     #[test]
     fn the_fingerprint_changes_when_a_pack_gets_a_new_icon() {

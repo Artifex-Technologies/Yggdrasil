@@ -41,6 +41,15 @@ pub fn text_on(c: [u8; 3]) -> [u8; 3] {
     }
 }
 
+/// The accent as the panel draws it, and the password box's icon: a colour on which neither white nor near-black reads at 4.5:1 (Red with white: 4.28) is a touch
+/// darker, until white does.
+pub fn with_text(accent: [u8; 3]) -> [u8; 3] {
+    (0..=20)
+        .map(|i| accent.map(|v| (f32::from(v) * (1.0 - i as f32 / 100.0)).round() as u8))
+        .find(|c| ratio(text_on(*c), *c) >= STATUS)
+        .unwrap_or(accent)
+}
+
 /// `c` mixed toward white (on a dark `back`) or black (on a light one) in twentieths until it has `min` contrast with each of
 /// `backs`; the hue is kept as far as it can be.
 pub fn toward(c: [u8; 3], backs: &[[u8; 3]], min: f32) -> [u8; 3] {

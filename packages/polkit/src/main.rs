@@ -165,7 +165,7 @@ fn dialog() -> eframe::Result {
             .with_resizable(false)
             .with_decorations(false)
             .with_title("Authentication required")
-            .with_app_id("yggdrasil-polkit")
+            .with_app_id(yggdrasil_conf::password_icon::APP)
             .with_always_on_top(),
         ..Default::default()
     };

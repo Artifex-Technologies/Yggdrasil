@@ -133,5 +133,6 @@ Installs the operating system from its live medium; every page with a picture: [
   [keys/lock-and-login.md](keys/lock-and-login.md).
 - **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, Bluetooth pairing, and the box of a
   restart that waits for an update. What was typed for another window as the box opened does not land in it: its field takes keys
-  once none came for 0.7 seconds, and says so. Escape and Cancel work at once.
+  once none came for 0.7 seconds, and says so. Escape and Cancel work at once. The dock, the taskbar and the window switcher show
+  the box with the lock that is in it, in the accent and with every icon pack.
   ![The password box, asked by an installation in Agora](../assets/screenshots/password-box.png)

@@ -41,6 +41,7 @@ pub mod nightlight;
 #[cfg(unix)]
 pub mod notifyrules;
 pub mod osk;
+pub mod password_icon;
 pub mod power_supply;
 #[cfg(unix)]
 pub mod restart;
