@@ -39,6 +39,10 @@ miniz_oxide = { version = "0.8", default-features = false, features = ["with-all
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 yggdrasil-pycompat = { path = "../pycompat" }
 
+[dev-dependencies]
+# examples/outline.rs makes the symbolic icons, and a test draws them
+resvg = { version = "0.48", default-features = false }
+
 [profile.release]
 opt-level = "s"
 lto = true

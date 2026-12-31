@@ -16,7 +16,7 @@ The panel, Minos, the Marketplace and Settings all use that order and notice a c
 
 ## The tools (`/usr/bin`; the old `labyrinth-*` names still work)
 - `liki-build [--shape glyph|rounded|circle|hexagon|squircle] [--style brand|dark|purple] [--rebuild]`: builds the per-user pack in `~/.local/share/icons/Liki` from the installed apps (and the accent colour). `--natives-only` writes only the pack's own icons: that is what the package ships in `/usr/share/icons/Liki`.
-  Settings > Appearance > Icons > Liki runs it ("Make"), and again when the accent changes.
+  Settings > Appearance > Icons > Liki runs it ("Make"), and again when the accent changes. Programs look into this pack first, so it is made again at the first login after an update of Liki.
 - `liki-minos-icon`: with another pack chosen, gives Minos that pack's own file-manager icon (in the user's `hicolor`); with Liki chosen there is nothing to do, `liki-build` draws Minos.
 - `liki-icon APP FILE`: use a picture for one app (also `--import FOLDER`, `--reset APP`); `liki-icns` reads macOS `.icns` files.
 - `liki-icon-import PACK`: turns an Android icon pack into a Linux icon theme ([ANDROID_ICON_PACKS.md](ANDROID_ICON_PACKS.md)).
@@ -31,4 +31,8 @@ LykanOS uses the same package; nothing in Liki is Labyrinth-specific.
 
 ## System icons (symbolic)
 
-Liki also carries the small line icons the panel, Fylgja and Settings draw (volume, Wi-Fi strength, a phone sharing its connection, Bluetooth, brightness, battery, timer, airplane mode, power, media keys): 51 files in `packages/liki/share/symbolic`, most taken from Lucide (ISC, see THIRD_PARTY_NOTICES.md) and named like the freedesktop symbolic icons. They are drawn in `currentColor`, so a program tints them to the theme.
+Liki also carries the small line icons the panel, Fylgja and Settings draw (volume, Wi-Fi strength, a phone sharing its connection, Bluetooth, brightness, battery, timer, airplane mode, power, media keys), and those that other programs ask for by their usual names (a new tab, undo, bold, a printer, a folder): GTK 4 looks in the chosen pack and in hicolor only, and shows a broken picture for a name that neither has. They are in `packages/liki/share/symbolic`, most taken from Lucide (ISC, see THIRD_PARTY_NOTICES.md) and named like the freedesktop symbolic icons.
+
+They are filled shapes in `currentColor`, so a program tints them to the theme. A drawing of lines does not do: GTK fills every path of a symbolic icon, and the information sign becomes a disc. `packages/liki/examples/outline.rs` makes the shapes of such a drawing:
+
+    cd packages/liki && cargo run --example outline -- DRAWING.svg share/symbolic/NAME-symbolic.svg

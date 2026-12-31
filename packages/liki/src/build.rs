@@ -470,6 +470,33 @@ pub fn conf_path() -> PathBuf {
     join(&join(&config_home(), "labyrinth"), "brand-pack.json")
 }
 
+/// Where the pack's drawings are.
+fn source() -> PathBuf {
+    py::env_nonempty("LIKI_BRAND_ICONS")
+        .or_else(|| py::env_nonempty("LABYRINTH_BRAND_ICONS"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/usr/share/liki/brand-icons".into())
+}
+
+/// Which package a pack was made from: when that was built (its files carry the time). Empty: there is none.
+fn made_from(src: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(src.join("colors.json")).map(|m| m.mtime().to_string()).unwrap_or_default()
+}
+
+/// Makes a person's own pack again when the package is another one than it was made from: it is what programs look in first, so an
+/// update's icons were never seen there. Without a pack of their own there is nothing to do.
+pub fn renew() {
+    let Ok(Ok(text)) = py::read_text(&conf_path(), false) else { return };
+    let last = crate::pyjson::loads(&text);
+    let Some(last @ crate::pyjson::Json::Object(_)) = last else { return };
+    let now = made_from(&source());
+    let same = matches!(last.get("from"), Some(crate::pyjson::Json::Str(was)) if *was == now);
+    if !now.is_empty() && !same {
+        main(&["--rebuild".to_string()]);
+    }
+}
+
 /// (icon name, app name) of each desktop file here: the first Icon= and Name= lines, icons that are not paths. An icon
 /// name with "/" or a NUL in it is left out (the script wrote such a logo outside the pack, or stopped).
 pub fn installed_icon_names() -> Vec<(String, String)> {
@@ -606,10 +633,7 @@ pub fn main(argv: &[String]) -> i32 {
     }
     let accent = accent_hex();
 
-    let src: PathBuf = py::env_nonempty("LIKI_BRAND_ICONS")
-        .or_else(|| py::env_nonempty("LABYRINTH_BRAND_ICONS"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/usr/share/liki/brand-icons".into());
+    let src = source();
     let colors_path = join(&src, "colors.json");
     let colors: Vec<(String, String)> = match py::read_text(&colors_path, false) {
         Ok(Ok(text)) => match pycompat::json::loads(&text) {
@@ -729,6 +753,7 @@ pub fn main(argv: &[String]) -> i32 {
             m.insert("shape".into(), shape.clone().into());
             m.insert("style".into(), style.clone().into());
             m.insert("name".into(), name.clone().into());
+            m.insert("from".into(), made_from(&src).into());
             let _ = std::fs::write(&conf, pycompat::json::dumps(&pycompat::json::Value::Object(m)));
         }
     }
