@@ -176,6 +176,14 @@ fn plain(name: &OsString) -> Option<String> {
     (!s.is_empty() && s != "." && s != ".." && !s.contains('/') && !s.contains('\0')).then(|| s.to_string())
 }
 
+/// Whether the compositor of this program's session has ended: nobody listens on its Wayland socket any more. False too when that
+/// cannot be told (no session), and for one that only hangs.
+pub fn ended() -> bool {
+    let var = |k| std::env::var_os(k);
+    let (Some(run), Some(display)) = (var("XDG_RUNTIME_DIR"), var("WAYLAND_DISPLAY").as_ref().and_then(plain)) else { return false };
+    sock::nobody(&PathBuf::from(run).join(display))
+}
+
 impl Desk {
     /// The compositor this program runs on, from its environment; None when it is not Yggdrasil's (another desktop, or none).
     pub fn detect() -> Option<Desk> {
@@ -191,6 +199,7 @@ impl Desk {
         sock::ours(&ctl).then_some(Desk(Own { ctl }))
     }
 
+    /// The windows, and none when that cannot be told: not for what ends or changes something because there is none (`try_windows`).
     pub fn windows(&self) -> Vec<Window> {
         self.0.windows()
     }

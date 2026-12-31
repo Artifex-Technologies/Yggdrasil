@@ -47,8 +47,9 @@ impl Own {
         self.ask("clients").map(|l| l.iter().filter_map(|l| parse_client(l)).collect()).unwrap_or_default()
     }
 
+    /// (With one line that cannot be read, how many windows there are is not known.)
     pub fn try_windows(&self) -> Option<Vec<Window>> {
-        Some(self.ask("clients").ok()?.iter().filter_map(|l| parse_client(l)).collect())
+        self.ask("clients").ok()?.iter().map(|l| parse_client(l)).collect()
     }
 
     pub fn active_window(&self) -> Option<Window> {
