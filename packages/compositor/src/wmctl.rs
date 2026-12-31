@@ -339,16 +339,9 @@ fn plain(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
 }
 
-/// The process of a window (its client's, or the X11 window's _NET_WM_PID); 0 when not known.
+/// The process of a window; 0 when not known.
 pub fn pid(app: &App, w: &Window) -> u32 {
-    if let Some(x) = w.x11_surface() {
-        return x.pid().unwrap_or(0);
-    }
-    state::surface_of(w)
-        .and_then(|s| smithay::reexports::wayland_server::Resource::client(&s))
-        .and_then(|c| c.get_credentials(&app.display_handle).ok())
-        .map(|c| c.pid.max(0) as u32)
-        .unwrap_or(0)
+    app.window_pid(w).unwrap_or(0)
 }
 
 /// "1" to "9": the 0-based workspace (one past the last there is is made when it is shown or a window is sent there).
