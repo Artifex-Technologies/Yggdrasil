@@ -60,6 +60,7 @@ pub mod wallcolours;
 pub mod wallfacts;
 #[cfg(unix)]
 pub mod wallpapers;
+pub mod x11;
 pub mod zones;
 
 use std::path::PathBuf;

@@ -20,6 +20,8 @@ pub enum Act {
     Change(Change),
     MakeMain(Output),
     Tiling(String, bool),
+    /// Older programs enlarged to the desktop's scale, or not.
+    Stretch(bool),
     Identify(Vec<(String, u32)>),
 }
 
@@ -107,7 +109,23 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
             act = Some(a);
         }
     });
-    act
+    older(ui, pal, d).map(Act::Stretch).or(act)
+}
+
+/// How older (X11) programs are drawn, for all displays: only where one is scaled, elsewhere it is the same either way.
+fn older(ui: &mut egui::Ui, pal: &Palette, d: &Displays) -> Option<bool> {
+    let mut sharp = !d.stretch?;
+    d.outputs.iter().find(|o| o.enabled && o.scale > 1.0)?;
+    let sub = if sharp {
+        "At the display's own resolution. Turn it off if some come out too small"
+    } else {
+        "All have their usual size, but look soft, and games are not offered the display's full resolution"
+    };
+    let mut changed = false;
+    ui::group(ui, pal, Some("Older programs (X11)"), |ui| {
+        ui::row(ui, pal, true, "Draw them sharply", Some(sub), |ui| changed = ui::switch(ui, pal, &mut sharp).changed());
+    });
+    changed.then_some(!sharp)
 }
 
 /// The rows of one display.
@@ -453,6 +471,36 @@ mod tests {
                 change.apply(&mut self.outs).unwrap();
                 self.acts += 1;
             }
+        }
+    }
+
+    /// YGG-104
+    #[test]
+    fn older_programs_have_a_switch_where_a_display_is_scaled() {
+        struct Page(Displays, State, Option<bool>);
+        impl eframe::App for Page {
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+                let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+                if let Some(Act::Stretch(on)) = page(ui, &pal, &self.0, &mut self.1) {
+                    (self.0.stretch, self.2) = (Some(on), Some(on));
+                }
+            }
+        }
+        let open = |scale: f64, enabled: bool, stretch| {
+            let mut o = screen("DP-1", (1920, 1200), (0, 0));
+            (o.scale, o.enabled) = (scale, enabled);
+            let d = Displays { outputs: vec![screen("DP-2", (1920, 1080), (1920, 0)), o], stretch, ..Default::default() };
+            Window::open(Page(d, State::default(), None), vec2(700.0, 900.0))
+        };
+        let there = |w: &Window<Page>| w.nodes().any(|n| n.label() == Some("Draw them sharply"));
+        assert!(!there(&open(1.0, true, Some(false))), "nothing is scaled");
+        assert!(!there(&open(1.25, false, Some(false))), "the scaled one is off");
+        assert!(!there(&open(1.25, true, None)), "another desktop");
+        let mut w = open(1.25, true, Some(false));
+        w.tab_to("Draw them sharply");
+        for on in [true, false] {
+            w.press(Key::Space);
+            assert_eq!((w.app.0.stretch, w.app.2.take()), (Some(on), Some(on)));
         }
     }
 

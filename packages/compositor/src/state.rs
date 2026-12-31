@@ -2959,7 +2959,7 @@ impl App {
             self.opaque_apps = crate::xwayland::parse_opaque(&std::fs::read_to_string(crate::xwayland::opaque_path()).unwrap_or_default());
         }
         // X11 programs at the screens' resolution, or stretched (xwayland.conf)
-        let xw_t = stamp(crate::xwayland::xwayland_conf_path());
+        let xw_t = stamp(yggdrasil_conf::x11::path());
         if xw_t != self.xwayland_conf_stamp {
             self.xwayland_conf_stamp = xw_t;
             self.follow_scale();

@@ -185,7 +185,7 @@ program's own move and resize requests, with the pointer and with a finger (`tes
 on, so XWayland is told each screen's size in pixels: on a 1920x1200 screen at 125% a game is offered 1920x1200 and drawn sharp,
 not 1536x960 stretched (what KDE calls "apply scaling themselves"). Xft.dpi is set to match (120 at 125%), so GTK, Qt and
 Chromium-based programs (Steam's window) keep the desktop's size; a program that reads none of it draws smaller.
-`stretch = true` in `~/.config/yggdrasil/xwayland.conf` keeps the old way. Tried headless with XWayland on (`--output
+`stretch = true` in `~/.config/yggdrasil/xwayland.conf` (Settings > Displays > Older programs) keeps the old way. Tried headless with XWayland on (`--output
 1920x1200@1.25`, `YGGDRASIL_COMPOSITOR_XWAYLAND=1`): `xrandr` gave 1536x960 before and 1920x1200 after, `xprop -root
 RESOURCE_MANAGER` shows Xft.dpi 120, and a GTK window under X11 drew at its place and size. Xwayland 26.1 makes the X screen
 as large as each screen's mode (in the screen's own pixels) and offers that mode to games, so with `stretch` the compositor

@@ -775,6 +775,9 @@ pub struct Displays {
     pub outputs: Vec<Output>,
     pub tiling: String,
     pub caps: Caps,
+    /// Older (X11) programs are enlarged to the desktop's scale, not drawn at the screen's own resolution (xwayland.conf). None
+    /// without Yggdrasil's compositor.
+    pub stretch: Option<bool>,
 }
 
 /// What the compositor can do beyond modes, scales, places and switching a screen off.
@@ -801,7 +804,8 @@ fn caps_for(compositor: bool) -> Caps {
 
 pub fn displays() -> Displays {
     let tiling = yggdrasil_conf::tiling::outputs().join(",");
-    Displays { outputs: current_outputs().unwrap_or_default(), tiling, caps: caps() }
+    let stretch = session().then(yggdrasil_conf::x11::stretch);
+    Displays { outputs: current_outputs().unwrap_or_default(), tiling, caps: caps(), stretch }
 }
 
 /// The screens now, with the main display marked and what monitors.lua adds (variable refresh rate).
@@ -1013,6 +1017,11 @@ pub fn set_tiling(name: &str, on: bool) -> Result<(), String> {
         list.push(name.to_string());
     }
     yggdrasil_conf::tiling::set_outputs(&list).map_err(|e| e.to_string())?;
+    reload()
+}
+
+pub fn set_stretch(on: bool) -> Result<(), String> {
+    yggdrasil_conf::x11::set_stretch(on).map_err(|e| e.to_string())?;
     reload()
 }
 
