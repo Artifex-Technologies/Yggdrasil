@@ -845,6 +845,8 @@ fn copy_of_the_first(renderer: &str) {
     let env = [("YGGDRASIL_COMPOSITOR_RENDERER", renderer)];
     let comp = Compositor::start_env(&["--outputs", "2", "--size", "1024x768"], &env, |dir| write_monitors(dir, &a_copy("")));
     comp.must("pointer 5 5");
+    // the plain arrow, with or without a cursor theme here
+    comp.must("cursor-theme NOSUCH 24");
     let lines = comp.must("outputs");
     assert_eq!(lines[0], "HEADLESS-1 640x360 scale=1 at=0,0 logical=640x360");
     assert!(lines[1].starts_with("HEADLESS-2 1024x768 ") && lines[1].ends_with(" copies=HEADLESS-1"), "{lines:?}");
@@ -881,12 +883,14 @@ fn copy_of_the_first(renderer: &str) {
     comp.must("pointer 500 300");
     comp.wait(5, "the pointer gone from there", |c| near(&c.screenshot("HEADLESS-2"), 160, 416) == 0);
 
-    // turned, it shows the picture turned: 768 wide, 432 high of 1024
+    // turned, it shows the picture turned: 432 wide of 1024, black beside it (the pointer, in the picture, has black in it too)
     write_monitors(&comp.dir, &a_copy(", transform = 1"));
     comp.must("reload");
     let pic = comp.screenshot("HEADLESS-2");
-    let black = pic.count((0, 0, 1024, 768), (0, 0, 0));
-    assert_eq!(black, 1024 * 768 - 768 * 432, "{renderer}: {black} black");
+    for (bar, x) in [("left", 0), ("right", 728)] {
+        assert_eq!(pic.count((x, 0, 296, 768), (0, 0, 0)), 296 * 768, "{renderer}: black at the {bar}");
+    }
+    assert_eq!((pic.at(297, 20), pic.at(726, 740)), ((255, 0, 0), (255, 0, 0)), "{renderer}: the picture between them");
 }
 
 #[test]
