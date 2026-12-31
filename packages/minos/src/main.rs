@@ -25,6 +25,9 @@ mod look_tests;
 mod menu;
 #[cfg(test)]
 mod menu_tests;
+mod palette;
+#[cfg(test)]
+mod palette_tests;
 mod refused;
 mod renames;
 mod settings_win;
@@ -343,6 +346,12 @@ enum Action {
     Compress(Vec<PathBuf>, Format),
     NewFile(usize),
     EditAddress(usize),
+    SelectAll(usize),
+    /// The search field under the magnifier.
+    Search(usize),
+    FullScreen,
+    /// The list of all actions, or of the folders to go to (palette.rs).
+    Find(palette::What),
     Go(usize, PathBuf),
     OpenTab(usize, PathBuf),
     CloseTab(usize, usize),
@@ -1237,155 +1246,165 @@ fn entry_interact(
     }
 
     let targets: Vec<PathBuf> = if selected.contains(&e.path) { selected.iter().cloned().collect() } else { vec![e.path.clone()] };
-    r.context_menu(|ui| {
-        menu::show(ui, r.id, |ui| {
-            // nothing is cut out of the trash, and nothing pasted or made in it; what is in it keeps its name: its record is found by that
-            let in_bin = in_trash_tree(&e.path);
-            if e.is_dir {
-                if ui.entry("Open") {
-                    actions.push(Action::Go(cx.pi, e.path.clone()));
-                }
-                if ui.entry("Open in new tab") {
-                    actions.push(Action::OpenTab(cx.pi, e.path.clone()));
-                }
-            } else {
-                if ui.entry("Open") {
-                    actions.push(Action::OpenFile(e.path.clone()));
-                }
-                // only for a file you have marked as runnable (double-click never runs anything)
-                let runnable = || match places::may_stall(&e.path) {
-                    true => probe(ui.ui, RUN_PROBES_ID, &e.path, (e.size, e.modified), run::runnable).unwrap_or(false),
-                    false => run::runnable(&e.path),
-                };
-                if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.entry("Run in terminal") {
-                    actions.push(Action::RunInTerminal(e.path.clone()));
-                }
-                // one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
-                let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
-                let one = targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local;
-                if one && throwaway::opens(&e.name) {
-                    let what = "For a file you do not trust: it opens in a sealed guest that is gone when you close it";
-                    if ui.entry_if(true, "Open in a throwaway guest", what) {
-                        actions.push(Action::OpenThrowaway(e.path.clone(), false));
-                    }
-                    let what = "The same, and the file may load what it wants from the internet. Asks for your password";
-                    if ui.entry_if(true, "Open in a throwaway guest with internet", what) {
-                        actions.push(Action::OpenThrowaway(e.path.clone(), true));
-                    }
-                }
-                if one && !in_bin {
-                    privacy_menu(ui, e, actions);
-                }
+    r.context_menu(|ui| menu::show(ui, r.id, |ui| file_entries(ui, e, &targets, shown, selected, cx, actions)));
+}
+
+/// What can be done with `targets`, of which `e` is the one that was clicked: the right-click menu's entries, and those of the list of
+/// all actions (palette.rs).
+pub(crate) fn file_entries(
+    ui: &mut menu::Menu,
+    e: &Entry,
+    targets: &[PathBuf],
+    shown: &[Entry],
+    selected: &BTreeSet<PathBuf>,
+    cx: &Ctx,
+    actions: &mut Vec<Action>,
+) {
+    // nothing is cut out of the trash, and nothing pasted or made in it; what is in it keeps its name: its record is found by that
+    let in_bin = in_trash_tree(&e.path);
+    if e.is_dir {
+        if ui.entry("Open") {
+            actions.push(Action::Go(cx.pi, e.path.clone()));
+        }
+        if ui.entry("Open in new tab") {
+            actions.push(Action::OpenTab(cx.pi, e.path.clone()));
+        }
+    } else {
+        if ui.entry("Open") {
+            actions.push(Action::OpenFile(e.path.clone()));
+        }
+        // only for a file you have marked as runnable (double-click never runs anything)
+        let runnable = || match places::may_stall(&e.path) {
+            true => probe(ui.ui, RUN_PROBES_ID, &e.path, (e.size, e.modified), run::runnable).unwrap_or(false),
+            false => run::runnable(&e.path),
+        };
+        if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.entry("Run in terminal") {
+            actions.push(Action::RunInTerminal(e.path.clone()));
+        }
+        // one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
+        let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
+        let one = targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local;
+        if one && throwaway::opens(&e.name) {
+            let what = "For a file you do not trust: it opens in a sealed guest that is gone when you close it";
+            if ui.entry_if(true, "Open in a throwaway guest", what) {
+                actions.push(Action::OpenThrowaway(e.path.clone(), false));
             }
-            if ui.entry_if(true, "Look at it large", "Space") {
-                actions.push(Action::Look);
+            let what = "The same, and the file may load what it wants from the internet. Asks for your password";
+            if ui.entry_if(true, "Open in a throwaway guest with internet", what) {
+                actions.push(Action::OpenThrowaway(e.path.clone(), true));
             }
+        }
+        if one && !in_bin {
+            privacy_menu(ui, e, actions);
+        }
+    }
+    if ui.entry_if(true, "Look at it large", "Space") {
+        actions.push(Action::Look);
+    }
+    ui.line();
+    if !in_bin && ui.entry("Cut") {
+        actions.push(Action::Cut(targets.to_vec()));
+    }
+    if ui.entry("Copy") {
+        actions.push(Action::Copy(targets.to_vec()));
+    }
+    if !in_bin && ui.entry_if(cx.clip_has, "Paste", "") {
+        actions.push(Action::Paste(cx.pi));
+    }
+    if !in_bin && ui.entry(if targets.len() == 1 { "Rename" } else { "Rename..." }) {
+        actions.push(Action::rename(targets.to_vec()));
+    }
+    if in_bin {
+        if in_trash(&e.path) && ui.entry("Restore") {
+            actions.push(Action::Restore(targets.to_vec()));
+        }
+        if ui.entry("Delete") {
+            actions.push(Action::DeleteForGood(targets.to_vec()));
+        }
+    } else if ui.entry("Move to trash") {
+        actions.push(Action::Trash(targets.to_vec()));
+    }
+    if !in_bin && e.usage.is_none() && ui.entry_if(true, "Put in the drawer", "Ctrl+D") {
+        actions.push(Action::IntoDrawer(targets.to_vec()));
+    }
+    if ui.entry("Copy path") {
+        actions.push(Action::CopyPath(e.path.clone()));
+    }
+    if e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Properties") {
+        actions.push(Action::Properties(cx.pi));
+    }
+    let avail = drive_avail(cx.st, e);
+    if matches!(avail, Some(cloud::Avail::Failed)) && ui.entry("Retry sync") {
+        actions.push(Action::RetrySync(e.path.clone()));
+    }
+    if matches!(avail, Some(cloud::Avail::Cloud | cloud::Avail::Partial))
+        && ui.entry_if(true, "Download to this computer", "Keep a copy here, so it opens at once and works offline")
+    {
+        actions.push(Action::Download(targets.to_vec()));
+    }
+    // Archives (7-Zip): extract from one, or compress the selection into one.
+    if e.usage.is_none() && !places::is_this_pc(&e.path) && !in_bin {
+        let inside = archive::inside(&e.path);
+        if !e.is_dir && archive::opens(&e.path) {
             ui.line();
-            if !in_bin && ui.entry("Cut") {
-                actions.push(Action::Cut(targets.clone()));
+            if ui.entry("Extract here") {
+                actions.push(Action::ExtractHere(targets.to_vec()));
             }
-            if ui.entry("Copy") {
-                actions.push(Action::Copy(targets.clone()));
+            if ui.entry("Extract to a new folder") {
+                actions.push(Action::ExtractTo(targets.to_vec()));
             }
-            if !in_bin && ui.entry_if(cx.clip_has, "Paste", "") {
-                actions.push(Action::Paste(cx.pi));
-            }
-            if !in_bin && ui.entry(if targets.len() == 1 { "Rename" } else { "Rename..." }) {
-                actions.push(Action::rename(targets.clone()));
-            }
-            if in_bin {
-                if in_trash(&e.path) && ui.entry("Restore") {
-                    actions.push(Action::Restore(targets.clone()));
-                }
-                if ui.entry("Delete") {
-                    actions.push(Action::DeleteForGood(targets.clone()));
-                }
-            } else if ui.entry("Move to trash") {
-                actions.push(Action::Trash(targets.clone()));
-            }
-            if !in_bin && e.usage.is_none() && ui.entry_if(true, "Put in the drawer", "Ctrl+D") {
-                actions.push(Action::IntoDrawer(targets.clone()));
-            }
-            if ui.entry("Copy path") {
-                actions.push(Action::CopyPath(e.path.clone()));
-            }
-            if e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Properties") {
-                actions.push(Action::Properties(cx.pi));
-            }
-            let avail = drive_avail(cx.st, e);
-            if matches!(avail, Some(cloud::Avail::Failed)) && ui.entry("Retry sync") {
-                actions.push(Action::RetrySync(e.path.clone()));
-            }
-            if matches!(avail, Some(cloud::Avail::Cloud | cloud::Avail::Partial))
-                && ui.entry_if(true, "Download to this computer", "Keep a copy here, so it opens at once and works offline")
-            {
-                actions.push(Action::Download(targets.clone()));
-            }
-            // Archives (7-Zip): extract from one, or compress the selection into one.
-            if e.usage.is_none() && !places::is_this_pc(&e.path) && !in_bin {
-                let inside = archive::inside(&e.path);
-                if !e.is_dir && archive::opens(&e.path) {
-                    ui.line();
-                    if ui.entry("Extract here") {
-                        actions.push(Action::ExtractHere(targets.clone()));
-                    }
-                    if ui.entry("Extract to a new folder") {
-                        actions.push(Action::ExtractTo(targets.clone()));
-                    }
-                } else if inside {
-                    ui.line();
-                    if ui.entry("Extract to a new folder") {
-                        actions.push(Action::ExtractTo(targets.clone()));
-                    }
-                } else {
-                    ui.line();
-                    ui.sub("Compress to", |ui| {
-                        if ui.entry("ZIP") {
-                            actions.push(Action::Compress(targets.clone(), Format::Zip));
-                        }
-                        if ui.entry("7z") {
-                            actions.push(Action::Compress(targets.clone(), Format::SevenZ));
-                        }
-                    });
-                }
-            }
-            // one's own actions (Menu > Settings...)
-            if e.usage.is_none() && !in_bin && !targets.iter().any(|t| archive::inside(t)) {
-                let chosen = || shown.iter().filter(|s| targets.contains(&s.path)).map(|s| (s.name.as_str(), s.is_dir));
-                let fit: Vec<&OwnAction> = cx.st.own_actions.iter().filter(|a| a.is_for(chosen())).collect();
-                if !fit.is_empty() {
-                    ui.line();
-                }
-                for a in fit {
-                    if ui.entry_if(true, a.name.trim(), &a.command) {
-                        actions.push(Action::Own(a.clone(), targets.clone()));
-                    }
-                }
-            }
+        } else if inside {
             ui.line();
-            if tagging::takes_tags(e, in_bin) {
-                let files: Vec<&Entry> =
-                    if selected.contains(&e.path) { shown.iter().filter(|s| selected.contains(&s.path)).collect() } else { vec![e] };
-                tagging::submenu(ui, &files, &cx.st.known_tags, actions);
+            if ui.entry("Extract to a new folder") {
+                actions.push(Action::ExtractTo(targets.to_vec()));
             }
-            if e.is_dir {
-                ui.sub("Folder color", |ui| {
-                    for c in yggdrasil_tags::Colour::ALL {
-                        if ui.colored(c.default_name(), rgb(c.rgb())) {
-                            actions.push(Action::SetColor(e.path.clone(), Some(c.rgb())));
-                        }
-                    }
-                    if ui.entry("Clear") {
-                        actions.push(Action::SetColor(e.path.clone(), None));
-                    }
-                });
-                let fav = cx.st.favorites.contains(&e.path);
-                if ui.entry(if fav { "Remove from favorites" } else { "Add to favorites" }) {
-                    actions.push(Action::ToggleFav(e.path.clone()));
+        } else {
+            ui.line();
+            ui.sub("Compress to", |ui| {
+                if ui.entry("ZIP") {
+                    actions.push(Action::Compress(targets.to_vec(), Format::Zip));
                 }
+                if ui.entry("7z") {
+                    actions.push(Action::Compress(targets.to_vec(), Format::SevenZ));
+                }
+            });
+        }
+    }
+    // one's own actions (Menu > Settings...)
+    if e.usage.is_none() && !in_bin && !targets.iter().any(|t| archive::inside(t)) {
+        let chosen = || shown.iter().filter(|s| targets.contains(&s.path)).map(|s| (s.name.as_str(), s.is_dir));
+        let fit: Vec<&OwnAction> = cx.st.own_actions.iter().filter(|a| a.is_for(chosen())).collect();
+        if !fit.is_empty() {
+            ui.line();
+        }
+        for a in fit {
+            if ui.entry_if(true, a.name.trim(), &a.command) {
+                actions.push(Action::Own(a.clone(), targets.to_vec()));
+            }
+        }
+    }
+    ui.line();
+    if tagging::takes_tags(e, in_bin) {
+        let files: Vec<&Entry> =
+            if selected.contains(&e.path) { shown.iter().filter(|s| selected.contains(&s.path)).collect() } else { vec![e] };
+        tagging::submenu(ui, &files, &cx.st.known_tags, actions);
+    }
+    if e.is_dir {
+        ui.sub("Folder color", |ui| {
+            for c in yggdrasil_tags::Colour::ALL {
+                if ui.colored(c.default_name(), rgb(c.rgb())) {
+                    actions.push(Action::SetColor(e.path.clone(), Some(c.rgb())));
+                }
+            }
+            if ui.entry("Clear") {
+                actions.push(Action::SetColor(e.path.clone(), None));
             }
         });
-    });
+        let fav = cx.st.favorites.contains(&e.path);
+        if ui.entry(if fav { "Remove from favorites" } else { "Add to favorites" }) {
+            actions.push(Action::ToggleFav(e.path.clone()));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2997,6 +3016,9 @@ struct App {
     /// Those that are still being opened by themselves, one twice when it was taken out and came back meanwhile.
     arriving: Vec<String>,
     format_form: Option<FormatForm>,
+    /// The list of actions or folders, while it is open, and the folder that was remembered last (palette.rs).
+    finder: Option<palette::Finder>,
+    last_visited: PathBuf,
     /// The ask before something is deleted for good.
     trash_ask: Option<TrashAsk>,
     /// The dialog that renames several at once (renames.rs).
@@ -3142,6 +3164,8 @@ impl App {
             st_path,
             detached: false,
             last_saved: Instant::now(),
+            finder: None,
+            last_visited: PathBuf::new(),
             dirty: false,
             clipboard: None,
             clip_text: None,
@@ -4286,6 +4310,20 @@ impl App {
                         self.panes[p].cur().navigate(target, sort, hidden);
                     }
                 }
+                Action::SelectAll(p) => {
+                    let t = self.panes[p].cur();
+                    let all: Vec<PathBuf> = t.order(hidden, GroupBy::None).into_iter().map(|i| t.shown()[i].path.clone()).collect();
+                    t.selected = all.into_iter().collect();
+                }
+                Action::Search(p) => {
+                    let t = self.panes[p].cur();
+                    (t.search_open, t.search_focus) = (true, true);
+                }
+                Action::FullScreen => {
+                    let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+                }
+                Action::Find(what) => self.open_finder(ctx, what),
                 Action::EditAddress(p) => {
                     let t = self.panes[p].cur();
                     t.editing = true;
@@ -5542,7 +5580,7 @@ impl eframe::App for App {
         chrome::resize_edges(&ctx);
 
         // Tab and window shortcuts work everywhere, even in a text field.
-        {
+        if self.finder.is_none() {
             let f = self.focus;
             let n = self.panes[f].tabs.len();
             let cur = self.panes[f].active;
@@ -5582,6 +5620,20 @@ impl eframe::App for App {
                     actions.push(Action::CloseTab(f, cur));
                 }
             });
+            let find = ctx.input_mut(|i| {
+                use egui::{Key, Modifiers};
+                // (a program that asks for a file gets one of a folder, and nothing else is done in its window)
+                let all = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P) && self.picker.is_none();
+                let folders = i.consume_key(Modifiers::COMMAND, Key::K);
+                if all {
+                    Some(palette::What::Actions)
+                } else {
+                    folders.then_some(palette::What::Folders)
+                }
+            });
+            if let Some(what) = find.filter(|_| self.finder_may_open(&ctx)) {
+                self.open_finder(&ctx, what);
+            }
         }
 
         // Keyboard shortcuts, only when no text field has focus.
@@ -5600,7 +5652,6 @@ impl eframe::App for App {
                 actions.push(Action::FocusOtherPane);
             }
             let (before, mut moves) = (actions.len(), false);
-            let mut open_search = false;
             let mut paste_req: Option<Option<String>> = None;
             ctx.input_mut(|i| {
                 use egui::{Key, Modifiers};
@@ -5656,7 +5707,7 @@ impl eframe::App for App {
                     actions.push(Action::TogglePreview);
                 }
                 if cmd(egui::Key::F) {
-                    open_search = true;
+                    actions.push(Action::Search(f));
                 }
                 if cmd(egui::Key::L) {
                     actions.push(Action::EditAddress(f));
@@ -5722,21 +5773,13 @@ impl eframe::App for App {
                     _ => actions.push(Action::Paste(f)),
                 }
             }
-            if open_search {
-                let t = self.panes[self.focus].cur();
-                t.search_open = true;
-                t.search_focus = true;
-            }
             // Ctrl+A selects everything visible in the focused tab.
             if ctx.input(|i| with_ctrl(i, egui::Key::A).is_some()) {
-                let t = self.panes[self.focus].cur();
-                let all: Vec<PathBuf> = t.order(hidden, GroupBy::None).into_iter().map(|i| t.shown()[i].path.clone()).collect();
-                t.selected = all.into_iter().collect();
+                actions.push(Action::SelectAll(f));
             }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
-            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+            actions.push(Action::FullScreen);
         }
 
         // Above the sidebar too, so it runs the full width like a title bar.
@@ -5745,6 +5788,13 @@ impl eframe::App for App {
                 chrome::strip_start(ui, &pal);
                 let menu = icon_button(ui, &pal, Icon::Menu, "Menu", true, false);
                 egui::Popup::menu(&menu).show(|ui| {
+                    if self.picker.is_none() && ui.button("Find an action (Ctrl+Shift+P)").clicked() {
+                        actions.push(Action::Find(palette::What::Actions));
+                    }
+                    if ui.button("Go to folder (Ctrl+K)").clicked() {
+                        actions.push(Action::Find(palette::What::Folders));
+                    }
+                    ui.separator();
                     undoing::menu(ui, &self.st, &mut actions);
                     if ui.button("Recent changes...").clicked() {
                         actions.push(Action::RecentChanges);
@@ -5922,7 +5972,7 @@ impl eframe::App for App {
         });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CUT_ID), cut));
         let focus = self.focus;
-        let asking = self.disk_ask.is_some() || self.unlock_ask.is_some() || self.trash_ask.is_some();
+        let asking = self.disk_ask.is_some() || self.unlock_ask.is_some() || self.trash_ask.is_some() || self.finder.is_some();
         if let Some(pk) = self.picker.as_mut() {
             let t = &self.panes[focus].tabs[self.panes[focus].active];
             let cur = t.dir();
@@ -6105,6 +6155,8 @@ impl eframe::App for App {
         self.renames_dialog(&ctx, &pal);
         self.tag_dialog(&ctx, &pal);
         self.show_look(&ctx, &pal, &mut actions);
+        self.show_finder(ui, &pal, clip_has, &mut actions);
+        self.note_visited();
         self.recent_changes(&ctx, &mut actions);
         if let Some(d) = &mut self.props {
             if !d.show(&ctx, &pal) {
@@ -6117,7 +6169,9 @@ impl eframe::App for App {
         if let Some(w) = &mut self.settings_win {
             let mut manage = false;
             let mut own = self.st.own_actions.clone();
-            if !w.show(&ctx, &pal, self.proton_added, &mut manage, &mut own) {
+            let state = self.st_path.clone();
+            let forget = move || state.as_deref().map_or(Ok(()), minos_core::visited::forget);
+            if !w.show(&ctx, &pal, self.proton_added, &mut manage, &mut own, &forget) {
                 self.settings_win = None;
             }
             if own != self.st.own_actions {

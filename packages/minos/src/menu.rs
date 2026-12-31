@@ -13,6 +13,14 @@ struct Typed {
     at: usize,
 }
 
+/// What becomes of the entries: they are drawn; or put on a list, each with its name, whether it can be used and a word on it; or the
+/// one of this name is taken (palette.rs).
+enum Way<'a> {
+    Draw,
+    List(&'a mut Vec<(String, bool, String)>),
+    Take(&'a str),
+}
+
 pub(crate) struct Menu<'a> {
     pub ui: &'a mut egui::Ui,
     /// In small letters; empty while nothing is searched.
@@ -23,6 +31,7 @@ pub(crate) struct Menu<'a> {
     enter: bool,
     /// So many entries were drawn.
     n: usize,
+    way: Way<'a>,
 }
 
 /// Draws the menu of `of`.
@@ -58,7 +67,7 @@ pub(crate) fn show(ui: &mut egui::Ui, of: egui::Id, entries: impl FnOnce(&mut Me
     }
     let head = if t.find.is_empty() { "Type to find an action" } else { &t.find };
     ui.label(if t.find.is_empty() { RichText::new(head).size(12.0).weak() } else { RichText::new(head).strong() });
-    let mut m = Menu { ui, find: t.find.trim().to_lowercase(), under: String::new(), at: t.at, enter, n: 0 };
+    let mut m = Menu { ui, find: t.find.trim().to_lowercase(), under: String::new(), at: t.at, enter, n: 0, way: Way::Draw };
     entries(&mut m);
     let n = m.n;
     if n == 0 {
@@ -72,7 +81,28 @@ pub(crate) fn show(ui: &mut egui::Ui, of: egui::Id, entries: impl FnOnce(&mut Me
     ctx.data_mut(|d| d.insert_temp(id, t));
 }
 
-impl Menu<'_> {
+impl<'a> Menu<'a> {
+    pub fn list(ui: &'a mut egui::Ui, into: &'a mut Vec<(String, bool, String)>) -> Menu<'a> {
+        Menu { ui, find: String::new(), under: String::new(), at: 0, enter: false, n: 0, way: Way::List(into) }
+    }
+
+    pub fn take(ui: &'a mut egui::Ui, name: &'a str) -> Menu<'a> {
+        Menu { ui, find: String::new(), under: String::new(), at: 0, enter: false, n: 0, way: Way::Take(name) }
+    }
+
+    /// The entry, where none is drawn: whether it is taken.
+    fn undrawn(&mut self, label: &str, enabled: bool, note: &str) -> Option<bool> {
+        let name = self.named(label);
+        match &mut self.way {
+            Way::Draw => None,
+            Way::List(all) => {
+                all.push((name, enabled, note.into()));
+                Some(false)
+            }
+            Way::Take(what) => Some(enabled && *what == name),
+        }
+    }
+
     fn finds(&self, label: &str) -> bool {
         let label = format!("{} {}", self.under, label).to_lowercase();
         self.find.split_whitespace().all(|w| label.contains(w))
@@ -80,6 +110,9 @@ impl Menu<'_> {
 
     /// An entry; true when it is taken, and the menu closes then. `look` is its label as it is drawn.
     fn draw(&mut self, label: &str, look: WidgetText, enabled: bool, tip: &str) -> bool {
+        if let Some(taken) = self.undrawn(label, enabled, "") {
+            return taken;
+        }
         self.put(label, look, enabled, tip).is_some_and(|(_, taken)| taken)
     }
 
@@ -120,6 +153,9 @@ impl Menu<'_> {
 
     /// A tag: its dot before the name, and behind it a tick when the files have it.
     pub fn tag(&mut self, name: &str, color: Option<Colour>, on: bool) -> bool {
+        if let Some(taken) = self.undrawn(name, true, if on { "it has this" } else { "" }) {
+            return taken;
+        }
         // room for the two
         let look = format!("\u{2003}\u{2003}{}\u{2003}\u{2003}", self.named(name));
         let Some((r, taken)) = self.put(name, look.into(), true, "") else { return false };
@@ -138,17 +174,18 @@ impl Menu<'_> {
     }
 
     pub fn line(&mut self) {
-        if self.find.is_empty() {
+        if self.find.is_empty() && matches!(self.way, Way::Draw) {
             self.ui.separator();
         }
     }
 
     /// A submenu; while something is searched its entries are among the others.
     pub fn sub(&mut self, label: &str, entries: impl FnOnce(&mut Menu)) {
-        if self.find.is_empty() {
+        if self.find.is_empty() && matches!(self.way, Way::Draw) {
             self.n += 1;
-            self.ui
-                .menu_button(label, |ui| entries(&mut Menu { ui, find: String::new(), under: String::new(), at: 0, enter: false, n: 0 }));
+            self.ui.menu_button(label, |ui| {
+                entries(&mut Menu { ui, find: String::new(), under: String::new(), at: 0, enter: false, n: 0, way: Way::Draw })
+            });
         } else {
             self.under = label.to_string();
             entries(self);
