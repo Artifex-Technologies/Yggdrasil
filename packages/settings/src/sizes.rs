@@ -276,6 +276,11 @@ impl Rig {
         use std::hash::{DefaultHasher, Hash, Hasher};
         self.size = vec2(SIZES[0].x, TALL);
         self.frames(3);
+        let out = self.frame(vec![]);
+        // a page that asks to be drawn again each time costs twice the work for as long as it is looked at
+        let (passes, why) = (out.platform_output.num_completed_passes, &out.platform_output.request_discard_reasons);
+        assert!(passes == 1, "a page nothing changes on is drawn {passes} times: {why:?}");
+        out.drop_without_applying_deltas();
         let mut looks = [DefaultHasher::new(), DefaultHasher::new()];
         for (text, rect, _) in texts(&self.top().1) {
             // (a clock goes on meanwhile)
