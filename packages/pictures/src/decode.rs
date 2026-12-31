@@ -44,6 +44,9 @@ pub struct Made {
     pub cut: bool,
     /// Some of it is see-through.
     pub clear: bool,
+    /// What a photo says of itself (EXIF), as it is in the file, but that it is upright. Nothing here reads it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub about: Vec<u8>,
 }
 
 /// Where the pixels go, and how many bytes of them there may be.
@@ -71,6 +74,8 @@ impl Out<'_> {
 
 pub const TOO_LARGE: &str = "it has more pixels than there is memory for";
 pub const UNKNOWN: &str = "this kind of picture is not known here";
+/// More than this is not kept of what a photo says of itself: a JPEG has no room for it.
+const ABOUT: usize = 65_000;
 const DAMAGED: &str = "it is damaged";
 const RARE: &str = "it is of a rare kind that cannot be shown here";
 
@@ -195,6 +200,7 @@ fn still(mut d: impl ImageDecoder, format: &str, out: &mut Out) -> Result<Made, 
     // a phone held upright writes the picture lying down and says so
     let turned = d.orientation().unwrap_or(Orientation::NoTransforms);
     let colors = d.icc_profile().ok().flatten();
+    let about = upright(d.exif_metadata().ok().flatten());
     let mut img = DynamicImage::from_decoder(d).map_err(why)?;
     img.apply_orientation(turned);
     let clear = img.color().has_alpha();
@@ -202,7 +208,7 @@ fn still(mut d: impl ImageDecoder, format: &str, out: &mut Out) -> Result<Made, 
     if let Some(colors) = colors {
         to_screen(&mut img, &colors);
     }
-    levels(img, format, clear, (w, h), turned, out)
+    Ok(Made { about, ..levels(img, format, clear, (w, h), turned, out)? })
 }
 
 /// HEIC and AVIF. What reads them turns the picture upright and makes its colors the screen's.
@@ -227,7 +233,16 @@ fn photo(data: &[u8], format: &str, out: &mut Out) -> Result<Made, String> {
     }
     let img = heifer::decode_srgb_rgba8(data, &options).map_err(why)?;
     let (size, clear) = ((img.width, img.height), img.has_alpha);
-    levels(RgbaImage::from_raw(size.0, size.1, img.data).ok_or(DAMAGED)?, format, clear, size, Orientation::NoTransforms, out)
+    let about = upright(heifer::read_metadata(data).ok().and_then(|m| m.exif));
+    let pixels = RgbaImage::from_raw(size.0, size.1, img.data).ok_or(DAMAGED)?;
+    Ok(Made { about, ..levels(pixels, format, clear, size, Orientation::NoTransforms, out)? })
+}
+
+/// What a photo says of itself, for the picture as it is here: turned already.
+fn upright(about: Option<Vec<u8>>) -> Vec<u8> {
+    let mut about = about.filter(|a| a.len() <= ABOUT).unwrap_or_default();
+    let _ = Orientation::remove_from_exif_chunk(&mut about);
+    about
 }
 
 /// One picture of a moving HEIC or AVIF, with eight bits for each color.

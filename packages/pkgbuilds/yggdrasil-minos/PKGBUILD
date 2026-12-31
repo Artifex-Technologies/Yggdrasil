@@ -1,8 +1,7 @@
 # Maintainer: Yggdrasil
 # Builds the file explorer (minos) and the cloud-link tool (minos-cloud)
 # from this repository's source: packages/minos/. Build from this directory
-# with `makepkg -s`; the source path below is relative to it. NOT yet built on Linux:
-# the code is only built and tested on Windows so far.
+# with `makepkg -s`; the source path below is relative to it.
 pkgname=yggdrasil-minos
 pkgver=1.0.0
 pkgrel=1
@@ -16,11 +15,15 @@ license=('MPL-2.0')
 # rclone and fuse3: Proton Drive and the cloud drives under Cloud (minos-cloud's links and checks, rclone mount), so an update
 # brings them to a system installed before Labyrinth put them in its base list (YGG-255, Labyrinth LAB-87)
 # libnotify: notify-send says what became of the files that waited for a cloud drive
+# bubblewrap: the box in which ffmpeg and LibreOffice read a file for "Convert to"
 depends=('adwaita-icon-theme' 'gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig' 'xdg-utils' '7zip' 'udisks2' 'polkit' 'dosfstools' 'exfatprogs'
-         'rclone' 'fuse3' 'libnotify')
+         'rclone' 'fuse3' 'libnotify' 'bubblewrap')
 makedepends=('cargo')
 optdepends=('poppler: PDF page previews (pdftoppm)'
             'ffmpegthumbnailer: video previews'
+            'yggdrasil-pictures: Convert to, for pictures'
+            'ffmpeg: Convert to, for sound and films'
+            'libreoffice: Convert to, for letters, tables and slides'
             'unrar: opening RAR archives with 7z'
             'ntfs-3g: formatting a drive as NTFS'
             'gparted: Partition... on a removable drive'

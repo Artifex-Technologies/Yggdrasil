@@ -5,7 +5,8 @@
 //! a file that already exists stays a dialog in the middle of the window. Extracting an archive is a transfer too: the same
 //! list, bar, speed and Cancel, with the bytes counted from what has come out against what the archive's listing says. So is a
 //! file pasted or opened out of an archive (YGG-378). Nobody waits behind a long copy for a file to open, so that runs beside the
-//! queue; nothing of it shows for the first half second, and once the file is open its line is gone.
+//! queue; nothing of it shows for the first half second, and once the file is open its line is gone. Files that get another format
+//! (convert.rs) are a transfer as well.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense};
 use minos_core::archive::{self, ExtractSpec, Out, Put};
+use minos_core::convert;
 use minos_core::fileops::{self, FileEntry, FileState, Level, Line, Progress, Waiting};
 use minos_core::flush::{Drive, Drives};
 use minos_core::later;
@@ -33,6 +35,8 @@ enum TEvent {
     Done(fileops::Outcome),
     /// An extraction ended: where it went, or why not (`archive::STOPPED` when Cancel stopped it).
     Extracted(Result<Out, String>),
+    /// Files were converted.
+    Converted(convert::Done),
 }
 
 /// How an extraction ended.
@@ -97,6 +101,8 @@ pub struct Finished {
     pub going: Option<Going>,
     /// Set when it was an extraction (the other fields are then empty).
     pub extracted: Option<Extracted>,
+    /// Set when files were converted (`out` and `dest` are then empty).
+    pub converted: Option<(convert::Spec, convert::Done)>,
 }
 
 /// The question about a file that is `there` already: the size and date of the coming one and of that, and where to send the answer.
@@ -150,6 +156,8 @@ pub struct Job {
     stopped: bool,
     /// An extraction instead of a copy or move.
     extract: Option<ExtractSpec>,
+    /// Files that get another format.
+    convert: Option<convert::Spec>,
     /// A move of each of these to its own place, for a step.
     going: Option<(Vec<Pair>, Going)>,
     /// Who is asked about the drives (a stand-in in the tests).
@@ -188,6 +196,7 @@ impl Job {
             all: false,
             stopped: false,
             extract: None,
+            convert: None,
             going: None,
             drive: Arc::new(Drives),
         }
@@ -211,11 +220,19 @@ impl Job {
         job
     }
 
-    /// "Opening", "Extracting", "Moving" or "Copying".
+    fn conversion(spec: convert::Spec) -> Self {
+        let mut job = Self::new(spec.files.clone(), PathBuf::new(), false);
+        job.what = format!("Converting {}", spec.what());
+        job.convert = Some(spec);
+        job
+    }
+
+    /// "Opening", "Extracting", "Converting", "Moving" or "Copying".
     fn verb(&self) -> &'static str {
         match (&self.extract, self.mv) {
             (Some(x), _) if x.put == Put::Open => "Opening",
             (Some(_), _) => "Extracting",
+            _ if self.convert.is_some() => "Converting",
             (None, true) => "Moving",
             (None, false) => "Copying",
         }
@@ -258,6 +275,18 @@ impl Job {
             let r = allowed.map_err(|e| e.to_string()).and_then(|()| archive::extract_with_progress(&spec, &p));
             let r = r.and_then(|out| place.map_or(Ok(()), |place| fileops::write_out(place, &p, drive)).map(|()| out));
             let _ = tx.send(TEvent::Extracted(r));
+            c.request_repaint();
+        });
+        self.rx = Some(rx);
+        self.started = Some(Instant::now());
+    }
+
+    fn start_convert(&mut self, ctx: &egui::Context, spec: convert::Spec) {
+        let (tx, rx) = channel();
+        let (c, p, drive) = (ctx.clone(), self.prog.clone(), self.drive.clone());
+        self.prog.scanning.store(true, Relaxed);
+        std::thread::spawn(move || {
+            let _ = tx.send(TEvent::Converted(convert::run(&spec, &p, drive)));
             c.request_repaint();
         });
         self.rx = Some(rx);
@@ -323,6 +352,9 @@ impl Job {
     fn start(&mut self, ctx: &egui::Context) {
         if let Some(spec) = self.extract.clone() {
             return self.start_extract(ctx, spec);
+        }
+        if let Some(spec) = self.convert.clone() {
+            return self.start_convert(ctx, spec);
         }
         let (tx, rx) = channel();
         let c = ctx.clone();
@@ -545,6 +577,12 @@ impl Transfers {
         ctx.request_repaint();
     }
 
+    /// Files that get another format, each beside its original.
+    pub fn push_convert(&mut self, ctx: &egui::Context, spec: convert::Spec) {
+        self.q.push(Job::conversion(spec));
+        ctx.request_repaint();
+    }
+
     /// Nothing runs or waits, whether it shows or not.
     #[cfg(test)]
     pub fn idle(&self) -> bool {
@@ -580,7 +618,8 @@ impl Transfers {
                         Ok(TEvent::Conflict(_, _, reply)) => {
                             let _ = reply.send(None);
                         }
-                        Ok(TEvent::Done(_) | TEvent::Extracted(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break true,
+                        Ok(TEvent::Done(_) | TEvent::Extracted(_) | TEvent::Converted(_))
+                        | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break true,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break false,
                     }
                 },
@@ -613,6 +652,7 @@ impl Transfers {
             let Some(Slot { job, aside, .. }) = self.q.get_mut(id) else { continue };
             let mut finished: Option<fileops::Outcome> = None;
             let mut extracted: Option<Result<Out, String>> = None;
+            let mut converted: Option<convert::Done> = None;
             if let Some(rx) = &job.rx {
                 while let Ok(ev) = rx.try_recv() {
                     match ev {
@@ -627,6 +667,10 @@ impl Transfers {
                             let stopped = r.as_ref().is_err_and(|m| ended_early(m));
                             finished = Some(fileops::Outcome { stopped, ..Default::default() });
                             extracted = Some(r);
+                        }
+                        TEvent::Converted(done) => {
+                            finished = Some(fileops::Outcome { stopped: done.stopped, ..Default::default() });
+                            converted = Some(done);
                         }
                     }
                 }
@@ -643,8 +687,9 @@ impl Transfers {
                         let unpacked = job.prog.unpacked.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
                         Extracted { spec, result, refusal, unpacked }
                     });
+                    let converted = job.convert.clone().zip(converted);
                     let going = job.going.take().map(|(_, going)| going);
-                    out.push(Finished { out: ended, mv: job.mv, dest: job.dest.clone(), going, extracted });
+                    out.push(Finished { out: ended, mv: job.mv, dest: job.dest.clone(), going, extracted, converted });
                     // an open file needs no line, unless there is something to say of it
                     let over = *aside && job.prog.log.lock().is_ok_and(|l| l.failures == 0 && l.unscanned == 0 && l.left_out == 0);
                     self.q.finish(id);

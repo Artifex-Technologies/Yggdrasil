@@ -306,6 +306,11 @@ impl FileLog {
         self.len() == 0
     }
 
+    #[cfg(test)]
+    pub(crate) fn waiting_now(&self) -> usize {
+        self.waiting().0
+    }
+
     /// How many of what waits are listed, the innermost folder's first, and whether more comes than those.
     fn waiting(&self) -> (usize, bool) {
         let all: usize = self.ahead.iter().map(|l| l.next.len()).sum();
@@ -538,7 +543,7 @@ impl Progress {
         }
     }
     /// A file (or folder) reached: its line, as being copied.
-    fn begin(&self, src: &Path, dst: &Path, is_dir: bool, size: u64) {
+    pub(crate) fn begin(&self, src: &Path, dst: &Path, is_dir: bool, size: u64) {
         if let Ok(mut log) = self.log.lock() {
             log.push(FileEntry {
                 name: name_of(src),
@@ -552,7 +557,7 @@ impl Progress {
         }
     }
     /// How far the file being copied is.
-    fn copied(&self, src: &Path, bytes: u64) {
+    pub(crate) fn copied(&self, src: &Path, bytes: u64) {
         if let Ok(mut log) = self.log.lock() {
             if let Some(e) = log.recent.back_mut().filter(|e| e.src == src) {
                 e.done = bytes;
@@ -560,7 +565,7 @@ impl Progress {
         }
     }
     /// The line for `src` ends: what became of it.
-    fn end(&self, src: &Path, state: FileState) {
+    pub(crate) fn end(&self, src: &Path, state: FileState) {
         if let Ok(mut log) = self.log.lock() {
             log.finish_last(src, state);
         }
