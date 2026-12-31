@@ -270,7 +270,7 @@ impl App {
             } else {
                 "Decorations stand still: music bars, growing icons, moving screensavers. Also in quick settings"
             };
-            ui::row(ui, pal, true, "Calm mode", Some(why), |ui| {
+            ui::row(ui, pal, false, "Calm mode", Some(why), |ui| {
                 if ui::switch(ui, pal, &mut calm).changed() {
                     conf.calm = if calm { yggdrasil_conf::Calm::On } else { yggdrasil_conf::Calm::Off };
                     conf_changed = true;
@@ -280,7 +280,7 @@ impl App {
             ui::row(
                 ui,
                 pal,
-                true,
+                false,
                 "Calm mode with the power saver",
                 Some("Comes on by itself while the power saver is in use, and goes again with it"),
                 |ui| {
