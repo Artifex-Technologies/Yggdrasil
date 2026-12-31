@@ -193,9 +193,9 @@ impl Draw for GlesRenderer {
         shape: crate::look::Shape,
     ) -> Vec<Elem> {
         match opaque.then(|| app.opaque_shader(renderer)).flatten() {
-            // (a game: drawn as it is, neither rounded nor stretched)
+            // (a game: never rounded)
             Some(program) => {
-                els.into_iter().map(|inner| Elem::Opaque(crate::xwayland::OpaqueElement { inner, program: program.clone() })).collect()
+                els.into_iter().map(|e| Elem::Opaque(crate::xwayland::OpaqueElement::new(e, program.clone(), shape))).collect()
             }
             None => els.into_iter().map(|e| Elem::Clipped(crate::look::Clipped::new(e, shape))).collect(),
         }
