@@ -28,11 +28,15 @@ line; Sarina's docs/CONTRACTS.md, "The app host"), never a network port. Every f
 - **The folder Sarina works in** is named under the message field. In the home folder, where Sarina's host offers no "Allow for
   the rest of this task", the line says that every change to a file is asked, and why.
 - **Memory**: Sarina's notes, and what Sarina proposes to remember, each kept or dropped (To review).
-  - **Map**: the notes as stars on a tree. Each main folder is a branch with a color of its own, the oldest notes stand inside. A
-    star is larger the more links it has and brighter the newer it is; thin threads join linked notes. Drag to turn the tree,
+  - **Map**: the notes as stars on a tree that is made of nothing but their connections. Every note has a fibre that runs from it
+    along its folder's branch and down the trunk into a root, so the tree grows with the notes: a few are a slim sapling, a
+    thousand a thick trunk with a full crown. (Over 420 notes the picture has a fibre for every second, third and so on, and
+    the others hang on their twigs.) Each main folder is a branch with a color of its own, the oldest notes stand inside. A
+    star is larger the more links it has and brighter the newer it is; links run along the branches. Drag to turn the tree,
     scroll or pinch to zoom, hold Shift (or use two fingers) to move it; with the keyboard the arrows, Shift + arrows, + and −,
     and Home for the whole tree. Pointing at a star lights what it is linked with, a click opens the note beside the map. The
-    tree is the same each time for the same notes. The notes Sarina looks at for an answer glow, and are named above the map.
+    tree is the same each time for the same notes. The notes Sarina looks at for an answer glow in gold down to the roots, and are named above
+    the map. It stands in the dark in the light style too, as it is made of light.
   - **List**: the same notes by folder, for the keyboard and for screen readers.
   - Search (Ctrl + F) finds notes by title, folder and tag; the others grow dim on the map, and Enter opens the first one.
   - A note is shown as its text, with what it links to and what links to it. A `[[link]]` in the text opens that note; one that
