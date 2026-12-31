@@ -30,6 +30,8 @@ mod palette;
 mod palette_tests;
 mod refused;
 mod renames;
+#[cfg(test)]
+mod scratch;
 mod settings_win;
 #[cfg(test)]
 mod slow_tests;
@@ -6321,8 +6323,7 @@ mod out_of_archive_tests {
         static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
         let real = REAL.get_or_init(|| {
             let real = archive::find_7z()?;
-            let own = std::env::temp_dir().join(format!("minos-slow-7z-{}", std::process::id()));
-            std::fs::create_dir_all(&own).unwrap();
+            let own = scratch::Scratch::new("slow-7z");
             // nothing of the person who runs the tests is read or written
             std::env::set_var("XDG_CONFIG_HOME", own.join("config"));
             std::env::set_var("XDG_CACHE_HOME", own.join("cache"));
@@ -6332,6 +6333,7 @@ mod out_of_archive_tests {
             );
             transfers::tests::script(&own.join("7zz"), &body);
             std::env::set_var("MINOS_7Z", own.join("7zz"));
+            scratch::until_the_end(own);
             Some(real)
         });
         let real = real.as_ref()?;

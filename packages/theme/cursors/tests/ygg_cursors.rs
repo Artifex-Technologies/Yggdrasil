@@ -69,7 +69,23 @@ fn fnv(b: &[u8]) -> u64 {
     h
 }
 
-fn draw(name: &str, preview: bool) -> PathBuf {
+/// What `draw` drew, in a folder of its own that is deleted when this is dropped.
+struct Drawn(PathBuf);
+
+impl Drop for Drawn {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+impl std::ops::Deref for Drawn {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+fn draw(name: &str, preview: bool) -> Drawn {
     let d = std::env::temp_dir().join(format!("ygg-cursors-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     let empty = d.join("empty-path");
@@ -82,7 +98,7 @@ fn draw(name: &str, preview: bool) -> PathBuf {
     let o = c.output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(String::from_utf8_lossy(&o.stdout), format!("96 cursor names, 22 shapes, in {}\n", d.join("out/cursors").display()));
-    d.join("out")
+    Drawn(d.join("out"))
 }
 
 fn chunks(path: &Path) -> (std::collections::BTreeSet<u32>, Vec<[u32; 9]>) {

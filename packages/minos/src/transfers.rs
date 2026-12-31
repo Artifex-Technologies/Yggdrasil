@@ -1254,14 +1254,12 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::scratch::Scratch;
     use minos_core::flush;
     use yggdrasil_trash::turn::Turn;
 
-    fn tmp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("minos-tq-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn tmp(tag: &str) -> Scratch {
+        Scratch::new(&format!("queue-{tag}"))
     }
 
     /// Polls until the queue is idle, collecting what ended.

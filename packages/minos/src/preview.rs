@@ -474,16 +474,14 @@ pub fn summarize(paths: &[PathBuf]) -> PreviewData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
 
     fn build(path: &Path, max_px: u32) -> PreviewData {
         super::build(path, max_px, &Progress::default())
     }
 
-    fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("pv-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp(tag: &str) -> Scratch {
+        Scratch::new(&format!("preview-{tag}"))
     }
 
     fn png(w: u32, h: u32) -> Vec<u8> {

@@ -2457,6 +2457,7 @@ pub fn emptied_status(e: &Emptied) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
 
     /// One item brought into `dest` by [`super::transfer`], on the computer's own drives.
     fn transfer(
@@ -2485,11 +2486,8 @@ mod tests {
         transfer(src, dest, true, &mut |_, _| Some(Decision::Skip), &mut Stats::default(), &Progress::default())
     }
 
-    fn tmp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("lf-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn tmp(tag: &str) -> Scratch {
+        Scratch::new(&format!("ops-{tag}"))
     }
 
     /// YGG-729: "Keep both" gives the note another name, and its drawing that name too, without another question.
@@ -2907,7 +2905,7 @@ mod tests {
     }
 
     /// A trash with the given items, each with a record naming `Path=` (as the `trash` crate writes them).
-    fn trash_with(tag: &str, items: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+    fn trash_with(tag: &str, items: &[(&str, &str)]) -> (Scratch, PathBuf) {
         let d = tmp(tag);
         let root = d.join("Trash");
         std::fs::create_dir_all(root.join("files")).unwrap();
@@ -3609,24 +3607,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
-    /// A folder of a test's own, removed when it ends.
-    struct Scratch(PathBuf);
-
-    impl std::ops::Deref for Scratch {
-        type Target = Path;
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = remove_tree(&self.0);
-        }
-    }
-
     fn scratch(tag: &str) -> Scratch {
-        Scratch(tmp(tag))
+        tmp(tag)
     }
 
     fn write(p: &Path, body: impl AsRef<[u8]>) -> PathBuf {

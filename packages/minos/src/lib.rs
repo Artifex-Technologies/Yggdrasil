@@ -33,6 +33,8 @@ pub mod privacy;
 pub mod props;
 pub mod queue;
 pub mod run;
+#[cfg(test)]
+mod scratch;
 pub mod search;
 pub mod small;
 pub mod state;

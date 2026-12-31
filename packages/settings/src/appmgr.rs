@@ -706,9 +706,7 @@ mod tests {
     #[test]
     fn startup_is_a_file_in_autostart_and_can_be_switched_off() {
         let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join(format!("lf-appmgr-su-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testkit::Scratch::new("startup");
         std::env::set_var("XDG_CONFIG_HOME", d.join("c"));
         let desktop = d.join("demo.desktop");
         std::fs::write(&desktop, "[Desktop Entry]\nType=Application\nName=Demo\nExec=demo\n").unwrap();
@@ -718,7 +716,7 @@ mod tests {
         assert!(startup_enabled("demo"));
         set_startup(&app, false).unwrap();
         assert!(!startup_enabled("demo"));
-        let _ = std::fs::remove_dir_all(&d);
+        d.until_the_end();
     }
 
     #[test]

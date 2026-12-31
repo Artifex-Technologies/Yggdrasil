@@ -5,11 +5,27 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn scratch(name: &str) -> PathBuf {
+/// A fresh folder in the temporary one, deleted when dropped, also by a test that fails.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
     let d = std::env::temp_dir().join(format!("liki-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join("home")).unwrap();
-    d
+    Scratch(d)
 }
 
 fn run(bin: &str, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
@@ -154,7 +170,6 @@ fn an_own_pack_is_made_again_after_an_update() {
     }
     let kept = std::fs::read_to_string(d.join("home/.config/labyrinth/brand-pack.json")).unwrap();
     assert!(kept.contains("\"circle\"") && kept.contains("\"dark\""), "the shape and style they chose: {kept}");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]

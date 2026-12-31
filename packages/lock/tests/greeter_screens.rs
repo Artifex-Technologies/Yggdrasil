@@ -162,6 +162,13 @@ impl Greeter {
 
 impl Drop for Greeter {
     fn drop(&mut self) {
+        // asked first: a cage that is killed leaves its X server's lock file in /tmp
+        // SAFETY: only sends a signal, to a child that has not been waited for
+        unsafe { libc::kill(self.cage.id() as i32, libc::SIGTERM) };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < end && matches!(self.cage.try_wait(), Ok(None)) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let _ = self.cage.kill();
         let _ = self.cage.wait();
     }
