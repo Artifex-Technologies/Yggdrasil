@@ -255,6 +255,62 @@ fn windows_opened_on_a_screen_set_to_tile_tile_there() {
     assert!(comp.windows().iter().filter(|i| i.app_id == "test.tile").all(|i| i.has("tiled")));
 }
 
+/// A program in a tile is told that it is held on all four sides (YGG-775): one that is not takes the size it wanted when it opened
+/// back, over its neighbours and the screen's edge. It is told when that is over: floating, maximized, on a desktop that no longer
+/// tiles. A window snapped to a half is held on that side alone.
+#[test]
+fn a_program_in_a_tile_is_told_so() {
+    let _l = limit(60, "what a program in a tile is told");
+    let comp = Compositor::start_with(&["--size", "1280x720"], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/workspaces.conf"), "default = tiling\n").unwrap();
+    });
+    // (xdg_toplevel's states: maximized 1, tiled_left 5, tiled_right 6, tiled_top 7, tiled_bottom 8)
+    const HELD: [u32; 4] = [5, 6, 7, 8];
+    let mut c = comp.connect();
+    let told = |c: &mut Client, w: &Window, what: &str, want: &[u32]| {
+        c.until(what, |st| {
+            let mut has: Vec<u32> = st.wins[w.index].states.iter().copied().filter(|s| *s == 1 || HELD.contains(s)).collect();
+            has.sort();
+            has == want
+        });
+    };
+    let one = c.window("test.one", "One");
+    // before its first picture: a program picks its size with that
+    told(&mut c, &one, "a window that opens in a tile", &HELD);
+    c.draw(&one, (400, 300), BLUE);
+    let two = c.window("test.two", "Two");
+    told(&mut c, &two, "a second one", &HELD);
+    c.draw(&two, (400, 300), YELLOW);
+    let info = settle(&comp, &mut c, &two, "Two", YELLOW);
+    assert!(info.has("tiled") && !info.has("left") && !info.has("right"), "{info:?}");
+
+    comp.must("key super+t");
+    told(&mut c, &two, "floating", &[]);
+    comp.must("key super+t");
+    told(&mut c, &two, "in a tile again", &HELD);
+    two.toplevel.set_maximized();
+    told(&mut c, &two, "maximized", &[1]);
+    settle(&comp, &mut c, &two, "Two", YELLOW);
+    settle(&comp, &mut c, &one, "One", BLUE);
+    two.toplevel.unset_maximized();
+    told(&mut c, &two, "back in its tile", &HELD);
+    // both share the room again, as before
+    let [a, b] = [(&one, "One", BLUE), (&two, "Two", YELLOW)].map(|(w, t, k)| settle(&comp, &mut c, w, t, k).rect());
+    assert_eq!((a, b), ((9, 9, 626, 702), (645, 9, 626, 702)));
+
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/workspaces.conf"), "default = standard\n").unwrap();
+    comp.must("reload");
+    told(&mut c, &one, "the desktop no longer tiles", &[]);
+    told(&mut c, &two, "nor for the other", &[]);
+    settle(&comp, &mut c, &two, "Two", YELLOW);
+    comp.must("key super+left");
+    told(&mut c, &two, "snapped to the left half", &[5]);
+    let info = settle(&comp, &mut c, &two, "Two", YELLOW);
+    assert!(info.has("left") && !info.has("right"), "{info:?}");
+    comp.must("key super+right");
+    told(&mut c, &two, "snapped to the right half", &[6]);
+}
+
 #[test]
 fn a_programs_own_maximize_request_is_done() {
     let _l = limit(60, "a program's own maximize request");
