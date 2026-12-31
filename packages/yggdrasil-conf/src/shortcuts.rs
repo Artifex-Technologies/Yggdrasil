@@ -102,7 +102,7 @@ pub fn group(key: &str, what: &str) -> &'static str {
         "Media keys"
     } else if key.to_ascii_lowercase().starts_with("mouse:") || has(&["mouse", "pointer"]) {
         "Mouse"
-    } else if has(&["screenshot", "screen recording"]) {
+    } else if has(&["screenshot", "screen recording", "text from the screen"]) {
         "Screenshots"
     } else if has(&["desktop", "workspace"]) {
         "Desktops"
@@ -254,6 +254,7 @@ mod tests {
             b(64, "L", "Lock the screen"),
             b(64, "Z", ""),
             b(64, "E", "Files (Minos)"),
+            b(65, "T", "Copy text from the screen (area, window or screen)"),
         ]);
         let get = |k: &str| l.iter().find(|s| s.keys == k).map(|s| (s.what.as_str(), s.group));
         assert_eq!(get("Alt + Tab"), Some(("Next window", "Windows")));
@@ -262,6 +263,7 @@ mod tests {
         assert_eq!(get("Mute"), Some(("Mute", "Media keys")));
         assert_eq!(get("Win + Left drag"), Some(("Move the window", "Mouse")));
         assert_eq!(get("Win + Shift + S"), Some(("Screenshot (area, window or screen)", "Screenshots")));
+        assert_eq!(get("Win + Shift + T").map(|s| s.1), Some("Screenshots"));
         assert_eq!(get("Win + L"), Some(("Lock the screen", "System")));
         assert_eq!(get("Win + Z"), Some(("No description", "Other")));
         assert_eq!(l.iter().filter(|s| s.keys == "Win + S").count(), 1, "the let-go half is left out");

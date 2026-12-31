@@ -34,7 +34,7 @@ command -v podman >/dev/null || { echo "apps-podman: podman is not installed" >&
 (cd "$repo/packages/wm" && cargo build --locked)
 (cd "$repo/packages/idle" && cargo build --locked)
 (cd "$repo/packages/polkit" && cargo build --locked)
-(cd "$repo/packages/lock" && cargo build --locked --features test-auth --target-dir "$target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter)
+(cd "$repo/packages/lock" && cargo build --locked --features test-auth --target-dir "$target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter --bin yggdrasil-shot)
 (cd "$repo/packages/theme" && cargo build --locked --bin ygg-cursors --bin ygg-theme)
 [ -f "$target/test-cursors/Yggdrasil/cursors/default" ] || "$target/debug/ygg-cursors" "$target/test-cursors/Yggdrasil" >/dev/null
 cd "$repo/packages/compositor"
@@ -81,6 +81,7 @@ for t in $tests; do
         -e YGGDRASIL_TEST_MINOS=/target/debug/minos \
         -e YGGDRASIL_TEST_LOCK=/target/test-auth/debug/yggdrasil-lock \
         -e YGGDRASIL_TEST_SPLASH=/target/test-auth/debug/yggdrasil-splash \
+        -e YGGDRASIL_TEST_SHOT_TOOL=/target/test-auth/debug/yggdrasil-shot \
         -e YGGDRASIL_TEST_GREETER=/target/test-auth/debug/yggdrasil-greeter \
         -e YGGDRASIL_TEST_SNAP=/target/debug/yggdrasil-snap \
         -e YGGDRASIL_TEST_CLOSE=/target/debug/yggdrasil-close \

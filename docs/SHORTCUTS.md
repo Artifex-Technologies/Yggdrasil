@@ -78,6 +78,7 @@ included.
 | --- | --- |
 | Print Screen | Screenshot (area, window or screen) |
 | Win + Shift + S | Screenshot (area, window or screen) |
+| Win + Shift + T | Copy text from the screen (area, window or screen) |
 
 ## Media keys
 

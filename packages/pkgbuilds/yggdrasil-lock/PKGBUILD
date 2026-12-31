@@ -9,7 +9,10 @@ conflicts=('labyrinth-lock')
 replaces=('labyrinth-lock')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
-depends=('gcc-libs' 'wayland' 'fontconfig' 'libxkbcommon' 'pam' 'grim' 'wl-clipboard' 'libnotify' 'xdg-user-dirs')
+depends=('gcc-libs' 'wayland' 'fontconfig' 'libxkbcommon' 'pam' 'grim' 'wl-clipboard' 'libnotify' 'xdg-user-dirs' 'bubblewrap')
+# text from the screen (yggdrasil-shot --text): tesseract with at least one language, run in a sealed box of bubblewrap's
+optdepends=('tesseract: copy text from the screen (Win + Shift + T)'
+            'tesseract-data-eng: English for it (other languages: tesseract-data-*)')
 makedepends=('cargo')
 options=('!lto')
 
@@ -42,6 +45,6 @@ package() {
   install -Dm755 "$srcdir/target/release/yggdrasil-greeter-cage" "$pkgdir/usr/lib/yggdrasil/greeter-cage"
   # the screen between signing in and the desktop (Yggdrasil's session starts it)
   install -Dm755 "$srcdir/target/release/yggdrasil-splash" "$pkgdir/usr/bin/yggdrasil-splash"
-  # screenshots of anything on the screen (it captures first, then you choose on the frozen picture)
+  # screenshots of anything on the screen (it captures first, then you choose on the frozen picture), and the text in it
   install -Dm755 "$srcdir/target/release/yggdrasil-shot" "$pkgdir/usr/bin/yggdrasil-shot"
 }
