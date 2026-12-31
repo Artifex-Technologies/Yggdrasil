@@ -1,16 +1,18 @@
 //! Random plans on the made-up computer (tests/fake): the checks never panic, a refused plan runs no program at all, and an
-//! install, whatever the plan, never gives a disk tool anything but the chosen disk, its partitions and the encrypted system's
-//! mapper: another disk with Windows on it (/dev/vdy) is never named unless the plan chooses it, and the live USB (/dev/sdy)
-//! never is.
+//! install, whatever the plan, never gives a disk tool anything but the plan's disks, their partitions and the encrypted system's
+//! mapper: another disk with Windows on it (/dev/vdy) is never named unless the plan chooses it (as its disk, or among its
+//! `more_disks`), and the live USB (/dev/sdy) never is.
 
 mod fake;
 
 use fake::{Disk, Live, MIB};
+use install_system::plan::{disk_paths, on_disks};
 use install_system::pyjson::{s, Py};
 use proptest::prelude::*;
 
-const KEYS: [&str; 29] = [
+const KEYS: [&str; 30] = [
     "mode",
+    "more_disks",
     "disk",
     "user",
     "login",
@@ -172,8 +174,28 @@ fn manual() -> impl Strategy<Value = String> {
             "true".to_string(),
         ]),
     );
-    (root_start, root_size, second, esp, root, extra, delete, new_table, any::<bool>(), shrink).prop_map(
-        |(rs, rz, second, esp, root, extra, delete, new_table, encrypt, shrink)| {
+    // the other disk with Windows (YGG-310): /home made there beside it, in place of it or on a new table, kept there, or something wrong
+    let more = prop::option::weighted(
+        0.4,
+        prop::sample::select(vec![
+            (r#"{"disk": "/dev/vdy", "create": [{"id": "h", "start": 322122547200, "size": 32212254720, "kind": "linux"}]}"#, "new:h"),
+            (
+                r#"{"disk": "/dev/vdy", "delete": [3], "create": [{"id": "h", "start": 332398592, "size": 32212254720, "kind": "linux"}]}"#,
+                "new:h",
+            ),
+            (
+                r#"{"disk": "/dev/vdy", "new_table": true, "create": [{"id": "h", "start": 1048576, "size": 32212254720, "kind": "linux"}]}"#,
+                "new:h",
+            ),
+            (r#"{"disk": "/dev/vdy"}"#, "/dev/vdy3"),
+            (r#"{"disk": "/dev/vdy", "delete": [1, 2]}"#, "/dev/vdy3"),
+            (r#"{"disk": "/dev/vdy", "create": [{"id": "a", "start": 322122547200, "size": 32212254720, "kind": "linux"}]}"#, "new:a"),
+            (r#"{"disk": "/dev/vdz"}"#, "/dev/vdz2"),
+            (r#"{"disk": "/dev/sdy", "new_table": true}"#, "/dev/vdy3"),
+        ]),
+    );
+    ((root_start, root_size, second, esp, root, extra, delete, new_table, any::<bool>(), shrink), more).prop_map(
+        |((rs, rz, second, esp, root, extra, delete, new_table, encrypt, shrink), more)| {
             let mut create = vec![format!(r#"{{"id": "a", "start": {rs}, "size": {rz}, "kind": "linux"}}"#)];
             if let Some((st, sz, k)) = second {
                 create.push(format!(r#"{{"id": "b", "start": {st}, "size": {sz}, "kind": "{k}"}}"#));
@@ -184,6 +206,9 @@ fn manual() -> impl Strategy<Value = String> {
             ];
             if let Some((p, m, f)) = extra {
                 uses.push(format!(r#"{{"part": "{p}", "mount": "{m}", "format": {f}}}"#));
+            }
+            if let Some((_, home)) = more {
+                uses.push(format!(r#"{{"part": "{home}", "mount": "/srv", "format": "ext4"}}"#));
             }
             let mut changes = vec![
                 ("mode", "\"manual\"".to_string()),
@@ -197,6 +222,9 @@ fn manual() -> impl Strategy<Value = String> {
             if let Some(shrink) = shrink {
                 changes.push(("shrink", shrink));
             }
+            if let Some((disk, _)) = more {
+                changes.push(("more_disks", format!("[{disk}]")));
+            }
             let changes: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (*k, v.as_str())).collect();
             fake::plan_with(&changes)
         },
@@ -205,7 +233,7 @@ fn manual() -> impl Strategy<Value = String> {
 
 /// The whole-disk plan with one value changed to something random.
 fn changed() -> impl Strategy<Value = String> {
-    (prop::sample::select(KEYS[..16].to_vec()), json()).prop_map(|(k, v)| fake::plan_with(&[(k, &v)]))
+    (prop::sample::select(KEYS[..17].to_vec()), json()).prop_map(|(k, v)| fake::plan_with(&[(k, &v)]))
 }
 
 const DISK_TOOLS: [&str; 10] =
@@ -220,12 +248,13 @@ fn windows(path: &str) -> Disk {
 }
 
 /// Runs a plan on a computer with Windows on /dev/vdz (the chosen disk) and on /dev/vdy, and checks what it may and may not do.
-/// A plan may choose /dev/vdy instead (a random change of the disk can name it, YGG-466): then that one is the chosen disk and
-/// /dev/vdz the other.
+/// A plan may choose /dev/vdy instead (a random change of the disk can name it, YGG-466), or both (YGG-310): a disk it does not
+/// choose stays as it was.
 fn check(plan: &str) -> Result<(), TestCaseError> {
     let live = Live::new();
     let mut f = live.fake();
     f.disks = vec![windows("/dev/vdz"), Disk::windows("/dev/vdy"), Disk::empty("/dev/sdy", 16 * fake::GB)];
+    f.live = Some(("/dev/sdy1".into(), "sdy".into()));
     let before: Vec<Vec<u32>> = f.disks.iter().map(|d| d.parts.iter().map(|q| q.n).collect()).collect();
     let code = live.run(&mut f, &[], plan);
     prop_assert!([0, 1, 2].contains(&code));
@@ -237,18 +266,20 @@ fn check(plan: &str) -> Result<(), TestCaseError> {
         return Ok(());
     }
     let p = install_system::read_plan(plan.as_bytes()).unwrap();
-    let (chosen, other) = if p.at("disk").as_str() == Some("/dev/vdy") { (1, 0) } else { (0, 1) };
-    let disk = f.disks[chosen].path.clone();
+    let chosen = if p.at("mode").as_str() == Some("manual") { disk_paths(&p) } else { vec![p.at("disk").as_str().unwrap()] };
     for (argv, _) in &f.calls {
         if !DISK_TOOLS.contains(&argv[0].as_str()) {
             continue;
         }
         for a in argv.iter().filter(|a| a.starts_with("/dev")) {
-            prop_assert!(a == "/dev" || a.starts_with(&disk) || a == "/dev/mapper/example-root", "{:?} touched {}", argv, a);
+            let fine = a == "/dev" || chosen.iter().any(|disk| a.starts_with(disk)) || a == "/dev/mapper/example-root";
+            prop_assert!(fine, "{:?} touched {}", argv, a);
         }
     }
-    let now: Vec<u32> = f.disks[other].parts.iter().map(|q| q.n).collect();
-    prop_assert_eq!(&now, &before[other], "the other disk is as it was");
+    for (d, before) in f.disks.iter().zip(&before) {
+        let now: Vec<u32> = d.parts.iter().map(|q| q.n).collect();
+        prop_assert!(&now == before || chosen.contains(&d.path.as_str()), "{} is not as it was", d.path);
+    }
     // Windows' file system resized only as the plan's shrink names it, after a dry run of the same
     let shrink = p.at("shrink").at("part").as_str();
     let resized: Vec<&Vec<String>> =
@@ -259,20 +290,24 @@ fn check(plan: &str) -> Result<(), TestCaseError> {
     if let Some(real) = resized.iter().position(|a| a[1] != "--no-action") {
         prop_assert!(real > 0 && resized[real - 1][1] == "--no-action", "no dry run before {:?}", resized[real]);
     }
-    // (a shrink's `sfdisk --wipe never --wipe-partitions never -N` keeps everything)
-    let wiped = f.calls.iter().any(|(a, _)| a[0] == "wipefs" || (a[0] == "sfdisk" && a[1] == "--wipe" && a[2] != "never"));
-    let whole = p.at("mode").as_str() == Some("erase") || p.at("new_table") == &Py::Bool(true);
-    prop_assert!(!wiped || whole, "the table was wiped for a plan that keeps it");
-    if !whole {
-        // only the partitions the plan names for deletion are gone
-        let deleted: Vec<u32> =
-            f.calls.iter().filter(|(a, _)| a[0] == "sfdisk" && a[1] == "--delete").map(|(a, _)| a[3].parse().unwrap()).collect();
-        let named: Vec<i128> = p.at("delete").as_list().unwrap_or(&[]).iter().filter_map(Py::whole).collect();
-        for n in &deleted {
-            prop_assert!(named.contains(&(*n as i128)), "deleted {} not named", n);
-        }
-        for n in before[chosen].iter().copied() {
-            prop_assert!(deleted.contains(&n) || f.disks[chosen].parts.iter().any(|q| q.n == n), "partition {} disappeared", n);
+    for changes in on_disks(&p).take(chosen.len()) {
+        let path = changes.at("disk").as_str().unwrap();
+        let on: Vec<&Vec<String>> = f.calls.iter().map(|(a, _)| a).filter(|a| a.iter().any(|x| x == path)).collect();
+        // (a shrink's `sfdisk --wipe never --wipe-partitions never -N` keeps everything)
+        let wiped = on.iter().any(|a| a[0] == "wipefs" || (a[0] == "sfdisk" && a[1] == "--wipe" && a[2] != "never"));
+        let whole = p.at("mode").as_str() == Some("erase") || changes.at("new_table") == &Py::Bool(true);
+        prop_assert!(!wiped || whole, "the table was wiped for a plan that keeps it");
+        if !whole {
+            // only the partitions the plan names for deletion are gone
+            let deleted: Vec<u32> = on.iter().filter(|a| a[0] == "sfdisk" && a[1] == "--delete").map(|a| a[3].parse().unwrap()).collect();
+            let named: Vec<i128> = changes.at("delete").as_list().unwrap_or(&[]).iter().filter_map(Py::whole).collect();
+            for n in &deleted {
+                prop_assert!(named.contains(&(*n as i128)), "deleted {} not named", n);
+            }
+            let at = f.disks.iter().position(|d| d.path == path);
+            for (at, n) in at.iter().flat_map(|at| before[*at].iter().map(move |n| (*at, *n))) {
+                prop_assert!(deleted.contains(&n) || f.disks[at].parts.iter().any(|q| q.n == n), "partition {} disappeared", n);
+            }
         }
     }
     Ok(())
@@ -322,18 +357,20 @@ fn some_random_manual_plans_get_installed() {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
-    let mut done = 0;
-    for _ in 0..400 {
+    let (mut done, mut both) = (0, 0);
+    for _ in 0..1000 {
         let plan = manual().new_tree(&mut runner).unwrap().current();
         let live = Live::new();
         let mut f = live.fake();
         f.disks = vec![windows("/dev/vdz"), Disk::windows("/dev/vdy")];
         if live.run(&mut f, &[], &plan) == 0 {
             done += 1;
+            both += usize::from(plan.contains("more_disks"));
         }
     }
-    eprintln!("{done} of 400 random manual plans were installed");
-    assert!(done >= 30, "only {done} of 400 random manual plans were installed");
+    eprintln!("{done} of 1000 random manual plans were installed, {both} of them on two disks");
+    assert!(both >= 10, "only {both} of 1000 random manual plans were installed on two disks");
+    assert!(done >= 50, "only {done} of 1000 random manual plans were installed");
 }
 
 #[test]

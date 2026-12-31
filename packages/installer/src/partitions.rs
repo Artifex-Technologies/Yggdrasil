@@ -1,6 +1,6 @@
-//! Choosing partitions by hand (as Calamares's manual partitioning): what is on the disk, what is to be deleted and made, and
-//! which partition becomes /, /boot/efi, /home or swap (and /boot, a boot partition, for an OS on systemd-boot). Nothing
-//! changes on the disk here: the choices go into the plan the operating system's install program carries out
+//! Choosing partitions by hand (as Calamares's manual partitioning), on one disk (`Manual`) or on several (`Layout`): what is on it,
+//! what is to be deleted and made, and which partition becomes /, /boot/efi, /home or swap (and /boot, a boot partition, for an OS on
+//! systemd-boot). Nothing changes on a disk here: the choices go into the plan the operating system's install program carries out
 //! (docs/INSTALLER.md, mode "manual").
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, StrokeKind};
@@ -11,6 +11,7 @@ use yggdrasil_ui::focus;
 use yggdrasil_ui::theme::Palette;
 
 use crate::keyboard::{entered, steady};
+use crate::{disk_among, Disk};
 
 const MIB: u64 = 1024 * 1024;
 const GB: u64 = 1024 * 1024 * 1024;
@@ -61,6 +62,9 @@ pub struct Part {
     /// Whether Windows' boot manager is on an EFI partition, as root reads it (`--probe`, YGG-311). None until it was read, and
     /// for other partitions.
     pub windows_boot: Option<bool>,
+    /// Where the extended partition of an old (MBR) table really ends, as root reads it (`--probe`): lsblk gives it 1 KiB. None until it was
+    /// read, and for other partitions.
+    pub extended_end: Option<u64>,
 }
 
 /// A partition to be made.
@@ -125,6 +129,8 @@ pub struct Manual {
     pub shrink: Option<(String, u64)>,
     /// The OS's boot loader: with systemd-boot a boot partition (/boot) can be chosen, and its start-up files need room.
     pub loader: Loader,
+    /// What the ids of its new partitions begin with, so that no two disks have the same one ("" on the first).
+    tag: String,
     next_id: u32,
     /// The form for a new partition: size in GB, use, file system.
     form_size: f64,
@@ -151,6 +157,16 @@ impl Manual {
             }
             self.uses.push((key.to_string(), u));
         }
+    }
+
+    /// A new partition, for `u`, selected.
+    pub fn add(&mut self, start: u64, size: u64, u: Option<Use>) {
+        self.next_id += 1;
+        let id = format!("{}p{}", self.tag, self.next_id);
+        let key = format!("new:{id}");
+        self.create.push(NewPart { id, start, size });
+        self.set_use(&key, u);
+        self.selected = Some(key);
     }
 
     /// Windows' partition as it is now, and the size it is shrunk to. None once it is deleted, or as small as that already (an
@@ -200,12 +216,32 @@ impl Manual {
         }
         used.extend(self.create.iter().cloned().map(Seg::New));
         used.sort_by_key(Seg::start);
+        // on an old (MBR) table each logical partition needs 1 MiB before it, which can reach in front of the extended one
+        // (install_system::disks::mbr_problem)
+        let extended = |s: &Seg| matches!(s, Seg::Existing(p) if install_system::disks::is_extended(p.number.into(), p.size.into()));
+        let first_logical = used.iter().find(|s| extended(s)).map(Seg::start);
+        let logical = used.iter().find(|s| matches!(s, Seg::Existing(p) if p.number >= 5)).map(Seg::start);
+        let room = |s: &Seg| match s {
+            _ if extended(s) => logical.map_or(0, |first| (s.start() + MIB).saturating_sub(first)),
+            Seg::Existing(p) if p.number < 5 => 0,
+            _ if first_logical.is_some_and(|first| s.start() > first) => MIB,
+            _ => 0,
+        };
+        // the space in the extended partition and that behind it are two pieces: no partition can lie over its end
+        let end = used.iter().find(|s| extended(s)).and_then(|s| if let Seg::Existing(p) = s { p.extended_end } else { None });
+        let gap = |out: &mut Vec<Seg>, from: u64, to: u64| match end {
+            Some(end) if from < end && end < to => {
+                gap(out, from, end);
+                gap(out, end, to);
+            }
+            _ => gap(out, from, to),
+        };
         let mut out = vec![];
         let (first, last) = (MIB, disk_size.saturating_sub(MIB));
         let mut at = first;
         for s in used {
-            gap(&mut out, at, s.start());
-            at = at.max(s.start() + s.size());
+            gap(&mut out, at, s.start().saturating_sub(room(&s)));
+            at = at.max(s.start() + if extended(&s) { MIB } else { s.size() + room(&s) });
             out.push(s);
         }
         gap(&mut out, at, last);
@@ -242,72 +278,53 @@ impl Manual {
         plan
     }
 
-    /// What is still missing before it can be installed (None: ready).
-    pub fn problem(&self, disk_size: u64, parts: &[Part], table: &str) -> Option<String> {
-        if !self.new_table && table.is_empty() {
-            return Some("The disk has no partition table yet: make a new one".into());
+    /// Whether anything changes on the disk, or any of its partitions is used.
+    fn touches(&self, d: &Disk) -> bool {
+        let deletes = self.delete.iter().any(|n| d.parts.iter().any(|p| p.number == *n));
+        self.new_table || deletes || !self.create.is_empty() || self.shrunk(&d.parts).is_some() || !self.used(d).is_empty()
+    }
+
+    /// The pieces of the disk that are used, and for what.
+    fn used(&self, d: &Disk) -> Vec<(Seg, &Use)> {
+        let segs = self.segments(d.size, &d.parts);
+        segs.into_iter().filter_map(|s| self.use_of(&s.key()).filter(|u| !u.mount.is_empty()).map(|u| (s, u))).collect()
+    }
+
+    /// Why nothing can be made on the disk as it is chosen: no partition table, or Windows' partition that cannot be shrunk now.
+    fn unready(&self, d: &Disk) -> Option<String> {
+        if !self.new_table && d.table.is_empty() {
+            return Some(match contents(&d.holds()) {
+                empty if empty == EMPTY => "The disk has no partition table yet: make a new one".into(),
+                data => format!("The disk has no partition table, but it holds {data}: a new partition table erases that"),
+            });
+        }
+        // (these, too, are the install program's own checks)
+        let boots = self.used(d).iter().any(|(_, u)| ["/boot/efi", BOOT_ROLE].contains(&u.mount.as_str()));
+        let changes = !self.delete.is_empty() || !self.create.is_empty() || self.shrunk(&d.parts).is_some();
+        if let Some(why) = install_system::disks::table_problem(&d.table, changes, boots).filter(|_| !self.new_table) {
+            return Some(format!("The disk cannot be changed so: {why}"));
+        }
+        if !self.new_table && d.table == "dos" {
+            // (the install program's own check: install_system::disks)
+            let parts: Vec<_> = d.parts.iter().map(|p| (p.number.into(), p.start.into(), p.size.into())).collect();
+            let gone: Vec<i128> = self.delete.iter().map(|n| (*n).into()).collect();
+            let new: Vec<(i128, i128)> = self.create.iter().map(|n| (n.start.into(), (n.start + n.size).into())).collect();
+            let boot = self.loader == Loader::SystemdBoot && boots;
+            let known = install_system::disks::Mbr {
+                sector: d.sector.into(),
+                extended_end: d.parts.iter().filter(|p| !self.delete.contains(&p.number)).find_map(|p| p.extended_end).map(i128::from),
+            };
+            if let Some(why) = install_system::disks::mbr_problem(&parts, &gone, &new, boot, Some(known)) {
+                return Some(format!("The disk cannot be changed so: {why}"));
+            }
         }
         // (the disk may have been read again since the shrink was chosen)
-        if let Some(why) = self.shrunk(parts).and_then(|(p, to)| {
+        let why = self.shrunk(&d.parts).and_then(|(p, to)| {
             let n = p.ntfs.as_ref()?;
             let small = (i128::from(to) < n.smallest()).then(|| "it uses more than before".to_string());
             n.refused.clone().or(small)
-        }) {
-            return Some(format!("Windows' C: cannot be shrunk now: {why}"));
-        }
-        let segs = self.segments(disk_size, parts);
-        let size_of = |key: &str| segs.iter().find(|s| s.key() == key).map(Seg::size);
-        let find = |mount: &str| self.uses.iter().find(|(k, u)| u.mount == mount && size_of(k).is_some());
-        let Some((rk, ru)) = find("/") else { return Some("Choose a partition for /, the system".into()) };
-        if ru.format.is_none() {
-            return Some("The partition for / has to be formatted".into());
-        }
-        if size_of(rk).unwrap_or(0) < MIN_ROOT {
-            return Some(format!("/ needs at least {} GB", MIN_ROOT / GB));
-        }
-        let Some((ek, eu)) = find("/boot/efi") else { return Some("Choose the EFI partition for /boot/efi".into()) };
-        // the install program's own checks (install_system::esp): free space on one kept as it is, size on one formatted
-        match (eu.format.is_none(), segs.iter().find(|s| s.key() == *ek)) {
-            (true, Some(Seg::Existing(p))) => {
-                if p.fstype != "vfat" {
-                    return Some("The EFI partition chosen has no FAT file system: format it".into());
-                }
-                // unknown here, its free space is checked in the install's step 1, before anything on the disk changes
-                if let Some(free) = p.fs_free {
-                    if let Some(why) = esp::kept_problem(&p.path, p.size as i128, Some(free as i128), self.loader) {
-                        return Some(sentence(why));
-                    }
-                }
-            }
-            _ => {
-                if let Some(why) = esp::formatted_problem(size_of(ek).unwrap_or(0) as i128) {
-                    return Some(sentence(why));
-                }
-            }
-        }
-        // systemd-boot: /boot holds the start-up images, on a boot partition always made new or on the EFI partition itself
-        if self.loader == Loader::SystemdBoot {
-            let boot = find(BOOT_ROLE);
-            let (key, holds_esp) = match boot {
-                Some((_, bu)) if bu.format.is_none() => return Some("The boot partition (/boot) has to be formatted".into()),
-                Some((bk, _)) => (bk, false),
-                None if eu.format.is_none() => {
-                    return Some("An EFI partition kept as it is needs a boot partition (/boot) beside it, for the start-up files".into())
-                }
-                None => (ek, true),
-            };
-            if let Some(why) = esp::boot_problem(size_of(key).unwrap_or(0) as i128, holds_esp) {
-                return Some(sentence(why));
-            }
-        }
-        for (k, u) in &self.uses {
-            if let Some(Seg::Existing(p)) = segs.iter().find(|s| s.key() == *k) {
-                if p.mounted && !u.mount.is_empty() {
-                    return Some(format!("{} is in use (mounted)", p.path));
-                }
-            }
-        }
-        None
+        });
+        why.map(|why| format!("Windows' C: cannot be shrunk now: {why}"))
     }
 
     /// Lines for the summary: what will be done to the disk.
@@ -327,7 +344,13 @@ impl Manual {
             }
         }
         for s in self.segments(disk_size, parts) {
-            let Some(u) = self.use_of(&s.key()).filter(|u| !u.mount.is_empty()) else { continue };
+            let u = self.use_of(&s.key()).filter(|u| !u.mount.is_empty());
+            let Some(u) = u else {
+                if let Seg::New(n) = &s {
+                    out.push(format!("new {} partition, not used", size_text(n.size)));
+                }
+                continue;
+            };
             let what = match &u.format {
                 Some(f) => format!("formatted as {}", fs_name(f)),
                 None => "kept as it is".into(),
@@ -340,6 +363,231 @@ impl Manual {
             out.push(format!("{} as {}, {}", name, u.mount, what));
         }
         out
+    }
+}
+
+/// The partitions chosen by hand on every disk (YGG-310): the system on one disk and /home on another, say.
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    /// By the disk's device, in the order they were looked at.
+    on: Vec<(String, Manual)>,
+    /// The disk whose partitions the page shows.
+    shown: String,
+    /// How many disks were looked at, for the tags of their new partitions' ids.
+    looked: u32,
+    loader: Loader,
+}
+
+impl Layout {
+    /// Nothing chosen yet; the page begins with the partitions of `disk`.
+    pub fn new(loader: Loader, disk: &str) -> Layout {
+        let mut layout = Layout { loader, ..Layout::default() };
+        layout.show(disk);
+        layout
+    }
+
+    /// A layout on one disk ("Install beside Windows").
+    pub fn one(disk: &str, m: Manual) -> Layout {
+        Layout { on: vec![(disk.to_string(), m.clone())], shown: disk.to_string(), looked: 1, loader: m.loader }
+    }
+
+    pub fn shown(&self) -> &str {
+        &self.shown
+    }
+
+    /// Shows the partitions of `disk`; what was chosen on the others stays.
+    pub fn show(&mut self, disk: &str) {
+        self.shown = disk.to_string();
+        if !self.on.iter().any(|(path, _)| path == disk) {
+            self.looked += 1;
+            let tag = if self.looked == 1 { String::new() } else { format!("d{}-", self.looked) };
+            self.on.push((disk.to_string(), Manual { tag, ..Manual::new(self.loader) }));
+        }
+    }
+
+    /// The choices on the disk that is shown.
+    pub fn here(&mut self) -> &mut Manual {
+        let shown = self.shown.clone();
+        self.show(&shown);
+        let at = self.on.iter().position(|(path, _)| *path == shown).unwrap_or(0);
+        &mut self.on[at].1
+    }
+
+    /// The disks that are no longer there, or are others than `before` under the same name, are forgotten with what was chosen on them;
+    /// which of them had a choice.
+    pub fn forget_missing(&mut self, before: &[Disk], disks: &[Disk]) -> Vec<String> {
+        let gone = |path: &String| {
+            let was = before.iter().find(|d| d.path == *path);
+            !disks.iter().any(|d| d.path == *path && was.is_none_or(|w| w.same_as(d)))
+        };
+        let chosen = |m: &Manual| m.new_table || !m.delete.is_empty() || m.shrink.is_some() || !m.uses.is_empty() || !m.create.is_empty();
+        let lost = self.on.iter().filter(|(path, m)| gone(path) && chosen(m));
+        let lost = lost.map(|(path, _)| path.clone()).collect();
+        self.on.retain(|(path, _)| !gone(path));
+        if let Some((first, _)) = self.on.first().filter(|_| gone(&self.shown)) {
+            self.shown = first.clone();
+        }
+        lost
+    }
+
+    /// A mount point belongs to one partition of all disks (swap may be several): the one chosen last, which is on the disk shown, keeps it.
+    fn settle(&mut self) {
+        let here: Vec<String> = self.here().uses.iter().map(|(_, u)| u.mount.clone()).filter(|m| !m.is_empty() && m != "swap").collect();
+        for (_, m) in self.on.iter_mut().filter(|(path, _)| *path != self.shown) {
+            m.uses.retain(|(_, u)| !here.contains(&u.mount));
+        }
+    }
+
+    /// The disks that are changed or used, the one of / first.
+    pub fn used<'a>(&self, disks: &'a [Disk]) -> Vec<(&'a Disk, &Manual)> {
+        let chosen = |d: &'a Disk| self.on.iter().find(|(path, _)| *path == d.path).map(|(_, m)| (d, m));
+        let mut used: Vec<_> = disks.iter().filter_map(chosen).filter(|(d, m)| m.touches(d)).collect();
+        used.sort_by_key(|(d, m)| !m.used(d).iter().any(|(_, u)| u.mount == "/"));
+        used
+    }
+
+    /// The disks the new system has a partition on: it starts only with all of them.
+    pub fn needed<'a>(&self, disks: &'a [Disk]) -> Vec<&'a Disk> {
+        self.used(disks).into_iter().filter(|(d, m)| !m.used(d).is_empty()).map(|(d, _)| d).collect()
+    }
+
+    /// Whether Windows' partition on one of the disks is shrunk.
+    pub fn shrinks(&self, disks: &[Disk]) -> bool {
+        self.used(disks).iter().any(|(d, m)| m.shrunk(&d.parts).is_some())
+    }
+
+    /// The file system that / gets.
+    pub fn root_format(&self) -> Option<&str> {
+        self.on.iter().find_map(|(_, m)| m.root_format())
+    }
+
+    /// What a new partition is offered as first: / until the system has its place, then /home until that has one, then nothing.
+    fn next_use(&self) -> &'static str {
+        let taken = |mount: &str| self.on.iter().any(|(_, m)| m.uses.iter().any(|(_, u)| u.mount == mount));
+        ["/", "/home"].into_iter().find(|m| !taken(m)).unwrap_or("")
+    }
+
+    /// What of the new system lies outside its encryption, which is for / alone: the mount points on partitions of their own, but for the
+    /// start-up files' ("/home", "swap").
+    pub fn unencrypted(&self, disks: &[Disk]) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for (d, m) in self.used(disks) {
+            let mounts = m.used(d).into_iter().map(|(_, u)| u.mount.clone());
+            out.extend(mounts.filter(|m| !["/", "/boot/efi", BOOT_ROLE].contains(&m.as_str())));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The parts of the install plan that describe the disks (mode "manual"): `disk` the one of /, any further one in `more_disks`.
+    pub fn plan(&self, disks: &[Disk]) -> serde_json::Value {
+        let mut used = self.used(disks).into_iter();
+        let Some((first, m)) = used.next() else { return serde_json::json!({"mode": "manual", "use": []}) };
+        let mut plan = m.plan(&first.parts);
+        plan["disk"] = serde_json::json!(first.path);
+        plan["seen"] = serde_json::json!(first.seen);
+        let mut more = vec![];
+        for (d, m) in used {
+            let mut p = m.plan(&d.parts);
+            if let (Some(all), Some(here)) = (plan["use"].as_array_mut(), p["use"].as_array_mut()) {
+                all.append(here);
+            }
+            p["disk"] = serde_json::json!(d.path);
+            p["seen"] = serde_json::json!(d.seen);
+            if let Some(p) = p.as_object_mut() {
+                p.remove("mode");
+                p.remove("use");
+            }
+            more.push(p);
+        }
+        if !more.is_empty() {
+            plan["more_disks"] = serde_json::json!(more);
+        }
+        plan
+    }
+
+    /// What is still missing before it can be installed (None: ready). About another disk than the one shown it names that disk.
+    pub fn problem(&self, disks: &[Disk]) -> Option<String> {
+        let used = self.used(disks);
+        let named = |d: &Disk, why: String| if d.path == self.shown { why } else { format!("{}: {why}", disk_among(d, disks)) };
+        let shown = disks.iter().filter(|d| d.path == self.shown).filter_map(|d| Some((d, self.on.iter().find(|(p, _)| *p == d.path)?)));
+        let find = |mount: &str| {
+            let mut all = used.iter().flat_map(|(d, m)| m.used(d).into_iter().map(move |(s, u)| (*d, s, u)));
+            all.find(|(_, _, u)| u.mount == mount)
+        };
+        let root = find("/");
+        if let Some(why) = used.iter().find_map(|(d, m)| m.unready(d).map(|why| named(d, why))) {
+            return Some(why);
+        }
+        let Some((root_disk, root, ru)) = root else {
+            // (an empty disk is made ready first)
+            let empty = shown.into_iter().find_map(|(d, (_, m))| m.unready(d));
+            return Some(empty.unwrap_or("Choose a partition for /, the system".into()));
+        };
+        if ru.format.is_none() {
+            return Some("The partition for / has to be formatted".into());
+        }
+        if !root_disk.big_enough {
+            return Some(named(root_disk, "The disk is too small for the system (/)".into()));
+        }
+        if root.size() < MIN_ROOT {
+            return Some(format!("/ needs at least {} GB", MIN_ROOT / GB));
+        }
+        let Some((esp_disk, efi, eu)) = find("/boot/efi") else { return Some("Choose the EFI partition for /boot/efi".into()) };
+        // the install program's own checks (install_system::esp): free space on one kept as it is, size on one formatted
+        match (eu.format.is_none(), &efi) {
+            (true, Seg::Existing(p)) => {
+                if p.fstype != "vfat" {
+                    return Some("The EFI partition chosen has no FAT file system: format it".into());
+                }
+                // unknown here, its free space is checked in the install's step 1, before anything on the disk changes
+                if let Some(free) = p.fs_free {
+                    if let Some(why) = esp::kept_problem(&p.path, p.size as i128, Some(free as i128), self.loader) {
+                        return Some(sentence(why));
+                    }
+                }
+            }
+            _ => {
+                if let Some(why) = esp::formatted_problem(efi.size() as i128) {
+                    return Some(sentence(why));
+                }
+            }
+        }
+        // systemd-boot: /boot holds the start-up images, on a boot partition always made new or on the EFI partition itself
+        if self.loader == Loader::SystemdBoot {
+            let boot = find(BOOT_ROLE);
+            let (size, holds_esp) = match boot {
+                Some((_, _, bu)) if bu.format.is_none() => return Some("The boot partition (/boot) has to be formatted".into()),
+                Some((d, ..)) if d.path != esp_disk.path => {
+                    return Some("The boot partition (/boot) has to be on the same disk as the EFI partition".into())
+                }
+                Some((_, boot, _)) => (boot.size(), false),
+                None if eu.format.is_none() => {
+                    return Some("An EFI partition kept as it is needs a boot partition (/boot) beside it, for the start-up files".into())
+                }
+                None => (efi.size(), true),
+            };
+            if let Some(why) = esp::boot_problem(size as i128, holds_esp) {
+                return Some(sentence(why));
+            }
+        }
+        let mut pieces = used.iter().flat_map(|(d, m)| m.used(d));
+        pieces.find_map(|(s, u)| match s {
+            Seg::Existing(p) if p.mounted => Some(format!("{} is in use (mounted)", p.path)),
+            Seg::Existing(p) if install_system::disks::is_extended(p.number.into(), p.size.into()) => {
+                install_system::disks::extended_problem(&p.path, p.number.into(), p.size.into())
+            }
+            Seg::Existing(p) if u.format.is_none() && u.mount != "/boot/efi" => {
+                install_system::disks::kept_problem(&p.path, &p.fstype, &u.mount)
+            }
+            _ => None,
+        })
+    }
+
+    /// Lines for the question and the Summary: what will be done to each disk.
+    pub fn describe<'a>(&self, disks: &'a [Disk]) -> Vec<(&'a Disk, Vec<String>)> {
+        self.used(disks).into_iter().map(|(d, m)| (d, m.describe(d.size, &d.parts))).collect()
     }
 }
 
@@ -703,11 +951,48 @@ fn holds(p: &Part) -> Holds {
                     "apfs" | "hfsplus" | "hfs" => "macOS",
                     "vfat" | "exfat" => "Data",
                     "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" | "jfs" | "reiserfs" | "bcachefs" | "LVM2_member" => "Linux",
+                    raid if raid.ends_with("raid_member") => "RAID",
                     other => other,
                 }
             };
             Holds::Named(format!("{name} ({} {})", fs_known_as(fs), size_text(p.size)), p.size)
         }
+    }
+}
+
+/// What `contents` says of a disk with nothing on it.
+const EMPTY: &str = "empty";
+
+impl Disk {
+    /// What the disk holds, for `contents` and the like: its partitions, or a file system (LUKS, LVM, RAID) that lies on the disk itself,
+    /// without a partition table, as one partition over all of it.
+    pub fn holds(&self) -> std::borrow::Cow<'_, [Part]> {
+        if self.fstype.is_empty() || !self.table.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.parts);
+        }
+        // (Windows itself never lies so)
+        let label = if self.label.trim().is_empty() && self.fstype == "ntfs" { "Data" } else { &self.label };
+        std::borrow::Cow::Owned(vec![Part {
+            path: self.path.clone(),
+            number: 0,
+            start: 0,
+            size: self.size,
+            fstype: self.fstype.clone(),
+            label: label.into(),
+            efi: false,
+            recovery: Some(false),
+            mounted: false,
+            fs_free: None,
+            ntfs: None,
+            windows_boot: None,
+            extended_end: None,
+        }])
+    }
+
+    /// Whether where its extended partition ends is not known yet (root reads it).
+    pub fn extended_unread(&self) -> bool {
+        let extended = |p: &Part| install_system::disks::is_extended(p.number.into(), p.size.into());
+        self.table == "dos" && self.parts.iter().any(|p| extended(p) && p.extended_end.is_none())
     }
 }
 
@@ -733,7 +1018,7 @@ pub fn contents(parts: &[Part]) -> String {
     short.sort_by_key(|s| order.iter().position(|o| o == s));
     let all: Vec<String> = named.into_iter().map(|(t, _)| t).chain(short.into_iter().map(str::to_string)).collect();
     if all.is_empty() {
-        "empty".into()
+        EMPTY.into()
     } else {
         all.join(", ")
     }
@@ -771,17 +1056,61 @@ pub fn kept_esp_note(p: &Part, loader: Loader) -> String {
     }
 }
 
-/// The manual partitioning editor for one disk. What is still missing (`Manual::problem`) shows right under the list of the
-/// disk's pieces, in amber, and is the list's description to screen readers (YGG-279). `unread`: why Windows' partition was not
-/// read as root (yet), when that is so.
-pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, (disk_size, parts, table): (u64, &[Part], &str), unread: Option<&str>) {
+/// Which disk's partitions are shown, on a computer with more than one: each by its name and what it is used for so far. To screen readers
+/// they are the choices of a group named "Partitions on".
+fn disk_choice(ui: &mut egui::Ui, pal: &Palette, layout: &mut Layout, disks: &[Disk]) {
+    crate::readers::choices(ui, "Partitions on");
+    ui.label("Partitions on");
+    for d in disks {
+        let on = layout.shown == d.path;
+        let m = layout.on.iter().find(|(path, _)| *path == d.path).map(|(_, m)| m);
+        let uses: Vec<&str> = m.map(|m| m.used(d).into_iter().map(|(_, u)| u.mount.as_str()).collect()).unwrap_or_default();
+        let name = disk_among(d, disks);
+        let text = if uses.is_empty() { name.clone() } else { format!("{name}  ·  {}", uses.join(", ")) };
+        let b = egui::Button::new(RichText::new(text).color(if on { pal.on_accent() } else { pal.text }))
+            .fill(if on { pal.accent } else { pal.field })
+            .min_size(vec2(ui.available_width().min(460.0), 28.0));
+        let r = steady(ui, format!("on-{}", d.path), |ui| ui.add(b)).on_hover_text(&d.path);
+        crate::readers::choice(&r, egui::Role::RadioButton, &format!("Partitions on {name}"), on);
+        crate::readers::describe(&r, &if uses.is_empty() { d.path.clone() } else { format!("{}, used for {}", d.path, uses.join(", ")) });
+        if r.clicked() {
+            layout.show(&d.path);
+        }
+    }
+    ui.label(RichText::new("Partitions can go on more than one disk: the system on one and /home on another, say.").color(pal.dim));
+    ui.add_space(8.0);
+}
+
+/// The manual partitioning editor: the disks to choose from when there is more than one, and the partitions of the one shown.
+pub fn ui(ui: &mut egui::Ui, pal: &Palette, layout: &mut Layout, disks: &[Disk], unread: Option<&str>) {
+    if disks.len() > 1 {
+        ui.scope_builder(egui::UiBuilder::new().id_salt("partitions-on"), |ui| disk_choice(ui, pal, layout, disks));
+    }
+    let Some(d) = disks.iter().find(|d| d.path == layout.shown) else { return };
+    let problem = layout.problem(disks);
+    let next = layout.next_use();
+    editor(ui, pal, layout.here(), d, (problem, next), unread);
+    layout.settle();
+}
+
+/// The editor of one disk. What is still missing (`Layout::problem`) shows right under the list of the disk's pieces, in amber, and is
+/// the list's description to screen readers (YGG-279). `next`: what a new partition is offered as first (`next_use`). `unread`: why
+/// Windows' partition was not read as root (yet), when that is so.
+fn editor(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    m: &mut Manual,
+    d: &Disk,
+    (problem, next): (Option<String>, &'static str),
+    unread: Option<&str>,
+) {
+    let (disk_size, parts, table) = (d.size, &d.parts[..], d.table.as_str());
     let loader = m.loader;
     let segs = m.segments(disk_size, parts);
     if m.selected.as_ref().map(|k| !segs.iter().any(|s| &s.key() == k)).unwrap_or(false) {
         m.selected = None;
     }
 
-    let problem = m.problem(disk_size, parts, table);
     let shrunk = m.shrunk(parts);
 
     // the disk as a bar: each piece as wide as its share
@@ -885,7 +1214,7 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, (disk_size, parts, t
                 m.selected = Some(key.clone());
                 if let Seg::Free { size, .. } = s {
                     m.form_size = *size as f64 / GB as f64;
-                    m.form_use = if m.uses.iter().any(|(_, u)| u.mount == "/") { "/home".into() } else { "/".into() };
+                    m.form_use = next.into();
                     m.form_fs = fs_options(&m.form_use).first().unwrap_or(&"").to_string();
                 }
             }
@@ -923,12 +1252,8 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, (disk_size, parts, t
             if ui.button("Add this partition").clicked() {
                 let all = m.form_size >= size as f64 / GB as f64 - 0.05;
                 let bytes = if all { size } else { ((m.form_size * GB as f64) as u64 / MIB * MIB).min(size) };
-                m.next_id += 1;
-                let id = format!("p{}", m.next_id);
-                m.create.push(NewPart { id: id.clone(), start, size: bytes });
                 let u = (!m.form_use.is_empty()).then(|| Use { mount: m.form_use.clone(), format: Some(m.form_fs.clone()) });
-                m.set_use(&format!("new:{id}"), u);
-                m.selected = Some(format!("new:{id}"));
+                m.add(start, bytes, u);
                 gone = Some(start);
             }
         }
@@ -964,7 +1289,9 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, (disk_size, parts, t
                     }
                     ui.add_space(6.0);
                 }
-                if m.shrunk(parts).is_none_or(|(c, _)| c.path != p.path) {
+                if install_system::disks::is_extended(p.number.into(), p.size.into()) {
+                    ui.label(RichText::new("An extended partition: it only holds others (from number 5 on)").color(pal.dim));
+                } else if m.shrunk(parts).is_none_or(|(c, _)| c.path != p.path) {
                     use_choice(ui, &format!("use-{}", p.path), &mut mount, &mut fs, false, loader);
                 }
                 if !mount.is_empty() {
@@ -1100,6 +1427,35 @@ fn use_choice(ui: &mut egui::Ui, id: &str, mount: &mut String, fs: &mut String, 
 mod tests {
     use super::*;
 
+    fn disk(path: &str, size: u64, parts: &[Part], table: &str) -> Disk {
+        Disk {
+            path: path.into(),
+            size,
+            model: format!("Sample {}", &path[5..]),
+            removable: false,
+            transport: String::new(),
+            big_enough: true,
+            sector: 512,
+            table: table.into(),
+            fstype: String::new(),
+            label: String::new(),
+            seen: format!("seen-{path}"),
+            parts: parts.to_vec(),
+        }
+    }
+
+    /// The editor as it is on a computer with one disk.
+    fn on_one(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, (size, parts, table): (u64, &[Part], &str), unread: Option<&str>) {
+        let mut layout = Layout::one("/dev/vda", m.clone());
+        super::ui(ui, pal, &mut layout, &[disk("/dev/vda", size, parts, table)], unread);
+        *m = layout.here().clone();
+    }
+
+    /// What is missing in a layout on one disk.
+    fn problem(m: &Manual, size: u64, parts: &[Part], table: &str) -> Option<String> {
+        Layout::one("/dev/vda", m.clone()).problem(&[disk("/dev/vda", size, parts, table)])
+    }
+
     fn windows_disk() -> (u64, Vec<Part>) {
         let p = |n: u32, start: u64, size: u64, fs: &str, efi: bool| Part {
             path: format!("/dev/vda{n}"),
@@ -1114,6 +1470,7 @@ mod tests {
             fs_free: None,
             ntfs: None,
             windows_boot: None,
+            extended_end: None,
         };
         (500 * GB, vec![p(1, MIB, 300 * MIB, "vfat", true), p(2, 301 * MIB, 299 * GB, "ntfs", false)])
     }
@@ -1152,6 +1509,7 @@ mod tests {
             fs_free: None,
             ntfs: None,
             windows_boot: None,
+            extended_end: None,
         };
         // 500 GB: the EFI partition, Windows' C: (498 GB), its recovery partition; under 1 GB free at the end
         let (disk, c_start, c_size) = (500 * GB, 301 * MIB, 498 * GB);
@@ -1179,7 +1537,7 @@ mod tests {
         assert_eq!((windows.as_str(), from, least, most, size, to), ("/dev/vda2", c_size, 30 * GB, 378 * GB, 189 * GB, 309 * GB));
         assert_eq!(manual.create, [NewPart { id: "1".into(), start: c_start + to, size }], "right after Windows' new end");
         assert_eq!(manual.shrink, Some(("/dev/vda2".to_string(), to)));
-        assert_eq!(manual.problem(disk, &read(fine.clone()), "gpt"), None, "the new partition fits beside the shrunk Windows");
+        assert_eq!(problem(&manual, disk, &read(fine.clone()), "gpt"), None, "the new partition fits beside the shrunk Windows");
         // the disk as it will be: Windows at its new size, the new partition right after it, then the recovery partition
         let segs: Vec<(String, u64, u64)> = manual.segments(disk, &parts).iter().map(|s| (s.key(), s.start(), s.size())).collect();
         assert_eq!(
@@ -1240,12 +1598,12 @@ mod tests {
         let (size, parts) = windows_disk();
         let mut m = Manual::default();
         let Seg::Free { start, size: free } = m.segments(size, &parts)[2].clone() else { panic!() };
-        assert!(m.problem(size, &parts, "gpt").unwrap().contains("/"));
+        assert!(problem(&m, size, &parts, "gpt").unwrap().contains("/"));
         m.create.push(NewPart { id: "p1".into(), start, size: free });
         m.set_use("new:p1", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
-        assert!(m.problem(size, &parts, "gpt").unwrap().contains("EFI"));
+        assert!(problem(&m, size, &parts, "gpt").unwrap().contains("EFI"));
         m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: None }));
-        assert_eq!(m.problem(size, &parts, "gpt"), None);
+        assert_eq!(problem(&m, size, &parts, "gpt"), None);
         let plan = m.plan(&parts);
         assert_eq!(plan["create"][0]["kind"], "linux");
         assert_eq!(plan["use"].as_array().unwrap().len(), 2);
@@ -1272,7 +1630,7 @@ mod tests {
         let start = (MIB + 300 * MIB + 299 * GB).div_ceil(MIB) * MIB;
         assert_eq!((free, after), ((size - MIB) / MIB * MIB - start, true));
         assert_eq!(manual.create, [NewPart { id: "1".into(), start, size: free }]);
-        assert_eq!(manual.problem(size, &parts, "gpt"), None);
+        assert_eq!(problem(&manual, size, &parts, "gpt"), None);
         assert_eq!(
             beside_line("Labyrinth OS", 120 << 30, true),
             "Labyrinth OS goes into the 120 GB of free space after Windows; Windows and its files are kept"
@@ -1320,8 +1678,8 @@ mod tests {
         let Seg::Free { start, .. } = m.segments(size, &parts)[2].clone() else { panic!() };
         m.create.push(NewPart { id: "p1".into(), start, size: 10 * GB });
         m.set_use("new:p1", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
-        assert!(m.problem(size, &parts, "gpt").unwrap().contains("at least"));
-        assert!(Manual::default().problem(size, &[], "").unwrap().contains("partition table"));
+        assert!(problem(&m, size, &parts, "gpt").unwrap().contains("at least"));
+        assert!(problem(&Manual::default(), size, &[], "").unwrap().contains("partition table"));
     }
 
     /// YGG-267: Windows' own 100 MB EFI partition kept as it is: refused only when the install program read too little free
@@ -1336,7 +1694,7 @@ mod tests {
         m.create.push(NewPart { id: "p1".into(), start, size: free });
         m.set_use("new:p1", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
         m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: None }));
-        for (free, problem) in [
+        for (free, missing) in [
             (None, None),
             (Some(66 * MIB), None),
             (
@@ -1348,14 +1706,14 @@ mod tests {
             ),
         ] {
             parts[0].fs_free = free;
-            assert_eq!(m.problem(size, &parts, "gpt").as_deref(), problem, "{free:?}");
+            assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), missing, "{free:?}");
         }
         parts[0].fs_free = Some(66 * MIB);
         assert!(kept_esp_note(&parts[0], Loader::Grub).ends_with("It has 66 MB free; 18 MB is needed."));
         parts[0].fs_free = None;
         assert!(kept_esp_note(&parts[0], Loader::Grub).contains("checked as the install starts"));
         m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: Some("vfat".into()) }));
-        assert_eq!(m.problem(size, &parts, "gpt").as_deref(), Some("An EFI partition formatted for the install needs at least 260 MB"));
+        assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), Some("An EFI partition formatted for the install needs at least 260 MB"));
     }
 
     /// YGG-314: Windows shrunk among the partitions: never below what it needs, never over a partition made in the room it gave; its
@@ -1406,7 +1764,7 @@ mod tests {
         ] {
             now = parts.clone();
             now[1].ntfs = Some(n);
-            assert_eq!(m.problem(size, &now, "gpt"), Some(format!("Windows' C: cannot be shrunk now: {why}")));
+            assert_eq!(problem(&m, size, &now, "gpt"), Some(format!("Windows' C: cannot be shrunk now: {why}")));
         }
         // full: nothing to give
         assert_eq!(m.shrink_range(&c, 299 * GB), None);
@@ -1423,7 +1781,7 @@ mod tests {
         let pal = yggdrasil_ui::theme::palette(true);
         let end = parts.iter().map(|p| p.start + p.size).max().unwrap();
         let mut m = Manual::beside(&parts, end, size - end - MIB, Loader::Grub);
-        let nodes = tree(|u| ui(u, &pal, &mut m, (size, &parts, "gpt"), None));
+        let nodes = tree(|u| on_one(u, &pal, &mut m, (size, &parts, "gpt"), None));
         let list = nodes.iter().find(|(_, n)| n.role() == Role::ListBox).expect("a list");
         assert_eq!(list.1.label(), Some("Partitions"));
         let items: Vec<_> = nodes
@@ -1451,7 +1809,7 @@ mod tests {
         // free space chosen: the size field is named after its label
         m.create.clear();
         m.selected = m.segments(size, &parts).last().map(Seg::key);
-        let nodes = tree(|u| ui(u, &pal, &mut m, (size, &parts, "gpt"), None));
+        let nodes = tree(|u| on_one(u, &pal, &mut m, (size, &parts, "gpt"), None));
         assert_eq!(pictures(&nodes)[0][1], format!("{before}; free space, 201 GB"));
         let sized = nodes.iter().find(|(_, n)| n.role() == Role::SpinButton).map(|(_, n)| name(&nodes, n));
         assert_eq!(sized, Some(s("Size")));
@@ -1467,7 +1825,7 @@ mod tests {
         let pal = yggdrasil_ui::theme::palette(true);
         let mut m = Manual::new(Loader::Grub);
         let said = |m: &mut Manual| {
-            let nodes = tree(|u| ui(u, &pal, m, (size, &parts, "gpt"), None));
+            let nodes = tree(|u| on_one(u, &pal, m, (size, &parts, "gpt"), None));
             let list = nodes.iter().find(|(_, n)| n.role() == Role::ListBox).expect("a list");
             let after = nodes.iter().skip_while(|(_, n)| n.role() != Role::ListBoxOption);
             let after = after.skip_while(|(_, n)| n.role() == Role::ListBoxOption).find(|(_, n)| n.role() == Role::Label);
@@ -1479,7 +1837,7 @@ mod tests {
         let efi = Some("Choose the EFI partition for /boot/efi".to_string());
         assert_eq!(said(&mut m), (efi.clone(), efi));
         m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: None }));
-        assert_eq!(m.problem(size, &parts, "gpt"), None);
+        assert_eq!(problem(&m, size, &parts, "gpt"), None);
         let (description, after) = said(&mut m);
         assert_eq!(description, None);
         assert!(after.is_some_and(|t| t.starts_with("Choose a piece of the disk above")), "the next line follows the list");
@@ -1500,7 +1858,7 @@ mod tests {
         let mut m = Manual::new(sd);
         m.set_use("/dev/vda2", Some(Use { mount: BOOT_ROLE.into(), format: None }));
         m.selected = Some("/dev/vda2".into());
-        crate::readers::tests::tree(|u| ui(u, &pal, &mut m, (size, &parts, "gpt"), None));
+        crate::readers::tests::tree(|u| on_one(u, &pal, &mut m, (size, &parts, "gpt"), None));
         assert_eq!(m.use_of("/dev/vda2"), Some(&Use { mount: BOOT_ROLE.into(), format: Some("vfat".into()) }));
         let Beside::Fits { manual, size: free, .. } = beside(size, &parts, 30 << 30, None, sd) else { panic!() };
         assert_eq!(manual.loader, sd);
@@ -1510,7 +1868,7 @@ mod tests {
         let plan = manual.plan(&parts);
         assert_eq!(plan["create"][0]["kind"], "xbootldr");
         assert_eq!(plan["create"][1]["kind"], "linux");
-        assert_eq!(manual.problem(size, &parts, "gpt"), None);
+        assert_eq!(problem(&manual, size, &parts, "gpt"), None);
         // the free space needed: what Grub needs and the boot partition
         let Beside::TooSmall { needs: grub, .. } = beside(size, &parts, free + MIB, None, Loader::Grub) else { panic!() };
         let Beside::TooSmall { needs, .. } = beside(size, &parts, free + MIB, None, sd) else { panic!() };
@@ -1519,24 +1877,384 @@ mod tests {
         let mut m = manual.clone();
         m.set_use("new:1", None);
         assert_eq!(
-            m.problem(size, &parts, "gpt").as_deref(),
+            problem(&m, size, &parts, "gpt").as_deref(),
             Some("An EFI partition kept as it is needs a boot partition (/boot) beside it, for the start-up files")
         );
         m.set_use("new:1", Some(Use { mount: "/boot".into(), format: None }));
-        assert_eq!(m.problem(size, &parts, "gpt").as_deref(), Some("The boot partition (/boot) has to be formatted"));
+        assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), Some("The boot partition (/boot) has to be formatted"));
         let mut small = manual.clone();
         small.create[0].size = GB - MIB;
-        assert_eq!(small.problem(size, &parts, "gpt").as_deref(), Some("The boot partition (/boot) needs at least 1 GB"));
+        assert_eq!(problem(&small, size, &parts, "gpt").as_deref(), Some("The boot partition (/boot) needs at least 1 GB"));
         // the EFI partition formatted and holding /boot: 1 GiB at least (Windows' is 300 MB)
         let mut esp = manual.clone();
         esp.set_use("new:1", None);
         esp.set_use(&parts[0].path, Some(Use { mount: "/boot/efi".into(), format: Some("vfat".into()) }));
-        assert_eq!(esp.problem(size, &parts, "gpt").as_deref(), Some("An EFI partition that also holds /boot needs at least 1 GB"));
+        assert_eq!(problem(&esp, size, &parts, "gpt").as_deref(), Some("An EFI partition that also holds /boot needs at least 1 GB"));
         // with GRUB none of it
         let mut grub = esp.clone();
         grub.loader = Loader::Grub;
-        assert_eq!(grub.problem(size, &parts, "gpt"), None);
+        assert_eq!(problem(&grub, size, &parts, "gpt"), None);
         assert!(kept_esp_note(&parts[0], sd).contains("a boot partition (/boot, at least 1 GB)"));
         assert!(!kept_esp_note(&parts[0], Loader::Grub).contains("/boot"));
+    }
+
+    /// Two disks, /dev/vda with Windows and /dev/vdb empty, and a layout across them: the system on vdb, /home beside Windows.
+    fn across() -> (Vec<Disk>, Layout) {
+        let (size, parts) = windows_disk();
+        let disks = vec![disk("/dev/vda", size, &parts, "gpt"), disk("/dev/vdb", 200 * GB, &[], "")];
+        let new = |mount: &str, fs: &str| Some(Use { mount: mount.into(), format: Some(fs.into()) });
+        // (vda is looked at first, though the system goes onto vdb)
+        let mut l = Layout::new(Loader::SystemdBoot, "/dev/vda");
+        l.here().add(300 * GB, 100 * GB, new("/home", "ext4"));
+        l.show("/dev/vdb");
+        l.here().new_table = true;
+        l.here().add(MIB, 2 * GB, new("/boot/efi", "vfat"));
+        l.here().add(3 * GB, 100 * GB, new("/", "btrfs"));
+        (disks, l)
+    }
+
+    /// YGG-310: the plan names the disk of / first and the other in "more_disks", with one list of uses and no id twice; each disk's
+    /// changes are told apart.
+    #[test]
+    fn a_layout_goes_across_two_disks() {
+        let (disks, l) = across();
+        assert_eq!(l.problem(&disks), None);
+        let plan = l.plan(&disks);
+        assert_eq!(plan["mode"], "manual");
+        assert_eq!(plan["disk"], "/dev/vdb");
+        assert_eq!(plan["new_table"], true);
+        let more = plan["more_disks"].as_array().unwrap();
+        assert_eq!(more.len(), 1);
+        assert_eq!(more[0]["disk"], "/dev/vda");
+        assert_eq!(more[0]["new_table"], false);
+        assert!(more[0].get("use").is_none() && more[0].get("mode").is_none(), "{plan}");
+        let ids = |p: &serde_json::Value| -> Vec<String> {
+            p["create"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!((ids(&plan), ids(&more[0])), (vec!["d2-p1".to_string(), "d2-p2".into()], vec!["p1".to_string()]));
+        let mut uses: Vec<String> = plan["use"].as_array().unwrap().iter().map(|u| format!("{} {}", u["part"], u["mount"])).collect();
+        uses.sort();
+        assert_eq!(uses, ["\"new:d2-p1\" \"/boot/efi\"", "\"new:d2-p2\" \"/\"", "\"new:p1\" \"/home\""]);
+        let told = l.describe(&disks);
+        assert_eq!(told.iter().map(|(d, _)| d.path.as_str()).collect::<Vec<_>>(), ["/dev/vdb", "/dev/vda"]);
+        assert!(told[0].1.iter().any(|t| t.contains(" as /,")) && !told[0].1.iter().any(|t| t.contains("/home")), "{told:?}");
+        assert_eq!(told[1].1, ["new 100 GB partition as /home, formatted as ext4"]);
+        // what lies outside an encrypted /
+        assert_eq!(l.unencrypted(&disks), ["/home"]);
+        assert_eq!(l.next_use(), "", "/ and /home have their places, on whichever disk");
+    }
+
+    /// A disk that was only looked at is in neither the plan nor what is told.
+    #[test]
+    fn a_disk_only_looked_at_is_left_alone() {
+        let (disks, mut l) = across();
+        l.show("/dev/vda");
+        let key = l.here().selected.clone().unwrap();
+        l.here().create.clear();
+        l.here().set_use(&key, None);
+        assert_eq!(l.used(&disks).len(), 1);
+        assert!(l.plan(&disks).get("more_disks").is_none());
+        assert_eq!(l.describe(&disks).len(), 1);
+        assert_eq!(l.problem(&disks), None);
+        // changed though nothing on it is used: it is named
+        l.here().delete.push(2);
+        assert_eq!(l.plan(&disks)["more_disks"][0]["delete"], serde_json::json!([2]));
+        assert_eq!(l.describe(&disks)[1].0.path, "/dev/vda");
+    }
+
+    /// A mount point has one partition on all disks, the one chosen last; swap may be on each.
+    #[test]
+    fn a_mount_point_moves_to_the_disk_it_was_chosen_on_last() {
+        let (disks, mut l) = across();
+        let new = |mount: &str, fs: &str| Some(Use { mount: mount.into(), format: Some(fs.into()) });
+        l.here().add(110 * GB, 20 * GB, new("/home", "ext4"));
+        l.here().add(140 * GB, 8 * GB, new("swap", "swap"));
+        l.settle();
+        let on = |l: &Layout, path: &str| -> Vec<String> {
+            let used = l.used(&disks);
+            let m = used.iter().find(|(d, _)| d.path == path).unwrap();
+            m.1.used(m.0).into_iter().map(|(_, u)| u.mount.clone()).collect()
+        };
+        assert_eq!(on(&l, "/dev/vda"), Vec::<String>::new());
+        assert_eq!(on(&l, "/dev/vdb"), ["/boot/efi", "/", "/home", "swap"]);
+        l.show("/dev/vda");
+        l.here().add(420 * GB, 8 * GB, new("swap", "swap"));
+        l.settle();
+        assert_eq!((on(&l, "/dev/vda"), on(&l, "/dev/vdb").len()), (vec!["swap".to_string()], 4));
+    }
+
+    /// What is missing is looked for on all disks, and about a disk that is not shown its name is said.
+    #[test]
+    fn what_is_missing_is_said_of_every_disk() {
+        let (disks, l) = across();
+        let new = |mount: &str, fs: &str| Some(Use { mount: mount.into(), format: Some(fs.into()) });
+        // /boot on the other disk than the EFI partition: systemd-boot does not find it there
+        let mut boot = l.clone();
+        boot.show("/dev/vda");
+        boot.here().add(420 * GB, 2 * GB, new(BOOT_ROLE, "vfat"));
+        assert_eq!(boot.problem(&disks).as_deref(), Some("The boot partition (/boot) has to be on the same disk as the EFI partition"));
+        // the EFI partition on another disk than / is fine, with all that systemd-boot needs beside it
+        let mut efi = Layout::new(Loader::SystemdBoot, "/dev/vdb");
+        efi.here().new_table = true;
+        efi.here().add(MIB, 100 * GB, new("/", "btrfs"));
+        assert_eq!(efi.problem(&disks).as_deref(), Some("Choose the EFI partition for /boot/efi"));
+        efi.show("/dev/vda");
+        efi.here().add(420 * GB, 2 * GB, new("/boot/efi", "vfat"));
+        assert_eq!(efi.problem(&disks), None);
+        // / on a disk too small for it, which may hold /home
+        let mut small = disks.clone();
+        small[0].big_enough = false;
+        assert_eq!(l.problem(&small), None);
+        small[1].big_enough = false;
+        assert_eq!(l.problem(&small).as_deref(), Some("The disk is too small for the system (/)"));
+        let mut away = l.clone();
+        away.show("/dev/vda");
+        assert_eq!(away.problem(&small).as_deref(), Some("Sample vdb, 200 GB: The disk is too small for the system (/)"));
+        // a partition in use on the disk that is not shown
+        let mut mounted = disks.clone();
+        mounted[0].parts[0].mounted = true;
+        let mut kept = l.clone();
+        kept.show("/dev/vda");
+        kept.here().set_use("/dev/vda1", Some(Use { mount: "/srv".into(), format: Some("ext4".into()) }));
+        kept.show("/dev/vdb");
+        assert_eq!(kept.problem(&mounted).as_deref(), Some("/dev/vda1 is in use (mounted)"));
+    }
+
+    /// A disk taken out while the page is open is forgotten with its choices, and the page shows one that is there.
+    #[test]
+    fn a_disk_that_is_gone_is_forgotten() {
+        let (disks, mut l) = across();
+        assert_eq!(l.forget_missing(&disks, &disks), Vec::<String>::new());
+        let left = [disks[0].clone()];
+        assert_eq!(l.forget_missing(&disks, &left), ["/dev/vdb"]);
+        assert_eq!(l.shown(), "/dev/vda");
+        assert_eq!(l.problem(&left).as_deref(), Some("Choose a partition for /, the system"));
+        // looked at again, its new partitions get ids no other has
+        l.show("/dev/vdb");
+        l.here().add(MIB, GB, None);
+        assert_eq!(l.here().create[0].id, "d3-p1");
+    }
+
+    /// The page: which disk's partitions are shown is a choice of one, each with what it is used for; on one disk there is none.
+    #[test]
+    fn the_page_says_whose_partitions_it_shows() {
+        use crate::readers::tests::tree;
+        use egui::accesskit::Role;
+        let pal = yggdrasil_ui::theme::palette(true);
+        let (disks, mut l) = across();
+        let nodes = tree(|u| ui(u, &pal, &mut l, &disks, None));
+        assert!(nodes.iter().any(|(_, n)| n.role() == Role::RadioGroup && n.label() == Some("Partitions on")));
+        let radios: Vec<(String, String, bool)> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::RadioButton)
+            .map(|(_, n)| {
+                let said = |t: Option<&str>| t.unwrap_or_default().to_string();
+                (said(n.label()), said(n.description()), n.toggled() == Some(egui::accesskit::Toggled::True))
+            })
+            .collect();
+        assert_eq!(
+            radios,
+            [
+                ("Partitions on Sample vda, 500 GB".to_string(), "/dev/vda, used for /home".to_string(), false),
+                ("Partitions on Sample vdb, 200 GB".to_string(), "/dev/vdb, used for /boot/efi, /".to_string(), true),
+            ]
+        );
+        let nodes = tree(|u| ui(u, &pal, &mut l, &disks[1..], None));
+        assert!(!nodes.iter().any(|(_, n)| n.role() == Role::RadioButton));
+    }
+
+    /// What the install program refuses of an old (MBR) table and of a partition kept as it is, the page says before Next.
+    #[test]
+    fn what_the_install_program_would_refuse_is_said_here() {
+        let (mut disks, l) = across();
+        let ext4 = |disks: &mut Vec<Disk>, numbers: [u32; 2]| {
+            disks[0].table = "dos".into();
+            for (p, n) in disks[0].parts.iter_mut().zip(numbers) {
+                (p.number, p.path, p.fstype) = (n, format!("/dev/vda{n}"), "ext4".into());
+            }
+        };
+        // /home as a fifth primary partition
+        ext4(&mut disks, [3, 4]);
+        let two = disks[0].parts.clone();
+        for (n, at) in [(1, MIB), (2, 2 * MIB)] {
+            disks[0].parts.push(Part { number: n, path: format!("/dev/vda{n}"), start: at, size: MIB, ..two[0].clone() });
+        }
+        let said = l.problem(&disks).unwrap();
+        assert!(said.starts_with("Sample vda, 500 GB: The disk cannot be changed so: it has an old (MBR) partition table"), "{said}");
+        disks[0].parts = two;
+        ext4(&mut disks, [5, 6]);
+        // the first of two logical ones deleted, the other kept
+        let mut deleting = l.clone();
+        deleting.show("/dev/vda");
+        deleting.here().create.clear();
+        deleting.here().delete.push(5);
+        assert!(deleting.problem(&disks).unwrap().contains("would remove or renumber others that are kept"));
+        deleting.here().delete = vec![6];
+        assert_eq!(deleting.problem(&disks), None);
+        // kept as /home: only what can hold it
+        let mut keeping = l.clone();
+        keeping.show("/dev/vda");
+        keeping.here().create.clear();
+        keeping.here().set_use("/dev/vda6", Some(Use { mount: "/home".into(), format: None }));
+        assert_eq!(keeping.problem(&disks), None);
+        disks[0].parts[1].fstype = "crypto_LUKS".into();
+        let said = "/dev/vda6 holds no file system that can be used as /home (crypto_LUKS): format it or choose another partition";
+        assert_eq!(keeping.problem(&disks).as_deref(), Some(said));
+        keeping.here().set_use("/dev/vda6", Some(Use { mount: "/home".into(), format: Some("ext4".into()) }));
+        assert_eq!(keeping.problem(&disks), None);
+    }
+
+    /// Free space in the extended partition of an old (MBR) table is offered with 1 MiB left before each logical partition, so what is
+    /// made there is what sfdisk takes; an existing partition there is no boot partition.
+    #[test]
+    fn new_partitions_in_an_extended_one() {
+        let (mut disks, _) = across();
+        let one = disks[0].parts[0].clone();
+        let part = |number: u32, start: u64, size: u64| Part {
+            number,
+            path: format!("/dev/vda{number}"),
+            start,
+            size,
+            fstype: "ext4".into(),
+            ..one.clone()
+        };
+        let (first, end) = (100 * GB, disks[0].size - MIB);
+        disks[0].table = "dos".into();
+        disks[0].parts =
+            vec![part(1, MIB, first - MIB), part(2, first, 1024), part(5, first + MIB, 50 * GB), part(6, first + 100 * GB, 50 * GB)];
+        let free = |m: &Manual| -> Vec<(u64, u64)> {
+            let segs = m.segments(disks[0].size, &disks[0].parts);
+            segs.iter().filter(|s| matches!(s, Seg::Free { .. })).map(|s| (s.start(), s.start() + s.size())).collect()
+        };
+        let mut l = Layout::new(Loader::SystemdBoot, "/dev/vda");
+        let m = l.here();
+        assert_eq!(free(m), [(first + 50 * GB + 2 * MIB, first + 100 * GB - MIB), (first + 150 * GB + MIB, end)]);
+        for (start, size) in [(first + 50 * GB + 2 * MIB, 20 * GB), (first + 150 * GB + MIB, 20 * GB)] {
+            m.add(start, size, None);
+        }
+        // the next one is 1 MiB behind the one before it
+        assert!(free(m).contains(&(first + 70 * GB + 3 * MIB, first + 100 * GB - MIB)), "{:?}", free(m));
+        assert_eq!(m.unready(&disks[0]), None);
+        m.create.clear();
+        for mount in [BOOT_ROLE, "/boot/efi"] {
+            m.set_use("/dev/vda1", Some(Use { mount: mount.into(), format: Some("vfat".into()) }));
+            assert!(m.unready(&disks[0]).unwrap().contains("where systemd-boot cannot be installed"));
+        }
+        m.loader = Loader::Grub;
+        assert_eq!(m.unready(&disks[0]), None);
+        // the extended one itself has no use, only a way to delete it
+        m.set_use("/dev/vda1", None);
+        m.selected = Some("/dev/vda2".into());
+        let pal = yggdrasil_ui::theme::palette(true);
+        let said = |l: &mut Layout| -> Vec<String> {
+            crate::readers::tests::tree(|u| ui(u, &pal, l, &disks[..1], None))
+                .iter()
+                .filter_map(|(_, n)| n.label().or_else(|| n.value()))
+                .map(|t| t.to_string())
+                .collect()
+        };
+        let page = said(&mut l);
+        assert!(page.iter().any(|t| t.starts_with("An extended partition")) && !page.iter().any(|t| t == "Use as"), "{page:?}");
+        l.here().selected = Some("/dev/vda5".into());
+        assert!(said(&mut l).iter().any(|t| t == "Use as"));
+    }
+
+    /// Behind the extended partition there can be free space, too. Once root has read where it ends, that is a piece of its own, and what
+    /// the page offers is taken by the install program's check, however small the room left in the extended one.
+    #[test]
+    fn free_space_behind_an_extended_partition() {
+        let (mut disks, _) = across();
+        let one = disks[0].parts[0].clone();
+        let part = |number: u32, start: u64, size: u64| Part { number, start, size, path: format!("/dev/vda{number}"), ..one.clone() };
+        let (first, end) = (100 * GB, disks[0].size - MIB);
+        for tail in [10 * GB, 100 * MIB, 0] {
+            let last = first + 51 * GB + tail;
+            disks[0].table = "dos".into();
+            disks[0].parts = vec![part(1, MIB, first - MIB), part(2, first, 1024), part(5, first + MIB, 51 * GB - MIB)];
+            let free = |m: &Manual, d: &Disk| -> Vec<(u64, u64)> {
+                let segs = m.segments(d.size, &d.parts);
+                segs.iter().filter(|s| matches!(s, Seg::Free { .. })).map(|s| (s.start(), s.start() + s.size())).collect()
+            };
+            assert!(disks[0].extended_unread());
+            assert_eq!(free(&Manual::default(), &disks[0]), [(first + 51 * GB + MIB, end)], "not read yet: one piece");
+            disks[0].parts[1].extended_end = Some(last);
+            assert!(!disks[0].extended_unread());
+            let pieces = free(&Manual::default(), &disks[0]);
+            let behind = if tail == 0 { last + MIB } else { last };
+            assert_eq!(pieces.last(), Some(&(behind, end)), "{tail}");
+            assert_eq!(pieces.len(), if tail == 0 { 1 } else { 2 }, "{pieces:?}");
+            let mut m = Manual::default();
+            for (start, to) in pieces {
+                m.add(start, to - start, None);
+            }
+            assert_eq!(m.unready(&disks[0]), None, "{tail}");
+            // over its end: said on the page at once
+            m.create.clear();
+            m.add(first + 51 * GB + MIB, 60 * GB, None);
+            assert_eq!(m.unready(&disks[0]).is_some(), tail > 0, "{tail}");
+            // the extended one deleted with what is in it: one piece again
+            let all = Manual { delete: vec![2, 5], ..Manual::default() };
+            assert_eq!(free(&all, &disks[0]), [(first, end)]);
+        }
+    }
+
+    /// An old (MBR) table reaches 2 TB into the disk (4 KiB sectors: 16): the page says at once how large a partition can be.
+    #[test]
+    fn an_old_table_reaches_2_tb_into_the_disk() {
+        let (mut disks, _) = across();
+        let part = Part { size: 1024 * GB, ..disks[0].parts[0].clone() };
+        (disks[0].size, disks[0].table, disks[0].parts) = (3000 * GB, "dos".into(), vec![part]);
+        let mut m = Manual::default();
+        m.add(1025 * GB, 1900 * GB, None);
+        assert!(m.unready(&disks[0]).unwrap().ends_with("make the new partition no larger than 1022 GB"), "{:?}", m.unready(&disks[0]));
+        m.create[0].size = 1022 * GB;
+        assert_eq!(m.unready(&disks[0]), None);
+        m.create[0].size = 1900 * GB;
+        disks[0].sector = 4096;
+        assert_eq!(m.unready(&disks[0]), None);
+    }
+
+    /// A disk with a partition table of another kind (an old Mac's) can be used as it is or start anew, nothing else.
+    #[test]
+    fn a_table_of_another_kind_starts_anew() {
+        let (mut disks, _) = across();
+        disks[0].table = "mac".into();
+        let mut m = Manual::default();
+        assert_eq!(m.unready(&disks[0]), None);
+        m.delete.push(disks[0].parts[0].number);
+        assert!(m.unready(&disks[0]).unwrap().contains("the installer cannot change (mac): start with a new table"));
+        m.new_table = true;
+        assert_eq!(m.unready(&disks[0]), None);
+    }
+
+    /// Windows XP's layout: the first logical partition is 63 sectors into the extended one, and the 1 MiB before it stays free.
+    #[test]
+    fn free_space_in_front_of_an_old_extended_partition() {
+        let (disks, _) = across();
+        let one = disks[0].parts[0].clone();
+        let part = |number: u32, start: u64, size: u64| Part { number, start, size, path: format!("/dev/vda{number}"), ..one.clone() };
+        let mut parts = vec![part(1, 63 * 512, 64_259_937 * 512), part(2, 64_260_000 * 512, 1024), part(5, 64_260_063 * 512, 10 * GB)];
+        let m = Manual { delete: vec![1], ..Manual::default() };
+        let first = |parts: &[Part]| m.segments(disks[0].size, parts)[0].clone();
+        assert_eq!((first(&parts).start(), first(&parts).size()), (MIB, 64_253_952 * 512), "what sfdisk takes");
+        // a GPT disk's small BIOS boot partition is no extended one: nothing is left free around the others
+        parts = vec![part(1, 17408, 1007 * 1024), part(5, 10 * GB, GB)];
+        let gpt = Manual::default().segments(disks[0].size, &parts);
+        assert_eq!((gpt[1].start(), gpt[1].start() + gpt[1].size()), (MIB, 10 * GB));
+    }
+
+    /// Two disks of the same model and size are told apart by their devices.
+    #[test]
+    fn disks_of_the_same_model_are_told_apart() {
+        let (mut disks, l) = across();
+        assert_eq!(crate::disk_among(&disks[0], &disks), "Sample vda, 500 GB");
+        disks[1].model = disks[0].model.clone();
+        disks[1].size = disks[0].size;
+        assert_eq!(crate::disk_among(&disks[1], &disks), "Sample vda, 500 GB (/dev/vdb)");
+        disks[0].parts[0].mounted = true;
+        let mut away = l;
+        away.show("/dev/vda");
+        disks[1].big_enough = false;
+        assert!(away.problem(&disks).unwrap().starts_with("Sample vda, 500 GB (/dev/vdb): "));
     }
 }

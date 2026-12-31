@@ -4,8 +4,8 @@
 #![no_main]
 
 use install_system::install::Host;
-use install_system::py::R;
-use install_system::sys::{Clock, Head, Job, Output, System};
+use install_system::py::{Fail, R};
+use install_system::sys::{Beside, Clock, Head, Job, Output, System};
 use libfuzzer_sys::fuzz_target;
 
 #[derive(Default)]
@@ -46,6 +46,16 @@ impl System for Nothing {
     fn fat_free(&mut self, _dev: &str) -> Option<i128> {
         None
     }
+    fn fat_holds(&mut self, _dev: &str, _path: &str) -> Option<bool> {
+        None
+    }
+    fn beside(&mut self, _argv: &[String]) -> R<Box<dyn Beside>> {
+        self.calls += 1;
+        Err(Fail::Crash("not run".into()))
+    }
+    fn held(&mut self, _disk: &str) -> bool {
+        false
+    }
     fn first_bytes(&mut self, _argv: &[String], _n: usize) -> R<Head> {
         self.calls += 1;
         Ok(Head { bytes: vec![], code: Some(1), stderr: "not run\n".into() })
@@ -84,6 +94,7 @@ fuzz_target!(|data: &[u8]| {
         resolv_conf: "/nonexistent".into(),
         nm_connections: "/nonexistent".into(),
         prefetch: "/nonexistent".into(),
+        updates: "/nonexistent".into(),
         pacman_db: "/nonexistent".into(),
         pacman_conf: "/nonexistent".into(),
         copytoram: "/nonexistent".into(),

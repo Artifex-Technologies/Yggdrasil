@@ -383,6 +383,8 @@ mod tests {
             ("disk-beside-shrink-ask", "Cancel", &["Cancel", "Shrink Windows and start copying"]),
             ("disk-beside-refused", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-manual", "Sample NVMe 1TB, 932 GB", &["Back", "Next"]),
+            ("disk-two", "Sample SSD 512GB, 477 GB", &["Back", "Next"]),
+            ("disk-two-ask", "Cancel", &["Cancel", "Change and start copying"]),
             ("disk-manual, 3 partitions", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-manual, 10 partitions", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-manual-full", "Sample NVMe 1TB, 932 GB", &["Back"]),
@@ -408,6 +410,7 @@ mod tests {
         // never Install, and never Restart now
         Summary: [
             ("summary", "Back", &["Back", "Install"]),
+            ("summary-two", "Back", &["Back", "Install"]),
             ("summary-updates", "Wait for the updates", &["Wait for the updates", "Install now, update after the first start"]),
             ("summary-updates-waiting", "Back to the Summary", &["Back to the Summary", "Install now, update after the first start"]),
         ],
@@ -447,10 +450,11 @@ mod tests {
                 fs_free: None,
                 ntfs: None,
                 windows_boot: None,
+                extended_end: None,
             };
             app.disks[0].parts = (1..=n).map(part).collect();
-            app.manual = partitions::Manual::new(app.boot_loader);
-            app.manual.selected = Some(part(n - 1).path);
+            app.manual = partitions::Layout::new(app.boot_loader, app.disk.as_deref().unwrap_or_default());
+            app.manual.here().selected = Some(part(n - 1).path);
         }
         if demo == "appearance" {
             // all the fonts it can offer
@@ -735,7 +739,7 @@ mod tests {
                 let mut w = Window::open(set_up(state), DARK);
                 if name == "File system if formatted" {
                     // (of a partition that is there, to be the system's)
-                    w.app.manual.uses =
+                    w.app.manual.here().uses =
                         vec![("/dev/nvme0n1p2".into(), partitions::Use { mount: "/".into(), format: Some("btrfs".into()) })];
                     w.settle();
                 }
@@ -904,15 +908,15 @@ mod tests {
         let windows = |w: &Window| w.at().starts_with("/dev/nvme0n1p3, ");
         w.go_to("Leave Windows as large as it is");
         w.press(Key::Enter);
-        assert!(windows(&w) && w.app.manual.shrink.is_none(), "{}", w.at());
+        assert!(windows(&w) && w.app.manual.here().shrink.is_none(), "{}", w.at());
         w.go_to("Shrink Windows");
         w.press(Key::Enter);
-        assert!(windows(&w) && w.app.manual.shrink.is_some(), "{}", w.at());
+        assert!(windows(&w) && w.app.manual.here().shrink.is_some(), "{}", w.at());
         w.go_to("Size of Windows");
-        let size = |w: &Window| w.app.manual.shrink.as_ref().map(|(_, to)| to >> 30).unwrap();
-        let before = size(&w);
+        let size = |w: &mut Window| w.app.manual.here().shrink.as_ref().map(|(_, to)| to >> 30).unwrap();
+        let before = size(&mut w);
         w.press(Key::PageDown);
-        assert_eq!((size(&w), w.at().as_str()), (before - 10, "Size of Windows"));
+        assert_eq!((size(&mut w), w.at().as_str()), (before - 10, "Size of Windows"));
 
         let mut w = Window::page("browsers");
         w.go_to("Firefox");
