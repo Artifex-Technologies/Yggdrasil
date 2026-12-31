@@ -22,7 +22,7 @@ so nothing it starts can reach the running desktop. A control socket (`yggdrasil
 
 | Command | What it does |
 | --- | --- |
-| `outputs`, `resize NAME WxH`, `scale NAME S`, `power NAME on\|off` | the virtual outputs (one switched off by Settings or a program says `disabled`) |
+| `outputs`, `resize NAME WxH`, `scale NAME S`, `power NAME on\|off` | the virtual outputs (one switched off by Settings or a program says `disabled`, one that shows a copy `copies=NAME`, one with a variable refresh of its own `vrr=never\|always\|fullscreen`) |
 | `shown NAME` | how long the output has shown the desktop, in milliseconds: 0 while it is off or another terminal has the screens, and while the lock screen, the idle watch's cover (dimmed or black), the splash after sign-in, the screensaver or the frozen picture of the screenshot tool or the colour picker is over it (the panel asks before a press answers a question); on every backend |
 | `add-output WxH[@S[@HZ]] [NAME]`, `remove-output NAME` | a screen plugged in at scale S and HZ hertz (60 unless given; `--output` takes the same form) (the next name, HEADLESS-N, or NAME as the kernel names a real one: eDP-1 is a laptop's own screen, listed first and main; placed as Settings' file says or to the right) and unplugged (its panels closed, its windows moved to the first screen; the last one stays) |
 | `refuse-mode NAME WxH[@HZ]` | from now on the screen's pretend GPU refuses that mode (60 Hz unless HZ says), as the hardware backend's test commit can: a program asking for it through wlr-output-management is answered 'failed' |
@@ -79,7 +79,7 @@ standard window list, ext-foreign-toplevel-list, is offered nested too.
 | `tests/tools.rs` (9) | yggdrasil-wm, the layer Yggdrasil's tools share, on it: found by its control socket; windows (with their processes), screens (a turned one read as turned), the free room, the pointer and the desktops read; how long a screen has shown the desktop (none while it is off, locked, covered by a program of ours or another terminal's, or under the window switcher, its hint or an empty desktop's question, from the start after); desktops shown and a window sent to another; a window placed, snapped, maximized and back, minimized and closed; a tiled one floated where it is put; a window following the finger down on it until it lifts, a maximized one at its earlier size (refused with no finger on it, and for a full screen one); the pointer timeout set and put back; the magnifier's zoom read and set (kept between 1 and 8); a title with a line break stays one line; the Task Manager's bring-to-front and close, the clipboard's paste into an editor and a terminal (none into the lock screen), Settings' focus by class, the shortcut list, reload, the pointer theme, the keyboard layout, layers; exit ends it | `cargo test`, CI `rust` and `compositor-headless` |
 | `tests/keys.rs` (16) | the desktop's shortcut table, with stand-ins as the compositor's only PATH (each writes down how it was called; nothing real runs): every key starts its command line (`yggdrasil-panelctl notifications`, `loginctl lock-session`, `yggdrasil-shot` ...); Super and Ctrl tapped on their own (the start menu, Find my mouse) and not when another key comes between or the mouse or a finger presses meanwhile (Ctrl held to pick one more thing), and the key still reaching the program; held volume and magnifier keys repeating (600 ms, then 25 a second) and stopping when let go or another key is pressed, mute not repeating; Super+W, Alt+F4 and Super+Q closing (a keep-running program minimized), Super+Down minimizing a maximized window, Super+Shift+M showing the minimized windows and hiding them, one brought back staying; the shortcuts working while a panel has the keyboard (the start menu, a clicked pop-up), on the window active under it; the bindings listed with their words, the lists Settings and the panel's card make from them equal to docs/SHORTCUTS.md's desktop part; Alt+Tab (docs/COMPOSITOR.md, "Window switching"): the cards most recent first, Tab and Shift+Tab round the ends, Alt+Shift+Tab on the oldest, Escape, the arrows and Enter, switching when Alt is let go, a minimized window brought back, a click on a card and outside the panel, snapped windows as one group card brought forward together (snapshot), nothing drawn while open over still windows or once closed, a window's new picture on its card; one window: its one card, chosen, kept when Alt is let go, brought back when minimized, and the switcher closing with it; no window: Alt+Tab and Alt+Shift+Tab showing the hint "No windows open" in the middle of the screen, drawn when it appears and nothing more while it shows, gone after its time with one frame more and nothing after, and gone at once when the switcher opens; Win+Tab showing "Task view is not available yet" without opening the start menu; the keyboard nobody's while the switcher is open (the window left told wl_keyboard.leave after Alt went down and never Alt's release, the chosen one entered with nothing held and Alt up; Escape, a click outside, Enter with Alt held, the chosen window or the last one closing meanwhile); a Steam game's card (class `steam_app_<id>`) with the icon of the shortcut Steam made for it | `cargo test`, CI `rust` and `compositor-headless` |
 | `tests/look.rs` (9, and 2 that only measure: `idle_cost`, `filter_cost`) | the window look against PNG snapshots (`tests/snapshots`) and numbers worked out from the look's values: the border (the accent at 80 % in front, faint behind, in the dark and the light style, another accent read again), the corners cut round, the shadow's fall-off, a front window's shadow over the one behind; maximized and tiled windows with the gaps, full screen with none of it; a full screen window drawn pixel for pixel as the program made it (four quarters of colour, as its buffer goes to the screen directly on the hardware backend) and nothing drawn again while it rests; a window opening (40 ms in), sliding to maximized (60 ms in, its picture stretched) and closing (50 ms in) on a stopped clock; the first frame of a big window's opening drawn in software with all that is above it (YGG-495); "reduce motion"; a window moved by its program with the button held and with a finger, and resized with a finger, drawn where the hand puts it at once (no animation, the clock stopped); the magnifier (`zoom 2`): the screen drawn twice as large about the pointer (the point under it staying where it is; a window's picture, its rounded clip and its border growing together; the bar gone off the top), and back pixel for pixel at `zoom 1` | `cargo test`, CI `rust` and `compositor-headless` |
-| `tests/outputs.rs` (11) | the keyboard layout from the system's file as the installer writes it (in the test's own etc folder): `keyboard` and the keymap programs get (German, then French when the file changes, the installer's try-out kept until it does), vconsole.conf when there is no X11 file, US when neither, xkb's default for a layout it cannot load; Settings > Displays' monitors.lua in Settings' own form (a mode, a scale, a place left of the first screen, a screen off; read back through yggdrasil-wm's `screens_all` with modes and rates, changed and reloaded as Settings does, back to the command line's when the file goes); wlr-output-management (heads, modes, a custom mode and scale applied, a screen off with its bar closed and its window moved, a stale configuration cancelled, all off refused, a test changing nothing, back on to the right, a mode the screen's GPU refuses (`refuse-mode`) answered 'failed' when applied or tested with nothing changed, another still taken); screens plugged in and out (named, placed, offered to programs; the windows moved off at their place, a minimized one too, a maximized one maximized again, snapshot; a screen plugged in while locked all black); a laptop's own screen (a fake eDP-1 beside a fake HDMI-A-1) listed first, at the left and main, the monitor main while the lid is closed and the laptop's screen main again when it opens, Settings' choice first; a screen whose link bounces three times kept with its windows and panels, and one gone for good removed after 2 s; a screen turned a quarter (`transform`) with its bar told the new width, a maximized window refitting upright and programs told the turn, turned back through wlr-output-management, a turn that is not one refused, and the turn kept when Settings' file is read again; a screen's colour matrix through hyprland-ctm-control-v1, set on commit, a second program blocked, the tint taken off when the program goes, a negative value refused; the colour filters on OpenGL ES (Mesa's software device; skipped without it): greyscale from panel.conf in force from the first frame on two screens and on a third plugged in, each pixel the filter's matrix times its colour, protanopia and none the moment the file changes (`reload`, as Settings), nothing drawn while nothing changes | `cargo test`, CI `rust` and `compositor-headless` |
+| `tests/outputs.rs` (20) | a copy of another screen in software drawing and with OpenGL ES (its place and size, black beside it, redrawn with a change and at rest without one, the pointer in it, turned), no program told of it, its window moved away, a screen of its own again while the other one is gone, off, itself a copy or not there, dark with it, and a lock confirmed only once the copy shows it; the keyboard layout from the system's file as the installer writes it (in the test's own etc folder): `keyboard` and the keymap programs get (German, then French when the file changes, the installer's try-out kept until it does), vconsole.conf when there is no X11 file, US when neither, xkb's default for a layout it cannot load; Settings > Displays' monitors.lua in Settings' own form (a mode, a scale, a place left of the first screen, a screen off; read back through yggdrasil-wm's `screens_all` with modes and rates, changed and reloaded as Settings does, back to the command line's when the file goes); wlr-output-management (heads, modes, a custom mode and scale applied, a screen off with its bar closed and its window moved, a stale configuration cancelled, all off refused, a test changing nothing, back on to the right, a mode the screen's GPU refuses (`refuse-mode`) answered 'failed' when applied or tested with nothing changed, another still taken); screens plugged in and out (named, placed, offered to programs; the windows moved off at their place, a minimized one too, a maximized one maximized again, snapshot; a screen plugged in while locked all black); a laptop's own screen (a fake eDP-1 beside a fake HDMI-A-1) listed first, at the left and main, the monitor main while the lid is closed and the laptop's screen main again when it opens, Settings' choice first; a screen whose link bounces three times kept with its windows and panels, and one gone for good removed after 2 s; a screen turned a quarter (`transform`) with its bar told the new width, a maximized window refitting upright and programs told the turn, turned back through wlr-output-management, a turn that is not one refused, and the turn kept when Settings' file is read again; a screen's colour matrix through hyprland-ctm-control-v1, set on commit, a second program blocked, the tint taken off when the program goes, a negative value refused; the colour filters on OpenGL ES (Mesa's software device; skipped without it): greyscale from panel.conf in force from the first frame on two screens and on a third plugged in, each pixel the filter's matrix times its colour, protanopia and none the moment the file changes (`reload`, as Settings), nothing drawn while nothing changes | `cargo test`, CI `rust` and `compositor-headless` |
 | `tests/places.rs` (6) | a program's window back where its last one closed (the `window-places` file and its lines), not for a second window, a maximized one or one under 120 x 80; places already in the file used, kept clear of the bar, skipped when off every screen; a kept place too big for the screen made to fit it less the gap, a dialog of the same process with another class neither given a kept place nor kept; a disk that stands still holding nothing up (YGG-464), a window bigger than the screen made to fit; windows opened on a screen in `~/.config/yggdrasil/tiling` tiled with the look's gaps (snapshot), the others taking the room of one that closes, new ones floating once the screen no longer tiles; a program's own maximize request done and taken back | `cargo test`, CI `rust` and `compositor-headless` |
 | `tests/fullscreen.rs` (11) | a full screen window and the windows over it, each check at once on the pixels at a probe point, the surface a click reaches, the surface a key reaches and the window told it is active: a window opened over it, switching by Alt+Tab, clicks and `activate`, minimize and restore, closing, leaving and asking for full screen in front and behind, a menu and a dialog, two screens (each its own bar), the dock growing, the screen getting smaller, a hidden window's resize grips, the lock while windows open and close behind it, a finger on the touchscreen in the same order as the pointer (docs/COMPOSITOR.md, "Full screen and the windows over it"); and which commits are a full screen window's frames, the only ones that start a refresh under variable refresh: its own, counted for its own screen, never the pointer moving or its picture, the bar, a notification, a window over it or one on the other screen, and none once it left full screen; a window that commits its first picture before it has read its full screen configure still placed full screen, not centred at that picture's size | `cargo test`, CI `rust` |
 | `tests/pacing.rs` (12) | frame pacing per screen, on headless screens of their own rates: a heartbeat on a 30 Hz and a 60 Hz screen gets its own screen's rate (about 60 and 120 callbacks in 2 s, 33 ms apart on the slower one); a window placed on the 30 Hz screen and moved to the 60 Hz one follows it, straddling half and half takes 60 Hz, three quarters on the 30 Hz side 30 Hz, steadily; 20 commits of a window draw nothing on the other screen, a move across the edge draws both; 20 commits of a window's menu and 20 of a window changing size on one screen draw nothing on the other, a menu reaching past the edge draws both; at 10 Hz a full screen window's frame and a window's frame right after a key flip at the next vblank (under 150 ms, a refresh later would be about 200); 200 empty commits in 0.5 s at 10 Hz make at most 8 passes, full screen and windowed; a window covered by an opaque one, then on a screen switched off, gets 1 to 4 callbacks in 2.5 s while it asks, and nothing runs once it stops; the frame-times stream (header, one line per flip with seq rising by one, about 33 ms apart, game=1, nothing from another screen, an error for an unknown one, the ctl client printing as lines come); a colour filter drawn through its shader keeps its screen's rate; a window moved wholly onto a screen no faster than its own gets the frame it asked for before the move at once (not after the fallback's second); a frame asked for before a window's first picture keeps nothing running; a pointer whose picture reaches over the edge into the other screen draws that screen, as it comes and as it goes |
@@ -253,6 +253,16 @@ after the list):
      The last one stays until its link is back, as the screen it was, or another screen is on, which then takes its place and
      its windows. Another monitor on the same connector (its EDID names another make, model or serial number) is another
      screen (`tests/links.rs`).
+   - **A copy of another screen** (`src/copies.rs`): with `mirror = "DP-1"` in its monitors.lua line (Settings > Displays'
+     Duplicate) a screen shows DP-1's picture, whole and in the middle, black beside it. The other screen's frame, its pointer
+     included, is drawn into a picture of its own first, so the copy has the lock screen, the switcher and a full screen game as
+     they are there; it is drawn again only when something changed. The copy is lit but no part of the desktop: no program is
+     told of it, no window or panel is on it, it goes dark with the other screen, and a lock is confirmed only once the copy
+     shows it too. A finger on a laptop's own screen that is a copy lands on what it touches there. The wish is kept by name:
+     while DP-1 is off, unplugged or a copy itself, the screen is a screen of its own. `outputs` says `copies=DP-1`, `copies` lists
+     each copy with its screen, and `screens all` has a copy as off.
+   - **A screen's own variable refresh**: monitors.lua's `vrr` (0 never, 1 always, 2 while a full screen window covers it) counts
+     for that screen before `YGGDRASIL_COMPOSITOR_VRR`. `varies` lists the screens that can do it, and Settings offers it for those.
    - **Turning a screen**: monitors.lua's `transform` (Settings > Displays' Orientation, or written by
      hand), a wlr-output-management configuration and the control socket's `transform NAME N` (the tablet
      watcher's) turn its picture; its panels, maximized windows and where a touch lands turn with it (`tests/outputs.rs`; the
@@ -267,11 +277,7 @@ after the list):
    tiling, keep-clear, the tools' `place`), 800 ms on a curve that is quick at first and eases out, none with "reduce motion"
    or while dragged. Accent, style and reduce motion are read again as soon as their files change. Drawn in software too:
    corner and shadow pictures made once per scale and stretched along the edges, the window's own picture clipped by damage
-   regions with the curve's pixels at their share. Measured on a release
-   build (1920x1080, a bar, a dock, three 800x600 windows; `tests/look.rs idle_cost`), before and after: idle 0.004 % and
-   0.005 % of a core (350 and 550 µs in 10 s), 25.6 and 26.3 MB resident (22.4 and 23.2 MB proportional), an 800x600 window
-   drawn anew 0.76-0.87 and 0.86-0.98 ms a frame; a window opening costs 90-100 ms of CPU over its 800 ms, closing 40-47 ms,
-   and nothing is drawn after.
+   regions with the curve's pixels at their share. What it costs: "Lightness" below.
 5. **Remembered places and the tiling screens**:
    - **Window places** (`src/places.rs`): when a program's last window closes as a plain floating window (not tiled, maximized,
      full screen or minimized) of at least 120 x 80, its place and size go into
@@ -281,12 +287,6 @@ after the list):
    - **Tiling screens**: a window that opens on a screen named in `~/.config/yggdrasil/tiling` (Settings > Displays) tiles there
      with the look's gaps; decided when the window opens, so a change to the file is for windows opened after it. The
      per-workspace profiles of `workspaces.conf` stay as well.
-   Measured for items 3 and 5 together on release builds (the same `tests/look.rs idle_cost` set: 1920x1080, a bar, a dock,
-   three 800x600 windows; the builds before and after side by side, two runs each, measured twice): idle 530-611 and 580-622 µs
-   of CPU in 10 s (0.005-0.006 % and 0.006 % of a core), 26.2-26.3 and 26.4-26.5 MB resident (22.7-22.8 and 22.9-23.0 MB
-   proportional); an 800x600 window drawn anew 0.77-0.86 and 0.79-1.02 ms a frame (within the runs' spread). The 2-second look
-   reads four more file times (the keyboard's two, the tiling file, monitors.lua); nothing is read or drawn while nothing
-   changes.
 6. **The panel's window previews** (`src/capture.rs`, `src/toplevels.rs`). The panel takes its previews through
    the standard protocols (`packages/panel/src/capture.rs`), so the compositor offers them:
    - **ext-foreign-toplevel-list** (Smithay's): every window, shown, minimized or on another desktop, with its title and app id,
@@ -303,9 +303,8 @@ after the list):
      shadow, transparent where it draws nothing; nothing of a window is copied while the session is locked (a screen's copy
      then shows the lock, as wlr-screencopy's). `paint_cursors` paints the pointer into a screen's copy.
    Proof: `tests/capture.rs` with the tests' own client, and the panel itself in `tests/apps.rs` (its card shows the window).
-   Measured (release build, the `idle_cost` set): an 800x600 window's picture costs 1.1-1.2 ms of the compositor's CPU (the
-   panel asks about once a second per window while its card is open); afterwards it is about 4 MB larger (34.3 from 30.3-30.5 MB
-   resident; it stays at about 36 MB after 50 and after 200 pictures: the allocator keeps the freed picture for the next one).
+   The panel asks for a picture about once a second per window while its card is open; afterwards the compositor is about 4 MB
+   larger (the allocator keeps the freed picture for the next one). What a picture costs: "Lightness" below.
 7. **The pointer** (`src/pointer.rs`):
    - **The theme** as `ygg-theme cursor` stores it: set on the running compositor (`cursor-theme NAME SIZE` through yggdrasil-wm,
      taken at once), else appearance.conf's `cursor` when that theme is installed (read again when the file changes), else
@@ -325,10 +324,7 @@ after the list):
    Yggdrasil's own arrow as ygg-cursors draws it). On the hardware backend the pointer is an element of its own, which Smithay's
    DrmCompositor puts on the cursor plane when the GPU has one; a resting pointer is hidden with the next frame drawn after its
    timeout (a timer of its own draws that frame, armed only after a motion while a timeout is set).
-   Measured for items 6 and 7 (release build, `tests/look.rs idle_cost`, the builds before and after side by side, five runs
-   in all): idle 547-572 and 560-621 µs of CPU in 10 s (0.005-0.006 % and 0.006 % of a core; one run after at 733 µs on a busy
-   machine), 26.6-26.7 and 26.5-26.8 MB resident (23.3-23.5 and 23.3-23.6 MB proportional), an 800x600 window drawn anew
-   688-828 and 693-821 µs a frame. Nothing is drawn for the pointer while it rests: it is painted only into what asks for it.
+   Nothing is drawn for the pointer while it rests: it is painted only into what asks for it.
 8. **Settings > Peripherals' mouse and keyboard settings** (headless and on the hardware backend;
    `src/input.rs`): Settings writes `~/.config/yggdrasil/input.conf` (its form and parser are yggdrasil-wm's `input.rs`); the
    compositor reads it with that parser at start, on `reload` and a moment after it changes (`src/configs.rs`), and Settings
@@ -342,9 +338,8 @@ after the list):
    TrackPoint" below). The control socket's `devices` lists the mice and keyboards, which yggdrasil-wm's `input_devices` reads
    for Settings' "Each mouse". Proof: `tests/input.rs` (the file at start, the client told the repeat, half speed, swapped
    buttons, natural scrolling at twice the distance, the pointer kept on the screens; Settings' change applied through
-   yggdrasil-wm's `reload`, the defaults when the file goes) and a unit test. Measured on the `idle_cost` set: idle
-   592-654 µs in 10 s (633 for the build before, run between them on a busy machine), 26.5-26.7 MB resident; one more file
-   read when it changes.
+   yggdrasil-wm's `reload`, the defaults when the file goes) and a unit test. The file is read once more
+   when it changes.
 9. **No floating window opens bigger than its screen** (`src/placement.rs`'s `open`): a window (dialogs and
    pop-ups too) that opens bigger than the room the bar and the dock leave free is made as big as that room less the outer
    gap (the look's gaps_out, 8) and centred in it;
@@ -490,12 +485,9 @@ after the list):
 - The nested window has no control socket, so Yggdrasil's tools do not find the compositor there. It offers no window or
   screen copies (no read-back from its GPU), and the host window draws the pointer (a program's own picture shows as the
   default arrow there).
-- Screens: no mirroring. A `mirror = "NAME"` in monitors.lua is not read, so that screen is a screen of its own, placed as
-  its line says (`position = "auto"`: to the right of the others). monitors.lua's per-screen `vrr` is not read, and variable
-  refresh is not offered to programs (wlr-output-management refuses it); the hardware backend switches it by itself, as
-  `YGGDRASIL_COMPOSITOR_VRR` says ("Games on the hardware backend" below). On the hardware backend only a connector's own
-  modes are set (no custom modes). Settings > Displays offers Orientation and neither Duplicate nor variable refresh
-  (`packages/settings/src/sys.rs`, `caps`).
+- Screens: a copy of another screen ("A copy of another screen" above) refreshes at its own fixed rate, and a full screen
+  window's buffer never goes to it directly. Variable refresh is not offered to programs (wlr-output-management refuses it).
+  On the hardware backend only a connector's own modes are set (no custom modes).
 - The window look: no slide between workspaces, no fading of the border's colour, no animations for layers, no dimming behind
   the minimized windows on show. Nested and on the hardware backend there is no closing animation, and on the GPU (OpenGL ES)
   a game drawn opaque is neither rounded nor stretched. Headless with OpenGL ES and a colour filter on, a window closes
@@ -615,21 +607,29 @@ pointer) and has not been seen on a real GPU yet ("Games on the hardware backend
 not seen on a GPU yet (the same table); the compositor's own drawing is 8
 bits a colour (no 10-bit); no VR headsets leased (drm-lease).
 
-**Lightness**, measured in the VM (QEMU, 4 vCPUs; CPU of all the compositor's threads from /proc/PID/task/*/schedstat over 60 s
-of idling, nothing moving; release build, 1920x1080 at 75 Hz, the panel's bar, notch and dock; XWayland running):
+**Lightness** (release builds). In the test machine below (QEMU, 4 processors, 1920x1080 at 60 Hz, `drm-vm.sh measure`: all the
+compositor's threads over 60 s in which nothing moves), with the panel's bar, notch and dock:
 
-| Renderer | With the panel only | Panel and Settings open | Resident memory |
-| --- | --- | --- | --- |
-| OpenGL ES (virgl) | 7.2 ms in 60 s = 0.012 % of a core, 34 wake-ups | 4.7 ms = 0.0079 %, 30 wake-ups (before Settings stopped waking to look for changes, 2026-11-15: 185-215 ms = 0.31-0.36 %; docs/APPS_SETTINGS.md) | 62-64 MB (44 MB of it the GPU driver's libraries, file-backed) |
-| pixman, chosen (`YGGDRASIL_COMPOSITOR_RENDERER=pixman`) | 4.4 ms = 0.0074 %, 34 wake-ups | 25.5 ms = 0.043 % | 22.6 MB |
-| pixman, fallen back to (no 3D) | 4.6 ms = 0.0077 % | | 49.5 MB (Mesa's software EGL was loaded to find out, and stays mapped) |
+| Drawn with | Processor time in 60 s, the panel alone | With Settings open too | Memory, the panel alone | With Settings open too |
+| --- | --- | --- | --- | --- |
+| OpenGL ES (virgl) | 1.0 ms | 1.0 ms | 64 MB, 46 MB of it program files such as the driver's | 64 MB |
+| pixman, chosen (`YGGDRASIL_COMPOSITOR_RENDERER=pixman`) | 0.4 ms | 0.6 ms | 22 MB | 29 MB |
+| pixman, fallen back to (no 3D) | 0.7 ms | | 50 MB: Mesa was loaded to find out, and stays | |
 
-The 34 wake-ups a minute in the table were the 2-second look at the config files (and its frame with nothing to send); the
-files are watched now (`src/configs.rs`), and headless an idle compositor is not woken at all (docs/COMPOSITOR.md,
-"Lightness"). For a small machine without a GPU driver, `YGGDRASIL_COMPOSITOR_RENDERER=pixman` keeps Mesa out altogether.
-The table is the Smithay 0.7 build's
-; the Smithay main build, measured beside 0.7 on 2026-11-24, idles the same within the runs' spread and draws a
-window about 5 % dearer a frame (docs/COMPOSITOR.md, "Lightness").
+That is at most 0.002 % of a core. The compositor's threads were switched four times in those 60 s: it sleeps until something happens.
+For a small machine without a graphics driver, `YGGDRASIL_COMPOSITOR_RENDERER=pixman` keeps Mesa out altogether.
+
+Headless and drawn in software (`tests/look.rs idle_cost`, five runs on a Core i9-9900K: 1920x1080, a bar, a dock, and three
+800x600 windows):
+
+| | |
+| --- | --- |
+| 10 s at rest | not woken once |
+| Memory | 32 MB, 27 MB of it its own share |
+| An 800x600 window drawn anew | 0.7 to 1.1 ms |
+| A picture of that window for the dock's list | 1.1 to 1.5 ms |
+| A window that opens (800 ms of animation) | 85 to 100 ms in all |
+| A window that closes | 17 to 21 ms in all |
 
 **The test machine** (`tests/drm-vm.sh`, `tests/drm-vm.py`): an Arch guest of my own, run as me with plain QEMU (no root; Limbo's
 own guests have no display and need root, so it only lends its Arch cloud image as a read-only base), memory capped (4 GB in a
@@ -652,7 +652,8 @@ A screen's turn from Settings > Displays' file was tried there too: with `transf
 `~/.config/yggdrasil/monitors.lua` the compositor reported `logical=1080x1920` and drew the whole desktop turned (the bar along
 the screen's new top edge, the dock at its new bottom). Taking the line out again left the screen turned: a screen keeps
 its turn until a line or a command sets another (src/outputs.rs), so Settings writes `transform = 0` to turn it back. Settings offers turning
-on this compositor since that day (mirroring and a screen's own variable refresh are not read yet and are not offered).
+on this compositor since that day, and a copy of another display and a display's own variable refresh since 2026-12-31 (the copy
+tried in this guest with a second virtual monitor; neither on real screens yet).
 Not shown there: the password box's agent did not register (the guest signs in on a text console by itself beside ssh
 sessions, so polkit sees more than one session; it registers on a computer signed in through the login screen).
 

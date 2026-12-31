@@ -192,8 +192,12 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
                     at.y,
                     l.w,
                     l.h,
-                    if app.power.is_on(o) { "" } else { " power=off" },
-                    if hd.enabled { "" } else { " disabled" }
+                    if app.power.is_on(app.copied_by(o).unwrap_or(o)) { "" } else { " power=off" },
+                    match hd.copies() {
+                        Some(of) => format!(" copies={}", of.name()),
+                        None if hd.enabled => String::new(),
+                        None => " disabled".into(),
+                    } + &hd.vrr.map(|v| format!(" vrr={}", v.word())).unwrap_or_default()
                 )
             })
             .collect()),

@@ -714,6 +714,8 @@ pub struct Output {
     pub mirror_of: Option<String>,
     /// Variable refresh rate as monitors.lua sets it (0 off, 1 on, 2 for full-screen games); None: the session's own setting.
     pub vrr: Option<u8>,
+    /// It can vary its refresh rate.
+    pub varies: bool,
 }
 
 impl Output {
@@ -782,19 +784,19 @@ pub struct Caps {
     pub transform: bool,
     /// Show a copy of another screen (Duplicate).
     pub mirror: bool,
-    /// Variable refresh rate per screen.
+    /// Variable refresh rate per screen (for one that can: `Output::varies`).
     pub vrr: bool,
 }
 
-/// What Yggdrasil's compositor applies (a fixture stands in for it): it turns a screen (monitors.lua's `transform`) and reads
-/// no `mirror` or `vrr` key yet, so only turning is offered. Without the compositor nothing of it is.
+/// What Yggdrasil's compositor applies (a fixture stands in for it): monitors.lua's `transform`, `mirror` and `vrr`. Without the
+/// compositor nothing of it is.
 fn caps() -> Caps {
     caps_for(session())
 }
 
 /// What is offered with Yggdrasil's compositor (`compositor`), or without it.
 fn caps_for(compositor: bool) -> Caps {
-    Caps { transform: compositor, mirror: false, vrr: false }
+    Caps { transform: compositor, mirror: compositor, vrr: compositor }
 }
 
 pub fn displays() -> Displays {
@@ -839,7 +841,11 @@ pub fn desk() -> Option<yggdrasil_wm::Desk> {
 /// all`).
 fn screens_all() -> Option<Vec<yggdrasil_wm::Screen>> {
     if let Some(f) = crate::fixture::get() {
-        return f.answer("yggdrasil-compositor", &["ctl", "screens", "all"]).map(|t| screens_of(&t));
+        let lines =
+            |c: &str| f.answer("yggdrasil-compositor", &["ctl", c]).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>();
+        let mut all = f.answer("yggdrasil-compositor", &["ctl", "screens", "all"]).map(|t| screens_of(&t))?;
+        yggdrasil_wm::own::copies_and_rates(&mut all, &lines("copies"), &lines("varies"));
+        return Some(all);
     }
     yggdrasil_wm::Desk::detect().map(|d| d.screens_all())
 }
@@ -879,7 +885,8 @@ pub fn outputs_from(screens: &[yggdrasil_wm::Screen], main: Option<&yggdrasil_co
                 name: m.name.clone(),
                 make: m.make.clone(),
                 model: m.model.clone(),
-                enabled: !m.disabled,
+                // (the compositor lists a copy as off: it is no part of the desktop)
+                enabled: !m.disabled || m.copy_of.is_some(),
                 primary: false,
                 scale: m.scale.unwrap_or(1.0),
                 current,
@@ -888,9 +895,9 @@ pub fn outputs_from(screens: &[yggdrasil_wm::Screen], main: Option<&yggdrasil_co
                 y: m.y as i64,
                 transform: m.transform,
                 turn_kept: false,
-                // the compositor does not copy one screen onto another yet
-                mirror_of: None,
+                mirror_of: m.copy_of.clone(),
                 vrr: None,
+                varies: m.varies,
             }
         })
         .collect();
@@ -927,8 +934,7 @@ fn parse_mode(s: &str) -> Option<Mode> {
     Some(Mode { id: mode_id(w, h, r), width: w, height: h, refresh: r })
 }
 
-/// The monitor lines of `~/.config/yggdrasil/monitors.lua` for these screens (the compositor loads the file; it leaves out
-/// what it cannot do yet: mirror, vrr). The file's form, `hl.monitor({ ... })` lines, is the one it has always had.
+/// The monitor lines of `~/.config/yggdrasil/monitors.lua` for these screens (the compositor loads the file). The file's form, `hl.monitor({ ... })` lines, is the one it has always had.
 pub fn monitors_lua(outs: &[Output]) -> String {
     let mut t = String::from("-- Written by Settings > Displays. Loaded by Yggdrasil's compositor.\n");
     for o in outs {
@@ -1960,6 +1966,20 @@ mod tests {
         );
     }
 
+    /// The compositor lists a copy as off, since it is no part of the desktop: here it is on, and a copy.
+    #[test]
+    fn a_copy_is_on_and_a_rate_that_varies_is_known() {
+        let mut all = screens_of(
+            "DP-1\t0,0\t3440x1440\t1\t0,0,0,0\tfocused\t164.90\t3440x1440@164.90Hz\ton\t\t\n\
+             HDMI-A-1\t0,0\t1920x1080\t1\t0,0,0,0\t-\t60.00\t1920x1080@60.00Hz\toff\t\t\n\
+             DP-2\t0,0\t1920x1080\t1\t0,0,0,0\t-\t60.00\t1920x1080@60.00Hz\toff\t\t\n",
+        );
+        yggdrasil_wm::own::copies_and_rates(&mut all, &["HDMI-A-1\tDP-1".into()], &["DP-1".into()]);
+        let outs = outputs_from(&all, None);
+        let told: Vec<_> = outs.iter().map(|o| (o.name.as_str(), o.enabled, o.mirror_of.as_deref(), o.varies)).collect();
+        assert_eq!(told, [("DP-1", true, None, true), ("HDMI-A-1", true, Some("DP-1"), false), ("DP-2", false, None, false)]);
+    }
+
     #[test]
     fn the_screenshot_fixtures_have_three_displays_and_one() {
         let monitors = |fixture: &str| {
@@ -2703,9 +2723,8 @@ mod icon_tests {
 
     #[test]
     fn only_what_the_compositor_applies_is_offered() {
-        // the compositor reads a screen's turn from monitors.lua, so turning is offered; it reads no mirror or vrr key yet, so
-        // those are not shown as if they worked
-        assert_eq!(caps_for(true), Caps { transform: true, mirror: false, vrr: false });
+        // the compositor reads a screen's turn, `mirror` and `vrr` from monitors.lua, so all three are offered
+        assert_eq!(caps_for(true), Caps { transform: true, mirror: true, vrr: true });
         assert_eq!(caps_for(false), Caps::default(), "another desktop: only what every one does");
     }
 

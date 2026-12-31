@@ -304,6 +304,8 @@ mod tests {
             reserved: [0; 4],
             focused: false,
             disabled: false,
+            copy_of: None,
+            varies: false,
             active_workspace: None,
             refresh: None,
             modes: vec![],
