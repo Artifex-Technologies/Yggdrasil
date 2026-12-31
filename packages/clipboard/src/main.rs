@@ -43,6 +43,15 @@ fn matches(hay: &str, q: &str) -> bool {
     q.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
 }
 
+/// The keys of a list, for the line under it.
+fn keys_of(tab: Tab, can_paste: bool) -> String {
+    let paste = if can_paste { " · Shift+Enter pastes" } else { "" };
+    match tab {
+        Tab::History => format!("Enter copies{paste} · Ctrl+P keeps as a snippet · Del removes · Tab: snippets"),
+        Tab::Snippets => format!("Enter copies{paste} · Ctrl+P pins · Ctrl+E edits · Ctrl+N new · Del removes · Tab: history"),
+    }
+}
+
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
 fn age(at: u64, now: u64) -> String {
     let d = now.saturating_sub(at);
@@ -442,8 +451,17 @@ impl eframe::App for App {
                 let shown = self.shown();
                 self.sel = self.sel.min(shown.len().saturating_sub(1));
                 ui.add_space(8.0);
-                let footer_h = 28.0;
                 let t = now();
+                // the keys (or what just happened) wrap beside Clear, so the list ends above however many lines that takes
+                let clear = self.tab == Tab::History && !self.history.is_empty();
+                let (words, size, ink) = if self.note.is_empty() {
+                    (keys_of(self.tab, can_paste()), 11.0, pal.dim)
+                } else {
+                    (self.note.clone(), 14.0, pal.amber)
+                };
+                let room = ui.available_width() - if clear { 52.0 } else { 0.0 };
+                let words = ui.painter().layout(words, egui::FontId::proportional(size), ink, room);
+                let footer_h = (words.size().y + 8.0).max(28.0);
                 egui::ScrollArea::vertical().max_height(ui.available_height() - footer_h).auto_shrink([false, false]).show(ui, |ui| {
                     if shown.is_empty() {
                         ui.add_space(20.0);
@@ -492,18 +510,8 @@ impl eframe::App for App {
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.horizontal(|ui| {
-                        let hint = if !self.note.is_empty() {
-                            RichText::new(self.note.as_str()).color(pal.amber)
-                        } else {
-                            let paste = if can_paste() { " · Shift+Enter pastes" } else { "" };
-                            RichText::new(format!(
-                                "Enter copies{paste} · Tab switches · Ctrl+P pin · Ctrl+E edit · Ctrl+N new · Del removes"
-                            ))
-                            .color(pal.dim)
-                            .size(11.0)
-                        };
-                        ui.label(hint);
-                        if self.tab == Tab::History && !self.history.is_empty() {
+                        ui.label(words);
+                        if clear {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.small_button("Clear").clicked() {
                                     ask(serde_json::json!({"op": "clear"}));
@@ -603,6 +611,10 @@ mod reader_tests {
     use yggdrasil_ui::testing::Window;
 
     fn open() -> Window<App> {
+        open_at(vec2(460.0, 560.0))
+    }
+
+    fn open_at(size: egui::Vec2) -> Window<App> {
         let entry = |id, text: &str| Entry { id, text: text.into(), image: None, at: now() };
         let snippet = |title: &str, pinned| Snippet { title: title.into(), text: format!("{title}, all of it"), pinned, used: 0 };
         let app = App {
@@ -619,7 +631,7 @@ mod reader_tests {
             close: false,
             chose: false,
         };
-        Window::open(app, vec2(460.0, 560.0))
+        Window::open(app, size)
     }
 
     /// The search field keeps the keyboard; a reader is told of the line that the arrow keys choose, and of the field while typing.
@@ -638,6 +650,22 @@ mod reader_tests {
         w.press(Key::ArrowUp);
         w.all_named();
         assert_eq!(w.at(), "Address, pinned", "{:?}", w.app.query);
+    }
+
+    /// The keys under the list are all in sight, beside Clear and not under it, in the usual window and in the smallest.
+    #[test]
+    fn the_keys_under_the_list_are_in_sight() {
+        for size in [vec2(520.0, 560.0), vec2(360.0, 340.0)] {
+            let mut w = open_at(size);
+            let side = |w: &Window<App>, name: &str| {
+                w.nodes().find(|n| n.label().or(n.value()).is_some_and(|l| l.starts_with(name))).and_then(|n| n.bounds()).unwrap()
+            };
+            let (keys, clear) = (side(&w, "Enter copies"), side(&w, "Clear"));
+            assert!(keys.x1 <= clear.x0 && keys.y1 <= f64::from(size.y), "{size}: {keys:?} {clear:?}");
+            w.press(Key::Tab);
+            let keys = side(&w, "Enter copies");
+            assert!(keys.x1 <= f64::from(size.x) && keys.y1 <= f64::from(size.y), "{size}: {keys:?}");
+        }
     }
 
     /// The list that is drawn is the one that is left.

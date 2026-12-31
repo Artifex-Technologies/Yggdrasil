@@ -231,9 +231,20 @@ impl Win {
     }
 }
 
-/// What a window that belongs to no app here is called: its guest's name, else its app id.
+/// Windows of ours that open to ask or tell something and are in no app list: they go by their title ("Authentication required").
+const NO_APP: &[&str] = &["yggdrasil-polkit", "yggdrasil-logout", "yggdrasil-share-picker", "minos-empty-trash"];
+
+/// What a window that belongs to no app here is called: its guest's name, a box's title, else its app id.
 pub fn name_of(w: &Win) -> String {
-    w.guest().map_or(w.app_id.as_str(), |(name, _)| name).to_string()
+    w.guest().map_or_else(|| without_app(&w.app_id, &w.title), |(name, _)| name).to_string()
+}
+
+fn without_app<'a>(app_id: &'a str, title: &'a str) -> &'a str {
+    if NO_APP.contains(&app_id) && !title.is_empty() {
+        title
+    } else {
+        app_id
+    }
 }
 
 /// A window's desktop entry: by its app id, else by the Steam game its program is.
@@ -2808,6 +2819,9 @@ pub(crate) mod tests {
 
     #[test]
     fn the_password_box_asks_and_nothing_else_does() {
+        assert_eq!(without_app("yggdrasil-polkit", "Authentication required"), "Authentication required");
+        assert_eq!(without_app("yggdrasil-polkit", ""), "yggdrasil-polkit");
+        assert_eq!(without_app("org.example.Editor", "Notes.txt"), "org.example.Editor");
         assert!(asks("yggdrasil-polkit"));
         for other in ["agora", "yggdrasil-settings", "", "polkit", "Yggdrasil-Polkit"] {
             assert!(!asks(other), "{other}");
