@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
@@ -65,12 +65,49 @@ pub fn waits() -> bool {
     untrusted_wifi(&text).is_some_and(|wifi| leaves_over(&wifi))
 }
 
+/// What a line of the settings file says about `network`, if it is about that.
+fn word(line: &str) -> Option<&str> {
+    let (key, value) = line.split('#').next()?.split_once('=')?;
+    (key.trim() == "network").then(|| value.trim())
+}
+
 /// `network = run` in the settings file: these chores never wait for a network.
 pub fn switched_off(conf: &str) -> bool {
-    conf.lines()
-        .filter_map(|l| l.split('#').next()?.split_once('='))
-        .rfind(|(k, _)| k.trim() == "network")
-        .is_some_and(|(_, v)| v.trim() == "run")
+    conf.lines().filter_map(word).next_back() == Some("run")
+}
+
+/// The settings file with these chores waiting for a better network, or never: `network = run` once at the end, or not at
+/// all. Every other line stays as it is, comments and games included.
+pub fn with_network(conf: &str, wait: bool) -> String {
+    let mut out: String = conf.lines().filter(|l| word(l).is_none()).flat_map(|l| [l, "\n"]).collect();
+    if !wait {
+        out.push_str("network = run\n");
+    }
+    out
+}
+
+/// Writes [`with_network`]'s text to the settings file, whole or not at all. A file that is there and cannot be read stays as
+/// it is: the games in it are somebody's.
+pub fn set(path: &Path, wait: bool) -> io::Result<()> {
+    use std::io::Write;
+    let conf = match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        r => r?,
+    };
+    if switched_off(&conf) != wait {
+        return Ok(());
+    }
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
+    let new = dir.join(format!(".gametime.conf.{}", std::process::id()));
+    let write = || {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&new)?;
+        f.set_permissions(fs::Permissions::from_mode(0o644))?;
+        f.write_all(with_network(&conf, wait).as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&new, path)
+    };
+    write().inspect_err(|_| drop(fs::remove_file(&new)))
 }
 
 /// Since when each chore has been waiting for a better network: an empty file per chore, whose date says it.
@@ -160,6 +197,35 @@ mod tests {
         assert!(!switched_off("# network = run\ngames = a\n"));
         assert!(!switched_off("network = wait\n"));
         assert!(switched_off("games = a\nnetwork = run   # my choice\n"));
+    }
+
+    #[test]
+    fn the_switch_changes_its_own_line_only() {
+        let mine = "# games\ngames = a, b\n\n# network = run\n";
+        let off = with_network(mine, false);
+        assert_eq!(off, format!("{mine}network = run\n"));
+        assert_eq!(with_network(&off, false), off);
+        assert_eq!(with_network(&off, true), mine);
+        // said twice, and a last line without its end
+        assert_eq!(with_network("network = run\nnetwork=wait # x\ngames = a", false), "games = a\nnetwork = run\n");
+        for conf in ["", mine, "network = wait"] {
+            assert!(switched_off(&with_network(conf, false)) && !switched_off(&with_network(conf, true)), "{conf:?}");
+        }
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_stays() {
+        let dir = std::env::temp_dir().join(format!("gametime-conf-{}", std::process::id()));
+        let conf = dir.join("gametime.conf");
+        // made when there is none
+        set(&conf, false).unwrap();
+        assert_eq!(fs::read_to_string(&conf).unwrap(), "network = run\n");
+        let latin = b"games = caf\xe9.exe\n";
+        fs::write(&conf, latin).unwrap();
+        assert!(set(&conf, false).is_err());
+        assert_eq!(fs::read(&conf).unwrap(), latin);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

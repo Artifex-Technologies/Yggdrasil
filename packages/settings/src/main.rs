@@ -43,6 +43,7 @@ mod multilink_ui;
 mod nav;
 mod netconf;
 mod netgate;
+mod netwait_ui;
 mod noaddress;
 mod peripherals;
 mod printers;
@@ -1203,6 +1204,8 @@ struct App {
     holds_panel: Option<holds_ui::Panel>,
     /// The monitor's Names beside addresses (Heimdall's switch): read when the page opens, dropped when it is left.
     dns_names_panel: Option<dnsnames_ui::Panel>,
+    /// A Wi-Fi network's switch for updates that wait: read when the page opens, dropped when it is left.
+    net_wait: Option<netwait_ui::Panel>,
     /// Cloud Storage (`yggdrasil-settings cloud`, Minos's sidebar opens it): dropped when the page is left.
     cloud_panel: Option<clouddrives_ui::Panel>,
     /// Storage > Free up space (`storage:cleanup`).
@@ -1418,6 +1421,7 @@ impl App {
             limbo_panel: None,
             holds_panel: None,
             dns_names_panel: None,
+            net_wait: None,
             cloud_panel: None,
             free_up: start_page() == Page::Storage && start_sub() == cleanup_ui::SUB,
             cleanup: None,

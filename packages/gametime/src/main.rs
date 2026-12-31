@@ -6,6 +6,8 @@
 //!                                                      is noted and the exit is 100: systemd skips this run, not a failure.
 //!                                                      --network: the same on an untrusted network without a VPN
 //!   yggdrasil-gametime catch-up [--system|--user]      afterwards, starts what waited (a timer, every 5 minutes)
+//!   yggdrasil-gametime network wait|run                root's: whether they wait on an untrusted network at all (Settings
+//!                                                      runs it through pkexec)
 //!
 //! The system manager's chores are noted in /run/yggdrasil-gametime, a user manager's in $XDG_RUNTIME_DIR/yggdrasil-gametime.
 
@@ -236,12 +238,29 @@ fn status(args: &[String]) -> i32 {
     }
 }
 
+/// `network wait|run`: Settings' switch.
+fn set_network(args: &[String]) -> i32 {
+    let wait = match args {
+        [w] if w == "wait" => true,
+        [w] if w == "run" => false,
+        _ => return usage(),
+    };
+    match network::set(Path::new(CONFIG), wait) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("yggdrasil-gametime network: {CONFIG} was not changed: {e}");
+            1
+        }
+    }
+}
+
 fn usage() -> i32 {
     eprintln!(
         "usage: yggdrasil-gametime status [--json] [--proc DIR]   is a game running (exit 0) or not (exit 1), and what waits
        yggdrasil-gametime no-game [--network] UNIT        for ExecCondition=: 0 = run now, 100 = a game runs, UNIT waits;
                                                           with --network also on an untrusted network without a VPN
        yggdrasil-gametime catch-up [--system|--user]      start what waited, once nothing holds it
+       yggdrasil-gametime network wait|run                as root: chores wait on an untrusted network, or never
 Games: Steam (its reaper with an AppId), gamescope, Lutris, and `games = name, name` in {CONFIG}.
 `network = run` there: chores never wait for a network."
     );
@@ -253,6 +272,7 @@ fn run(args: &[String]) -> i32 {
         Some("status") => status(&args[1..]),
         Some("no-game") => no_game(&args[1..]),
         Some("catch-up") => catch_up(&args[1..]),
+        Some("network") => set_network(&args[1..]),
         Some("-h" | "--help" | "help") => {
             usage();
             0

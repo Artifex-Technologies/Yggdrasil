@@ -84,6 +84,9 @@ package() {
     install -dm755 "$pkgdir/usr/lib/systemd/$m/timers.target.wants"
     ln -s ../yggdrasil-gametime-catch-up.timer "$pkgdir/usr/lib/systemd/$m/timers.target.wants/yggdrasil-gametime-catch-up.timer"
   done
+  # Settings' switch for the network (pkexec yggdrasil-gametime network wait|run)
+  install -Dm644 "$_src/data/org.yggdrasil.gametime.network.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/org.yggdrasil.gametime.network.policy"
   install -Dm644 "$_src/gametime.conf" "$pkgdir/etc/yggdrasil/gametime.conf"
   install -Dm644 "$_src/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

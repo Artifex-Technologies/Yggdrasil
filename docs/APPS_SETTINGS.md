@@ -192,6 +192,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   computer has never joined", and a click on it asks **Join it anyway?** first (its password would go to that router). When
   nothing is heard with an address, or the profile remembers none, the row behaves as before. NetworkManager's own auto-join
   does not ask Settings: on Labyrinth, Heimdall's `heimdall-wifi-aps` holds that join (Heimdall's docs/WIFI_TRUST.md).
+  Below a saved Wi-Fi network's Heimdall card, **Updates wait without a VPN** is one switch for every network that is not
+  trusted ([GAME_TIME.md](GAME_TIME.md), "On an untrusted Wi-Fi network"; `src/netwait_ui.rs`); without Heimdall it is not
+  there.
   There is no **Scan again** button: while the list, or a Wi-Fi network's own page (its "Last seen"), is on
   screen and the window is in front, Settings asks NetworkManager for a scan every 12 seconds (NetworkManager allows one
   about every 10) and reads the lists 5 seconds later (`src/wifi_live.rs`; the request is RequestScan over D-Bus in
@@ -888,7 +891,7 @@ About only when switched on, have no picture.
 | **General > Weather** (only with the weather installed): whether it follows this computer's location, the place, the units, official warnings, and the Kp index in the top bar. | ![Settings > General > Weather](../assets/screenshots/settings-weather.png) |
 | **Wi-Fi & Network**: the network in use, Known Networks and Other Networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
 | **Wi-Fi & Network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & Network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |
-| **Wi-Fi & Network > a network**: the Heimdall group, with the discoverable switch and "This network is" (`wifi.json`). | ![Settings > Wi-Fi & Network > Lantern Hall](../assets/screenshots/settings-network-heimdall.png) |
+| **Wi-Fi & Network > a network**: the Heimdall group, with the discoverable switch and "This network is", and the switch for updates that wait on untrusted networks (`wifi.json`). | ![Settings > Wi-Fi & Network > Lantern Hall](../assets/screenshots/settings-network-heimdall.png) |
 | **Bluetooth**: My Devices (Connected / Not Connected, an (i) each), Other Devices found nearby, a game controller. | ![Settings > Bluetooth](../assets/screenshots/settings-bluetooth.png) |
 | **VPN**: a VPN and a WireGuard connection, Tailscale. | ![Settings > VPN](../assets/screenshots/settings-vpn.png) |
 | **VPN > Add VPN Configuration**: WireGuard from a file or pasted. | ![Settings > VPN > Add VPN Configuration](../assets/screenshots/settings-vpn-add.png) |
