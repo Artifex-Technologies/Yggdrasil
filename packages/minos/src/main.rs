@@ -1328,9 +1328,14 @@ pub(crate) fn file_entries(
                 "Make a harmless copy",
                 "For a file you do not trust: a copy beside it with pictures of its pages and nothing else, safe to keep and to send on",
             ),
+            (
+                throwaway::Way::HarmlessCopyWithText,
+                "Make a harmless copy with text",
+                "The same, and you can search in it. The text is read from the pictures and can have mistakes: what counts is the picture",
+            ),
         ] {
             // (in the Trash there is no room for a copy)
-            let fits = one && !(in_bin && way == throwaway::Way::HarmlessCopy);
+            let fits = one && !(in_bin && way.copies());
             if fits && throwaway::offers(&e.name, way) && ui.entry_if(true, name, what) {
                 actions.push(Action::ToGuest(e.path.clone(), way));
             }
