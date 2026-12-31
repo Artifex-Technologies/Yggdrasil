@@ -33,8 +33,10 @@ mod ghostty;
 mod gpu;
 mod holds_ui;
 mod icons;
+mod keys;
 mod laptop_ui;
 mod limbo_ui;
+mod lock_previews;
 mod media;
 mod multilink_ui;
 mod nav;
@@ -1226,6 +1228,7 @@ struct App {
     displays_ui: displays_ui::State,
     /// The path shown in the last frame (nav.rs), to start a level just opened at its top.
     last_path: Vec<String>,
+    levels: keys::Levels,
 }
 
 impl App {
@@ -1428,6 +1431,7 @@ impl App {
             night: None,
             displays_ui: Default::default(),
             last_path: Vec::new(),
+            levels: Default::default(),
         };
         // `yggdrasil-settings apps:ID` opens that app's own page (links from the dock or the notch)
         if let Some(id) = std::env::args().nth(1).and_then(|a| a.strip_prefix("apps:").map(String::from)).filter(|s| !s.is_empty()) {
@@ -2087,7 +2091,8 @@ impl App {
             self.lan_look = None;
         }
         let pointer_down = ctx.input(|i| i.pointer.any_down());
-        let typing = ctx.memory(|m| m.focused().is_some());
+        // (something has the keyboard on every page opened with it: only a text box, or a key held down, holds the reading up)
+        let typing = ctx.text_edit_focused() || ctx.input(|i| !i.keys_down.is_empty());
         let background = ctx.input(|i| i.viewport().focused == Some(false) || i.viewport().minimized == Some(true));
         // Wi-Fi networks are looked for only while the list or a Wi-Fi network's own page is on screen, the window is in front
         // and no network is being joined (wifi_live.rs); otherwise the scanning thread waits and nothing runs
@@ -2180,6 +2185,7 @@ impl App {
                 // the page's path and its Back button, above the scrolling part so they never scroll out of reach
                 let path = self.path();
                 let (mut back, mut named) = (false, true);
+                self.levels.page(ui, &self.last_path, &path);
                 ui.horizontal(|ui| {
                     if narrow {
                         // in one line with the window's buttons: a small window has little height too
@@ -2277,6 +2283,7 @@ impl App {
                             }
                         }
                     }
+                    focus::follow(ui);
                 });
             });
 
@@ -2286,7 +2293,9 @@ impl App {
         self.wifi_dialog(&ctx, &pal);
         // on top of any page: a display change waits for its answer wherever one goes meanwhile
         displays_ui::prompt(&ctx, &pal, &mut self.displays_ui);
-        focus::watch(&ctx);
+        self.levels.drawn(&ctx);
+        keys::windows_closed(&ctx);
+        focus::ring(&ctx, &pal);
         chrome::outline(&ctx, &pal);
     }
 
@@ -2368,6 +2377,7 @@ impl App {
                     chosen = true;
                 }
             }
+            focus::show(ui);
         });
         chosen
     }
@@ -2745,27 +2755,10 @@ impl App {
 
     fn lock_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         use yggdrasil_conf::lock::{self, Design, DESIGNS};
-        let cache = yggdrasil_conf::dirs::cache().join("lock-previews");
         let current = lock::chosen();
         if !self.lock_previews_started {
             self.lock_previews_started = true;
-            let (dir, ctx2) = (cache.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                let _ = std::fs::create_dir_all(&dir);
-                for Design { id, .. } in DESIGNS {
-                    let out = dir.join(format!("{id}.png"));
-                    let _ = std::process::Command::new("yggdrasil-lock")
-                        .args(["--preview", id, "--size", "1920x1080", "--typed", "6", "--out"])
-                        .arg(&out)
-                        .status();
-                    // twice the size it is shown at: drawn from the whole picture, the logo and the thin lines break up
-                    if let Ok(whole) = image::open(&out) {
-                        let _ = whole.resize(448, 252, image::imageops::FilterType::Triangle).save(&out);
-                    }
-                    ctx2.forget_image(&format!("file://{}", out.display()));
-                }
-                ctx2.request_repaint();
-            });
+            lock_previews::start(ctx);
         }
         ui::group(ui, pal, None, |ui| {
             ui.add_space(6.0);
@@ -2775,7 +2768,7 @@ impl App {
         for Design { id, name, about } in DESIGNS {
             ui::group(ui, pal, None, |ui| {
                 let design = |ui: &mut egui::Ui| {
-                    let img = cache.join(format!("{id}.png"));
+                    let img = lock_previews::file(id);
                     let width = ui.available_width().min(224.0);
                     let (r, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::same(8), pal.bg);

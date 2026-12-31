@@ -198,6 +198,10 @@ pub struct FyData {
     /// What each of them is called (yggdrasil_conf::wallfacts::name).
     pub wall_names: Vec<String>,
     pub wall_page: usize,
+    /// The page is still the one of the wallpaper there is: nobody has turned it since the card opened.
+    pub wall_page_goes: bool,
+    /// Those of my folders that are not there.
+    pub wall_gone: Vec<PathBuf>,
     pub thumbs: Thumbs,
     /// The picture that is the wallpaper now (marked among the thumbnails).
     pub wall_current: Option<PathBuf>,
@@ -1419,7 +1423,7 @@ fn paint_wallpaper(
             };
             folder_row(pix, 0, None, "Built-in pictures", true);
             for (i, f) in d.wall_conf.folders.iter().take(FOLDERS_SHOWN).enumerate() {
-                folder_row(pix, i + 1, Some(f), &wallpapers::folder_label(f), f.is_dir());
+                folder_row(pix, i + 1, Some(f), &wallpapers::folder_label(f), !d.wall_gone.contains(f));
             }
             let r = row(rows - 1);
             hover(pix, r, None);
@@ -1798,8 +1802,6 @@ fn paint_controls(
 pub struct Meanwhile {
     /// Which of the small pictures are there, and how big.
     thumbs: Vec<Option<(u32, u32)>>,
-    /// Which of my own folders are there, while they are listed.
-    folders: Vec<bool>,
     speed: String,
 }
 
@@ -1807,14 +1809,7 @@ impl Meanwhile {
     pub fn at(m: &Model, st: &FyState, now: Instant) -> Meanwhile {
         let fy = &m.fylgja;
         match st.section {
-            WALLPAPER if st.open => Meanwhile {
-                thumbs: fy.thumbs.there(&wall_pages_shown(&fy.walls, fy.wall_page)),
-                folders: match st.wall_menu {
-                    Some(WallMenu::Folders) => fy.wall_conf.folders.iter().take(FOLDERS_SHOWN).map(|f| f.is_dir()).collect(),
-                    _ => vec![],
-                },
-                ..Default::default()
-            },
+            WALLPAPER if st.open => Meanwhile { thumbs: fy.thumbs.there(&wall_pages_shown(&fy.walls, fy.wall_page)), ..Default::default() },
             STATS if st.open => Meanwhile { speed: crate::stats::speed_words(m, now), ..Default::default() },
             _ => Meanwhile::default(),
         }
@@ -1841,7 +1836,7 @@ pub fn key(k: &mut Key, m: &Model, st: &FyState, slide: f32, now: &Moment, meanw
         }
         STATS => crate::stats::key(k, m, &meanwhile.speed, *focus == Some(TASKS)),
         NOTIFS => crate::notify::list_key(k, &m.notifs, now.secs),
-        WALLPAPER => _ = k.add((&d.walls, d.wall_page, &d.wall_current, &d.wall_conf, (&meanwhile.thumbs, &meanwhile.folders))),
+        WALLPAPER => _ = k.add((&d.walls, d.wall_page, &d.wall_current, &d.wall_conf, (&meanwhile.thumbs, &d.wall_gone))),
         POWER => _ = k.add(m.hibernate),
         _ => {}
     }
@@ -2264,7 +2259,7 @@ mod tests {
         let pics = wallpapers::pictures(&c);
         assert!(pics.contains(&mine.join("sea.jpg")), "its pictures are offered");
         assert!(!pics.iter().any(|p| p.starts_with(&gone)), "a folder not there is passed over, not an error");
-        m.fylgja.wall_conf = c.clone();
+        (m.fylgja.wall_conf, m.fylgja.wall_gone) = (c.clone(), vec![gone.clone()]);
         let mut st = FyState { wall_menu: Some(WallMenu::Folders), ..open_on_wallpaper() };
         let mut pix = Pixmap::new(1200, 520).unwrap();
         let (card, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &Moment::now(), &fonts, &mut icons);

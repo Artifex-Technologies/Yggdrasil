@@ -11,6 +11,7 @@
 //! longer than the picture takes, for a photo costs no more memory either.
 
 use crate::daywall::{self, After, Lights, Lit, Pick};
+use crate::unpack::Turn;
 use crate::{fylgja, Kind, State, Surf};
 use calloop::channel::Sender;
 use resvg::tiny_skia::Pixmap;
@@ -50,8 +51,8 @@ pub struct Filled {
 
 /// A picture file as it was read.
 enum Source {
-    /// With what its text file says of how it lies on a screen.
-    Points(Picture, Box<Facts>, After),
+    /// With what its text file says of how it lies on a screen, and the turn that goes when the points do (none in a test).
+    Points(Picture, Box<Facts>, After, Option<Turn>),
     /// A picture's day, and what there is to see of it.
     Day(Box<Lit>),
     /// The kinds that Settings does not offer and that a file named by hand can still be (SVG, GIF): resvg draws them, at each
@@ -135,7 +136,7 @@ impl Job {
 impl Source {
     fn after(&self) -> After {
         match self {
-            Source::Points(.., after) => after.clone(),
+            Source::Points(_, _, after, _) => after.clone(),
             Source::Day(lit) => lit.after.clone(),
             Source::Drawn(_) => After::default(),
         }
@@ -158,11 +159,16 @@ fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<
             let (w, h) = (w as usize, h as usize);
             lit.day.cover(&lit.look, &lit.facts.place(lit.day.size(), (w, h)), &mut map, w, h, stop)
         }
-        Source::Points(picture, facts, _) => {
+        Source::Points(picture, facts, _, turn) => {
             let (w, h) = (w as usize, h as usize);
+            let stop = || {
+                turn.iter().for_each(Turn::heard);
+                stop()
+            };
             scaler::cover(picture, &facts.place((picture.w, picture.h), (w, h)), &mut map, w, h, stop)
         }
         Source::Drawn(path) => {
+            let Some(_turn) = Turn::wait(stop) else { return Ok(None) };
             let drawn = fylgja::load_cover(path, w, h).ok_or("it is not a picture that can be shown")?;
             for (to, [r, g, b, a]) in map.as_chunks_mut::<4>().0.iter_mut().zip(drawn.data().as_chunks::<4>().0) {
                 *to = [*b, *g, *r, *a];
@@ -174,15 +180,22 @@ fn make(source: &Source, (w, h): (u32, u32), stop: &dyn Fn() -> bool) -> Result<
     Ok(edges.map(|edges| Filled { file, edges }))
 }
 
-/// A picture's small copy for the notch, with round corners: cut as its text file says, if that says anything of it, else drawn as
-/// every small picture is.
+/// A picture's small copy for the notch, with round corners: cut as it is on a screen. None for a picture that no screen can show.
 pub fn small(path: &Path, (w, h): (u32, u32), radius: f32) -> Option<Pixmap> {
     let path = path.display().to_string();
-    let source = Facts::of(Path::new(&path)).laid().then(|| read_file(&path, &|| false));
-    let Some(Ok(Source::Points(picture, facts, _))) = source else { return fylgja::load_image(&path, w, h, radius) };
+    let (picture, facts, turn) = match read_file(&path, &|| false).ok()? {
+        Source::Points(picture, facts, _, turn) => (picture, facts, turn),
+        _ => {
+            let _turn = Turn::wait(&|| false);
+            return fylgja::load_image(&path, w, h, radius);
+        }
+    };
     let mut small = Pixmap::new(w, h)?;
     let (w, h) = (w as usize, h as usize);
-    scaler::cover(&picture, &facts.place((picture.w, picture.h), (w, h)), small.data_mut(), w, h, || false);
+    scaler::cover(&picture, &facts.place((picture.w, picture.h), (w, h)), small.data_mut(), w, h, || {
+        turn.iter().for_each(Turn::heard);
+        false
+    });
     small.data_mut().as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
     fylgja::round_corners(&mut small, radius);
     Some(small)
@@ -190,8 +203,8 @@ pub fn small(path: &Path, (w, h): (u32, u32), radius: f32) -> Option<Pixmap> {
 
 // ---------------------------------------------------------------- the picture files
 
-/// As many points as a picture may have: the largest cameras' 200 million, and some more.
-const MOST_POINTS: u64 = 1 << 28;
+/// How much memory a picture may take while it is unpacked: the largest cameras' 200 million points, and some more.
+const MOST_MEMORY: u64 = 1 << 30;
 /// How long a file of the other kinds may be, which are read as a whole.
 const MOST_BYTES: u64 = 64 << 20;
 
@@ -200,25 +213,29 @@ fn debug() -> bool {
     std::env::var_os("YGGDRASIL_PANEL_DEBUG").is_some()
 }
 
-fn not_too_large(w: u64, h: u64) -> Result<(), String> {
-    if w * h > MOST_POINTS {
+/// `each`: the bytes that one point takes, with what its decoder needs beside it.
+fn not_too_large(w: u64, h: u64, each: u64) -> Result<(), String> {
+    if w * h * each > MOST_MEMORY {
         return Err(format!("{w} x {h} points are too many"));
     }
     Ok(())
 }
 
+const NO_LONGER: &str = "no longer wanted";
+
 /// A file that cannot be read any further once its picture is not wanted any more: whatever decodes it ends.
 struct Wanted<'a> {
     file: File,
     stop: &'a dyn Fn() -> bool,
+    turn: &'a Turn,
 }
 
 impl Read for Wanted<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if (self.stop)() {
-            return Err(std::io::Error::other("no longer wanted"));
+            return Err(std::io::Error::other(NO_LONGER));
         }
-        self.file.read(buf)
+        self.turn.reads(|| self.file.read(buf))
     }
 }
 
@@ -238,7 +255,7 @@ fn read(pick: &Pick, stop: &dyn Fn() -> bool) -> Result<Source, String> {
         Ok(day) => Ok(Source::Day(Box::new(Lit::new(day, pick, facts)))),
         Err(why) => {
             let mut still = read_file(&pick.path, stop)?;
-            if let Source::Points(_, facts, after) = &mut still {
+            if let Source::Points(_, facts, after, _) = &mut still {
                 *after = daywall::faulty(pick, &facts.day, &why);
             }
             Ok(still)
@@ -255,29 +272,32 @@ fn read_file(path: &str, stop: &dyn Fn() -> bool) -> Result<Source, String> {
     if !about.is_file() {
         return Err("it is not a file".into());
     }
-    let mut file = BufReader::with_capacity(64 << 10, Wanted { file, stop });
-    let points = |picture| Source::Points(picture, Box::new(Facts::of(Path::new(path))), After::default());
+    let turn = Turn::wait(stop).ok_or(NO_LONGER)?;
+    let mut file = BufReader::with_capacity(64 << 10, Wanted { file, stop, turn: &turn });
     let head = file.fill_buf().map_err(|e| e.to_string())?;
-    if head.starts_with(b"\x89PNG") {
-        png(file).map(points)
+    let picture = if head.starts_with(b"\x89PNG") {
+        png(file)?
     } else if head.starts_with(b"\xff\xd8") {
-        jpeg(file).map(points)
+        jpeg(file)?
     } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
-        webp(file, stop).map(points)
+        webp(file, stop)?
     } else if about.len() > MOST_BYTES {
-        Err(format!("{} bytes are too many", about.len()))
+        return Err(format!("{} bytes are too many", about.len()));
     } else {
-        Ok(Source::Drawn(path.into()))
-    }
+        return Ok(Source::Drawn(path.into()));
+    };
+    Ok(Source::Points(picture, Box::new(Facts::of(Path::new(path))), After::default(), Some(turn)))
 }
 
 /// The picture in a file, for who wants its colours: the kinds that are drawn at each size anew are drawn small. None: it cannot be read.
-pub fn decoded(path: &Path, stop: &dyn Fn() -> bool) -> Option<Picture> {
+/// The turn is to be kept as long as the picture.
+pub fn decoded(path: &Path, stop: &dyn Fn() -> bool) -> Option<(Picture, Turn)> {
     match read_file(path.to_str()?, stop).ok()? {
-        Source::Points(picture, ..) => Some(picture),
+        Source::Points(picture, _, _, turn) => Some((picture, turn?)),
         Source::Drawn(path) => {
+            let turn = Turn::wait(stop)?;
             let drawn = fylgja::load_cover(&path, 256, 256)?;
-            Some(Picture { w: 256, h: 256, alpha: true, data: drawn.take() })
+            Some((Picture { w: 256, h: 256, alpha: true, data: drawn.take() }, turn))
         }
         Source::Day(_) => None,
     }
@@ -288,14 +308,28 @@ fn png(file: impl BufRead + Seek) -> Result<Picture, String> {
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let (w, h) = (reader.info().width, reader.info().height);
-    not_too_large(w as u64, h as u64)?;
-    let mut data = vec![0; reader.output_buffer_size().ok_or("it is too large")?];
-    let kind = reader.next_frame(&mut data).map_err(|e| e.to_string())?.color_type;
-    let (alpha, data) = match kind {
-        png::ColorType::Grayscale => (false, data.iter().flat_map(|v| [*v; 3]).collect()),
-        png::ColorType::GrayscaleAlpha => (true, data.as_chunks::<2>().0.iter().flat_map(|[v, a]| [*v, *v, *v, *a]).collect()),
-        kind => (kind == png::ColorType::Rgba, data),
-    };
+    not_too_large(w as u64, h as u64, 4)?;
+    let (points, read) = (w as usize * h as usize, reader.output_buffer_size().ok_or("it is too large")?);
+    let kind = reader.output_color_type().0;
+    let alpha = matches!(kind, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha);
+    // (grey points become coloured ones where they lie, from the last to the first: a second copy would be as large again)
+    let mut data = vec![0; read.max(points * if alpha { 4 } else { 3 })];
+    reader.next_frame(&mut data[..read]).map_err(|e| e.to_string())?;
+    match kind {
+        png::ColorType::Grayscale => {
+            for i in (0..points).rev() {
+                let v = data[i];
+                data[i * 3..][..3].fill(v);
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for i in (0..points).rev() {
+                let (v, a) = (data[i * 2], data[i * 2 + 1]);
+                data[i * 4..][..4].copy_from_slice(&[v, v, v, a]);
+            }
+        }
+        _ => {}
+    }
     Ok(picture(w as usize, h as usize, alpha, data))
 }
 
@@ -306,7 +340,8 @@ fn jpeg(file: impl BufRead + Seek) -> Result<Picture, String> {
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(file, options);
     decoder.decode_headers().map_err(|e| e.to_string())?;
     let info = decoder.info().ok_or("it has no size")?;
-    not_too_large(info.width as u64, info.height as u64)?;
+    // (one that gets sharper as it comes in is kept as a whole in another form too, two bytes for each colour of a point)
+    not_too_large(info.width as u64, info.height as u64, if info.sof.is_sequential_dct() { 4 } else { 9 })?;
     // a file that ends in the middle is broken, not a picture that is grey from there on (what comes before the picture may be
     // odd: many cameras' and programs' files are)
     decoder.set_options(options.set_strict_mode(true));
@@ -315,17 +350,15 @@ fn jpeg(file: impl BufRead + Seek) -> Result<Picture, String> {
 }
 
 fn webp(mut file: impl BufRead, stop: &dyn Fn() -> bool) -> Result<Picture, String> {
-    // its decoder does not hear that it is to stop: one at a time, or many quick choices are all decoded side by side
-    static ONE: Mutex<()> = Mutex::new(());
     let mut all = vec![];
     file.read_to_end(&mut all).map_err(|e| e.to_string())?;
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    // (its decoder does not hear that it is to stop)
     if stop() {
-        return Err("no longer wanted".into());
+        return Err(NO_LONGER.into());
     }
     let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(all)).map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
-    not_too_large(w as u64, h as u64)?;
+    not_too_large(w as u64, h as u64, 6)?;
     let mut data = vec![0; decoder.output_buffer_size().ok_or("it is too large")?];
     decoder.read_image(&mut data).map_err(|e| e.to_string())?;
     Ok(picture(w as usize, h as usize, decoder.has_alpha(), data))
@@ -604,7 +637,7 @@ pub(crate) mod tests {
                 "panics" => panic!("a decoder's mistake"),
                 _ => {
                     let picture = Picture { w: 1, h: 1, alpha: false, data: path.as_bytes()[..1].repeat(3) };
-                    Ok(Source::Points(picture, Default::default(), After::default()))
+                    Ok(Source::Points(picture, Default::default(), After::default(), None))
                 }
             }
         }
@@ -741,7 +774,7 @@ pub(crate) mod tests {
         let pictures = yggdrasil_conf::wallpapers::pictures_in(&folder);
         assert_eq!(pictures.len(), 12);
         for path in pictures {
-            let whole = decoded(&path, &|| false).unwrap();
+            let (whole, _turn) = decoded(&path, &|| false).unwrap();
             let found = wallcolours::of(&whole);
             let accent = found.accent.unwrap();
             for page in SCHEMES.iter().flat_map(|s| [true, false].map(|dark| s.colours(dark).page)) {
@@ -1134,6 +1167,53 @@ pub(crate) mod tests {
         }
     }
 
+    /// No two points alike: each must come out in its own place.
+    #[test]
+    fn grey_points_are_coloured_where_they_lie() {
+        use png::{BitDepth::*, ColorType::*};
+        let dir = Dir::new("grey");
+        let read = |name: &str, data: Vec<u8>| match read_file(dir.file(name, &data).to_str().unwrap(), &|| false).unwrap() {
+            Source::Points(picture, ..) => picture,
+            _ => panic!("{name}"),
+        };
+        let grey: Vec<u8> = (0..12).map(|i| i * 20).collect();
+        let picture = read("grey.png", png_of(Grayscale, Eight, 4, 3, &grey));
+        assert_eq!((picture.alpha, picture.data), (false, grey.iter().flat_map(|v| [*v; 3]).collect()));
+        let picture = read("grey-alpha.png", png_of(GrayscaleAlpha, Eight, 3, 2, &grey));
+        // (a colour is kept times its alpha)
+        let coloured = grey.as_chunks::<2>().0.iter().flat_map(|&[v, a]| {
+            let v = ((v as u32 * a as u32 + 127) / 255) as u8;
+            [v, v, v, a]
+        });
+        assert_eq!((picture.alpha, picture.data), (true, coloured.collect()));
+        let picture = read("bits.png", png_of(Grayscale, One, 9, 1, &[0b1010_0110, 0b1000_0000]));
+        assert_eq!(picture.data, [1, 0, 1, 0, 0, 1, 1, 0, 1].iter().flat_map(|v| [v * 255; 3]).collect::<Vec<u8>>());
+    }
+
+    /// How many points are too many goes by the memory that its kind takes. (No room is made before the size is looked at.)
+    #[test]
+    fn a_picture_that_takes_more_than_a_gigabyte_is_not_unpacked() {
+        let dir = Dir::new("too-large");
+        // a JPEG of 12000 x 12000 points that comes row by row, and one that gets sharper as it comes in: the mark says which
+        let jpeg = |mark: u8| {
+            let mut jpeg = bytes(GREY_JPEG);
+            let at = jpeg.windows(2).position(|b| b == [0xff, 0xc0]).unwrap();
+            jpeg[at + 1] = mark;
+            jpeg[at + 5..at + 9].copy_from_slice(&[0x2e, 0xe0, 0x2e, 0xe0]);
+            jpeg
+        };
+        // a WebP without losses, 16383 x 16383: 14 bits each for the width and the height, less one
+        let mut webp = b"RIFF\x18\0\0\0WEBPVP8L\x0c\0\0\0\x2f".to_vec();
+        webp.extend((16382u32 | 16382 << 14).to_le_bytes());
+        webp.extend([0; 7]);
+        for (name, data, too_many) in [("rows.jpg", jpeg(0xc0), false), ("sharper.jpg", jpeg(0xc2), true), ("large.webp", webp, true)] {
+            let path = dir.file(name, &data);
+            let why = read_file(path.to_str().unwrap(), &|| false).err().unwrap_or_else(|| panic!("{name} is read"));
+            assert_eq!(why.ends_with("points are too many"), too_many, "{name}: {why}");
+            assert!(small(&path, (18, 12), 0.0).is_none(), "{name}: no small picture either");
+        }
+    }
+
     /// 86 x 36 points, no two alike (red counts the columns, green the rows), as a picture file, and what lies beside it.
     fn painted(dir: &Dir, name: &str, text: &str) -> PathBuf {
         let data: Vec<u8> = (0..86 * 36).flat_map(|i| [(i % 86) as u8 * 2, (i / 86) as u8 * 7, 9]).collect();
@@ -1232,10 +1312,10 @@ pub(crate) mod tests {
         let mut webp = vec![];
         image_webp::WebPEncoder::new(&mut webp).encode(&[9; 12], 2, 2, image_webp::ColorType::Rgb8).unwrap();
         let path = dir.file("small.webp", &webp);
-        // (it is asked at each reading of the file, of which there are two, and then before the decoding)
+        // (it is asked for its turn, at each reading of the file, of which there are two, and then before the decoding)
         let asked = std::cell::Cell::new(0);
-        let read = read_file(path.to_str().unwrap(), &|| asked.replace(asked.get() + 1) == 2);
-        assert!(read.is_err_and(|e| e.contains("no longer wanted")) && asked.get() == 3, "asked {} times", asked.get());
+        let read = read_file(path.to_str().unwrap(), &|| asked.replace(asked.get() + 1) == 3);
+        assert!(read.is_err_and(|e| e.contains("no longer wanted")) && asked.get() == 4, "asked {} times", asked.get());
     }
 
     #[test]

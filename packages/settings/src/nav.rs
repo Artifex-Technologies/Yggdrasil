@@ -300,7 +300,7 @@ impl App {
     /// The mouse's back button or Alt+Left, taken from this frame's input (not while a text box has the keyboard: there
     /// Alt+Left is the text's own).
     pub(crate) fn back_pressed(ctx: &egui::Context) -> bool {
-        let typing = ctx.memory(|m| m.focused().is_some());
+        let typing = ctx.text_edit_focused();
         let mouse = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1));
         let keys = !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft));
         mouse || keys

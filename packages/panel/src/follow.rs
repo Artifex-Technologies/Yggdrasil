@@ -139,7 +139,11 @@ fn ends_well(child: &mut std::process::Child, longest: Duration) -> bool {
 fn work(ask: &Ask, by_hand: bool, old: &AtomicBool) -> Done {
     let now = Moment::now();
     let old = || old.load(Ordering::Acquire);
-    let found = || wallcolours::found(&ask.picture, || wallpaper::decoded(&ask.picture, &old));
+    let found = || {
+        let mut turn = None;
+        let points = || wallpaper::decoded(&ask.picture, &old).map(|(points, its)| (points, turn = Some(its)).0);
+        wallcolours::found(&ask.picture, points)
+    };
     // (a decoder's mistake: a picture that cannot be read. The sun still counts)
     let want = ask.want(&now, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(found)).ok().flatten());
     // (by this computer's own clock, which the timer goes by)

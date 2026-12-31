@@ -263,22 +263,28 @@ fn best_image(dir: &Path) -> Option<PathBuf> {
     best.map(|b| b.1)
 }
 
+/// The folders the pictures come from, or those of them that the slideshow goes through: the built-in ones, and mine.
+pub fn folders(s: &Settings, slideshow: bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let built_in = if slideshow && s.skip_built_in { vec![] } else { crate::integrations::wallpaper_dirs() };
+    (built_in, s.folders.iter().filter(|f| !slideshow || s.in_slideshow(Some(f))).cloned().collect())
+}
+
+/// [`pictures`], or those of the slideshow, with what `read` says is in a folder.
+pub fn pictures_by(s: &Settings, slideshow: bool, read: impl Fn(&Path) -> Vec<PathBuf>) -> Vec<PathBuf> {
+    pictures_from(&folders(s, slideshow).0, s, slideshow, read)
+}
+
 /// Every picture on offer: the built-in ones (sorted together), then each folder of mine in the order added. Folders that are
 /// not there are passed over.
 pub fn pictures(s: &Settings) -> Vec<PathBuf> {
-    pictures_from(&crate::integrations::wallpaper_dirs(), s, false)
+    pictures_by(s, false, pictures_in)
 }
 
-/// The pictures the slideshow goes through: those of the folders it takes them from.
-pub fn slideshow_pictures(s: &Settings) -> Vec<PathBuf> {
-    pictures_from(&crate::integrations::wallpaper_dirs(), s, true)
-}
-
-fn pictures_from(built_in: &[PathBuf], s: &Settings, slideshow: bool) -> Vec<PathBuf> {
+fn pictures_from(built_in: &[PathBuf], s: &Settings, slideshow: bool, read: impl Fn(&Path) -> Vec<PathBuf>) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = vec![];
     if !(slideshow && s.skip_built_in) {
         for d in built_in {
-            v.extend(pictures_in(d));
+            v.extend(read(d));
         }
         v.sort();
     }
@@ -286,7 +292,7 @@ fn pictures_from(built_in: &[PathBuf], s: &Settings, slideshow: bool) -> Vec<Pat
         if slideshow && !s.in_slideshow(Some(f)) {
             continue;
         }
-        for p in pictures_in(f) {
+        for p in read(f) {
             if !v.contains(&p) {
                 v.push(p);
             }
@@ -430,7 +436,7 @@ mod tests {
         std::fs::write(built.join("Pkg/contents/images/3840x2160.png"), b"x").unwrap();
         let gone = mine.join("unplugged");
         let s = Settings { folders: vec![mine.clone(), gone], ..Default::default() };
-        let names: Vec<String> = pictures_from(std::slice::from_ref(&built), &s, false)
+        let names: Vec<String> = pictures_from(std::slice::from_ref(&built), &s, false, pictures_in)
             .iter()
             .map(|p| p.strip_prefix(std::env::temp_dir()).unwrap().display().to_string())
             .collect();
@@ -448,11 +454,11 @@ mod tests {
         // the slideshow without the built-in pictures, or without mine
         let mut s = s;
         s.skip_built_in = true;
-        assert_eq!(pictures_from(std::slice::from_ref(&built), &s, true).len(), 2);
-        assert_eq!(pictures_from(std::slice::from_ref(&built), &s, false).len(), 5, "the list itself keeps them all");
+        assert_eq!(pictures_from(std::slice::from_ref(&built), &s, true, pictures_in).len(), 2);
+        assert_eq!(pictures_from(std::slice::from_ref(&built), &s, false, pictures_in).len(), 5, "the list itself keeps them all");
         s.skip_built_in = false;
         s.set_in_slideshow(Some(&mine), false);
-        assert_eq!(pictures_from(std::slice::from_ref(&built), &s, true).len(), 3);
+        assert_eq!(pictures_from(std::slice::from_ref(&built), &s, true, pictures_in).len(), 3);
         let _ = std::fs::remove_dir_all(built);
         let _ = std::fs::remove_dir_all(mine);
     }

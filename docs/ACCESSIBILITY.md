@@ -37,6 +37,15 @@ each display says where it stands ("left of Display 1"), and Shift with an arrow
 edges between the columns of Minos's details list have names as well ("Right edge of Size"); only the mouse moves them.
 Proof: the tests in `packages/settings/src/curve.rs`, `displays_ui.rs` and `packages/minos/src/views_tests.rs`.
 
+**Settings with the keyboard alone** (YGG-553): Tab goes through the pages at the side and everything on a page, with the
+installer's ring, and what gets the keyboard is brought into sight, in small windows too; Page Up and Page Down move the page.
+A page, a question or a form that is opened with the keyboard has it at its start, before its first control: Enter held down
+answers no question that has just opened. Closed again, the keyboard is back where it was, after Back on the row that opened the
+page. Alt+Left is Back anywhere but in a text box. In the window for a Wi-Fi password Tab goes on to Connect and Cancel. Two
+pictures are for the mouse alone, as what is on them is reached another way: the storage analyzer's (its list has the same) and
+the fan curve (its points are the stops). Code: `packages/settings/src/keys.rs`; test: `walk` in `src/sizes.rs` goes through
+every page of each made-up system with Tab.
+
 **Minos with the keyboard alone** (YGG-735): the files are one stop for Tab, in the details list as in the gallery. The ring is
 around the file that the arrow keys are on, and a screen reader hears that file. Every other control Tab comes to has a ring as
 well, and its keys: Enter on a column's heading sorts by it and opens no file. Proof: `packages/minos/src/stop_tests.rs`; what

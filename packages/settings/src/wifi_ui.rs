@@ -6,7 +6,7 @@
 //! networks: every saved Wi-Fi network, the most recent first. While the list is on screen Settings keeps looking for
 //! networks (wifi_live.rs): no Scan button, the list stays in place as results come in.
 
-use crate::{devices, loading, netconf, sys, ui, wifi_live, wifihealth, wifitrust, App};
+use crate::{devices, keys, loading, netconf, sys, ui, wifi_live, wifihealth, wifitrust, App};
 use eframe::egui::{self, RichText};
 use yggdrasil_netjoin::join::Request;
 use yggdrasil_ui::theme::Palette;
@@ -122,20 +122,23 @@ fn header(ui: &mut egui::Ui, pal: &Palette, sub: &str) {
 
 /// The window for joining a secured Wi-Fi network (its password), or a hidden one (its name, its security, the password):
 /// Some(true) to connect (the Connect button, or Enter, with what it needs typed), Some(false) to give up (Cancel, or Escape),
-/// None while it stays open. The password box keeps the keyboard while the window is open (the name box takes it while a
-/// hidden network's name is empty), so Enter is read from the frame's keys: it never "loses focus" (it takes it back every
-/// frame), which is why Enter used to do nothing here. Below: the hardware address the network will see, with the choice of
+/// None while it stays open. The first box has the keyboard as the window opens, and Enter in a box that still needs something, or
+/// with another one still empty, leaves the keyboard where that is typed. Below: the hardware address the network will see, with the choice of
 /// this computer's real one for networks that reserve or allow addresses (`address_choice`).
 pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Request, n: &sys::Network) -> Option<bool> {
     let mut done = None;
+    // (with the keyboard nowhere, as after a click beside the boxes, Enter is for the window)
+    let mut enter = ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.key_pressed(egui::Key::Enter));
     let title = if r.hidden { "Join a hidden network".to_string() } else { format!("Connect to “{}”", r.ssid) };
     ui::dialog(title).show(ctx, |ui| {
         if r.hidden {
             ui.label("Network name");
             let name = ui.add(egui::TextEdit::singleline(&mut r.ssid).desired_width(280.0)).accessible_name("Network name");
-            if r.ssid.is_empty() {
+            let entered = keys::entered(&name);
+            if keys::opened(ui.ctx()) || entered && r.ssid.trim().is_empty() {
                 name.request_focus();
             }
+            enter |= entered;
             ui.add_space(4.0);
             ui.label("Security");
             if let Some(k) = ui::segmented(ui, pal, &["None", "WPA/WPA2/WPA3 Personal"], usize::from(r.secured)) {
@@ -148,13 +151,15 @@ pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Reques
             ui.label("Password");
             let pw = ui.add(egui::TextEdit::singleline(&mut r.password).password(true).desired_width(280.0));
             let pw = pw.accessible_name("Password");
-            if !r.hidden || !r.ssid.is_empty() {
+            let entered = keys::entered(&pw);
+            if !r.hidden && keys::opened(ui.ctx()) || (enter || entered) && r.password.is_empty() && !r.ssid.trim().is_empty() {
                 pw.request_focus();
             }
+            enter |= entered;
         }
         ui.add_space(6.0);
         address_choice(ui, pal, r, n);
-        let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         ui.add_space(6.0);
         let ready = !r.ssid.trim().is_empty() && (!asks || !r.password.is_empty());
         ui.horizontal(|ui| {

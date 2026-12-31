@@ -595,7 +595,7 @@ impl Panel {
                 let area = egui::ScrollArea::vertical().max_height((screen.y * 0.45).min(320.0)).auto_shrink([false, true]);
                 area.show_viewport(ui, |ui, view| {
                     // a long list by the keyboard: its lines take no focus
-                    let page = |k| ui.input(|i| i.key_pressed(k)) as i32 as f32 * 200.0;
+                    let page = |k| ui.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, k)) as f32 * 200.0;
                     ui.scroll_with_delta(vec2(0.0, page(egui::Key::PageUp) - page(egui::Key::PageDown)));
                     // each line is as high as its name is long; only those in view are drawn, for there can be thousands
                     if ask.ends.0 != ui.available_width() {
@@ -631,11 +631,7 @@ impl Panel {
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                let c = ui::quiet(ui, pal, "Cancel");
-                if ui.memory(|m| m.focused().is_none()) {
-                    c.request_focus();
-                }
-                cancel = c.clicked();
+                cancel = ui::quiet(ui, pal, "Cancel").clicked();
                 let fill = if trash { pal.red_fill } else { pal.accent };
                 let button = egui::Button::new(RichText::new("Clean up").color(pal.on(fill))).fill(fill);
                 go = ui.add(button.corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0))).clicked();
@@ -1188,7 +1184,10 @@ mod tests {
         // it glides there
         let t = (0..60).map(|_| r.frame(vec![])).last().unwrap();
         assert!(has(&t, "Old downloads, to the trash: 1.2 GB") && has(&t, "Manual.pdf"), "the keyboard scrolls the list: {t:?}");
-        assert_eq!(r.focused(), "Cancel", "Enter does not delete");
+        r.press(egui::Key::Enter);
+        assert!(r.panel.ask.is_some(), "Enter does not delete");
+        r.press(egui::Key::Tab);
+        assert_eq!(r.focused(), "Cancel", "and Cancel comes first");
         // what a count finds while the question is open is not added to it
         let asked = r.panel.ask.as_ref().unwrap().chosen.clone();
         r.panel.started.clear();

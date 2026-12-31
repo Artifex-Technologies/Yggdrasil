@@ -434,16 +434,20 @@ fn draw_lines(ui: &mut egui::Ui, lines: &[Vec<usize>], gap: f32, rtl: bool, draw
 fn over_page<T>(ui: &mut egui::Ui, edges: f32, add: impl FnOnce(&mut egui::Ui) -> T) -> T {
     let ctx = ui.ctx().clone();
     ui.set_max_height(ctx.content_rect().height() - edges);
-    let (id, now) = (ui.scope_id().with("drawn"), ctx.cumulative_frame_nr());
-    let last = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<u64>(id), now));
+    let opened = crate::keys::window(ui, ui.scope_id().with("start"));
     // (egui keeps 64 points for what scrolls otherwise, also where there are fewer)
     let mut area = egui::ScrollArea::vertical().min_scrolled_height(0.0);
-    if last + 1 < now {
+    if opened {
         area = area.vertical_scroll_offset(0.0);
     }
     // (its bar stands beside what is in it, not on the ends of the lines)
     ui.spacing_mut().scroll.floating_allocated_width = 10.0;
-    area.show(ui, add).inner
+    area.show(ui, |ui| {
+        let shown = add(ui);
+        yggdrasil_ui::focus::follow(ui);
+        shown
+    })
+    .inner
 }
 
 /// A window of Settings' own over the page (a question, a form): in the middle, as big as what is in it, and never larger than
@@ -658,6 +662,13 @@ pub fn slider(ui: &mut egui::Ui, pal: &Palette, value: &mut f32) -> egui::Respon
     slider_range(ui, pal, value, 0.0..=100.0, " %")
 }
 
+/// A slider's line is filled with the accent, and egui marks the number in its box with the same colour: the number stands out
+/// from it (Tab into the box marks it).
+pub fn accent_fill(v: &mut egui::Visuals, pal: &Palette) {
+    v.selection.bg_fill = pal.accent;
+    v.selection.stroke = Stroke::new(1.0, pal.on_accent());
+}
+
 /// The same for any range and unit.
 pub fn slider_range(
     ui: &mut egui::Ui,
@@ -672,7 +683,7 @@ pub fn slider_range(
         v.widgets.inactive.bg_fill = pal.hover;
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text);
         v.widgets.hovered.bg_fill = pal.hover;
-        v.selection.bg_fill = pal.accent;
+        accent_fill(v, pal);
         ui.add(egui::Slider::new(value, range).trailing_fill(true).show_value(true).suffix(suffix.to_string()).fixed_decimals(0))
     })
     .inner
@@ -729,7 +740,8 @@ pub fn nav_row_with(
             extra(ui);
         });
     });
-    let resp = ui.interact(r.response.rect, id.with("nav"), Sense::click());
+    // (as wide as what lights up under the pointer, so the ring around it keeps clear of the words)
+    let resp = ui.interact(r.response.rect.expand2(vec2(6.0, 0.0)), id.with("nav"), Sense::click());
     opens_page(&resp, name, subtitle);
     if resp.hovered() {
         // Inside the card with an even gap, clear of the hairline above and the one below.
