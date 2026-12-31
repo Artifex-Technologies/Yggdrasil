@@ -1214,6 +1214,21 @@ pub fn draw_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32) {
     dst.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
 }
 
+/// An app's icon on a menu or a card. On a light one a white icon (Steam's) gets a thin edge, or nothing of it is seen.
+pub fn draw_app(dst: &mut Pixmap, icon: &Pixmap, x: i32, y: i32) {
+    let middle = |from: i32, wide: u32| u32::try_from(from + wide as i32 / 2).unwrap_or(0);
+    // what it is drawn on
+    let ground = dst.pixel(middle(x, icon.width()), middle(y, icon.height())).map(|p| p.demultiply());
+    match ground.filter(|g| g.alpha() > 0).map(|g| [g.red(), g.green(), g.blue()]) {
+        Some(ground) if yggdrasil_conf::contrast::luminance(ground) >= 0.5 => {
+            let mut edged = icon.clone();
+            yggdrasil_conf::pale::outline(edged.data_mut(), icon.width() as usize, ground);
+            draw_pixmap(dst, &edged, x, y);
+        }
+        _ => draw_pixmap(dst, icon, x, y),
+    }
+}
+
 /// A square picture made smaller, or larger, to `size` with its corner at `x`, `y`: neither has to be whole pixels, so something that
 /// moves and grows does it evenly. Fast, for a picture for each frame, and good down to half the size.
 pub fn draw_sized(dst: &mut Pixmap, src: &Pixmap, x: f32, y: f32, size: f32) {
@@ -1866,6 +1881,21 @@ mod late_icon_tests {
         assert!(i.get_app("slow", 8).is_some() && !i.waiting);
         i.patience = Patience { since: Instant::now(), left: Duration::from_secs(2) };
         assert!(i.get_app("slow-none", 8).is_some(), "known to be missing: the icon for apps without one");
+    }
+
+    #[test]
+    fn a_white_icon_is_seen_on_a_light_menu() {
+        let mut white = Pixmap::new(24, 24).unwrap();
+        fill_rounded(&mut white, 2.0, 2.0, 20.0, 20.0, 4.0, (255, 255, 255, 255));
+        let on = |ground: Rgba| {
+            let mut pix = Pixmap::new(40, 40).unwrap();
+            fill_rounded(&mut pix, 0.0, 0.0, 40.0, 40.0, 0.0, ground);
+            draw_app(&mut pix, &white, 8, 8);
+            [pix.pixel(10, 20).unwrap().red(), pix.pixel(20, 20).unwrap().red()]
+        };
+        let [edge, middle] = on((250, 250, 253, 255));
+        assert!(edge < 160 && middle == 255, "{edge} {middle}");
+        assert_eq!(on((24, 24, 30, 255)), [255, 255], "nothing is drawn on a dark one");
     }
 
     /// YGG-803: the dock shows the password box's window with the icon that is in the box, also where no pack has one.

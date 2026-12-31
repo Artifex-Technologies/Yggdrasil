@@ -3828,7 +3828,8 @@ impl App {
                             icon_remove = Some(pack.id.clone());
                         }
                         for p in pack.preview.iter().rev() {
-                            ui.add(egui::Image::new(format!("file://{}", p.display())).fit_to_exact_size(vec2(28.0, 28.0)));
+                            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                            yggdrasil_ui::sysicon::paint_file(ui.painter(), r, p);
                         }
                     });
                 }

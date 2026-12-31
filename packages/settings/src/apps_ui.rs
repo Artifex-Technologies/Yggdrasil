@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{sysicon, theme::Palette};
 
 use crate::appmgr::{self, AppInfo, AppPolicy, Kind, NetMode};
 use crate::icons::Icon;
@@ -59,17 +59,13 @@ fn ago(last: u64) -> String {
 /// The app's icon: its picture, or a coloured tile with its first letter when the pack has none.
 fn app_icon(ui: &mut egui::Ui, pal: &Palette, a: &AppInfo, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    match &a.icon_path {
-        Some(p) => {
-            egui::Image::new(format!("file://{}", p.display())).fit_to_exact_size(vec2(size, size)).paint_at(ui, rect);
-        }
-        None => {
-            let fill = pal.tint(0.55);
-            ui.painter().rect_filled(rect, CornerRadius::same((size * 0.24) as u8), fill);
-            let l: String = a.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, l, FontId::proportional(size * 0.5), pal.on(fill));
-        }
+    if a.icon_path.as_ref().is_some_and(|file| sysicon::paint_file(ui.painter(), rect, file)) {
+        return;
     }
+    let fill = pal.tint(0.55);
+    ui.painter().rect_filled(rect, CornerRadius::same((size * 0.24) as u8), fill);
+    let l: String = a.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, l, FontId::proportional(size * 0.5), pal.on(fill));
 }
 
 fn sorted<'a>(apps: &'a [AppInfo], sort: usize, sizes: &HashMap<String, u64>, filter: &str, system: bool) -> Vec<&'a AppInfo> {

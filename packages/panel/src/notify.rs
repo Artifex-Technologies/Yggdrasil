@@ -2051,7 +2051,7 @@ pub fn draw_app_icon(
             }
         }
         if let Some(ic) = icons.get(c, px) {
-            paint::draw_pixmap(pix, ic, (x * s) as i32, (y * s) as i32);
+            paint::draw_app(pix, ic, (x * s) as i32, (y * s) as i32);
             return;
         }
     }

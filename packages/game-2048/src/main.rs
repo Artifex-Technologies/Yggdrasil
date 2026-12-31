@@ -328,10 +328,12 @@ fn tile_colors(level: u32, colors: Colors, pal: &Palette) -> (Color32, Color32) 
     }
 }
 
-fn board_colors(colors: Colors, pal: &Palette) -> (Color32, Color32) {
+/// The board and an empty cell on it.
+fn board_colors(colors: Colors, pal: &Palette, dark: bool) -> (Color32, Color32) {
     match colors {
         Colors::Original => (hex(0xbbada0), hex(0xcdc1b4)),
-        Colors::Accent => (pal.field, pal.bg),
+        Colors::Accent if dark => (pal.field, pal.bg),
+        Colors::Accent => (pal.border, pal.bg),
     }
 }
 
@@ -366,7 +368,7 @@ impl App {
         let cell = (side - gap * (n as f32 + 1.0)) / n as f32;
         let at = |x: f32, y: f32| rect.min + vec2(gap + x * (cell + gap) + cell / 2.0, gap + y * (cell + gap) + cell / 2.0);
         let p = ui.painter_at(rect);
-        let (bg, empty) = board_colors(self.saved.settings.colors, pal);
+        let (bg, empty) = board_colors(self.saved.settings.colors, pal, ui.visuals().dark_mode);
         p.rect_filled(rect, CornerRadius::same(10), bg);
         for x in 0..n {
             for y in 0..n {
@@ -454,12 +456,17 @@ impl App {
     }
 
     fn score_box(ui: &mut egui::Ui, pal: &Palette, label: &str, value: u32) {
-        egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(label).size(11.0).color(pal.dim));
-                ui.label(RichText::new(value.to_string()).size(18.0).strong().color(pal.text));
+        egui::Frame::new()
+            .fill(pal.field)
+            .stroke(ui.visuals().widgets.inactive.bg_stroke)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(12, 4))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(label).size(11.0).color(pal.dim));
+                    ui.label(RichText::new(value.to_string()).size(18.0).strong().color(pal.text));
+                });
             });
-        });
     }
 
     fn page_play(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -541,18 +548,23 @@ impl App {
             ("Best tile", s.best_tile.to_string()),
             ("Best score", s.best_score.to_string()),
         ];
-        egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(14)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (k, v) in rows {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(k).color(pal.dim));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(v).strong().color(pal.text))
+        egui::Frame::new()
+            .fill(pal.field)
+            .stroke(ui.visuals().widgets.inactive.bg_stroke)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (k, v) in rows {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(k).color(pal.dim));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(v).strong().color(pal.text))
+                        });
                     });
-                });
-                ui.add_space(4.0);
-            }
-        });
+                    ui.add_space(4.0);
+                }
+            });
     }
 
     fn page_settings(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -580,9 +592,9 @@ impl eframe::App for App {
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
-        let accent = theme::system_accent();
-        theme::apply(&ctx, true, accent);
-        let pal = theme::palette_for(true, accent);
+        let (dark, accent) = (theme::system_dark(), theme::system_accent());
+        theme::apply(&ctx, dark, accent);
+        let pal = theme::palette_for(dark, accent);
         if self.view == View::Play {
             self.keys(&ctx);
         } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -674,6 +686,10 @@ mod tests {
         assert_eq!(fg, Color32::WHITE);
         assert_eq!(tile_colors(11, Colors::Original, &pal).0, hex(0xedc22e));
         assert_eq!(tile_colors(14, Colors::Original, &pal).0, hex(0x3c3a32));
+        for dark in [true, false] {
+            let (board, empty) = board_colors(Colors::Accent, &theme::palette_with(dark, None, false), dark);
+            assert_ne!(board, empty, "the empty cells are seen on the board, dark: {dark}");
+        }
     }
 }
 
