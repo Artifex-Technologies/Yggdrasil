@@ -263,7 +263,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         "Storage",
         Icon::Gear,
         "General",
-        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders system files old packages pacman logs journal crash reports restore points storage analyzer what takes the space map drive biggest folders files treemap",
+        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads build folders node_modules target big large old files duplicates duplicate copies shaders system files old packages pacman logs journal crash reports restore points storage analyzer what takes the space map drive biggest folders files treemap",
     ),
     (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),

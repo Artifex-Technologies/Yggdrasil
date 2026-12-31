@@ -81,6 +81,9 @@ pub struct CleanupFixture {
     /// its app runs
     #[serde(default)]
     pub open: bool,
+    /// what else is said about it: "Cargo builds it again"
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
