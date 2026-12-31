@@ -59,6 +59,29 @@ fn what_is_typed_finds_an_action() {
     });
 }
 
+/// YGG-61
+#[test]
+fn a_file_says_which_programs_have_it_open() {
+    apart("menu_tests::a_file_says_which_programs_have_it_open", |d| {
+        let mut w = Window::new(d);
+        let file = w.file("Documents/report.odt", "1");
+        w.file("Documents/other.odt", "1");
+        w.until("the list is there", |w| w.says("report.odt"));
+        let mut writes =
+            std::process::Command::new("/usr/bin/sleep").arg("100").stdin(std::fs::File::open(&file).unwrap()).spawn().unwrap();
+        for (name, words) in [("report.odt", "Has report.odt open"), ("other.odt", "None of your programs uses it.")] {
+            menu_of(&mut w, name);
+            w.click("Programs using it");
+            w.until("it has looked", |w| w.tells(words));
+            assert_eq!(w.tells("sleep"), name == "report.odt");
+            w.tap(egui::Key::Escape, Default::default());
+            assert!(!w.tells(words), "closed");
+        }
+        writes.kill().unwrap();
+        writes.wait().unwrap();
+    });
+}
+
 #[test]
 fn an_action_of_ones_own_gets_the_files() {
     apart("menu_tests::an_action_of_ones_own_gets_the_files", |d| {
