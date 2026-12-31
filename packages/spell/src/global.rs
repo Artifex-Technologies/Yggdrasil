@@ -157,7 +157,26 @@ pub fn read_offers(root: &Path) -> Vec<BTreeSet<String>> {
 
 /// The merge (root): reads the offers and the administrators' choices, writes global.txt and pending.txt.
 pub fn merge(root: &Path) -> std::io::Result<Merged> {
-    let m = decide(&read_offers(root), &read_words(&root.join("approved.txt")), &read_words(&root.join("denied.txt")));
+    merge_until_still(|| read_offers(root), root)
+}
+
+/// systemd does not start the unit again for an offer that changes while it runs: so the offers are looked at once more when all is
+/// written, a few times at most.
+fn merge_until_still(mut offers: impl FnMut() -> Vec<BTreeSet<String>>, root: &Path) -> std::io::Result<Merged> {
+    let mut seen = offers();
+    for _ in 0..4 {
+        let m = write_merged(&seen, root)?;
+        let now = offers();
+        if now == seen {
+            return Ok(m);
+        }
+        seen = now;
+    }
+    write_merged(&seen, root)
+}
+
+fn write_merged(offers: &[BTreeSet<String>], root: &Path) -> std::io::Result<Merged> {
+    let m = decide(offers, &read_words(&root.join("approved.txt")), &read_words(&root.join("denied.txt")));
     let mut g = String::from("# Words every account on this computer gets (offered by two accounts, or approved by an administrator)\n");
     g.extend(m.global.iter().map(|w| format!("{w}\n")));
     write_mode(&root.join("global.txt"), &g, 0o644, None)?;
@@ -276,6 +295,27 @@ mod tests {
         assert_eq!(crate::words::read_global(&root.join("global.txt")), vec!["Yggdrasil".to_string()]);
         choose(&root, false, &["Yggdrasil".to_string()]).unwrap();
         assert!(crate::words::read_global(&root.join("global.txt")).is_empty(), "denied after all: taken off");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_offer_that_changes_during_a_merge_is_in_it() {
+        let root = std::env::temp_dir().join(format!("ygg-spell-still-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (one, two) = (set(&["Yggdrasil"]), set(&["Yggdrasil", "Heimdall"]));
+        let mut looks = [vec![one.clone()], vec![one.clone(), two.clone()], vec![two.clone(), two.clone()]].into_iter();
+        let last = vec![two.clone(), two];
+        let m = merge_until_still(|| looks.next().unwrap_or(last.clone()), &root).unwrap();
+        assert_eq!(m.global, set(&["Yggdrasil", "Heimdall"]));
+        assert_eq!(crate::words::read_global(&root.join("global.txt")).len(), 2);
+        // one that never rests ends too
+        let mut n = 0;
+        let forever = || {
+            n += 1;
+            vec![set(&[&"a".repeat(n + 2)])]
+        };
+        merge_until_still(forever, &root).unwrap();
+        assert_eq!(n, 5);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

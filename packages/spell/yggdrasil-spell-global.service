@@ -1,9 +1,15 @@
 [Unit]
 Description=Yggdrasil spelling: the computer's shared word list (two accounts offer a word, or an administrator approves it)
 Documentation=file:///usr/share/doc/yggdrasil-spell/README.md
+# an account may change its offer as often as it likes, so no start limit: at systemd's own (5 starts in 10 seconds) this unit fails
+# and the path unit with it, and no word is shared any more until the computer is restarted
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+# a second before it reads: what changes meanwhile is read with it, and the path unit's own limit (200 starts in 2 seconds, then it
+# fails) stays out of reach. (Not after it: systemd would not start it for a change during that)
+ExecStartPre=/usr/bin/sleep 1
 ExecStart=/usr/bin/yggdrasil-spell global merge
 # reads the accounts' offers (root-only files) and writes global.txt and pending.txt; nothing else
 ProtectSystem=strict
