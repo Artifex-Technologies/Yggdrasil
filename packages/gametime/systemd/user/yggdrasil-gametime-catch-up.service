@@ -1,5 +1,5 @@
 [Unit]
-Description=Game time: start this account's chores that waited for a game (Yggdrasil)
+Description=Game time: start this account's chores that waited for a game or a better network (Yggdrasil)
 Documentation=file:///usr/share/doc/yggdrasil-gametime/README.md
 
 [Service]
